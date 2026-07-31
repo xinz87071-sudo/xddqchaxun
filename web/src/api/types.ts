@@ -1,0 +1,187 @@
+export type UserRole = 'user' | 'admin' | 'agent'
+
+export interface LoginUser {
+  id: number
+  username: string
+  role?: UserRole
+  alliance_id: number
+  alliance_name: string
+  role_name: string
+}
+
+export interface MeUser {
+  id: number
+  username: string
+  role?: UserRole
+  role_name: string
+  role_id: string
+  alliance_id: number
+  alliance_name: string
+  total_power: string
+  region_name: string
+  parent_alliance: string
+  flagship_active: boolean
+  flagship_expires_at: string | null
+}
+
+export interface LoginResponse {
+  ok: boolean
+  token: string
+  user: LoginUser
+  error?: string
+}
+
+export interface Leader {
+  player_name: string
+  power: string
+  player_rank: number
+}
+
+export interface GradeBucket {
+  current: number
+  max: number
+}
+
+export interface GuildDetail {
+  id: number
+  name: string
+  total_power: string
+  union_id: string
+  region_id: number
+  region_name: string
+  parent_alliance: string
+  parent_color: string
+  flagship: boolean
+  last_update_at: string
+  grade_s_num: number
+  grade_s_max: number
+  grade_a_num: number
+  grade_a_max: number
+  grade_b_num: number
+  grade_b_max: number
+  grade_c_num: number
+  grade_c_max: number
+  leaders: Leader[]
+  has_rating: boolean
+  grades: Record<string, GradeBucket>
+  is_own_alliance: boolean
+}
+
+export interface Member {
+  id: number
+  role_name: string
+  role_level: number
+  rate: number | string | null
+  damage_buff: number
+  damage_reduction: number
+  strong_heal: number
+  weak_heal: number
+  strong_spirit: number
+  weak_spirit: number
+  latest_power: string
+}
+
+export interface DepartedMember {
+  id: number
+  role_name: string
+  role_level: number
+  last_power: string
+  departed_at: string
+}
+
+export interface PowerHistoryRow {
+  total_power: string
+  member_count: number
+  recorded_at: string
+}
+
+export interface MemberHistoryRow {
+  power: string
+  role_level: number
+  recorded_at: string
+}
+
+export interface SupremePrediction {
+  insufficient: boolean
+  s_count: number
+  a_count: number
+  total: number
+  rank_s1_power: string
+  rank_end_power: string
+  prediction: string
+}
+
+export interface MemberChanges {
+  days: number
+  joined: number
+  left: number
+}
+
+export type RankingBoard =
+  | 'alliance_power'
+  | 'alliance_avg_bonus'
+  | 'alliance_avg_level'
+  | 'leader_power'
+  | 'leader_bonus'
+
+export interface RankingResponse {
+  board: RankingBoard
+  rows: Record<string, unknown>[]
+  guest_limited?: boolean
+  sort?: string
+  trim?: number
+}
+
+export interface SearchResponse {
+  q: string
+  scope: string
+  alliances: Array<{
+    id: number
+    name: string
+    total_power: string
+    union_id: string
+    region_name: string
+    parent_alliance: string
+    parent_color: string
+  }>
+  members: Array<{
+    id: number
+    role_name: string
+    role_level: number
+    rate: string | number | null
+    power_num: string
+    latest_power: string
+    alliance_id: number
+    alliance_name: string
+    region_name: string
+    parent_alliance: string
+  }>
+  regions: Array<{
+    id: number
+    name: string
+    display_name: string
+    bid: number
+    eid: number
+    alliance_count: string
+    min_sid: number
+    max_sid: number
+  }>
+  parents: Array<Record<string, unknown>>
+}
+
+export interface AlliancesStats {
+  alliances: number
+  users: number
+  members: number
+  flagship_alliances: number
+  last_updated: string
+}
+
+export interface AllianceTopRow {
+  id: number
+  name: string
+  total_power: string
+  region_name: string
+  parent_alliance: string
+  parent_color: string
+}

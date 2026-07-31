@@ -1,0 +1,33 @@
+# Python and Node dependencies
+.venv/
+__pycache__/
+*.py[cod]
+web/node_modules/
+web/dist/
+
+# Local runtime state and private credentials
+secrets/*
+!secrets/.gitkeep
+!secrets/cross_accounts.private.template.csv
+outputs/*
+!outputs/.gitkeep
+data/*
+!data/.gitkeep
+*.secrets.json
+*.private.csv
+*.private.xlsx
+*.sync-state.json
+.env
+.env.*
+!*.env.example
+
+# Logs and local tooling
+*.log
+*.pid
+.DS_Store
+.idea/
+.vscode/
+
+# Historical local planning notes are not part of the distributable project
+web/docs/
+web/README.md

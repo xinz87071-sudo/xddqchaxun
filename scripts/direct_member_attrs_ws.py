@@ -1,0 +1,325 @@
+# -*- coding: utf-8 -*-
+"""
+直连 WSS 获取妖盟成员的 PlayerDetailDataMsg.playerAttributeDataList。
+
+默认读取 outputs/shushan_union_members_direct_latest.json 里的成员列表，
+对每个成员发送 S_GET_PLAYER_DETAIL_DATA=20109。
+
+输出：
+  outputs/direct_member_attrs_YYYYMMDD_HHMMSS.json
+  outputs/direct_member_attrs_YYYYMMDD_HHMMSS.csv
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import importlib.util
+import json
+import pathlib
+import sys
+import time
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+OUT_DIR = ROOT / "outputs"
+BASE_SCRIPT = ROOT / "work" / "direct_union_detail_ws.py"
+if not BASE_SCRIPT.exists():
+    # 允许从 D:\桌面\xddq妖盟网页\scripts 里运行
+    BASE_SCRIPT = pathlib.Path(__file__).resolve().with_name("direct_union_detail_ws.py")
+
+spec = importlib.util.spec_from_file_location("direct_union_detail_ws_base", BASE_SCRIPT)
+base = importlib.util.module_from_spec(spec)
+assert spec and spec.loader
+sys.modules[spec.name] = base
+spec.loader.exec_module(base)
+
+
+S_GET_PLAYER_DETAIL_DATA = 20109
+R_GET_PLAYER_DETAIL_DATA = 109
+
+DEFAULT_SELECTED_TYPES: Dict[str, int] = {
+    # 来源：本地 Cocos 资源 LanguageWordDB/AttributeFont 附近字符串与
+    # PlayerDetailDataMsg.playerAttributeDataList 实测 type 交叉确认。
+    "增伤": 21,  # 最终增伤百分比
+    "减伤": 22,  # 最终减伤百分比
+    "强疗": 25,  # 强化治疗百分比
+    "弱疗": 26,  # 弱化治疗百分比
+    "强灵": 27,  # 强化灵兽百分比
+    "弱灵": 28,  # 弱化灵兽百分比
+}
+
+
+def payload_get_player_detail(player_id: int, server_id: int) -> bytes:
+    return base.enc_int(1, int(player_id)) + base.enc_int(2, int(server_id))
+
+
+def decode_attribute_data(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for f in base.read_fields(buf):
+        if f.no == 1 and f.wire == 0:
+            out["type"] = int(f.value)
+        elif f.no == 2 and f.wire == 2:
+            out["value"] = base.as_utf8(f.value)
+    return out
+
+
+def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "playerBaseDataMsg": {},
+        "playerAttributeDataList": [],
+        "rawFieldLens": {},
+    }
+    for f in base.read_fields(buf):
+        if f.no == 1 and f.wire == 2:
+            out["playerBaseDataMsg"] = base.decode_player_base(f.value)
+        elif f.no == 2 and f.wire == 2:
+            attr = decode_attribute_data(f.value)
+            if "type" in attr:
+                out["playerAttributeDataList"].append(attr)
+        elif f.wire == 2:
+            out["rawFieldLens"][str(f.no)] = out["rawFieldLens"].get(str(f.no), 0) + len(f.value)
+        elif f.wire == 0:
+            out["rawFieldLens"][str(f.no)] = f.value
+    return out
+
+
+def decode_get_player_detail_resp(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"ret": None, "playerDetailDataMsg": {}}
+    for f in base.read_fields(buf):
+        if f.no == 1 and f.wire == 0:
+            out["ret"] = int(f.value)
+        elif f.no == 2 and f.wire == 2:
+            out["playerDetailDataMsg"] = decode_player_detail_data(f.value)
+    return out
+
+
+def load_members(path: pathlib.Path) -> List[Dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    members = data.get("members", data if isinstance(data, list) else [])
+    out = []
+    for m in members:
+        pid = m.get("playerId")
+        sid = m.get("serverId")
+        if pid and sid:
+            out.append(m)
+    return out
+
+
+def parse_selected_types(s: str) -> Dict[str, int]:
+    if not s:
+        return dict(DEFAULT_SELECTED_TYPES)
+    out: Dict[str, int] = {}
+    for part in s.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError("--selected-types 格式：增伤=203,减伤=204")
+        name, val = part.split("=", 1)
+        out[name.strip()] = int(val.strip(), 0)
+    return out
+
+
+def attr_map(attrs: List[Dict[str, Any]]) -> Dict[int, str]:
+    mp: Dict[int, str] = {}
+    for a in attrs:
+        if "type" in a:
+            mp[int(a["type"])] = str(a.get("value", ""))
+    return mp
+
+
+def fmt_percent_value(v: Any) -> str:
+    if v is None or v == "":
+        return ""
+    try:
+        n = int(str(v))
+    except ValueError:
+        return str(v)
+    return f"{n / 10:.1f}%"
+
+
+async def ws_login(args: argparse.Namespace):
+    login = base.load_login_material(pathlib.Path(args.login_json))
+    player_id = int(args.login_player_id or login["playerId"])
+    token = str(args.token or login["token"])
+    ws_url = str(args.ws_url or login["wsAddress"])
+
+    connect_kwargs: Dict[str, Any] = {
+        "max_size": None,
+        "ping_interval": None,
+        "close_timeout": 2,
+    }
+    raw_frames: List[Dict[str, Any]] = []
+    ws = await base.websockets.connect(ws_url, **connect_kwargs)
+    await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
+    msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
+    if msg_id != base.R_PLAYER_LOGIN or payload is None:
+        await ws.close()
+        raise RuntimeError(f"WS 登录未收到响应；seen={seen[:20]}")
+    login_rsp = base.decode_rsp_login(payload)
+    if login_rsp.get("ret") != 0:
+        await ws.close()
+        raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
+    if args.send_ping:
+        await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
+        await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
+    return ws, player_id, ws_url, login_rsp, raw_frames
+
+
+async def request_detail(
+    ws: Any,
+    login_player_id: int,
+    member: Dict[str, Any],
+    timeout: float,
+    raw_frames: List[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], List[Tuple[int, int, int]]]:
+    pid = int(member["playerId"])
+    sid = int(member["serverId"])
+    payload = payload_get_player_detail(pid, sid)
+    await ws.send(base.build_packet(S_GET_PLAYER_DETAIL_DATA, login_player_id, payload))
+    msg_id, rsp_payload, seen = await base.recv_until(ws, [R_GET_PLAYER_DETAIL_DATA], timeout, raw_frames)
+    if msg_id != R_GET_PLAYER_DETAIL_DATA or rsp_payload is None:
+        return None, seen
+    return decode_get_player_detail_resp(rsp_payload), seen
+
+
+async def run(args: argparse.Namespace) -> int:
+    members_path = pathlib.Path(args.members_json)
+    members = load_members(members_path)
+    if args.limit:
+        members = members[: args.limit]
+    selected_types = parse_selected_types(args.selected_types)
+
+    print(f"[1/4] 成员列表 OK：{len(members)} 人；selected={selected_types}")
+    ws, login_player_id, ws_url, login_rsp, raw_frames = await ws_login(args)
+    print(f"[2/4] WSS 登录 OK：ret={login_rsp.get('ret')} ws={ws_url}")
+
+    results: List[Dict[str, Any]] = []
+    try:
+        for idx, m in enumerate(members, 1):
+            name = str(m.get("name", ""))
+            pid = str(m.get("playerId", ""))
+            sid = str(m.get("serverId", ""))
+            try:
+                rsp, seen = await request_detail(ws, login_player_id, m, args.detail_timeout, raw_frames)
+                if rsp is None:
+                    row = {"ok": False, "error": f"timeout seen={seen[:10]}", "member": m}
+                else:
+                    detail = rsp.get("playerDetailDataMsg") or {}
+                    attrs = detail.get("playerAttributeDataList") or []
+                    amap = attr_map(attrs)
+                    selected_raw = {label: amap.get(tp, "") for label, tp in selected_types.items()}
+                    selected = {label: fmt_percent_value(selected_raw.get(label, "")) for label in selected_types}
+                    row = {
+                        "ok": rsp.get("ret") == 0,
+                        "ret": rsp.get("ret"),
+                        "member": m,
+                        "base": detail.get("playerBaseDataMsg") or {},
+                        "attrs": attrs,
+                        "selected": selected,
+                        "selectedRaw": selected_raw,
+                        "rawFieldLens": detail.get("rawFieldLens") or {},
+                    }
+                results.append(row)
+                print(f"[3/4] {idx}/{len(members)} {name}({pid}/{sid}) ok={row.get('ok')}")
+                if args.dump_all and idx == 1 and row.get("attrs"):
+                    print("[DUMP first attrs]")
+                    for a in row["attrs"]:
+                        print(f"  type={a.get('type')} value={a.get('value')}")
+            except Exception as e:
+                results.append({"ok": False, "error": f"{type(e).__name__}: {e}", "member": m})
+                print(f"[3/4] {idx}/{len(members)} {name} ERROR {type(e).__name__}: {e}")
+            if args.sleep > 0:
+                await asyncio.sleep(args.sleep)
+    finally:
+        await ws.close()
+
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    out_json = OUT_DIR / f"direct_member_attrs_{stamp}.json"
+    out_csv = OUT_DIR / f"direct_member_attrs_{stamp}.csv"
+    stable_json = OUT_DIR / "shushan_member_attrs_selected_latest.json"
+    stable_csv = OUT_DIR / "shushan_member_attrs_selected_latest.csv"
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    artifact = {
+        "createdAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "wsAddress": ws_url,
+        "memberCount": len(results),
+        "okCount": sum(1 for r in results if r.get("ok")),
+        "selectedTypes": selected_types,
+        "results": results,
+    }
+    text = json.dumps(artifact, ensure_ascii=False, indent=2)
+    out_json.write_text(text, encoding="utf-8")
+    stable_json.write_text(text, encoding="utf-8")
+
+    fieldnames = [
+        "rank_by_fight",
+        "name",
+        "server_text",
+        "serverId",
+        "fight_text",
+        "fight_raw",
+        "playerId",
+        "ok",
+        "ret",
+    ] + list(selected_types.keys())
+    with out_csv.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        for r in results:
+            m = r.get("member") or {}
+            selected = r.get("selected") or {}
+            row = {
+                "rank_by_fight": m.get("rank_by_fight", ""),
+                "name": m.get("name", ""),
+                "server_text": m.get("server_text", ""),
+                "serverId": m.get("serverId", ""),
+                "fight_text": m.get("fight_text", ""),
+                "fight_raw": m.get("fight_raw", ""),
+                "playerId": m.get("playerId", ""),
+                "ok": r.get("ok", False),
+                "ret": r.get("ret", ""),
+            }
+            row.update({k: selected.get(k, "") for k in selected_types})
+            w.writerow(row)
+    stable_csv.write_bytes(out_csv.read_bytes())
+
+    print(f"[4/4] 输出 JSON: {out_json}")
+    print(f"[4/4] 输出 CSV : {out_csv}")
+    print(f"[4/4] 稳定 CSV: {stable_csv}")
+    print(f"[OK] okCount={artifact['okCount']} memberCount={artifact['memberCount']}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--login-json", default=str(OUT_DIR / "player_login_variant_probe_20260720.secrets.json"))
+    ap.add_argument("--members-json", default=str(OUT_DIR / "shushan_union_members_direct_latest.json"))
+    ap.add_argument("--ws-url", default="")
+    ap.add_argument("--login-player-id", type=int, default=0)
+    ap.add_argument("--token", default="")
+    ap.add_argument("--language", default="zh_cn")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--dump-all", action="store_true")
+    ap.add_argument("--selected-types", default="")
+    ap.add_argument("--login-timeout", type=float, default=10)
+    ap.add_argument("--detail-timeout", type=float, default=10)
+    ap.add_argument("--ping-wait", type=float, default=1)
+    ap.add_argument("--send-ping", action="store_true", default=True)
+    ap.add_argument("--no-send-ping", dest="send_ping", action="store_false")
+    ap.add_argument("--sleep", type=float, default=0.08)
+    args = ap.parse_args()
+    try:
+        return asyncio.run(run(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as e:
+        print(f"[EXCEPTION] {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

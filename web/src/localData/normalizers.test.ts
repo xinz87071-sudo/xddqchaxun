@@ -1,0 +1,334 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildCrossCoverage,
+  buildLocalCrossAllianceMembers,
+  buildLocalCrossAllianceRankings,
+  buildLocalCrossGuildData,
+  buildLocalGuildData,
+  sanitizeCrossAccount,
+} from './normalizers'
+
+describe('local data normalizers', () => {
+  it('merges local union members with selected raw attributes', () => {
+    const data = buildLocalGuildData(
+      {
+        createdAt: '2026-07-22 00:16:13',
+        serverId: 311169,
+        unionId: 3111694962,
+        memberCount: 2,
+        members: [
+          {
+            name: '甲',
+            playerId: 1,
+            realmsId: 100,
+            fight_raw: '10',
+            fight_value: 10,
+            rate: 4,
+            rank_by_fight: 1,
+          },
+          {
+            name: '乙',
+            playerId: 2,
+            realmsId: 99,
+            fight_raw: '30',
+            fight_value: 30,
+            rate: 2,
+            rank_by_fight: 2,
+          },
+        ],
+      },
+      {
+        createdAt: '2026-07-22 00:20:00',
+        results: [
+          {
+            ok: true,
+            member: { name: '乙', playerId: 2, fight_raw: '30', realmsId: 99, rate: 2 },
+            selectedRaw: {
+              增伤: '2942',
+              减伤: '3278',
+              强疗: '4336',
+              弱疗: '3953',
+              强灵: '3724',
+              弱灵: '2248',
+            },
+          },
+        ],
+      },
+      { guildName: '蜀山', regionName: '番条13-东始-金星4' },
+    )
+
+    expect(data.guild.name).toBe('蜀山')
+    expect(data.guild.total_power).toBe('40')
+    expect(data.members).toHaveLength(2)
+    expect(data.members[0]).toMatchObject({
+      id: 2,
+      role_name: '乙',
+      latest_power: '30',
+      damage_buff: 2942,
+      damage_reduction: 3278,
+      strong_heal: 4336,
+      weak_heal: 3953,
+      strong_spirit: 3724,
+      weak_spirit: 2248,
+    })
+  })
+
+  it('marks regions covered only when the captured server list fully spans a region', () => {
+    const coverage = buildCrossCoverage(
+      [
+        { id: 407, name: '番条13-东始-金星4', display_name: '番条13-东始-金星4', bid: 311153, eid: 311155, sort_order: 37 },
+        { id: 408, name: '金星5-泰威16', display_name: '金星5-泰威16', bid: 311156, eid: 311158, sort_order: 38 },
+      ],
+      {
+        createdAt: '2026-07-22 00:17:11',
+        crossServers: [311153, 311154, 311155],
+        topUnions: [{ union_name: '浮生梦', unionId: 3111542378 }],
+        memberCount: 65,
+      },
+    )
+
+    expect(coverage.summary).toMatchObject({ total: 2, covered: 1, missing: 1 })
+    expect(coverage.rows[0]).toMatchObject({ id: 407, status: 'covered' })
+    expect(coverage.rows[1]).toMatchObject({ id: 408, status: 'missing' })
+  })
+
+  it('merges independent snapshots before calculating coverage', () => {
+    const coverage = buildCrossCoverage(
+      [
+        { id: 407, name: 'A', bid: 1, eid: 2 },
+        { id: 408, name: 'B', bid: 3, eid: 4 },
+      ],
+      [
+        { regionId: 407, output: { createdAt: '2026-07-25 10:00:00', crossServers: [1, 2] } },
+        { regionId: 408, output: { createdAt: '2026-07-25 10:01:00', crossServers: [3, 4] } },
+      ],
+      [],
+    )
+
+    expect(coverage.summary).toMatchObject({ total: 2, covered: 2, missing: 0 })
+    expect(coverage.rows[1]).toMatchObject({ latestAt: '2026-07-25T10:01:00+08:00' })
+  })
+
+  it('adds collected union summaries to covered cross-region rows', () => {
+    const coverage = buildCrossCoverage(
+      [
+        { id: 408, name: '金星5-泰威16', bid: 1, eid: 2 },
+      ],
+      [
+        {
+          regionId: 408,
+          output: {
+            createdAt: '2026-07-25 13:31:43',
+            crossServers: [1, 2],
+            topN: 2,
+            topUnions: [
+              {
+                union_rank: 1,
+                union_name: '无极',
+                unionId: 4081,
+                serverId: 1,
+                server_text: '金星5',
+                union_fight_raw: '300',
+                union_fight_text: '300',
+                amount: 65,
+                leaderName: '奕心',
+              },
+              {
+                union_rank: 2,
+                union_name: '云游',
+                unionId: 4082,
+                serverId: 2,
+                server_text: '泰威16',
+                union_fight_raw: '200',
+                union_fight_text: '200',
+                amount: 41,
+              },
+            ],
+          },
+        },
+      ],
+      [{ id: 'a1', label: '408', regionId: 408, topN: 2, createdAt: '2026-07-25T00:00:00Z' }],
+    )
+
+    expect(coverage.rows[0]).toMatchObject({
+      id: 408,
+      status: 'covered',
+      configuredTopN: 2,
+      collectedTopN: 2,
+      topUnionCount: 2,
+      unionSummaries: [
+        {
+          rank: 1,
+          name: '无极',
+          unionId: '4081',
+          serverText: '金星5',
+          totalPower: '300',
+          memberCount: 65,
+          leaderName: '奕心',
+        },
+        {
+          rank: 2,
+          name: '云游',
+          unionId: '4082',
+          serverText: '泰威16',
+          totalPower: '200',
+          memberCount: 41,
+        },
+      ],
+    })
+  })
+
+  it('builds local alliance rankings from every collected snapshot sorted by power', () => {
+    const rows = buildLocalCrossAllianceRankings([
+      {
+        regionId: 407,
+        region: { id: 407, name: '番条13-东始-金星4' },
+        output: {
+          createdAt: '2026-07-22 00:17:11',
+          topUnions: [
+            {
+              union_rank: 1,
+              union_name: '浮生梦',
+              unionId: 4071,
+              serverId: 311154,
+              union_fight_raw: '10',
+              amount: 65,
+            },
+          ],
+        },
+      },
+      {
+        regionId: 408,
+        region: { id: 408, name: '金星5-泰威16' },
+        output: {
+          createdAt: '2026-07-25 13:31:43',
+          topUnions: [
+            {
+              union_rank: 1,
+              union_name: '无极',
+              unionId: 4081,
+              serverId: 311190,
+              union_fight_raw: '30',
+              amount: 65,
+            },
+          ],
+        },
+      },
+    ])
+
+    expect(rows.map((row) => row.regionId)).toEqual([408, 407])
+    expect(rows.map((row) => row.name)).toEqual(['无极', '浮生梦'])
+  })
+
+  it('extracts member attributes for one collected cross-region union', () => {
+    const members = buildLocalCrossAllianceMembers(
+      {
+        unions: [
+          {
+            union: { unionId: 4081, union_name: '无极' },
+            memberResults: [
+              {
+                ok: true,
+                member: {
+                  name: '酒剑仙',
+                  playerId: 1001,
+                  serverId: 311204,
+                  fight_raw: '58',
+                  realmsId: 123,
+                },
+                selectedRaw: {
+                  增伤: '19679',
+                  减伤: '19926',
+                  强疗: '15512',
+                  弱疗: '10548',
+                  强灵: '14817',
+                  弱灵: '17325',
+                },
+              },
+            ],
+          },
+        ],
+      },
+      4081,
+    )
+
+    expect(members[0]).toMatchObject({
+      id: 1001,
+      name: '酒剑仙',
+      serverId: 311204,
+      power: '58',
+      damageBuff: 19679,
+      damageReduction: 19926,
+      strongHeal: 15512,
+      weakHeal: 10548,
+      strongSpirit: 14817,
+      weakSpirit: 17325,
+    })
+  })
+
+  it('builds a local guild detail page model for one collected cross-region union', () => {
+    const detail = buildLocalCrossGuildData(
+      {
+        regionId: 408,
+        region: { id: 408, name: '金星5-泰威16' },
+        output: {
+          createdAt: '2026-07-25 13:31:43',
+          topUnions: [
+            {
+              union_rank: 1,
+              union_name: '无极',
+              unionId: 4081,
+              serverId: 311190,
+              union_fight_raw: '30',
+              amount: 1,
+              leaderName: '奕心',
+            },
+          ],
+          unions: [
+            {
+              union: { unionId: 4081, union_name: '无极' },
+              memberResults: [
+                {
+                  ok: true,
+                  member: { name: '酒剑仙', playerId: 1001, serverId: 311204, fight_raw: '58', realmsId: 123 },
+                  selectedRaw: { 增伤: '19679', 减伤: '19926' },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      4081,
+    )
+
+    expect(detail?.guild).toMatchObject({
+      id: 4081,
+      name: '无极',
+      total_power: '30',
+      region_id: 408,
+      region_name: '金星5-泰威16',
+      is_own_alliance: false,
+    })
+    expect(detail?.members[0]).toMatchObject({
+      role_name: '酒剑仙',
+      latest_power: '58',
+      damage_buff: 19679,
+      damage_reduction: 19926,
+    })
+  })
+
+  it('hides tokens when returning stored cross-server accounts to the browser', () => {
+    const account = sanitizeCrossAccount({
+      id: 'a1',
+      label: '407 号',
+      serverId: 311169,
+      playerId: 31116927267,
+      token: 'secret-token',
+      createdAt: '2026-07-25T00:00:00.000Z',
+    })
+
+    expect(account).not.toHaveProperty('token')
+    expect(account.hasToken).toBe(true)
+    expect(account.serverId).toBe(311169)
+  })
+})

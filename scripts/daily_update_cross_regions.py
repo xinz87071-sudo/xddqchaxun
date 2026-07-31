@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""复用已保存登录材料，批量刷新已有跨服 Top 妖盟数据。"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import json
+import pathlib
+import re
+import threading
+import uuid
+from typing import Any, Iterable, Sequence
+from zoneinfo import ZoneInfo
+
+from collect_cross_region import (
+    OUTPUT_DIR,
+    apply_job_result,
+    load_accounts,
+    now_iso,
+    process_failure_text,
+    run_cross_top_and_publish,
+    run_command,
+    safe_job_status,
+    save_account,
+    write_job,
+)
+from refresh_login_material_from_credentials import (
+    PRIVATE_CSV,
+    refresh_account_login_material,
+    read_private_rows,
+)
+
+
+SECRET_ASSIGN_RE = re.compile(
+    r'(?i)\b(token|password|pwd|app_pst|openid|authorization)\s*=\s*([^\s&]+)'
+)
+MAX_MESSAGE_LEN = 240
+DEFAULT_CONCURRENCY = 12
+SDK_REFRESH_CONCURRENCY = 1
+SAVE_ACCOUNT_LOCK = threading.Lock()
+SDK_REFRESH_GATE = threading.BoundedSemaphore(SDK_REFRESH_CONCURRENCY)
+LOCAL_TZ = ZoneInfo('Asia/Shanghai')
+
+
+def sanitize_message(value: object) -> str:
+    """压缩命令输出并遮蔽常见 secret=xxx 片段。"""
+    text = str(value).replace('\r', ' ').replace('\n', ' ').strip()
+    text = re.sub(r'\s+', ' ', text)
+    text = SECRET_ASSIGN_RE.sub(lambda m: f'{m.group(1)}=***', text)
+    return text[:MAX_MESSAGE_LEN]
+
+
+def is_token_expired_message(message: str) -> bool:
+    lower = message.lower()
+    return (
+        'ws 登录 ret=' in lower
+        or 'ws 登录未收到响应' in lower
+        or '登录材料文件不含有效 token' in message
+        or 'token' in lower
+        or 'authorization' in lower
+    )
+
+
+def account_region_id(account: dict[str, Any]) -> int:
+    try:
+        region_id = int(account.get('regionId') or 0)
+    except (TypeError, ValueError):
+        return 0
+    return region_id if region_id > 0 else 0
+
+
+def clean_text(value: object) -> str:
+    return '' if value is None else str(value).strip()
+
+
+def to_int(value: object) -> int | None:
+    try:
+        if value is None or value == '':
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_server_range(value: object) -> tuple[int | None, int | None]:
+    match = re.search(r'(\d{6,})\s*[-–]\s*(\d{6,})', clean_text(value))
+    if not match:
+        return None, None
+    start, end = int(match.group(1)), int(match.group(2))
+    if end < start:
+        return None, None
+    return start, end
+
+
+def clean_top_n(value: object, default: int = 3) -> int:
+    parsed = to_int(value)
+    if parsed is None:
+        return default
+    return max(1, min(20, parsed))
+
+
+def private_row_has_credentials(row: dict[str, str]) -> bool:
+    return bool(clean_text(row.get('account')) and clean_text(row.get('password')))
+
+
+def private_row_to_account(row: dict[str, str]) -> dict[str, Any]:
+    region_id = to_int(row.get('region_id')) or 0
+    account_id = clean_text(row.get('account_id')) or (f'cross-{region_id}' if region_id else '')
+    cross_server_name = clean_text(row.get('cross_server_name')) or f'跨服 {region_id}'
+    account_text = clean_text(row.get('account'))
+    server_start, server_end = parse_server_range(row.get('server_range'))
+    return {
+        'id': account_id,
+        'label': f'{region_id} {cross_server_name}{(" " + account_text) if account_text else ""}',
+        'regionId': region_id,
+        'crossServerName': cross_server_name,
+        'serverRange': clean_text(row.get('server_range')) or None,
+        'serverStart': server_start,
+        'serverEnd': server_end,
+        'topN': clean_top_n(row.get('top_n')),
+        'loginMaterialPath': clean_text(row.get('login_material_path')) or None,
+        'playerId': to_int(row.get('player_id')),
+        'tokenStatus': clean_text(row.get('token_status')) or 'pending',
+        'lastVerifiedAt': clean_text(row.get('last_verified_at')) or None,
+        'lastCollectedAt': None,
+        'lastError': None,
+        'note': clean_text(row.get('note')) or '私密 CSV 自动补入；等待刷新登录 JSON',
+        'createdAt': now_iso(),
+        'updatedAt': now_iso(),
+    }
+
+
+def load_private_credential_accounts() -> list[dict[str, Any]]:
+    accounts: list[dict[str, Any]] = []
+    try:
+        rows = read_private_rows(PRIVATE_CSV)
+    except Exception:
+        return accounts
+    for row in rows:
+        if not private_row_has_credentials(row):
+            continue
+        account = private_row_to_account(row)
+        if account.get('id') and account_region_id(account):
+            accounts.append(account)
+    return accounts
+
+
+def merge_accounts_with_private_credentials(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    existing_ids = {clean_text(account.get('id')) for account in accounts}
+    merged = [*accounts]
+    for account in load_private_credential_accounts():
+        account_id = clean_text(account.get('id'))
+        if account_id in existing_ids:
+            continue
+        existing_ids.add(account_id)
+        merged.append(account)
+    return merged
+
+
+def has_private_credentials(account: dict[str, Any]) -> bool:
+    account_id = clean_text(account.get('id'))
+    region_id = account_region_id(account)
+    try:
+        rows = read_private_rows(PRIVATE_CSV)
+    except Exception:
+        return False
+    for row in rows:
+        if not private_row_has_credentials(row):
+            continue
+        row_account_id = clean_text(row.get('account_id'))
+        if row_account_id and row_account_id == account_id:
+            return True
+        if not row_account_id and region_id and to_int(row.get('region_id')) == region_id:
+            same_region = [item for item in rows if to_int(item.get('region_id')) == region_id and private_row_has_credentials(item)]
+            return len(same_region) == 1
+    return False
+
+
+def make_result_row(account: dict[str, Any], *, status: str, message: str, started_at: str) -> dict[str, Any]:
+    return {
+        'accountId': str(account.get('id') or ''),
+        'regionId': account_region_id(account),
+        'crossServerName': str(account.get('crossServerName') or account.get('label') or ''),
+        'status': status,
+        'message': sanitize_message(message),
+        'startedAt': started_at,
+        'finishedAt': now_iso(),
+    }
+
+
+def recount(job: dict[str, Any]) -> None:
+    results = job.get('results') or []
+    job['success'] = sum(1 for row in results if row.get('status') == 'success')
+    job['failed'] = sum(1 for row in results if row.get('status') == 'failed')
+    job['skipped'] = sum(1 for row in results if row.get('status') == 'skipped')
+
+
+def write_progress(job: dict[str, Any]) -> None:
+    recount(job)
+    write_job(str(job['id']), job)
+
+
+def normalize_region_ids(values: Sequence[str] | None) -> set[int] | None:
+    if not values:
+        return None
+    region_ids: set[int] = set()
+    for value in values:
+        for part in str(value).split(','):
+            part = part.strip()
+            if not part:
+                continue
+            region_ids.add(int(part))
+    return region_ids
+
+
+def parse_timestamp(value: object) -> datetime | None:
+    text = clean_text(value)
+    if not text:
+        return None
+    normalized = text.replace('Z', '+00:00')
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+        else:
+            return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=LOCAL_TZ)
+    return parsed
+
+
+def local_date_of(value: object) -> object | None:
+    parsed = parse_timestamp(value)
+    if not parsed:
+        return None
+    return parsed.astimezone(LOCAL_TZ).date()
+
+
+def account_collected_on_local_date(account: dict[str, Any], target_date: object) -> bool:
+    return local_date_of(account.get('lastCollectedAt')) == target_date
+
+
+def filter_accounts_pending_today(accounts: Iterable[dict[str, Any]], *, now_text: object | None = None) -> list[dict[str, Any]]:
+    rows = list(accounts)
+    today = local_date_of(now_text or now_iso())
+    if today is None:
+        today = datetime.now(timezone.utc).astimezone(LOCAL_TZ).date()
+    successful_region_ids = {
+        account_region_id(account)
+        for account in rows
+        if account_region_id(account) and account_collected_on_local_date(account, today)
+    }
+    return [
+        account
+        for account in rows
+        if not account_region_id(account) or account_region_id(account) not in successful_region_ids
+    ]
+
+
+def select_accounts(
+    accounts: Iterable[dict[str, Any]],
+    *,
+    region_ids: set[int] | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    selected = [
+        account
+        for account in accounts
+        if region_ids is None or account_region_id(account) in region_ids
+    ]
+    selected.sort(key=lambda account: (account_region_id(account), str(account.get('id') or '')))
+    if limit is not None and limit >= 0:
+        return selected[:limit]
+    return selected
+
+
+def failure_message(stdout: bytes | None, stderr: bytes | None) -> str:
+    message = process_failure_text(stdout, stderr)
+    return sanitize_message(message or '跨服 Top 采集失败')
+
+
+def save_account_threadsafe(account: dict[str, Any]) -> None:
+    with SAVE_ACCOUNT_LOCK:
+        save_account(account)
+
+
+def run_existing_login_once(
+    account: dict[str, Any],
+    login_path: str,
+    *,
+    started_at: str,
+    stage_label: str,
+) -> tuple[bool, str]:
+    try:
+        proc = run_cross_top_and_publish(
+            account,
+            login_path,
+            f'daily-{account_region_id(account)}-{stage_label}-{started_at}',
+            command_runner=run_command,
+            output_root=OUTPUT_DIR,
+        )
+    except Exception as exc:
+        return False, sanitize_message(exc)
+    if proc.returncode != 0:
+        return False, failure_message(proc.stdout, proc.stderr)
+    return True, '跨服 Top 更新完成'
+
+
+def apply_refreshed_login_result(account: dict[str, Any], refresh_result: dict[str, Any]) -> dict[str, Any]:
+    updated = dict(account)
+    login_path = str(refresh_result.get('loginMaterialPath') or '').strip()
+    if login_path:
+        updated['loginMaterialPath'] = login_path
+    for key in ('serverId', 'playerId'):
+        if refresh_result.get(key) not in (None, ''):
+            updated[key] = refresh_result[key]
+    updated['updatedAt'] = now_iso()
+    return updated
+
+
+def refresh_login_material_for_daily(account: dict[str, Any]) -> dict[str, Any]:
+    account_id = str(account.get('id') or '').strip()
+    if not account_id:
+        return {'ok': False, 'error': '账号缺少 accountId'}
+    # SDK 登录会触发渠道风控，所有刷新必须单通道执行；同时保护运行态账号 JSON 与私密 CSV。
+    with SDK_REFRESH_GATE:
+        with SAVE_ACCOUNT_LOCK:
+            return refresh_account_login_material(
+                account_id,
+                job_id=f'daily-refresh-{account_region_id(account)}-{uuid.uuid4().hex[:8]}',
+                allow_mumu_context=False,
+            )
+
+
+def run_one_account(account: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
+    started_at = now_iso()
+    region_id = account_region_id(account)
+    if not region_id:
+        return make_result_row(account, status='skipped', message='账号缺少 regionId', started_at=started_at)
+
+    login_path = str(account.get('loginMaterialPath') or '').strip()
+    if not login_path:
+        if not has_private_credentials(account):
+            return make_result_row(
+                account,
+                status='skipped',
+                message='账号缺少登录材料路径，且未保存账号密码',
+                started_at=started_at,
+            )
+        refresh_result = refresh_login_material_for_daily(account)
+        if not refresh_result.get('ok'):
+            refresh_error = sanitize_message(refresh_result.get('error') or refresh_result.get('message') or '自动刷新登录 JSON 失败')
+            save_account_threadsafe(
+                apply_job_result(
+                    account,
+                    ok=False,
+                    error=f'账号缺少登录材料路径，自动刷新失败：{refresh_error}',
+                    expired=False,
+                )
+            )
+            return make_result_row(
+                account,
+                status='failed',
+                message=f'账号缺少登录材料路径，自动刷新失败：{refresh_error}',
+                started_at=started_at,
+            )
+        refreshed_account = apply_refreshed_login_result(account, refresh_result)
+        refreshed_login_path = str(refreshed_account.get('loginMaterialPath') or '').strip()
+        if not refreshed_login_path:
+            refresh_error = '自动刷新成功但没有返回登录 JSON 路径'
+            save_account_threadsafe(apply_job_result(account, ok=False, error=refresh_error, expired=True))
+            return make_result_row(account, status='failed', message=refresh_error, started_at=started_at)
+        login_path = refreshed_login_path
+        account = refreshed_account
+
+    if not pathlib.Path(login_path).exists():
+        message = f'登录材料文件不存在：{login_path}'
+        save_account_threadsafe(apply_job_result(account, ok=False, error=sanitize_message(message), expired=False))
+        return make_result_row(account, status='failed', message=message, started_at=started_at)
+
+    region_output_dir = OUTPUT_DIR / 'cross_regions' / str(region_id)
+    if dry_run:
+        return make_result_row(
+            account,
+            status='skipped',
+            message=f'dry-run：将使用 {login_path} 更新 {region_output_dir}',
+            started_at=started_at,
+        )
+
+    ok, message = run_existing_login_once(account, login_path, started_at=started_at, stage_label='existing')
+    if not ok:
+        expired = is_token_expired_message(message)
+        if expired:
+            refresh_result = refresh_login_material_for_daily(account)
+            if refresh_result.get('ok'):
+                refreshed_account = apply_refreshed_login_result(account, refresh_result)
+                refreshed_login_path = str(refreshed_account.get('loginMaterialPath') or '').strip()
+                if not refreshed_login_path:
+                    refresh_error = '自动刷新成功但没有返回登录 JSON 路径'
+                    save_account_threadsafe(apply_job_result(account, ok=False, error=refresh_error, expired=True))
+                    return make_result_row(account, status='failed', message=refresh_error, started_at=started_at)
+                ok, retry_message = run_existing_login_once(
+                    refreshed_account,
+                    refreshed_login_path,
+                    started_at=started_at,
+                    stage_label='refreshed',
+                )
+                if ok:
+                    save_account_threadsafe(apply_job_result(refreshed_account, ok=True, login_path=refreshed_login_path))
+                    return make_result_row(
+                        refreshed_account,
+                        status='success',
+                        message='已刷新登录 JSON 后完成跨服 Top 更新',
+                        started_at=started_at,
+                    )
+                save_account_threadsafe(
+                    apply_job_result(
+                        refreshed_account,
+                        ok=False,
+                        error=retry_message,
+                        expired=is_token_expired_message(retry_message),
+                    )
+                )
+                return make_result_row(
+                    refreshed_account,
+                    status='failed',
+                    message=f'登录 JSON 已刷新，但采集仍失败：{retry_message}',
+                    started_at=started_at,
+                )
+            refresh_error = sanitize_message(refresh_result.get('error') or refresh_result.get('message') or '自动刷新登录 JSON 失败')
+            save_account_threadsafe(
+                apply_job_result(
+                    account,
+                    ok=False,
+                    error=f'登录材料过期，自动刷新失败：{refresh_error}',
+                    expired=True,
+                )
+            )
+            return make_result_row(
+                account,
+                status='failed',
+                message=f'登录材料过期，自动刷新失败：{refresh_error}',
+                started_at=started_at,
+            )
+        save_account_threadsafe(
+            apply_job_result(
+                account,
+                ok=False,
+                error=message,
+                expired=False,
+            )
+        )
+        return make_result_row(account, status='failed', message=message, started_at=started_at)
+
+    save_account_threadsafe(apply_job_result(account, ok=True, login_path=login_path))
+    return make_result_row(account, status='success', message='跨服 Top 更新完成', started_at=started_at)
+
+
+def normalized_concurrency(value: int | None, total: int) -> int:
+    if total <= 0:
+        return 1
+    try:
+        parsed = int(value or DEFAULT_CONCURRENCY)
+    except (TypeError, ValueError):
+        parsed = DEFAULT_CONCURRENCY
+    return max(1, min(parsed, total))
+
+
+def run_daily_update(
+    job_id: str = '',
+    *,
+    region_ids: set[int] | None = None,
+    limit: int | None = None,
+    dry_run: bool = False,
+    concurrency: int = DEFAULT_CONCURRENCY,
+    only_pending_today: bool = False,
+) -> dict[str, Any]:
+    job_id = job_id or str(uuid.uuid4())
+    merged_accounts = merge_accounts_with_private_credentials(load_accounts())
+    if only_pending_today:
+        merged_accounts = filter_accounts_pending_today(merged_accounts)
+    accounts = select_accounts(
+        merged_accounts,
+        region_ids=region_ids,
+        limit=limit,
+    )
+    mode = 'only-pending-today' if only_pending_today else 'all-existing'
+    target_label = '今日未成功跨服' if only_pending_today else '已有跨服'
+    job: dict[str, Any] = {
+        'id': job_id,
+        'type': 'daily-update',
+        'mode': mode,
+        'status': 'running',
+        'createdAt': now_iso(),
+        'finishedAt': None,
+        'message': f'准备批量更新{target_label}',
+        'total': len(accounts),
+        'concurrency': normalized_concurrency(concurrency, len(accounts)),
+        'success': 0,
+        'failed': 0,
+        'skipped': 0,
+        'results': [],
+    }
+    write_progress(job)
+
+    results: list[dict[str, Any] | None] = [None] * len(accounts)
+    completed = 0
+    worker_count = int(job['concurrency'])
+    if accounts:
+        job['message'] = f'正在并发更新{target_label}：0/{len(accounts)}，并发 {worker_count}'
+        write_progress(job)
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        future_to_index = {
+            executor.submit(run_one_account, account, dry_run=dry_run): index
+            for index, account in enumerate(accounts)
+        }
+        for future in as_completed(future_to_index):
+            index = future_to_index[future]
+            account = accounts[index]
+            try:
+                result = future.result()
+            except Exception as exc:
+                result = make_result_row(
+                    account,
+                    status='failed',
+                    message=f'{type(exc).__name__}: {exc}',
+                    started_at=now_iso(),
+                )
+            results[index] = result
+            completed += 1
+            job['results'] = [row for row in results if row is not None]
+            job['message'] = f'正在并发更新{target_label}：{completed}/{len(accounts)}，并发 {worker_count}'
+            write_progress(job)
+
+    job['results'] = [row for row in results if row is not None]
+
+    recount(job)
+    job['finishedAt'] = now_iso()
+    if job['failed']:
+        job['status'] = 'failed'
+        job['message'] = f'更新完成：成功 {job["success"]}，失败 {job["failed"]}，跳过 {job["skipped"]}'
+    elif job['total'] == 0:
+        job['status'] = 'success'
+        job['message'] = f'没有找到可更新的{target_label}'
+    else:
+        job['status'] = 'success'
+        job['message'] = f'更新完成：成功 {job["success"]}，跳过 {job["skipped"]}'
+    write_progress(job)
+    return job
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='Daily update collected cross regions from saved login materials')
+    parser.add_argument('--job-id', default='')
+    parser.add_argument('--region-id', action='append', default=[], help='只更新指定 regionId；可重复或逗号分隔')
+    parser.add_argument('--limit', type=int, default=None)
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--concurrency', type=int, default=DEFAULT_CONCURRENCY, help='并发更新跨服数量，默认 12；SDK 刷新固定串行')
+    parser.add_argument('--only-pending-today', action='store_true', help='只更新按本地日期今天还没有成功采集过的跨服')
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        region_ids = normalize_region_ids(args.region_id)
+        job = run_daily_update(
+            args.job_id,
+            region_ids=region_ids,
+            limit=args.limit,
+            dry_run=args.dry_run,
+            concurrency=args.concurrency,
+            only_pending_today=args.only_pending_today,
+        )
+        print(safe_job_status(job))
+        return 0 if job['status'] == 'success' else 1
+    except Exception as exc:
+        job_id = args.job_id or str(uuid.uuid4())
+        job = {
+            'id': job_id,
+            'type': 'daily-update',
+            'status': 'failed',
+            'createdAt': now_iso(),
+            'finishedAt': now_iso(),
+            'message': sanitize_message(exc),
+            'total': 0,
+            'success': 0,
+            'failed': 1,
+            'skipped': 0,
+            'results': [],
+        }
+        write_job(job_id, job)
+        print(safe_job_status(job))
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,0 +1,119 @@
+import unittest
+import asyncio
+
+from direct_cross_top_unions_ws import (
+    collect_member_attrs_with_worker_pool,
+    member_attr_completion_error,
+    request_member_attr_with_retries,
+)
+
+
+class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_member_attr_completion_error_reports_partial_union_attrs(self):
+        artifact = {
+            'unions': [
+                {
+                    'union': {'union_rank': 1, 'union_name': '无极'},
+                    'memberCount': 3,
+                    'okCount': 2,
+                    'memberResults': [
+                        {'ok': True},
+                        {'ok': False, 'error': 'ConnectionClosedError: no close frame received or sent'},
+                        {'ok': True},
+                    ],
+                },
+            ],
+            'memberCount': 3,
+            'okCount': 2,
+        }
+
+        message = member_attr_completion_error(artifact)
+
+        self.assertIn('成员属性不完整', message)
+        self.assertIn('无极', message)
+        self.assertIn('2/3', message)
+        self.assertIn('ConnectionClosedError', message)
+
+    async def test_member_attr_request_retries_once_after_timeout(self):
+        attempts = []
+
+        async def fake_requester(ws, login_player_id, member, timeout, raw_frames):
+            attempts.append(member['playerId'])
+            if len(attempts) == 1:
+                return None, 'timeout seen=[]'
+            return {'ret': 0, 'playerDetailDataMsg': {}}, ''
+
+        rsp, err, used_attempts = await request_member_attr_with_retries(
+            None,
+            123,
+            {'playerId': 456, 'serverId': 789},
+            10,
+            [],
+            retries=1,
+            retry_sleep=0,
+            requester=fake_requester,
+        )
+
+        self.assertEqual(used_attempts, 2)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(rsp, {'ret': 0, 'playerDetailDataMsg': {}})
+        self.assertEqual(err, '')
+
+    async def test_member_attr_request_does_not_retry_success(self):
+        attempts = []
+
+        async def fake_requester(ws, login_player_id, member, timeout, raw_frames):
+            attempts.append(member['playerId'])
+            return {'ret': 0, 'playerDetailDataMsg': {}}, ''
+
+        rsp, err, used_attempts = await request_member_attr_with_retries(
+            None,
+            123,
+            {'playerId': 456, 'serverId': 789},
+            10,
+            [],
+            retries=1,
+            retry_sleep=0,
+            requester=fake_requester,
+        )
+
+        self.assertEqual(used_attempts, 1)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(rsp, {'ret': 0, 'playerDetailDataMsg': {}})
+        self.assertEqual(err, '')
+
+    async def test_worker_pool_limits_concurrency_to_three_and_preserves_order(self):
+        active = 0
+        max_active = 0
+        lock = asyncio.Lock()
+
+        async def fake_requester(member):
+            nonlocal active, max_active
+            async with lock:
+                active += 1
+                max_active = max(max_active, active)
+            await asyncio.sleep(0.02)
+            async with lock:
+                active -= 1
+            return {'ret': 0, 'playerDetailDataMsg': {}}, '', 1
+
+        requesters = [fake_requester, fake_requester, fake_requester]
+        members = [
+            {'name': f'成员{i}', 'playerId': i, 'serverId': 100 + i}
+            for i in range(1, 8)
+        ]
+
+        rows = await collect_member_attrs_with_worker_pool(
+            members,
+            {},
+            requesters=requesters,
+            sleep=0,
+        )
+
+        self.assertEqual(max_active, 3)
+        self.assertEqual([row['member']['playerId'] for row in rows], list(range(1, 8)))
+        self.assertTrue(all(row['ok'] for row in rows))
+
+
+if __name__ == '__main__':
+    unittest.main()
