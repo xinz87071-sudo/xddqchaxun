@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { resolveRankingAccess } from './rankingAccess.ts'
 
 describe('ranking access', () => {
-  it('limits guests and regular users to the unfiltered alliance top 20', () => {
+  it('limits guests and regular users to the unfiltered alliance top 10', () => {
     for (const role of [null, 'user'] as const) {
       expect(resolveRankingAccess(role, 'alliance_power', '联盟标签')).toEqual({
         allowed: true,
         premium: false,
-        limit: 20,
+        limit: 10,
         limited: true,
         allianceTag: 'all',
       })

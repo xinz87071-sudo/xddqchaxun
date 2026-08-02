@@ -44,7 +44,7 @@ export default function App() {
       <AuthProvider>
         <Layout>
           <Routes>
-            <Route path="/"><RequireAuth><HomePage /></RequireAuth></Route>
+            <Route path="/"><HomePage /></Route>
             <Route path="/login"><LoginPage /></Route>
             <Route path="/register"><RegisterPage /></Route>
             <Route path="/rankings"><RankingsPage /></Route>

@@ -1914,7 +1914,7 @@ function localDataPlugin(): Plugin {
             if (!access.allowed) {
               return sendJson(res, 403, {
                 error: 'membership_required',
-                message: '非会员仅可查看妖盟战力榜前 20 名',
+                message: '非会员仅可查看妖盟战力榜前 10 名',
               })
             }
             const selectedAllianceTag = access.allianceTag
@@ -2008,21 +2008,6 @@ function localDataPlugin(): Plugin {
             })
           }
 
-          if (!authUser) {
-            return sendJson(res, 401, {
-              ok: false,
-              error: 'authentication_required',
-              message: '请登录后访问',
-            })
-          }
-          if (pathname.startsWith('/local-admin') && authUser.role !== 'admin') {
-            return sendJson(res, 403, {
-              ok: false,
-              error: 'admin_required',
-              message: '需要管理员权限',
-            })
-          }
-
           if (req.method === 'GET' && pathname === '/local-data/status') {
             const [guildData, snapshots, regions, accounts, crossTop] = await Promise.all([
               loadLocalGuildData(),
@@ -2035,12 +2020,18 @@ function localDataPlugin(): Plugin {
             const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB)
             return sendJson(res, 200, {
               ok: true,
-              guild: {
+              guild: authUser ? {
                 id: guildData.guild.id,
                 name: guildData.guild.name,
                 memberCount: guildData.members.length,
                 totalPower: guildData.guild.total_power,
                 lastUpdated: guildData.guild.last_update_at,
+              } : {
+                id: 0,
+                name: '',
+                memberCount: 0,
+                totalPower: '0',
+                lastUpdated: '',
               },
               crossTop: {
                 createdAt: crossTop.createdAt || null,
@@ -2051,7 +2042,22 @@ function localDataPlugin(): Plugin {
               },
               coverage: coverage.summary,
               catalog,
-              accountCount: accounts.length,
+              accountCount: authUser?.role === 'admin' ? accounts.length : 0,
+            })
+          }
+
+          if (!authUser) {
+            return sendJson(res, 401, {
+              ok: false,
+              error: 'authentication_required',
+              message: '请登录后访问',
+            })
+          }
+          if (pathname.startsWith('/local-admin') && authUser.role !== 'admin') {
+            return sendJson(res, 403, {
+              ok: false,
+              error: 'admin_required',
+              message: '需要管理员权限',
             })
           }
 
@@ -3343,7 +3349,14 @@ export default defineConfig({
   cacheDir: path.join(RUNTIME_ROOT, 'cache', 'vite'),
   optimizeDeps: {
     noDiscovery: true,
-    include: [],
+    include: [
+      'recharts',
+      'react-dom/client',
+      'use-sync-external-store/shim',
+      'use-sync-external-store/shim/with-selector',
+      'wouter',
+      'wouter/use-browser-location',
+    ],
   },
   plugins: [react(), securityPlugin(), localDataPlugin(), apiProxyPlugin()],
   server: {

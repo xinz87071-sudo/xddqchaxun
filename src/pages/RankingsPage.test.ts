@@ -15,9 +15,9 @@ describe('RankingsPage', () => {
     expect(source).toContain("params.set('alliance', next.allianceTag)")
   })
 
-  it('limits non-members to the alliance power top 20 without filter bypasses', () => {
+  it('limits non-members to the alliance power top 10 without filter bypasses', () => {
     expect(source).toContain("premiumAllowed ? RANKING_TABS : RANKING_TABS.slice(0, 1)")
-    expect(source).toContain('非会员可查看妖盟战力榜前 20 名')
+    expect(source).toContain('非会员可查看妖盟战力榜前 10 名')
     expect(source).toContain('{premiumAllowed && <div className="ranking-controls"')
   })
 })

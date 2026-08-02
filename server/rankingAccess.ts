@@ -11,7 +11,7 @@ export function resolveRankingAccess(
   return {
     allowed: premium || board === 'alliance_power',
     premium,
-    limit: premium ? 100 : 20,
+    limit: premium ? 100 : 10,
     limited: !premium,
     allianceTag: premium ? allianceTag || 'all' : 'all',
   }

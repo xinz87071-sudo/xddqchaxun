@@ -140,7 +140,7 @@ export function RankingsPage() {
       <h1 className="page-title">排行榜</h1>
       {limited && (
         <div className="ranking-access-note">
-          非会员可查看妖盟战力榜前 20 名。
+          非会员可查看妖盟战力榜前 10 名。
           {!user && <Link to="/login">登录</Link>}
         </div>
       )}

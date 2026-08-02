@@ -21,7 +21,7 @@ function nicePowerStep(value: number) {
   return niceFraction * exponent
 }
 
-export function buildPowerAxisDomain(points: MemberChartPoint[]): [number, number] {
+export function buildPowerAxisDomain(points: Array<{ power: number }>): [number, number] {
   const values = points.map((point) => point.power).filter(Number.isFinite)
   if (!values.length) return [0, 1]
 

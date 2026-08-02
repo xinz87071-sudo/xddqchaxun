@@ -29,6 +29,7 @@ import type {
   SupremePrediction,
 } from '../api/types'
 import { MemberDetailDrawer } from '../components/MemberDetailDrawer'
+import { buildPowerAxisDomain } from '../components/memberDetailData'
 import { MemberTable } from '../components/MemberTable'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
@@ -48,6 +49,7 @@ import {
   isLocalGuildRouteId,
 } from '../localData/client'
 import { formatDate, formatNumber, formatPower } from '../utils/format'
+import { buildGuildPowerChartData, formatGuildPowerAxis } from './guildPowerChart'
 import { resolveGuildViewCapabilities } from './guildViewCapabilities'
 
 type Tab = 'active' | 'departed'
@@ -228,18 +230,8 @@ export function GuildPage() {
     }
   }, [selected, memberHistoryDays, isLocalCrossGuild, isLocalGuild, localCrossRegionId, unionId])
 
-  const chartData = useMemo(
-    () =>
-      [...history]
-        .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at))
-        .map((r) => ({
-          t: formatDate(r.recorded_at),
-          p: Number(r.total_power),
-          raw: r.total_power,
-          members: r.member_count,
-        })),
-    [history],
-  )
+  const chartData = useMemo(() => buildGuildPowerChartData(history), [history])
+  const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
 
   async function onExport(g: 'self' | 'region32' | 'region64') {
     if (isLocalGuild) {
@@ -495,7 +487,11 @@ export function GuildPage() {
           <div className="chart-box">
             {chartData.length ? (
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} accessibilityLayer={false}>
+                <AreaChart
+                  data={chartData}
+                  margin={{ top: 12, right: 12, bottom: 0, left: 0 }}
+                  accessibilityLayer={false}
+                >
                   <defs>
                     <linearGradient id="pwr" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#6c8cff" stopOpacity={0.45} />
@@ -507,8 +503,13 @@ export function GuildPage() {
                   <YAxis
                     stroke="var(--fg-tertiary)"
                     fontSize={11}
-                    tickFormatter={(v) => formatPower(String(Math.round(Number(v))))}
-                    width={72}
+                    axisLine={false}
+                    tickLine={false}
+                    domain={powerAxisDomain}
+                    tickCount={5}
+                    allowDataOverflow
+                    tickFormatter={(value) => formatGuildPowerAxis(Number(value))}
+                    width={82}
                   />
                   <Tooltip
                     contentStyle={{
@@ -523,7 +524,7 @@ export function GuildPage() {
                   />
                   <Area
                     type="monotone"
-                    dataKey="p"
+                    dataKey="power"
                     stroke="#6c8cff"
                     fill="url(#pwr)"
                     strokeWidth={2}
