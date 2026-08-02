@@ -1,0 +1,24 @@
+[Unit]
+Description=Wendingtai web and API service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wendingtai
+Group=wendingtai
+WorkingDirectory=/srv/wendingtai
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/wendingtai/wendingtai.env
+ExecStart=/usr/bin/npm exec vite -- --host 127.0.0.1 --port 5199 --strictPort
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/wendingtai/runtime
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

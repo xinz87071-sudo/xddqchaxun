@@ -1,0 +1,1097 @@
+#!/usr/bin/env python3
+"""Refresh known unions through a pool of existing game sessions."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import datetime as dt
+import importlib.util
+import json
+import pathlib
+import shutil
+import sqlite3
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+SECRETS_DIR = ROOT / "secrets"
+DEFAULT_ACCOUNTS = SECRETS_DIR / "cross_accounts.local.json"
+DEFAULT_INDEX = ROOT / "outputs" / "reference_union_index" / "reference_union_index_latest.json"
+DEFAULT_OUTPUT_DIR = ROOT / "outputs" / "full_union_pool"
+DEFAULT_POOL_CONFIG = ROOT / "config" / "full_union_account_pool.json"
+DEFAULT_HISTORY_DB = ROOT / "data" / "xddq_history.sqlite3"
+DEFAULT_MANAGEMENT_DB = ROOT / "data" / "site_auth.sqlite3"
+COLLECTION_JOBS_DIR = ROOT / "outputs" / "collection_jobs"
+
+
+def load_module(name: str, path: pathlib.Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load module: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+base = load_module("full_union_pool_base", SCRIPT_DIR / "direct_union_detail_ws.py")
+cross = load_module("full_union_pool_cross", SCRIPT_DIR / "direct_cross_top_unions_ws.py")
+refresh_login = load_module(
+    "full_union_pool_refresh", SCRIPT_DIR / "refresh_login_material_from_credentials.py"
+)
+history_db = load_module("full_union_pool_history", SCRIPT_DIR / "history_db.py")
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+
+
+def read_json(path: pathlib.Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def write_json(path: pathlib.Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def write_job(job_id: str, value: dict[str, Any]) -> None:
+    if job_id:
+        write_json(COLLECTION_JOBS_DIR / f"{job_id}.json", value)
+
+
+def to_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def server_id_from_union_id(value: Any) -> int:
+    text = str(value or "").strip()
+    return int(text[:6]) if text.isdigit() and len(text) >= 6 else 0
+
+
+def resolve_login_path(account: dict[str, Any]) -> pathlib.Path | None:
+    raw = str(account.get("loginMaterialPath") or "").strip()
+    if raw:
+        path = pathlib.Path(raw)
+        if not path.is_absolute():
+            path = ROOT / path
+        if path.is_file():
+            return path
+    region_id = to_int(account.get("regionId"))
+    if not region_id:
+        return None
+    candidates = sorted(
+        (SECRETS_DIR / "login_materials").glob(f"{region_id}-*.secrets.json"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
+@dataclass
+class Candidate:
+    account_id: str
+    region_id: int
+    login_path: pathlib.Path
+    player_id: int
+    ws_url: str
+    token: str
+    modified_at: float
+
+
+@dataclass
+class Session:
+    candidate: Candidate
+    websocket: Any
+
+
+def candidate_from_login_path(
+    account_id: str, region_id: int, login_path: pathlib.Path
+) -> Candidate:
+    material = base.load_login_material(login_path)
+    player_id = int(material.get("playerId") or 0)
+    ws_url = str(material.get("wsAddress") or "").strip()
+    token = str(material.get("token") or "").strip()
+    if not player_id or not ws_url or not token:
+        raise RuntimeError("refreshed login material is incomplete")
+    return Candidate(
+        account_id=account_id,
+        region_id=region_id,
+        login_path=login_path,
+        player_id=player_id,
+        ws_url=ws_url,
+        token=token,
+        modified_at=login_path.stat().st_mtime,
+    )
+
+
+def load_candidates(accounts_path: pathlib.Path) -> list[Candidate]:
+    accounts = read_json(accounts_path)
+    if not isinstance(accounts, list):
+        raise RuntimeError("cross_accounts.local.json must be an array")
+    candidates: list[Candidate] = []
+    seen_players: set[int] = set()
+    for account in accounts:
+        if not isinstance(account, dict):
+            continue
+        account_id = str(account.get("id") or "").strip()
+        login_path = resolve_login_path(account)
+        if not account_id or login_path is None:
+            continue
+        try:
+            candidate = candidate_from_login_path(
+                account_id, to_int(account.get("regionId")), login_path
+            )
+        except Exception:
+            continue
+        if candidate.player_id in seen_players:
+            continue
+        seen_players.add(candidate.player_id)
+        candidates.append(candidate)
+    candidates.sort(key=lambda item: (-item.modified_at, item.account_id))
+    return candidates
+
+
+def apply_pool_order(
+    candidates: list[Candidate], pool_config_path: pathlib.Path
+) -> tuple[list[Candidate], int | None]:
+    if not pool_config_path.is_file():
+        return candidates, None
+    try:
+        config = read_json(pool_config_path)
+        configured = config.get("accounts") or []
+        account_ids = [
+            str(item.get("account_id") or "").strip()
+            for item in configured
+            if isinstance(item, dict) and str(item.get("account_id") or "").strip()
+        ]
+        order = {account_id: index for index, account_id in enumerate(account_ids)}
+        candidates.sort(
+            key=lambda item: (
+                0 if item.account_id in order else 1,
+                order.get(item.account_id, 999999),
+                -item.modified_at,
+            )
+        )
+        configured_size = to_int(config.get("poolSize")) or len(account_ids)
+        return candidates, configured_size or None
+    except Exception as exc:
+        print(f"[pool] ignored invalid pool config: {type(exc).__name__}: {exc}")
+        return candidates, None
+
+
+def write_pool_config(path: pathlib.Path, sessions: list[Session]) -> None:
+    write_json(
+        path,
+        {
+            "version": 1,
+            "updatedAt": now_iso(),
+            "poolSize": len(sessions),
+            "accounts": [
+                {
+                    "slot": index + 1,
+                    "account_id": session.candidate.account_id,
+                    "region_id": session.candidate.region_id,
+                }
+                for index, session in enumerate(sessions)
+            ],
+        },
+    )
+
+
+def load_excluded_union_ids(db_path: pathlib.Path | None) -> set[str]:
+    if db_path is None or not db_path.is_file():
+        return set()
+    try:
+        with sqlite3.connect(db_path) as conn:
+            return {
+                str(row[0])
+                for row in conn.execute(
+                    "select union_id from site_managed_alliances where status = 'excluded'"
+                ).fetchall()
+            }
+    except sqlite3.Error:
+        return set()
+
+
+def load_union_rows(
+    index_path: pathlib.Path,
+    limit: int = 0,
+    management_db: pathlib.Path | None = DEFAULT_MANAGEMENT_DB,
+) -> list[dict[str, Any]]:
+    artifact = read_json(index_path)
+    unions = artifact.get("unions") if isinstance(artifact, dict) else None
+    if not isinstance(unions, list):
+        raise RuntimeError("union index does not contain a unions array")
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    excluded = load_excluded_union_ids(management_db)
+    for item in unions:
+        if not isinstance(item, dict):
+            continue
+        union_id = to_int(item.get("union_id"))
+        if not union_id or union_id in seen or str(union_id) in excluded:
+            continue
+        seen.add(union_id)
+        rows.append(dict(item, union_id=str(union_id)))
+    rows.sort(key=lambda item: to_int(item.get("union_id")))
+    return rows[:limit] if limit > 0 else rows
+
+
+def load_resume_success(path: pathlib.Path | None) -> dict[str, dict[str, Any]]:
+    if path is None:
+        return {}
+    artifact = read_json(path)
+    results = artifact.get("results") if isinstance(artifact, dict) else None
+    if not isinstance(results, list):
+        raise RuntimeError("resume JSON does not contain a results array")
+    successful: dict[str, dict[str, Any]] = {}
+    for item in results:
+        if not isinstance(item, dict) or item.get("status") != "success":
+            continue
+        union_id = str(item.get("union_id") or "").strip()
+        if not union_id:
+            continue
+        normalized = dict(item)
+        normalized["server_id"] = server_id_from_union_id(union_id)
+        normalized.setdefault("query_method", "union_list_exact")
+        successful[union_id] = normalized
+    return successful
+
+
+def load_successful_today(
+    path: pathlib.Path | None, today: str
+) -> dict[str, dict[str, Any]]:
+    if path is None or not path.is_file():
+        return {}
+    artifact = read_json(path)
+    results = artifact.get("results") if isinstance(artifact, dict) else None
+    if not isinstance(results, list):
+        return {}
+    successful: dict[str, dict[str, Any]] = {}
+    for item in results:
+        if (
+            not isinstance(item, dict)
+            or item.get("status") != "success"
+            or item.get("stale") is True
+            or str(item.get("queried_at") or "")[:10] != today
+        ):
+            continue
+        union_id = str(item.get("union_id") or "").strip()
+        if union_id:
+            successful[union_id] = dict(item)
+    return successful
+
+
+async def open_session(candidate: Candidate, timeout: float) -> Session:
+    import websockets
+
+    websocket = await websockets.connect(
+        candidate.ws_url,
+        max_size=None,
+        ping_interval=None,
+        open_timeout=timeout,
+        close_timeout=3,
+    )
+    try:
+        await websocket.send(
+            base.build_packet(
+                base.S_PLAYER_LOGIN,
+                candidate.player_id,
+                base.payload_login(candidate.token, "zh_cn", 0),
+            )
+        )
+        msg_id, payload, seen = await base.recv_until(
+            websocket, [base.R_PLAYER_LOGIN], timeout, []
+        )
+        if msg_id != base.R_PLAYER_LOGIN or payload is None:
+            raise RuntimeError(f"login response missing; seen={seen}")
+        response = base.decode_rsp_login(payload)
+        if response.get("ret") != 0:
+            raise RuntimeError(f"login ret={response.get('ret')}")
+        return Session(candidate=candidate, websocket=websocket)
+    except Exception:
+        await websocket.close()
+        raise
+
+
+class RefreshCoordinator:
+    def __init__(self, enabled: bool, timeout: float) -> None:
+        self.enabled = enabled
+        self.timeout = timeout
+        self.lock = asyncio.Lock()
+
+    async def refresh(self, candidate: Candidate) -> tuple[Session | None, str]:
+        if not self.enabled:
+            return None, "automatic login JSON refresh is disabled"
+        async with self.lock:
+            print(
+                f"[refresh] account={candidate.account_id} refreshing login JSON serially",
+                flush=True,
+            )
+            try:
+                result = await asyncio.to_thread(
+                    refresh_login.refresh_account_login_material,
+                    candidate.account_id,
+                    timeout=self.timeout,
+                    job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
+                )
+            except Exception as exc:
+                return None, f"{type(exc).__name__}: {exc}"
+            if not result.get("ok"):
+                return None, str(result.get("error") or "login JSON refresh failed")
+            login_path = pathlib.Path(str(result.get("loginMaterialPath") or ""))
+            if not login_path.is_absolute():
+                login_path = ROOT / login_path
+            try:
+                refreshed = candidate_from_login_path(
+                    candidate.account_id,
+                    to_int(result.get("regionId"), candidate.region_id),
+                    login_path,
+                )
+                session = await open_session(refreshed, self.timeout)
+            except Exception as exc:
+                return None, f"refreshed JSON validation failed: {type(exc).__name__}: {exc}"
+            print(
+                f"[refresh] account={candidate.account_id} login JSON refreshed",
+                flush=True,
+            )
+            return session, ""
+
+
+async def select_pool(
+    candidates: list[Candidate],
+    pool_size: int,
+    validation_concurrency: int,
+    timeout: float,
+    refresh_coordinator: RefreshCoordinator,
+) -> tuple[list[Session], list[dict[str, str]]]:
+    selected: list[Session] = []
+    rejected: list[dict[str, str]] = []
+    semaphore = asyncio.Semaphore(max(1, validation_concurrency))
+
+    async def validate(candidate: Candidate) -> tuple[Candidate, Session | None, str]:
+        async with semaphore:
+            try:
+                return candidate, await open_session(candidate, timeout), ""
+            except Exception as exc:
+                return candidate, None, f"{type(exc).__name__}: {exc}"
+
+    batch_size = max(pool_size, validation_concurrency)
+    for start in range(0, len(candidates), batch_size):
+        batch = candidates[start : start + batch_size]
+        results = await asyncio.gather(*(validate(candidate) for candidate in batch))
+        refresh_queue: list[tuple[Candidate, str]] = []
+        for candidate, session, error in results:
+            if session is not None and len(selected) < pool_size:
+                selected.append(session)
+                print(
+                    f"[pool] accepted account={candidate.account_id} "
+                    f"region={candidate.region_id} ({len(selected)}/{pool_size})"
+                )
+            elif session is not None:
+                await session.websocket.close()
+            else:
+                print(f"[pool] rejected account={candidate.account_id}: {error}")
+                refresh_queue.append((candidate, error))
+        for candidate, validation_error in refresh_queue:
+            if len(selected) >= pool_size:
+                rejected.append(
+                    {"account_id": candidate.account_id, "error": validation_error}
+                )
+                continue
+            refreshed_session, refresh_error = await refresh_coordinator.refresh(candidate)
+            if refreshed_session is not None:
+                selected.append(refreshed_session)
+                print(
+                    f"[pool] accepted refreshed account={candidate.account_id} "
+                    f"region={candidate.region_id} ({len(selected)}/{pool_size})"
+                )
+            else:
+                rejected.append(
+                    {
+                        "account_id": candidate.account_id,
+                        "error": f"{validation_error}; refresh={refresh_error}",
+                    }
+                )
+                print(
+                    f"[refresh] account={candidate.account_id} failed: {refresh_error}",
+                    flush=True,
+                )
+        if len(selected) >= pool_size:
+            break
+    return selected, rejected
+
+
+def assign_rows(
+    rows: list[dict[str, Any]], sessions: list[Session]
+) -> list[list[dict[str, Any]]]:
+    assignments: list[list[dict[str, Any]]] = [[] for _ in sessions]
+    for index, row in enumerate(rows):
+        assignments[index % len(sessions)].append(row)
+    return assignments
+
+
+async def query_union(session: Session, source: dict[str, Any], timeout: float) -> dict[str, Any]:
+    union_id = to_int(source.get("union_id"))
+    payload = base.enc_int(1, union_id)
+    await session.websocket.send(
+        base.build_packet(cross.S_UNION_LIST, session.candidate.player_id, payload)
+    )
+    msg_id, response, seen = await base.recv_until(
+        session.websocket, [cross.R_UNION_LIST], timeout, []
+    )
+    if msg_id != cross.R_UNION_LIST or response is None:
+        raise RuntimeError(f"union response missing; seen={seen}")
+    decoded = cross.decode_rsp_union_list(response)
+    unions = decoded.get("unionList") or []
+    exact = next(
+        (
+            item
+            for item in unions
+            if to_int((item.get("baseData") or {}).get("unionId")) == union_id
+        ),
+        None,
+    )
+    if exact is None:
+        return await query_union_detail_summary(session, source, timeout)
+    normalized = cross.normalize_union_rank(exact, 1, {})
+    return {
+        "status": "success",
+        "union_id": str(union_id),
+        "server_id": normalized.get("serverId", ""),
+        "alliance_name": normalized.get("union_name", ""),
+        "total_power": normalized.get("union_fight_value", ""),
+        "total_power_raw": normalized.get("union_fight_raw", ""),
+        "total_power_text": normalized.get("union_fight_text", ""),
+        "member_count": normalized.get("amount", ""),
+        "leader_name": normalized.get("leaderName", ""),
+        "cross": normalized.get("cross", ""),
+        "query_method": "union_list_exact",
+        "source_alliance_id": source.get("alliance_id", ""),
+        "source_alliance_name": source.get("alliance_name", ""),
+        "source_total_power": source.get("total_power", ""),
+        "source_region_id": source.get("region_id", ""),
+        "source_region_label": source.get("region_label", ""),
+        "parent_alliance": source.get("parent_alliance", ""),
+        "query_account_id": session.candidate.account_id,
+        "queried_at": now_iso(),
+        "error": "",
+    }
+
+
+async def query_union_detail_summary(
+    session: Session, source: dict[str, Any], timeout: float
+) -> dict[str, Any]:
+    union_id = to_int(source.get("union_id"))
+    server_id = to_int(source.get("server_id")) or server_id_from_union_id(union_id)
+    await session.websocket.send(
+        base.build_packet(
+            base.S_UNION_DETAIL,
+            session.candidate.player_id,
+            base.payload_union_detail(union_id, server_id),
+        )
+    )
+    msg_id, response, seen = await base.recv_until(
+        session.websocket, [base.R_UNION_DETAIL], timeout, []
+    )
+    if msg_id != base.R_UNION_DETAIL or response is None:
+        raise RuntimeError(f"union detail response missing; seen={seen}")
+    decoded = base.decode_rsp_union_detail(response)
+    if to_int(decoded.get("ret"), -1) != 0:
+        return {
+            "status": "unavailable",
+            "union_id": str(union_id),
+            "server_id": server_id,
+            "source_alliance_name": source.get("alliance_name", ""),
+            "source_total_power": source.get("total_power", ""),
+            "source_region_id": source.get("region_id", ""),
+            "source_region_label": source.get("region_label", ""),
+            "parent_alliance": source.get("parent_alliance", ""),
+            "query_account_id": session.candidate.account_id,
+            "query_method": "union_detail_sum",
+            "queried_at": now_iso(),
+            "error": f"union detail ret={decoded.get('ret')}",
+        }
+    members = decoded.get("memberList") or []
+    fight_values = [
+        base.fight_to_int((member.get("playerData") or {}).get("fightValue"))
+        for member in members
+    ]
+    total_power = sum(value for value in fight_values if value is not None)
+    if not members:
+        return {
+            "status": "unavailable",
+            "union_id": str(union_id),
+            "server_id": server_id,
+            "source_alliance_name": source.get("alliance_name", ""),
+            "source_total_power": source.get("total_power", ""),
+            "source_region_id": source.get("region_id", ""),
+            "source_region_label": source.get("region_label", ""),
+            "parent_alliance": source.get("parent_alliance", ""),
+            "query_account_id": session.candidate.account_id,
+            "query_method": "union_detail_sum",
+            "queried_at": now_iso(),
+            "error": "union detail returned no members",
+        }
+    return {
+        "status": "success",
+        "union_id": str(union_id),
+        "server_id": server_id,
+        "alliance_name": source.get("alliance_name", ""),
+        "total_power": total_power,
+        "total_power_raw": str(total_power),
+        "total_power_text": base.fmt_fight(total_power),
+        "member_count": len(members),
+        "leader_name": "",
+        "cross": "",
+        "query_method": "union_detail_sum",
+        "source_alliance_id": source.get("alliance_id", ""),
+        "source_alliance_name": source.get("alliance_name", ""),
+        "source_total_power": source.get("total_power", ""),
+        "source_region_id": source.get("region_id", ""),
+        "source_region_label": source.get("region_label", ""),
+        "parent_alliance": source.get("parent_alliance", ""),
+        "query_account_id": session.candidate.account_id,
+        "queried_at": now_iso(),
+        "error": "",
+    }
+
+
+class Progress:
+    def __init__(
+        self,
+        total: int,
+        report_every: int,
+        checkpoint_path: pathlib.Path,
+        started_at: str,
+        job_id: str = "",
+        mode: str = "all-existing",
+    ) -> None:
+        self.total = total
+        self.report_every = max(1, report_every)
+        self.checkpoint_path = checkpoint_path
+        self.started_at = started_at
+        self.job_id = job_id
+        self.mode = mode
+        self.started_monotonic = time.monotonic()
+        self.completed = 0
+        self.success = 0
+        self.unavailable = 0
+        self.failed = 0
+        self.next_report = self.report_every
+        self.results: list[dict[str, Any]] = []
+        self.lock = asyncio.Lock()
+
+    async def add(self, result: dict[str, Any]) -> None:
+        async with self.lock:
+            self.results.append(result)
+            self.completed += 1
+            if result.get("status") == "success":
+                self.success += 1
+            elif result.get("status") == "unavailable":
+                self.unavailable += 1
+            else:
+                self.failed += 1
+            should_report = self.completed >= self.next_report or self.completed == self.total
+            if not should_report:
+                return
+            elapsed = max(0.001, time.monotonic() - self.started_monotonic)
+            rate = self.completed / elapsed
+            print(
+                f"[progress] {self.completed}/{self.total} "
+                f"success={self.success} unavailable={self.unavailable} "
+                f"failed={self.failed} "
+                f"elapsed={elapsed:.1f}s rate={rate:.2f}/s",
+                flush=True,
+            )
+            write_json(
+                self.checkpoint_path,
+                {
+                    "status": "running" if self.completed < self.total else "complete",
+                    "startedAt": self.started_at,
+                    "updatedAt": now_iso(),
+                    "total": self.total,
+                    "completed": self.completed,
+                    "success": self.success,
+                    "unavailable": self.unavailable,
+                    "failed": self.failed,
+                    "results": self.results,
+                },
+            )
+            write_job(
+                self.job_id,
+                {
+                    "id": self.job_id,
+                    "type": "full-union-update",
+                    "mode": self.mode,
+                    "status": "running",
+                    "createdAt": self.started_at,
+                    "finishedAt": None,
+                    "message": f"已查询 {self.completed}/{self.total} 个妖盟",
+                    "total": self.total,
+                    "completed": self.completed,
+                    "success": self.success,
+                    "unavailable": self.unavailable,
+                    "failed": self.failed,
+                    "stale": 0,
+                },
+            )
+            while self.next_report <= self.completed:
+                self.next_report += self.report_every
+
+
+async def worker(
+    worker_index: int,
+    session: Session,
+    rows: list[dict[str, Any]],
+    progress: Progress,
+    timeout: float,
+    retries: int,
+    sleep_seconds: float,
+    refresh_coordinator: RefreshCoordinator,
+) -> None:
+    current = session
+    for source in rows:
+        result: dict[str, Any] | None = None
+        error = ""
+        for attempt in range(retries + 1):
+            try:
+                result = await query_union(current, source, timeout)
+                break
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                if attempt >= retries:
+                    break
+                try:
+                    await current.websocket.close()
+                except Exception:
+                    pass
+                try:
+                    current = await open_session(current.candidate, timeout)
+                except Exception as reconnect_exc:
+                    refreshed, refresh_error = await refresh_coordinator.refresh(
+                        current.candidate
+                    )
+                    if refreshed is not None:
+                        current = refreshed
+                        continue
+                    error = (
+                        f"{error}; reconnect={type(reconnect_exc).__name__}: "
+                        f"{reconnect_exc}; refresh={refresh_error}"
+                    )
+                    break
+        if result is None:
+            result = {
+                "status": "failed",
+                "union_id": str(source.get("union_id") or ""),
+                "source_alliance_name": source.get("alliance_name", ""),
+                "source_region_id": source.get("region_id", ""),
+                "query_account_id": current.candidate.account_id,
+                "queried_at": now_iso(),
+                "error": error or "query failed",
+            }
+        await progress.add(result)
+        if sleep_seconds > 0:
+            await asyncio.sleep(sleep_seconds)
+    try:
+        await current.websocket.close()
+    except Exception:
+        pass
+    print(
+        f"[worker {worker_index}] account={current.candidate.account_id} "
+        f"finished assigned={len(rows)}",
+        flush=True,
+    )
+
+
+def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    preferred = [
+        "status",
+        "union_id",
+        "server_id",
+        "alliance_name",
+        "total_power",
+        "total_power_text",
+        "member_count",
+        "leader_name",
+        "query_method",
+        "source_region_id",
+        "source_region_label",
+        "parent_alliance",
+        "query_account_id",
+        "queried_at",
+        "error",
+    ]
+    extra = sorted({key for row in rows for key in row} - set(preferred))
+    fields = preferred + extra
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+async def run(args: argparse.Namespace) -> int:
+    started_at = now_iso()
+    mode = "only-pending-today" if args.only_pending_today else "all-existing"
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_dir = pathlib.Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = output_dir / "full_union_pool_checkpoint_latest.json"
+    latest_path = output_dir / "full_union_data_latest.json"
+
+    all_rows = load_union_rows(
+        pathlib.Path(args.index_json),
+        args.limit,
+        pathlib.Path(args.management_db) if args.management_db else None,
+    )
+    active_union_ids = {str(row.get("union_id")) for row in all_rows}
+    resume_path = pathlib.Path(args.resume_json) if args.resume_json else None
+    prior_success = load_resume_success(resume_path)
+    preserved_success = (
+        load_resume_success(latest_path)
+        if args.preserve_previous and latest_path.is_file()
+        else {}
+    )
+    prior_success = {
+        union_id: row for union_id, row in prior_success.items()
+        if union_id in active_union_ids
+    }
+    preserved_success = {
+        union_id: row for union_id, row in preserved_success.items()
+        if union_id in active_union_ids
+    }
+    if args.only_pending_today:
+        prior_success = {
+            **load_successful_today(latest_path, started_at[:10]),
+            **prior_success,
+        }
+        prior_success = {
+            union_id: row for union_id, row in prior_success.items()
+            if union_id in active_union_ids
+        }
+    rows = [row for row in all_rows if str(row.get("union_id")) not in prior_success]
+    if not all_rows:
+        raise RuntimeError("no union ids to query")
+    print(
+        f"[init] unions={len(all_rows)} resumeSuccess={len(prior_success)} "
+        f"pending={len(rows)}"
+    )
+    write_job(
+        args.job_id,
+        {
+            "id": args.job_id,
+            "type": "full-union-update",
+            "mode": mode,
+            "status": "running",
+            "createdAt": started_at,
+            "finishedAt": None,
+            "message": "正在验证账号池与登录 JSON",
+            "total": len(rows),
+            "completed": 0,
+            "success": 0,
+            "unavailable": 0,
+            "failed": 0,
+            "stale": 0,
+        },
+    )
+    if not rows:
+        print("[done] resume already contains every union")
+        write_job(
+            args.job_id,
+            {
+                "id": args.job_id,
+                "type": "full-union-update",
+                "mode": mode,
+                "status": "success",
+                "createdAt": started_at,
+                "finishedAt": now_iso(),
+                "message": (
+                    "今天所有妖盟战力均已成功更新，无需重复查询"
+                    if args.only_pending_today
+                    else "续跑文件已包含全部妖盟，无需重复查询"
+                ),
+                "total": 0,
+                "completed": 0,
+                "success": 0,
+                "unavailable": 0,
+                "failed": 0,
+                "stale": 0,
+            },
+        )
+        return 0
+
+    candidates = load_candidates(pathlib.Path(args.accounts_json))
+    pool_config_path = pathlib.Path(args.pool_config)
+    candidates, configured_pool_size = apply_pool_order(candidates, pool_config_path)
+    if not candidates:
+        raise RuntimeError("no login material candidates")
+    print(f"[init] accountCandidates={len(candidates)}")
+
+    refresh_coordinator = RefreshCoordinator(args.auto_refresh, args.refresh_timeout)
+
+    sessions, rejected = await select_pool(
+        candidates,
+        min(configured_pool_size or args.pool_size, len(candidates)),
+        args.validation_concurrency,
+        args.login_timeout,
+        refresh_coordinator,
+    )
+    if not sessions:
+        raise RuntimeError("no account session passed WebSocket login")
+    write_pool_config(pool_config_path, sessions)
+
+    full_assignments = assign_rows(all_rows, sessions)
+    pending_ids = {str(row.get("union_id")) for row in rows}
+    assignments = [
+        [row for row in assigned if str(row.get("union_id")) in pending_ids]
+        for assigned in full_assignments
+    ]
+    assignment_rows = []
+    for session, full_assigned, pending_assigned in zip(
+        sessions, full_assignments, assignments
+    ):
+        assignment_rows.append(
+            {
+                "account_id": session.candidate.account_id,
+                "region_id": session.candidate.region_id,
+                "assigned_count": len(full_assigned),
+                "union_ids": [str(item["union_id"]) for item in full_assigned],
+                "pending_count": len(pending_assigned),
+                "pending_union_ids": [
+                    str(item["union_id"]) for item in pending_assigned
+                ],
+            }
+        )
+    assignment_path = output_dir / f"full_union_pool_assignments_{stamp}.json"
+    write_json(
+        assignment_path,
+        {
+            "createdAt": started_at,
+            "indexPath": str(pathlib.Path(args.index_json)),
+            "unionCount": len(all_rows),
+            "pendingCount": len(rows),
+            "fullUnionCount": len(all_rows),
+            "resumeSuccessCount": len(prior_success),
+            "poolSize": len(sessions),
+            "accounts": assignment_rows,
+            "rejectedAccounts": rejected,
+        },
+    )
+    shutil.copyfile(assignment_path, output_dir / "full_union_pool_assignments_latest.json")
+    print(
+        "[assign] "
+        + ", ".join(
+            f"{item['account_id']}={item['assigned_count']}"
+            f"(pending {item['pending_count']})"
+            for item in assignment_rows
+        )
+    )
+
+    progress = Progress(
+        len(rows), args.report_every, checkpoint_path, started_at, args.job_id, mode
+    )
+    await asyncio.gather(
+        *(
+            worker(
+                index + 1,
+                session,
+                assigned,
+                progress,
+                args.request_timeout,
+                args.retries,
+                args.sleep,
+                refresh_coordinator,
+            )
+            for index, (session, assigned) in enumerate(zip(sessions, assignments))
+        )
+    )
+
+    merged = {**prior_success}
+    stale_count = 0
+    for item in progress.results:
+        union_id = str(item.get("union_id") or "").strip()
+        if not union_id:
+            continue
+        if item.get("status") == "failed" and union_id in preserved_success:
+            previous = dict(preserved_success[union_id])
+            previous["stale"] = True
+            previous["refresh_error"] = str(item.get("error") or "query failed")
+            merged[union_id] = previous
+            stale_count += 1
+        else:
+            merged[union_id] = item
+    results = sorted(merged.values(), key=lambda item: to_int(item.get("union_id")))
+    final_success = sum(1 for item in results if item.get("status") == "success")
+    final_unavailable = sum(
+        1 for item in results if item.get("status") == "unavailable"
+    )
+    final_failed = len(all_rows) - final_success - final_unavailable
+    json_path = output_dir / f"full_union_data_{stamp}.json"
+    csv_path = output_dir / f"full_union_data_{stamp}.csv"
+    active_csv_path = output_dir / f"full_union_active_{stamp}.csv"
+    unavailable_csv_path = output_dir / f"full_union_unavailable_{stamp}.csv"
+    final = {
+        "status": "complete",
+        "mode": mode,
+        "startedAt": started_at,
+        "completedAt": now_iso(),
+        "sourceIndex": str(pathlib.Path(args.index_json)),
+        "total": len(all_rows),
+        "success": final_success,
+        "unavailable": final_unavailable,
+        "failed": final_failed,
+        "queryFailed": progress.failed,
+        "stale": stale_count,
+        "resumeSuccess": len(prior_success),
+        "queriedThisRun": len(rows),
+        "pool": [
+            {
+                "account_id": session.candidate.account_id,
+                "region_id": session.candidate.region_id,
+                "assigned_count": len(assigned),
+            }
+            for session, assigned in zip(sessions, assignments)
+        ],
+        "results": results,
+    }
+    write_json(json_path, final)
+    write_csv(csv_path, results)
+    write_csv(
+        active_csv_path,
+        [item for item in results if item.get("status") == "success"],
+    )
+    write_csv(
+        unavailable_csv_path,
+        [item for item in results if item.get("status") != "success"],
+    )
+    shutil.copyfile(json_path, output_dir / "full_union_data_latest.json")
+    shutil.copyfile(csv_path, output_dir / "full_union_data_latest.csv")
+    shutil.copyfile(active_csv_path, output_dir / "full_union_active_latest.csv")
+    shutil.copyfile(
+        unavailable_csv_path, output_dir / "full_union_unavailable_latest.csv"
+    )
+    write_json(checkpoint_path, final)
+    history_result: dict[str, Any] | None = None
+    if not args.no_history:
+        history_result = history_db.import_full_union_pool_file(
+            json_path,
+            db_path=pathlib.Path(args.history_db),
+        )
+        print(
+            f"[history] regions={history_result.get('importedRegions', 0)} "
+            f"unions={history_result.get('unionRows', 0)}",
+            flush=True,
+        )
+    job_failed = progress.failed > 0 or final_failed > 0
+    write_job(
+        args.job_id,
+        {
+            "id": args.job_id,
+            "type": "full-union-update",
+            "mode": mode,
+            "status": "failed" if job_failed else "success",
+            "createdAt": started_at,
+            "finishedAt": now_iso(),
+            "message": (
+                f"更新完成：本轮成功 {progress.success}，沿用旧值 {stale_count}，"
+                f"不可用 {progress.unavailable}，技术失败 {progress.failed}"
+            ),
+            "total": len(rows),
+            "completed": len(rows),
+            "success": progress.success,
+            "unavailable": progress.unavailable,
+            "failed": progress.failed,
+            "stale": stale_count,
+            "history": history_result,
+        },
+    )
+    print(
+        f"[done] total={len(all_rows)} success={final_success} "
+        f"unavailable={final_unavailable} failed={final_failed}"
+    )
+    print(f"[done] assignments={assignment_path}")
+    print(f"[done] json={json_path}")
+    print(f"[done] csv={csv_path}")
+    print(f"[done] activeCsv={active_csv_path}")
+    print(f"[done] unavailableCsv={unavailable_csv_path}")
+    return 0 if not job_failed else 2
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--index-json", default=str(DEFAULT_INDEX))
+    parser.add_argument("--accounts-json", default=str(DEFAULT_ACCOUNTS))
+    parser.add_argument("--pool-config", default=str(DEFAULT_POOL_CONFIG))
+    parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument("--pool-size", type=int, default=12)
+    parser.add_argument("--validation-concurrency", type=int, default=12)
+    parser.add_argument("--report-every", type=int, default=200)
+    parser.add_argument("--login-timeout", type=float, default=12)
+    parser.add_argument("--request-timeout", type=float, default=10)
+    parser.add_argument("--retries", type=int, default=1)
+    parser.add_argument("--sleep", type=float, default=0.03)
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--resume-json", default="")
+    parser.add_argument("--refresh-timeout", type=float, default=20)
+    parser.add_argument("--auto-refresh", action="store_true", default=True)
+    parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
+    parser.add_argument("--job-id", default="")
+    parser.add_argument(
+        "--only-pending-today",
+        action="store_true",
+        help="只更新本地日期今天尚未实时成功的妖盟",
+    )
+    parser.add_argument("--history-db", default=str(DEFAULT_HISTORY_DB))
+    parser.add_argument("--management-db", default=str(DEFAULT_MANAGEMENT_DB))
+    parser.add_argument("--no-history", action="store_true")
+    parser.add_argument("--preserve-previous", action="store_true", default=True)
+    parser.add_argument(
+        "--no-preserve-previous", dest="preserve_previous", action="store_false"
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        return asyncio.run(run(args))
+    except KeyboardInterrupt:
+        print("[cancelled]")
+        return 130
+    except Exception as exc:
+        print(f"[fatal] {type(exc).__name__}: {exc}")
+        write_job(
+            args.job_id,
+            {
+                "id": args.job_id,
+                "type": "full-union-update",
+                "mode": "only-pending-today" if args.only_pending_today else "all-existing",
+                "status": "failed",
+                "createdAt": now_iso(),
+                "finishedAt": now_iso(),
+                "message": f"{type(exc).__name__}: {exc}",
+                "total": 0,
+                "completed": 0,
+                "success": 0,
+                "unavailable": 0,
+                "failed": 1,
+                "stale": 0,
+            },
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

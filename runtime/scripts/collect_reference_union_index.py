@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Collect the public alliance/union index from the reference site."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import json
+import pathlib
+import time
+import urllib.parse
+import urllib.request
+from typing import Any
+
+
+DEFAULT_API = "https://xddq.lwwusgnn.cn/api/alliance-distribution"
+DEFAULT_OUTPUT_DIR = pathlib.Path(__file__).resolve().parents[1] / "outputs" / "reference_union_index"
+
+
+def fetch_page(api_url: str, offset: int, limit: int, timeout: float) -> dict[str, Any]:
+    query = urllib.parse.urlencode({"offset": offset, "limit": limit})
+    request = urllib.request.Request(
+        f"{api_url}?{query}",
+        headers={"Accept": "application/json", "User-Agent": "WendingtaiUnionIndex/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        if response.status != 200:
+            raise RuntimeError(f"HTTP {response.status}")
+        return json.loads(response.read().decode("utf-8"))
+
+
+def collect(api_url: str, page_size: int, timeout: float, delay: float) -> list[dict[str, Any]]:
+    regions: list[dict[str, Any]] = []
+    seen_region_ids: set[int] = set()
+    offset = 0
+
+    for _ in range(1000):
+        page = fetch_page(api_url, offset, page_size, timeout)
+        page_regions = page.get("regions") or []
+        if not isinstance(page_regions, list):
+            raise RuntimeError("invalid response: regions is not a list")
+
+        added = 0
+        for region in page_regions:
+            region_id = int(region.get("id") or 0)
+            if region_id and region_id not in seen_region_ids:
+                seen_region_ids.add(region_id)
+                regions.append(region)
+                added += 1
+
+        print(
+            f"page offset={offset} received={len(page_regions)} "
+            f"added={added} hasMore={bool(page.get('hasMore'))}"
+        )
+        if not page.get("hasMore"):
+            break
+        if not page_regions or added == 0:
+            raise RuntimeError("pagination stopped making progress")
+        offset += len(page_regions)
+        if delay > 0:
+            time.sleep(delay)
+    else:
+        raise RuntimeError("pagination exceeded safety limit")
+
+    return regions
+
+
+def flatten(regions: list[dict[str, Any]], captured_at: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen_union_ids: set[str] = set()
+    for region in regions:
+        for alliance in region.get("alliances") or []:
+            union_id = str(alliance.get("union_id") or "").strip()
+            if not union_id or union_id in seen_union_ids:
+                continue
+            seen_union_ids.add(union_id)
+            server_id = int(union_id[:6]) if union_id.isdigit() and len(union_id) >= 6 else ""
+            rows.append(
+                {
+                    "union_id": union_id,
+                    "server_id": server_id,
+                    "alliance_id": alliance.get("id", ""),
+                    "alliance_name": alliance.get("name", ""),
+                    "total_power": alliance.get("total_power", ""),
+                    "region_id": region.get("id", ""),
+                    "region_size": region.get("size", ""),
+                    "band_label": region.get("bandLabel", ""),
+                    "region_label": region.get("label", ""),
+                    "min_sid": region.get("min_sid", ""),
+                    "max_sid": region.get("max_sid", ""),
+                    "parent_alliance": alliance.get("parent_alliance", ""),
+                    "captured_at": captured_at,
+                }
+            )
+    rows.sort(key=lambda row: (int(row["server_id"] or 0), int(row["union_id"] or 0)))
+    return rows
+
+
+def write_outputs(
+    output_dir: pathlib.Path,
+    api_url: str,
+    regions: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    captured_at: str,
+) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path, pathlib.Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    json_path = output_dir / f"reference_union_index_{stamp}.json"
+    csv_path = output_dir / f"reference_union_index_{stamp}.csv"
+    ids_path = output_dir / f"reference_union_ids_{stamp}.txt"
+    regions_path = output_dir / f"reference_cross_regions_{stamp}.csv"
+
+    artifact = {
+        "source": api_url,
+        "capturedAt": captured_at,
+        "regionCount": len(regions),
+        "unionCount": len(rows),
+        "regions": regions,
+        "unions": rows,
+    }
+    json_text = json.dumps(artifact, ensure_ascii=False, indent=2)
+    json_path.write_text(json_text, encoding="utf-8")
+
+    fieldnames = list(rows[0].keys()) if rows else ["union_id"]
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    ids_text = "\n".join(str(row["union_id"]) for row in rows) + "\n"
+    ids_path.write_text(ids_text, encoding="utf-8")
+
+    region_rows = []
+    for region in regions:
+        alliances = region.get("alliances") or []
+        union_ids = [
+            str(alliance.get("union_id") or "").strip()
+            for alliance in alliances
+            if str(alliance.get("union_id") or "").strip()
+        ]
+        region_rows.append(
+            {
+                "region_id": region.get("id", ""),
+                "region_size": region.get("size", ""),
+                "band_label": region.get("bandLabel", ""),
+                "region_label": region.get("label", ""),
+                "min_sid": region.get("min_sid", ""),
+                "max_sid": region.get("max_sid", ""),
+                "alliance_count": len(alliances),
+                "union_ids": " ".join(union_ids),
+            }
+        )
+    region_rows.sort(key=lambda row: int(row["region_id"] or 0))
+    region_fields = list(region_rows[0].keys()) if region_rows else ["region_id"]
+    with regions_path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=region_fields)
+        writer.writeheader()
+        writer.writerows(region_rows)
+
+    (output_dir / "reference_union_index_latest.json").write_text(json_text, encoding="utf-8")
+    (output_dir / "reference_union_index_latest.csv").write_bytes(csv_path.read_bytes())
+    (output_dir / "reference_union_ids_latest.txt").write_text(ids_text, encoding="utf-8")
+    (output_dir / "reference_cross_regions_latest.csv").write_bytes(regions_path.read_bytes())
+    return json_path, csv_path, ids_path, regions_path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--api-url", default=DEFAULT_API)
+    parser.add_argument("--page-size", type=int, default=100)
+    parser.add_argument("--timeout", type=float, default=20)
+    parser.add_argument("--delay", type=float, default=0.1)
+    parser.add_argument("--output-dir", type=pathlib.Path, default=DEFAULT_OUTPUT_DIR)
+    args = parser.parse_args()
+
+    captured_at = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+    regions = collect(args.api_url, max(1, min(args.page_size, 200)), args.timeout, args.delay)
+    rows = flatten(regions, captured_at)
+    json_path, csv_path, ids_path, regions_path = write_outputs(
+        args.output_dir, args.api_url, regions, rows, captured_at
+    )
+    missing_union_id = sum(
+        1
+        for region in regions
+        for alliance in region.get("alliances") or []
+        if not str(alliance.get("union_id") or "").strip()
+    )
+    print(
+        f"done regions={len(regions)} unions={len(rows)} "
+        f"missingUnionId={missing_union_id}"
+    )
+    print(f"json={json_path}")
+    print(f"csv={csv_path}")
+    print(f"ids={ids_path}")
+    print(f"regions={regions_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

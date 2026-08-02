@@ -1,0 +1,383 @@
+import fs from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import type {
+  LocalRankingBoard,
+  LocalRankingRow,
+  LocalRankingSort,
+} from '../src/localData/types.ts'
+
+export interface LocalRankingQuery {
+  board: LocalRankingBoard
+  limit: number
+  sort?: LocalRankingSort
+  trim?: number
+  regionNames?: ReadonlyMap<number, string>
+  allianceFilter?: {
+    mode: 'include' | 'exclude'
+    keys: readonly string[]
+  }
+}
+
+export interface LocalCatalogStats {
+  allianceCount: number
+  memberCount: number
+  lastUpdated: string
+}
+
+interface DatabaseRow {
+  [key: string]: unknown
+}
+
+export function compareAllianceTagRanges(
+  left: { minSid: number | null; maxSid: number | null; name: string; color: string },
+  right: { minSid: number | null; maxSid: number | null; name: string; color: string },
+) {
+  return (left.minSid ?? Number.MAX_SAFE_INTEGER) - (right.minSid ?? Number.MAX_SAFE_INTEGER)
+    || (left.maxSid ?? Number.MAX_SAFE_INTEGER) - (right.maxSid ?? Number.MAX_SAFE_INTEGER)
+    || left.name.localeCompare(right.name, 'zh-CN')
+    || left.color.localeCompare(right.color)
+}
+
+const BOARDS = new Set<LocalRankingBoard>([
+  'alliance_power',
+  'alliance_avg_bonus',
+  'alliance_avg_level',
+  'leader_power',
+  'leader_bonus',
+])
+
+const SORTS = new Set<LocalRankingSort>(['sum', 'buff', 'reduction'])
+
+export function parseLocalRankingBoard(value: string | null): LocalRankingBoard {
+  return value && BOARDS.has(value as LocalRankingBoard)
+    ? value as LocalRankingBoard
+    : 'alliance_power'
+}
+
+export function parseLocalRankingSort(value: string | null): LocalRankingSort {
+  return value && SORTS.has(value as LocalRankingSort)
+    ? value as LocalRankingSort
+    : 'sum'
+}
+
+function text(value: unknown): string {
+  return value == null ? '' : String(value)
+}
+
+function number(value: unknown): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function allianceFilter(query: LocalRankingQuery) {
+  const filter = query.allianceFilter
+  if (!filter) return { sql: '', params: [] as string[] }
+  if (!filter.keys.length) {
+    return filter.mode === 'include'
+      ? { sql: 'and 0', params: [] as string[] }
+      : { sql: '', params: [] as string[] }
+  }
+  const operator = filter.mode === 'exclude' ? 'not in' : 'in'
+  return {
+    sql: `and (cast(region_id as text) || ':' || cast(union_id as text)) ${operator}
+      (select value from json_each(?))`,
+    params: [JSON.stringify(filter.keys)],
+  }
+}
+
+function common(row: DatabaseRow, query: LocalRankingQuery) {
+  const regionId = number(row.region_id)
+  const unionId = text(row.union_id)
+  return {
+    regionId,
+    regionName: query.regionNames?.get(regionId) || `跨服 ${regionId}`,
+    unionId,
+    allianceName: text(row.union_name) || `妖盟 ${unionId}`,
+    memberCount: number(row.member_count),
+    recordedAt: text(row.recorded_at),
+    allianceTag: null,
+  }
+}
+
+function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const filter = allianceFilter(query)
+  const rows = db.prepare(`
+    with latest as (
+      select *, row_number() over (
+        partition by region_id, union_id
+        order by recorded_at desc
+      ) as row_num
+      from union_power_history
+    )
+    select region_id, union_id, union_name, total_power, member_count,
+           leader_name, recorded_at
+    from latest
+    where row_num = 1
+    ${filter.sql}
+    order by length(replace(total_power, ',', '')) desc,
+             replace(total_power, ',', '') desc,
+             region_id asc, union_id asc
+    limit ?
+  `).all(...filter.params, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'alliance_power',
+    ...common(row, query),
+    totalPower: text(row.total_power),
+    leaderName: text(row.leader_name),
+  }))
+}
+
+const CURRENT_MEMBER_CTE = `
+  latest_unions as (
+    select region_id, union_id, union_name
+    from (
+      select region_id, union_id, union_name,
+             row_number() over (
+               partition by region_id, union_id
+               order by recorded_at desc
+             ) as name_rank
+      from union_power_history
+      where union_name is not null and union_name != ''
+    )
+    where name_rank = 1
+  ),
+  current_members as (
+    select status.region_id, status.union_id, status.player_id,
+           status.player_name,
+           coalesce(latest_unions.union_name, status.union_name) as union_name,
+           status.last_power, status.realm_id,
+           case
+             when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
+               then attrs.updated_at
+             else status.last_seen_at
+           end as last_seen_at,
+           cast(nullif(replace(attrs.damage_buff, ',', ''), '') as real) as damage_buff,
+           cast(nullif(replace(attrs.damage_reduction, ',', ''), '') as real) as damage_reduction
+    from member_union_status as status
+    left join member_latest_attributes as attrs on attrs.player_id = status.player_id
+    left join latest_unions
+      on latest_unions.region_id = status.region_id
+     and latest_unions.union_id = status.union_id
+    where status.departed_at is null
+  )
+`
+
+function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const sort = query.sort || 'sum'
+  const orderColumn = sort === 'buff'
+    ? 'avg_damage_buff'
+    : sort === 'reduction'
+      ? 'avg_damage_reduction'
+      : 'avg_bonus_sum'
+  const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
+  const filter = allianceFilter(query)
+  const rows = trim === 0
+    ? db.prepare(`
+      with ${CURRENT_MEMBER_CTE},
+      aggregated as (
+        select region_id, union_id, max(union_name) as union_name,
+               count(*) as member_count,
+               avg(damage_buff + damage_reduction) as avg_bonus_sum,
+               avg(damage_buff) as avg_damage_buff,
+               avg(damage_reduction) as avg_damage_reduction,
+               max(last_seen_at) as recorded_at
+        from current_members
+        where damage_buff is not null and damage_reduction is not null
+        ${filter.sql}
+        group by region_id, union_id
+      )
+      select * from aggregated
+      order by ${orderColumn} desc, member_count desc, region_id asc, union_id asc
+      limit ?
+    `).all(...filter.params, query.limit) as DatabaseRow[]
+    : db.prepare(`
+    with ${CURRENT_MEMBER_CTE},
+    valid as (
+      select *, damage_buff + damage_reduction as bonus_sum,
+             row_number() over (
+               partition by region_id, union_id
+               order by damage_buff + damage_reduction asc, player_id asc
+             ) as value_rank,
+             count(*) over (partition by region_id, union_id) as value_count
+      from current_members
+      where damage_buff is not null and damage_reduction is not null
+      ${filter.sql}
+    ),
+    aggregated as (
+      select region_id, union_id, max(union_name) as union_name,
+             count(*) as member_count,
+             avg(bonus_sum) as avg_bonus_sum,
+             avg(damage_buff) as avg_damage_buff,
+             avg(damage_reduction) as avg_damage_reduction,
+             max(last_seen_at) as recorded_at
+      from valid
+      where value_rank > ? and value_rank <= value_count - ?
+      group by region_id, union_id
+    )
+    select * from aggregated
+    order by ${orderColumn} desc, member_count desc, region_id asc, union_id asc
+    limit ?
+  `).all(...filter.params, trim, trim, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'alliance_avg_bonus',
+    ...common(row, query),
+    avgBonusSum: number(row.avg_bonus_sum),
+    avgDamageBuff: number(row.avg_damage_buff),
+    avgDamageReduction: number(row.avg_damage_reduction),
+  }))
+}
+
+function queryAllianceLevel(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
+  const filter = allianceFilter(query)
+  const rows = trim === 0
+    ? db.prepare(`
+      with ${CURRENT_MEMBER_CTE},
+      aggregated as (
+        select region_id, union_id, max(union_name) as union_name,
+               count(*) as member_count,
+               avg(cast(realm_id as real)) as avg_level,
+               max(cast(realm_id as real)) as max_level,
+               max(last_seen_at) as recorded_at
+        from current_members
+        where realm_id is not null and cast(realm_id as real) > 0
+        ${filter.sql}
+        group by region_id, union_id
+      )
+      select * from aggregated
+      order by avg_level desc, member_count desc, region_id asc, union_id asc
+      limit ?
+    `).all(...filter.params, query.limit) as DatabaseRow[]
+    : db.prepare(`
+    with ${CURRENT_MEMBER_CTE},
+    valid as (
+      select *, cast(realm_id as real) as role_level,
+             row_number() over (
+               partition by region_id, union_id
+               order by cast(realm_id as real) asc, player_id asc
+             ) as value_rank,
+             count(*) over (partition by region_id, union_id) as value_count
+      from current_members
+      where realm_id is not null and cast(realm_id as real) > 0
+      ${filter.sql}
+    ),
+    aggregated as (
+      select region_id, union_id, max(union_name) as union_name,
+             count(*) as member_count, avg(role_level) as avg_level,
+             max(role_level) as max_level, max(last_seen_at) as recorded_at
+      from valid
+      where value_rank > ? and value_rank <= value_count - ?
+      group by region_id, union_id
+    )
+    select * from aggregated
+    order by avg_level desc, member_count desc, region_id asc, union_id asc
+    limit ?
+  `).all(...filter.params, trim, trim, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'alliance_avg_level',
+    ...common(row, query),
+    avgLevel: number(row.avg_level),
+    maxLevel: number(row.max_level),
+  }))
+}
+
+function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const filter = allianceFilter(query)
+  const rows = db.prepare(`
+    with ${CURRENT_MEMBER_CTE}
+    select region_id, union_id, player_id, player_name, union_name,
+           last_power, realm_id, last_seen_at as recorded_at, 1 as member_count
+    from current_members
+    where last_power is not null and last_power != ''
+    ${filter.sql}
+    order by length(replace(last_power, ',', '')) desc,
+             replace(last_power, ',', '') desc,
+             player_id asc
+    limit ?
+  `).all(...filter.params, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'leader_power',
+    ...common(row, query),
+    playerId: text(row.player_id),
+    playerName: text(row.player_name) || '未命名成员',
+    roleLevel: number(row.realm_id),
+    power: text(row.last_power),
+  }))
+}
+
+function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const filter = allianceFilter(query)
+  const rows = db.prepare(`
+    with ${CURRENT_MEMBER_CTE}
+    select region_id, union_id, player_id, player_name, union_name,
+           last_power, realm_id, damage_buff, damage_reduction,
+           damage_buff + damage_reduction as bonus_sum,
+           last_seen_at as recorded_at, 1 as member_count
+    from current_members
+    where damage_buff is not null and damage_reduction is not null
+    ${filter.sql}
+    order by bonus_sum desc, damage_buff desc, player_id asc
+    limit ?
+  `).all(...filter.params, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'leader_bonus',
+    ...common(row, query),
+    playerId: text(row.player_id),
+    playerName: text(row.player_name) || '未命名成员',
+    roleLevel: number(row.realm_id),
+    power: text(row.last_power),
+    damageBuff: number(row.damage_buff),
+    damageReduction: number(row.damage_reduction),
+    bonusSum: number(row.bonus_sum),
+  }))
+}
+
+export function queryLocalRankings(
+  dbPath: string,
+  query: LocalRankingQuery,
+): LocalRankingRow[] {
+  if (!fs.existsSync(dbPath)) return []
+  const normalizedQuery = {
+    ...query,
+    limit: Math.max(1, Math.min(100, Math.trunc(query.limit || 100))),
+  }
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    switch (normalizedQuery.board) {
+      case 'alliance_avg_bonus':
+        return queryAllianceBonus(db, normalizedQuery)
+      case 'alliance_avg_level':
+        return queryAllianceLevel(db, normalizedQuery)
+      case 'leader_power':
+        return queryLeaderPower(db, normalizedQuery)
+      case 'leader_bonus':
+        return queryLeaderBonus(db, normalizedQuery)
+      default:
+        return queryAlliancePower(db, normalizedQuery)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+export function queryLocalCatalogStats(dbPath: string): LocalCatalogStats {
+  if (!fs.existsSync(dbPath)) return { allianceCount: 0, memberCount: 0, lastUpdated: '' }
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const totals = db.prepare(`
+      select
+        count(*) as member_count,
+        count(distinct cast(region_id as text) || ':' || cast(union_id as text)) as alliance_count,
+        max(last_seen_at) as last_updated
+      from member_union_status
+      where departed_at is null
+    `).get() as { member_count: number; alliance_count: number; last_updated: string | null }
+    return {
+      allianceCount: Number(totals.alliance_count || 0),
+      memberCount: Number(totals.member_count || 0),
+      lastUpdated: totals.last_updated || '',
+    }
+  } finally {
+    db.close()
+  }
+}

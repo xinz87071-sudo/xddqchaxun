@@ -1,0 +1,273 @@
+import { api } from './client'
+import type {
+  AlliancesStats,
+  AdminSiteStats,
+  AllianceTopRow,
+  AllianceMembershipRow,
+  AllianceTagAdminResponse,
+  DepartedMember,
+  GuildDetail,
+  LoginResponse,
+  MeUser,
+  Member,
+  MemberChanges,
+  MemberHistoryRow,
+  ManagedAllianceAdminResponse,
+  PowerHistoryRow,
+  RankingBoard,
+  RankingResponse,
+  RegistrationAlliance,
+  RegistrationDiscoveryJob,
+  RegistrationRegion,
+  SearchResponse,
+  SupremePrediction,
+} from './types'
+
+export async function fetchAdminSiteStats() {
+  const { data } = await api.get<AdminSiteStats>('/admin/site-stats')
+  return data
+}
+
+export async function login(username: string, password: string) {
+  const { data } = await api.post<LoginResponse>('/user/login', { username, password })
+  return data
+}
+
+export async function register(input: {
+  username: string
+  password: string
+  gameRoleId: string
+  gameRoleName: string
+  regionId: number
+  unionId: string
+}) {
+  const { data } = await api.post<LoginResponse>('/user/register', input)
+  return data
+}
+
+export async function fetchRegistrationRegions(query = '') {
+  const { data } = await api.get<{ rows: RegistrationRegion[] }>('/registration/regions', {
+    params: query ? { q: query } : undefined,
+  })
+  return data.rows
+}
+
+export async function fetchRegistrationAlliances(regionId: number, query = '') {
+  const { data } = await api.get<{ rows: RegistrationAlliance[] }>(
+    `/registration/regions/${regionId}/alliances`,
+    { params: query ? { q: query } : undefined },
+  )
+  return data.rows
+}
+
+export async function startRegistrationDiscovery(unionId: string) {
+  const { data } = await api.post<{ jobId: string; status: RegistrationDiscoveryJob['status'] }>(
+    '/registration/discovery',
+    { unionId },
+  )
+  return data
+}
+
+export async function fetchRegistrationDiscoveryJob(jobId: string) {
+  const { data } = await api.get<RegistrationDiscoveryJob>(
+    `/registration/discovery/${encodeURIComponent(jobId)}`,
+  )
+  return data
+}
+
+export async function fetchManagedAlliances(query = '', status: 'all' | 'active' | 'excluded' = 'all') {
+  const { data } = await api.get<ManagedAllianceAdminResponse>('/admin/managed-alliances', {
+    params: { ...(query ? { q: query } : {}), status },
+  })
+  return data
+}
+
+export async function addManagedAlliance(unionId: string) {
+  const { data } = await api.post<{
+    ok: boolean
+    status: 'active' | 'discovering'
+    jobId?: string
+  }>('/admin/managed-alliances', { unionId })
+  return data
+}
+
+export async function fetchManagedAllianceDiscovery(jobId: string) {
+  const { data } = await api.get<RegistrationDiscoveryJob>(
+    `/admin/managed-alliances/discovery/${encodeURIComponent(jobId)}`,
+  )
+  return data
+}
+
+export async function setManagedAllianceStatus(
+  unionId: string,
+  status: 'active' | 'excluded',
+) {
+  const { data } = await api.post<{ ok: boolean }>(
+    `/admin/managed-alliances/${encodeURIComponent(unionId)}/status`,
+    { status },
+  )
+  return data
+}
+
+export async function verifyRegistrationMember(input: {
+  gameRoleId: string
+  gameRoleName: string
+  regionId: number
+  unionId: string
+}) {
+  const { data } = await api.post<{ ok: boolean }>('/registration/member/verify', input)
+  return data
+}
+
+export async function changePassword(currentPassword: string, newPassword: string) {
+  await api.post('/user/password', { currentPassword, newPassword })
+}
+
+export async function fetchAllianceMemberships(query = '', regionId?: number) {
+  const { data } = await api.get<{ rows: AllianceMembershipRow[] }>('/admin/memberships', {
+    params: { ...(query ? { q: query } : {}), ...(regionId ? { region_id: regionId } : {}) },
+  })
+  return data.rows
+}
+
+export async function renewAllianceMembership(input: {
+  regionId: number
+  unionId: string
+  kind: 'week' | 'month' | 'custom'
+  months?: number
+}) {
+  const { data } = await api.post<{ ok: boolean; expiresAt: string }>('/admin/memberships/renew', input)
+  return data
+}
+
+export async function fetchAllianceTags(query = '') {
+  const { data } = await api.get<AllianceTagAdminResponse>('/admin/alliance-tags', {
+    params: query ? { q: query } : undefined,
+  })
+  return data
+}
+
+export async function saveAllianceTag(input: {
+  regionId: number
+  unionId: string
+  tagName: string
+  tagColor: string
+}) {
+  const { data } = await api.post<{ ok: boolean; tag: {
+    regionId: number
+    unionId: string
+    allianceName: string
+    tagName: string
+    tagColor: string
+    updatedAt: string
+  } }>('/admin/alliance-tags', input)
+  return data.tag
+}
+
+export async function clearAllianceTag(regionId: number, unionId: string) {
+  const { data } = await api.delete<{ ok: boolean; removed: boolean }>(
+    `/admin/alliance-tags/${encodeURIComponent(String(regionId))}/${encodeURIComponent(unionId)}`,
+  )
+  return data
+}
+
+export async function logout() {
+  try {
+    await api.post('/user/logout')
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function fetchMe() {
+  const { data } = await api.get<{ user: MeUser }>('/user/me')
+  return data.user
+}
+
+export async function fetchGuild(id: number) {
+  const { data } = await api.get<GuildDetail>(`/guild/${id}`)
+  return data
+}
+
+export async function fetchGuildMembers(id: number) {
+  const { data } = await api.get<{ rows: Member[] }>(`/guild/${id}/members`)
+  return data.rows
+}
+
+export async function fetchDepartedMembers(id: number) {
+  const { data } = await api.get<{ rows: DepartedMember[] }>(`/guild/${id}/departed-members`)
+  return data.rows
+}
+
+export async function fetchMemberChanges(id: number) {
+  const { data } = await api.get<MemberChanges>(`/guild/${id}/member-changes`)
+  return data
+}
+
+export async function fetchPowerHistory(id: number, days = 30) {
+  const { data } = await api.get<{ rows: PowerHistoryRow[] }>(`/guild/${id}/power-history`, {
+    params: { days },
+  })
+  return data.rows
+}
+
+export async function fetchSupremePrediction(id: number) {
+  const { data } = await api.get<SupremePrediction>(`/guild/${id}/supreme-prediction`)
+  return data
+}
+
+export async function fetchMemberHistory(memberPk: number | string, days = 30) {
+  const { data } = await api.get<{ rows: MemberHistoryRow[] }>(`/guild/member/${memberPk}/history`, {
+    params: { days },
+  })
+  return data.rows
+}
+
+export async function fetchRankings(params: {
+  board: RankingBoard
+  limit?: number
+  parent_alliance_id?: number | 'none'
+  sort?: string
+  trim?: number
+}) {
+  const { data } = await api.get<RankingResponse>('/rankings', { params })
+  return data
+}
+
+export async function fetchSearch(q: string, scope = 'all', limit = 30) {
+  const { data } = await api.get<SearchResponse>('/search', { params: { q, scope, limit } })
+  return data
+}
+
+export async function fetchStats() {
+  const { data } = await api.get<AlliancesStats>('/alliances/stats')
+  return data
+}
+
+export async function fetchAllianceTop() {
+  const { data } = await api.get<{ rows: AllianceTopRow[] }>('/alliances/top')
+  return data.rows
+}
+
+/** 导出直链（浏览器带 Cookie/需自行拼 token 场景用 a 标签打开） */
+export function exportUrl(guildId: number, granularity: 'self' | 'region32' | 'region64') {
+  return `/api/guild/${guildId}/export?granularity=${granularity}`
+}
+
+/** 用 Bearer 拉 xlsx 并触发下载 */
+export async function downloadExport(
+  guildId: number,
+  granularity: 'self' | 'region32' | 'region64',
+  filename?: string,
+) {
+  const { data } = await api.get(`/guild/${guildId}/export`, {
+    params: { granularity },
+    responseType: 'blob',
+  })
+  const url = URL.createObjectURL(data)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename || `guild-${guildId}-${granularity}.xlsx`
+  a.click()
+  URL.revokeObjectURL(url)
+}

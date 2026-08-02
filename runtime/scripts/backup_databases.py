@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import sys
+import tempfile
+import urllib.request
+from contextlib import closing
+from typing import Any
+
+
+def notify_failure(message: str) -> None:
+    webhook = os.environ.get("WENDINGTAI_ALERT_WEBHOOK", "").strip()
+    if not webhook:
+        return
+    payload = json.dumps({
+        "service": "wendingtai-backup",
+        "type": "backup_failed",
+        "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "detail": {"message": message[:500]},
+    }, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        webhook,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5):
+            pass
+    except Exception as exc:
+        print(f"backup alert failed: {exc}", file=sys.stderr)
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def backup_database(source: pathlib.Path, destination: pathlib.Path) -> dict[str, Any]:
+    if not source.is_file():
+        raise FileNotFoundError(f"database not found: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)) as src:
+        with closing(sqlite3.connect(destination)) as dst:
+            src.backup(dst)
+            result = dst.execute("pragma integrity_check").fetchone()
+            if not result or result[0] != "ok":
+                raise RuntimeError(f"integrity check failed for {source}: {result}")
+    try:
+        destination.chmod(0o600)
+    except OSError:
+        pass
+    return {
+        "source": str(source),
+        "file": destination.name,
+        "bytes": destination.stat().st_size,
+        "sha256": sha256_file(destination),
+    }
+
+
+def remove_expired_backups(root: pathlib.Path, retention_days: int, now: dt.datetime) -> int:
+    cutoff = now.timestamp() - retention_days * 86400
+    removed = 0
+    for entry in root.iterdir() if root.exists() else []:
+        if entry.is_dir() and entry.name.startswith("backup-") and entry.stat().st_mtime < cutoff:
+            shutil.rmtree(entry)
+            removed += 1
+    return removed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Create consistent SQLite backups for Wendingtai")
+    parser.add_argument(
+        "--history-db",
+        default=os.environ.get("XDDQ_HISTORY_DB", "runtime/data/xddq_history.sqlite3"),
+    )
+    parser.add_argument(
+        "--auth-db",
+        default=os.environ.get("WENDINGTAI_AUTH_DB", "runtime/data/site_auth.sqlite3"),
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=os.environ.get("WENDINGTAI_BACKUP_ROOT", "runtime/backups"),
+    )
+    parser.add_argument(
+        "--retention-days",
+        type=int,
+        default=int(os.environ.get("WENDINGTAI_BACKUP_RETENTION_DAYS", "30")),
+    )
+    args = parser.parse_args()
+
+    now = dt.datetime.now(dt.timezone.utc)
+    root = pathlib.Path(args.output_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    temporary = pathlib.Path(tempfile.mkdtemp(prefix=".backup-", dir=root))
+    final = root / f"backup-{now.strftime('%Y%m%dT%H%M%SZ')}"
+    try:
+        databases = [
+            backup_database(pathlib.Path(args.history_db).resolve(), temporary / "xddq_history.sqlite3"),
+            backup_database(pathlib.Path(args.auth_db).resolve(), temporary / "site_auth.sqlite3"),
+        ]
+        manifest = {
+            "createdAt": now.isoformat(),
+            "databases": databases,
+        }
+        (temporary / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(final)
+        removed = remove_expired_backups(root, max(1, args.retention_days), now)
+        print(json.dumps({"ok": True, "directory": str(final), "removed": removed}, ensure_ascii=False))
+        return 0
+    except Exception as exc:
+        shutil.rmtree(temporary, ignore_errors=True)
+        notify_failure(str(exc))
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

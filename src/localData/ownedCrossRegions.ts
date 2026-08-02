@@ -1,0 +1,197 @@
+import type { LocalCrossTopOutput, RegionRow } from './types.ts'
+
+export interface OwnedCrossAlliance {
+  id: string
+  name: string
+  unionId: string
+  totalPower: string
+  rank: number | null
+  memberCount: number
+  serverText?: string
+  allianceTag: OwnedAllianceTag | null
+}
+
+export interface OwnedAllianceTag {
+  name: string
+  color: string
+}
+
+export interface OwnedAllianceTagSource {
+  tagName: string
+  tagColor: string
+}
+
+export interface OwnedCrossRegion {
+  id: number
+  label: string
+  minSid: number | null
+  maxSid: number | null
+  size: number | null
+  bandLabel: string
+  collectedAt: string | null
+  alliances: OwnedCrossAlliance[]
+}
+
+export interface OwnedCrossRegionOutput {
+  regionId: number
+  output: LocalCrossTopOutput
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  const numberValue = Number(value)
+  return Number.isFinite(numberValue) ? numberValue : null
+}
+
+function formatBandLabel(size: number | null, fallbackSize: number | null): string {
+  if (fallbackSize != null && fallbackSize > 1) return `${fallbackSize}合区`
+  if (size == null || size <= 1) return '不合区'
+
+  const mergedCount = size / 8
+  return Number.isInteger(mergedCount) && mergedCount > 0
+    ? `${mergedCount}合区`
+    : `${size}区合并`
+}
+
+export interface MountainBounds {
+  minSid: number | null
+  maxSid: number | null
+}
+
+export interface MountainCatalog {
+  minSid: number
+  maxSid: number
+  names: string[]
+}
+
+function getMountainToken(part: string): string | null {
+  const token = part.trim().replace(/\d+$/, '')
+  return token && token.toUpperCase() !== 'X' ? token : null
+}
+
+function buildMountainIndex(regions: RegionRow[]): Map<string, number> {
+  const mountainIds = new Map<string, number>()
+  let nextMountainId = 1
+
+  for (const region of [...regions].sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))) {
+    const tokens = region.name
+      .split('-')
+      .map(getMountainToken)
+      .filter((token): token is string => token != null)
+    for (const token of tokens) {
+      if (!mountainIds.has(token)) mountainIds.set(token, nextMountainId++)
+    }
+  }
+  return mountainIds
+}
+
+export function buildMountainCatalog(regions: RegionRow[]): MountainCatalog {
+  const mountainIds = buildMountainIndex(regions)
+  return {
+    minSid: mountainIds.size ? 1 : 0,
+    maxSid: mountainIds.size,
+    names: [...mountainIds.keys()],
+  }
+}
+
+export function buildMountainBounds(regions: RegionRow[]): Map<number, MountainBounds> {
+  const mountainIds = buildMountainIndex(regions)
+  const bounds = new Map<number, MountainBounds>()
+
+  for (const region of [...regions].sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))) {
+    const tokens = region.name
+      .split('-')
+      .map(getMountainToken)
+      .filter((token): token is string => token != null)
+    const first = tokens.at(0)
+    const last = tokens.at(-1)
+    bounds.set(region.id, {
+      minSid: first ? mountainIds.get(first) ?? null : null,
+      maxSid: last ? mountainIds.get(last) ?? null : null,
+    })
+  }
+
+  return bounds
+}
+
+function mapAlliance(output: LocalCrossTopOutput): OwnedCrossAlliance[] {
+  return (output.topUnions || [])
+    .map<OwnedCrossAlliance | null>((union) => {
+      const unionId = String(union.unionId ?? '').trim()
+      if (!unionId) return null
+
+      return {
+        id: unionId,
+        name: union.union_name?.trim() || `妖盟 ${unionId}`,
+        unionId,
+        totalPower: String(union.union_fight_raw ?? union.union_fight_value ?? ''),
+        rank: asFiniteNumber(union.union_rank),
+        memberCount: asFiniteNumber(union.amount) ?? 0,
+        serverText: union.server_text?.trim() || undefined,
+        allianceTag: null,
+      }
+    })
+    .filter((union): union is OwnedCrossAlliance => union !== null)
+    .sort((left, right) => (left.rank ?? Number.MAX_SAFE_INTEGER) - (right.rank ?? Number.MAX_SAFE_INTEGER))
+}
+
+/**
+ * 仅将本机采集文件中存在的跨区转换为页面数据。
+ * 这里不读取、不接受旧 snapshot 格式，因此调用方无法回退到外部或历史快照数据。
+ */
+export function buildOwnedCrossRegions(
+  regions: RegionRow[],
+  outputs: OwnedCrossRegionOutput[],
+): OwnedCrossRegion[] {
+  const outputsByRegionId = new Map(outputs.map((entry) => [entry.regionId, entry.output]))
+  const mountainBounds = buildMountainBounds(regions)
+
+  return [...regions]
+    .sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))
+    .map((region) => {
+      const output = outputsByRegionId.get(region.id)
+      if (!output) return null
+
+      const alliances = mapAlliance(output)
+      if (alliances.length === 0) return null
+
+      const derivedBounds = mountainBounds.get(region.id)
+      const minSid = asFiniteNumber(region.min_sid) ?? derivedBounds?.minSid ?? null
+      const maxSid = asFiniteNumber(region.max_sid) ?? derivedBounds?.maxSid ?? null
+      const mountainSpan = minSid != null && maxSid != null && maxSid >= minSid ? maxSid - minSid + 1 : null
+      const serverCount =
+        region.bid != null && region.eid != null && region.eid >= region.bid
+          ? region.eid - region.bid + 1
+          : null
+      const size = asFiniteNumber(region.size) ?? serverCount ?? mountainSpan
+
+      return {
+        id: region.id,
+        label: region.display_name?.trim() || region.name.trim() || `跨区#${region.id}`,
+        minSid,
+        maxSid,
+        size,
+        bandLabel: region.band_label?.trim() || formatBandLabel(size, serverCount),
+        collectedAt: output.createdAt?.trim() || null,
+        alliances,
+      }
+    })
+    .filter((region): region is OwnedCrossRegion => region != null)
+}
+
+export function mergeOwnedCrossAllianceTags(
+  regions: OwnedCrossRegion[],
+  tags: ReadonlyMap<string, OwnedAllianceTagSource>,
+): OwnedCrossRegion[] {
+  return regions.map((region) => ({
+    ...region,
+    alliances: region.alliances.map((alliance) => {
+      const tag = tags.get(`${region.id}:${alliance.unionId}`)
+      return {
+        ...alliance,
+        allianceTag: tag
+          ? { name: tag.tagName, color: tag.tagColor }
+          : null,
+      }
+    }),
+  }))
+}

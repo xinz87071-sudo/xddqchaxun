@@ -1,0 +1,1764 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""本地跨服历史 SQLite 存储与查询。
+
+用途：
+  1) 每次成功采集后，把正式 JSON 快照导入 SQLite。
+  2) 启动网页时，可回填 outputs/cross_regions 下的历史快照。
+  3) Vite 本地接口通过 CLI 查询指定妖盟的战力历史曲线。
+
+不存账号密码/token；只存采集结果中的妖盟、成员战力与属性。
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+import datetime as dt
+import json
+import pathlib
+import re
+import sqlite3
+import sys
+import time
+from typing import Any, Iterable
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+DEFAULT_DB_PATH = ROOT / 'data' / 'xddq_history.sqlite3'
+DEFAULT_CROSS_ROOT = ROOT / 'outputs' / 'cross_regions'
+
+
+class PartialMemberAttrsError(ValueError):
+    """快照成员属性不完整，不能入历史库。"""
+
+
+def to_text(value: Any, default: str = '') -> str:
+    if value is None:
+        return default
+    return str(value)
+
+
+def to_int(value: Any, default: int | None = None) -> int | None:
+    try:
+        if value is None or value == '':
+            return default
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def normalize_recorded_at(value: Any) -> str:
+    text = to_text(value).strip()
+    if not text:
+        return time.strftime('%Y-%m-%d %H:%M:%S')
+    if re.fullmatch(r'\d{8}_\d{6}', text):
+        return f'{text[0:4]}-{text[4:6]}-{text[6:8]} {text[9:11]}:{text[11:13]}:{text[13:15]}'
+    if re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', text):
+        return text.replace('T', ' ').replace('Z', '')[:19]
+    if re.match(r'^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}', text):
+        return text[:19]
+    return text
+
+
+def timestamp_from_snapshot_name(path: pathlib.Path) -> str:
+    match = re.search(r'cross_top3_union_member_attrs_(\d{8}_\d{6})\.json$', path.name)
+    return normalize_recorded_at(match.group(1)) if match else ''
+
+
+def source_path_text(path: pathlib.Path) -> str:
+    try:
+        return str(path.resolve())
+    except OSError:
+        return str(path)
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.execute('pragma journal_mode=WAL')
+    conn.execute('pragma foreign_keys=ON')
+    conn.execute(
+        '''
+        create table if not exists collection_runs (
+          id integer primary key autoincrement,
+          region_id integer not null,
+          recorded_at text not null,
+          source_path text not null unique,
+          top_n integer,
+          cross_server_count integer,
+          union_count integer,
+          member_count integer,
+          ok_count integer,
+          imported_at text not null default (datetime('now')),
+          snapshot_json text
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        create table if not exists union_power_history (
+          region_id integer not null,
+          union_id text not null,
+          server_id integer,
+          union_name text,
+          union_rank integer,
+          total_power text not null,
+          member_count integer,
+          ok_count integer,
+          leader_name text,
+          recorded_at text not null,
+          source_path text not null,
+          primary key (region_id, union_id, recorded_at)
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        create table if not exists member_attr_history (
+          region_id integer not null,
+          union_id text not null,
+          player_id text not null,
+          server_id integer,
+          player_name text,
+          union_name text,
+          fight_power text,
+          position text,
+          rate text,
+          realm_id text,
+          damage_buff text,
+          damage_reduction text,
+          strong_heal text,
+          weak_heal text,
+          strong_spirit text,
+          weak_spirit text,
+          ok integer,
+          error text,
+          recorded_at text not null,
+          source_path text not null,
+          primary key (region_id, union_id, player_id, recorded_at)
+        )
+        '''
+    )
+    conn.execute(
+        'create index if not exists idx_union_power_lookup on union_power_history(region_id, union_id, recorded_at)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_attr_lookup on member_attr_history(region_id, union_id, player_id, recorded_at)'
+    )
+    conn.execute(
+        '''
+        create table if not exists member_daily_history (
+          player_id text not null,
+          recorded_day text not null,
+          recorded_at text not null,
+          region_id integer not null,
+          union_id text not null,
+          server_id integer,
+          player_name text,
+          union_name text,
+          fight_power text not null,
+          realm_id integer,
+          position text,
+          rate text,
+          primary key (player_id, recorded_day)
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        create table if not exists member_latest_attributes (
+          player_id text primary key,
+          server_id integer,
+          region_id integer not null,
+          union_id text not null,
+          player_name text,
+          union_name text,
+          damage_buff text,
+          damage_reduction text,
+          strong_heal text,
+          weak_heal text,
+          strong_spirit text,
+          weak_spirit text,
+          updated_at text not null,
+          last_error text
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        create table if not exists member_union_status (
+          region_id integer not null,
+          union_id text not null,
+          player_id text not null,
+          server_id integer,
+          player_name text,
+          union_name text,
+          last_power text not null,
+          realm_id integer,
+          position text,
+          rate text,
+          first_seen_at text not null,
+          last_seen_at text not null,
+          departed_at text,
+          primary key (region_id, union_id, player_id)
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        create table if not exists member_union_events (
+          region_id integer not null,
+          union_id text not null,
+          player_id text not null,
+          event_type text not null check(event_type in ('joined', 'departed')),
+          event_at text not null,
+          player_name text,
+          last_power text,
+          realm_id integer,
+          primary key (region_id, union_id, player_id, event_type, event_at)
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        create table if not exists member_union_collection_runs (
+          region_id integer not null,
+          union_id text not null,
+          recorded_at text not null,
+          member_count integer not null,
+          primary key (region_id, union_id, recorded_at)
+        )
+        '''
+    )
+    conn.execute(
+        'create index if not exists idx_member_daily_union on member_daily_history(region_id, union_id, recorded_day, recorded_at)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_daily_player on member_daily_history(player_id, recorded_day)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_union_departed on member_union_status(region_id, union_id, departed_at)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_union_events on member_union_events(region_id, union_id, event_at, event_type)'
+    )
+    conn.commit()
+
+
+LATEST_ATTR_COLUMNS = (
+    'damage_buff',
+    'damage_reduction',
+    'strong_heal',
+    'weak_heal',
+    'strong_spirit',
+    'weak_spirit',
+)
+
+
+def update_union_membership_status(
+    conn: sqlite3.Connection,
+    members: Iterable[dict[str, Any]],
+    successful_unions: Iterable[dict[str, Any]],
+    recorded_at: str,
+) -> dict[str, int]:
+    grouped: dict[tuple[int, str], dict[str, dict[str, Any]]] = {}
+    for member in members:
+        region_id = to_int(member.get('region_id'), 0) or 0
+        union_id = to_text(member.get('union_id')).strip()
+        player_id = to_text(member.get('player_id')).strip()
+        if region_id <= 0 or not union_id or not player_id:
+            continue
+        grouped.setdefault((region_id, union_id), {})[player_id] = member
+
+    union_keys: list[tuple[int, str]] = []
+    seen_keys: set[tuple[int, str]] = set()
+    for union in successful_unions:
+        region_id = to_int(union.get('region_id') or union.get('regionId'), 0) or 0
+        union_id = to_text(union.get('union_id') or union.get('unionId')).strip()
+        key = (region_id, union_id)
+        if region_id > 0 and union_id and key not in seen_keys:
+            seen_keys.add(key)
+            union_keys.append(key)
+
+    departed_count = 0
+    joined_count = 0
+    processed_unions = 0
+    for region_id, union_id in union_keys:
+        latest_run = conn.execute(
+            '''
+            select max(recorded_at)
+            from member_union_collection_runs
+            where region_id = ? and union_id = ?
+            ''',
+            (region_id, union_id),
+        ).fetchone()[0]
+        if latest_run and latest_run > recorded_at:
+            continue
+        has_baseline = bool(latest_run)
+        current = grouped.get((region_id, union_id), {})
+        existing_rows = conn.execute(
+            '''
+            select * from member_union_status
+            where region_id = ? and union_id = ?
+            ''',
+            (region_id, union_id),
+        ).fetchall()
+        existing = {to_text(row['player_id']): row for row in existing_rows}
+
+        for player_id, row in existing.items():
+            if row['departed_at'] is not None or player_id in current:
+                continue
+            if to_text(row['last_seen_at']) > recorded_at:
+                continue
+            conn.execute(
+                '''
+                update member_union_status
+                set departed_at = ?
+                where region_id = ? and union_id = ? and player_id = ?
+                  and departed_at is null and last_seen_at <= ?
+                ''',
+                (recorded_at, region_id, union_id, player_id, recorded_at),
+            )
+            conn.execute(
+                '''
+                insert or ignore into member_union_events (
+                  region_id, union_id, player_id, event_type, event_at,
+                  player_name, last_power, realm_id
+                ) values (?, ?, ?, 'departed', ?, ?, ?, ?)
+                ''',
+                (
+                    region_id,
+                    union_id,
+                    player_id,
+                    recorded_at,
+                    row['player_name'],
+                    row['last_power'],
+                    row['realm_id'],
+                ),
+            )
+            departed_count += 1
+
+        for player_id, member in current.items():
+            previous = existing.get(player_id)
+            is_join = has_baseline and (previous is None or previous['departed_at'] is not None)
+            if is_join:
+                conn.execute(
+                    '''
+                    insert or ignore into member_union_events (
+                      region_id, union_id, player_id, event_type, event_at,
+                      player_name, last_power, realm_id
+                    ) values (?, ?, ?, 'joined', ?, ?, ?, ?)
+                    ''',
+                    (
+                        region_id,
+                        union_id,
+                        player_id,
+                        recorded_at,
+                        to_text(member.get('player_name')),
+                        to_text(member.get('fight_power') or '0', '0'),
+                        to_int(member.get('realm_id'), 0),
+                    ),
+                )
+                joined_count += 1
+            conn.execute(
+                '''
+                insert into member_union_status (
+                  region_id, union_id, player_id, server_id, player_name,
+                  union_name, last_power, realm_id, position, rate,
+                  first_seen_at, last_seen_at, departed_at
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
+                on conflict(region_id, union_id, player_id) do update set
+                  server_id=excluded.server_id,
+                  player_name=excluded.player_name,
+                  union_name=excluded.union_name,
+                  last_power=excluded.last_power,
+                  realm_id=excluded.realm_id,
+                  position=excluded.position,
+                  rate=case
+                    when excluded.rate is null or excluded.rate = '' then member_union_status.rate
+                    else excluded.rate
+                  end,
+                  last_seen_at=excluded.last_seen_at,
+                  departed_at=null
+                where excluded.last_seen_at >= member_union_status.last_seen_at
+                ''',
+                (
+                    region_id,
+                    union_id,
+                    player_id,
+                    to_int(member.get('server_id')),
+                    to_text(member.get('player_name')),
+                    to_text(member.get('union_name')),
+                    to_text(member.get('fight_power') or '0', '0'),
+                    to_int(member.get('realm_id'), 0),
+                    to_text(member.get('position')),
+                    None if member.get('rate') in (None, '') else to_text(member.get('rate')),
+                    recorded_at,
+                    recorded_at,
+                ),
+            )
+
+        conn.execute(
+            '''
+            insert or ignore into member_union_collection_runs (
+              region_id, union_id, recorded_at, member_count
+            ) values (?, ?, ?, ?)
+            ''',
+            (region_id, union_id, recorded_at, len(current)),
+        )
+        processed_unions += 1
+    return {
+        'membershipUnions': processed_unions,
+        'joinedEvents': joined_count,
+        'departedEvents': departed_count,
+    }
+
+
+def import_full_member_rows(
+    members: Iterable[dict[str, Any]],
+    *,
+    recorded_at: str,
+    successful_unions: Iterable[dict[str, Any]] = (),
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Upsert daily power/realm and latest-only six-dimensional attributes."""
+    normalized_at = normalize_recorded_at(recorded_at)
+    recorded_day = normalized_at[:10]
+    daily_rows = 0
+    latest_attr_rows = 0
+    attr_failures = 0
+    normalized_members: list[dict[str, Any]] = []
+    with closing(connect_db(db_path)) as conn:
+        latest_union_names = {
+            (to_int(row['region_id'], 0) or 0, to_text(row['union_id'])): to_text(row['union_name'])
+            for row in conn.execute(
+                '''
+                select region_id, union_id, union_name
+                from (
+                  select region_id, union_id, union_name,
+                         row_number() over (
+                           partition by region_id, union_id
+                           order by recorded_at desc
+                         ) as name_rank
+                  from union_power_history
+                  where union_name is not null and union_name != ''
+                )
+                where name_rank = 1
+                '''
+            ).fetchall()
+        }
+        for member in members:
+            player_id = to_text(member.get('player_id') or member.get('playerId')).strip()
+            if not player_id:
+                continue
+            region_id = to_int(member.get('region_id') or member.get('regionId'), 0) or 0
+            union_id = to_text(member.get('union_id') or member.get('unionId')).strip()
+            if region_id <= 0 or not union_id:
+                continue
+            union_name = latest_union_names.get(
+                (region_id, union_id),
+                to_text(member.get('union_name')),
+            )
+            normalized_members.append({
+                'region_id': region_id,
+                'union_id': union_id,
+                'player_id': player_id,
+                'server_id': to_int(member.get('server_id') or member.get('serverId')),
+                'player_name': to_text(member.get('player_name') or member.get('name')),
+                'union_name': union_name,
+                'fight_power': to_text(member.get('fight_power') or member.get('fightValue') or '0', '0'),
+                'realm_id': to_int(member.get('realm_id') or member.get('realmsId'), 0),
+                'position': to_text(member.get('position')),
+                'rate': None if member.get('rate') in (None, '') else to_text(member.get('rate')),
+            })
+            conn.execute(
+                '''
+                insert into member_daily_history (
+                  player_id, recorded_day, recorded_at, region_id, union_id,
+                  server_id, player_name, union_name, fight_power, realm_id,
+                  position, rate
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(player_id, recorded_day) do update set
+                  recorded_at=excluded.recorded_at,
+                  region_id=excluded.region_id,
+                  union_id=excluded.union_id,
+                  server_id=excluded.server_id,
+                  player_name=excluded.player_name,
+                  union_name=excluded.union_name,
+                  fight_power=excluded.fight_power,
+                  realm_id=excluded.realm_id,
+                  position=excluded.position,
+                  rate=case
+                    when excluded.rate is null or excluded.rate = '' then member_daily_history.rate
+                    else excluded.rate
+                  end
+                where excluded.recorded_at >= member_daily_history.recorded_at
+                ''',
+                (
+                    player_id,
+                    recorded_day,
+                    normalized_at,
+                    region_id,
+                    union_id,
+                    to_int(member.get('server_id') or member.get('serverId')),
+                    to_text(member.get('player_name') or member.get('name')),
+                    union_name,
+                    to_text(member.get('fight_power') or member.get('fightValue') or '0', '0'),
+                    to_int(member.get('realm_id') or member.get('realmsId'), 0),
+                    to_text(member.get('position')),
+                    None if member.get('rate') in (None, '') else to_text(member.get('rate')),
+                ),
+            )
+            daily_rows += 1
+
+            attrs_ok = member.get('attrs_ok') is True
+            if attrs_ok:
+                conn.execute(
+                    '''
+                    insert into member_latest_attributes (
+                      player_id, server_id, region_id, union_id, player_name,
+                      union_name, damage_buff, damage_reduction, strong_heal,
+                      weak_heal, strong_spirit, weak_spirit, updated_at, last_error
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+                    on conflict(player_id) do update set
+                      server_id=excluded.server_id,
+                      region_id=excluded.region_id,
+                      union_id=excluded.union_id,
+                      player_name=excluded.player_name,
+                      union_name=excluded.union_name,
+                      damage_buff=excluded.damage_buff,
+                      damage_reduction=excluded.damage_reduction,
+                      strong_heal=excluded.strong_heal,
+                      weak_heal=excluded.weak_heal,
+                      strong_spirit=excluded.strong_spirit,
+                      weak_spirit=excluded.weak_spirit,
+                      updated_at=excluded.updated_at,
+                      last_error=''
+                    where excluded.updated_at >= member_latest_attributes.updated_at
+                    ''',
+                    (
+                        player_id,
+                        to_int(member.get('server_id') or member.get('serverId')),
+                        region_id,
+                        union_id,
+                        to_text(member.get('player_name') or member.get('name')),
+                        union_name,
+                        *(to_text(member.get(column)) for column in LATEST_ATTR_COLUMNS),
+                        normalized_at,
+                    ),
+                )
+                latest_attr_rows += 1
+            else:
+                attr_failures += 1
+                error = to_text(member.get('attr_error'))[:500]
+                conn.execute(
+                    '''
+                    update member_latest_attributes
+                    set last_error = ?
+                    where player_id = ?
+                    ''',
+                    (error, player_id),
+                )
+        membership_result = update_union_membership_status(
+            conn,
+            normalized_members,
+            successful_unions,
+            normalized_at,
+        )
+        conn.commit()
+    return {
+        'ok': True,
+        'recordedAt': normalized_at,
+        'recordedDay': recorded_day,
+        'dailyRows': daily_rows,
+        'latestAttributeRows': latest_attr_rows,
+        'attributeFailures': attr_failures,
+        **membership_result,
+    }
+
+
+def query_current_union_members(
+    region_id: int,
+    union_id: int | str,
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    with closing(connect_db(db_path)) as conn:
+        has_membership_run = conn.execute(
+            '''
+            select 1 from member_union_collection_runs
+            where region_id = ? and union_id = ? limit 1
+            ''',
+            (int(region_id), to_text(union_id)),
+        ).fetchone() is not None
+        if has_membership_run:
+            rows = conn.execute(
+                '''
+                select status.player_id, status.server_id, status.player_name,
+                       status.last_power as fight_power, status.realm_id,
+                       status.position, status.rate, status.last_seen_at as recorded_at,
+                       attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
+                       attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
+                       attrs.updated_at as attrs_updated_at,
+                       attrs.last_error as attr_error
+                from member_union_status as status
+                left join member_latest_attributes as attrs on attrs.player_id = status.player_id
+                where status.region_id = ? and status.union_id = ?
+                  and status.departed_at is null
+                order by length(status.last_power) desc, status.last_power desc, status.player_id
+                ''',
+                (int(region_id), to_text(union_id)),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        rows = conn.execute(
+            '''
+            with latest as (
+              select max(recorded_day) as recorded_day
+              from member_daily_history
+              where region_id = ? and union_id = ?
+            )
+            select daily.player_id, daily.server_id, daily.player_name,
+                   daily.fight_power, daily.realm_id, daily.position, daily.rate,
+                   daily.recorded_at, attrs.damage_buff, attrs.damage_reduction,
+                   attrs.strong_heal, attrs.weak_heal, attrs.strong_spirit,
+                   attrs.weak_spirit, attrs.updated_at as attrs_updated_at,
+                   attrs.last_error as attr_error
+            from member_daily_history as daily
+            inner join latest on latest.recorded_day = daily.recorded_day
+            left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
+            where daily.region_id = ? and daily.union_id = ?
+            order by length(daily.fight_power) desc, daily.fight_power desc, daily.player_id
+            ''',
+            (int(region_id), to_text(union_id), int(region_id), to_text(union_id)),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def query_departed_union_members(
+    region_id: int,
+    union_id: int | str,
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    with closing(connect_db(db_path)) as conn:
+        rows = conn.execute(
+            '''
+            select player_id, server_id, player_name, last_power,
+                   realm_id, departed_at, last_seen_at
+            from member_union_status
+            where region_id = ? and union_id = ? and departed_at is not null
+            order by departed_at desc, length(last_power) desc, last_power desc, player_id
+            ''',
+            (int(region_id), to_text(union_id)),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def query_union_member_changes(
+    region_id: int,
+    union_id: int | str,
+    *,
+    days: int = 30,
+    as_of: str | None = None,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, int]:
+    normalized_as_of = normalize_recorded_at(as_of)
+    if days > 0:
+        end = dt.datetime.strptime(normalized_as_of[:19], '%Y-%m-%d %H:%M:%S')
+        cutoff = (end - dt.timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+        time_where = 'and event_at >= ? and event_at <= ?'
+        time_params: list[Any] = [cutoff, normalized_as_of]
+    else:
+        time_where = 'and event_at <= ?'
+        time_params = [normalized_as_of]
+    with closing(connect_db(db_path)) as conn:
+        rows = conn.execute(
+            f'''
+            select event_type, count(*) as amount
+            from member_union_events
+            where region_id = ? and union_id = ? {time_where}
+            group by event_type
+            ''',
+            [int(region_id), to_text(union_id), *time_params],
+        ).fetchall()
+    counts = {to_text(row['event_type']): int(row['amount']) for row in rows}
+    return {
+        'days': max(0, int(days)),
+        'joined': counts.get('joined', 0),
+        'left': counts.get('departed', 0),
+    }
+
+
+def connect_db(db_path: pathlib.Path | str = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    path = pathlib.Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    return conn
+
+
+def load_snapshot(path: pathlib.Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def validate_complete_member_attrs(artifact: dict[str, Any], snapshot_path: pathlib.Path) -> None:
+    member_count = to_int(artifact.get('memberCount'), 0) or 0
+    ok_count = to_int(artifact.get('okCount'), 0) or 0
+    if member_count > 0 and ok_count < member_count:
+        raise PartialMemberAttrsError(
+            f'成员属性不完整 {ok_count}/{member_count}：{snapshot_path}'
+        )
+    for detail in artifact.get('unions') or []:
+        if not isinstance(detail, dict):
+            continue
+        detail_member_count = to_int(detail.get('memberCount'), 0) or 0
+        detail_ok_count = to_int(detail.get('okCount'), 0) or 0
+        if detail_member_count > 0 and detail_ok_count < detail_member_count:
+            union = detail.get('union') or {}
+            name = union.get('union_name') if isinstance(union, dict) else ''
+            raise PartialMemberAttrsError(
+                f'成员属性不完整 {detail_ok_count}/{detail_member_count} {name}：{snapshot_path}'
+            )
+
+
+def union_key(union: dict[str, Any]) -> str:
+    return to_text(union.get('unionId') or union.get('union_id'))
+
+
+def union_power(union: dict[str, Any]) -> str:
+    return to_text(
+        union.get('union_fight_raw')
+        or union.get('union_fight_value')
+        or union.get('union_fight_text')
+        or '0',
+        '0',
+    )
+
+
+def union_rows_from_artifact(artifact: dict[str, Any]) -> list[dict[str, Any]]:
+    by_key: dict[str, dict[str, Any]] = {}
+    for union in artifact.get('topUnions') or []:
+        if isinstance(union, dict) and union_key(union):
+            by_key[union_key(union)] = dict(union)
+    for detail in artifact.get('unions') or []:
+        if not isinstance(detail, dict):
+            continue
+        union = detail.get('union') or {}
+        if not isinstance(union, dict) or not union_key(union):
+            continue
+        merged = {**by_key.get(union_key(union), {}), **union}
+        merged['_detailMemberCount'] = detail.get('memberCount')
+        merged['_detailOkCount'] = detail.get('okCount')
+        by_key[union_key(union)] = merged
+    return list(by_key.values())
+
+
+def selected_raw_value(result: dict[str, Any], key: str) -> str:
+    selected = result.get('selectedRaw') or {}
+    return to_text(selected.get(key))
+
+
+def iter_member_rows(artifact: dict[str, Any]) -> Iterable[tuple[dict[str, Any], dict[str, Any]]]:
+    for detail in artifact.get('unions') or []:
+        if not isinstance(detail, dict):
+            continue
+        union = detail.get('union') or {}
+        if not isinstance(union, dict) or not union_key(union):
+            continue
+        for result in detail.get('memberResults') or []:
+            if isinstance(result, dict):
+                yield union, result
+
+
+def full_member_rows_from_snapshot(
+    region_id: int,
+    member_rows: Iterable[tuple[dict[str, Any], dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for union, result in member_rows:
+        member = result.get('member') or {}
+        if not isinstance(member, dict):
+            continue
+        player_id = to_text(member.get('playerId') or member.get('idx_in_response')).strip()
+        union_id = union_key(union)
+        if not player_id or not union_id:
+            continue
+        rows.append({
+            'region_id': region_id,
+            'union_id': union_id,
+            'union_name': to_text(union.get('union_name')),
+            'player_id': player_id,
+            'server_id': to_int(member.get('serverId')),
+            'player_name': to_text(member.get('name')),
+            'fight_power': to_text(
+                member.get('fight_raw')
+                or member.get('fight_value')
+                or member.get('fightValue')
+                or '0',
+                '0',
+            ),
+            'realm_id': to_int(member.get('realmsId'), 0),
+            'position': member.get('position'),
+            'rate': member.get('rate'),
+            'damage_buff': selected_raw_value(result, '增伤'),
+            'damage_reduction': selected_raw_value(result, '减伤'),
+            'strong_heal': selected_raw_value(result, '强疗'),
+            'weak_heal': selected_raw_value(result, '弱疗'),
+            'strong_spirit': selected_raw_value(result, '强灵'),
+            'weak_spirit': selected_raw_value(result, '弱灵'),
+            'attrs_ok': result.get('ok') is True,
+            'attr_error': to_text(result.get('error')),
+        })
+    return rows
+
+
+def import_snapshot_file(
+    snapshot_path: pathlib.Path | str,
+    *,
+    region_id: int | None = None,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    path = pathlib.Path(snapshot_path)
+    artifact = load_snapshot(path)
+    validate_complete_member_attrs(artifact, path)
+    region = region_id or to_int(path.parent.name, 0) or 0
+    if region <= 0:
+        raise ValueError(f'无法从路径推断 regionId：{path}')
+    recorded_at = normalize_recorded_at(artifact.get('createdAt')) or timestamp_from_snapshot_name(path)
+    if not recorded_at:
+        recorded_at = timestamp_from_snapshot_name(path) or normalize_recorded_at('')
+    source_path = source_path_text(path)
+    unions = union_rows_from_artifact(artifact)
+    member_rows = list(iter_member_rows(artifact))
+    full_member_rows = full_member_rows_from_snapshot(region, member_rows)
+    successful_unions = [
+        {'region_id': region, 'union_id': union_key(detail.get('union') or {})}
+        for detail in artifact.get('unions') or []
+        if isinstance(detail, dict)
+        and to_int(detail.get('detailRet'), 0) == 0
+        and union_key(detail.get('union') or {})
+    ]
+    recorded_day = recorded_at[:10]
+
+    with closing(connect_db(db_path)) as conn:
+        latest_today = conn.execute(
+            '''
+            select max(recorded_at)
+            from collection_runs
+            where region_id = ? and substr(recorded_at, 1, 10) = ?
+            ''',
+            (region, recorded_day),
+        ).fetchone()[0]
+        if latest_today and latest_today > recorded_at:
+            return {
+                'ok': True,
+                'skippedOlderToday': True,
+                'regionId': region,
+                'recordedAt': recorded_at,
+                'latestRecordedAt': latest_today,
+                'sourcePath': source_path,
+                'unionRows': 0,
+                'memberRows': 0,
+            }
+
+        # 一次采集代表该跨区当天的完整 topN 与成员集；保留较晚采集时，
+        # 必须同时清理旧的运行、妖盟和成员行，避免下榜妖盟/成员残留。
+        if latest_today:
+            for table in ('collection_runs', 'union_power_history', 'member_attr_history'):
+                conn.execute(
+                    f'delete from {table} where region_id = ? and substr(recorded_at, 1, 10) = ?',
+                    (region, recorded_day),
+                )
+
+        conn.execute(
+            '''
+            insert into collection_runs (
+              region_id, recorded_at, source_path, top_n, cross_server_count,
+              union_count, member_count, ok_count, snapshot_json
+            ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            on conflict(source_path) do update set
+              region_id=excluded.region_id,
+              recorded_at=excluded.recorded_at,
+              top_n=excluded.top_n,
+              cross_server_count=excluded.cross_server_count,
+              union_count=excluded.union_count,
+              member_count=excluded.member_count,
+              ok_count=excluded.ok_count,
+              snapshot_json=excluded.snapshot_json,
+              imported_at=datetime('now')
+            ''',
+            (
+                region,
+                recorded_at,
+                source_path,
+                to_int(artifact.get('topN')),
+                to_int(artifact.get('crossServerCount') or len(artifact.get('crossServers') or [])),
+                to_int(artifact.get('unionCount') or len(artifact.get('topUnions') or [])),
+                to_int(artifact.get('memberCount')),
+                to_int(artifact.get('okCount')),
+                json.dumps({
+                    'createdAt': artifact.get('createdAt'),
+                    'crossServers': artifact.get('crossServers') or [],
+                    'topN': artifact.get('topN'),
+                }, ensure_ascii=False),
+            ),
+        )
+
+        for union in unions:
+            uid = union_key(union)
+            if not uid:
+                continue
+            conn.execute(
+                '''
+                insert into union_power_history (
+                  region_id, union_id, server_id, union_name, union_rank,
+                  total_power, member_count, ok_count, leader_name, recorded_at, source_path
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(region_id, union_id, recorded_at) do update set
+                  server_id=excluded.server_id,
+                  union_name=excluded.union_name,
+                  union_rank=excluded.union_rank,
+                  total_power=excluded.total_power,
+                  member_count=excluded.member_count,
+                  ok_count=excluded.ok_count,
+                  leader_name=excluded.leader_name,
+                  source_path=excluded.source_path
+                ''',
+                (
+                    region,
+                    uid,
+                    to_int(union.get('serverId')),
+                    to_text(union.get('union_name')),
+                    to_int(union.get('union_rank')),
+                    union_power(union),
+                    to_int(union.get('amount') or union.get('_detailMemberCount')),
+                    to_int(union.get('_detailOkCount')),
+                    to_text(union.get('leaderName')),
+                    recorded_at,
+                    source_path,
+                ),
+            )
+
+        for union, result in member_rows:
+            member = result.get('member') or {}
+            if not isinstance(member, dict):
+                continue
+            player_id = to_text(member.get('playerId') or member.get('idx_in_response'))
+            uid = union_key(union)
+            if not uid or not player_id:
+                continue
+            conn.execute(
+                '''
+                insert into member_attr_history (
+                  region_id, union_id, player_id, server_id, player_name, union_name,
+                  fight_power, position, rate, realm_id,
+                  damage_buff, damage_reduction, strong_heal, weak_heal, strong_spirit, weak_spirit,
+                  ok, error, recorded_at, source_path
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(region_id, union_id, player_id, recorded_at) do update set
+                  server_id=excluded.server_id,
+                  player_name=excluded.player_name,
+                  union_name=excluded.union_name,
+                  fight_power=excluded.fight_power,
+                  position=excluded.position,
+                  rate=excluded.rate,
+                  realm_id=excluded.realm_id,
+                  damage_buff=excluded.damage_buff,
+                  damage_reduction=excluded.damage_reduction,
+                  strong_heal=excluded.strong_heal,
+                  weak_heal=excluded.weak_heal,
+                  strong_spirit=excluded.strong_spirit,
+                  weak_spirit=excluded.weak_spirit,
+                  ok=excluded.ok,
+                  error=excluded.error,
+                  source_path=excluded.source_path
+                ''',
+                (
+                    region,
+                    uid,
+                    player_id,
+                    to_int(member.get('serverId')),
+                    to_text(member.get('name')),
+                    to_text(union.get('union_name')),
+                    to_text(member.get('fight_raw') or member.get('fight_value') or member.get('fightValue') or '0'),
+                    to_text(member.get('position')),
+                    to_text(member.get('rate')),
+                    to_text(member.get('realmsId')),
+                    selected_raw_value(result, '增伤'),
+                    selected_raw_value(result, '减伤'),
+                    selected_raw_value(result, '强疗'),
+                    selected_raw_value(result, '弱疗'),
+                    selected_raw_value(result, '强灵'),
+                    selected_raw_value(result, '弱灵'),
+                    1 if result.get('ok') else 0,
+                    to_text(result.get('error')),
+                    recorded_at,
+                    source_path,
+                ),
+            )
+        conn.commit()
+
+    member_result = import_full_member_rows(
+        full_member_rows,
+        recorded_at=recorded_at,
+        successful_unions=successful_unions,
+        db_path=db_path,
+    )
+    return {
+        'ok': True,
+        'regionId': region,
+        'recordedAt': recorded_at,
+        'sourcePath': source_path,
+        'unionRows': len(unions),
+        'memberRows': len(member_rows),
+        'membershipRows': member_result.get('membershipUnions', 0),
+    }
+
+
+def iter_snapshot_files(cross_root: pathlib.Path) -> Iterable[tuple[int, pathlib.Path]]:
+    if not cross_root.exists():
+        return
+    for region_dir in sorted(cross_root.iterdir(), key=lambda p: p.name):
+        if not region_dir.is_dir() or not region_dir.name.isdigit():
+            continue
+        region_id = int(region_dir.name)
+        files = sorted(region_dir.glob('cross_top3_union_member_attrs_*.json'))
+        for path in files:
+            if path.name.endswith('_latest.json'):
+                continue
+            yield region_id, path
+
+
+def import_all_snapshots(
+    cross_root: pathlib.Path | str = DEFAULT_CROSS_ROOT,
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    with closing(connect_db(db_path)):
+        pass
+    imported_files = 0
+    union_rows = 0
+    member_rows = 0
+    skipped_partial = 0
+    errors: list[dict[str, str]] = []
+    for region_id, path in iter_snapshot_files(pathlib.Path(cross_root)) or []:
+        try:
+            result = import_snapshot_file(path, region_id=region_id, db_path=db_path)
+            imported_files += 1
+            union_rows += int(result.get('unionRows') or 0)
+            member_rows += int(result.get('memberRows') or 0)
+        except PartialMemberAttrsError:
+            skipped_partial += 1
+        except Exception as exc:  # pragma: no cover - CLI 诊断路径
+            errors.append({'path': str(path), 'error': f'{type(exc).__name__}: {exc}'})
+    return {
+        'ok': not errors,
+        'importedFiles': imported_files,
+        'unionRows': union_rows,
+        'memberRows': member_rows,
+        'skippedPartial': skipped_partial,
+        'errors': errors,
+    }
+
+
+def import_full_union_pool_file(
+    artifact_path: pathlib.Path | str,
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Import current all-union summaries without replacing member history."""
+    path = pathlib.Path(artifact_path)
+    artifact = load_snapshot(path)
+    results = artifact.get('results') if isinstance(artifact, dict) else None
+    if not isinstance(results, list):
+        raise ValueError(f'全妖盟结果缺少 results：{path}')
+    recorded_at = normalize_recorded_at(
+        artifact.get('completedAt') or artifact.get('startedAt')
+    )
+    recorded_day = recorded_at[:10]
+    source_path = source_path_text(path)
+    by_region: dict[int, list[dict[str, Any]]] = {}
+    for result in results:
+        if (
+            not isinstance(result, dict)
+            or result.get('status') != 'success'
+            or result.get('stale') is True
+        ):
+            continue
+        region_id = to_int(result.get('source_region_id'), 0) or 0
+        if region_id <= 0 or not to_text(result.get('union_id')).strip():
+            continue
+        by_region.setdefault(region_id, []).append(result)
+
+    imported_regions = 0
+    skipped_regions = 0
+    union_rows = 0
+    with closing(connect_db(db_path)) as conn:
+        for region_id, region_results in sorted(by_region.items()):
+            latest_today = conn.execute(
+                '''
+                select max(recorded_at)
+                from collection_runs
+                where region_id = ? and substr(recorded_at, 1, 10) = ?
+                ''',
+                (region_id, recorded_day),
+            ).fetchone()[0]
+            if latest_today and latest_today > recorded_at:
+                skipped_regions += 1
+                continue
+
+            # This artifact is the authoritative union set for the region/day.
+            # Member rows are intentionally retained because this collector does
+            # not fetch member attributes.
+            conn.execute(
+                'delete from collection_runs where region_id = ? and substr(recorded_at, 1, 10) = ?',
+                (region_id, recorded_day),
+            )
+            conn.execute(
+                'delete from union_power_history where region_id = ? and substr(recorded_at, 1, 10) = ?',
+                (region_id, recorded_day),
+            )
+
+            ranked = sorted(
+                region_results,
+                key=lambda row: to_int(
+                    row.get('total_power_raw') or row.get('total_power'), 0
+                ) or 0,
+                reverse=True,
+            )
+            region_source = f'{source_path}#region={region_id}'
+            member_count = sum(to_int(row.get('member_count'), 0) or 0 for row in ranked)
+            server_count = len({
+                to_int(row.get('server_id'))
+                for row in ranked
+                if to_int(row.get('server_id')) is not None
+            })
+            conn.execute(
+                '''
+                insert into collection_runs (
+                  region_id, recorded_at, source_path, top_n, cross_server_count,
+                  union_count, member_count, ok_count, snapshot_json
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''',
+                (
+                    region_id,
+                    recorded_at,
+                    region_source,
+                    len(ranked),
+                    server_count,
+                    len(ranked),
+                    member_count,
+                    None,
+                    json.dumps({
+                        'source': 'full-union-pool',
+                        'completedAt': artifact.get('completedAt'),
+                        'status': artifact.get('status'),
+                    }, ensure_ascii=False),
+                ),
+            )
+            for rank, result in enumerate(ranked, 1):
+                union_id = to_text(result.get('union_id'))
+                union_name = to_text(result.get('alliance_name'))
+                conn.execute(
+                    '''
+                    insert into union_power_history (
+                      region_id, union_id, server_id, union_name, union_rank,
+                      total_power, member_count, ok_count, leader_name, recorded_at, source_path
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''',
+                    (
+                        region_id,
+                        union_id,
+                        to_int(result.get('server_id')),
+                        union_name,
+                        rank,
+                        to_text(
+                            result.get('total_power_raw')
+                            or result.get('total_power')
+                            or '0'
+                        ),
+                        to_int(result.get('member_count'), 0),
+                        None,
+                        to_text(result.get('leader_name')),
+                        recorded_at,
+                        region_source,
+                    ),
+                )
+                if union_name:
+                    conn.execute(
+                        '''
+                        update member_union_status
+                        set union_name = ?
+                        where region_id = ? and union_id = ? and departed_at is null
+                        ''',
+                        (union_name, region_id, union_id),
+                    )
+                    conn.execute(
+                        '''
+                        update member_latest_attributes
+                        set union_name = ?
+                        where region_id = ? and union_id = ?
+                        ''',
+                        (union_name, region_id, union_id),
+                    )
+                    conn.execute(
+                        '''
+                        update member_daily_history
+                        set union_name = ?
+                        where region_id = ? and union_id = ? and recorded_day = ?
+                        ''',
+                        (union_name, region_id, union_id, recorded_day),
+                    )
+                union_rows += 1
+            imported_regions += 1
+        conn.commit()
+    return {
+        'ok': True,
+        'recordedAt': recorded_at,
+        'importedRegions': imported_regions,
+        'skippedRegions': skipped_regions,
+        'unionRows': union_rows,
+        'sourcePath': source_path,
+    }
+
+
+def sync_latest_union_names(
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    *,
+    recorded_day: str = '',
+) -> dict[str, Any]:
+    """Apply the latest collected alliance name to current member-facing tables."""
+    day = recorded_day.strip() or time.strftime('%Y-%m-%d')
+    status_rows = 0
+    attribute_rows = 0
+    daily_rows = 0
+    with closing(connect_db(db_path)) as conn:
+        latest_names = conn.execute(
+            '''
+            select region_id, union_id, union_name
+            from (
+              select region_id, union_id, union_name,
+                     row_number() over (
+                       partition by region_id, union_id
+                       order by recorded_at desc
+                     ) as name_rank
+              from union_power_history
+              where union_name is not null and union_name != ''
+            )
+            where name_rank = 1
+            '''
+        ).fetchall()
+        for row in latest_names:
+            region_id = to_int(row['region_id'], 0) or 0
+            union_id = to_text(row['union_id'])
+            union_name = to_text(row['union_name'])
+            if region_id <= 0 or not union_id or not union_name:
+                continue
+            status_rows += conn.execute(
+                '''
+                update member_union_status
+                set union_name = ?
+                where region_id = ? and union_id = ? and departed_at is null
+                  and coalesce(union_name, '') != ?
+                ''',
+                (union_name, region_id, union_id, union_name),
+            ).rowcount
+            attribute_rows += conn.execute(
+                '''
+                update member_latest_attributes
+                set union_name = ?
+                where region_id = ? and union_id = ?
+                  and coalesce(union_name, '') != ?
+                ''',
+                (union_name, region_id, union_id, union_name),
+            ).rowcount
+            daily_rows += conn.execute(
+                '''
+                update member_daily_history
+                set union_name = ?
+                where region_id = ? and union_id = ? and recorded_day = ?
+                  and coalesce(union_name, '') != ?
+                ''',
+                (union_name, region_id, union_id, day, union_name),
+            ).rowcount
+        conn.commit()
+    return {
+        'ok': True,
+        'recordedDay': day,
+        'knownUnions': len(latest_names),
+        'memberStatusRows': status_rows,
+        'latestAttributeRows': attribute_rows,
+        'memberDailyRows': daily_rows,
+    }
+
+
+def compact_history_to_daily_latest(
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """压缩历史库：运行、妖盟和成员各自仅保留当天最晚记录。"""
+    with closing(connect_db(db_path)) as conn:
+        removed_union_rows = conn.execute(
+            '''
+            delete from union_power_history as history
+            where exists (
+              select 1
+              from union_power_history as newer
+              where newer.region_id = history.region_id
+                and newer.union_id = history.union_id
+                and substr(newer.recorded_at, 1, 10) = substr(history.recorded_at, 1, 10)
+                and newer.recorded_at > history.recorded_at
+            )
+            '''
+        ).rowcount
+        removed_member_rows = conn.execute(
+            '''
+            delete from member_attr_history as history
+            where exists (
+              select 1
+              from member_attr_history as newer
+              where newer.region_id = history.region_id
+                and newer.union_id = history.union_id
+                and newer.player_id = history.player_id
+                and substr(newer.recorded_at, 1, 10) = substr(history.recorded_at, 1, 10)
+                and newer.recorded_at > history.recorded_at
+            )
+            '''
+        ).rowcount
+        removed_collection_runs = conn.execute(
+            '''
+            delete from collection_runs as run
+            where run.recorded_at <> (
+              select max(other.recorded_at)
+              from collection_runs as other
+              where other.region_id = run.region_id
+                and substr(other.recorded_at, 1, 10) = substr(run.recorded_at, 1, 10)
+            )
+            '''
+        ).rowcount
+
+        conn.commit()
+    return {
+        'ok': True,
+        'removedCollectionRuns': removed_collection_runs,
+        'removedUnionRows': removed_union_rows,
+        'removedMemberRows': removed_member_rows,
+    }
+
+
+def query_union_power_history(
+    region_id: int,
+    union_id: int | str,
+    *,
+    days: int = 0,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    params: list[Any] = [int(region_id), to_text(union_id)]
+    where = 'where region_id = ? and union_id = ?'
+    if days and days > 0:
+        cutoff = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - days * 86400))
+        where += ' and recorded_at >= ?'
+        params.append(cutoff)
+    with closing(connect_db(db_path)) as conn:
+        rows = conn.execute(
+            f'''
+            with filtered as (
+              select recorded_at, total_power, member_count, union_name, union_rank, server_id
+              from union_power_history
+              {where}
+            ), latest_per_day as (
+              select substr(recorded_at, 1, 10) as day, max(recorded_at) as recorded_at
+              from filtered
+              group by substr(recorded_at, 1, 10)
+            )
+            select filtered.recorded_at, filtered.total_power, filtered.member_count,
+                   filtered.union_name, filtered.union_rank, filtered.server_id
+            from filtered
+            inner join latest_per_day
+              on latest_per_day.recorded_at = filtered.recorded_at
+            order by filtered.recorded_at asc
+            ''',
+            params,
+        ).fetchall()
+    return [
+        {
+            'recorded_at': row['recorded_at'],
+            'total_power': row['total_power'],
+            'member_count': row['member_count'] or 0,
+            'union_name': row['union_name'] or '',
+            'union_rank': row['union_rank'],
+            'server_id': row['server_id'],
+        }
+        for row in rows
+    ]
+
+
+def query_member_power_history(
+    region_id: int,
+    union_id: int | str,
+    player_id: int | str,
+    *,
+    days: int = 0,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    params: list[Any] = [int(region_id), to_text(union_id), to_text(player_id)]
+    where = 'where region_id = ? and union_id = ? and player_id = ?'
+    if days and days > 0:
+        cutoff = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - days * 86400))
+        where += ' and recorded_at >= ?'
+        params.append(cutoff)
+    with closing(connect_db(db_path)) as conn:
+        daily_rows = conn.execute(
+            f'''
+            select recorded_at, fight_power, realm_id
+            from member_daily_history
+            {where}
+            order by recorded_day asc
+            ''',
+            params,
+        ).fetchall()
+        if daily_rows:
+            return [
+                {
+                    'recorded_at': row['recorded_at'],
+                    'power': row['fight_power'] or '0',
+                    'role_level': to_int(row['realm_id'], 0) or 0,
+                }
+                for row in daily_rows
+            ]
+        rows = conn.execute(
+            f'''
+            with filtered as (
+              select recorded_at, fight_power, realm_id
+              from member_attr_history
+              {where}
+            ), latest_per_day as (
+              select substr(recorded_at, 1, 10) as day, max(recorded_at) as recorded_at
+              from filtered
+              group by substr(recorded_at, 1, 10)
+            )
+            select filtered.recorded_at, filtered.fight_power, filtered.realm_id
+            from filtered
+            inner join latest_per_day
+              on latest_per_day.recorded_at = filtered.recorded_at
+            order by filtered.recorded_at asc
+            ''',
+            params,
+        ).fetchall()
+    return [
+        {
+            'recorded_at': row['recorded_at'],
+            'power': row['fight_power'] or '0',
+            'role_level': to_int(row['realm_id'], 0) or 0,
+        }
+        for row in rows
+    ]
+
+
+SEARCH_SCOPES = {'all', 'alliances', 'members', 'regions'}
+
+
+def escape_like(value: str) -> str:
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def search_latest_local_data(
+    query: str,
+    *,
+    scope: str = 'all',
+    limit: int = 50,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    keyword = to_text(query).strip()
+    normalized_scope = to_text(scope).strip().lower() or 'all'
+    if normalized_scope not in SEARCH_SCOPES:
+        raise ValueError(f'不支持的搜索范围：{scope}')
+    if not keyword:
+        return {'alliances': [], 'members': [], 'region_ids': [], 'regions': []}
+
+    max_rows = max(1, min(to_int(limit, 50) or 50, 50))
+    pattern = f"%{escape_like(keyword)}%"
+    latest_union_runs_sql = '''
+        with latest_runs as (
+          select region_id, max(recorded_at) as recorded_at
+          from union_power_history
+          group by region_id
+        )
+    '''
+    with closing(connect_db(db_path)) as conn:
+        region_rows = conn.execute(
+            '''
+            select region_id, max(recorded_at) as recorded_at
+            from collection_runs
+            group by region_id
+            order by region_id
+            '''
+        ).fetchall()
+        regions = [
+            {'region_id': int(row['region_id']), 'recorded_at': row['recorded_at']}
+            for row in region_rows
+        ]
+        region_ids = [row['region_id'] for row in regions]
+        alliances: list[dict[str, Any]] = []
+        members: list[dict[str, Any]] = []
+
+        if normalized_scope in {'all', 'alliances'}:
+            rows = conn.execute(
+                latest_union_runs_sql + '''
+                select history.region_id, history.union_id, history.server_id, history.union_name,
+                       history.union_rank, history.total_power, history.member_count,
+                       history.leader_name, history.recorded_at
+                from union_power_history as history
+                inner join latest_runs
+                  on latest_runs.region_id = history.region_id
+                 and latest_runs.recorded_at = history.recorded_at
+                where history.union_name like ? escape '\\'
+                   or history.union_id like ? escape '\\'
+                   or coalesce(history.leader_name, '') like ? escape '\\'
+                   or cast(history.server_id as text) like ? escape '\\'
+                order by history.union_rank asc, history.union_name collate nocase asc, history.union_id asc
+                limit ?
+                ''',
+                [pattern, pattern, pattern, pattern, max_rows],
+            ).fetchall()
+            alliances = [
+                {
+                    'region_id': int(row['region_id']),
+                    'union_id': row['union_id'],
+                    'server_id': row['server_id'],
+                    'name': row['union_name'] or '',
+                    'rank': row['union_rank'],
+                    'total_power': row['total_power'] or '0',
+                    'member_count': row['member_count'] or 0,
+                    'leader_name': row['leader_name'] or '',
+                    'recorded_at': row['recorded_at'],
+                }
+                for row in rows
+            ]
+
+        if normalized_scope in {'all', 'members'}:
+            latest_member_day = conn.execute(
+                'select max(recorded_day) from member_daily_history'
+            ).fetchone()[0]
+            if latest_member_day:
+                rows = conn.execute(
+                    '''
+                    select daily.region_id, daily.union_id, daily.player_id, daily.server_id,
+                           daily.player_name, daily.union_name, daily.fight_power, daily.realm_id,
+                           daily.position, daily.rate, daily.recorded_at,
+                           attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
+                           attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
+                           attrs.updated_at as attrs_updated_at
+                    from member_daily_history as daily
+                    left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
+                    where daily.recorded_day = ?
+                      and (
+                        daily.player_name like ? escape '\\'
+                        or daily.player_id like ? escape '\\'
+                        or daily.union_name like ? escape '\\'
+                        or cast(daily.server_id as text) like ? escape '\\'
+                      )
+                    order by daily.player_name collate nocase asc, daily.player_id asc
+                    limit ?
+                    ''',
+                    [latest_member_day, pattern, pattern, pattern, pattern, max_rows],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    '''
+                    with latest_runs as (
+                      select region_id, max(recorded_at) as recorded_at
+                      from member_attr_history
+                      group by region_id
+                    )
+                    select history.region_id, history.union_id, history.player_id, history.server_id,
+                           history.player_name, history.union_name, history.fight_power, history.realm_id,
+                           history.position, history.rate, history.recorded_at,
+                           history.damage_buff, history.damage_reduction, history.strong_heal,
+                           history.weak_heal, history.strong_spirit, history.weak_spirit,
+                           history.recorded_at as attrs_updated_at
+                    from member_attr_history as history
+                    inner join latest_runs
+                      on latest_runs.region_id = history.region_id
+                     and latest_runs.recorded_at = history.recorded_at
+                    where history.player_name like ? escape '\\'
+                       or history.player_id like ? escape '\\'
+                       or history.union_name like ? escape '\\'
+                       or cast(history.server_id as text) like ? escape '\\'
+                    order by history.player_name collate nocase asc, history.player_id asc
+                    limit ?
+                    ''',
+                    [pattern, pattern, pattern, pattern, max_rows],
+                ).fetchall()
+            members = [
+                {
+                    'region_id': int(row['region_id']),
+                    'union_id': row['union_id'],
+                    'player_id': row['player_id'],
+                    'server_id': row['server_id'],
+                    'name': row['player_name'] or '',
+                    'union_name': row['union_name'] or '',
+                    'power': row['fight_power'] or '0',
+                    'role_level': to_int(row['realm_id'], 0) or 0,
+                    'position': row['position'] or '',
+                    'rate': row['rate'] or '',
+                    'recorded_at': row['recorded_at'],
+                    'damage_buff': row['damage_buff'] or '',
+                    'damage_reduction': row['damage_reduction'] or '',
+                    'strong_heal': row['strong_heal'] or '',
+                    'weak_heal': row['weak_heal'] or '',
+                    'strong_spirit': row['strong_spirit'] or '',
+                    'weak_spirit': row['weak_spirit'] or '',
+                    'attrs_updated_at': row['attrs_updated_at'] or '',
+                }
+                for row in rows
+            ]
+
+    return {
+        'alliances': alliances,
+        'members': members,
+        'region_ids': region_ids,
+        'regions': regions,
+    }
+
+
+def print_json(value: Any) -> None:
+    text = json.dumps(value, ensure_ascii=False, indent=2)
+    if hasattr(sys.stdout, 'buffer'):
+        sys.stdout.buffer.write(text.encode('utf-8'))
+        sys.stdout.buffer.write(b'\n')
+    else:  # pragma: no cover
+        print(text)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='XDDQ local SQLite history database')
+    parser.add_argument('--db-path', default=str(DEFAULT_DB_PATH))
+    sub = parser.add_subparsers(dest='cmd', required=True)
+
+    sub.add_parser('init')
+
+    import_one = sub.add_parser('import-snapshot')
+    import_one.add_argument('--snapshot', required=True)
+    import_one.add_argument('--region-id', type=int, default=0)
+
+    import_all = sub.add_parser('import-all')
+    import_all.add_argument('--cross-root', default=str(DEFAULT_CROSS_ROOT))
+
+    import_full = sub.add_parser('import-full-union-pool')
+    import_full.add_argument('--artifact', required=True)
+
+    sync_names = sub.add_parser('sync-current-union-names')
+    sync_names.add_argument('--day', default='')
+
+    sub.add_parser('compact-daily-history')
+
+    query = sub.add_parser('query-union-history')
+    query.add_argument('--region-id', type=int, required=True)
+    query.add_argument('--union-id', required=True)
+    query.add_argument('--days', type=int, default=0)
+
+    query_member = sub.add_parser('query-member-history')
+    query_member.add_argument('--region-id', type=int, required=True)
+    query_member.add_argument('--union-id', required=True)
+    query_member.add_argument('--player-id', required=True)
+    query_member.add_argument('--days', type=int, default=0)
+
+    query_union_members = sub.add_parser('query-union-members')
+    query_union_members.add_argument('--region-id', type=int, required=True)
+    query_union_members.add_argument('--union-id', required=True)
+
+    query_departed = sub.add_parser('query-union-departed')
+    query_departed.add_argument('--region-id', type=int, required=True)
+    query_departed.add_argument('--union-id', required=True)
+
+    query_changes = sub.add_parser('query-union-member-changes')
+    query_changes.add_argument('--region-id', type=int, required=True)
+    query_changes.add_argument('--union-id', required=True)
+    query_changes.add_argument('--days', type=int, default=30)
+
+    search = sub.add_parser('search')
+    search.add_argument('--q', required=True)
+    search.add_argument('--scope', choices=sorted(SEARCH_SCOPES), default='all')
+    search.add_argument('--limit', type=int, default=50)
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    db_path = pathlib.Path(args.db_path)
+    if args.cmd == 'init':
+        with closing(connect_db(db_path)):
+            pass
+        print_json({'ok': True, 'dbPath': str(db_path)})
+        return 0
+    if args.cmd == 'import-snapshot':
+        print_json(import_snapshot_file(args.snapshot, region_id=args.region_id or None, db_path=db_path))
+        return 0
+    if args.cmd == 'import-all':
+        result = import_all_snapshots(args.cross_root, db_path=db_path)
+        print_json(result)
+        return 0 if result.get('ok') else 1
+    if args.cmd == 'import-full-union-pool':
+        print_json(import_full_union_pool_file(args.artifact, db_path=db_path))
+        return 0
+    if args.cmd == 'sync-current-union-names':
+        print_json(sync_latest_union_names(db_path, recorded_day=args.day))
+        return 0
+    if args.cmd == 'compact-daily-history':
+        print_json(compact_history_to_daily_latest(db_path))
+        return 0
+    if args.cmd == 'query-union-history':
+        rows = query_union_power_history(args.region_id, args.union_id, days=args.days, db_path=db_path)
+        print_json({'rows': rows})
+        return 0
+    if args.cmd == 'query-member-history':
+        rows = query_member_power_history(
+            args.region_id,
+            args.union_id,
+            args.player_id,
+            days=args.days,
+            db_path=db_path,
+        )
+        print_json({'rows': rows})
+        return 0
+    if args.cmd == 'query-union-members':
+        print_json({'rows': query_current_union_members(
+            args.region_id,
+            args.union_id,
+            db_path=db_path,
+        )})
+        return 0
+    if args.cmd == 'query-union-departed':
+        print_json({'rows': query_departed_union_members(
+            args.region_id,
+            args.union_id,
+            db_path=db_path,
+        )})
+        return 0
+    if args.cmd == 'query-union-member-changes':
+        print_json(query_union_member_changes(
+            args.region_id,
+            args.union_id,
+            days=args.days,
+            db_path=db_path,
+        ))
+        return 0
+    if args.cmd == 'search':
+        print_json(search_latest_local_data(
+            args.q,
+            scope=args.scope,
+            limit=args.limit,
+            db_path=db_path,
+        ))
+        return 0
+    return 2
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+    except Exception as exc:
+        print_json({'ok': False, 'error': f'{type(exc).__name__}: {exc}'})
+        raise SystemExit(1)

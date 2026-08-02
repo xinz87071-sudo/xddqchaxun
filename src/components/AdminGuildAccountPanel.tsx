@@ -1,0 +1,317 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import {
+  addManagedAlliance,
+  fetchManagedAllianceDiscovery,
+  fetchManagedAlliances,
+  setManagedAllianceStatus,
+} from '../api/endpoints'
+import type { ManagedAllianceAdminRow } from '../api/types'
+import {
+  deleteCrossAccount,
+  fetchCrossAccounts,
+  saveCrossRegionCredential,
+} from '../localData/client'
+import type { SafeCrossAccount } from '../localData/types'
+import { formatDate } from '../utils/format'
+
+type AllianceStatusFilter = 'all' | 'active' | 'excluded'
+
+const EMPTY_ACCOUNT_FORM = {
+  regionId: '',
+  crossServerName: '',
+  serverRange: '',
+  account: '',
+  password: '',
+  topN: '3',
+}
+
+export function AdminGuildAccountPanel() {
+  const [rows, setRows] = useState<ManagedAllianceAdminRow[]>([])
+  const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
+  const [summary, setSummary] = useState({ active: 0, excluded: 0, matched: 0 })
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState<AllianceStatusFilter>('all')
+  const [unionId, setUnionId] = useState('')
+  const [discoveryJobId, setDiscoveryJobId] = useState<string | null>(null)
+  const [discoveryMessage, setDiscoveryMessage] = useState('')
+  const [accountForm, setAccountForm] = useState(EMPTY_ACCOUNT_FORM)
+  const [loading, setLoading] = useState(false)
+  const [busyKey, setBusyKey] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async (nextQuery: string, nextStatus: AllianceStatusFilter) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [alliances, accountRows] = await Promise.all([
+        fetchManagedAlliances(nextQuery.trim(), nextStatus),
+        fetchCrossAccounts(),
+      ])
+      setRows(alliances.rows)
+      setSummary({ active: alliances.active, excluded: alliances.excluded, matched: alliances.total })
+      setAccounts(accountRows)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '加载妖盟与账号管理数据失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load('', 'all') }, [load])
+
+  useEffect(() => {
+    if (!discoveryJobId) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const job = await fetchManagedAllianceDiscovery(discoveryJobId)
+        if (cancelled) return
+        setDiscoveryMessage(job.message)
+        if (job.status === 'queued' || job.status === 'running') return
+        setDiscoveryJobId(null)
+        if (job.status === 'failed') {
+          setError(job.message)
+          return
+        }
+        await addManagedAlliance(job.unionId)
+        setUnionId('')
+        setMessage(`${job.result?.allianceName || `妖盟 #${job.unionId}`} 已加入采集清单`)
+        await load(query, status)
+      } catch (reason) {
+        if (!cancelled) {
+          setDiscoveryJobId(null)
+          setError(reason instanceof Error ? reason.message : '读取妖盟添加进度失败')
+        }
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [discoveryJobId, load, query, status])
+
+  const sortedAccounts = useMemo(
+    () => [...accounts].sort((left, right) => (
+      Number(left.regionId || Number.MAX_SAFE_INTEGER) - Number(right.regionId || Number.MAX_SAFE_INTEGER)
+      || left.label.localeCompare(right.label, 'zh-CN')
+    )),
+    [accounts],
+  )
+
+  async function search(event: FormEvent) {
+    event.preventDefault()
+    await load(query, status)
+  }
+
+  async function addAlliance(event: FormEvent) {
+    event.preventDefault()
+    const value = unionId.trim()
+    if (!/^\d{6,20}$/.test(value)) {
+      setError('请输入正确的数字妖盟 ID')
+      return
+    }
+    setBusyKey('add-alliance')
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await addManagedAlliance(value)
+      if (result.status === 'discovering' && result.jobId) {
+        setDiscoveryJobId(result.jobId)
+        setDiscoveryMessage('正在定位妖盟所属山头并采集基础数据…')
+      } else {
+        setUnionId('')
+        setMessage(`妖盟 #${value} 已恢复并加入采集清单`)
+        await load(query, status)
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '添加妖盟失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function changeAllianceStatus(row: ManagedAllianceAdminRow) {
+    const nextStatus = row.status === 'active' ? 'excluded' : 'active'
+    if (nextStatus === 'excluded' && !window.confirm(
+      `停用“${row.allianceName}”后，排行榜、搜索、跨服页及后续采集都将忽略该妖盟。历史数据会保留。确定继续吗？`,
+    )) return
+    setBusyKey(`alliance:${row.unionId}`)
+    setError(null)
+    setMessage(null)
+    try {
+      await setManagedAllianceStatus(row.unionId, nextStatus)
+      setMessage(nextStatus === 'excluded'
+        ? `${row.allianceName} 已停用，后续不会继续采集`
+        : `${row.allianceName} 已恢复采集`)
+      await load(query, status)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '更新妖盟状态失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function addAccount(event: FormEvent) {
+    event.preventDefault()
+    const regionId = Number(accountForm.regionId)
+    if (!Number.isInteger(regionId) || regionId <= 0) {
+      setError('请输入正确的跨服编号')
+      return
+    }
+    setBusyKey('add-account')
+    setError(null)
+    setMessage(null)
+    try {
+      const range = accountForm.serverRange.match(/(\d+)\D+(\d+)/)
+      const result = await saveCrossRegionCredential({
+        regionId,
+        crossServerName: accountForm.crossServerName.trim(),
+        serverRange: accountForm.serverRange.trim(),
+        serverStart: range ? Number(range[1]) : null,
+        serverEnd: range ? Number(range[2]) : null,
+        account: accountForm.account.trim(),
+        password: accountForm.password,
+        topN: Number(accountForm.topN) || 3,
+      })
+      setAccounts(result.rows)
+      setAccountForm(EMPTY_ACCOUNT_FORM)
+      setMessage('跨服账号已写入私密账号表，等待登录材料刷新')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存跨服账号失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function removeAccount(account: SafeCrossAccount) {
+    if (!window.confirm(`确定移除“${account.crossServerName || account.label}”的这个账号吗？`)) return
+    setBusyKey(`account:${account.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await deleteCrossAccount(account.id)
+      setAccounts(result.rows)
+      setMessage('账号已从运行账号池和私密账号表移除')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '移除账号失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  return (
+    <section className="section admin-resource-management">
+      <div className="toolbar admin-resource-management__heading">
+        <div>
+          <h2>妖盟与账号管理</h2>
+          <p className="hint">采集中 {summary.active} 个，已停用 {summary.excluded} 个；账号池 {accounts.length} 个。</p>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={loading} onClick={() => void load(query, status)}>
+          {loading ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+
+      {error && <p className="error" role="alert">{error}</p>}
+      {message && <p className="hint" role="status">{message}</p>}
+
+      <div className="admin-resource-grid">
+        <div className="admin-resource-pane">
+          <h3>妖盟采集清单</h3>
+          <form className="admin-inline-form" onSubmit={addAlliance}>
+            <label>
+              <span>新增妖盟编号</span>
+              <input
+                inputMode="numeric"
+                value={unionId}
+                onChange={(event) => setUnionId(event.target.value.replace(/\D/g, ''))}
+                placeholder="输入 union_id"
+                maxLength={20}
+              />
+            </label>
+            <button className="btn" type="submit" disabled={busyKey === 'add-alliance' || Boolean(discoveryJobId)}>
+              {discoveryJobId ? '正在添加…' : '添加妖盟'}
+            </button>
+          </form>
+          {discoveryJobId && <p className="admin-progress-note" role="status">{discoveryMessage}</p>}
+
+          <form className="admin-list-filter" onSubmit={search}>
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索妖盟、山头或编号" />
+            <select
+              value={status}
+              onChange={(event) => {
+                const next = event.target.value as AllianceStatusFilter
+                setStatus(next)
+                void load(query, next)
+              }}
+              aria-label="妖盟状态"
+            >
+              <option value="all">全部状态</option>
+              <option value="active">采集中</option>
+              <option value="excluded">已停用</option>
+            </select>
+            <button className="btn btn-ghost" type="submit">查询</button>
+          </form>
+
+          <div className="admin-managed-list">
+            {rows.map((row) => (
+              <div className={`admin-managed-row ${row.status === 'excluded' ? 'is-excluded' : ''}`} key={`${row.regionId}:${row.unionId}`}>
+                <span>
+                  <strong>{row.allianceName || `妖盟 #${row.unionId}`}</strong>
+                  <small>{row.regionName} · #{row.unionId}</small>
+                </span>
+                <span className="admin-managed-actions">
+                  <em>{row.status === 'active' ? '采集中' : '已停用'}</em>
+                  <button
+                    type="button"
+                    className={row.status === 'active' ? 'btn btn-danger btn-sm' : 'btn btn-ghost btn-sm'}
+                    disabled={busyKey === `alliance:${row.unionId}`}
+                    onClick={() => void changeAllianceStatus(row)}
+                  >
+                    {row.status === 'active' ? '停用' : '恢复'}
+                  </button>
+                </span>
+              </div>
+            ))}
+            {!rows.length && !loading && <div className="empty">没有匹配的妖盟</div>}
+          </div>
+          {summary.matched > rows.length && (
+            <p className="hint">当前显示前 {rows.length} 个，共匹配 {summary.matched} 个；可使用上方搜索精确定位。</p>
+          )}
+        </div>
+
+        <div className="admin-resource-pane">
+          <h3>跨服账号池</h3>
+          <form className="admin-account-form" onSubmit={addAccount}>
+            <label><span>跨服编号</span><input inputMode="numeric" required value={accountForm.regionId} onChange={(event) => setAccountForm({ ...accountForm, regionId: event.target.value.replace(/\D/g, '') })} /></label>
+            <label><span>跨服名称</span><input required value={accountForm.crossServerName} onChange={(event) => setAccountForm({ ...accountForm, crossServerName: event.target.value })} /></label>
+            <label><span>服段</span><input required placeholder="例如 311185-311216" value={accountForm.serverRange} onChange={(event) => setAccountForm({ ...accountForm, serverRange: event.target.value })} /></label>
+            <label><span>账号</span><input required autoComplete="off" value={accountForm.account} onChange={(event) => setAccountForm({ ...accountForm, account: event.target.value })} /></label>
+            <label><span>密码</span><input required type="password" autoComplete="new-password" value={accountForm.password} onChange={(event) => setAccountForm({ ...accountForm, password: event.target.value })} /></label>
+            <label><span>采集妖盟数</span><input type="number" min="1" max="10" value={accountForm.topN} onChange={(event) => setAccountForm({ ...accountForm, topN: event.target.value })} /></label>
+            <button className="btn" type="submit" disabled={busyKey === 'add-account'}>{busyKey === 'add-account' ? '保存中…' : '保存账号'}</button>
+          </form>
+
+          <div className="admin-managed-list admin-account-list">
+            {sortedAccounts.map((account) => (
+              <div className="admin-managed-row" key={account.id}>
+                <span>
+                  <strong>{account.crossServerName || account.label}</strong>
+                  <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
+                </span>
+                <span className="admin-managed-actions">
+                  <em>{account.tokenStatus === 'valid' ? '可用' : account.tokenStatus === 'error' ? '异常' : '待刷新'}</em>
+                  <small>{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
+                  <button type="button" className="btn btn-danger btn-sm" disabled={busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
+                </span>
+              </div>
+            ))}
+            {!sortedAccounts.length && <div className="empty">账号池为空</div>}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}

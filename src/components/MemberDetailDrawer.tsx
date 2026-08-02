@@ -1,0 +1,251 @@
+import { useEffect, useMemo, useRef } from 'react'
+import {
+  Droplets,
+  Flower2,
+  HeartPulse,
+  Info,
+  ShieldCheck,
+  Sparkles,
+  Swords,
+  X,
+} from 'lucide-react'
+import {
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import type { Member, MemberHistoryRow } from '../api/types'
+import { formatAttrPercent, formatDate, formatNumber, formatPower, rateLabel, rateTone } from '../utils/format'
+import { BrandLockup } from './Logo'
+import {
+  buildMemberChartData,
+  buildPowerAxisDomain,
+  MEMBER_HISTORY_RANGES,
+  positionLevelMarkers,
+  type MemberChartPoint,
+} from './memberDetailData'
+
+const ATTRIBUTES = [
+  { key: 'damage_buff', label: '增伤', icon: Swords, tone: 'gold' },
+  { key: 'damage_reduction', label: '减伤', icon: ShieldCheck, tone: 'jade' },
+  { key: 'strong_spirit', label: '强灵', icon: Sparkles, tone: 'violet' },
+  { key: 'weak_spirit', label: '弱灵', icon: Droplets, tone: 'blue' },
+  { key: 'strong_heal', label: '强疗', icon: HeartPulse, tone: 'amber' },
+  { key: 'weak_heal', label: '弱疗', icon: Flower2, tone: 'teal' },
+] as const
+
+export function MemberDetailDrawer({
+  member,
+  history,
+  loading,
+  days,
+  showRating,
+  onDaysChange,
+  onClose,
+}: {
+  member: Member
+  history: MemberHistoryRow[]
+  loading: boolean
+  days: number
+  showRating: boolean
+  onDaysChange: (days: number) => void
+  onClose: () => void
+}) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const chartData = useMemo(() => buildMemberChartData(history), [history])
+  const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
+  const plottedChartData = useMemo(
+    () => positionLevelMarkers(chartData, powerAxisDomain),
+    [chartData, powerAxisDomain],
+  )
+  const ratingTone = rateTone(member.rate)
+  const lastUpdatedAt = chartData.at(-1)?.recordedAt
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    closeButtonRef.current?.focus()
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose()
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [onClose])
+
+  return (
+    <div className="drawer-backdrop member-detail-backdrop" role="presentation" onMouseDown={onClose}>
+      <aside
+        className="drawer guild-member-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="member-detail-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="member-detail-drawer__header">
+          <BrandLockup compact />
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="member-detail-drawer__close"
+            aria-label="关闭成员详情"
+            title="关闭"
+            onClick={onClose}
+          >
+            <X aria-hidden="true" size={22} strokeWidth={1.8} />
+          </button>
+        </header>
+
+        <div className="member-detail-drawer__scroll">
+          <section className="member-detail-identity">
+            <div>
+              <span className="member-detail-eyebrow">成员信息</span>
+              <h2 id="member-detail-title">{member.role_name}</h2>
+            </div>
+            {showRating && (
+              <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>
+                {rateLabel(member.rate)}
+              </span>
+            )}
+          </section>
+
+          <section className="member-detail-section member-detail-power">
+            <div className="member-detail-section__title"><span>当前战力</span></div>
+            <div className="member-detail-power__row">
+              <strong title={String(member.latest_power)}>{formatPower(member.latest_power)}</strong>
+              <span className="member-detail-level">LV {formatNumber(member.role_level)}</span>
+            </div>
+          </section>
+
+          <section className="member-detail-section">
+            <div className="member-detail-section__title"><span>六维属性</span></div>
+            <div className="member-attribute-grid">
+              {ATTRIBUTES.map(({ key, label, icon: Icon, tone }) => (
+                <div className="member-attribute-card" data-tone={tone} key={key}>
+                  <div className="member-attribute-card__label">
+                    <Icon aria-hidden="true" size={25} strokeWidth={1.8} />
+                    <span>{label}</span>
+                  </div>
+                  <strong>{formatAttrPercent(member[key])}</strong>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="member-detail-section member-history-section">
+            <div className="member-detail-section__title"><span>战力 &amp; 等级变化</span></div>
+            <div className="member-history-ranges" aria-label="历史数据时间范围">
+              {MEMBER_HISTORY_RANGES.map((range) => (
+                <button
+                  key={range}
+                  type="button"
+                  className={days === range ? 'active' : ''}
+                  aria-pressed={days === range}
+                  onClick={() => onDaysChange(range)}
+                >
+                  {range}天
+                </button>
+              ))}
+            </div>
+
+            <div className="member-history-legend" aria-hidden="true">
+              <span><i className="member-history-legend__power" />战力（万亿）</span>
+              <span><i className="member-history-legend__level" />等级</span>
+            </div>
+
+            <div className="member-history-chart" aria-live="polite">
+              {loading ? (
+                <div className="member-history-state">正在加载历史数据…</div>
+              ) : chartData.length < 2 ? (
+                <div className="member-history-state">
+                  <strong>{chartData.length === 1 ? '历史样本不足' : '暂无历史数据'}</strong>
+                  <span>{chartData.length === 1 ? '至少需要两个不同日期的数据点才能绘制变化趋势。' : '完成每日成员采集后，这里将展示战力与等级变化。'}</span>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart
+                    data={plottedChartData}
+                    margin={{ top: 8, right: 2, bottom: 0, left: 0 }}
+                    accessibilityLayer={false}
+                  >
+                    <CartesianGrid stroke="var(--member-chart-grid)" strokeDasharray="4 4" vertical={false} />
+                    <XAxis
+                      dataKey="label"
+                      stroke="var(--fg-tertiary)"
+                      axisLine={{ stroke: 'var(--member-chart-axis)' }}
+                      tickLine={false}
+                      fontSize={11}
+                      minTickGap={20}
+                    />
+                    <YAxis
+                      yAxisId="power"
+                      stroke="var(--fg-secondary)"
+                      axisLine={false}
+                      tickLine={false}
+                      width={48}
+                      fontSize={11}
+                      domain={powerAxisDomain}
+                      tickCount={4}
+                      tickFormatter={(value) => Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'var(--member-chart-hover)' }}
+                      contentStyle={{
+                        background: 'var(--bg-s1)',
+                        border: '1px solid var(--border-strong)',
+                        borderRadius: 14,
+                        boxShadow: '0 12px 28px rgba(0, 0, 0, 0.2)',
+                      }}
+                      labelFormatter={(_label, payload) => {
+                        const point = payload?.[0]?.payload as MemberChartPoint | undefined
+                        return point ? formatDate(point.recordedAt, true) : ''
+                      }}
+                      formatter={(_value, name, item) => {
+                        const point = item.payload as MemberChartPoint
+                        return name === 'power'
+                          ? [formatPower(point.rawPower), '战力']
+                          : [`LV ${formatNumber(point.level)}`, '等级']
+                      }}
+                    />
+                    <Bar
+                      yAxisId="power"
+                      dataKey="power"
+                      name="power"
+                      fill="var(--member-chart-bar)"
+                      radius={[5, 5, 0, 0]}
+                      maxBarSize={28}
+                    />
+                    <Line
+                      yAxisId="power"
+                      type="monotone"
+                      dataKey="levelMarker"
+                      name="level"
+                      stroke="var(--member-chart-line)"
+                      strokeWidth={2.25}
+                      dot={{ r: 3.5, fill: 'var(--member-chart-dot)', strokeWidth: 1.5 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <footer className="member-detail-drawer__footer">
+          <Info aria-hidden="true" size={16} />
+          <span>{lastUpdatedAt ? `数据更新于 ${formatDate(lastUpdatedAt, true)}` : '等待首次历史数据采集'}</span>
+        </footer>
+      </aside>
+    </div>
+  )
+}

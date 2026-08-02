@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import io
+import json
+import re
+import sys
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.worksheet.worksheet import Worksheet
+
+GUILD_HEADERS = ['排名', '角色名', '评级', '战力', '等级', '增伤', '减伤', '强疗', '弱疗', '强灵', '弱灵']
+SUMMARY_HEADERS = ['跨区', '妖盟', *GUILD_HEADERS]
+RATE_LABELS = {4: '至尊', 3: '巅峰', 2: '精锐', 1: '逍遥', 0: '云游'}
+HEADER_FILL = PatternFill('solid', fgColor='1D4E3A')
+HEADER_FONT = Font(color='FFFFFF', bold=True)
+THIN_BORDER = Border(
+    left=Side(style='thin', color='CBD5D0'),
+    right=Side(style='thin', color='CBD5D0'),
+    top=Side(style='thin', color='CBD5D0'),
+    bottom=Side(style='thin', color='CBD5D0'),
+)
+INVALID_SHEET_CHARS = re.compile(r'[\\/*?:\[\]]')
+
+
+def as_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def power_text(value: Any) -> str:
+    text = str(value if value is not None else '0').strip()
+    if not re.fullmatch(r'-?\d+', text):
+        return text or '0'
+    try:
+        raw = Decimal(text)
+    except InvalidOperation:
+        return text
+    for divisor, unit in ((Decimal('1000000000000'), '万亿'), (Decimal('100000000'), '亿'), (Decimal('10000'), '万')):
+        if abs(raw) >= divisor:
+            scaled = (raw / divisor).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            return f'{scaled:.2f}'.rstrip('0').rstrip('.') + unit
+    return str(int(raw))
+
+
+def rate_label(value: Any) -> str:
+    return RATE_LABELS.get(as_int(value), '云游')
+
+
+def attr_text(value: Any) -> str:
+    try:
+        percent = (Decimal(str(value)) / Decimal('10')).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        percent = Decimal('0.0')
+    return f'{percent:.1f}%'
+
+
+def member_cells(member: dict[str, Any], rank: int) -> list[Any]:
+    return [
+        as_int(member.get('rank'), rank),
+        str(member.get('name') or f'成员{rank}'),
+        rate_label(member.get('rate')),
+        power_text(member.get('power')),
+        as_int(member.get('level')),
+        attr_text(member.get('damageBuff')),
+        attr_text(member.get('damageReduction')),
+        attr_text(member.get('strongHeal')),
+        attr_text(member.get('weakHeal')),
+        attr_text(member.get('strongSpirit')),
+        attr_text(member.get('weakSpirit')),
+    ]
+
+
+def safe_sheet_title(base: Any, used: set[str]) -> str:
+    cleaned = INVALID_SHEET_CHARS.sub(' ', str(base or '妖盟')).strip() or '妖盟'
+    cleaned = cleaned[:31]
+    candidate = cleaned
+    number = 2
+    while candidate in used:
+        suffix = f' ({number})'
+        candidate = f'{cleaned[:31 - len(suffix)]}{suffix}'
+        number += 1
+    used.add(candidate)
+    return candidate
+
+
+def style_sheet(sheet: Worksheet, headers: list[str], widths: list[int]) -> None:
+    sheet.freeze_panes = 'A2'
+    sheet.auto_filter.ref = f'A1:{chr(64 + len(headers))}1'
+    for index, cell in enumerate(sheet[1], start=1):
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
+        cell.alignment = Alignment(horizontal='center', vertical='center')
+        cell.border = THIN_BORDER
+        sheet.column_dimensions[chr(64 + index)].width = widths[index - 1]
+    sheet.row_dimensions[1].height = 22
+    for row in sheet.iter_rows(min_row=2, max_col=len(headers)):
+        for cell in row:
+            cell.border = THIN_BORDER
+            cell.alignment = Alignment(vertical='center')
+
+
+def build_workbook(manifest: dict[str, Any]) -> Workbook:
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = '成员汇总'
+    summary.append(SUMMARY_HEADERS)
+    used_titles = {summary.title}
+
+    for region in manifest.get('regions') or []:
+        if not isinstance(region, dict):
+            continue
+        region_name = str(region.get('regionName') or f"跨区 {region.get('regionId', '')}").strip()
+        for guild in region.get('guilds') or []:
+            if not isinstance(guild, dict):
+                continue
+            guild_name = str(guild.get('name') or f"妖盟 {guild.get('unionId', '')}").strip()
+            guild_sheet = workbook.create_sheet(safe_sheet_title(guild_name, used_titles))
+            guild_sheet.append(GUILD_HEADERS)
+            for rank, member in enumerate(guild.get('members') or [], start=1):
+                if not isinstance(member, dict):
+                    continue
+                row = member_cells(member, rank)
+                guild_sheet.append(row)
+                summary.append([region_name, guild_name, *row])
+            style_sheet(guild_sheet, GUILD_HEADERS, [8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10])
+
+    style_sheet(summary, SUMMARY_HEADERS, [20, 20, 8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10])
+    return workbook
+
+
+def main() -> int:
+    try:
+        manifest = json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
+        if not isinstance(manifest, dict):
+            raise ValueError('导出清单必须是 JSON 对象')
+        output = io.BytesIO()
+        build_workbook(manifest).save(output)
+        sys.stdout.buffer.write(output.getvalue())
+        return 0
+    except Exception as error:
+        print(f'生成跨服成员 Excel 失败：{error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

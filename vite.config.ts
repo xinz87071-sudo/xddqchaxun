@@ -1,0 +1,3176 @@
+import type { Plugin } from 'vite'
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import { spawn } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  extractBearerToken,
+  SiteAuthError,
+  SiteAuthService,
+  type SiteAllianceIdentity,
+} from './server/siteAuth.ts'
+import {
+  canConfigureGuildRatingAccount,
+  canExportGuildMembers,
+  isOwnGuild,
+} from './server/guildAccess.ts'
+import {
+  createMemberPublicId,
+  isMemberPublicId,
+  memberPublicIdMatches,
+} from './server/memberPublicId.ts'
+import {
+  compareAllianceTagRanges,
+  parseLocalRankingBoard,
+  parseLocalRankingSort,
+  queryLocalCatalogStats,
+  queryLocalRankings,
+} from './server/localRankings.ts'
+import { queryAdminDailyUpdateStatus } from './server/adminDailyUpdateStatus.ts'
+import { resolveRankingAccess } from './server/rankingAccess.ts'
+import {
+  findRegistrationRegionForServer,
+  normalizeRegistrationUnionId,
+  registrationCatalogNeedsRefresh,
+  serverIdFromUnionId,
+} from './server/registrationDiscovery.ts'
+import { hasPremiumAccess } from './src/auth/access.ts'
+import {
+  buildCrossCoverage,
+  buildLocalCrossGuildData,
+  buildLocalGuildData,
+  sanitizeCrossAccount,
+} from './src/localData/normalizers.ts'
+import { resolveExportRegionIds } from './src/localData/exportScope.ts'
+import { buildExportGuilds } from './src/localData/exportManifest.ts'
+import type { ExportScope } from './src/localData/exportScope.ts'
+import {
+  buildMountainCatalog,
+  buildMountainBounds,
+  buildOwnedCrossRegions,
+  mergeOwnedCrossAllianceTags,
+} from './src/localData/ownedCrossRegions.ts'
+import { sortByCrossRegionId } from './src/localData/sort.ts'
+import {
+  buildFullUnionSnapshots,
+  mergeFullUnionRegions,
+} from './src/localData/fullUnionPool.ts'
+import type {
+  FullUnionPoolArtifact,
+  ReferenceUnionIndex,
+  LocalCrossTopOutput,
+  LocalCrossSnapshot,
+  LocalGuildData,
+  LocalMemberAttrsOutput,
+  LocalSearchResponse,
+  LocalSearchScope,
+  LocalUnionMembersOutput,
+  RegionRow,
+  StoredCrossAccount,
+} from './src/localData/types.ts'
+
+const UPSTREAM = 'https://xddq.lwwusgnn.cn'
+const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url))
+const RUNTIME_ROOT = process.env.XDDQ_RUNTIME_ROOT || path.join(PROJECT_ROOT, 'runtime')
+const LOCAL_OUTPUTS_ROOT = process.env.XDDQ_OUTPUTS_ROOT || path.join(RUNTIME_ROOT, 'outputs')
+const LOCAL_SECRETS_ROOT = process.env.XDDQ_SECRETS_ROOT || path.join(RUNTIME_ROOT, 'secrets')
+const LOCAL_REGIONS_FILE = process.env.XDDQ_REGIONS_FILE || path.join(PROJECT_ROOT, 'samples', 'regions.json')
+const LOCAL_ACCOUNTS_FILE = path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.local.json')
+const LOCAL_CROSS_REGIONS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'cross_regions')
+const LOCAL_FULL_UNION_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'full_union_pool', 'full_union_data_latest.json')
+const LOCAL_REFERENCE_INDEX_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'reference_union_index', 'reference_union_index_latest.json')
+const LOCAL_COLLECTION_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'collection_jobs')
+const LOCAL_REGISTRATION_DISCOVERY_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'registration_discovery')
+const LOCAL_REGISTRATION_DISCOVERIES_FILE = path.join(LOCAL_REGISTRATION_DISCOVERY_ROOT, 'discovered_unions.json')
+const LOCAL_SCRIPTS_ROOT = process.env.XDDQ_SCRIPTS_ROOT || path.join(RUNTIME_ROOT, 'scripts')
+const LOCAL_PRIVATE_ACCOUNTS_FILE = path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.private.csv')
+const LOCAL_PRIVATE_WORKBOOK_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'private_accounts_workbook.py')
+const LOCAL_PRIVATE_WORKBOOK_FILE = process.env.XDDQ_PRIVATE_WORKBOOK_FILE
+  || path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.private.xlsx')
+const LOCAL_HISTORY_DB = process.env.XDDQ_HISTORY_DB || path.join(RUNTIME_ROOT, 'data', 'xddq_history.sqlite3')
+const LOCAL_SITE_AUTH_DB = process.env.WENDINGTAI_AUTH_DB || path.join(RUNTIME_ROOT, 'data', 'site_auth.sqlite3')
+const LOCAL_SITE_ADMIN_SEED = process.env.WENDINGTAI_ADMIN_SEED
+  || path.join(LOCAL_SECRETS_ROOT, 'site_admin.local.json')
+const LOCAL_HISTORY_DB_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'history_db.py')
+const LOCAL_CROSS_MEMBER_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_cross_members.py')
+const LOCAL_REFERENCE_INDEX_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_reference_union_index.py')
+const LOCAL_FULL_UNION_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
+const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
+const PYTHON_COMMAND = process.env.XDDQ_PYTHON || 'python'
+const LOCAL_GUILD_NAME = '蜀山'
+const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'
+const MEMBER_PUBLIC_ID_SECRET = process.env.WENDINGTAI_MEMBER_ID_SECRET
+  || randomBytes(32).toString('base64url')
+const activeCollectionAccounts = new Map<string, string>()
+let activeRatingUpdateJobId: string | null = null
+let activeRatingUpdateMode: 'all-rating' | 'only-pending-month' | null = null
+let activeFullUnionUpdateJobId: string | null = null
+let activeFullUnionUpdateMode: 'all-existing' | 'only-pending-today' | null = null
+let activeFullMemberUpdateJobId: string | null = null
+let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = null
+let registrationCatalogRefreshPromise: Promise<void> | null = null
+let registrationDiscoveryQueue = Promise.resolve()
+const activeRegistrationDiscoveries = new Map<string, string>()
+const registrationDiscoveryRate = new Map<string, number[]>()
+let privateWorkbookSyncQueue = Promise.resolve()
+const siteAuth = new SiteAuthService({
+  authDbPath: LOCAL_SITE_AUTH_DB,
+  historyDbPath: LOCAL_HISTORY_DB,
+  adminSeedPath: LOCAL_SITE_ADMIN_SEED,
+})
+
+async function readJson<T>(file: string, fallback: T): Promise<T> {
+  try {
+    const text = await fs.readFile(file, 'utf8')
+    return JSON.parse(text) as T
+  } catch {
+    return fallback
+  }
+}
+
+async function writeJson(file: string, value: unknown) {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, JSON.stringify(value, null, 2), 'utf8')
+}
+
+function sendJson(res: ServerResponse, status: number, value: unknown) {
+  const body = Buffer.from(JSON.stringify(value, null, 2))
+  res.statusCode = status
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Content-Length', String(body.length))
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(body)
+}
+
+function sendAuthError(res: ServerResponse, error: unknown) {
+  if (error instanceof SiteAuthError) {
+    return sendJson(res, error.status, { ok: false, error: error.code, message: error.message })
+  }
+  throw error
+}
+
+function sendXlsx(res: ServerResponse, body: Buffer, filename: string) {
+  res.statusCode = 200
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Length', String(body.length))
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`)
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(body)
+}
+
+async function readRequestJson(req: IncomingMessage) {
+  const chunks: Buffer[] = []
+  await new Promise<void>((resolve, reject) => {
+    req.on('data', (c) => chunks.push(Buffer.from(c)))
+    req.on('end', () => resolve())
+    req.on('error', reject)
+  })
+  if (!chunks.length) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+}
+
+async function loadLocalGuildData() {
+  const unionOutput = await readJson<LocalUnionMembersOutput>(
+    path.join(LOCAL_OUTPUTS_ROOT, 'shushan_union_members_direct_latest.json'),
+    {},
+  )
+  const attrsOutput = await readJson<LocalMemberAttrsOutput>(
+    path.join(LOCAL_OUTPUTS_ROOT, 'shushan_member_attrs_selected_latest.json'),
+    {},
+  )
+  return buildLocalGuildData(unionOutput, attrsOutput, {
+    guildName: LOCAL_GUILD_NAME,
+    regionName: LOCAL_GUILD_REGION_NAME,
+  })
+}
+
+async function loadCrossTop() {
+  const snapshots = await loadCrossSnapshots()
+  const topUnions = snapshots.flatMap((snapshot) => snapshot.output.topUnions || [])
+  const createdAt = snapshots
+    .map((snapshot) => snapshot.output.createdAt || '')
+    .sort()
+    .at(-1) || ''
+  return {
+    createdAt,
+    crossServers: snapshots
+      .map((snapshot) => snapshot.regionId)
+      .filter((regionId): regionId is number => regionId != null),
+    crossServerCount: snapshots.length,
+    unionCount: topUnions.length,
+    topN: topUnions.length,
+    topUnions,
+    memberCount: topUnions.reduce((sum, union) => sum + Number(union.amount || 0), 0),
+  }
+}
+
+const LOCAL_SEARCH_SCOPES: LocalSearchScope[] = ['all', 'alliances', 'members', 'regions']
+
+function cleanLocalSearchScope(value: string | null): LocalSearchScope {
+  const scope = cleanText(value).toLowerCase()
+  return LOCAL_SEARCH_SCOPES.includes(scope as LocalSearchScope)
+    ? scope as LocalSearchScope
+    : 'all'
+}
+
+function cleanLocalSearchLimit(value: string | null): number {
+  const limit = cleanNumber(value)
+  return Math.min(50, Math.max(1, Math.floor(limit ?? 50)))
+}
+
+function localSearchText(value: unknown): string {
+  return value == null ? '' : String(value)
+}
+
+function localSearchNumber(value: unknown): number | null {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function publicMemberId(regionId: number, unionId: string | number, playerId: string | number) {
+  return createMemberPublicId(MEMBER_PUBLIC_ID_SECRET, regionId, unionId, playerId)
+}
+
+function protectGuildMemberIds(data: LocalGuildData): LocalGuildData {
+  const regionId = data.guild.region_id
+  const unionId = data.guild.union_id
+  return {
+    ...data,
+    members: data.members.map((member) => ({
+      ...member,
+      id: publicMemberId(regionId, unionId, member.id),
+    })),
+    departed: data.departed.map((member) => ({
+      ...member,
+      id: publicMemberId(regionId, unionId, member.id),
+    })),
+  }
+}
+
+async function resolveCrossMemberPlayerId(
+  regionId: number,
+  unionId: string,
+  memberId: string,
+) {
+  if (!isMemberPublicId(memberId)) return null
+  const result = await runPythonJson([
+    LOCAL_HISTORY_DB_SCRIPT,
+    '--db-path',
+    LOCAL_HISTORY_DB,
+    'query-union-members',
+    '--region-id',
+    String(regionId),
+    '--union-id',
+    unionId,
+  ]) as { rows?: Array<Record<string, unknown>> }
+  const member = (result.rows || []).find((row) => {
+    const playerId = localSearchText(row.player_id)
+    return playerId && memberPublicIdMatches(
+      MEMBER_PUBLIC_ID_SECRET,
+      memberId,
+      regionId,
+      unionId,
+      playerId,
+    )
+  })
+  return member ? localSearchText(member.player_id) : null
+}
+
+function regionMatchesLocalSearch(region: RegionRow, query: string): boolean {
+  const normalized = query.toLocaleLowerCase()
+  const name = `${region.name || ''} ${region.display_name || ''} ${region.id}`.toLocaleLowerCase()
+  if (name.includes(normalized)) return true
+  const serverId = Number(query)
+  if (!Number.isInteger(serverId)) return false
+  const bid = region.bid ?? region.min_sid
+  const eid = region.eid ?? region.max_sid
+  return bid != null && eid != null && serverId >= bid && serverId <= eid
+}
+
+async function loadLocalSearch(
+  query: string,
+  scope: LocalSearchScope,
+  limit: number,
+): Promise<LocalSearchResponse> {
+  const excludedUnionIds = siteAuth.excludedAllianceIds()
+  const [rawResult, regions] = await Promise.all([
+    runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'search',
+      '--q',
+      query,
+      '--scope',
+      scope,
+      '--limit',
+      String(limit),
+    ]) as Promise<{
+      alliances?: Array<Record<string, unknown>>
+      members?: Array<Record<string, unknown>>
+      region_ids?: unknown[]
+      regions?: Array<Record<string, unknown>>
+    }>,
+    loadRegions(),
+  ])
+  const regionById = new Map(regions.map((region) => [region.id, region]))
+  const capturedRegionIds = new Set((rawResult.region_ids || [])
+    .map(localSearchNumber)
+    .filter((id): id is number => id != null))
+  const latestAtByRegion = new Map((rawResult.regions || [])
+    .map((row) => [localSearchNumber(row.region_id), localSearchText(row.recorded_at)] as const)
+    .filter((entry): entry is [number, string] => entry[0] != null))
+  const regionName = (regionId: number) => {
+    const region = regionById.get(regionId)
+    return region?.display_name || region?.name || `跨服#${regionId}`
+  }
+
+  return {
+    q: query,
+    scope,
+    alliances: (rawResult.alliances || []).filter(
+      (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
+    ).map((row) => {
+      const regionId = localSearchNumber(row.region_id) || 0
+      return {
+        regionId,
+        regionName: regionName(regionId),
+        unionId: localSearchText(row.union_id),
+        serverId: localSearchNumber(row.server_id),
+        name: localSearchText(row.name),
+        rank: localSearchNumber(row.rank),
+        totalPower: localSearchText(row.total_power) || '0',
+        memberCount: localSearchNumber(row.member_count) || 0,
+        leaderName: localSearchText(row.leader_name),
+        recordedAt: localSearchText(row.recorded_at),
+      }
+    }),
+    members: (rawResult.members || []).filter(
+      (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
+    ).map((row) => {
+      const regionId = localSearchNumber(row.region_id) || 0
+      return {
+        regionId,
+        regionName: regionName(regionId),
+        unionId: localSearchText(row.union_id),
+        playerId: publicMemberId(regionId, localSearchText(row.union_id), localSearchText(row.player_id)),
+        serverId: localSearchNumber(row.server_id),
+        name: localSearchText(row.name),
+        unionName: localSearchText(row.union_name),
+        power: localSearchText(row.power) || '0',
+        roleLevel: localSearchNumber(row.role_level) || 0,
+        position: localSearchText(row.position),
+        rate: localSearchText(row.rate),
+        recordedAt: localSearchText(row.recorded_at),
+        damageBuff: localSearchText(row.damage_buff),
+        damageReduction: localSearchText(row.damage_reduction),
+        strongHeal: localSearchText(row.strong_heal),
+        weakHeal: localSearchText(row.weak_heal),
+        strongSpirit: localSearchText(row.strong_spirit),
+        weakSpirit: localSearchText(row.weak_spirit),
+        attributesUpdatedAt: localSearchText(row.attrs_updated_at),
+      }
+    }),
+    regions: regions
+      .filter((region) => capturedRegionIds.has(region.id) && regionMatchesLocalSearch(region, query))
+      .map((region) => ({
+        id: region.id,
+        name: region.name,
+        displayName: region.display_name || region.name,
+        bid: region.bid ?? region.min_sid ?? null,
+        eid: region.eid ?? region.max_sid ?? null,
+        recordedAt: latestAtByRegion.get(region.id) || '',
+      })),
+  }
+}
+
+async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
+  const [index, artifact] = await Promise.all([
+    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+    readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
+  ])
+  return buildFullUnionSnapshots(index, artifact)
+}
+
+async function loadOwnedCrossRegions() {
+  const snapshots = await loadCrossSnapshots()
+  const regions = buildOwnedCrossRegions(
+    await loadRegions(),
+    snapshots.map((snapshot) => ({
+      regionId: snapshot.regionId ?? 0,
+      output: snapshot.output,
+    })),
+  )
+  const excludedUnionIds = siteAuth.excludedAllianceIds()
+  return mergeOwnedCrossAllianceTags(regions, siteAuth.allianceTagMap())
+    .flatMap((region) => {
+      const alliances = region.alliances.filter((alliance) => !excludedUnionIds.has(alliance.unionId))
+      return alliances.length ? [{ ...region, alliances }] : []
+    })
+}
+
+async function loadOwnedCrossGuild(regionId: number, unionId: string) {
+  if (siteAuth.excludedAllianceIds().has(unionId)) return null
+  const snapshots = await loadCrossSnapshots()
+  const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
+  if (!fullSnapshot) return null
+  const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([
+    runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'query-union-members',
+      '--region-id',
+      String(regionId),
+      '--union-id',
+      unionId,
+    ]) as Promise<{ rows?: Array<Record<string, unknown>> }>,
+    runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'query-union-departed',
+      '--region-id',
+      String(regionId),
+      '--union-id',
+      unionId,
+    ]) as Promise<{ rows?: Array<Record<string, unknown>> }>,
+    runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'query-union-member-changes',
+      '--region-id',
+      String(regionId),
+      '--union-id',
+      unionId,
+      '--days',
+      '30',
+    ]) as Promise<{ days?: unknown; joined?: unknown; left?: unknown }>,
+    loadStoredAccounts(),
+  ])
+  let unions: LocalCrossTopOutput['unions']
+  if (currentMembers.rows?.length) {
+    const union = (fullSnapshot.output.topUnions || [])
+      .find((row) => String(row.unionId || '') === unionId)
+    unions = union
+      ? [{
+          union,
+          memberCount: currentMembers.rows.length,
+          okCount: currentMembers.rows.filter((row) => Boolean(row.attrs_updated_at)).length,
+          memberResults: currentMembers.rows.map((row) => ({
+            ok: Boolean(row.attrs_updated_at),
+            member: {
+              playerId: localSearchText(row.player_id),
+              serverId: localSearchNumber(row.server_id) ?? undefined,
+              name: localSearchText(row.player_name),
+              fight_raw: localSearchText(row.fight_power) || '0',
+              realmsId: localSearchNumber(row.realm_id) ?? 0,
+              position: localSearchText(row.position),
+              rate: localSearchText(row.rate),
+            },
+            selectedRaw: {
+              增伤: localSearchText(row.damage_buff),
+              减伤: localSearchText(row.damage_reduction),
+              强疗: localSearchText(row.strong_heal),
+              弱疗: localSearchText(row.weak_heal),
+              强灵: localSearchText(row.strong_spirit),
+              弱灵: localSearchText(row.weak_spirit),
+            },
+          })),
+        }]
+      : []
+  } else {
+    const detailOutput = await readJson<LocalCrossTopOutput>(
+      path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
+      {},
+    )
+    unions = detailOutput.unions
+  }
+  const output: LocalCrossTopOutput = {
+    ...fullSnapshot.output,
+    unions,
+  }
+  const guildData = buildLocalCrossGuildData({
+    regionId,
+    region: fullSnapshot.region,
+    output,
+  }, unionId)
+  if (!guildData) return null
+  const ratingAccount = accounts.find((account) => (
+    account.regionId === regionId && account.ratingAccount === true
+  ))
+  const allianceTag = siteAuth.allianceTagMap().get(`${regionId}:${unionId}`)
+  return {
+    ...guildData,
+    guild: {
+      ...guildData.guild,
+      parent_alliance: allianceTag?.tagName || '',
+      parent_color: allianceTag?.tagColor || '',
+    },
+    meta: {
+      ...guildData.meta,
+      ratingConfigured: Boolean(ratingAccount),
+      ratingAccountReady: Boolean(
+        ratingAccount
+        && (ratingAccount.token || ratingAccount.loginMaterialPath)
+        && ratingAccount.tokenStatus !== 'expired'
+        && ratingAccount.tokenStatus !== 'error'
+      ),
+    },
+    departed: (departedMembers.rows || []).map((row) => ({
+      id: localSearchNumber(row.player_id) || 0,
+      role_name: localSearchText(row.player_name),
+      role_level: localSearchNumber(row.realm_id) || 0,
+      last_power: localSearchText(row.last_power) || '0',
+      departed_at: localSearchText(row.departed_at),
+    })),
+    changes: {
+      days: localSearchNumber(memberChanges.days) || 30,
+      joined: localSearchNumber(memberChanges.joined) || 0,
+      left: localSearchNumber(memberChanges.left) || 0,
+    },
+  }
+}
+
+async function loadOwnedCrossOutput(regionId: number): Promise<LocalCrossTopOutput | null> {
+  const output = await readJson<LocalCrossTopOutput>(
+    path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
+    {},
+  )
+  return Object.keys(output).length ? output : null
+}
+
+function parseExportScope(value: string): ExportScope {
+  if (value === 'self' || value === 'region32' || value === 'region64') return value
+  throw new Error('导出范围无效，只能选择本盟、32 合区或 64 合区')
+}
+
+async function loadRegions() {
+  const [stored, reference] = await Promise.all([
+    readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
+    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+  ])
+  return mergeFullUnionRegions(reference, stored)
+}
+
+interface RegistrationUnionSource {
+  union_id?: string | number
+  server_id?: string | number
+  alliance_id?: string | number
+  alliance_name?: string
+  total_power?: string | number
+  region_id?: string | number
+  region_label?: string
+  member_count?: string | number
+  captured_at?: string
+}
+
+interface RegistrationDiscoveryJob {
+  id: string
+  unionId: string
+  status: 'queued' | 'running' | 'success' | 'failed'
+  phase: 'queued' | 'catalog' | 'alliance' | 'members' | 'complete' | 'failed'
+  message: string
+  createdAt: string
+  finishedAt: string | null
+  result?: {
+    regionId: number
+    regionName: string
+    unionId: string
+    allianceName: string
+  }
+  adminError?: string
+}
+
+interface FullUnionResultRow {
+  union_id?: string | number
+  total_power_raw?: string | number
+  total_power?: string | number
+  member_count?: string | number
+  status?: string
+}
+
+interface RegistrationAlliance extends SiteAllianceIdentity {
+  totalPower: string
+  memberCount: number
+}
+
+async function loadRegistrationAlliances(includeExcluded = false): Promise<RegistrationAlliance[]> {
+  const [reference, discovered, full, regions] = await Promise.all([
+    readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REFERENCE_INDEX_FILE, {}),
+    readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
+    readJson<{ results?: FullUnionResultRow[] }>(LOCAL_FULL_UNION_FILE, {}),
+    loadRegions(),
+  ])
+  const orderByRegion = new Map(regions.map((region) => [region.id, region.sort_order ?? region.id]))
+  const latestByUnion = new Map(
+    (full.results || [])
+      .filter((row) => row.status === 'success')
+      .map((row) => [cleanText(row.union_id), row]),
+  )
+  const sourceByUnionId = new Map<string, RegistrationUnionSource>()
+  for (const row of reference.unions || []) {
+    const unionId = cleanText(row.union_id)
+    if (unionId) sourceByUnionId.set(unionId, row)
+  }
+  for (const row of discovered.unions || []) {
+    const unionId = cleanText(row.union_id)
+    if (unionId) sourceByUnionId.set(unionId, row)
+  }
+  const excludedUnionIds = includeExcluded ? new Set<string>() : siteAuth.excludedAllianceIds()
+  const rows = [...sourceByUnionId.values()].flatMap((row) => {
+    const unionId = cleanText(row.union_id)
+    const regionId = cleanNumber(row.region_id)
+    if (!unionId || regionId == null || excludedUnionIds.has(unionId)) return []
+    const latest = latestByUnion.get(unionId)
+    return [{
+      allianceId: cleanNumber(row.alliance_id) ?? 0,
+      allianceName: cleanText(row.alliance_name),
+      regionId,
+      regionName: cleanText(row.region_label),
+      unionId,
+      totalPower: cleanText(latest?.total_power_raw ?? latest?.total_power ?? row.total_power) || '0',
+      memberCount: cleanNumber(latest?.member_count ?? row.member_count) ?? 0,
+    }]
+  })
+  return rows.sort((a, b) => (
+    (orderByRegion.get(a.regionId) ?? a.regionId) - (orderByRegion.get(b.regionId) ?? b.regionId)
+    || a.allianceName.localeCompare(b.allianceName, 'zh-CN')
+  ))
+}
+
+async function loadRegistrationRegions(query = '') {
+  const [regions, alliances] = await Promise.all([loadRegions(), loadRegistrationAlliances()])
+  const countByRegion = new Map<number, number>()
+  for (const alliance of alliances) {
+    countByRegion.set(alliance.regionId, (countByRegion.get(alliance.regionId) || 0) + 1)
+  }
+  const normalized = query.toLocaleLowerCase()
+  return regions
+    .filter((region) => countByRegion.has(region.id))
+    .filter((region) => {
+      if (!normalized) return true
+      return `${region.id} ${region.name} ${region.display_name}`.toLocaleLowerCase().includes(normalized)
+    })
+    .map((region) => ({
+      id: region.id,
+      name: region.display_name || region.name,
+      allianceCount: countByRegion.get(region.id) || 0,
+      sortOrder: region.sort_order,
+    }))
+    .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id) || a.id - b.id)
+}
+
+async function findRegistrationAlliance(regionId: number, unionId: string) {
+  return (await loadRegistrationAlliances()).find(
+    (row) => row.regionId === regionId && row.unionId === unionId,
+  ) || null
+}
+
+async function loadStoredAccounts() {
+  return readJson<StoredCrossAccount[]>(LOCAL_ACCOUNTS_FILE, [])
+}
+
+function cleanText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function cleanNumber(value: unknown): number | null {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function makeStoredAccount(input: Record<string, unknown>): StoredCrossAccount {
+  const now = new Date().toISOString()
+  const label = cleanText(input.label)
+  const crossServerName = cleanText(input.crossServerName)
+  if (!label && !crossServerName) {
+    throw new Error('账号备注或跨服名至少填一个')
+  }
+  return {
+    id: randomUUID(),
+    label: label || crossServerName,
+    crossServerName: crossServerName || undefined,
+    regionId: cleanNumber(input.regionId),
+    serverId: cleanNumber(input.serverId),
+    playerId: cleanNumber(input.playerId),
+    serverRange: cleanText(input.serverRange) || undefined,
+    serverStart: cleanNumber(input.serverStart),
+    serverEnd: cleanNumber(input.serverEnd),
+    topN: cleanTopN(input.topN),
+    loginMaterialPath: cleanText(input.loginMaterialPath) || undefined,
+    token: cleanText(input.token) || undefined,
+    tokenStatus: cleanText(input.token) ? 'pending' : 'pending',
+    lastVerifiedAt: null,
+    lastCollectedAt: null,
+    lastError: null,
+    note: cleanText(input.note) || undefined,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+const PRIVATE_ACCOUNT_HEADER = [
+  'account_id',
+  'region_id',
+  'cross_server_name',
+  'server_range',
+  'account',
+  'password',
+  'device_profile_id',
+  'top_n',
+  'login_material_path',
+  'player_id',
+  'token_status',
+  'last_verified_at',
+  'note',
+]
+
+function csvEscape(value: unknown): string {
+  const text = value == null ? '' : String(value)
+  if (!/[",\r\n]/.test(text)) return text
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+function parseCsvLine(line: string): string[] {
+  const cells: string[] = []
+  let cell = ''
+  let quoted = false
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i]
+    if (char === '"') {
+      if (quoted && line[i + 1] === '"') {
+        cell += '"'
+        i += 1
+      } else {
+        quoted = !quoted
+      }
+    } else if (char === ',' && !quoted) {
+      cells.push(cell)
+      cell = ''
+    } else {
+      cell += char
+    }
+  }
+  cells.push(cell)
+  return cells
+}
+
+export function decodeLocalCsvBuffer(buffer: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer).replace(/^\uFEFF/, '')
+  } catch {
+    return new TextDecoder('gb18030').decode(buffer).replace(/^\uFEFF/, '')
+  }
+}
+
+function runPrivateWorkbookSync(direction: 'to-csv' | 'to-xlsx'): Promise<void> {
+  const syncFlag = direction === 'to-csv' ? '--sync-to-csv' : '--sync-to-xlsx'
+  return new Promise((resolve, reject) => {
+    const child = spawn(PYTHON_COMMAND, [LOCAL_PRIVATE_WORKBOOK_SCRIPT, '--csv', LOCAL_PRIVATE_ACCOUNTS_FILE, '--workbook', LOCAL_PRIVATE_WORKBOOK_FILE, syncFlag], {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      detached: false,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+      },
+    })
+    let stderr = ''
+    child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+    child.once('error', (error) => reject(new Error(`无法启动私密 XLSX 同步：${error.message}`)))
+    child.once('close', (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(`私密 XLSX 同步失败${stderr ? `：${stderr.trim()}` : ''}`))
+    })
+  })
+}
+
+function syncPrivateWorkbook(direction: 'to-csv' | 'to-xlsx'): Promise<void> {
+  const next = privateWorkbookSyncQueue.then(() => runPrivateWorkbookSync(direction))
+  privateWorkbookSyncQueue = next.catch(() => undefined)
+  return next
+}
+
+async function readPrivateAccountRows(): Promise<Record<string, string>[]> {
+  await syncPrivateWorkbook('to-csv')
+  try {
+    const text = decodeLocalCsvBuffer(await fs.readFile(LOCAL_PRIVATE_ACCOUNTS_FILE))
+    const lines = text.split(/\r?\n/).filter((line) => line.trim())
+    if (!lines.length) return []
+    const header = parseCsvLine(lines[0])
+    return lines.slice(1).map((line) => {
+      const cells = parseCsvLine(line)
+      const row: Record<string, string> = {}
+      header.forEach((key, index) => {
+        row[key] = cells[index] || ''
+      })
+      return row
+    })
+  } catch {
+    return []
+  }
+}
+
+async function sortPrivateAccountRows(rows: Record<string, string>[]): Promise<Record<string, string>[]> {
+  const regions = await loadRegions()
+  const orderByRegion = new Map(regions.map((region) => [
+    Number(region.id),
+    Number(region.sort_order ?? region.id),
+  ]))
+  return sortByCrossRegionId(
+    rows,
+    (row) => row.region_id,
+    (row) => orderByRegion.get(Number(row.region_id)),
+    (row) => row.server_range,
+  )
+}
+
+async function writePrivateAccountRows(rows: Record<string, string>[]) {
+  await fs.mkdir(path.dirname(LOCAL_PRIVATE_ACCOUNTS_FILE), { recursive: true })
+  const sortedRows = await sortPrivateAccountRows(rows)
+  const lines = [
+    PRIVATE_ACCOUNT_HEADER.join(','),
+    ...sortedRows.map((row) => PRIVATE_ACCOUNT_HEADER.map((key) => csvEscape(row[key] || '')).join(',')),
+  ]
+  await fs.writeFile(LOCAL_PRIVATE_ACCOUNTS_FILE, `\uFEFF${lines.join('\n')}\n`, 'utf8')
+  await syncPrivateWorkbook('to-xlsx')
+}
+
+function privateAccountPayloadRow(row: Record<string, string>, runtimeAccount?: StoredCrossAccount) {
+  return {
+    accountId: cleanText(row.account_id) || cleanText(runtimeAccount?.id),
+    regionId: cleanNumber(row.region_id) || 0,
+    crossServerName: cleanText(row.cross_server_name),
+    serverRange: cleanText(row.server_range),
+    account: cleanText(row.account),
+    password: row.password || '',
+    deviceProfileId: cleanText(row.device_profile_id),
+    topN: cleanTopN(row.top_n || runtimeAccount?.topN),
+    loginMaterialPath: cleanText(row.login_material_path) || cleanText(runtimeAccount?.loginMaterialPath),
+    playerId: cleanText(row.player_id) || (runtimeAccount?.playerId ? String(runtimeAccount.playerId) : ''),
+    tokenStatus: cleanText(runtimeAccount?.tokenStatus) || cleanText(row.token_status),
+    lastVerifiedAt: cleanText(runtimeAccount?.lastVerifiedAt) || cleanText(row.last_verified_at),
+    note: cleanText(row.note) || cleanText(runtimeAccount?.note),
+  }
+}
+
+async function upsertPrivateCrossAccount(input: {
+  accountId: string
+  regionId: number
+  crossServerName: string
+  serverRange: string
+  account: string
+  password: string
+  topN: number
+}) {
+  const rows = await readPrivateAccountRows()
+  const old = rows.find((row) => (
+    (cleanText(row.account_id) && cleanText(row.account_id) === input.accountId)
+    || (
+      Number(row.region_id) === input.regionId
+      && cleanText(row.account) === input.account
+    )
+  ))
+  const next = rows.filter((row) => row !== old)
+  next.push({
+    account_id: input.accountId,
+    region_id: String(input.regionId),
+    cross_server_name: input.crossServerName,
+    server_range: input.serverRange,
+    account: input.account,
+    password: input.password,
+    device_profile_id: old?.device_profile_id || '',
+    top_n: String(input.topN),
+    login_material_path: old?.login_material_path || '',
+    player_id: old?.player_id || '',
+    token_status: old?.token_status || 'pending',
+    last_verified_at: old?.last_verified_at || '',
+    note: old?.note || '管理员页录入；等待登录采集',
+  })
+  next.sort((a, b) => (
+    Number(a.region_id) - Number(b.region_id)
+    || cleanText(a.account).localeCompare(cleanText(b.account))
+  ))
+  await writePrivateAccountRows(next)
+}
+
+async function upsertRuntimeCrossAccount(input: {
+  accountId?: string
+  accountText?: string
+  regionId: number
+  crossServerName: string
+  serverRange: string
+  serverStart: number | null
+  serverEnd: number | null
+  topN?: number | null
+  ratingAccount?: boolean
+}): Promise<{ account: StoredCrossAccount; rows: StoredCrossAccount[] }> {
+  const now = new Date().toISOString()
+  const accounts = await loadStoredAccounts()
+  const existing = input.accountId
+    ? accounts.find((account) => account.id === input.accountId)
+    : undefined
+  const safeAccount = cleanText(input.accountText).replace(/[^0-9A-Za-z_-]+/g, '').slice(0, 18)
+  const id = existing?.id || input.accountId || `cross-${input.regionId}-${safeAccount || randomUUID().slice(0, 8)}-${randomUUID().slice(0, 8)}`
+  const account: StoredCrossAccount = {
+    ...(existing || {}),
+    id,
+    label: existing?.label || `${input.regionId} ${input.crossServerName}${input.accountText ? ` ${input.accountText}` : ''}`,
+    crossServerName: input.crossServerName,
+    regionId: input.regionId,
+    serverId: existing?.serverId ?? null,
+    playerId: existing?.playerId ?? null,
+    serverRange: input.serverRange,
+    serverStart: input.serverStart,
+    serverEnd: input.serverEnd,
+    topN: cleanTopN(input.topN ?? existing?.topN),
+    ratingAccount: input.ratingAccount === true || existing?.ratingAccount === true,
+    loginMaterialPath: existing?.loginMaterialPath,
+    tokenStatus: existing?.tokenStatus || 'pending',
+    lastVerifiedAt: existing?.lastVerifiedAt ?? null,
+    lastCollectedAt: existing?.lastCollectedAt ?? null,
+    lastError: existing?.lastError ?? null,
+    note: existing?.note || '管理员页录入；等待登录采集',
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  }
+  if (existing?.token) account.token = existing.token
+  const remaining = accounts
+    .filter((row) => row.id !== account.id)
+    .map((row) => (
+      input.ratingAccount === true && row.regionId === input.regionId
+        ? { ...row, ratingAccount: false }
+        : row
+    ))
+  const rows = [account, ...remaining]
+    .sort((a, b) => Number(a.regionId || 0) - Number(b.regionId || 0))
+  await writeJson(LOCAL_ACCOUNTS_FILE, rows)
+  return { account, rows }
+}
+
+function cleanInteger(value: unknown): number | null {
+  const n = cleanNumber(value)
+  return n == null ? null : Math.trunc(n)
+}
+
+function cleanTopN(value: unknown): number {
+  const n = cleanInteger(value)
+  if (n == null) return 3
+  return Math.max(1, Math.min(20, n))
+}
+
+function cleanDays(value: unknown): number {
+  const n = cleanInteger(value)
+  if (n == null) return 30
+  return Math.max(0, Math.min(3650, n))
+}
+
+function runPythonJson(args: string[]): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PYTHON_COMMAND, args, {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+      },
+    })
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    child.stdout?.on('data', (chunk) => stdout.push(Buffer.from(chunk)))
+    child.stderr?.on('data', (chunk) => stderr.push(Buffer.from(chunk)))
+    child.once('error', reject)
+    child.once('close', (code) => {
+      const out = Buffer.concat(stdout).toString('utf8').trim()
+      const err = Buffer.concat(stderr).toString('utf8').trim()
+      if (code !== 0) {
+        reject(new Error(err || out || `python exited ${code}`))
+        return
+      }
+      try {
+        resolve(out ? JSON.parse(out) : {})
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
+}
+
+function runPythonCommand(args: string[], allowedExitCodes = [0]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PYTHON_COMMAND, args, {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+      },
+    })
+    let output = ''
+    const append = (chunk: unknown) => {
+      output = `${output}${String(chunk)}`.slice(-16_000)
+    }
+    child.stdout?.on('data', append)
+    child.stderr?.on('data', append)
+    child.once('error', reject)
+    child.once('close', (code) => {
+      if (allowedExitCodes.includes(code ?? -1)) resolve()
+      else reject(new Error(output.trim() || `python exited ${code}`))
+    })
+  })
+}
+
+async function ensureRegistrationCatalogFresh(force = false): Promise<void> {
+  if (registrationCatalogRefreshPromise) return registrationCatalogRefreshPromise
+  if (!force) {
+    const modifiedAt = await fs.stat(LOCAL_REFERENCE_INDEX_FILE)
+      .then((stat) => stat.mtime)
+      .catch(() => null)
+    if (!registrationCatalogNeedsRefresh(modifiedAt)) return
+  }
+  const task = runPythonCommand([
+    LOCAL_REFERENCE_INDEX_SCRIPT,
+    '--page-size', '200',
+    '--delay', '0.05',
+    '--output-dir', path.dirname(LOCAL_REFERENCE_INDEX_FILE),
+  ])
+  registrationCatalogRefreshPromise = task.finally(() => {
+    registrationCatalogRefreshPromise = null
+  })
+  return registrationCatalogRefreshPromise
+}
+
+async function writeRegistrationDiscoveryJob(job: RegistrationDiscoveryJob) {
+  await writeJson(path.join(LOCAL_REGISTRATION_DISCOVERY_ROOT, job.id, 'job.json'), job)
+}
+
+async function readRegistrationDiscoveryJob(jobId: string) {
+  return readJson<RegistrationDiscoveryJob | null>(
+    path.join(LOCAL_REGISTRATION_DISCOVERY_ROOT, jobId, 'job.json'),
+    null,
+  )
+}
+
+async function updateRegistrationDiscoveryJob(
+  jobId: string,
+  patch: Partial<RegistrationDiscoveryJob>,
+) {
+  const current = await readRegistrationDiscoveryJob(jobId)
+  if (!current) throw new Error('registration discovery job missing')
+  const next = { ...current, ...patch }
+  await writeRegistrationDiscoveryJob(next)
+  return next
+}
+
+async function saveDiscoveredRegistrationUnion(source: RegistrationUnionSource) {
+  const artifact = await readJson<{ unions?: RegistrationUnionSource[] }>(
+    LOCAL_REGISTRATION_DISCOVERIES_FILE,
+    {},
+  )
+  const unionId = cleanText(source.union_id)
+  const rows = [
+    ...(artifact.unions || []).filter((row) => cleanText(row.union_id) !== unionId),
+    source,
+  ].sort((left, right) => (
+    (cleanNumber(left.region_id) ?? Number.MAX_SAFE_INTEGER)
+      - (cleanNumber(right.region_id) ?? Number.MAX_SAFE_INTEGER)
+    || cleanText(left.union_id).localeCompare(cleanText(right.union_id))
+  ))
+  await writeJson(LOCAL_REGISTRATION_DISCOVERIES_FILE, {
+    updatedAt: new Date().toISOString(),
+    unions: rows,
+  })
+}
+
+function publicRegistrationDiscoveryJob(job: RegistrationDiscoveryJob) {
+  const value = { ...job }
+  delete value.adminError
+  return value
+}
+
+function registrationDiscoveryClientKey(req: IncomingMessage) {
+  const forwarded = cleanText(req.headers['x-forwarded-for']).split(',')[0]?.trim()
+  return forwarded || req.socket.remoteAddress || 'unknown'
+}
+
+function consumeRegistrationDiscoveryRate(clientKey: string, now = Date.now()) {
+  const cutoff = now - 60 * 60 * 1000
+  const recent = (registrationDiscoveryRate.get(clientKey) || []).filter((time) => time >= cutoff)
+  if (recent.length >= 3) {
+    registrationDiscoveryRate.set(clientKey, recent)
+    return false
+  }
+  recent.push(now)
+  registrationDiscoveryRate.set(clientKey, recent)
+  return true
+}
+
+function registrationDiscoveryPublicError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (/no login material candidates|no account session/i.test(message)) {
+    return '当前没有可用的游戏采集会话，请稍后重试'
+  }
+  if (/union detail ret|unavailable|returned no members/i.test(message)) {
+    return '未查询到该妖盟，可能是妖盟 ID 错误或妖盟已解散'
+  }
+  if (/正在执行|update.*running/i.test(message)) {
+    return '系统正在执行日常更新，请稍后重新提交'
+  }
+  return '自动采集失败，异常已记录，请稍后重试'
+}
+
+async function runRegistrationDiscovery(jobId: string, unionId: string) {
+  try {
+    await updateRegistrationDiscoveryJob(jobId, {
+      status: 'running',
+      phase: 'catalog',
+      message: '正在刷新今日山头与妖盟目录…',
+    })
+    await ensureRegistrationCatalogFresh(true).catch(() => undefined)
+    const known = (await loadRegistrationAlliances()).find((row) => row.unionId === unionId)
+    if (known && siteAuth.hasCurrentAllianceMembers(known.regionId, known.unionId)) {
+      await updateRegistrationDiscoveryJob(jobId, {
+        status: 'success',
+        phase: 'complete',
+        message: `已找到 ${known.regionName} · ${known.allianceName}，请重新开始注册`,
+        finishedAt: new Date().toISOString(),
+        result: {
+          regionId: known.regionId,
+          regionName: known.regionName,
+          unionId: known.unionId,
+          allianceName: known.allianceName,
+        },
+      })
+      return
+    }
+    if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
+      throw new Error('全量 update running')
+    }
+
+    const serverId = serverIdFromUnionId(unionId)
+    const storedRegions = await readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
+    const inferredRegion = serverId == null
+      ? null
+      : findRegistrationRegionForServer(storedRegions, serverId)
+    const region = known
+      ? {
+          id: known.regionId,
+          name: known.regionName,
+          display_name: known.regionName,
+        }
+      : inferredRegion
+    if (!serverId || !region) {
+      throw new Error('union server is outside maintained mountain ranges')
+    }
+    const regionName = region.display_name || region.name
+    const jobRoot = path.join(LOCAL_REGISTRATION_DISCOVERY_ROOT, jobId)
+    const indexPath = path.join(jobRoot, 'target_index.json')
+    const unionOutput = path.join(jobRoot, 'union')
+    const memberOutput = path.join(jobRoot, 'members')
+    const source: RegistrationUnionSource = {
+      union_id: unionId,
+      server_id: serverId,
+      alliance_id: 0,
+      alliance_name: known?.allianceName || '',
+      total_power: '0',
+      region_id: region.id,
+      region_label: regionName,
+      captured_at: new Date().toISOString(),
+    }
+    await writeJson(indexPath, {
+      source: 'registration-discovery',
+      capturedAt: new Date().toISOString(),
+      regions: [],
+      unions: [source],
+    })
+
+    await updateRegistrationDiscoveryJob(jobId, {
+      phase: 'alliance',
+      message: `已定位 ${regionName}，正在从游戏查询妖盟…`,
+    })
+    await runPythonCommand([
+      LOCAL_FULL_UNION_SCRIPT,
+      '--index-json', indexPath,
+      '--output-dir', unionOutput,
+      '--history-db', LOCAL_HISTORY_DB,
+      '--pool-size', '3',
+      '--validation-concurrency', '3',
+      '--report-every', '1',
+      '--limit', '1',
+    ])
+    const unionArtifact = await readJson<{ results?: FullUnionResultRow[] }>(
+      path.join(unionOutput, 'full_union_data_latest.json'),
+      {},
+    )
+    const unionResult = (unionArtifact.results || []).find(
+      (row) => cleanText(row.union_id) === unionId && row.status === 'success',
+    )
+    if (!unionResult) throw new Error('union unavailable')
+    const allianceName = cleanText((unionResult as RegistrationUnionSource).alliance_name)
+      || known?.allianceName
+      || `妖盟 #${unionId}`
+    const collectedSource: RegistrationUnionSource = {
+      ...source,
+      alliance_name: allianceName,
+      total_power: unionResult.total_power_raw ?? unionResult.total_power ?? '0',
+      member_count: unionResult.member_count ?? 0,
+      captured_at: new Date().toISOString(),
+    }
+    await writeJson(indexPath, {
+      source: 'registration-discovery',
+      capturedAt: new Date().toISOString(),
+      regions: [],
+      unions: [collectedSource],
+    })
+
+    await updateRegistrationDiscoveryJob(jobId, {
+      phase: 'members',
+      message: `已找到 ${allianceName}，正在采集当前成员并写入数据库…`,
+    })
+    await runPythonCommand([
+      LOCAL_FULL_MEMBER_SCRIPT,
+      '--index-json', indexPath,
+      '--output-dir', memberOutput,
+      '--db-path', LOCAL_HISTORY_DB,
+      '--pool-size', '3',
+      '--validation-concurrency', '3',
+      '--attribute-window', '2',
+      '--report-every-unions', '1',
+      '--report-every-members', '50',
+      '--limit-unions', '1',
+    ], [0, 2])
+    const memberSummary = await readJson<{
+      unionSuccess?: number
+      memberTotal?: number
+    }>(path.join(memberOutput, 'full_member_summary_latest.json'), {})
+    if (!memberSummary.unionSuccess || !memberSummary.memberTotal) {
+      throw new Error('union detail returned no members')
+    }
+
+    await saveDiscoveredRegistrationUnion(collectedSource)
+    await updateRegistrationDiscoveryJob(jobId, {
+      status: 'success',
+      phase: 'complete',
+      message: `已成功添加 ${regionName} · ${allianceName}，请重新开始注册`,
+      finishedAt: new Date().toISOString(),
+      result: {
+        regionId: region.id,
+        regionName,
+        unionId,
+        allianceName,
+      },
+    })
+  } catch (error) {
+    await updateRegistrationDiscoveryJob(jobId, {
+      status: 'failed',
+      phase: 'failed',
+      message: registrationDiscoveryPublicError(error),
+      adminError: error instanceof Error ? error.message : String(error),
+      finishedAt: new Date().toISOString(),
+    }).catch(() => undefined)
+  } finally {
+    activeRegistrationDiscoveries.delete(unionId)
+  }
+}
+
+async function startRegistrationDiscoveryJob(unionId: string) {
+  const existing = activeRegistrationDiscoveries.get(unionId)
+  if (existing) return existing
+  const jobId = randomUUID()
+  await writeRegistrationDiscoveryJob({
+    id: jobId,
+    unionId,
+    status: 'queued',
+    phase: 'queued',
+    message: '请求已进入采集队列，请等待…',
+    createdAt: new Date().toISOString(),
+    finishedAt: null,
+  })
+  activeRegistrationDiscoveries.set(unionId, jobId)
+  const task = registrationDiscoveryQueue.then(() => runRegistrationDiscovery(jobId, unionId))
+  registrationDiscoveryQueue = task.catch(() => undefined)
+  return jobId
+}
+
+function runPythonBinary(args: string[], input: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PYTHON_COMMAND, args, {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+      },
+    })
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    child.stdout?.on('data', (chunk) => stdout.push(Buffer.from(chunk)))
+    child.stderr?.on('data', (chunk) => stderr.push(Buffer.from(chunk)))
+    child.once('error', reject)
+    child.once('close', (code) => {
+      const out = Buffer.concat(stdout)
+      const err = Buffer.concat(stderr).toString('utf8').trim()
+      if (code !== 0) {
+        reject(new Error(err || `python exited ${code}`))
+        return
+      }
+      if (!out.length) {
+        reject(new Error('Excel 生成器未返回文件内容'))
+        return
+      }
+      resolve(out)
+    })
+    child.stdin?.end(input)
+  })
+}
+
+async function findExistingPrivateAccountId(regionId: number, accountText: string) {
+  const rows = await readPrivateAccountRows()
+  const existingPrivate = rows.find((row) => (
+    Number(row.region_id) === regionId
+    && cleanText(row.account) === accountText
+  ))
+  const accountId = cleanText(existingPrivate?.account_id)
+  if (accountId) return accountId
+  if (existingPrivate) {
+    const runtimeAccounts = (await loadStoredAccounts()).filter((account) => account.regionId === regionId)
+    if (runtimeAccounts.length === 1) return runtimeAccounts[0].id
+  }
+  return ''
+}
+
+async function saveCrossRegionCredential(input: {
+  accountId?: string
+  regionId: number
+  crossServerName: string
+  serverRange: string
+  serverStart: number | null
+  serverEnd: number | null
+  account: string
+  password: string
+  topN?: number | null
+  ratingAccount?: boolean
+}) {
+  const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
+  const runtime = await upsertRuntimeCrossAccount({
+    accountId,
+    accountText: input.account,
+    regionId: input.regionId,
+    crossServerName: input.crossServerName,
+    serverRange: input.serverRange,
+    serverStart: input.serverStart,
+    serverEnd: input.serverEnd,
+    topN: input.topN,
+    ratingAccount: input.ratingAccount,
+  })
+  await upsertPrivateCrossAccount({
+    accountId: runtime.account.id,
+    regionId: input.regionId,
+    crossServerName: input.crossServerName,
+    serverRange: input.serverRange,
+    account: input.account,
+    password: input.password,
+    topN: cleanTopN(input.topN ?? runtime.account.topN),
+  })
+  return runtime
+}
+
+function requestSiteUser(req: IncomingMessage) {
+  return siteAuth.authenticate(extractBearerToken(req.headers.authorization))
+}
+
+async function readCollectionJob(jobId: string) {
+  return readJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
+}
+
+function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
+  if (activeCollectionAccounts.has(accountId)) {
+    throw new Error('该账号已有采集任务正在执行')
+  }
+  const jobId = randomUUID()
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_cross_region.py')
+  const args = [collector, '--account-id', accountId, '--job-id', jobId]
+  if (options.useExistingLogin) args.push('--use-existing-login')
+  const child = spawn(PYTHON_COMMAND, args, {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  activeCollectionAccounts.set(accountId, jobId)
+  child.once('exit', () => activeCollectionAccounts.delete(accountId))
+  child.once('error', async () => {
+    activeCollectionAccounts.delete(accountId)
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      accountId,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动本地采集器',
+    })
+  })
+  return jobId
+}
+
+function startLoginCollectJob(accountId: string) {
+  if (activeCollectionAccounts.has(accountId)) {
+    throw new Error('该账号已有采集任务正在执行')
+  }
+  const jobId = randomUUID()
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'login_and_collect_cross_region.py')
+  const child = spawn(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  activeCollectionAccounts.set(accountId, jobId)
+  child.once('exit', () => activeCollectionAccounts.delete(accountId))
+  child.once('error', async () => {
+    activeCollectionAccounts.delete(accountId)
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      accountId,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动本地登录采集器',
+    })
+  })
+  return jobId
+}
+
+function startRefreshLoginMaterialJob(accountId: string) {
+  if (activeCollectionAccounts.has(accountId)) {
+    throw new Error('该账号已有任务正在执行')
+  }
+  const jobId = randomUUID()
+  const refresher = path.join(LOCAL_SCRIPTS_ROOT, 'refresh_login_material_from_credentials.py')
+  const child = spawn(PYTHON_COMMAND, [refresher, '--account-id', accountId, '--job-id', jobId], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeCollectionAccounts.set(accountId, jobId)
+  child.once('exit', () => activeCollectionAccounts.delete(accountId))
+  child.once('error', async () => {
+    activeCollectionAccounts.delete(accountId)
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      accountId,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动登录 JSON 刷新器',
+    })
+  })
+  return jobId
+}
+
+function startRatingCollectionJob(accountId: string) {
+  if (activeCollectionAccounts.has(accountId)) {
+    throw new Error('该账号已有任务正在执行')
+  }
+  const jobId = randomUUID()
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_rating_account.py')
+  const child = spawn(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeCollectionAccounts.set(accountId, jobId)
+  child.once('exit', () => activeCollectionAccounts.delete(accountId))
+  child.once('error', async () => {
+    activeCollectionAccounts.delete(accountId)
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'rating-account-update',
+      accountId,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动评级账号采集器',
+      requiresAdminAttention: true,
+    })
+  })
+  return jobId
+}
+
+async function configureRatingAccountForRegion(regionId: number, input: Record<string, unknown>) {
+  const accountText = cleanText(input.account)
+  const passwordText = cleanText(input.password)
+  if (!Number.isFinite(regionId) || regionId <= 0) {
+    return {
+      statusCode: 400,
+      body: { ok: false, error: 'invalid_region_id', message: '跨服编号无效' },
+    }
+  }
+  if (!accountText || !passwordText) {
+    return {
+      statusCode: 400,
+      body: { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' },
+    }
+  }
+  const region = (await loadRegions()).find((row) => row.id === regionId)
+  if (!region) {
+    return {
+      statusCode: 404,
+      body: { ok: false, error: 'region_not_found', message: '未找到对应跨服' },
+    }
+  }
+  const serverStart = cleanInteger(region.bid)
+  const serverEnd = cleanInteger(region.eid)
+  const serverRange = serverStart != null && serverEnd != null
+    ? `${serverStart}-${serverEnd}`
+    : ''
+  const { account, rows } = await saveCrossRegionCredential({
+    regionId,
+    crossServerName: region.display_name || region.name || `跨服 ${regionId}`,
+    serverRange,
+    serverStart,
+    serverEnd,
+    account: accountText,
+    password: passwordText,
+    ratingAccount: true,
+  })
+  let jobId: string | null = null
+  let refreshError = ''
+  try {
+    jobId = startRatingCollectionJob(account.id)
+  } catch (error) {
+    refreshError = error instanceof Error ? error.message : String(error)
+  }
+  return {
+    statusCode: jobId ? 202 : 201,
+    body: {
+      ok: true,
+      status: jobId ? 'collecting' : 'saved',
+      jobId,
+      refreshError,
+      account: sanitizeCrossAccount(account),
+      rows: rows.map(sanitizeCrossAccount),
+    },
+  }
+}
+
+function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
+  if (activeRatingUpdateJobId) {
+    throw new Error('已有成员评级更新任务正在执行')
+  }
+  if (activeFullUnionUpdateJobId) {
+    throw new Error('全妖盟战力更新正在执行')
+  }
+  if (activeFullMemberUpdateJobId) {
+    throw new Error('全妖盟成员更新正在执行')
+  }
+  const jobId = randomUUID()
+  const mode = options.onlyPendingMonth ? 'only-pending-month' : 'all-rating'
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'daily_update_cross_regions.py')
+  const args = [collector, '--job-id', jobId, '--rating-only']
+  if (options.onlyPendingMonth) args.push('--only-pending-month')
+  const child = spawn(PYTHON_COMMAND, args, {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeRatingUpdateJobId = jobId
+  activeRatingUpdateMode = mode
+  child.once('exit', () => {
+    if (activeRatingUpdateJobId === jobId) {
+      activeRatingUpdateJobId = null
+      activeRatingUpdateMode = null
+    }
+  })
+  child.once('error', async () => {
+    if (activeRatingUpdateJobId === jobId) {
+      activeRatingUpdateJobId = null
+      activeRatingUpdateMode = null
+    }
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'rating-monthly-update',
+      mode,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动成员评级更新脚本',
+      total: 0,
+      success: 0,
+      failed: 1,
+      skipped: 0,
+      results: [],
+    })
+  })
+  return jobId
+}
+
+function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+  if (activeFullUnionUpdateJobId) {
+    throw new Error('已有全妖盟战力更新正在执行')
+  }
+  if (activeRatingUpdateJobId) {
+    throw new Error('成员评级更新正在执行')
+  }
+  if (activeFullMemberUpdateJobId) {
+    throw new Error('全妖盟成员更新正在执行')
+  }
+  const jobId = randomUUID()
+  const mode = options.onlyPendingToday ? 'only-pending-today' : 'all-existing'
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
+  const args = [
+    collector,
+    '--job-id', jobId,
+    '--pool-size', '12',
+    '--validation-concurrency', '12',
+    '--report-every', '200',
+  ]
+  if (options.onlyPendingToday) args.push('--only-pending-today')
+  const child = spawn(PYTHON_COMMAND, args, {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeFullUnionUpdateJobId = jobId
+  activeFullUnionUpdateMode = mode
+  child.once('exit', () => {
+    if (activeFullUnionUpdateJobId === jobId) {
+      activeFullUnionUpdateJobId = null
+      activeFullUnionUpdateMode = null
+    }
+  })
+  child.once('error', async (error) => {
+    if (activeFullUnionUpdateJobId === jobId) {
+      activeFullUnionUpdateJobId = null
+      activeFullUnionUpdateMode = null
+    }
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'full-union-update',
+      mode,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: `无法启动全妖盟采集器：${error.message}`,
+      total: 0,
+      completed: 0,
+      success: 0,
+      unavailable: 0,
+      failed: 1,
+      stale: 0,
+    })
+  })
+  return jobId
+}
+
+function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+  if (activeFullMemberUpdateJobId) {
+    throw new Error('已有全妖盟成员更新正在执行')
+  }
+  if (activeFullUnionUpdateJobId) {
+    throw new Error('全妖盟战力更新正在执行')
+  }
+  if (activeRatingUpdateJobId) {
+    throw new Error('成员评级更新正在执行')
+  }
+  const jobId = randomUUID()
+  const mode = options.onlyPendingToday ? 'only-pending-today' : 'all-existing'
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
+  const args = [
+    collector,
+    '--job-id', jobId,
+    '--pool-size', '24',
+    '--validation-concurrency', '12',
+    '--attribute-window', '2',
+    '--report-every-unions', '200',
+    '--report-every-members', '1000',
+  ]
+  if (options.onlyPendingToday) args.push('--only-pending-today')
+  const child = spawn(PYTHON_COMMAND, args, {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeFullMemberUpdateJobId = jobId
+  activeFullMemberUpdateMode = mode
+  child.once('exit', () => {
+    if (activeFullMemberUpdateJobId === jobId) {
+      activeFullMemberUpdateJobId = null
+      activeFullMemberUpdateMode = null
+    }
+  })
+  child.once('error', async (error) => {
+    if (activeFullMemberUpdateJobId === jobId) {
+      activeFullMemberUpdateJobId = null
+      activeFullMemberUpdateMode = null
+    }
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'full-member-update',
+      mode,
+      status: 'failed',
+      phase: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: `无法启动全妖盟成员采集器：${error.message}`,
+      unionTotal: 0,
+      unionCompleted: 0,
+      unionSuccess: 0,
+      unionFailed: 1,
+      memberTotal: 0,
+      memberCompleted: 0,
+      attributeSuccess: 0,
+      attributeFailed: 0,
+    })
+  })
+  return jobId
+}
+
+function localDataPlugin(): Plugin {
+  return {
+    name: 'xddq-local-data',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1')
+        const pathname = decodeURIComponent(url.pathname)
+        if (!pathname.startsWith('/local-data') && !pathname.startsWith('/local-admin')) {
+          return next()
+        }
+
+        try {
+          const authUser = requestSiteUser(req)
+          const premiumAllowed = hasPremiumAccess(authUser?.role)
+
+          if (req.method === 'GET' && pathname === '/local-data/rankings') {
+            const board = parseLocalRankingBoard(url.searchParams.get('board'))
+            const sort = parseLocalRankingSort(url.searchParams.get('sort'))
+            const trim = Math.max(0, Math.min(20, cleanNumber(url.searchParams.get('trim')) ?? 0))
+            const access = resolveRankingAccess(
+              authUser?.role,
+              board,
+              cleanText(url.searchParams.get('alliance')) || 'all',
+            )
+            if (!access.allowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '非会员仅可查看妖盟战力榜前 20 名',
+              })
+            }
+            const selectedAllianceTag = access.allianceTag
+            const limit = access.limit
+            const regions = await loadRegions()
+            const mountainBounds = buildMountainBounds(regions)
+            const regionNames = new Map(regions.map((region) => [
+              region.id,
+              region.display_name || region.name || `跨服 ${region.id}`,
+            ]))
+            const allianceTags = siteAuth.allianceTagMap()
+            const excludedUnionIds = siteAuth.excludedAllianceIds()
+            const tagCatalog = new Map<string, {
+              key: string
+              name: string
+              color: string
+              count: number
+              minSid: number | null
+              maxSid: number | null
+            }>()
+            const allianceKeysByTag = new Map<string, string[]>()
+            for (const [allianceKey, tag] of allianceTags) {
+              if (excludedUnionIds.has(tag.unionId)) continue
+              const key = `${tag.tagName}\u001f${tag.tagColor.toLocaleLowerCase()}`
+              const current = tagCatalog.get(key)
+              const regionId = Number(allianceKey.split(':', 1)[0])
+              const bounds = mountainBounds.get(regionId)
+              const minSid = bounds?.minSid ?? null
+              const maxSid = bounds?.maxSid ?? null
+              tagCatalog.set(key, {
+                key,
+                name: tag.tagName,
+                color: tag.tagColor,
+                count: (current?.count || 0) + 1,
+                minSid: minSid == null
+                  ? current?.minSid ?? null
+                  : Math.min(current?.minSid ?? minSid, minSid),
+                maxSid: maxSid == null
+                  ? current?.maxSid ?? null
+                  : Math.max(current?.maxSid ?? maxSid, maxSid),
+              })
+              const keys = allianceKeysByTag.get(key) || []
+              keys.push(allianceKey)
+              allianceKeysByTag.set(key, keys)
+            }
+            const excludedKeys = new Set<string>()
+            for (const alliance of await loadRegistrationAlliances(true)) {
+              if (excludedUnionIds.has(alliance.unionId)) {
+                excludedKeys.add(`${alliance.regionId}:${alliance.unionId}`)
+              }
+            }
+            const allianceFilter = selectedAllianceTag === 'all'
+              ? (excludedKeys.size ? { mode: 'exclude' as const, keys: [...excludedKeys] } : undefined)
+              : selectedAllianceTag === 'none'
+                ? { mode: 'exclude' as const, keys: [...new Set([...allianceTags.keys(), ...excludedKeys])] }
+                : {
+                    mode: 'include' as const,
+                    keys: (allianceKeysByTag.get(selectedAllianceTag) || [])
+                      .filter((key) => !excludedKeys.has(key)),
+                  }
+            const rankingRows = queryLocalRankings(LOCAL_HISTORY_DB, {
+              board,
+              sort,
+              trim,
+              limit,
+              regionNames,
+              allianceFilter,
+            })
+            const rows = rankingRows.map((row) => {
+              const tag = allianceTags.get(`${row.regionId}:${row.unionId}`)
+              const taggedRow = {
+                ...row,
+                allianceTag: tag ? { name: tag.tagName, color: tag.tagColor } : null,
+              }
+              return 'playerId' in taggedRow
+                ? {
+                    ...taggedRow,
+                    playerId: publicMemberId(taggedRow.regionId, taggedRow.unionId, taggedRow.playerId),
+                  }
+                : taggedRow
+            })
+            return sendJson(res, 200, {
+              board,
+              rows: rows.slice(0, 250),
+              limited: access.limited,
+              limit,
+              sort,
+              trim,
+              allianceTags: [...tagCatalog.values()].sort(compareAllianceTagRanges),
+              selectedAllianceTag,
+            })
+          }
+
+          if (!authUser) {
+            return sendJson(res, 401, {
+              ok: false,
+              error: 'authentication_required',
+              message: '请登录后访问',
+            })
+          }
+          if (pathname.startsWith('/local-admin') && authUser.role !== 'admin') {
+            return sendJson(res, 403, {
+              ok: false,
+              error: 'admin_required',
+              message: '需要管理员权限',
+            })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/status') {
+            const [guildData, snapshots, regions, accounts, crossTop] = await Promise.all([
+              loadLocalGuildData(),
+              loadCrossSnapshots(),
+              loadRegions(),
+              loadStoredAccounts(),
+              loadCrossTop(),
+            ])
+            const coverage = buildCrossCoverage(regions, snapshots, accounts)
+            const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB)
+            return sendJson(res, 200, {
+              ok: true,
+              guild: {
+                id: guildData.guild.id,
+                name: guildData.guild.name,
+                memberCount: guildData.members.length,
+                totalPower: guildData.guild.total_power,
+                lastUpdated: guildData.guild.last_update_at,
+              },
+              crossTop: {
+                createdAt: crossTop.createdAt || null,
+                crossServerCount: crossTop.crossServerCount || crossTop.crossServers?.length || 0,
+                unionCount: crossTop.unionCount || 0,
+                topN: crossTop.topN || crossTop.topUnions?.length || 0,
+                memberCount: crossTop.memberCount || 0,
+              },
+              coverage: coverage.summary,
+              catalog,
+              accountCount: accounts.length,
+            })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/current') {
+            const data = await loadLocalGuildData()
+            const guild = authUser.role === 'user'
+              ? {
+                  ...data.guild,
+                  leaders: [],
+                  has_rating: false,
+                  grades: {},
+                  grade_s_num: 0,
+                  grade_a_num: 0,
+                  grade_b_num: 0,
+                  grade_c_num: 0,
+                }
+              : data.guild
+            return sendJson(res, 200, { guild, meta: data.meta })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/members') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员数据' })
+            const data = protectGuildMemberIds(await loadLocalGuildData())
+            return sendJson(res, 200, { rows: data.members, meta: data.meta })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/departed-members') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看退盟记录' })
+            const data = protectGuildMemberIds(await loadLocalGuildData())
+            return sendJson(res, 200, { rows: data.departed, meta: data.meta })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/member-changes') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员变化' })
+            const data = await loadLocalGuildData()
+            return sendJson(res, 200, data.changes)
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/power-history') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
+            const data = await loadLocalGuildData()
+            return sendJson(res, 200, { rows: data.history, meta: data.meta })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/supreme-prediction') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看至尊预测' })
+            const data = await loadLocalGuildData()
+            return sendJson(res, 200, data.supreme)
+          }
+
+          const localMemberHistoryMatch = pathname.match(/^\/local-data\/guild\/member\/([^/]+)\/history$/)
+          if (req.method === 'GET' && localMemberHistoryMatch) {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员历史' })
+            if (!isMemberPublicId(decodeURIComponent(localMemberHistoryMatch[1]))) {
+              return sendJson(res, 404, { error: 'member_not_found', message: '未找到成员' })
+            }
+            return sendJson(res, 200, { rows: [] })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/cross/top') {
+            if (authUser.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '原始跨服数据仅管理员可读取' })
+            }
+            const crossTop = await loadCrossTop()
+            return sendJson(res, 200, crossTop)
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/search') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, { error: 'membership_required', message: '会员可使用搜索功能' })
+            }
+            const query = cleanText(url.searchParams.get('q'))
+            if (!query) {
+              return sendJson(res, 400, { message: '请输入搜索关键词' })
+            }
+            const scope = cleanLocalSearchScope(url.searchParams.get('scope'))
+            const limit = cleanLocalSearchLimit(url.searchParams.get('limit'))
+            const result = await loadLocalSearch(query, scope, limit)
+            return sendJson(res, 200, result)
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/cross/regions') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, { error: 'membership_required', message: '会员可查看跨服数据' })
+            }
+            const returnAll = url.searchParams.get('all') === '1'
+            const query = cleanText(url.searchParams.get('q')).toLocaleLowerCase()
+            const sidMinRaw = cleanNumber(url.searchParams.get('sid_min'))
+            const sidMaxRaw = cleanNumber(url.searchParams.get('sid_max'))
+            const offset = Math.max(0, Math.floor(cleanNumber(url.searchParams.get('offset')) ?? 0))
+            const limit = Math.min(100, Math.max(1, Math.floor(cleanNumber(url.searchParams.get('limit')) ?? 24)))
+            const allRows = await loadOwnedCrossRegions()
+            const mountains = buildMountainCatalog(await loadRegions())
+            const filteredRows = allRows.filter((row) => {
+              if (sidMinRaw != null && (row.maxSid == null || row.maxSid < sidMinRaw)) return false
+              if (sidMaxRaw != null && (row.minSid == null || row.minSid > sidMaxRaw)) return false
+              if (
+                query &&
+                !row.label.toLocaleLowerCase().includes(query) &&
+                !String(row.id).includes(query) &&
+                !row.alliances.some(
+                  (alliance) =>
+                    alliance.name.toLocaleLowerCase().includes(query) || alliance.unionId.includes(query),
+                )
+              ) {
+                return false
+              }
+              return true
+            })
+            return sendJson(res, 200, {
+              rows: returnAll ? filteredRows : filteredRows.slice(offset, offset + limit),
+              total: filteredRows.length,
+              offset: returnAll ? 0 : offset,
+              limit: returnAll ? filteredRows.length : limit,
+              mountains,
+            })
+          }
+
+          const ownedCrossExportMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/export$/)
+          if (ownedCrossExportMatch && req.method === 'GET') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可导出成员数据' })
+            const regionId = Number(ownedCrossExportMatch[1])
+            const unionId = decodeURIComponent(ownedCrossExportMatch[2])
+            if (!canExportGuildMembers(authUser, regionId, unionId)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'own_guild_required',
+                message: '会员只能导出自己所属妖盟的数据',
+              })
+            }
+            const scope = parseExportScope(cleanText(url.searchParams.get('scope')))
+            const regions = await loadRegions()
+            let exportRegionIds: number[]
+            try {
+              exportRegionIds = resolveExportRegionIds(scope, regionId, regions)
+            } catch (error) {
+              return sendJson(res, 409, {
+                ok: false,
+                error: 'local_export_scope_unavailable',
+                message: error instanceof Error ? error.message : String(error),
+              })
+            }
+            const regionById = new Map(regions.map((region) => [region.id, region]))
+            const loaded = await Promise.all(exportRegionIds.map(async (id) => ({
+              region: regionById.get(id),
+              output: await loadOwnedCrossOutput(id),
+            })))
+            const missing = loaded.flatMap((item, index) => {
+              if (item.region && item.output) return []
+              const id = exportRegionIds[index]
+              return [`${id}${item.region ? `（${item.region.display_name || item.region.name}）` : ''}`]
+            })
+            if (missing.length) {
+              return sendJson(res, 409, {
+                ok: false,
+                error: 'local_export_data_missing',
+                message: `无法导出：以下跨区尚无本机采集数据：${missing.join('、')}`,
+              })
+            }
+            const regionPayloads = loaded.map((item) => {
+              const region = item.region as RegionRow
+              const output = item.output as LocalCrossTopOutput
+              return {
+                regionId: region.id,
+                regionName: region.display_name || region.name,
+                guilds: buildExportGuilds(output),
+              }
+            })
+            const currentRegion = regionPayloads.find((item) => item.regionId === regionId)
+            const currentGuild = currentRegion?.guilds.find((guild) => guild.unionId === unionId)
+            if (!currentGuild) {
+              return sendJson(res, 404, {
+                ok: false,
+                error: 'local_export_union_missing',
+                message: '当前妖盟没有可导出的本机成员数据，请先完成该妖盟成员采集。',
+              })
+            }
+            const emptyRegions = regionPayloads.filter((item) => !item.guilds.length)
+            if (scope === 'region64' && emptyRegions.length) {
+              return sendJson(res, 409, {
+                ok: false,
+                error: 'local_export_members_missing',
+                message: `无法导出 64 合区：以下跨区没有可导出的本机成员数据：${emptyRegions.map((item) => `${item.regionId}（${item.regionName}）`).join('、')}`,
+              })
+            }
+            const exportRegions = scope === 'self'
+              ? regionPayloads.map((item) => item.regionId === regionId
+                ? { ...item, guilds: [currentGuild] }
+                : item)
+              : regionPayloads
+            const body = await runPythonBinary(
+              [LOCAL_CROSS_MEMBER_EXPORT_SCRIPT],
+              Buffer.from(JSON.stringify({
+                scope,
+                generatedAt: new Date().toISOString(),
+                regions: exportRegions,
+              }), 'utf8'),
+            )
+            const scopeLabel = scope === 'self' ? '本盟' : scope === 'region32' ? '32合区' : '64合区'
+            const day = new Date().toISOString().slice(0, 10)
+            return sendXlsx(res, body, `${currentGuild.name}-${scopeLabel}-成员战力-${day}.xlsx`)
+          }
+
+          const ownedCrossGuildMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)$/)
+          if (ownedCrossGuildMatch && req.method === 'GET') {
+            const regionId = Number(ownedCrossGuildMatch[1])
+            const unionId = decodeURIComponent(ownedCrossGuildMatch[2])
+            const rawData = await loadOwnedCrossGuild(regionId, unionId)
+            if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
+            const data = protectGuildMemberIds(rawData)
+            const ownGuild = isOwnGuild(authUser, regionId, unionId)
+            const access = {
+              premium: premiumAllowed,
+              ownGuild,
+              canConfigureRatingAccount: canConfigureGuildRatingAccount(authUser, regionId, unionId),
+            }
+            if (!premiumAllowed) {
+              return sendJson(res, 200, {
+                ...data,
+                guild: {
+                  ...data.guild,
+                  is_own_alliance: ownGuild,
+                  leaders: [],
+                  has_rating: false,
+                  grades: {},
+                  grade_s_num: 0,
+                  grade_a_num: 0,
+                  grade_b_num: 0,
+                  grade_c_num: 0,
+                },
+                members: [],
+                departed: [],
+                history: [],
+                supreme: null,
+                changes: { days: 30, joined: 0, left: 0 },
+                access,
+              })
+            }
+            return sendJson(res, 200, {
+              ...data,
+              guild: { ...data.guild, is_own_alliance: ownGuild },
+              supreme: ownGuild ? data.supreme : null,
+              access,
+            })
+          }
+
+          const memberRatingAccountMatch = pathname.match(
+            /^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/rating-account$/,
+          )
+          if (memberRatingAccountMatch && req.method === 'POST') {
+            const regionId = Number(memberRatingAccountMatch[1])
+            const unionId = decodeURIComponent(memberRatingAccountMatch[2])
+            if (!canConfigureGuildRatingAccount(authUser, regionId, unionId)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'own_guild_membership_required',
+                message: '只有该妖盟的有效会员可以配置评级账号',
+              })
+            }
+            if (!(await loadOwnedCrossGuild(regionId, unionId))) {
+              return sendJson(res, 404, {
+                ok: false,
+                error: 'guild_not_found',
+                message: '未找到本机采集的妖盟详情',
+              })
+            }
+            const result = await configureRatingAccountForRegion(regionId, await readRequestJson(req))
+            return sendJson(res, result.statusCode, result.body)
+          }
+
+          const memberRatingJobMatch = pathname.match(
+            /^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/rating-account\/jobs\/([^/]+)$/,
+          )
+          if (memberRatingJobMatch && req.method === 'GET') {
+            const regionId = Number(memberRatingJobMatch[1])
+            const unionId = decodeURIComponent(memberRatingJobMatch[2])
+            const jobId = decodeURIComponent(memberRatingJobMatch[3])
+            if (!canConfigureGuildRatingAccount(authUser, regionId, unionId)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'own_guild_membership_required',
+                message: '无权读取该妖盟的评级采集任务',
+              })
+            }
+            const job = await readCollectionJob(jobId)
+            const runningAccountId = [...activeCollectionAccounts.entries()].find(([, id]) => id === jobId)?.[0]
+            const accountId = cleanText(job?.accountId) || runningAccountId || ''
+            const account = (await loadStoredAccounts()).find((row) => row.id === accountId)
+            const jobRegionId = cleanNumber(job?.regionId) ?? account?.regionId
+            if (jobRegionId !== regionId || (job && cleanText(job.type) !== 'rating-account-update')) {
+              return sendJson(res, 404, {
+                ok: false,
+                error: 'rating_job_not_found',
+                message: '未找到评级采集任务',
+              })
+            }
+            if (job) return sendJson(res, 200, job)
+            if (runningAccountId) {
+              return sendJson(res, 200, {
+                id: jobId,
+                type: 'rating-account-update',
+                accountId: runningAccountId,
+                regionId,
+                status: 'running',
+                createdAt: new Date().toISOString(),
+                finishedAt: null,
+                message: '正在启动评级采集器',
+              })
+            }
+            return sendJson(res, 404, {
+              ok: false,
+              error: 'rating_job_not_found',
+              message: '未找到评级采集任务',
+            })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/cross/snapshots') {
+            if (authUser.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '原始成员快照仅管理员可读取' })
+            }
+            const snapshots = await loadCrossSnapshots()
+            return sendJson(res, 200, { rows: snapshots })
+          }
+
+          const crossPowerHistoryMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/power-history$/)
+          if (crossPowerHistoryMatch && req.method === 'GET') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
+            const regionId = Number(crossPowerHistoryMatch[1])
+            const unionId = decodeURIComponent(crossPowerHistoryMatch[2])
+            const days = cleanDays(url.searchParams.get('days'))
+            const result = await runPythonJson([
+              LOCAL_HISTORY_DB_SCRIPT,
+              '--db-path',
+              LOCAL_HISTORY_DB,
+              'query-union-history',
+              '--region-id',
+              String(regionId),
+              '--union-id',
+              unionId,
+              '--days',
+              String(days),
+            ])
+            return sendJson(res, 200, result)
+          }
+
+          const crossMemberHistoryMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/)
+          if (crossMemberHistoryMatch && req.method === 'GET') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员历史' })
+            const regionId = Number(crossMemberHistoryMatch[1])
+            const unionId = decodeURIComponent(crossMemberHistoryMatch[2])
+            const memberId = decodeURIComponent(crossMemberHistoryMatch[3])
+            const playerId = await resolveCrossMemberPlayerId(regionId, unionId, memberId)
+            if (!playerId) {
+              return sendJson(res, 404, { error: 'member_not_found', message: '未找到成员' })
+            }
+            const days = cleanDays(url.searchParams.get('days'))
+            const result = await runPythonJson([
+              LOCAL_HISTORY_DB_SCRIPT,
+              '--db-path',
+              LOCAL_HISTORY_DB,
+              'query-member-history',
+              '--region-id',
+              String(regionId),
+              '--union-id',
+              unionId,
+              '--player-id',
+              playerId,
+              '--days',
+              String(days),
+            ])
+            return sendJson(res, 200, result)
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/cross/coverage') {
+            const [regions, snapshots, accounts] = await Promise.all([
+              loadRegions(),
+              loadCrossSnapshots(),
+              loadStoredAccounts(),
+            ])
+            return sendJson(res, 200, buildCrossCoverage(regions, snapshots, accounts))
+          }
+
+          if (req.method === 'GET' && pathname === '/local-admin/daily-update-status') {
+            const alliances = await loadRegistrationAlliances()
+            return sendJson(res, 200, queryAdminDailyUpdateStatus(
+              LOCAL_HISTORY_DB,
+              alliances.map((alliance) => ({
+                regionId: alliance.regionId,
+                unionId: alliance.unionId,
+              })),
+            ))
+          }
+
+          const ratingAccountMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/rating-account$/)
+          if (ratingAccountMatch && req.method === 'POST') {
+            const regionId = Number(ratingAccountMatch[1])
+            const result = await configureRatingAccountForRegion(regionId, await readRequestJson(req))
+            return sendJson(res, result.statusCode, result.body)
+          }
+
+          const saveCredentialMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/accounts$/)
+          if (saveCredentialMatch && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const regionId = Number(saveCredentialMatch[1])
+            const accountText = cleanText(input.account)
+            const passwordText = cleanText(input.password)
+            const crossServerName = cleanText(input.crossServerName)
+            const serverRangeText = cleanText(input.serverRange)
+            if (!Number.isFinite(regionId)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_region_id', message: 'regionId 无效' })
+            }
+            if (!accountText || !passwordText) {
+              return sendJson(res, 400, { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' })
+            }
+            if (!crossServerName || !serverRangeText) {
+              return sendJson(res, 400, { ok: false, error: 'missing_region_meta', message: '跨服名和服段不能为空' })
+            }
+            const { account, rows } = await saveCrossRegionCredential({
+              accountId: cleanText(input.accountId) || undefined,
+              regionId,
+              crossServerName,
+              serverRange: serverRangeText,
+              serverStart: cleanInteger(input.serverStart),
+              serverEnd: cleanInteger(input.serverEnd),
+              account: accountText,
+              password: passwordText,
+              topN: cleanTopN(input.topN),
+            })
+            return sendJson(res, 201, {
+              accountId: account.id,
+              status: 'saved',
+              account: sanitizeCrossAccount(account),
+              rows: rows.map(sanitizeCrossAccount),
+            })
+          }
+
+          const manualCollectMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/manual-collect$/)
+          if (manualCollectMatch && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const regionId = Number(manualCollectMatch[1])
+            const accountText = cleanText(input.account)
+            const passwordText = cleanText(input.password)
+            const crossServerName = cleanText(input.crossServerName)
+            const serverRangeText = cleanText(input.serverRange)
+            if (!Number.isFinite(regionId)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_region_id', message: 'regionId 无效' })
+            }
+            if (!accountText || !passwordText) {
+              return sendJson(res, 400, { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' })
+            }
+            if (!crossServerName || !serverRangeText) {
+              return sendJson(res, 400, { ok: false, error: 'missing_region_meta', message: '跨服名和服段不能为空' })
+            }
+            const { account, rows } = await saveCrossRegionCredential({
+              accountId: cleanText(input.accountId) || undefined,
+              regionId,
+              crossServerName,
+              serverRange: serverRangeText,
+              serverStart: cleanInteger(input.serverStart),
+              serverEnd: cleanInteger(input.serverEnd),
+              account: accountText,
+              password: passwordText,
+              topN: cleanTopN(input.topN),
+            })
+            const jobId = startCollectionJob(account.id)
+            return sendJson(res, 202, {
+              jobId,
+              accountId: account.id,
+              status: 'running',
+              account: sanitizeCrossAccount(account),
+              rows: rows.map(sanitizeCrossAccount),
+            })
+          }
+
+          const loginCollectMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/login-collect$/)
+          if (loginCollectMatch && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const regionId = Number(loginCollectMatch[1])
+            const accountText = cleanText(input.account)
+            const passwordText = cleanText(input.password)
+            const crossServerName = cleanText(input.crossServerName)
+            const serverRangeText = cleanText(input.serverRange)
+            if (!Number.isFinite(regionId)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_region_id', message: 'regionId 无效' })
+            }
+            if (!accountText || !passwordText) {
+              return sendJson(res, 400, { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' })
+            }
+            if (!crossServerName || !serverRangeText) {
+              return sendJson(res, 400, { ok: false, error: 'missing_region_meta', message: '跨服名和服段不能为空' })
+            }
+            const { account, rows } = await saveCrossRegionCredential({
+              accountId: cleanText(input.accountId) || undefined,
+              regionId,
+              crossServerName,
+              serverRange: serverRangeText,
+              serverStart: cleanInteger(input.serverStart),
+              serverEnd: cleanInteger(input.serverEnd),
+              account: accountText,
+              password: passwordText,
+              topN: cleanTopN(input.topN),
+            })
+            const jobId = startLoginCollectJob(account.id)
+            return sendJson(res, 202, {
+              jobId,
+              accountId: account.id,
+              status: 'running',
+              account: sanitizeCrossAccount(account),
+              rows: rows.map(sanitizeCrossAccount),
+            })
+          }
+
+          if (pathname === '/local-admin/cross-accounts/private' && req.method === 'GET') {
+            const [privateRows, runtimeAccounts] = await Promise.all([
+              readPrivateAccountRows(),
+              loadStoredAccounts(),
+            ])
+            const rows = await sortPrivateAccountRows(privateRows)
+            const runtimeByAccount = new Map(runtimeAccounts.map((account) => [account.id, account]))
+            const runtimeByRegion = new Map(
+              runtimeAccounts
+                .filter((account) => account.regionId)
+                .map((account) => [Number(account.regionId), account]),
+            )
+            return sendJson(res, 200, {
+              rows: rows
+                .map((row) => privateAccountPayloadRow(
+                  row,
+                  runtimeByAccount.get(cleanText(row.account_id))
+                    || runtimeByRegion.get(cleanNumber(row.region_id) || 0),
+                ))
+                .filter((row) => row.regionId && row.account),
+            })
+          }
+
+          const regionSettingsMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/settings$/)
+          if (regionSettingsMatch && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const regionId = Number(regionSettingsMatch[1])
+            const topN = cleanTopN(input.topN)
+            const accounts = await loadStoredAccounts()
+            const nextAccounts = accounts.map((account) => (
+              account.regionId === regionId
+                ? { ...account, topN, updatedAt: new Date().toISOString() }
+                : account
+            ))
+            await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+            const privateRows = await readPrivateAccountRows()
+            await writePrivateAccountRows(privateRows.map((row) => (
+              Number(row.region_id) === regionId ? { ...row, top_n: String(topN) } : row
+            )))
+            return sendJson(res, 200, { ok: true, rows: nextAccounts.map(sanitizeCrossAccount) })
+          }
+
+          if (pathname === '/local-admin/rating-accounts/monthly-update' && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const jobId = startRatingMonthlyUpdateJob({ onlyPendingMonth: input.onlyPendingMonth === true })
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          if (pathname === '/local-admin/full-union-pool/update' && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const jobId = startFullUnionUpdateJob({ onlyPendingToday: input.onlyPendingToday === true })
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          if (pathname === '/local-admin/full-member-pool/update' && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const jobId = startFullMemberUpdateJob({ onlyPendingToday: input.onlyPendingToday === true })
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          const fullMemberJobMatch = pathname.match(/^\/local-admin\/full-member-pool\/jobs\/([^/]+)$/)
+          if (fullMemberJobMatch && req.method === 'GET') {
+            const jobId = decodeURIComponent(fullMemberJobMatch[1])
+            const job = await readCollectionJob(jobId)
+            if (job) return sendJson(res, 200, job)
+            if (activeFullMemberUpdateJobId === jobId) {
+              return sendJson(res, 200, {
+                id: jobId,
+                type: 'full-member-update',
+                mode: activeFullMemberUpdateMode || 'all-existing',
+                status: 'running',
+                phase: 'sessions',
+                createdAt: new Date().toISOString(),
+                finishedAt: null,
+                message: '正在启动全妖盟成员采集器',
+                unionTotal: 0,
+                unionCompleted: 0,
+                unionSuccess: 0,
+                unionFailed: 0,
+                memberTotal: 0,
+                memberCompleted: 0,
+                attributeSuccess: 0,
+                attributeFailed: 0,
+              })
+            }
+            return sendJson(res, 404, {
+              ok: false,
+              error: 'full_member_job_not_found',
+              message: '未找到全妖盟成员更新任务',
+            })
+          }
+
+          const fullUnionJobMatch = pathname.match(/^\/local-admin\/full-union-pool\/jobs\/([^/]+)$/)
+          if (fullUnionJobMatch && req.method === 'GET') {
+            const jobId = decodeURIComponent(fullUnionJobMatch[1])
+            const job = await readCollectionJob(jobId)
+            if (job) return sendJson(res, 200, job)
+            if (activeFullUnionUpdateJobId === jobId) {
+              return sendJson(res, 200, {
+                id: jobId,
+                type: 'full-union-update',
+                mode: activeFullUnionUpdateMode || 'all-existing',
+                status: 'running',
+                createdAt: new Date().toISOString(),
+                finishedAt: null,
+                message: '正在启动全妖盟采集器',
+                total: 0,
+                completed: 0,
+                success: 0,
+                unavailable: 0,
+                failed: 0,
+                stale: 0,
+              })
+            }
+            return sendJson(res, 404, {
+              ok: false,
+              error: 'full_union_job_not_found',
+              message: '未找到全妖盟更新任务',
+            })
+          }
+
+          const ratingJobMatch = pathname.match(/^\/local-admin\/rating-update\/jobs\/([^/]+)$/)
+          if (ratingJobMatch && req.method === 'GET') {
+            const jobId = decodeURIComponent(ratingJobMatch[1])
+            const job = await readCollectionJob(jobId)
+            if (job) return sendJson(res, 200, job)
+            if (activeRatingUpdateJobId === jobId) {
+              return sendJson(res, 200, {
+                id: jobId,
+                type: 'rating-monthly-update',
+                mode: activeRatingUpdateMode || 'all-rating',
+                status: 'running',
+                createdAt: new Date().toISOString(),
+                finishedAt: null,
+                message: '正在启动成员评级更新脚本',
+                total: 0,
+                success: 0,
+                failed: 0,
+                skipped: 0,
+                results: [],
+              })
+            }
+            return sendJson(res, 404, { ok: false, error: 'rating_update_job_not_found', message: '未找到成员评级更新任务' })
+          }
+
+          const collectMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/collect$/)
+          if (collectMatch && req.method === 'POST') {
+            const accountId = decodeURIComponent(collectMatch[1])
+            const accounts = await loadStoredAccounts()
+            if (!accounts.some((account) => account.id === accountId)) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            const jobId = startCollectionJob(accountId)
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          const collectExistingMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/collect-existing$/)
+          if (collectExistingMatch && req.method === 'POST') {
+            const accountId = decodeURIComponent(collectExistingMatch[1])
+            const accounts = await loadStoredAccounts()
+            const account = accounts.find((row) => row.id === accountId)
+            if (!account) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            if (!cleanText(account.loginMaterialPath)) {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'login_material_missing',
+                message: '该账号没有登录 JSON，请先采集当前 MuMu 登录',
+              })
+            }
+            const jobId = startCollectionJob(accountId, { useExistingLogin: true })
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          const refreshLoginMaterialMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/refresh-login-material$/)
+          if (refreshLoginMaterialMatch && req.method === 'POST') {
+            const accountId = decodeURIComponent(refreshLoginMaterialMatch[1])
+            const accounts = await loadStoredAccounts()
+            if (!accounts.some((account) => account.id === accountId)) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            const jobId = startRefreshLoginMaterialJob(accountId)
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          const accountSettingsMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/settings$/)
+          if (accountSettingsMatch && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            const accountId = decodeURIComponent(accountSettingsMatch[1])
+            const topN = cleanTopN(input.topN)
+            const accounts = await loadStoredAccounts()
+            const account = accounts.find((row) => row.id === accountId)
+            if (!account) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            const updated = { ...account, topN, updatedAt: new Date().toISOString() }
+            const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+            await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+            const privateRows = await readPrivateAccountRows()
+            await writePrivateAccountRows(privateRows.map((row) => (
+              cleanText(row.account_id) === accountId ? { ...row, top_n: String(topN) } : row
+            )))
+            return sendJson(res, 200, {
+              ok: true,
+              account: sanitizeCrossAccount(updated),
+              rows: nextAccounts.map(sanitizeCrossAccount),
+            })
+          }
+
+          const jobMatch = pathname.match(/^\/local-admin\/collect\/jobs\/([^/]+)$/)
+          if (jobMatch && req.method === 'GET') {
+            const jobId = decodeURIComponent(jobMatch[1])
+            const job = await readCollectionJob(jobId)
+            if (job) return sendJson(res, 200, job)
+            const runningAccountId = [...activeCollectionAccounts.entries()].find(([, id]) => id === jobId)?.[0]
+            if (runningAccountId) {
+              return sendJson(res, 200, {
+                id: jobId,
+                accountId: runningAccountId,
+                status: 'running',
+                createdAt: new Date().toISOString(),
+                finishedAt: null,
+                message: '正在启动本地采集器',
+              })
+            }
+            return sendJson(res, 404, { ok: false, error: 'collection_job_not_found', message: '未找到采集任务' })
+          }
+
+          const deleteAccountMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)$/)
+          if (deleteAccountMatch && req.method === 'DELETE') {
+            const accountId = decodeURIComponent(deleteAccountMatch[1])
+            if (activeCollectionAccounts.has(accountId)) {
+              return sendJson(res, 409, {
+                ok: false,
+                error: 'account_collection_running',
+                message: '该账号正在采集，完成后再移除',
+              })
+            }
+            const accounts = await loadStoredAccounts()
+            if (!accounts.some((account) => account.id === accountId)) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            const privateRows = await readPrivateAccountRows()
+            await writePrivateAccountRows(privateRows.filter((row) => cleanText(row.account_id) !== accountId))
+            const nextAccounts = accounts.filter((account) => account.id !== accountId)
+            await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+            return sendJson(res, 200, { ok: true, rows: nextAccounts.map(sanitizeCrossAccount) })
+          }
+
+          if (pathname === '/local-admin/cross-accounts') {
+            const accounts = await loadStoredAccounts()
+            if (req.method === 'GET') {
+              return sendJson(res, 200, { rows: accounts.map(sanitizeCrossAccount) })
+            }
+            if (req.method === 'POST') {
+              const input = await readRequestJson(req)
+              const account = makeStoredAccount(input)
+              const nextAccounts = [account, ...accounts]
+              await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              return sendJson(res, 201, {
+                account: sanitizeCrossAccount(account),
+                rows: nextAccounts.map(sanitizeCrossAccount),
+              })
+            }
+          }
+
+          return sendJson(res, 404, { ok: false, error: 'local_endpoint_not_found' })
+        } catch (e) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'local_endpoint_failed',
+            message: e instanceof Error ? e.message : String(e),
+          })
+        }
+      })
+    },
+  }
+}
+
+/**
+ * 自定义 /api 中间件转发原站。
+ * （本机 vite 内置 proxy 曾对 GET 返回 SPA HTML，故不用默认 proxy。）
+ */
+function apiProxyPlugin(): Plugin {
+  return {
+    name: 'xddq-api-proxy',
+    configureServer(server) {
+      const registrationCatalogTimer = setInterval(() => {
+        void ensureRegistrationCatalogFresh().catch((error) => {
+          console.error('[registration-catalog]', error)
+        })
+      }, 60 * 60 * 1000)
+      registrationCatalogTimer.unref()
+      server.httpServer?.once('close', () => clearInterval(registrationCatalogTimer))
+      void ensureRegistrationCatalogFresh().catch((error) => {
+        console.error('[registration-catalog]', error)
+      })
+
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url?.startsWith('/api')) return next()
+
+        try {
+          const url = UPSTREAM + req.url
+          const chunks: Buffer[] = []
+          await new Promise<void>((resolve, reject) => {
+            req.on('data', (c) => chunks.push(Buffer.from(c)))
+            req.on('end', () => resolve())
+            req.on('error', reject)
+          })
+          const body = chunks.length ? Buffer.concat(chunks) : undefined
+          const requestUrl = new URL(req.url || '/', 'http://127.0.0.1')
+          const pathname = requestUrl.pathname
+          const bearerToken = extractBearerToken(req.headers.authorization)
+          const localUser = siteAuth.authenticate(bearerToken)
+
+          if (pathname === '/api/metrics/activity' && req.method === 'POST') {
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            siteAuth.recordSiteActivity({ pageViews: input.pageViews, clicks: input.clicks })
+            return sendJson(res, 202, { ok: true })
+          }
+
+          if (pathname === '/api/user/login' && req.method === 'POST') {
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            try {
+              const result = siteAuth.login(input.username, input.password)
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          if (pathname === '/api/user/me' && req.method === 'GET') {
+            if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
+            return sendJson(res, 200, { user: localUser })
+          }
+
+          if (pathname === '/api/admin/site-stats' && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            return sendJson(res, 200, siteAuth.adminSiteStats(localUser))
+          }
+
+          if (pathname === '/api/user/logout' && req.method === 'POST') {
+            siteAuth.logout(bearerToken)
+            return sendJson(res, 200, { ok: true })
+          }
+
+          if (pathname === '/api/user/register' && req.method === 'POST') {
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const regionId = cleanNumber(input.regionId)
+            const unionId = cleanText(input.unionId)
+            const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
+            if (!alliance) {
+              return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到所选妖盟' })
+            }
+            try {
+              const result = siteAuth.register({
+                username: input.username,
+                password: input.password,
+                gameRoleId: input.gameRoleId,
+                gameRoleName: input.gameRoleName,
+                alliance,
+              })
+              return sendJson(res, 201, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          if (pathname === '/api/user/password' && req.method === 'POST') {
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            try {
+              siteAuth.changePassword(bearerToken, input.currentPassword, input.newPassword)
+              return sendJson(res, 200, { ok: true })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          if (pathname === '/api/registration/regions' && req.method === 'GET') {
+            await ensureRegistrationCatalogFresh().catch((error) => {
+              console.error('[registration-catalog]', error)
+            })
+            const rows = await loadRegistrationRegions(cleanText(requestUrl.searchParams.get('q')))
+            return sendJson(res, 200, { rows })
+          }
+
+          const registrationAllianceMatch = pathname.match(/^\/api\/registration\/regions\/(\d+)\/alliances$/)
+          if (registrationAllianceMatch && req.method === 'GET') {
+            const regionId = Number(registrationAllianceMatch[1])
+            const query = cleanText(requestUrl.searchParams.get('q')).toLocaleLowerCase()
+            const rows = (await loadRegistrationAlliances())
+              .filter((row) => row.regionId === regionId)
+              .filter((row) => !query || `${row.allianceName} ${row.unionId}`.toLocaleLowerCase().includes(query))
+            return sendJson(res, 200, {
+              rows: rows.map(({ totalPower: _totalPower, memberCount: _memberCount, ...row }) => row),
+            })
+          }
+
+          if (pathname === '/api/registration/discovery' && req.method === 'POST') {
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const unionId = normalizeRegistrationUnionId(input.unionId)
+            if (!unionId) {
+              return sendJson(res, 400, {
+                error: 'invalid_union_id',
+                message: '请输入正确的数字妖盟 ID',
+              })
+            }
+            const activeJobId = activeRegistrationDiscoveries.get(unionId)
+            if (!activeJobId && !consumeRegistrationDiscoveryRate(registrationDiscoveryClientKey(req))) {
+              return sendJson(res, 429, {
+                error: 'registration_discovery_rate_limited',
+                message: '提交过于频繁，每小时最多补录 3 个妖盟',
+              })
+            }
+            const jobId = activeJobId || await startRegistrationDiscoveryJob(unionId)
+            const job = await readRegistrationDiscoveryJob(jobId)
+            return sendJson(res, 202, {
+              jobId,
+              status: job?.status || 'queued',
+            })
+          }
+
+          const registrationDiscoveryJobMatch = pathname.match(
+            /^\/api\/registration\/discovery\/([0-9a-f-]{36})$/i,
+          )
+          if (registrationDiscoveryJobMatch && req.method === 'GET') {
+            const job = await readRegistrationDiscoveryJob(registrationDiscoveryJobMatch[1])
+            if (!job) {
+              return sendJson(res, 404, {
+                error: 'registration_discovery_not_found',
+                message: '未找到该补录任务',
+              })
+            }
+            return sendJson(res, 200, publicRegistrationDiscoveryJob(job))
+          }
+
+          if (pathname === '/api/registration/member/verify' && req.method === 'POST') {
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const regionId = cleanNumber(input.regionId)
+            const unionId = cleanText(input.unionId)
+            const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
+            if (!alliance) {
+              return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到所选妖盟' })
+            }
+            try {
+              siteAuth.verifyRegistrationMember({
+                gameRoleId: input.gameRoleId,
+                gameRoleName: input.gameRoleName,
+                alliance,
+              })
+              return sendJson(res, 200, { ok: true })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          if (pathname === '/api/admin/managed-alliances' && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const query = cleanText(requestUrl.searchParams.get('q')).toLocaleLowerCase()
+            const status = cleanText(requestUrl.searchParams.get('status'))
+            const managed = siteAuth.managedAllianceMap()
+            const allRows = (await loadRegistrationAlliances(true)).map((row) => ({
+              ...row,
+              status: managed.get(row.unionId)?.status || 'active',
+              managed: managed.has(row.unionId),
+              updatedAt: managed.get(row.unionId)?.updatedAt || null,
+            }))
+            const rows = allRows.filter((row) => (
+              (!status || status === 'all' || row.status === status)
+              && (!query || `${row.allianceName} ${row.unionId} ${row.regionName} ${row.regionId}`
+                .toLocaleLowerCase().includes(query))
+            ))
+            return sendJson(res, 200, {
+              rows,
+              total: rows.length,
+              active: allRows.filter((row) => row.status === 'active').length,
+              excluded: allRows.filter((row) => row.status === 'excluded').length,
+            })
+          }
+
+          if (pathname === '/api/admin/managed-alliances' && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const unionId = normalizeRegistrationUnionId(input.unionId)
+            if (!unionId) {
+              return sendJson(res, 400, { error: 'invalid_union_id', message: '请输入正确的数字妖盟 ID' })
+            }
+            const alliance = (await loadRegistrationAlliances(true)).find((row) => row.unionId === unionId)
+            if (alliance) {
+              const managed = siteAuth.setManagedAlliance(localUser, alliance, 'active', 'admin')
+              return sendJson(res, 200, { ok: true, status: 'active', alliance: managed })
+            }
+            const jobId = await startRegistrationDiscoveryJob(unionId)
+            return sendJson(res, 202, { ok: true, status: 'discovering', jobId })
+          }
+
+          const managedAllianceDiscoveryMatch = pathname.match(
+            /^\/api\/admin\/managed-alliances\/discovery\/([0-9a-f-]{36})$/i,
+          )
+          if (managedAllianceDiscoveryMatch && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const job = await readRegistrationDiscoveryJob(managedAllianceDiscoveryMatch[1])
+            if (!job) return sendJson(res, 404, { error: 'discovery_not_found', message: '未找到该添加任务' })
+            return sendJson(res, 200, job)
+          }
+
+          const managedAllianceStatusMatch = pathname.match(
+            /^\/api\/admin\/managed-alliances\/(\d{6,20})\/status$/,
+          )
+          if (managedAllianceStatusMatch && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const status = cleanText(input.status)
+            if (status !== 'active' && status !== 'excluded') {
+              return sendJson(res, 400, { error: 'invalid_status', message: '妖盟状态无效' })
+            }
+            const unionId = managedAllianceStatusMatch[1]
+            const known = (await loadRegistrationAlliances(true)).find((row) => row.unionId === unionId)
+            const stored = siteAuth.managedAllianceMap().get(unionId)
+            const alliance = known || (stored ? {
+              allianceId: 0,
+              allianceName: stored.allianceName,
+              regionId: stored.regionId,
+              regionName: stored.regionName,
+              unionId: stored.unionId,
+            } : null)
+            if (!alliance) return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到该妖盟' })
+            const managed = siteAuth.setManagedAlliance(localUser, alliance, status, 'admin')
+            return sendJson(res, 200, { ok: true, alliance: managed })
+          }
+
+          if (pathname === '/api/admin/memberships' && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const query = cleanText(requestUrl.searchParams.get('q')).toLocaleLowerCase()
+            const regionId = cleanNumber(requestUrl.searchParams.get('region_id'))
+            const memberships = siteAuth.membershipMap()
+            const rows = (await loadRegistrationAlliances())
+              .filter((row) => regionId == null || row.regionId === regionId)
+              .filter((row) => !query || `${row.allianceName} ${row.unionId} ${row.regionName}`.toLocaleLowerCase().includes(query))
+              .slice(0, 300)
+              .map((row) => {
+                const membership = memberships.get(`${row.regionId}:${row.unionId}`)
+                const expiresAt = cleanText(membership?.expires_at)
+                return {
+                  ...row,
+                  expiresAt: expiresAt || null,
+                  active: Boolean(expiresAt && expiresAt > new Date().toISOString()),
+                }
+              })
+            return sendJson(res, 200, { rows })
+          }
+
+          if (pathname === '/api/admin/memberships/renew' && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const regionId = cleanNumber(input.regionId)
+            const unionId = cleanText(input.unionId)
+            const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
+            if (!alliance) return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到所选妖盟' })
+            const kind = cleanText(input.kind)
+            if (kind !== 'week' && kind !== 'month' && kind !== 'custom') {
+              return sendJson(res, 400, { error: 'invalid_membership_duration', message: '续费时长无效' })
+            }
+            try {
+              const result = siteAuth.renewMembership(localUser, alliance, {
+                kind,
+                months: cleanNumber(input.months) ?? undefined,
+              })
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          if (pathname === '/api/admin/alliance-tags' && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const query = cleanText(requestUrl.searchParams.get('q')).toLocaleLowerCase()
+            const tagMap = siteAuth.allianceTagMap()
+            const matched = (await loadRegistrationAlliances())
+              .filter((row) => {
+                const tag = tagMap.get(`${row.regionId}:${row.unionId}`)
+                return !query || `${row.allianceName} ${row.unionId} ${row.regionName} ${tag?.tagName || ''}`
+                  .toLocaleLowerCase()
+                  .includes(query)
+              })
+            const catalog = new Map<string, { name: string; color: string; count: number }>()
+            for (const tag of tagMap.values()) {
+              const key = `${tag.tagName.toLocaleLowerCase()}\u001f${tag.tagColor.toLocaleLowerCase()}`
+              const current = catalog.get(key)
+              catalog.set(key, {
+                name: tag.tagName,
+                color: tag.tagColor,
+                count: (current?.count || 0) + 1,
+              })
+            }
+            return sendJson(res, 200, {
+              rows: matched.slice(0, 400).map((row) => ({
+                ...row,
+                tag: tagMap.has(`${row.regionId}:${row.unionId}`)
+                  ? {
+                      name: tagMap.get(`${row.regionId}:${row.unionId}`)?.tagName,
+                      color: tagMap.get(`${row.regionId}:${row.unionId}`)?.tagColor,
+                    }
+                  : null,
+              })),
+              total: matched.length,
+              tags: [...catalog.values()].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
+            })
+          }
+
+          if (pathname === '/api/admin/alliance-tags' && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const regionId = cleanNumber(input.regionId)
+            const unionId = cleanText(input.unionId)
+            const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
+            if (!alliance) return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到所选妖盟' })
+            try {
+              const tag = siteAuth.setAllianceTag(localUser, alliance, {
+                tagName: input.tagName,
+                tagColor: input.tagColor,
+              })
+              return sendJson(res, 200, { ok: true, tag })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          const allianceTagDeleteMatch = pathname.match(/^\/api\/admin\/alliance-tags\/(\d+)\/([^/]+)$/)
+          if (allianceTagDeleteMatch && req.method === 'DELETE') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              const result = siteAuth.clearAllianceTag(
+                localUser,
+                Number(allianceTagDeleteMatch[1]),
+                decodeURIComponent(allianceTagDeleteMatch[2]),
+              )
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          if (!localUser) {
+            return sendJson(res, 401, { error: 'authentication_required', message: '请登录后访问' })
+          }
+          if (
+            localUser.role === 'user'
+            && /^\/api\/guild\/.*(?:members|history|prediction|export)/.test(pathname)
+          ) {
+            return sendJson(res, 403, { error: 'membership_required', message: '会员可查看该数据' })
+          }
+
+          const headers: Record<string, string> = {
+            Accept: req.headers.accept || 'application/json, text/plain, */*',
+            'User-Agent': req.headers['user-agent'] || 'xddq-clone-proxy',
+          }
+          if (req.headers['content-type']) {
+            headers['Content-Type'] = String(req.headers['content-type'])
+          }
+          if (req.headers.authorization && !localUser) {
+            headers.Authorization = String(req.headers.authorization)
+          }
+          if (req.headers.cookie) {
+            headers.Cookie = String(req.headers.cookie)
+          }
+
+          const upstream = await fetch(url, {
+            method: req.method || 'GET',
+            headers,
+            body: body && req.method !== 'GET' && req.method !== 'HEAD' ? body : undefined,
+          })
+
+          res.statusCode = upstream.status
+          const ct = upstream.headers.get('content-type')
+          if (ct) res.setHeader('Content-Type', ct)
+          const setCookie = upstream.headers.getSetCookie?.() || []
+          for (const c of setCookie) res.appendHeader('Set-Cookie', c)
+          res.setHeader('Cache-Control', 'no-store')
+
+          const buf = Buffer.from(await upstream.arrayBuffer())
+          res.end(buf)
+        } catch (e) {
+          if (e instanceof SiteAuthError) return sendAuthError(res, e)
+          console.error('[api-proxy]', req.url, e)
+          res.statusCode = 502
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ error: 'proxy_failed', message: String(e) }))
+        }
+      })
+    },
+  }
+}
+
+// 固定 IPv4 + 5199，避免只监听 [::1] 导致 127.0.0.1 连不上。
+export default defineConfig({
+  plugins: [react(), localDataPlugin(), apiProxyPlugin()],
+  server: {
+    host: '127.0.0.1',
+    port: 5199,
+    strictPort: true,
+  },
+  preview: {
+    host: '127.0.0.1',
+    port: 4199,
+  },
+})

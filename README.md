@@ -1,66 +1,72 @@
-# XDDQ 妖盟数据看板
+# 问鼎台服务器部署包
 
-本仓库包含本地妖盟数据看板、跨服 Top 妖盟采集脚本、登录材料刷新流程，以及成员/妖盟战力历史记录。
+本目录包含问鼎台前端、同源 API 服务、运行脚本、部署配置和当前 JSON 业务数据。数据库与依赖缓存不属于部署包，生产环境通过绝对路径挂载数据库和私密配置。
 
 ## 目录
 
-```text
-web/        React + Vite 网站与本地管理接口
-scripts/    渠道登录、player/login、WSS 采集、历史库与测试
-config/     可公开的跨服/山头配置
-secrets/    本地私密账号表、登录材料和设备画像（不提交）
-outputs/    本地采集结果与任务进度（不提交）
-data/       本地 SQLite 历史库（不提交）
-```
+- `src/`：React 前端与同源 API 客户端
+- `server/`：账号、会话、安全中间件、审计与告警
+- `public/`：字体、背景和品牌素材
+- `runtime/scripts/`：采集、更新、导出、备份脚本
+- `runtime/outputs/`：网站读取的最新 JSON 数据
+- `runtime/secrets/`：服务器私密配置位置，不得公开或由 Nginx/Caddy 提供
+- `runtime/data/`：数据库挂载位置，本部署包不包含数据库
+- `deploy/nginx/`：Nginx HTTPS 反向代理配置
+- `deploy/caddy/`：Caddy 自动 HTTPS 配置
+- `deploy/systemd/`：应用服务和每日备份单元
+- `samples/regions.json`：山头与跨服顺序配置
 
-## 初始化
+详细说明见 [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) 和 [SECURITY.md](./SECURITY.md)。
 
-需要 Python 3.11+ 和 Node.js 20+。
+## 本机验证
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-
-Copy-Item secrets\cross_accounts.private.template.csv secrets\cross_accounts.private.csv
-python scripts\private_accounts_workbook.py --csv secrets\cross_accounts.private.csv --sync-to-csv
-
-cd web
 npm ci
-$env:XDDQ_LOCAL_ADMIN_USERNAME = 'admin'
-$env:XDDQ_LOCAL_ADMIN_PASSWORD = '请设置一个本地管理员密码'
+python -m pip install -r requirements.txt
+npm audit
+npm test -- --run
+npm run lint
+npm run build
 npm run dev -- --host 127.0.0.1 --port 5199
 ```
 
-打开 `http://127.0.0.1:5199/`。
-
-## 私密账号表
-
-只编辑 `secrets/cross_accounts.private.xlsx`。`password` 列固定为文本格式，末尾句点等字符会保留。保存并关闭 Excel 后，网页和采集脚本会自动同步该 XLSX 到运行用 CSV。
-
-不要提交以下内容：账号密码、登录 JSON、设备画像、抓取输出、SQLite 历史库或 `.env`。
-
-## 测试
+本机开发环境需要设置允许的 Host 和 Origin，并将安全 Cookie 关闭：
 
 ```powershell
-$env:PYTHONPATH = "$PWD;$PWD\scripts"
-python -m unittest discover -s scripts -p 'test_*.py'
-
-cd web
-npm test -- --run
-npm run build
+$env:NODE_ENV='development'
+$env:WENDINGTAI_ALLOWED_HOSTS='127.0.0.1,localhost'
+$env:WENDINGTAI_ALLOWED_ORIGINS='http://127.0.0.1:5199'
+$env:WENDINGTAI_REQUIRE_ORIGIN='true'
+$env:WENDINGTAI_COOKIE_SECURE='false'
 ```
 
-## 可选环境变量
+## 生产部署
 
-| 变量 | 用途 |
-| --- | --- |
-| `XDDQ_LOCAL_ADMIN_USERNAME` | 本地管理员用户名，默认 `admin` |
-| `XDDQ_LOCAL_ADMIN_PASSWORD` | 本地管理员密码；未设置则本地管理员登录关闭 |
-| `XDDQ_PROJECT_ROOT` | 覆盖项目根目录 |
-| `XDDQ_OUTPUTS_ROOT` | 覆盖输出目录 |
-| `XDDQ_SECRETS_ROOT` | 覆盖私密目录 |
-| `XDDQ_REGIONS_FILE` | 覆盖跨服配置文件 |
-| `XDDQ_SCRIPTS_ROOT` | 覆盖脚本目录 |
-| `XDDQ_HISTORY_DB` | 覆盖 SQLite 历史库路径 |
-| `XDDQ_PYTHON` | 供 Vite 本地接口调用的 Python 命令 |
+1. 安装 Node.js 24、Python 3.11 或更高版本、Nginx 或 Caddy。
+2. 使用专用的 `wendingtai` 系统用户运行服务。
+3. 执行 `npm ci`、`npm run build` 和 `python3 -m pip install -r requirements.txt`。
+4. 将两个数据库放在 `/srv/wendingtai/data/`，私密文件放在 `/srv/wendingtai/secrets/`。
+5. 从 `.env.example` 生成 `/etc/wendingtai/wendingtai.env`，替换正式域名。
+6. 安装 `deploy/systemd/wendingtai.service`，应用只监听 `127.0.0.1:5199`。
+7. 二选一安装 `deploy/nginx/` 或 `deploy/caddy/Caddyfile`，不要同时启用两个入口。
+8. 启用 `wendingtai-backup.timer`，再运行 `node deploy/scripts/check_health.mjs` 验证健康状态。
+
+Nginx 配置中的证书路径和 `server_name` 必须换成正式值。Caddy 只需替换站点域名即可自动申请 HTTPS 证书。
+
+## 数据路径
+
+- `XDDQ_HISTORY_DB`：妖盟、成员和历史数据库
+- `WENDINGTAI_AUTH_DB`：用户、会话和会员数据库
+- `WENDINGTAI_ADMIN_SEED`：管理员初始化文件
+- `XDDQ_PRIVATE_WORKBOOK_FILE`：私密账号工作簿
+- `WENDINGTAI_AUDIT_ROOT`：安全审计 JSONL 目录
+- `WENDINGTAI_BACKUP_ROOT`：SQLite 一致性备份目录
+
+`runtime/secrets/`、数据库、审计日志和备份目录权限建议为目录 `0700`、文件 `0600`，且不得提交到公开仓库。
+
+## 部署包排除项
+
+- `node_modules/`
+- 所有 `.db`、`.sqlite`、`.sqlite3` 及 WAL/SHM 文件
+- 测试日志、临时备份、调试缓存和 Python `__pycache__`
+- 抓包、截图、旧脚本备份和重复历史快照

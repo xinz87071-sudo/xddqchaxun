@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest'
+import { buildFullUnionSnapshots, mergeFullUnionRegions } from './fullUnionPool'
+
+describe('full union pool adapter', () => {
+  const index = {
+    capturedAt: '2026-08-01T12:00:00+08:00',
+    regions: [
+      { id: 371, label: '蓬莱山1-方丈山12', size: 32, bandLabel: '32合区', min_sid: 1, max_sid: 2 },
+      { id: 372, label: '瀛洲山1-昆仑山12', size: 16, bandLabel: '16合区', min_sid: 3, max_sid: 4 },
+    ],
+  }
+
+  it('groups successful live results and ranks them by current power', () => {
+    const snapshots = buildFullUnionSnapshots(index, {
+      completedAt: '2026-08-01T13:00:00+08:00',
+      results: [
+        { status: 'success', union_id: '2', source_region_id: 371, alliance_name: '乙盟', total_power_raw: '200', member_count: 12 },
+        { status: 'failed', union_id: '3', source_region_id: 371, alliance_name: '失败盟', total_power_raw: '900' },
+        { status: 'success', union_id: '1', source_region_id: 371, alliance_name: '甲盟', total_power_raw: '300', member_count: 20 },
+        { status: 'success', union_id: '4', source_region_id: 372, alliance_name: '丙盟', total_power_raw: '100' },
+      ],
+    })
+
+    expect(snapshots).toHaveLength(2)
+    expect(snapshots[0].region?.display_name).toBe('蓬莱山1-方丈山12')
+    expect(snapshots[0].output.topUnions?.map((row) => row.unionId)).toEqual(['1', '2'])
+    expect(snapshots[0].output.topUnions?.map((row) => row.union_rank)).toEqual([1, 2])
+    expect(snapshots[0].output.memberCount).toBe(32)
+  })
+
+  it('keeps stored server bounds while using reference mountain order', () => {
+    const regions = mergeFullUnionRegions(index, [
+      { id: 371, name: '旧名称', bid: 310001, eid: 310032, sort_order: 999 },
+    ])
+
+    expect(regions[0]).toMatchObject({
+      id: 371,
+      display_name: '蓬莱山1-方丈山12',
+      bid: 310001,
+      eid: 310032,
+      sort_order: 1,
+      size: 32,
+    })
+    expect(regions[1].id).toBe(372)
+  })
+})

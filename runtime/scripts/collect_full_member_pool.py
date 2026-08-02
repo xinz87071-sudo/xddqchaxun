@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""Collect every known union member and keep daily power plus latest attributes."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import gzip
+import json
+import pathlib
+import shutil
+import time
+from contextlib import closing
+from typing import Any
+
+import collect_full_union_pool as pool
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+DEFAULT_OUTPUT_DIR = ROOT / "outputs" / "full_member_pool"
+DEFAULT_DB_PATH = ROOT / "data" / "xddq_history.sqlite3"
+JOBS_DIR = ROOT / "outputs" / "collection_jobs"
+
+attrs = pool.load_module("full_member_pool_attrs", SCRIPT_DIR / "direct_member_attrs_ws.py")
+history_db = pool.load_module("full_member_pool_history", SCRIPT_DIR / "history_db.py")
+
+ATTR_COLUMNS = {
+    "增伤": "damage_buff",
+    "减伤": "damage_reduction",
+    "强疗": "strong_heal",
+    "弱疗": "weak_heal",
+    "强灵": "strong_spirit",
+    "弱灵": "weak_spirit",
+}
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+
+
+def write_json(path: pathlib.Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def write_job(job_id: str, value: dict[str, Any]) -> None:
+    if job_id:
+        write_json(JOBS_DIR / f"{job_id}.json", value)
+
+
+def write_gzip_json(path: pathlib.Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8", compresslevel=6) as stream:
+        json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
+
+
+def load_pending_today_plan(
+    sources: list[dict[str, Any]],
+    db_path: pathlib.Path,
+    today: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    source_keys = {
+        (pool.to_int(source.get("region_id")), str(source.get("union_id") or ""))
+        for source in sources
+    }
+    with closing(history_db.connect_db(db_path)) as conn:
+        successful_today = {
+            (pool.to_int(row["region_id"]), str(row["union_id"]))
+            for row in conn.execute(
+                """
+                select distinct region_id, union_id
+                from member_union_collection_runs
+                where substr(recorded_at, 1, 10) = ?
+                """,
+                (today,),
+            ).fetchall()
+        }
+        attribute_rows = conn.execute(
+            """
+            select status.region_id, status.union_id, status.player_id,
+                   status.server_id, status.player_name, status.union_name,
+                   status.last_power, status.realm_id, status.position, status.rate
+            from member_union_status as status
+            left join member_latest_attributes as attrs
+              on attrs.player_id = status.player_id
+            where status.departed_at is null
+              and (attrs.updated_at is null or substr(attrs.updated_at, 1, 10) <> ?)
+              and exists (
+                select 1 from member_union_collection_runs as runs
+                where runs.region_id = status.region_id
+                  and runs.union_id = status.union_id
+                  and substr(runs.recorded_at, 1, 10) = ?
+              )
+            """,
+            (today, today),
+        ).fetchall()
+
+    pending_sources = [
+        source
+        for source in sources
+        if (pool.to_int(source.get("region_id")), str(source.get("union_id") or ""))
+        not in successful_today
+    ]
+    pending_attributes = [
+        {
+            "region_id": pool.to_int(row["region_id"]),
+            "region_label": "",
+            "union_id": str(row["union_id"]),
+            "union_name": str(row["union_name"] or ""),
+            "player_id": str(row["player_id"]),
+            "server_id": pool.to_int(row["server_id"]),
+            "player_name": str(row["player_name"] or ""),
+            "fight_power": str(row["last_power"] or "0"),
+            "realm_id": pool.to_int(row["realm_id"]),
+            "position": pool.to_int(row["position"]),
+            "rate": pool.to_int(row["rate"]),
+            "attrs_ok": False,
+            "attr_error": "not queried",
+        }
+        for row in attribute_rows
+        if (pool.to_int(row["region_id"]), str(row["union_id"])) in source_keys
+    ]
+    return pending_sources, pending_attributes
+
+
+def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any] | None:
+    player = raw.get("playerData") or {}
+    player_id = pool.to_int(player.get("playerId"))
+    server_id = pool.to_int(player.get("serverId"))
+    if not player_id or not server_id:
+        return None
+    return {
+        "region_id": pool.to_int(source.get("region_id")),
+        "region_label": str(source.get("region_label") or ""),
+        "union_id": str(source.get("union_id") or ""),
+        "union_name": str(source.get("alliance_name") or ""),
+        "player_id": str(player_id),
+        "server_id": server_id,
+        "player_name": str(player.get("nickName") or ""),
+        "fight_power": str(player.get("fightValue") or "0"),
+        "realm_id": pool.to_int(player.get("realmsId")),
+        "position": pool.to_int(raw.get("position")),
+        # 全量账号池不保证与妖盟同跨服，评级由专用评级账号采集链路维护。
+        "rate": None,
+        "attrs_ok": False,
+        "attr_error": "not queried",
+    }
+
+
+async def query_union_members(
+    session: pool.Session,
+    source: dict[str, Any],
+    timeout: float,
+) -> tuple[list[dict[str, Any]], str]:
+    union_id = pool.to_int(source.get("union_id"))
+    server_id = pool.to_int(source.get("server_id")) or pool.server_id_from_union_id(union_id)
+    await session.websocket.send(
+        pool.base.build_packet(
+            pool.base.S_UNION_DETAIL,
+            session.candidate.player_id,
+            pool.base.payload_union_detail(union_id, server_id),
+        )
+    )
+    msg_id, payload, seen = await pool.base.recv_until(
+        session.websocket, [pool.base.R_UNION_DETAIL], timeout, []
+    )
+    if msg_id != pool.base.R_UNION_DETAIL or payload is None:
+        raise RuntimeError(f"union detail missing; seen={seen[-10:]}")
+    decoded = pool.base.decode_rsp_union_detail(payload)
+    if pool.to_int(decoded.get("ret"), -1) != 0:
+        return [], f"union detail ret={decoded.get('ret')}"
+    members = [
+        member
+        for raw in decoded.get("memberList") or []
+        if (member := normalize_member(source, raw)) is not None
+    ]
+    return members, "" if members else "union detail returned no members"
+
+
+async def reconnect_session(
+    session: pool.Session,
+    timeout: float,
+    coordinator: pool.RefreshCoordinator,
+) -> pool.Session | None:
+    try:
+        await session.websocket.close()
+    except Exception:
+        pass
+    try:
+        return await pool.open_session(session.candidate, timeout)
+    except Exception:
+        try:
+            refreshed, _ = await coordinator.refresh(session.candidate)
+            return refreshed
+        except Exception:
+            return None
+
+
+class CollectionProgress:
+    def __init__(self, job_id: str, started_at: str, union_total: int, union_report: int, member_report: int, mode: str = "all-existing") -> None:
+        self.job_id = job_id
+        self.started_at = started_at
+        self.union_total = union_total
+        self.union_report = max(1, union_report)
+        self.member_report = max(1, member_report)
+        self.mode = mode
+        self.union_done = 0
+        self.union_success = 0
+        self.union_failed = 0
+        self.member_total = 0
+        self.member_done = 0
+        self.attr_success = 0
+        self.attr_failed = 0
+        self.lock = asyncio.Lock()
+
+    def payload(self, phase: str, message: str, status: str = "running") -> dict[str, Any]:
+        return {
+            "id": self.job_id,
+            "type": "full-member-update",
+            "mode": self.mode,
+            "status": status,
+            "phase": phase,
+            "createdAt": self.started_at,
+            "finishedAt": None if status == "running" else now_iso(),
+            "message": message,
+            "unionTotal": self.union_total,
+            "unionCompleted": self.union_done,
+            "unionSuccess": self.union_success,
+            "unionFailed": self.union_failed,
+            "memberTotal": self.member_total,
+            "memberCompleted": self.member_done,
+            "attributeSuccess": self.attr_success,
+            "attributeFailed": self.attr_failed,
+        }
+
+    async def union(self, success: bool) -> None:
+        async with self.lock:
+            self.union_done += 1
+            self.union_success += int(success)
+            self.union_failed += int(not success)
+            if self.union_done % self.union_report == 0 or self.union_done == self.union_total:
+                message = f"成员清单 {self.union_done}/{self.union_total} 个妖盟"
+                print(f"[progress] {message}", flush=True)
+                write_job(self.job_id, self.payload("members", message))
+
+    async def member(self, success: bool) -> None:
+        async with self.lock:
+            self.member_done += 1
+            self.attr_success += int(success)
+            self.attr_failed += int(not success)
+            if self.member_done % self.member_report == 0 or self.member_done == self.member_total:
+                message = f"六维属性 {self.member_done}/{self.member_total} 名成员"
+                print(f"[progress] {message}", flush=True)
+                write_job(self.job_id, self.payload("attributes", message))
+
+
+async def collect_union_shard(
+    worker_index: int,
+    sessions: list[pool.Session],
+    shard: list[dict[str, Any]],
+    progress: CollectionProgress,
+    timeout: float,
+    coordinator: pool.RefreshCoordinator,
+    members_out: list[dict[str, Any]],
+    failures_out: list[dict[str, Any]],
+) -> None:
+    current = sessions[worker_index]
+    for source in shard:
+        members: list[dict[str, Any]] = []
+        error = ""
+        for attempt in range(2):
+            try:
+                members, error = await query_union_members(current, source, timeout)
+                if members or error.startswith("union detail ret="):
+                    break
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+            if attempt == 0:
+                replacement = await reconnect_session(current, timeout, coordinator)
+                if replacement is not None:
+                    current = replacement
+                    sessions[worker_index] = replacement
+        if members:
+            members_out.extend(members)
+        else:
+            failures_out.append({
+                "union_id": str(source.get("union_id") or ""),
+                "region_id": source.get("region_id"),
+                "error": error or "member list failed",
+            })
+        await progress.union(bool(members))
+    sessions[worker_index] = current
+
+
+def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | None, error: str = "") -> bool:
+    if response is None or response.get("ret") != 0:
+        member["attrs_ok"] = False
+        member["attr_error"] = error or f"ret={(response or {}).get('ret')}"
+        return False
+    detail = response.get("playerDetailDataMsg") or {}
+    values = attrs.attr_map(detail.get("playerAttributeDataList") or [])
+    missing: list[str] = []
+    for label, attr_type in attrs.DEFAULT_SELECTED_TYPES.items():
+        column = ATTR_COLUMNS[label]
+        value = values.get(attr_type, "")
+        member[column] = value
+        if value == "":
+            missing.append(label)
+    member["attrs_ok"] = not missing
+    member["attr_error"] = "" if not missing else f"missing: {','.join(missing)}"
+    return not missing
+
+
+async def request_attribute_batch(
+    session: pool.Session,
+    batch: list[dict[str, Any]],
+    timeout: float,
+) -> list[tuple[dict[str, Any] | None, str]]:
+    for member in batch:
+        payload = attrs.payload_get_player_detail(int(member["player_id"]), int(member["server_id"]))
+        await session.websocket.send(
+            pool.base.build_packet(attrs.S_GET_PLAYER_DETAIL_DATA, session.candidate.player_id, payload)
+        )
+    responses: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for _ in batch:
+        try:
+            msg_id, payload, seen = await pool.base.recv_until(
+                session.websocket, [attrs.R_GET_PLAYER_DETAIL_DATA], timeout, []
+            )
+            if msg_id != attrs.R_GET_PLAYER_DETAIL_DATA or payload is None:
+                errors.append(f"response missing; seen={seen[-10:]}")
+            else:
+                responses.append(attrs.decode_get_player_detail_resp(payload))
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+
+    by_player: dict[str, dict[str, Any]] = {}
+    unassigned: list[dict[str, Any]] = []
+    for response in responses:
+        base_data = ((response.get("playerDetailDataMsg") or {}).get("playerBaseDataMsg") or {})
+        player_id = str(base_data.get("playerId") or "")
+        if player_id:
+            by_player[player_id] = response
+        else:
+            unassigned.append(response)
+    results: list[tuple[dict[str, Any] | None, str]] = []
+    for member in batch:
+        response = by_player.get(member["player_id"])
+        if response is not None:
+            results.append((response, ""))
+        elif unassigned:
+            results.append((unassigned.pop(0), ""))
+        else:
+            results.append((None, errors.pop(0) if errors else "response unmatched"))
+    return results
+
+
+async def retry_attribute_member(
+    current: pool.Session,
+    member: dict[str, Any],
+    timeout: float,
+    coordinator: pool.RefreshCoordinator,
+) -> tuple[bool, pool.Session]:
+    target = {"playerId": member["player_id"], "serverId": member["server_id"]}
+    reconnect_needed = False
+    try:
+        response, seen = await attrs.request_detail(
+            current.websocket,
+            current.candidate.player_id,
+            target,
+            timeout,
+            [],
+        )
+        success = apply_attribute_response(
+            member,
+            response,
+            "" if response is not None else f"retry timeout; seen={seen[-10:]}",
+        )
+        if success or response is not None:
+            return success, current
+        reconnect_needed = True
+    except Exception as exc:
+        member["attrs_ok"] = False
+        member["attr_error"] = f"{type(exc).__name__}: {exc}"
+        reconnect_needed = True
+
+    if not reconnect_needed:
+        return False, current
+    replacement = await reconnect_session(current, timeout, coordinator)
+    if replacement is None:
+        return False, current
+    current = replacement
+    try:
+        response, seen = await attrs.request_detail(
+            current.websocket,
+            current.candidate.player_id,
+            target,
+            timeout,
+            [],
+        )
+        return apply_attribute_response(
+            member,
+            response,
+            "" if response is not None else f"reconnect retry timeout; seen={seen[-10:]}",
+        ), current
+    except Exception as exc:
+        member["attrs_ok"] = False
+        member["attr_error"] = f"reconnect retry {type(exc).__name__}: {exc}"
+        return False, current
+
+
+async def collect_attribute_shard(
+    worker_index: int,
+    sessions: list[pool.Session],
+    shard: list[dict[str, Any]],
+    progress: CollectionProgress,
+    timeout: float,
+    batch_size: int,
+    batch_sleep: float,
+    retry_sleep: float,
+    coordinator: pool.RefreshCoordinator,
+) -> None:
+    current = sessions[worker_index]
+    for start in range(0, len(shard), batch_size):
+        batch = shard[start:start + batch_size]
+        try:
+            batch_results = await request_attribute_batch(current, batch, timeout)
+        except Exception as exc:
+            batch_results = [(None, f"{type(exc).__name__}: {exc}") for _ in batch]
+            replacement = await reconnect_session(current, timeout, coordinator)
+            if replacement is not None:
+                current = replacement
+                sessions[worker_index] = replacement
+
+        for member, (response, error) in zip(batch, batch_results):
+            success = apply_attribute_response(member, response, error)
+            if not success:
+                if retry_sleep > 0:
+                    await asyncio.sleep(retry_sleep)
+                success, current = await retry_attribute_member(
+                    current,
+                    member,
+                    timeout,
+                    coordinator,
+                )
+                sessions[worker_index] = current
+            await progress.member(success)
+        if batch_sleep > 0:
+            await asyncio.sleep(batch_sleep)
+    sessions[worker_index] = current
+
+
+async def run(args: argparse.Namespace) -> int:
+    started_at = now_iso()
+    mode = "only-pending-today" if args.only_pending_today else "all-existing"
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_dir = pathlib.Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    all_sources = pool.load_union_rows(
+        pathlib.Path(args.index_json),
+        args.limit_unions,
+        pathlib.Path(args.management_db) if args.management_db else None,
+    )
+    if not all_sources:
+        raise RuntimeError("no unions to collect")
+    if args.only_pending_today:
+        sources, pending_attribute_members = load_pending_today_plan(
+            all_sources,
+            pathlib.Path(args.db_path),
+            started_at[:10],
+        )
+    else:
+        sources = all_sources
+        pending_attribute_members = []
+    if not sources and not pending_attribute_members:
+        progress = CollectionProgress(
+            args.job_id, started_at, 0, args.report_every_unions,
+            args.report_every_members, mode,
+        )
+        write_job(
+            args.job_id,
+            progress.payload(
+                "complete",
+                "今天所有妖盟成员清单与六维均已成功更新，无需重复查询",
+                "success",
+            ),
+        )
+        print("[done] nothing pending today", flush=True)
+        return 0
+    candidates, _ = pool.apply_pool_order(
+        pool.load_candidates(pathlib.Path(args.accounts_json)),
+        pathlib.Path(args.pool_config),
+    )
+    if not candidates:
+        raise RuntimeError("no login material candidates")
+
+    progress = CollectionProgress(
+        args.job_id,
+        started_at,
+        len(sources),
+        args.report_every_unions,
+        args.report_every_members,
+        mode,
+    )
+    write_job(args.job_id, progress.payload("sessions", "正在验证成员采集账号池"))
+    coordinator = pool.RefreshCoordinator(args.auto_refresh, args.refresh_timeout)
+    sessions, rejected = await pool.select_pool(
+        candidates,
+        min(args.pool_size, len(candidates)),
+        args.validation_concurrency,
+        args.login_timeout,
+        coordinator,
+    )
+    if not sessions:
+        raise RuntimeError("no account session passed WebSocket login")
+    print(f"[pool] sessions={len(sessions)} rejected={len(rejected)}", flush=True)
+
+    union_shards = pool.assign_rows(sources, sessions)
+    all_members: list[dict[str, Any]] = []
+    union_failures: list[dict[str, Any]] = []
+    await asyncio.gather(*(
+        collect_union_shard(
+            index,
+            sessions,
+            shard,
+            progress,
+            args.union_timeout,
+            coordinator,
+            all_members,
+            union_failures,
+        )
+        for index, shard in enumerate(union_shards)
+    ))
+
+    by_player: dict[str, dict[str, Any]] = {
+        member["player_id"]: member for member in pending_attribute_members
+    }
+    for member in all_members:
+        by_player[member["player_id"]] = member
+    members = list(by_player.values())
+    successful_unions = [
+        {"region_id": region_id, "union_id": union_id}
+        for region_id, union_id in sorted({
+            (pool.to_int(member.get("region_id")), str(member.get("union_id") or ""))
+            for member in all_members
+            if pool.to_int(member.get("region_id")) and str(member.get("union_id") or "")
+        })
+    ]
+    progress.member_total = len(members)
+    write_job(
+        args.job_id,
+        progress.payload("attributes", f"开始查询 {len(members)} 名成员六维属性"),
+    )
+
+    member_shards = pool.assign_rows(members, sessions)
+    await asyncio.gather(*(
+        collect_attribute_shard(
+            index,
+            sessions,
+            shard,
+            progress,
+            args.attribute_timeout,
+            max(1, min(2, args.attribute_window)),
+            args.batch_sleep,
+            args.retry_sleep,
+            coordinator,
+        )
+        for index, shard in enumerate(member_shards)
+    ))
+    for session in sessions:
+        try:
+            await session.websocket.close()
+        except Exception:
+            pass
+
+    completed_at = now_iso()
+    db_result = history_db.import_full_member_rows(
+        members,
+        recorded_at=completed_at,
+        successful_unions=successful_unions,
+        db_path=pathlib.Path(args.db_path),
+    )
+    artifact = {
+        "status": "complete" if not union_failures and progress.attr_failed == 0 else "partial",
+        "mode": mode,
+        "startedAt": started_at,
+        "completedAt": completed_at,
+        "poolSize": len(sessions),
+        "unionTotal": len(sources),
+        "knownUnionTotal": len(all_sources),
+        "unionSuccess": progress.union_success,
+        "unionFailed": progress.union_failed,
+        "memberTotal": len(members),
+        "attributeSuccess": progress.attr_success,
+        "attributeFailed": progress.attr_failed,
+        "unionFailures": union_failures,
+        "database": db_result,
+        "members": members,
+    }
+    artifact_path = output_dir / f"full_member_data_{stamp}.json.gz"
+    write_gzip_json(artifact_path, artifact)
+    if not args.only_pending_today:
+        shutil.copyfile(artifact_path, output_dir / "full_member_data_latest.json.gz")
+    summary = {key: value for key, value in artifact.items() if key != "members"}
+    summary_path = output_dir / f"full_member_summary_{stamp}.json"
+    write_json(summary_path, summary)
+    if not args.only_pending_today:
+        shutil.copyfile(summary_path, output_dir / "full_member_summary_latest.json")
+
+    failed = bool(union_failures or progress.attr_failed)
+    message = (
+        f"成员更新完成：妖盟 {progress.union_success}/{len(sources)}，"
+        f"六维 {progress.attr_success}/{len(members)}"
+    )
+    write_job(
+        args.job_id,
+        {
+            **progress.payload("complete", message, "failed" if failed else "success"),
+            "artifact": str(artifact_path),
+            "database": db_result,
+        },
+    )
+    print(f"[done] {message}", flush=True)
+    print(f"[done] artifact={artifact_path}", flush=True)
+    return 2 if failed else 0
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--index-json", default=str(pool.DEFAULT_INDEX))
+    parser.add_argument("--accounts-json", default=str(pool.DEFAULT_ACCOUNTS))
+    parser.add_argument("--pool-config", default=str(pool.DEFAULT_POOL_CONFIG))
+    parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
+    parser.add_argument("--management-db", default=str(pool.DEFAULT_MANAGEMENT_DB))
+    parser.add_argument("--pool-size", type=int, default=24)
+    parser.add_argument("--validation-concurrency", type=int, default=12)
+    parser.add_argument("--attribute-window", type=int, default=2)
+    parser.add_argument("--batch-sleep", type=float, default=0.04)
+    parser.add_argument("--retry-sleep", type=float, default=0.15)
+    parser.add_argument("--login-timeout", type=float, default=12)
+    parser.add_argument("--union-timeout", type=float, default=10)
+    parser.add_argument("--attribute-timeout", type=float, default=10)
+    parser.add_argument("--refresh-timeout", type=float, default=20)
+    parser.add_argument("--report-every-unions", type=int, default=200)
+    parser.add_argument("--report-every-members", type=int, default=1000)
+    parser.add_argument("--limit-unions", type=int, default=0)
+    parser.add_argument("--job-id", default="")
+    parser.add_argument(
+        "--only-pending-today",
+        action="store_true",
+        help="只补采今天失败的妖盟名单和六维属性",
+    )
+    parser.add_argument("--auto-refresh", action="store_true", default=True)
+    parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        return asyncio.run(run(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}"
+        print(f"[fatal] {message}", flush=True)
+        write_job(args.job_id, {
+            "id": args.job_id,
+            "type": "full-member-update",
+            "mode": "only-pending-today" if args.only_pending_today else "all-existing",
+            "status": "failed",
+            "phase": "failed",
+            "createdAt": now_iso(),
+            "finishedAt": now_iso(),
+            "message": message,
+            "unionTotal": 0,
+            "unionCompleted": 0,
+            "unionSuccess": 0,
+            "unionFailed": 1,
+            "memberTotal": 0,
+            "memberCompleted": 0,
+            "attributeSuccess": 0,
+            "attributeFailed": 0,
+        })
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
