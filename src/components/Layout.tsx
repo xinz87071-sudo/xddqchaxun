@@ -1,4 +1,5 @@
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import type { ReactNode } from 'react'
+import { NavLink, useLocation } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess } from '../auth/access'
 import { useTheme } from '../hooks/useTheme'
@@ -6,7 +7,7 @@ import { useSiteActivity } from '../hooks/useSiteActivity'
 import { BrandLockup } from './Logo'
 import { getMainClassName } from './layoutClassName'
 
-export function Layout() {
+export function Layout({ children }: { children: ReactNode }) {
   const { user, logout, loading } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const location = useLocation()
@@ -90,7 +91,7 @@ export function Layout() {
         </div>
       </header>
       <main className={mainClassName}>
-        <Outlet />
+        {children}
       </main>
     </div>
   )

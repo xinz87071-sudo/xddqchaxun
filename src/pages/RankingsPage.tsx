@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from '../router'
 import { PowerText } from '../components/PowerText'
 import { useAuth } from '../auth/AuthContext'
 import { fetchLocalRankings } from '../localData/client'

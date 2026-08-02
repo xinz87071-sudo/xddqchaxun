@@ -8,11 +8,26 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  extractBearerToken,
   SiteAuthError,
   SiteAuthService,
   type SiteAllianceIdentity,
 } from './server/siteAuth.ts'
+import { AuditLogger, SecurityMonitor } from './server/auditLog.ts'
+import {
+  applySecurityHeaders,
+  assertAllowedHost,
+  expiredSessionCookie,
+  handleCorsPreflight,
+  InMemoryRateLimiter,
+  loadSecurityConfig,
+  parseJsonBody,
+  readLimitedBody,
+  RequestSecurityError,
+  requestIp,
+  requestSessionToken,
+  sessionCookie,
+  validateOrigin,
+} from './server/security.ts'
 import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
@@ -105,6 +120,14 @@ const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'
 const MEMBER_PUBLIC_ID_SECRET = process.env.WENDINGTAI_MEMBER_ID_SECRET
   || randomBytes(32).toString('base64url')
+const SECURITY_CONFIG = loadSecurityConfig()
+const SESSION_DAYS = Math.max(1, cleanNumber(process.env.WENDINGTAI_SESSION_DAYS) ?? 30)
+const AUDIT_LOG = new AuditLogger(
+  process.env.WENDINGTAI_AUDIT_ROOT || path.join(RUNTIME_ROOT, 'logs', 'security'),
+  cleanNumber(process.env.WENDINGTAI_AUDIT_RETENTION_DAYS) ?? 90,
+)
+const SECURITY_MONITOR = new SecurityMonitor(process.env.WENDINGTAI_ALERT_WEBHOOK || '')
+const REQUEST_LIMITER = new InMemoryRateLimiter()
 const activeCollectionAccounts = new Map<string, string>()
 let activeRatingUpdateJobId: string | null = null
 let activeRatingUpdateMode: 'all-rating' | 'only-pending-month' | null = null
@@ -121,6 +144,7 @@ const siteAuth = new SiteAuthService({
   authDbPath: LOCAL_SITE_AUTH_DB,
   historyDbPath: LOCAL_HISTORY_DB,
   adminSeedPath: LOCAL_SITE_ADMIN_SEED,
+  sessionDays: SESSION_DAYS,
 })
 
 async function readJson<T>(file: string, fallback: T): Promise<T> {
@@ -162,15 +186,109 @@ function sendXlsx(res: ServerResponse, body: Buffer, filename: string) {
   res.end(body)
 }
 
-async function readRequestJson(req: IncomingMessage) {
-  const chunks: Buffer[] = []
-  await new Promise<void>((resolve, reject) => {
-    req.on('data', (c) => chunks.push(Buffer.from(c)))
-    req.on('end', () => resolve())
-    req.on('error', reject)
+function securityPlugin(): Plugin {
+  return {
+    name: 'wendingtai-security',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        try {
+          applySecurityHeaders(req, res, SECURITY_CONFIG)
+          assertAllowedHost(req, SECURITY_CONFIG)
+          const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
+          const protectedRequest = pathname.startsWith('/api/')
+            || pathname.startsWith('/local-data/')
+            || pathname.startsWith('/local-admin/')
+          const allowedOrigin = protectedRequest ? validateOrigin(req, SECURITY_CONFIG) : null
+          if (allowedOrigin) applySecurityHeaders(req, res, SECURITY_CONFIG, allowedOrigin)
+          if (protectedRequest && handleCorsPreflight(req, res, allowedOrigin)) return
+          if (protectedRequest) {
+            res.once('finish', () => {
+              if ((req.method || 'GET') !== 'GET' || res.statusCode >= 400) {
+                const user = requestSiteUser(req)
+                auditRequest(req, `http_${(req.method || 'GET').toLowerCase()}`, res.statusCode < 400, {
+                  statusCode: res.statusCode,
+                }, user)
+              }
+              if (res.statusCode >= 500) {
+                SECURITY_MONITOR.record('server_error', {
+                  route: pathname,
+                  statusCode: res.statusCode,
+                  requestId: req.headers['x-request-id'],
+                })
+              }
+            })
+          }
+          if (pathname === '/healthz') {
+            return sendJson(res, 200, {
+              ok: true,
+              service: 'wendingtai',
+              timestamp: new Date().toISOString(),
+            })
+          }
+          next()
+        } catch (error) {
+          if (error instanceof RequestSecurityError) {
+            return sendJson(res, error.status, {
+              ok: false,
+              error: error.code,
+              message: error.message,
+            })
+          }
+          next(error as Error)
+        }
+      })
+    },
+  }
+}
+
+function enforceRateLimit(
+  req: IncomingMessage,
+  res: ServerResponse,
+  bucket: string,
+  limit: number,
+  windowMs: number,
+) {
+  const result = REQUEST_LIMITER.check(`${bucket}:${requestIp(req, SECURITY_CONFIG)}`, limit, windowMs)
+  res.setHeader('X-RateLimit-Remaining', String(result.remaining))
+  if (result.allowed) return true
+  res.setHeader('Retry-After', String(result.retryAfterSeconds))
+  SECURITY_MONITOR.record('rate_limited', { bucket, ip: requestIp(req, SECURITY_CONFIG) })
+  sendJson(res, 429, { error: 'rate_limited', message: '请求过于频繁，请稍后再试' })
+  return false
+}
+
+function auditRequest(
+  req: IncomingMessage,
+  event: string,
+  success: boolean,
+  detail: Record<string, unknown> = {},
+  user?: { id?: number; username?: string; role?: string } | null,
+) {
+  AUDIT_LOG.log({
+    event,
+    success,
+    requestId: String(req.headers['x-request-id'] || ''),
+    ip: requestIp(req, SECURITY_CONFIG),
+    route: new URL(req.url || '/', 'http://127.0.0.1').pathname,
+    userId: user?.id,
+    username: user?.username,
+    role: user?.role,
+    detail,
   })
-  if (!chunks.length) return {}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+}
+
+const UPSTREAM_GET_ALLOWLIST = [
+  /^\/api\/guild\/\d+$/,
+  /^\/api\/guild\/\d+\/(?:members|departed-members|member-changes|power-history|supreme-prediction|export)$/,
+  /^\/api\/guild\/member\/[^/]+\/history$/,
+]
+
+function upstreamRouteAllowed(pathname: string, method: string | undefined) {
+  return method === 'GET' && UPSTREAM_GET_ALLOWLIST.some((pattern) => pattern.test(pathname))
+}
+
+async function readRequestJson(req: IncomingMessage) {
+  return parseJsonBody(await readLimitedBody(req, SECURITY_CONFIG.maxBodyBytes))
 }
 
 async function loadLocalGuildData() {
@@ -1389,7 +1507,7 @@ async function saveCrossRegionCredential(input: {
 }
 
 function requestSiteUser(req: IncomingMessage) {
-  return siteAuth.authenticate(extractBearerToken(req.headers.authorization))
+  return siteAuth.authenticate(requestSessionToken(req))
 }
 
 async function readCollectionJob(jobId: string) {
@@ -2327,6 +2445,25 @@ function localDataPlugin(): Plugin {
             ))
           }
 
+          if (req.method === 'GET' && pathname === '/local-admin/security/status') {
+            const backupRoot = process.env.WENDINGTAI_BACKUP_ROOT || path.join(RUNTIME_ROOT, 'backups')
+            const backupEntries = await fs.readdir(backupRoot, { withFileTypes: true }).catch(() => [])
+            return sendJson(res, 200, {
+              ok: true,
+              audit: AUDIT_LOG.status(),
+              alerts: SECURITY_MONITOR.status(),
+              backups: {
+                directory: backupRoot,
+                count: backupEntries.filter((entry) => entry.isDirectory()).length,
+              },
+              security: {
+                secureCookies: SECURITY_CONFIG.secureCookies,
+                requireOrigin: SECURITY_CONFIG.requireOrigin,
+                maxBodyBytes: SECURITY_CONFIG.maxBodyBytes,
+              },
+            })
+          }
+
           const ratingAccountMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/rating-account$/)
           if (ratingAccountMatch && req.method === 'POST') {
             const regionId = Number(ratingAccountMatch[1])
@@ -2715,6 +2852,13 @@ function localDataPlugin(): Plugin {
 
           return sendJson(res, 404, { ok: false, error: 'local_endpoint_not_found' })
         } catch (e) {
+          if (e instanceof RequestSecurityError) {
+            return sendJson(res, e.status, {
+              ok: false,
+              error: e.code,
+              message: e.message,
+            })
+          }
           return sendJson(res, 400, {
             ok: false,
             error: 'local_endpoint_failed',
@@ -2749,31 +2893,45 @@ function apiProxyPlugin(): Plugin {
         if (!req.url?.startsWith('/api')) return next()
 
         try {
-          const url = UPSTREAM + req.url
-          const chunks: Buffer[] = []
-          await new Promise<void>((resolve, reject) => {
-            req.on('data', (c) => chunks.push(Buffer.from(c)))
-            req.on('end', () => resolve())
-            req.on('error', reject)
-          })
-          const body = chunks.length ? Buffer.concat(chunks) : undefined
+          const body = await readLimitedBody(req, SECURITY_CONFIG.maxBodyBytes)
           const requestUrl = new URL(req.url || '/', 'http://127.0.0.1')
           const pathname = requestUrl.pathname
-          const bearerToken = extractBearerToken(req.headers.authorization)
-          const localUser = siteAuth.authenticate(bearerToken)
+          const sessionToken = requestSessionToken(req)
+          const localUser = siteAuth.authenticate(sessionToken)
 
           if (pathname === '/api/metrics/activity' && req.method === 'POST') {
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             siteAuth.recordSiteActivity({ pageViews: input.pageViews, clicks: input.clicks })
             return sendJson(res, 202, { ok: true })
           }
 
           if (pathname === '/api/user/login' && req.method === 'POST') {
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            if (!enforceRateLimit(req, res, 'login', 8, 15 * 60_000)) return
+            const input = parseJsonBody(body)
+            const username = cleanText(input.username).toLocaleLowerCase()
+            const usernameLimit = REQUEST_LIMITER.check(
+              `login-user:${requestIp(req, SECURITY_CONFIG)}:${username}`,
+              10,
+              15 * 60_000,
+            )
+            if (!usernameLimit.allowed) {
+              res.setHeader('Retry-After', String(usernameLimit.retryAfterSeconds))
+              SECURITY_MONITOR.record('rate_limited', { bucket: 'login-user', username })
+              return sendJson(res, 429, { error: 'rate_limited', message: '登录尝试过于频繁，请稍后再试' })
+            }
             try {
               const result = siteAuth.login(input.username, input.password)
-              return sendJson(res, 200, { ok: true, ...result })
+              res.setHeader('Set-Cookie', sessionCookie(
+                result.token,
+                SESSION_DAYS * 86_400,
+                SECURITY_CONFIG.secureCookies,
+              ))
+              return sendJson(res, 200, { ok: true, user: result.user })
             } catch (error) {
+              SECURITY_MONITOR.record('login_failed', {
+                ip: requestIp(req, SECURITY_CONFIG),
+                username,
+              })
               return sendAuthError(res, error)
             }
           }
@@ -2791,12 +2949,14 @@ function apiProxyPlugin(): Plugin {
           }
 
           if (pathname === '/api/user/logout' && req.method === 'POST') {
-            siteAuth.logout(bearerToken)
+            siteAuth.logout(sessionToken)
+            res.setHeader('Set-Cookie', expiredSessionCookie(SECURITY_CONFIG.secureCookies))
             return sendJson(res, 200, { ok: true })
           }
 
           if (pathname === '/api/user/register' && req.method === 'POST') {
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            if (!enforceRateLimit(req, res, 'register', 5, 60 * 60_000)) return
+            const input = parseJsonBody(body)
             const regionId = cleanNumber(input.regionId)
             const unionId = cleanText(input.unionId)
             const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
@@ -2811,16 +2971,21 @@ function apiProxyPlugin(): Plugin {
                 gameRoleName: input.gameRoleName,
                 alliance,
               })
-              return sendJson(res, 201, { ok: true, ...result })
+              res.setHeader('Set-Cookie', sessionCookie(
+                result.token,
+                SESSION_DAYS * 86_400,
+                SECURITY_CONFIG.secureCookies,
+              ))
+              return sendJson(res, 201, { ok: true, user: result.user })
             } catch (error) {
               return sendAuthError(res, error)
             }
           }
 
           if (pathname === '/api/user/password' && req.method === 'POST') {
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             try {
-              siteAuth.changePassword(bearerToken, input.currentPassword, input.newPassword)
+              siteAuth.changePassword(sessionToken, input.currentPassword, input.newPassword)
               return sendJson(res, 200, { ok: true })
             } catch (error) {
               return sendAuthError(res, error)
@@ -2848,7 +3013,7 @@ function apiProxyPlugin(): Plugin {
           }
 
           if (pathname === '/api/registration/discovery' && req.method === 'POST') {
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             const unionId = normalizeRegistrationUnionId(input.unionId)
             if (!unionId) {
               return sendJson(res, 400, {
@@ -2886,7 +3051,8 @@ function apiProxyPlugin(): Plugin {
           }
 
           if (pathname === '/api/registration/member/verify' && req.method === 'POST') {
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            if (!enforceRateLimit(req, res, 'member-verify', 30, 10 * 60_000)) return
+            const input = parseJsonBody(body)
             const regionId = cleanNumber(input.regionId)
             const unionId = cleanText(input.unionId)
             const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
@@ -2935,7 +3101,7 @@ function apiProxyPlugin(): Plugin {
             if (localUser?.role !== 'admin') {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             const unionId = normalizeRegistrationUnionId(input.unionId)
             if (!unionId) {
               return sendJson(res, 400, { error: 'invalid_union_id', message: '请输入正确的数字妖盟 ID' })
@@ -2968,7 +3134,7 @@ function apiProxyPlugin(): Plugin {
             if (localUser?.role !== 'admin') {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             const status = cleanText(input.status)
             if (status !== 'active' && status !== 'excluded') {
               return sendJson(res, 400, { error: 'invalid_status', message: '妖盟状态无效' })
@@ -3015,7 +3181,7 @@ function apiProxyPlugin(): Plugin {
             if (localUser?.role !== 'admin') {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             const regionId = cleanNumber(input.regionId)
             const unionId = cleanText(input.unionId)
             const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
@@ -3077,7 +3243,7 @@ function apiProxyPlugin(): Plugin {
             if (localUser?.role !== 'admin') {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
-            const input = body ? JSON.parse(body.toString('utf8')) as Record<string, unknown> : {}
+            const input = parseJsonBody(body)
             const regionId = cleanNumber(input.regionId)
             const unionId = cleanText(input.unionId)
             const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
@@ -3120,36 +3286,47 @@ function apiProxyPlugin(): Plugin {
             return sendJson(res, 403, { error: 'membership_required', message: '会员可查看该数据' })
           }
 
+          if (!upstreamRouteAllowed(pathname, req.method)) {
+            return sendJson(res, 404, {
+              error: 'api_endpoint_not_allowed',
+              message: '该接口未开放',
+            })
+          }
+
           const headers: Record<string, string> = {
             Accept: req.headers.accept || 'application/json, text/plain, */*',
             'User-Agent': req.headers['user-agent'] || 'xddq-clone-proxy',
           }
-          if (req.headers['content-type']) {
-            headers['Content-Type'] = String(req.headers['content-type'])
-          }
-          if (req.headers.authorization && !localUser) {
-            headers.Authorization = String(req.headers.authorization)
-          }
-          if (req.headers.cookie) {
-            headers.Cookie = String(req.headers.cookie)
-          }
 
-          const upstream = await fetch(url, {
-            method: req.method || 'GET',
+          const upstream = await fetch(UPSTREAM + req.url, {
+            method: 'GET',
             headers,
-            body: body && req.method !== 'GET' && req.method !== 'HEAD' ? body : undefined,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(20_000),
           })
+          if (upstream.status >= 300 && upstream.status < 400) {
+            return sendJson(res, 502, { error: 'upstream_redirect_rejected', message: '上游响应异常' })
+          }
+          const maxUpstreamBytes = 20 * 1024 * 1024
+          const declaredLength = Number(upstream.headers.get('content-length') || 0)
+          if (Number.isFinite(declaredLength) && declaredLength > maxUpstreamBytes) {
+            return sendJson(res, 502, { error: 'upstream_response_too_large', message: '上游响应过大' })
+          }
 
           res.statusCode = upstream.status
           const ct = upstream.headers.get('content-type')
           if (ct) res.setHeader('Content-Type', ct)
-          const setCookie = upstream.headers.getSetCookie?.() || []
-          for (const c of setCookie) res.appendHeader('Set-Cookie', c)
           res.setHeader('Cache-Control', 'no-store')
 
           const buf = Buffer.from(await upstream.arrayBuffer())
+          if (buf.length > maxUpstreamBytes) {
+            return sendJson(res, 502, { error: 'upstream_response_too_large', message: '上游响应过大' })
+          }
           res.end(buf)
         } catch (e) {
+          if (e instanceof RequestSecurityError) {
+            return sendJson(res, e.status, { error: e.code, message: e.message })
+          }
           if (e instanceof SiteAuthError) return sendAuthError(res, e)
           console.error('[api-proxy]', req.url, e)
           res.statusCode = 502
@@ -3163,11 +3340,17 @@ function apiProxyPlugin(): Plugin {
 
 // 固定 IPv4 + 5199，避免只监听 [::1] 导致 127.0.0.1 连不上。
 export default defineConfig({
-  plugins: [react(), localDataPlugin(), apiProxyPlugin()],
+  cacheDir: path.join(RUNTIME_ROOT, 'cache', 'vite'),
+  optimizeDeps: {
+    noDiscovery: true,
+    include: [],
+  },
+  plugins: [react(), securityPlugin(), localDataPlugin(), apiProxyPlugin()],
   server: {
     host: '127.0.0.1',
     port: 5199,
     strictPort: true,
+    allowedHosts: [...SECURITY_CONFIG.allowedHosts],
   },
   preview: {
     host: '127.0.0.1',

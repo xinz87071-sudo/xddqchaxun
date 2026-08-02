@@ -5,13 +5,10 @@ export const SITE_TITLE = `${SITE_NAME} · 寻道大千`
 export const SITE_TAGLINE = '三千山河入眼底，一缕金光问谁雄'
 
 /**
- * Hero 背景视频（Pexels 免费素材，可换）
+ * Hero 背景视频（Pexels 免费素材的站内 720p 副本）
  * 加载失败时自动隐藏，回退到 CSS 云雾层
- * 本地自备视频：放到 public/hero-bg.mp4 并把下面改成 '/hero-bg.mp4'
  */
-export const HERO_VIDEO_SRC =
-  'https://videos.pexels.com/video-files/3129957/3129957-uhd_2560_1440_25fps.mp4'
+export const HERO_VIDEO_SRC = '/media/hero-background-720p.mp4'
 
-/** 视频不可用时的静态氛围图（可选） */
-export const HERO_POSTER =
-  'https://images.pexels.com/photos/1287145/pexels-photo-1287145.jpeg?auto=compress&cs=tinysrgb&w=1600'
+/** 视频不可用时的站内静态氛围图 */
+export const HERO_POSTER = '/media/hero-poster.jpg'

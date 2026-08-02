@@ -1,72 +1,86 @@
-# 问鼎台服务器部署包
+# 问鼎台 5199 整合包
 
-本目录包含问鼎台前端、同源 API 服务、运行脚本、部署配置和当前 JSON 业务数据。数据库与依赖缓存不属于部署包，生产环境通过绝对路径挂载数据库和私密配置。
+**仙途漫漫 · 战力问鼎** — 合区版图、妖盟排行、本盟驾驶舱。
 
-## 目录
+本目录包含前端、跨服输出、运行脚本、历史数据库、区域配置和运行资料；不再依赖原先分散的桌面路径。
 
-- `src/`：React 前端与同源 API 客户端
-- `server/`：账号、会话、安全中间件、审计与告警
-- `public/`：字体、背景和品牌素材
-- `runtime/scripts/`：采集、更新、导出、备份脚本
-- `runtime/outputs/`：网站读取的最新 JSON 数据
-- `runtime/secrets/`：服务器私密配置位置，不得公开或由 Nginx/Caddy 提供
-- `runtime/data/`：数据库挂载位置，本部署包不包含数据库
-- `deploy/nginx/`：Nginx HTTPS 反向代理配置
-- `deploy/caddy/`：Caddy 自动 HTTPS 配置
-- `deploy/systemd/`：应用服务和每日备份单元
-- `samples/regions.json`：山头与跨服顺序配置
+> 自建前端客户端；请仅使用你有权使用的旗舰成员账号。
 
-详细说明见 [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) 和 [SECURITY.md](./SECURITY.md)。
+## 功能
 
-## 本机验证
+| MVP | 能力 |
+|-----|------|
+| **1** | 登录 / 会话 · 本盟详情 · 成员战力表（排序/筛选）· 离盟列表 |
+| **2** | 妖盟战力历史曲线 · 至尊线预测 · 成员个人历史 · xlsx 导出（本盟 / 32 / 64 合区） |
+| **3** | 五类排行榜 · 综合搜索 · 首页 Top10 + 全站统计 |
+
+## 启动
 
 ```powershell
-npm ci
-python -m pip install -r requirements.txt
-npm audit
-npm test -- --run
-npm run lint
-npm run build
-npm run dev -- --host 127.0.0.1 --port 5199
+cd 'D:\桌面\问鼎台5199'
+npm install
+npm run dev
 ```
 
-本机开发环境需要设置允许的 Host 和 Origin，并将安全 Cookie 关闭：
+默认 **http://127.0.0.1:5199**（`vite.config.ts` 固定 IPv4，避免只监听 `[::1]`）。
+**不要用 5173**（本机常被其它服务占用）。
+
+`/api/*` 由自定义中间件转发到 `https://xddq.lwwusgnn.cn`。运行资料默认均从本目录读取：
+
+```text
+runtime/outputs/  跨服快照和采集任务状态
+runtime/scripts/  采集、登录材料刷新和历史库脚本
+runtime/secrets/  私密账号资料与本地管理员资料
+runtime/data/     SQLite 历史数据库
+samples/          山头范围配置
+```
+
+## 独立导出跨服妖盟总战力
+
+该脚本不经过网页，也不采集成员数据，只使用已有登录 JSON 获取每个跨服常规妖盟榜前三名：
 
 ```powershell
-$env:NODE_ENV='development'
-$env:WENDINGTAI_ALLOWED_HOSTS='127.0.0.1,localhost'
-$env:WENDINGTAI_ALLOWED_ORIGINS='http://127.0.0.1:5199'
-$env:WENDINGTAI_REQUIRE_ORIGIN='true'
-$env:WENDINGTAI_COOKIE_SECURE='false'
+cd 'D:\桌面\问鼎台5199\runtime\scripts'
+python collect_cross_union_power.py
 ```
 
-## 生产部署
+结果写入 `runtime/outputs/cross_union_power_latest.xlsx` 和 `cross_union_power_latest.csv`，同时保留带时间戳的文件。只处理指定跨服时可追加：
 
-1. 安装 Node.js 24、Python 3.11 或更高版本、Nginx 或 Caddy。
-2. 使用专用的 `wendingtai` 系统用户运行服务。
-3. 执行 `npm ci`、`npm run build` 和 `python3 -m pip install -r requirements.txt`。
-4. 将两个数据库放在 `/srv/wendingtai/data/`，私密文件放在 `/srv/wendingtai/secrets/`。
-5. 从 `.env.example` 生成 `/etc/wendingtai/wendingtai.env`，替换正式域名。
-6. 安装 `deploy/systemd/wendingtai.service`，应用只监听 `127.0.0.1:5199`。
-7. 二选一安装 `deploy/nginx/` 或 `deploy/caddy/Caddyfile`，不要同时启用两个入口。
-8. 启用 `wendingtai-backup.timer`，再运行 `node deploy/scripts/check_health.mjs` 验证健康状态。
+```powershell
+python collect_cross_union_power.py --account-id cross-371
+```
 
-Nginx 配置中的证书路径和 `server_name` 必须换成正式值。Caddy 只需替换站点域名即可自动申请 HTTPS 证书。
+表格包含每条数据的采集时间；妖盟总战力在 XLSX 中按文本保存，避免超大整数被 Excel 改写。若登录 JSON 失效，脚本会调用现有登录材料刷新流程后重试该跨服。
 
-## 数据路径
+```bash
+npm run build    # 类型检查 + 生产构建
+npm run preview  # 预览 dist
+```
 
-- `XDDQ_HISTORY_DB`：妖盟、成员和历史数据库
-- `WENDINGTAI_AUTH_DB`：用户、会话和会员数据库
-- `WENDINGTAI_ADMIN_SEED`：管理员初始化文件
-- `XDDQ_PRIVATE_WORKBOOK_FILE`：私密账号工作簿
-- `WENDINGTAI_AUDIT_ROOT`：安全审计 JSONL 目录
-- `WENDINGTAI_BACKUP_ROOT`：SQLite 一致性备份目录
+## 登录
 
-`runtime/secrets/`、数据库、审计日志和备份目录权限建议为目录 `0700`、文件 `0600`，且不得提交到公开仓库。
+使用旗舰成员站内账号。整合后的交接说明和接口清单位于 `docs/source/`。
+登录会话使用 `HttpOnly; Secure; SameSite=Lax` Cookie，前端不会读取或持久化 Token。
 
-## 部署包排除项
+## 目录结构
 
-- `node_modules/`
-- 所有 `.db`、`.sqlite`、`.sqlite3` 及 WAL/SHM 文件
-- 测试日志、临时备份、调试缓存和 Python `__pycache__`
-- 抓包、截图、旧脚本备份和重复历史快照
+```
+src/
+  api/          # axios 客户端、类型、接口封装
+  auth/         # AuthContext
+  components/   # Layout、成员表、战力展示
+  pages/        # 首页 / 登录 / 妖盟 / 排行榜 / 搜索
+  utils/        # 大数战力、日期等
+```
+
+## 相关文档
+
+- [`docs/source/API清单.md`](docs/source/API清单.md) — 接口与字段
+- [`samples/`](samples/) — 真实响应样例
+- [`docs/source/交接.md`](docs/source/交接.md) — 项目交接资料
+
+## 说明 / 限制
+
+- 战力为大数字符串，展示用万/亿/兆，排序用 `BigInt`
+- 成员历史用 **站内 member.id**，不是游戏 `role_id`
+- **未做**：激活码、游戏号绑定、考核编辑、admin

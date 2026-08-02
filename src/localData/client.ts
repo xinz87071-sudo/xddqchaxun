@@ -21,17 +21,16 @@ import type {
   SafeCrossAccount,
 } from './types'
 import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
-import { getToken } from '../api/client'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
 import type { ExportScope } from './exportScope'
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
+    credentials: 'include',
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
       ...init?.headers,
     },
   })
@@ -187,9 +186,9 @@ export async function downloadOwnedCrossExport(
 ) {
   const url = `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}/export?scope=${scope}`
   const res = await fetch(url, {
+    credentials: 'include',
     headers: {
       Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
     },
   })
   if (!res.ok) {

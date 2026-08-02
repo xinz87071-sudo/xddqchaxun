@@ -1,4 +1,4 @@
-wendingtai.example.com {
+xddqone.xyz {
     encode zstd gzip
 
     header {

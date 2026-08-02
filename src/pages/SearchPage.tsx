@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from '../router'
 import { PowerText } from '../components/PowerText'
 import { fetchLocalSearch } from '../localData/client'
 import type { LocalSearchResponse, LocalSearchScope } from '../localData/types'

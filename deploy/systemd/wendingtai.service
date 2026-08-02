@@ -9,14 +9,32 @@ User=wendingtai
 Group=wendingtai
 WorkingDirectory=/srv/wendingtai
 Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=384
 EnvironmentFile=/etc/wendingtai/wendingtai.env
-ExecStart=/usr/bin/npm exec vite -- --host 127.0.0.1 --port 5199 --strictPort
+ExecStart=/usr/bin/node /srv/wendingtai/node_modules/vite/bin/vite.js --configLoader runner --host 127.0.0.1 --port 5199 --strictPort
 Restart=on-failure
 RestartSec=5s
+SuccessExitStatus=143
+TimeoutStopSec=30s
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
 ReadWritePaths=/srv/wendingtai/runtime
 UMask=0077
 

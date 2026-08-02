@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from '../router'
 import { changePassword } from '../api/endpoints'
 import { useAuth } from '../auth/AuthContext'
 import { formatDate } from '../utils/format'

@@ -16,14 +16,25 @@ __pycache__/
 *.py[cod]
 coverage/
 artifacts/
+*.bak
+*.bak_*
+docs/source/
+docs/superpowers/
 
 # Runtime data is operational state, not source code.
 runtime/secrets/
 runtime/outputs/
 runtime/data/
 runtime/config/
+runtime/cache/
 runtime/backups/
 runtime/logs/
+runtime/scripts/debug_*.py
+runtime/scripts/*_debug.py
+runtime/scripts/probe_*.py
+runtime/scripts/render_index.py
+runtime/scripts/test_render_index_*.py
+runtime/scripts/test_*_debug.py
 *.db
 *.db-*
 *.sqlite
@@ -34,6 +45,10 @@ runtime/logs/
 *.private.xlsx
 *.secrets.json
 *.sync-state.json
+
+# Only the mountain catalog is a checked-in runtime fixture.
+samples/*
+!samples/regions.json
 
 # Editor directories and files
 .vscode/*

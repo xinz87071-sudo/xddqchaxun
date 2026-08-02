@@ -116,7 +116,6 @@ export interface AdminSiteStats {
 
 export interface LoginResponse {
   ok: boolean
-  token: string
   user: LoginUser
   error?: string
 }

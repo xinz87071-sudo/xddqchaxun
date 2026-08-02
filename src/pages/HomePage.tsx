@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess } from '../auth/access'
 import { SITE_NAME, SITE_SLOGAN, SITE_TAGLINE } from '../brand'

@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from './router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { hasPremiumAccess } from './auth/access'
 import { Layout } from './components/Layout'
@@ -40,25 +40,25 @@ function RequireMember({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route index element={<RequireAuth><HomePage /></RequireAuth>} />
-            <Route path="login" element={<LoginPage />} />
-            <Route path="register" element={<RegisterPage />} />
-            <Route path="rankings" element={<RankingsPage />} />
-            <Route path="search" element={<RequireMember><SearchPage /></RequireMember>} />
-            <Route path="cross-servers" element={<RequireMember><CrossServersPage /></RequireMember>} />
-            <Route path="cross-servers/:id" element={<RequireMember><CrossServersPage /></RequireMember>} />
-            <Route path="guild/cross/:regionId/:unionId" element={<RequireAuth><GuildPage /></RequireAuth>} />
-            <Route path="guild/:id" element={<RequireAuth><GuildPage /></RequireAuth>} />
-            <Route path="admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
-            <Route path="me" element={<RequireAuth><AccountPage /></RequireAuth>} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+    <BrowserRouter>
+      <AuthProvider>
+        <Layout>
+          <Routes>
+            <Route path="/"><RequireAuth><HomePage /></RequireAuth></Route>
+            <Route path="/login"><LoginPage /></Route>
+            <Route path="/register"><RegisterPage /></Route>
+            <Route path="/rankings"><RankingsPage /></Route>
+            <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
+            <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
+            <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
+            <Route path="/guild/cross/:regionId/:unionId"><RequireAuth><GuildPage /></RequireAuth></Route>
+            <Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>
+            <Route path="/admin"><RequireAdmin><AdminPage /></RequireAdmin></Route>
+            <Route path="/me"><RequireAuth><AccountPage /></RequireAuth></Route>
+            <Route><Navigate to="/" replace /></Route>
+          </Routes>
+        </Layout>
+      </AuthProvider>
+    </BrowserRouter>
   )
 }

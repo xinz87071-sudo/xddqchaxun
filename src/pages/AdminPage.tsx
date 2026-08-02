@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'

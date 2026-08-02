@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from 'react'
 import { fetchMe, login as apiLogin, logout as apiLogout, register as apiRegister } from '../api/endpoints'
-import { getToken, setToken } from '../api/client'
 import type { MeUser } from '../api/types'
 
 interface AuthState {
@@ -34,15 +33,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   const refresh = useCallback(async () => {
-    if (!getToken()) {
-      setUser(null)
-      return
-    }
     try {
       const me = await fetchMe()
       setUser(me)
     } catch {
-      setToken(null)
       setUser(null)
     }
   }, [])
@@ -57,10 +51,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (username: string, password: string) => {
     const res = await apiLogin(username, password)
-    if (!res.ok || !res.token) {
+    if (!res.ok) {
       throw new Error(res.error || '登录失败')
     }
-    setToken(res.token)
     const me = await fetchMe()
     setUser({ ...me, role: me.role ?? res.user.role })
   }, [])
@@ -74,15 +67,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     unionId: string
   }) => {
     const res = await apiRegister(input)
-    if (!res.ok || !res.token) throw new Error(res.error || '注册失败')
-    setToken(res.token)
+    if (!res.ok) throw new Error(res.error || '注册失败')
     const me = await fetchMe()
     setUser(me)
   }, [])
 
   const logout = useCallback(async () => {
     await apiLogout()
-    setToken(null)
     setUser(null)
   }, [])
 

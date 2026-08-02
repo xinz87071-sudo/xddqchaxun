@@ -782,8 +782,3 @@ export class SiteAuthService {
     return { expiresAt }
   }
 }
-
-export function extractBearerToken(value: unknown) {
-  if (typeof value !== 'string') return null
-  return value.match(/^Bearer\s+(.+)$/i)?.[1] || null
-}

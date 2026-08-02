@@ -254,7 +254,7 @@ export function exportUrl(guildId: number, granularity: 'self' | 'region32' | 'r
   return `/api/guild/${guildId}/export?granularity=${granularity}`
 }
 
-/** 用 Bearer 拉 xlsx 并触发下载 */
+/** 使用同源 HttpOnly Cookie 拉取 xlsx 并触发下载。 */
 export async function downloadExport(
   guildId: number,
   granularity: 'self' | 'region32' | 'region64',

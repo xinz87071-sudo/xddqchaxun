@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { SITE_NAME, SITE_SLOGAN } from '../brand'
 import { LogoMark } from '../components/Logo'
