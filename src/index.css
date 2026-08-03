@@ -564,14 +564,14 @@ html[data-theme='light'] .membership-nav-button:hover {
   .main-cross-servers {
     width: 100vw;
     max-width: 100vw;
-    padding-left: 0.75rem;
-    padding-right: 0.75rem;
+    padding-left: 1rem;
+    padding-right: 1rem;
   }
 
   .main-admin {
     width: 100%;
-    padding-left: 0.75rem;
-    padding-right: 0.75rem;
+    padding-left: 1rem;
+    padding-right: 1rem;
   }
 }
 
@@ -621,11 +621,22 @@ html[data-theme='light'] .membership-nav-button:hover {
 .hero-poster {
   position: absolute;
   inset: 0;
-  background-size: cover;
-  background-position: center 40%;
   filter: saturate(0.85) brightness(0.45);
   transform: scale(1.06);
   animation: hero-kenburns 28s ease-in-out infinite alternate;
+}
+.hero-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+@media (max-width: 768px) {
+  .hero-poster img {
+    object-position: center 42%;
+  }
 }
 .hero-video {
   position: absolute;
@@ -778,12 +789,15 @@ html[data-theme='light'] .membership-nav-button:hover {
 }
 .hero-search {
   display: flex;
+  width: 100%;
   gap: 0.5rem;
   margin-bottom: 1.15rem;
   max-width: 520px;
 }
 .hero-search input {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   padding: 0.85rem 1rem;
   border-radius: 12px;
   border: 1px solid rgba(240, 180, 41, 0.28);
@@ -797,12 +811,14 @@ html[data-theme='light'] .membership-nav-button:hover {
   box-shadow: 0 0 0 3px rgba(240, 180, 41, 0.14);
 }
 .hero-search-btn {
+  flex: 0 0 auto;
   padding-left: 1.25rem;
   padding-right: 1.25rem;
   background: linear-gradient(135deg, #e8b84a, #c9891a);
   color: #1a1205;
   border: none;
   font-weight: 700;
+  white-space: nowrap;
 }
 .hero-search-btn:hover {
   background: linear-gradient(135deg, #f0c85a, #d49a22);
@@ -914,6 +930,15 @@ html[data-theme='light'] .membership-nav-button:hover {
   }
 }
 @media (max-width: 520px) {
+  .main-home .hero-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .main-home .hero-search-btn {
+    min-width: 4.75rem;
+  }
+
   .feature-grid {
     grid-template-columns: 1fr;
   }
