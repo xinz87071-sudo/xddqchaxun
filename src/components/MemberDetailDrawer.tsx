@@ -24,9 +24,9 @@ import { formatAttrPercent, formatDate, formatNumber, formatPower, rateLabel, ra
 import { BrandLockup } from './Logo'
 import {
   buildMemberChartData,
+  buildLevelAxisDomain,
   buildPowerAxisDomain,
   MEMBER_HISTORY_RANGES,
-  positionLevelMarkers,
   type MemberChartPoint,
 } from './memberDetailData'
 
@@ -59,8 +59,8 @@ export function MemberDetailDrawer({
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const chartData = useMemo(() => buildMemberChartData(history), [history])
   const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
-  const plottedChartData = useMemo(
-    () => positionLevelMarkers(chartData, powerAxisDomain),
+  const levelAxisDomain = useMemo(
+    () => buildLevelAxisDomain(chartData, powerAxisDomain),
     [chartData, powerAxisDomain],
   )
   const ratingTone = rateTone(member.rate)
@@ -173,7 +173,7 @@ export function MemberDetailDrawer({
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart
-                    data={plottedChartData}
+                    data={chartData}
                     margin={{ top: 8, right: 2, bottom: 0, left: 0 }}
                     accessibilityLayer={false}
                   >
@@ -196,6 +196,19 @@ export function MemberDetailDrawer({
                       domain={powerAxisDomain}
                       tickCount={4}
                       tickFormatter={(value) => Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}
+                    />
+                    <YAxis
+                      yAxisId="level"
+                      orientation="right"
+                      stroke="var(--member-chart-line)"
+                      axisLine={false}
+                      tickLine={false}
+                      width={52}
+                      fontSize={11}
+                      domain={levelAxisDomain}
+                      tickCount={4}
+                      allowDecimals={false}
+                      tickFormatter={(value) => formatNumber(Number(value))}
                     />
                     <Tooltip
                       cursor={{ fill: 'var(--member-chart-hover)' }}
@@ -225,9 +238,9 @@ export function MemberDetailDrawer({
                       maxBarSize={28}
                     />
                     <Line
-                      yAxisId="power"
+                      yAxisId="level"
                       type="monotone"
-                      dataKey="levelMarker"
+                      dataKey="level"
                       name="level"
                       stroke="var(--member-chart-line)"
                       strokeWidth={2.25}

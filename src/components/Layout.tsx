@@ -1,11 +1,14 @@
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Crown } from 'lucide-react'
 import { NavLink, useLocation } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess } from '../auth/access'
 import { useTheme } from '../hooks/useTheme'
 import { useSiteActivity } from '../hooks/useSiteActivity'
 import { BrandLockup } from './Logo'
+import { MembershipDialog } from './MembershipDialog'
 import { getMainClassName } from './layoutClassName'
+import { markMembershipIntroSeen, shouldShowMembershipIntro } from './membershipIntro'
 
 export function Layout({ children }: { children: ReactNode }) {
   const { user, logout, loading } = useAuth()
@@ -14,9 +17,17 @@ export function Layout({ children }: { children: ReactNode }) {
   useSiteActivity(`${location.pathname}${location.search}`)
   const mainClassName = getMainClassName(location.pathname)
   const premiumAllowed = hasPremiumAccess(user?.role)
+  const [membershipOpen, setMembershipOpen] = useState(false)
+  const closeMembership = useCallback(() => setMembershipOpen(false), [])
   const guildPath = user?.region_id && user.union_id
     ? `/guild/cross/${user.region_id}/${user.union_id}`
     : null
+
+  useEffect(() => {
+    if (loading || !user || !shouldShowMembershipIntro(user.id)) return
+    markMembershipIntroSeen(user.id)
+    setMembershipOpen(true)
+  }, [loading, user])
 
   return (
     <div className="app-shell">
@@ -61,6 +72,17 @@ export function Layout({ children }: { children: ReactNode }) {
         <div className="topbar-right">
           <button
             type="button"
+            className="membership-nav-button"
+            onClick={() => setMembershipOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={membershipOpen}
+            title="会员功能"
+          >
+            <Crown size={16} aria-hidden="true" />
+            <span>会员</span>
+          </button>
+          <button
+            type="button"
             className="theme-toggle"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
@@ -93,6 +115,9 @@ export function Layout({ children }: { children: ReactNode }) {
       <main className={mainClassName}>
         {children}
       </main>
+      {membershipOpen && (
+        <MembershipDialog active={premiumAllowed} onClose={closeMembership} />
+      )}
     </div>
   )
 }

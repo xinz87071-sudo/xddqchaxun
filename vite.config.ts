@@ -127,7 +127,7 @@ const FULL_UNION_POOL_SIZE = Math.min(
 )
 const FULL_MEMBER_POOL_SIZE = Math.min(
   24,
-  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_POOL_SIZE) ?? 6)),
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_POOL_SIZE) ?? 8)),
 )
 const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'

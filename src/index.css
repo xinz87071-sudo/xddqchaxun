@@ -220,6 +220,293 @@ button {
   color: var(--fg-secondary);
 }
 
+.membership-nav-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.72rem;
+  border: 1px solid color-mix(in srgb, var(--gold) 42%, var(--border));
+  border-radius: var(--radius-control);
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 8%, var(--bg-s1));
+  font-size: 0.84rem;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.membership-nav-button:hover {
+  color: #ffe19a;
+  border-color: color-mix(in srgb, var(--gold) 76%, var(--border));
+  background: color-mix(in srgb, var(--gold) 14%, var(--bg-s1));
+  transform: translateY(-1px);
+}
+
+.membership-nav-button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.membership-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(4, 6, 9, 0.72);
+  backdrop-filter: blur(9px);
+  animation: membership-backdrop-in 0.18s ease-out both;
+}
+
+.membership-dialog {
+  width: min(100%, 520px);
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden auto;
+  border: 1px solid color-mix(in srgb, var(--gold) 28%, var(--border));
+  border-radius: var(--radius-dialog);
+  background: var(--bg-s2);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.48);
+  animation: membership-dialog-in 0.22s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+}
+
+.membership-dialog__header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 1.15rem 1.2rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.membership-dialog__mark {
+  display: grid;
+  width: 2.65rem;
+  height: 2.65rem;
+  place-items: center;
+  border-radius: var(--radius-control);
+  color: #251803;
+  background: linear-gradient(145deg, #f5d475, #c99025);
+  box-shadow: 0 8px 24px rgba(232, 195, 106, 0.18);
+}
+
+.membership-dialog__eyebrow {
+  display: block;
+  margin-bottom: 0.15rem;
+  color: var(--gold);
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+.membership-dialog h2 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.2rem;
+  line-height: 1.25;
+}
+
+.membership-dialog__close {
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-secondary);
+  background: transparent;
+}
+
+.membership-dialog__close:hover {
+  color: var(--fg);
+  background: var(--bg-s3);
+}
+
+.membership-dialog__close:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.membership-dialog__body {
+  display: grid;
+  gap: 1rem;
+  padding: 1.15rem 1.2rem 1.25rem;
+}
+
+.membership-dialog__lead {
+  margin: 0;
+  color: var(--fg-secondary);
+  font-size: 0.94rem;
+  line-height: 1.75;
+}
+
+.membership-dialog__benefits {
+  display: grid;
+  gap: 0.68rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.membership-dialog__benefits li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--fg);
+  font-size: 0.9rem;
+}
+
+.membership-dialog__benefits svg {
+  flex: 0 0 auto;
+  color: var(--success);
+}
+
+.membership-dialog__status {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.65rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--fg-secondary);
+  background: var(--bg-s1);
+  font-size: 0.84rem;
+}
+
+.membership-dialog__status.is-active {
+  border-color: color-mix(in srgb, var(--success) 40%, var(--border));
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 8%, var(--bg-s1));
+}
+
+.membership-dialog__bonus {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  border-radius: var(--radius-control);
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 9%, transparent);
+  font-size: 0.86rem;
+}
+
+.membership-dialog__bonus svg {
+  flex: 0 0 auto;
+}
+
+.membership-dialog__bonus strong {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.membership-dialog__contact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.membership-dialog__contact > div {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.membership-dialog__contact span {
+  color: var(--fg-tertiary);
+  font-size: 0.78rem;
+}
+
+.membership-dialog__contact strong {
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.membership-dialog__contact button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.55rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid color-mix(in srgb, var(--gold) 42%, var(--border));
+  border-radius: var(--radius-control);
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 8%, var(--bg-s1));
+  font-size: 0.82rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.membership-dialog__contact button:hover {
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 14%, var(--bg-s1));
+}
+
+.membership-dialog__contact button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+html[data-theme='light'] .membership-dialog-backdrop {
+  background: rgba(37, 48, 51, 0.4);
+}
+
+html[data-theme='light'] .membership-dialog {
+  border-color: #d7c89e;
+  background: #ffffff;
+  box-shadow: 0 26px 70px rgba(38, 49, 52, 0.24);
+}
+
+html[data-theme='light'] .membership-nav-button:hover {
+  color: #79510e;
+}
+
+@keyframes membership-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes membership-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 640px) {
+  .membership-nav-button {
+    width: 2.25rem;
+    padding: 0;
+  }
+
+  .membership-nav-button span {
+    display: none;
+  }
+
+  .membership-dialog__contact {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .membership-dialog__contact button {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .membership-dialog-backdrop,
+  .membership-dialog {
+    animation: none;
+  }
+}
+
 .theme-toggle {
   display: inline-grid;
   flex: 0 0 auto;

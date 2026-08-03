@@ -8,7 +8,6 @@ export interface MemberChartPoint {
   label: string
   level: number
   power: number
-  levelMarker: number
   rawPower: string
   recordedAt: string
 }
@@ -36,15 +35,36 @@ export function buildPowerAxisDomain(points: Array<{ power: number }>): [number,
   return [Number(lower.toFixed(precision)), Number(upper.toFixed(precision))]
 }
 
-export function positionLevelMarkers(
+export function buildLevelAxisDomain(
   points: MemberChartPoint[],
-  domain: [number, number],
-): MemberChartPoint[] {
-  const markerOffset = Math.max(0, domain[1] - domain[0]) / 120
-  return points.map((point) => ({
-    ...point,
-    levelMarker: point.power + markerOffset,
-  }))
+  powerDomain: [number, number],
+): [number, number] {
+  const levels = points.map((point) => point.level).filter(Number.isFinite)
+  if (!levels.length) return [0, 1]
+
+  const minLevel = Math.min(...levels)
+  const maxLevel = Math.max(...levels)
+  const powerSpan = Math.max(Number.EPSILON, powerDomain[1] - powerDomain[0])
+  const shortestBarRatio = Math.min(
+    ...points.map((point) => Math.max(0, (point.power - powerDomain[0]) / powerSpan)),
+  )
+
+  // Keep the complete level series below the shortest bar top so dots render
+  // inside the columns while the right-hand axis still reports real levels.
+  const upperRatio = Math.min(0.68, Math.max(0.24, shortestBarRatio - 0.07))
+  const lowerRatio = Math.max(0.08, upperRatio - 0.16)
+  const levelRange = maxLevel - minLevel
+
+  if (levelRange === 0) {
+    const axisSpan = Math.max(4, Math.ceil(Math.abs(minLevel) * 0.002))
+    const targetRatio = (lowerRatio + upperRatio) / 2
+    const lower = minLevel - axisSpan * targetRatio
+    return [Number(lower.toFixed(2)), Number((lower + axisSpan).toFixed(2))]
+  }
+
+  const axisSpan = levelRange / Math.max(0.08, upperRatio - lowerRatio)
+  const lower = minLevel - axisSpan * lowerRatio
+  return [Number(lower.toFixed(2)), Number((lower + axisSpan).toFixed(2))]
 }
 
 export function buildMemberChartData(rows: MemberHistoryRow[]): MemberChartPoint[] {
@@ -66,7 +86,6 @@ export function buildMemberChartData(rows: MemberHistoryRow[]): MemberChartPoint
         label: date.slice(5),
         level: Number(row.role_level),
         power,
-        levelMarker: power,
         rawPower: row.power,
         recordedAt: row.recorded_at,
       }

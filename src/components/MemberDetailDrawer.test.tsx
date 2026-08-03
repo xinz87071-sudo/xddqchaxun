@@ -4,8 +4,8 @@ import type { Member, MemberHistoryRow } from '../api/types'
 import { MemberDetailDrawer } from './MemberDetailDrawer'
 import {
   buildMemberChartData,
+  buildLevelAxisDomain,
   buildPowerAxisDomain,
-  positionLevelMarkers,
 } from './memberDetailData'
 
 const member: Member = {
@@ -67,11 +67,28 @@ describe('MemberDetailDrawer', () => {
     ])
 
     expect(buildPowerAxisDomain(points)).toEqual([55.6, 56.2])
-    expect(points.every((point) => point.levelMarker === point.power)).toBe(true)
+    const levelDomain = buildLevelAxisDomain(points, [55.6, 56.2])
+    const levelSpan = levelDomain[1] - levelDomain[0]
+    const highestLevelRatio = (Math.max(...points.map((point) => point.level)) - levelDomain[0]) / levelSpan
+    const shortestBarRatio = Math.min(...points.map((point) => (point.power - 55.6) / 0.6))
+    expect(highestLevelRatio).toBeLessThan(shortestBarRatio)
+  })
 
-    const plotted = positionLevelMarkers(points, [55.6, 56.2])
-    expect(plotted[0].levelMarker).toBeCloseTo(points[0].power + 0.005)
-    expect(plotted[1].levelMarker).toBeCloseTo(points[1].power + 0.005)
+  it('keeps a flat level series visible inside the bars', () => {
+    const points = buildMemberChartData([
+      { power: '4940000000000', role_level: 2287, recorded_at: '2026-08-01T15:09:00+08:00' },
+      { power: '4938000000000', role_level: 2287, recorded_at: '2026-08-02T15:09:00+08:00' },
+    ])
+    const powerDomain = buildPowerAxisDomain(points)
+    const levelDomain = buildLevelAxisDomain(points, powerDomain)
+    const levelRatio = (2287 - levelDomain[0]) / (levelDomain[1] - levelDomain[0])
+    const shortestBarRatio = Math.min(...points.map((point) => (
+      (point.power - powerDomain[0]) / (powerDomain[1] - powerDomain[0])
+    )))
+
+    expect(levelDomain[0]).toBeLessThan(2287)
+    expect(levelDomain[1]).toBeGreaterThan(2287)
+    expect(levelRatio).toBeLessThan(shortestBarRatio)
   })
 
   it('does not draw a misleading chart for a single data point', () => {
