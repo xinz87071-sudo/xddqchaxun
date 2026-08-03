@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildExportGuilds } from './exportManifest'
+import { buildExportGuilds, buildHistoryUnionBundle } from './exportManifest'
 
 const output = {
   topUnions: [
@@ -32,6 +32,45 @@ describe('buildExportGuilds', () => {
             rate: 4,
             power: '100',
             damageBuff: 2942,
+          }),
+        ],
+      },
+    ])
+  })
+
+  it('builds an exportable bundle from member history rows when the legacy region file is absent', () => {
+    const union = { unionId: '3132739720', union_name: '戰・流年' }
+    const bundle = buildHistoryUnionBundle(union, [
+      {
+        player_id: '1001',
+        server_id: '31316',
+        player_name: '甲',
+        fight_power: '998877',
+        realm_id: 123,
+        position: 'member',
+        rate: '4',
+        damage_buff: '3010',
+        damage_reduction: '2890',
+        strong_heal: '12',
+        weak_heal: '13',
+        strong_spirit: '14',
+        weak_spirit: '15',
+        attrs_updated_at: '2026-08-04T00:00:00Z',
+      },
+    ])
+
+    expect(bundle).not.toBeNull()
+    expect(buildExportGuilds({ topUnions: [union], unions: bundle ? [bundle] : [] })).toEqual([
+      {
+        unionId: '3132739720',
+        name: '戰・流年',
+        members: [
+          expect.objectContaining({
+            name: '甲',
+            power: '998877',
+            level: 123,
+            damageBuff: 3010,
+            damageReduction: 2890,
           }),
         ],
       },

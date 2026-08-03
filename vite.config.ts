@@ -66,7 +66,7 @@ import {
   exportScopeLabel,
   resolveExportRegionIds,
 } from './src/localData/exportScope.ts'
-import { buildExportGuilds } from './src/localData/exportManifest.ts'
+import { buildExportGuilds, buildHistoryUnionBundle } from './src/localData/exportManifest.ts'
 import type { ExportScope } from './src/localData/exportScope.ts'
 import {
   buildMountainCatalog,
@@ -554,16 +554,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
   if (!fullSnapshot) return null
   const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([
-    runPythonJson([
-      LOCAL_HISTORY_DB_SCRIPT,
-      '--db-path',
-      LOCAL_HISTORY_DB,
-      'query-union-members',
-      '--region-id',
-      String(regionId),
-      '--union-id',
-      unionId,
-    ]) as Promise<{ rows?: Array<Record<string, unknown>> }>,
+    loadHistoryUnionMembers(regionId, unionId),
     runPythonJson([
       LOCAL_HISTORY_DB_SCRIPT,
       '--db-path',
@@ -592,33 +583,8 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   if (currentMembers.rows?.length) {
     const union = (fullSnapshot.output.topUnions || [])
       .find((row) => String(row.unionId || '') === unionId)
-    unions = union
-      ? [{
-          union,
-          memberCount: currentMembers.rows.length,
-          okCount: currentMembers.rows.filter((row) => Boolean(row.attrs_updated_at)).length,
-          memberResults: currentMembers.rows.map((row) => ({
-            ok: Boolean(row.attrs_updated_at),
-            member: {
-              playerId: localSearchText(row.player_id),
-              serverId: localSearchNumber(row.server_id) ?? undefined,
-              name: localSearchText(row.player_name),
-              fight_raw: localSearchText(row.fight_power) || '0',
-              realmsId: localSearchNumber(row.realm_id) ?? 0,
-              position: localSearchText(row.position),
-              rate: localSearchText(row.rate),
-            },
-            selectedRaw: {
-              增伤: localSearchText(row.damage_buff),
-              减伤: localSearchText(row.damage_reduction),
-              强疗: localSearchText(row.strong_heal),
-              弱疗: localSearchText(row.weak_heal),
-              强灵: localSearchText(row.strong_spirit),
-              弱灵: localSearchText(row.weak_spirit),
-            },
-          })),
-        }]
-      : []
+    const bundle = union ? buildHistoryUnionBundle(union, currentMembers.rows) : null
+    unions = bundle ? [bundle] : []
   } else {
     const detailOutput = await readJson<LocalCrossTopOutput>(
       path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
@@ -672,12 +638,47 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   }
 }
 
+async function loadHistoryUnionMembers(regionId: number, unionId: string) {
+  return runPythonJson([
+    LOCAL_HISTORY_DB_SCRIPT,
+    '--db-path',
+    LOCAL_HISTORY_DB,
+    'query-union-members',
+    '--region-id',
+    String(regionId),
+    '--union-id',
+    unionId,
+  ]) as Promise<{ rows?: Array<Record<string, unknown>> }>
+}
+
 async function loadOwnedCrossOutput(regionId: number): Promise<LocalCrossTopOutput | null> {
-  const output = await readJson<LocalCrossTopOutput>(
-    path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
-    {},
+  const [snapshots, legacyOutput] = await Promise.all([
+    loadCrossSnapshots(),
+    readJson<LocalCrossTopOutput>(
+      path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
+      {},
+    ),
+  ])
+  const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
+  if (!fullSnapshot && !Object.keys(legacyOutput).length) return null
+
+  const output = fullSnapshot?.output || legacyOutput
+  const legacyBundles = new Map(
+    (legacyOutput.unions || []).map((bundle) => [String(bundle.union?.unionId || ''), bundle]),
   )
-  return Object.keys(output).length ? output : null
+  const unions = await Promise.all((output.topUnions || []).map(async (union) => {
+    const unionId = String(union.unionId || '').trim()
+    if (!unionId) return null
+    const currentMembers = await loadHistoryUnionMembers(regionId, unionId)
+    return buildHistoryUnionBundle(union, currentMembers.rows || [])
+      || legacyBundles.get(unionId)
+      || null
+  }))
+  return {
+    ...legacyOutput,
+    ...output,
+    unions: unions.filter((bundle): bundle is NonNullable<typeof bundle> => Boolean(bundle)),
+  }
 }
 
 function parseExportScope(value: string): ExportScope {
@@ -2243,7 +2244,7 @@ function localDataPlugin(): Plugin {
               return sendJson(res, 409, {
                 ok: false,
                 error: 'local_export_data_missing',
-                message: `无法导出：以下跨区尚无本机采集数据：${missing.join('、')}`,
+                message: `无法导出：以下跨区尚无系统采集数据：${missing.join('、')}`,
               })
             }
             const regionPayloads = loaded.map((item) => {
@@ -2261,7 +2262,7 @@ function localDataPlugin(): Plugin {
               return sendJson(res, 404, {
                 ok: false,
                 error: 'local_export_union_missing',
-                message: '当前妖盟没有可导出的本机成员数据，请先完成该妖盟成员采集。',
+                message: '当前妖盟没有可导出的成员数据，请先完成该妖盟成员采集。',
               })
             }
             const emptyRegions = regionPayloads.filter((item) => !item.guilds.length)
@@ -2269,7 +2270,7 @@ function localDataPlugin(): Plugin {
               return sendJson(res, 409, {
                 ok: false,
                 error: 'local_export_members_missing',
-                message: `无法导出 ${scopeLabel}：以下跨区没有可导出的本机成员数据：${emptyRegions.map((item) => `${item.regionId}（${item.regionName}）`).join('、')}`,
+                message: `无法导出 ${scopeLabel}：以下跨区没有可导出的成员数据：${emptyRegions.map((item) => `${item.regionId}（${item.regionName}）`).join('、')}`,
               })
             }
             const exportRegions = scope === 'self'
