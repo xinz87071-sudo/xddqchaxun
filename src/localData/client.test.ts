@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   collectExistingLoginCrossAccount,
+  clearLocalDataRequestCache,
   fetchAdminDailyUpdateStatus,
   configureCrossRegionRatingAccount,
   downloadOwnedCrossExport,
@@ -22,6 +23,7 @@ import {
 
 describe('local data client', () => {
   afterEach(() => {
+    clearLocalDataRequestCache()
     vi.unstubAllGlobals()
   })
 
@@ -48,6 +50,31 @@ describe('local data client', () => {
     expect(requests).toEqual([
       '/local-data/cross/regions?sid_min=101&sid_max=164&offset=24&limit=12',
     ])
+  })
+
+  it('reuses the complete cross-region response during quick page revisits', async () => {
+    const requests: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requests.push(typeof input === 'string' ? input : input.toString())
+        return new Response(JSON.stringify({
+          rows: [],
+          total: 0,
+          offset: 0,
+          limit: 0,
+          mountains: { minSid: 1, maxSid: 1, names: ['蓬莱'] },
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await fetchOwnedCrossRegions({ all: true, query: 'cache-probe' })
+    await fetchOwnedCrossRegions({ all: true, query: 'cache-probe' })
+
+    expect(requests).toEqual(['/local-data/cross/regions?all=1&q=cache-probe'])
   })
 
   it('loads persisted daily update coverage for the admin panel', async () => {

@@ -9,6 +9,7 @@ import { HERO_POSTER, HERO_VIDEO_SRC } from '../brand'
 export function HeroBackdrop() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [videoOk, setVideoOk] = useState(true)
+  const [videoReady, setVideoReady] = useState(false)
   const [reducedMotion, setReducedMotion] = useState(false)
 
   useEffect(() => {
@@ -20,10 +21,44 @@ export function HeroBackdrop() {
   }, [])
 
   useEffect(() => {
-    const v = videoRef.current
-    if (!v || reducedMotion) return
-    v.play().catch(() => setVideoOk(false))
+    if (reducedMotion || !videoOk) {
+      setVideoReady(false)
+      return
+    }
+
+    const compactScreen = window.matchMedia('(max-width: 768px)').matches
+    const connection = (navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string }
+    }).connection
+    const constrainedNetwork = connection?.saveData
+      || connection?.effectiveType === 'slow-2g'
+      || connection?.effectiveType === '2g'
+
+    if (compactScreen || constrainedNetwork) return
+
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    let timerId: number | undefined
+    let idleId: number | undefined
+    if (idleWindow.requestIdleCallback) {
+      idleId = idleWindow.requestIdleCallback(() => setVideoReady(true), { timeout: 2_000 })
+    } else {
+      timerId = window.setTimeout(() => setVideoReady(true), 1_200)
+    }
+
+    return () => {
+      if (idleId != null) idleWindow.cancelIdleCallback?.(idleId)
+      if (timerId != null) window.clearTimeout(timerId)
+    }
   }, [reducedMotion, videoOk])
+
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || reducedMotion || !videoReady) return
+    v.play().catch(() => setVideoOk(false))
+  }, [reducedMotion, videoOk, videoReady])
 
   return (
     <div className="hero-backdrop" aria-hidden>
@@ -32,7 +67,7 @@ export function HeroBackdrop() {
         className="hero-poster"
         style={{ backgroundImage: `url(${HERO_POSTER})` }}
       />
-      {videoOk && !reducedMotion && (
+      {videoOk && videoReady && !reducedMotion && (
         <video
           ref={videoRef}
           className="hero-video"
@@ -40,7 +75,7 @@ export function HeroBackdrop() {
           muted
           loop
           playsInline
-          preload="metadata"
+          preload="none"
           poster={HERO_POSTER}
           onError={() => setVideoOk(false)}
           onLoadedData={() => setVideoOk(true)}

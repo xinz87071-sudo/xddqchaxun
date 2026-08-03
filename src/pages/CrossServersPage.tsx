@@ -13,6 +13,8 @@ import {
 
 const FILTER_STORAGE_KEY = 'wendingtai.cross-server-distribution.filters'
 const FALLBACK_MOUNTAINS = { minSid: 1, maxSid: 1035, names: [] as string[] }
+const INITIAL_REGION_BATCH = 48
+const REGION_BATCH_SIZE = 80
 
 interface RangeValue {
   minSid: number
@@ -295,9 +297,12 @@ export function CrossServersPage() {
       )}
 
       {loading ? (
-        <div className="distribution-empty">正在读取本机采集的跨区数据…</div>
+        <div className="distribution-empty">加载中…</div>
       ) : visibleRows.length ? (
-        <RegionList rows={visibleRows} />
+        <RegionList
+          key={`${query}\u001f${deferredRange.minSid}\u001f${deferredRange.maxSid}\u001f${allianceTag}`}
+          rows={visibleRows}
+        />
       ) : (
         <div className="distribution-empty">
           当前山头范围内没有已采集的妖盟数据。
@@ -312,11 +317,37 @@ export function CrossServersPage() {
 }
 
 const RegionList = memo(function RegionList({ rows }: { rows: OwnedCrossRegion[] }) {
+  const [visibleCount, setVisibleCount] = useState(() => Math.min(INITIAL_REGION_BATCH, rows.length))
+
+  useEffect(() => {
+    if (visibleCount >= rows.length) return
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    let timerId: number | undefined
+    let idleId: number | undefined
+    const revealNextBatch = () => {
+      setVisibleCount((count) => Math.min(rows.length, count + REGION_BATCH_SIZE))
+    }
+    if (idleWindow.requestIdleCallback) {
+      idleId = idleWindow.requestIdleCallback(revealNextBatch, { timeout: 180 })
+    } else {
+      timerId = window.setTimeout(revealNextBatch, 24)
+    }
+    return () => {
+      if (idleId != null) idleWindow.cancelIdleCallback?.(idleId)
+      if (timerId != null) window.clearTimeout(timerId)
+    }
+  }, [rows.length, visibleCount])
+
+  const renderingMore = visibleCount < rows.length
   return (
-    <div className="distribution-list">
-      {rows.map((region) => (
+    <div className="distribution-list" aria-busy={renderingMore}>
+      {rows.slice(0, visibleCount).map((region) => (
         <RegionCard key={region.id} region={region} />
       ))}
+      {renderingMore && <div className="distribution-progress">加载中…</div>}
     </div>
   )
 })

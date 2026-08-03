@@ -24,6 +24,16 @@ import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
 import type { ExportScope } from './exportScope'
 
+const LOCAL_DATA_CACHE_TTL_MS = 60_000
+const ownedCrossRegionsCache = new Map<string, {
+  expiresAt: number
+  data: OwnedCrossRegionsResponse
+}>()
+
+export function clearLocalDataRequestCache() {
+  ownedCrossRegionsCache.clear()
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -168,7 +178,15 @@ export async function fetchOwnedCrossRegions(
     params.set('offset', String(Math.max(0, query.offset ?? 0)))
     params.set('limit', String(Math.min(100, Math.max(1, query.limit ?? 24))))
   }
-  const data = await fetchJson<OwnedCrossRegionsResponse>(`/local-data/cross/regions?${params}`, init)
+  const url = `/local-data/cross/regions?${params}`
+  const cached = ownedCrossRegionsCache.get(url)
+  if (cached && cached.expiresAt > Date.now()) return cached.data
+
+  const data = await fetchJson<OwnedCrossRegionsResponse>(url, init)
+  ownedCrossRegionsCache.set(url, {
+    expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS,
+    data,
+  })
   return data
 }
 
