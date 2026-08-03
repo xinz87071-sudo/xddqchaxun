@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import gzip
 import json
 import pathlib
 import time
@@ -18,16 +19,30 @@ DEFAULT_API = "https://xddq.lwwusgnn.cn/api/alliance-distribution"
 DEFAULT_OUTPUT_DIR = pathlib.Path(__file__).resolve().parents[1] / "outputs" / "reference_union_index"
 
 
+def decode_json_response(body: bytes, content_encoding: str = "") -> dict[str, Any]:
+    encoding = content_encoding.strip().lower()
+    if "gzip" in encoding or body.startswith(b"\x1f\x8b"):
+        body = gzip.decompress(body)
+    return json.loads(body.decode("utf-8"))
+
+
 def fetch_page(api_url: str, offset: int, limit: int, timeout: float) -> dict[str, Any]:
     query = urllib.parse.urlencode({"offset": offset, "limit": limit})
     request = urllib.request.Request(
         f"{api_url}?{query}",
-        headers={"Accept": "application/json", "User-Agent": "WendingtaiUnionIndex/1.0"},
+        headers={
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "User-Agent": "WendingtaiUnionIndex/1.0",
+        },
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError(f"HTTP {response.status}")
-        return json.loads(response.read().decode("utf-8"))
+        return decode_json_response(
+            response.read(),
+            response.headers.get("Content-Encoding", ""),
+        )
 
 
 def collect(api_url: str, page_size: int, timeout: float, delay: float) -> list[dict[str, Any]]:
