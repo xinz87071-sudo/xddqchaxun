@@ -1,6 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from './router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
-import { hasPremiumAccess } from './auth/access'
+import { hasPremiumAccess, ownGuildPath } from './auth/access'
 import { Layout } from './components/Layout'
 import { AdminPage } from './pages/AdminPage'
 import { AccountPage } from './pages/AccountPage'
@@ -38,6 +38,11 @@ function RequireMember({ children }: { children: React.ReactNode }) {
   return children
 }
 
+function OwnGuildRedirect() {
+  const { user } = useAuth()
+  return <Navigate to={ownGuildPath(user)} replace />
+}
+
 export default function App() {
   return (
     <BrowserRouter>
@@ -51,6 +56,8 @@ export default function App() {
             <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
             <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
             <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
+            <Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
+            <Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
             <Route path="/guild/cross/:regionId/:unionId"><RequireAuth><GuildPage /></RequireAuth></Route>
             <Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>
             <Route path="/admin"><RequireAdmin><AdminPage /></RequireAdmin></Route>

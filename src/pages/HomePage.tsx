@@ -18,7 +18,6 @@ const FEATURES: Array<{
   title: string
   desc: string
   icon: string
-  needAuth?: boolean
   premiumOnly?: boolean
 }> = [
   {
@@ -42,7 +41,7 @@ const FEATURES: Array<{
     premiumOnly: true,
   },
   {
-    to: '/guild/local',
+    to: '/guild/self',
     title: '本盟数据',
     desc: '成员战力与六维属性',
     icon: '本',
@@ -176,11 +175,10 @@ export function HomePage() {
 
       <section className="feature-grid">
         {FEATURES.filter((f) => !f.premiumOnly || premiumAllowed).map((f, idx) => {
-          const to = f.needAuth && !user ? '/login' : f.to
           return (
             <Link
               key={f.title}
-              to={to}
+              to={f.to}
               className={`feature-card anim-fade-up delay-${Math.min(idx + 2, 5)}`}
             >
               <span className="feature-icon">{f.icon}</span>

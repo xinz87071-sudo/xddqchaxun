@@ -31,3 +31,9 @@ export function canExportGuildMembers(
   if (!user) return false
   return user.role === 'admin' || (user.role === 'member' && isOwnGuild(user, regionId, unionId))
 }
+
+export function canReadLegacyLocalGuild(
+  user: Pick<GuildAccessUser, 'role'> | null | undefined,
+) {
+  return user?.role === 'admin'
+}

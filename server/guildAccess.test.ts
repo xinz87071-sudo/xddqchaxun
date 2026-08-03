@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
+  canReadLegacyLocalGuild,
   isOwnGuild,
 } from './guildAccess.ts'
 
@@ -33,5 +34,12 @@ describe('guild access policy', () => {
   it('limits member exports to their own guild', () => {
     expect(canExportGuildMembers(member, 411, '3114326072')).toBe(true)
     expect(canExportGuildMembers(member, 411, 'other-union')).toBe(false)
+  })
+
+  it('keeps the legacy fixed local guild dataset administrator-only', () => {
+    expect(canReadLegacyLocalGuild({ role: 'admin' })).toBe(true)
+    expect(canReadLegacyLocalGuild({ role: 'member' })).toBe(false)
+    expect(canReadLegacyLocalGuild({ role: 'user' })).toBe(false)
+    expect(canReadLegacyLocalGuild(null)).toBe(false)
   })
 })

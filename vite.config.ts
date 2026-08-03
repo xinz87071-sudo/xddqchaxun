@@ -31,6 +31,7 @@ import {
 import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
+  canReadLegacyLocalGuild,
   isOwnGuild,
 } from './server/guildAccess.ts'
 import {
@@ -116,6 +117,18 @@ const LOCAL_REFERENCE_INDEX_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_refe
 const LOCAL_FULL_UNION_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
 const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON || 'python'
+const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
+  12,
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_POOL_VALIDATION_CONCURRENCY) ?? 4)),
+)
+const FULL_UNION_POOL_SIZE = Math.min(
+  12,
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_UNION_POOL_SIZE) ?? 6)),
+)
+const FULL_MEMBER_POOL_SIZE = Math.min(
+  24,
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_POOL_SIZE) ?? 6)),
+)
 const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'
 const MEMBER_PUBLIC_ID_SECRET = process.env.WENDINGTAI_MEMBER_ID_SECRET
@@ -1770,12 +1783,16 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   const args = [
     collector,
     '--job-id', jobId,
-    '--pool-size', '12',
-    '--validation-concurrency', '12',
+    '--pool-size', String(FULL_UNION_POOL_SIZE),
+    '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
     '--report-every', '200',
   ]
   if (options.onlyPendingToday) args.push('--only-pending-today')
-  const child = spawn(PYTHON_COMMAND, args, {
+  const fullUpdateCommand = process.platform === 'win32' ? PYTHON_COMMAND : 'nice'
+  const fullUpdateArgs = process.platform === 'win32'
+    ? args
+    : ['-n', '10', PYTHON_COMMAND, ...args]
+  const child = spawn(fullUpdateCommand, fullUpdateArgs, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -1834,14 +1851,18 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
   const args = [
     collector,
     '--job-id', jobId,
-    '--pool-size', '24',
-    '--validation-concurrency', '12',
+    '--pool-size', String(FULL_MEMBER_POOL_SIZE),
+    '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
     '--attribute-window', '2',
     '--report-every-unions', '200',
     '--report-every-members', '1000',
   ]
   if (options.onlyPendingToday) args.push('--only-pending-today')
-  const child = spawn(PYTHON_COMMAND, args, {
+  const fullUpdateCommand = process.platform === 'win32' ? PYTHON_COMMAND : 'nice'
+  const fullUpdateArgs = process.platform === 'win32'
+    ? args
+    : ['-n', '10', PYTHON_COMMAND, ...args]
+  const child = spawn(fullUpdateCommand, fullUpdateArgs, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2061,21 +2082,17 @@ function localDataPlugin(): Plugin {
             })
           }
 
+          if (pathname.startsWith('/local-data/guild/') && !canReadLegacyLocalGuild(authUser)) {
+            return sendJson(res, 403, {
+              ok: false,
+              error: 'admin_required',
+              message: '固定本地妖盟数据仅管理员可访问',
+            })
+          }
+
           if (req.method === 'GET' && pathname === '/local-data/guild/current') {
             const data = await loadLocalGuildData()
-            const guild = authUser.role === 'user'
-              ? {
-                  ...data.guild,
-                  leaders: [],
-                  has_rating: false,
-                  grades: {},
-                  grade_s_num: 0,
-                  grade_a_num: 0,
-                  grade_b_num: 0,
-                  grade_c_num: 0,
-                }
-              : data.guild
-            return sendJson(res, 200, { guild, meta: data.meta })
+            return sendJson(res, 200, { guild: data.guild, meta: data.meta })
           }
 
           if (req.method === 'GET' && pathname === '/local-data/guild/members') {
