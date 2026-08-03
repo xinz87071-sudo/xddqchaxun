@@ -55,6 +55,8 @@ export interface LocalGuildData {
     premium: boolean
     ownGuild: boolean
     canConfigureRatingAccount: boolean
+    canExportMembers: boolean
+    exportOptions: LocalExportOption[]
   }
   meta: {
     source: 'local-outputs'
@@ -67,6 +69,12 @@ export interface LocalGuildData {
     ratingConfigured?: boolean
     ratingAccountReady?: boolean
   }
+}
+
+export interface LocalExportOption {
+  scope: 'self' | 'current' | 'next'
+  label: string
+  size: number | null
 }
 
 export interface RegionRow {

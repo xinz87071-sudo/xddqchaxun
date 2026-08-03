@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest'
+import type { Member } from '../api/types'
+import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
+import {
+  ALL_COMPARE_ALLIANCES,
+  buildBonusDistributionSeries,
+  buildGuildCompareCandidates,
+  buildPowerDistributionSeries,
+  filterGuildCompareCandidates,
+  NO_COMPARE_ALLIANCE,
+} from './guildComparisonData'
+
+function member(
+  id: string,
+  name: string,
+  power: string,
+  damageBuff = 0,
+  damageReduction = 0,
+): Member {
+  return {
+    id,
+    role_name: name,
+    role_level: 100,
+    rate: 2,
+    latest_power: power,
+    damage_buff: damageBuff,
+    damage_reduction: damageReduction,
+    strong_heal: 0,
+    weak_heal: 0,
+    strong_spirit: 0,
+    weak_spirit: 0,
+  }
+}
+
+const regions: OwnedCrossRegion[] = [
+  {
+    id: 10,
+    label: '蓬莱1-方丈12',
+    minSid: 1,
+    maxSid: 32,
+    size: 32,
+    bandLabel: '32合区',
+    collectedAt: '2026-08-03',
+    alliances: [
+      {
+        id: '100',
+        unionId: '100',
+        name: '甲盟',
+        totalPower: '900',
+        rank: 1,
+        memberCount: 65,
+        allianceTag: { name: '星河', color: '#33aa88' },
+      },
+      {
+        id: '101',
+        unionId: '101',
+        name: '乙盟',
+        totalPower: '300',
+        rank: 2,
+        memberCount: 60,
+        allianceTag: null,
+      },
+    ],
+  },
+  {
+    id: 11,
+    label: '方丈13-瀛洲-泰山4',
+    minSid: 33,
+    maxSid: 64,
+    size: 32,
+    bandLabel: '32合区',
+    collectedAt: '2026-08-03',
+    alliances: [{
+      id: '200',
+      unionId: '200',
+      name: '丙盟',
+      totalPower: '1200',
+      rank: 1,
+      memberCount: 65,
+      allianceTag: { name: '灯火', color: '#dd9944' },
+    }],
+  },
+]
+
+describe('guild comparison data', () => {
+  it('sorts power points from strongest to weakest and assigns ranks', () => {
+    const points = buildPowerDistributionSeries('测试盟', [
+      member('1', '一号', '100'),
+      member('2', '二号', '900'),
+      member('3', '三号', '300'),
+    ])
+
+    expect(points.map((point) => [point.name, point.rank, point.powerRaw])).toEqual([
+      ['二号', 1, '900'],
+      ['三号', 2, '300'],
+      ['一号', 3, '100'],
+    ])
+  })
+
+  it('uses damage and reduction as scatter coordinates and skips missing attributes', () => {
+    const points = buildBonusDistributionSeries('测试盟', [
+      member('1', '有六维', '100', 4500, 5200),
+      member('2', '缺六维', '200', 0, 0),
+    ])
+
+    expect(points).toHaveLength(1)
+    expect(points[0]).toMatchObject({ name: '有六维', x: 4500, y: 5200 })
+  })
+
+  it('flattens guilds, excludes the current guild and sorts by power descending', () => {
+    const rows = buildGuildCompareCandidates(regions, { regionId: 10, unionId: '100' })
+    expect(rows.map((row) => row.unionId)).toEqual(['200', '101'])
+  })
+
+  it('filters comparison candidates by fuzzy text and alliance tag', () => {
+    const rows = buildGuildCompareCandidates(regions)
+    expect(filterGuildCompareCandidates(rows, '方丈', ALL_COMPARE_ALLIANCES).map((row) => row.unionId))
+      .toEqual(['200', '100', '101'])
+    expect(filterGuildCompareCandidates(rows, '乙', NO_COMPARE_ALLIANCE).map((row) => row.unionId))
+      .toEqual(['101'])
+    expect(filterGuildCompareCandidates(rows, '', '星河\u001f#33aa88').map((row) => row.unionId))
+      .toEqual(['100'])
+  })
+})

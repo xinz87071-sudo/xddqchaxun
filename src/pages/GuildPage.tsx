@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from '../router'
 import {
   Area,
@@ -17,7 +17,6 @@ import {
   fetchMemberChanges,
   fetchMemberHistory,
   fetchPowerHistory,
-  fetchSupremePrediction,
 } from '../api/endpoints'
 import type {
   DepartedMember,
@@ -26,13 +25,17 @@ import type {
   MemberChanges,
   MemberHistoryRow,
   PowerHistoryRow,
-  SupremePrediction,
 } from '../api/types'
+import type { ExportScope } from '../localData/exportScope'
+import type { LocalExportOption } from '../localData/types'
 import { MemberDetailDrawer } from '../components/MemberDetailDrawer'
 import { buildPowerAxisDomain } from '../components/memberDetailData'
 import { MemberTable } from '../components/MemberTable'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
+import { GuildComparisonCharts } from '../components/GuildComparisonCharts'
+import { GuildCompareDialog } from '../components/GuildCompareDialog'
+import type { GuildCompareCandidate } from '../components/guildComparisonData'
 import { useAuth } from '../auth/AuthContext'
 import {
   fetchLocalDepartedMembers,
@@ -45,7 +48,6 @@ import {
   fetchLocalMemberChanges,
   fetchLocalMemberHistory,
   fetchLocalPowerHistory,
-  fetchLocalSupremePrediction,
   isLocalGuildRouteId,
 } from '../localData/client'
 import { formatDate, formatNumber, formatPower } from '../utils/format'
@@ -69,7 +71,6 @@ export function GuildPage() {
   const [changes, setChanges] = useState<MemberChanges | null>(null)
   const [history, setHistory] = useState<PowerHistoryRow[]>([])
   const [days, setDays] = useState(30)
-  const [supreme, setSupreme] = useState<SupremePrediction | null>(null)
   const [tab, setTab] = useState<Tab>('active')
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -77,16 +78,30 @@ export function GuildPage() {
   const [premiumAccess, setPremiumAccess] = useState(user?.role === 'member' || user?.role === 'admin')
   const [ownGuild, setOwnGuild] = useState(false)
   const [canConfigureRatingAccount, setCanConfigureRatingAccount] = useState(false)
+  const [canExportMembers, setCanExportMembers] = useState(false)
+  const [exportOptions, setExportOptions] = useState<LocalExportOption[]>([])
   const [ratingConfigured, setRatingConfigured] = useState(false)
   const [ratingAccountReady, setRatingAccountReady] = useState(false)
   const [ratingDialogOpen, setRatingDialogOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  const [comparison, setComparison] = useState<{ guild: GuildDetail; members: Member[] } | null>(null)
+  const [comparisonLoading, setComparisonLoading] = useState(false)
+  const [comparisonError, setComparisonError] = useState<string | null>(null)
+  const [comparisonDialogOpen, setComparisonDialogOpen] = useState(false)
+  const comparisonRequestId = useRef(0)
 
   const [selected, setSelected] = useState<Member | null>(null)
   const [memberHist, setMemberHist] = useState<MemberHistoryRow[]>([])
   const [memberHistLoading, setMemberHistLoading] = useState(false)
   const [memberHistoryDays, setMemberHistoryDays] = useState(30)
   const closeMemberDetails = useCallback(() => setSelected(null), [])
+
+  useEffect(() => {
+    comparisonRequestId.current += 1
+    setComparison(null)
+    setComparisonError(null)
+    setComparisonDialogOpen(false)
+  }, [localCrossRegionId, unionId])
 
   useEffect(() => {
     if (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId)) {
@@ -106,6 +121,8 @@ export function GuildPage() {
       if (!isLocalCrossGuild) {
         setOwnGuild(false)
         setCanConfigureRatingAccount(false)
+        setCanExportMembers(false)
+        setExportOptions([])
         setRatingConfigured(false)
         setRatingAccountReady(false)
       }
@@ -117,10 +134,11 @@ export function GuildPage() {
           setMembers(data.members)
           setDeparted(data.departed)
           setChanges(data.changes)
-          setSupreme(data.supreme)
           setPremiumAccess(data.access?.premium !== false)
           setOwnGuild(data.access?.ownGuild === true)
           setCanConfigureRatingAccount(data.access?.canConfigureRatingAccount === true)
+          setCanExportMembers(data.access?.canExportMembers === true)
+          setExportOptions(data.access?.exportOptions || [])
           setRatingConfigured(data.meta.ratingConfigured === true)
           setRatingAccountReady(data.meta.ratingAccountReady === true)
           return
@@ -133,38 +151,33 @@ export function GuildPage() {
             setMembers([])
             setDeparted([])
             setChanges({ days: 30, joined: 0, left: 0 })
-            setSupreme(null)
             setPremiumAccess(false)
             return
           }
-          const [g, m, d, c, s] = await Promise.all([
+          const [g, m, d, c] = await Promise.all([
             fetchLocalGuild(),
             fetchLocalGuildMembers(),
             fetchLocalDepartedMembers(),
             fetchLocalMemberChanges(),
-            fetchLocalSupremePrediction(),
           ])
           if (dead) return
           setGuild(g)
           setMembers(m)
           setDeparted(d)
           setChanges(c)
-          setSupreme(s)
           return
         }
-        const [g, m, d, c, s] = await Promise.all([
+        const [g, m, d, c] = await Promise.all([
           fetchGuild(guildId),
           fetchGuildMembers(guildId),
           fetchDepartedMembers(guildId),
           fetchMemberChanges(guildId),
-          fetchSupremePrediction(guildId),
         ])
         if (dead) return
         setGuild(g)
         setMembers(m)
         setDeparted(d)
         setChanges(c)
-        setSupreme(s)
       } catch (e: unknown) {
         if (!dead) {
           const status = (e as { response?: { status?: number } })?.response?.status
@@ -233,14 +246,14 @@ export function GuildPage() {
   const chartData = useMemo(() => buildGuildPowerChartData(history), [history])
   const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
 
-  async function onExport(g: 'self' | 'region32' | 'region64') {
+  async function onExport(g: ExportScope, label: string) {
     if (isLocalGuild) {
       return
     }
     setExporting(g)
     try {
       if (isLocalCrossGuild) {
-        const scopeLabel = g === 'self' ? '本盟' : g === 'region32' ? '32合区' : '64合区'
+        const scopeLabel = label.replace(/^\s*导出\s*/, '')
         const day = new Date().toISOString().slice(0, 10)
         await downloadOwnedCrossExport(
           localCrossRegionId,
@@ -250,11 +263,30 @@ export function GuildPage() {
         )
         return
       }
+      if (g === 'current' || g === 'next') throw new Error('导出范围无效')
       await downloadExport(guildId, g, `${guild?.name || guildId}-${g}.xlsx`)
     } catch (error) {
       alert(error instanceof Error ? error.message : '导出失败，请稍后重试')
     } finally {
       setExporting(null)
+    }
+  }
+
+  async function loadComparison(region: number, targetUnionId: string) {
+    const requestId = comparisonRequestId.current + 1
+    comparisonRequestId.current = requestId
+    setComparisonLoading(true)
+    setComparisonError(null)
+    try {
+      const data = await fetchOwnedCrossGuild(region, targetUnionId)
+      if (comparisonRequestId.current !== requestId) return
+      setComparison({ guild: data.guild, members: data.members })
+    } catch (requestError) {
+      if (comparisonRequestId.current !== requestId) return
+      setComparison(null)
+      setComparisonError(requestError instanceof Error ? requestError.message : '加载对比妖盟失败')
+    } finally {
+      if (comparisonRequestId.current === requestId) setComparisonLoading(false)
     }
   }
 
@@ -275,7 +307,35 @@ export function GuildPage() {
     isLocalCrossGuild,
     ownGuild,
     canConfigureRatingAccount,
+    canExportMembers,
   })
+  const currentIsOwnGuild = guildView.isOwnGuild || guild.is_own_alliance
+  const hasBoundOwnGuild = Boolean(user?.region_id && user?.union_id)
+  const comparisonActionLabel = comparison
+    ? '取消对比'
+    : comparisonLoading
+      ? '加载对比…'
+      : currentIsOwnGuild || !hasBoundOwnGuild
+        ? '与其他妖盟对比'
+        : '与我的妖盟对比'
+
+  function handleComparisonAction() {
+    if (comparison) {
+      setComparison(null)
+      setComparisonError(null)
+      return
+    }
+    if (!currentIsOwnGuild && hasBoundOwnGuild && user) {
+      void loadComparison(user.region_id, user.union_id)
+      return
+    }
+    setComparisonDialogOpen(true)
+  }
+
+  function handleComparisonSelect(selectedGuild: GuildCompareCandidate) {
+    setComparisonDialogOpen(false)
+    void loadComparison(selectedGuild.regionId, selectedGuild.unionId)
+  }
 
   return (
     <div className="guild-page">
@@ -390,53 +450,6 @@ export function GuildPage() {
         </section>
       )}
 
-      {/* MVP2: 至尊预测 */}
-      {guildView.showSelfOnlyTools && supreme && (
-        <section className="section guild-section">
-          <div className="card" style={{ borderLeft: '4px solid var(--gold)' }}>
-            <div className="card-body">
-              <div className="card-title" style={{ color: 'var(--gold)' }}>
-                下月至尊线预测
-              </div>
-              {supreme.insufficient ? (
-                <p className="muted" style={{ margin: 0 }}>
-                  样本不足，暂无法预测
-                </p>
-              ) : (
-                <div className="grid-stats" style={{ marginBottom: 0 }}>
-                  <div>
-                    <div className="muted" style={{ fontSize: '0.8rem' }}>
-                      预测线
-                    </div>
-                    <div style={{ fontWeight: 700, fontSize: '1.2rem' }}>
-                      <PowerText value={supreme.prediction} />
-                    </div>
-                  </div>
-                  <div>
-                    <div className="muted" style={{ fontSize: '0.8rem' }}>
-                      S1 战力
-                    </div>
-                    <PowerText value={supreme.rank_s1_power} />
-                  </div>
-                  <div>
-                    <div className="muted" style={{ fontSize: '0.8rem' }}>
-                      线末战力
-                    </div>
-                    <PowerText value={supreme.rank_end_power} />
-                  </div>
-                  <div>
-                    <div className="muted" style={{ fontSize: '0.8rem' }}>
-                      样本 S/A / 总
-                    </div>
-                    {supreme.s_count}/{supreme.a_count} · {supreme.total}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-
       {/* MVP2: 历史曲线 */}
       <section className="section guild-section">
         <div className="toolbar guild-section__header">
@@ -454,32 +467,23 @@ export function GuildPage() {
             ))}
           </div>
           <div className="spacer" />
-          {!isLocalGuild && guildView.showSelfOnlyTools && (
+          {!isLocalGuild && guildView.showExportTools && (
             <>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={!!exporting}
-                onClick={() => onExport('self')}
-              >
-                {exporting === 'self' ? '导出中…' : '导出本盟'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={!!exporting}
-                onClick={() => onExport('region32')}
-              >
-                {exporting === 'region32' ? '导出中…' : '32 合区'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={!!exporting}
-                onClick={() => onExport('region64')}
-              >
-                {exporting === 'region64' ? '导出中…' : '64 合区'}
-              </button>
+              {(isLocalCrossGuild ? exportOptions : [
+                { scope: 'self', label: '导出本盟', size: null },
+                { scope: 'region32', label: '32 合区', size: 32 },
+                { scope: 'region64', label: '64 合区', size: 64 },
+              ]).map((option) => (
+                <button
+                  key={option.scope}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={!!exporting}
+                  onClick={() => onExport(option.scope as ExportScope, option.label)}
+                >
+                  {exporting === option.scope ? '导出中…' : option.label}
+                </button>
+              ))}
             </>
           )}
         </div>
@@ -537,6 +541,18 @@ export function GuildPage() {
           </div>
         </div>
       </section>
+
+      {isLocalCrossGuild && (
+        <GuildComparisonCharts
+          primary={{ name: guild.name, members }}
+          comparison={comparison ? { name: comparison.guild.name, members: comparison.members } : null}
+          actionLabel={comparisonActionLabel}
+          actionDisabled={comparisonLoading}
+          status={comparisonLoading ? '正在读取对比妖盟成员数据…' : null}
+          error={comparisonError}
+          onAction={handleComparisonAction}
+        />
+      )}
 
       {/* MVP1: 成员表 */}
       <section className="section guild-section">
@@ -622,6 +638,14 @@ export function GuildPage() {
             setRatingAccountReady(ready)
             if (ready) setReloadKey((value) => value + 1)
           }}
+        />
+      )}
+      {comparisonDialogOpen && isLocalCrossGuild && (
+        <GuildCompareDialog
+          currentRegionId={localCrossRegionId}
+          currentUnionId={unionId || ''}
+          onSelect={handleComparisonSelect}
+          onClose={() => setComparisonDialogOpen(false)}
         />
       )}
     </div>

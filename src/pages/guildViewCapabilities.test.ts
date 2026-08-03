@@ -7,10 +7,12 @@ describe('guild view capabilities', () => {
       isLocalCrossGuild: true,
       ownGuild: true,
       canConfigureRatingAccount: true,
+      canExportMembers: true,
     })).toEqual({
       isOwnGuild: true,
       showSelfOnlyTools: true,
       showRatingAccountAction: true,
+      showExportTools: true,
     })
   })
 
@@ -19,10 +21,26 @@ describe('guild view capabilities', () => {
       isLocalCrossGuild: true,
       ownGuild: false,
       canConfigureRatingAccount: false,
+      canExportMembers: false,
     })).toEqual({
       isOwnGuild: false,
       showSelfOnlyTools: false,
       showRatingAccountAction: false,
+      showExportTools: false,
+    })
+  })
+
+  it('shows only export tools when an administrator views another guild', () => {
+    expect(resolveGuildViewCapabilities({
+      isLocalCrossGuild: true,
+      ownGuild: false,
+      canConfigureRatingAccount: true,
+      canExportMembers: true,
+    })).toEqual({
+      isOwnGuild: false,
+      showSelfOnlyTools: false,
+      showRatingAccountAction: true,
+      showExportTools: true,
     })
   })
 })

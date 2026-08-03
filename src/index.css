@@ -3228,6 +3228,448 @@ table.data tr.clickable {
   padding: 0.75rem 0.6rem 0.2rem;
 }
 
+.guild-distribution-header {
+  align-items: center;
+}
+
+.guild-distribution-header h2 {
+  margin: 0;
+}
+
+.guild-distribution-header p {
+  margin: 0.18rem 0 0;
+  color: var(--fg-tertiary);
+  font-size: 0.78rem;
+}
+
+.guild-compare-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  white-space: nowrap;
+}
+
+.guild-compare-status {
+  margin: 0 0 0.7rem;
+  color: var(--fg-secondary);
+  font-size: 0.84rem;
+}
+
+.guild-distribution-card {
+  margin-top: 0.9rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--bg-s1);
+  box-shadow: 0 7px 18px rgba(0, 0, 0, 0.1);
+}
+
+.guild-distribution-card h3 {
+  margin: 0;
+  padding: 1rem 1.2rem 0;
+  color: var(--fg);
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.guild-distribution-chart {
+  width: 100%;
+  height: 330px;
+  min-width: 0;
+  padding: 0.25rem 0.7rem 0;
+}
+
+.guild-distribution-chart .recharts-wrapper,
+.guild-distribution-chart :focus,
+.guild-distribution-chart :focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.guild-distribution-chart,
+.guild-distribution-chart svg,
+.guild-distribution-chart .recharts-wrapper,
+.guild-distribution-chart .recharts-responsive-container,
+.guild-distribution-chart .recharts-scatter-symbol {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.guild-distribution-chart .recharts-scatter-symbol {
+  cursor: crosshair;
+}
+
+.guild-distribution-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.7rem 1rem;
+  min-height: 2.9rem;
+  padding: 0.35rem 1rem 0.8rem;
+  color: var(--fg-secondary);
+  font-size: 0.82rem;
+}
+
+.guild-distribution-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.guild-distribution-legend i {
+  width: 0.68rem;
+  height: 0.68rem;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--bg-s1), 0 0 0 3px var(--border);
+}
+
+.guild-distribution-tooltip {
+  display: grid;
+  gap: 0.18rem;
+  min-width: 145px;
+  padding: 0.72rem 0.82rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--bg-s2) 94%, transparent);
+  color: var(--fg-secondary);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  backdrop-filter: blur(10px);
+}
+
+.guild-distribution-tooltip strong {
+  color: var(--fg);
+  font-size: 0.9rem;
+}
+
+.guild-distribution-tooltip span:first-of-type {
+  margin-bottom: 0.15rem;
+  color: var(--fg-tertiary);
+}
+
+.guild-compare-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(4, 7, 10, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.guild-compare-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  width: min(580px, 100vw);
+  height: 100dvh;
+  overflow: hidden;
+  border-left: 1px solid var(--border-strong);
+  border-radius: var(--radius-dialog) 0 0 var(--radius-dialog);
+  background: var(--bg-s1);
+  box-shadow: -18px 0 60px rgba(0, 0, 0, 0.34);
+  animation: guild-compare-drawer-in 0.2s ease-out both;
+}
+
+@keyframes guild-compare-drawer-in {
+  from { transform: translateX(28px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.guild-compare-drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 5rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.guild-compare-drawer__header h2,
+.guild-compare-drawer__header p {
+  margin: 0;
+}
+
+.guild-compare-drawer__header h2 {
+  font-size: 1.22rem;
+}
+
+.guild-compare-drawer__header p {
+  margin-top: 0.24rem;
+  color: var(--fg-tertiary);
+  font-size: 0.76rem;
+}
+
+.guild-compare-drawer__header button {
+  display: grid;
+  place-items: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.guild-compare-drawer__header button:hover,
+.guild-compare-drawer__header button:focus-visible {
+  border-color: var(--border);
+  background: var(--bg-s2);
+  color: var(--fg);
+}
+
+.guild-compare-drawer__filters {
+  display: grid;
+  gap: 0.72rem;
+  max-height: 42vh;
+  padding: 1rem 1.25rem;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+}
+
+.guild-compare-search {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.85rem;
+  padding: 0 0.82rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s2);
+  color: var(--fg-tertiary);
+}
+
+.guild-compare-search:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.guild-compare-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+
+.guild-compare-alliance-label {
+  color: var(--fg-secondary);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.guild-compare-alliance-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.guild-compare-alliance-tags button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 2rem;
+  padding: 0.32rem 0.62rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.guild-compare-alliance-tags button:not(:first-child):not(:nth-child(2)) {
+  border-left: 3px solid var(--tag-color, var(--border));
+}
+
+.guild-compare-alliance-tags button:hover,
+.guild-compare-alliance-tags button:focus-visible,
+.guild-compare-alliance-tags button.selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--fg);
+}
+
+.guild-compare-alliance-tags small {
+  color: var(--fg-tertiary);
+  font-size: 0.68rem;
+}
+
+.guild-compare-drawer__summary {
+  padding: 0.62rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-tertiary);
+  font-size: 0.75rem;
+}
+
+.guild-compare-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.guild-compare-row {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr) auto minmax(7rem, auto);
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 4.6rem;
+  padding: 0.7rem 1.25rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.guild-compare-row:hover,
+.guild-compare-row:focus-visible {
+  outline: 0;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+.guild-compare-row__rank {
+  color: var(--fg-tertiary);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.guild-compare-row__identity {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.guild-compare-row__identity strong,
+.guild-compare-row__identity small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guild-compare-row__identity strong {
+  font-size: 0.9rem;
+  font-weight: 550;
+}
+
+.guild-compare-row__identity small {
+  color: var(--fg-tertiary);
+  font-size: 0.7rem;
+}
+
+.guild-compare-row__tag {
+  max-width: 7rem;
+  overflow: hidden;
+  padding: 0.22rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--tag-color) 42%, var(--border));
+  border-radius: 8px;
+  color: var(--tag-color, var(--fg-secondary));
+  font-size: 0.7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guild-compare-row__power {
+  justify-self: end;
+  color: var(--fg);
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.guild-compare-load-more {
+  display: block;
+  width: calc(100% - 2.5rem);
+  min-height: 2.6rem;
+  margin: 0.8rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s2);
+  color: var(--fg-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.guild-compare-load-more:hover,
+.guild-compare-load-more:focus-visible {
+  border-color: var(--primary);
+  color: var(--fg);
+}
+
+html[data-theme='light'] .guild-distribution-card,
+html[data-theme='light'] .guild-compare-drawer {
+  box-shadow: 0 12px 34px rgba(42, 64, 70, 0.12);
+}
+
+html[data-theme='light'] .guild-compare-backdrop {
+  background: rgba(48, 61, 64, 0.28);
+}
+
+@media (max-width: 640px) {
+  .guild-distribution-header {
+    align-items: stretch;
+  }
+
+  .guild-compare-action {
+    width: 100%;
+  }
+
+  .guild-distribution-card {
+    border-radius: 18px;
+  }
+
+  .guild-distribution-chart {
+    height: 285px;
+    padding-inline: 0.15rem;
+  }
+
+  .guild-distribution-card h3 {
+    padding: 0.9rem 1rem 0;
+    font-size: 0.94rem;
+  }
+
+  .guild-compare-drawer {
+    width: 100vw;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .guild-compare-drawer__header,
+  .guild-compare-drawer__filters,
+  .guild-compare-drawer__summary,
+  .guild-compare-row {
+    padding-inline: 1rem;
+  }
+
+  .guild-compare-drawer__filters {
+    max-height: 46vh;
+  }
+
+  .guild-compare-row {
+    grid-template-columns: 2rem minmax(0, 1fr) auto;
+    gap: 0.55rem;
+  }
+
+  .guild-compare-row__tag {
+    display: none;
+  }
+
+  .guild-compare-row__power {
+    font-size: 0.78rem;
+  }
+}
+
 .guild-members-panel {
   overflow: hidden;
   border: 1px solid var(--border);

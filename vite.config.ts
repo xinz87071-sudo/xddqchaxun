@@ -61,7 +61,11 @@ import {
   buildLocalGuildData,
   sanitizeCrossAccount,
 } from './src/localData/normalizers.ts'
-import { resolveExportRegionIds } from './src/localData/exportScope.ts'
+import {
+  buildExportOptions,
+  exportScopeLabel,
+  resolveExportRegionIds,
+} from './src/localData/exportScope.ts'
 import { buildExportGuilds } from './src/localData/exportManifest.ts'
 import type { ExportScope } from './src/localData/exportScope.ts'
 import {
@@ -677,8 +681,14 @@ async function loadOwnedCrossOutput(regionId: number): Promise<LocalCrossTopOutp
 }
 
 function parseExportScope(value: string): ExportScope {
-  if (value === 'self' || value === 'region32' || value === 'region64') return value
-  throw new Error('导出范围无效，只能选择本盟、32 合区或 64 合区')
+  if (
+    value === 'self'
+    || value === 'current'
+    || value === 'next'
+    || value === 'region32'
+    || value === 'region64'
+  ) return value
+  throw new Error('导出范围无效')
 }
 
 async function loadRegions() {
@@ -2218,6 +2228,8 @@ function localDataPlugin(): Plugin {
               })
             }
             const regionById = new Map(regions.map((region) => [region.id, region]))
+            const currentRegionDefinition = regionById.get(regionId) as RegionRow
+            const scopeLabel = exportScopeLabel(scope, currentRegionDefinition)
             const loaded = await Promise.all(exportRegionIds.map(async (id) => ({
               region: regionById.get(id),
               output: await loadOwnedCrossOutput(id),
@@ -2253,11 +2265,11 @@ function localDataPlugin(): Plugin {
               })
             }
             const emptyRegions = regionPayloads.filter((item) => !item.guilds.length)
-            if (scope === 'region64' && emptyRegions.length) {
+            if (scope !== 'self' && emptyRegions.length) {
               return sendJson(res, 409, {
                 ok: false,
                 error: 'local_export_members_missing',
-                message: `无法导出 64 合区：以下跨区没有可导出的本机成员数据：${emptyRegions.map((item) => `${item.regionId}（${item.regionName}）`).join('、')}`,
+                message: `无法导出 ${scopeLabel}：以下跨区没有可导出的本机成员数据：${emptyRegions.map((item) => `${item.regionId}（${item.regionName}）`).join('、')}`,
               })
             }
             const exportRegions = scope === 'self'
@@ -2273,7 +2285,6 @@ function localDataPlugin(): Plugin {
                 regions: exportRegions,
               }), 'utf8'),
             )
-            const scopeLabel = scope === 'self' ? '本盟' : scope === 'region32' ? '32合区' : '64合区'
             const day = new Date().toISOString().slice(0, 10)
             return sendXlsx(res, body, `${currentGuild.name}-${scopeLabel}-成员战力-${day}.xlsx`)
           }
@@ -2282,14 +2293,20 @@ function localDataPlugin(): Plugin {
           if (ownedCrossGuildMatch && req.method === 'GET') {
             const regionId = Number(ownedCrossGuildMatch[1])
             const unionId = decodeURIComponent(ownedCrossGuildMatch[2])
-            const rawData = await loadOwnedCrossGuild(regionId, unionId)
+            const [rawData, regions] = await Promise.all([
+              loadOwnedCrossGuild(regionId, unionId),
+              loadRegions(),
+            ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const data = protectGuildMemberIds(rawData)
             const ownGuild = isOwnGuild(authUser, regionId, unionId)
+            const canExportMembers = canExportGuildMembers(authUser, regionId, unionId)
             const access = {
               premium: premiumAllowed,
               ownGuild,
               canConfigureRatingAccount: canConfigureGuildRatingAccount(authUser, regionId, unionId),
+              canExportMembers,
+              exportOptions: canExportMembers ? buildExportOptions(regionId, regions) : [],
             }
             if (!premiumAllowed) {
               return sendJson(res, 200, {
