@@ -1,0 +1,159 @@
+import argparse
+import asyncio
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import direct_holyland_union_list_ws as holy  # noqa: E402
+
+
+class FakeWebSocket:
+    def __init__(self):
+        self.sent = []
+        self.closed = False
+
+    async def send(self, payload):
+        self.sent.append(payload)
+
+    async def recv(self):
+        return holy.base.build_packet(holy.base.R_PLAYER_LOGIN, 1, holy.base.enc_int(1, 0))
+
+    async def close(self):
+        self.closed = True
+
+
+class DirectHolylandLoginSourceTests(unittest.TestCase):
+    def setUp(self):
+        holy.clear_login_material_cache()
+
+    def tearDown(self):
+        holy.clear_login_material_cache()
+
+    def test_login_source_is_required_and_mutually_exclusive(self):
+        parser = holy.build_arg_parser()
+        with self.assertRaises(SystemExit):
+            parser.parse_args([])
+        with tempfile.NamedTemporaryFile(suffix='.json') as handle:
+            with self.assertRaises(SystemExit):
+                parser.parse_args(['--account-id', 'acct', '--login-json', handle.name])
+
+    def test_compat_login_json_source_does_not_refresh(self):
+        with tempfile.NamedTemporaryFile(suffix='.json') as handle:
+            args = holy.build_arg_parser().parse_args(['--login-json', handle.name])
+            with patch.object(
+                holy.refresh_login_material_from_credentials,
+                'refresh_account_login_material',
+            ) as refresh:
+                path = holy.resolve_login_json(args)
+            self.assertEqual(path, pathlib.Path(handle.name))
+            refresh.assert_not_called()
+
+    def test_account_source_forces_no_mumu_and_passes_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            login_path = root / 'fresh.secrets.json'
+            login_path.write_text(json.dumps({'results': []}), encoding='utf-8')
+            args = holy.build_arg_parser().parse_args([
+                '--account-id', 'acct-1',
+                '--accounts-file', str(root / 'accounts.json'),
+                '--private-csv', str(root / 'private.csv'),
+                '--context-json', str(root / 'context.json'),
+                '--device-profiles-json', str(root / 'profiles.json'),
+                '--output-dir', str(root / 'login-materials'),
+                '--jobs-dir', str(root / 'jobs'),
+                '--server-id', '311234',
+                '--max-probe', '7',
+                '--no-probe',
+                '--sdk-timeout', '4.5',
+            ])
+            with patch.object(
+                holy.refresh_login_material_from_credentials,
+                'refresh_account_login_material',
+                return_value={'ok': True, 'loginMaterialPath': str(login_path)},
+            ) as refresh:
+                resolved = holy.resolve_login_json(args)
+            self.assertEqual(resolved, login_path)
+            kwargs = refresh.call_args.kwargs
+            self.assertFalse(kwargs['allow_mumu_context'])
+            self.assertEqual(kwargs['explicit_server_id'], 311234)
+            self.assertFalse(kwargs['probe_range'])
+            self.assertEqual(kwargs['max_probe'], 7)
+            self.assertEqual(kwargs['timeout'], 4.5)
+            self.assertEqual(kwargs['accounts_file'], root / 'accounts.json')
+
+    def test_account_source_is_cached_for_wss_reconnects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            login_path = pathlib.Path(tmp) / 'fresh.secrets.json'
+            login_path.write_text(json.dumps({'results': []}), encoding='utf-8')
+            args = holy.build_arg_parser().parse_args([
+                '--account-id', 'acct-1',
+                '--no-send-ping',
+            ])
+            sockets = []
+
+            def fake_connect(*_args, **_kwargs):
+                socket = FakeWebSocket()
+                sockets.append(socket)
+
+                async def ready():
+                    return socket
+
+                return ready()
+
+            with patch.object(
+                holy.refresh_login_material_from_credentials,
+                'refresh_account_login_material',
+                return_value={'ok': True, 'loginMaterialPath': str(login_path)},
+            ) as refresh, patch.object(
+                holy.base,
+                'load_login_material',
+                return_value={
+                    'playerId': 1,
+                    'token': 'in-memory-test-token',
+                    'wsAddress': 'wss://example.invalid/ws',
+                },
+            ), patch.object(holy.base.websockets, 'connect', side_effect=fake_connect):
+                first = asyncio.run(holy.ws_connect_and_login(args))
+                second = asyncio.run(holy.ws_connect_and_login(args))
+                asyncio.run(first[0].close())
+                asyncio.run(second[0].close())
+
+            self.assertEqual(refresh.call_count, 1)
+            self.assertEqual(len(sockets), 2)
+
+    def test_refresh_error_is_redacted(self):
+        args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1'])
+        with patch.object(
+            holy.refresh_login_material_from_credentials,
+            'refresh_account_login_material',
+            return_value={
+                'ok': False,
+                'error': 'token=private-token app_pst=private-sdk-value',
+            },
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                holy.resolve_login_json(args)
+        message = str(ctx.exception)
+        self.assertNotIn('private-token', message)
+        self.assertNotIn('private-sdk-value', message)
+        self.assertIn('***', message)
+
+    def test_shared_argument_helper_accepts_existing_login_json_option(self):
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--login-json', required=True)
+        holy.add_login_source_arguments(parser)
+        args = parser.parse_args(['--account-id', 'acct-1'])
+        self.assertEqual(args.account_id, 'acct-1')
+        self.assertEqual(args.login_json, '')
+
+
+if __name__ == '__main__':
+    unittest.main()

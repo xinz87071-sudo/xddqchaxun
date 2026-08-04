@@ -28,6 +28,7 @@ import csv
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,6 +44,8 @@ except Exception:
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "outputs"
 BASE_SCRIPT = pathlib.Path(__file__).resolve().with_name("direct_union_detail_ws.py")
+REFRESH_SCRIPT = pathlib.Path(__file__).resolve().with_name("refresh_login_material_from_credentials.py")
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 
 
 def _load_module(name: str, path: pathlib.Path):
@@ -55,6 +58,11 @@ def _load_module(name: str, path: pathlib.Path):
 
 
 base = _load_module("direct_union_detail_ws_base_for_holyland", BASE_SCRIPT)
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+refresh_login_material_from_credentials = _load_module(
+    "direct_holyland_refresh_login_material", REFRESH_SCRIPT
+)
 
 
 S_HOLY_LAND_BASE_INFO_LOAD = 209501
@@ -69,7 +77,197 @@ S_HOLY_LAND_ALL_JOIN_SERVER = 209519
 R_HOLY_LAND_ALL_JOIN_SERVER = 9519
 
 
-DEFAULT_LOGIN_JSON = OUT_DIR / "current_account_server_probe_latest.secrets.json"
+DEFAULT_LOGIN_JSON = None
+DEFAULT_ACCOUNTS_FILE = pathlib.Path(
+    getattr(refresh_login_material_from_credentials, "ACCOUNTS_FILE", ROOT / "secrets" / "cross_accounts.local.json")
+)
+DEFAULT_PRIVATE_CSV = pathlib.Path(
+    getattr(refresh_login_material_from_credentials, "PRIVATE_CSV", ROOT / "secrets" / "cross_accounts.private.csv")
+)
+DEFAULT_CONTEXT_JSON = pathlib.Path(
+    getattr(refresh_login_material_from_credentials, "CONTEXT_PATH", ROOT / "secrets" / "channel_sdk_context.local.json")
+)
+DEFAULT_DEVICE_PROFILES_JSON = pathlib.Path(
+    getattr(
+        refresh_login_material_from_credentials,
+        "DEVICE_PROFILES_PATH",
+        ROOT / "secrets" / "device_profiles.private.json",
+    )
+)
+DEFAULT_LOGIN_OUTPUT_DIR = pathlib.Path(
+    getattr(refresh_login_material_from_credentials, "OUTPUT_DIR", ROOT / "secrets" / "login_materials")
+)
+DEFAULT_LOGIN_JOBS_DIR = pathlib.Path(
+    getattr(refresh_login_material_from_credentials, "JOBS_DIR", ROOT / "outputs" / "collection_jobs")
+)
+
+_LOGIN_PATH_CACHE: Dict[Tuple[Any, ...], pathlib.Path] = {}
+_SENSITIVE_VALUE_RE = re.compile(
+    r"(?is)([\"']?(?:password|pwd|app_pst|token|openid|openId|authorization)[\"']?\s*[:=]\s*)"
+    r"(?:[\"'][^\"']*[\"']|[^,\s;&}]+)"
+)
+_BEARER_RE = re.compile(r"(?i)(\bbearer\s+)[^\s,;]+")
+
+
+def _redact_error(value: Any, limit: int = 300) -> str:
+    """Keep refresh/network diagnostics useful without echoing credential material."""
+    text = str(value or "").replace("\r", " ").replace("\n", " ")
+    text = _SENSITIVE_VALUE_RE.sub(r"\1***", text)
+    text = _BEARER_RE.sub(r"\1***", text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def clear_login_material_cache() -> None:
+    """Clear the process-local account/login path cache (primarily for tests)."""
+    _LOGIN_PATH_CACHE.clear()
+
+
+def _path_from_arg(value: Any, default: pathlib.Path) -> pathlib.Path:
+    raw = str(value or "").strip()
+    path = pathlib.Path(raw) if raw else pathlib.Path(default)
+    if not path.is_absolute():
+        path = ROOT / path
+    return path
+
+
+def _arg(args: argparse.Namespace, name: str, default: Any = "") -> Any:
+    return getattr(args, name, default)
+
+
+def _login_source_key(args: argparse.Namespace, account_id: str, login_json: str) -> Tuple[Any, ...]:
+    if login_json:
+        return ("login-json", str(_path_from_arg(login_json, ROOT)))
+    return (
+        "account-id",
+        account_id,
+        str(_path_from_arg(_arg(args, "accounts_file"), DEFAULT_ACCOUNTS_FILE)),
+        str(_path_from_arg(_arg(args, "private_csv"), DEFAULT_PRIVATE_CSV)),
+        str(_path_from_arg(_arg(args, "context_json"), DEFAULT_CONTEXT_JSON)),
+        str(_path_from_arg(_arg(args, "device_profiles_json"), DEFAULT_DEVICE_PROFILES_JSON)),
+        str(_path_from_arg(_arg(args, "output_dir"), DEFAULT_LOGIN_OUTPUT_DIR)),
+        str(_path_from_arg(_arg(args, "jobs_dir"), DEFAULT_LOGIN_JOBS_DIR)),
+        _intval(_arg(args, "server_id"), 0),
+        _intval(_arg(args, "max_probe"), 64),
+        bool(_arg(args, "no_probe", False)),
+        float(_arg(args, "sdk_timeout", 20) or 20),
+    )
+
+
+def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
+    """Resolve either an explicit login JSON or a credential-backed account source.
+
+    Account refresh is deliberately serialized by the refresh helper and cached here so
+    a caller that reconnects its WSS socket does not repeat the SDK login in-process.
+    """
+    login_json = str(_arg(args, "login_json", "") or "").strip()
+    account_id = str(_arg(args, "account_id", "") or "").strip()
+    if bool(login_json) == bool(account_id):
+        raise RuntimeError("必须且只能指定一个登录源：--account-id 或 --login-json")
+
+    token_override = str(_arg(args, "token", "") or "").strip()
+    if token_override:
+        raise RuntimeError("禁止通过命令行传入明文 token；请使用 --account-id 或 --login-json")
+
+    key = _login_source_key(args, account_id, login_json)
+    cached = _LOGIN_PATH_CACHE.get(key)
+    if cached is not None and cached.is_file():
+        return cached
+
+    if login_json:
+        path = _path_from_arg(login_json, ROOT)
+        if not path.is_file():
+            raise RuntimeError(f"登录材料文件不存在：{path}")
+        _LOGIN_PATH_CACHE[key] = path
+        return path
+
+    try:
+        result = refresh_login_material_from_credentials.refresh_account_login_material(
+            account_id,
+            accounts_file=_path_from_arg(_arg(args, "accounts_file"), DEFAULT_ACCOUNTS_FILE),
+            private_csv=_path_from_arg(_arg(args, "private_csv"), DEFAULT_PRIVATE_CSV),
+            context_path=_path_from_arg(_arg(args, "context_json"), DEFAULT_CONTEXT_JSON),
+            device_profiles_path=_path_from_arg(
+                _arg(args, "device_profiles_json"), DEFAULT_DEVICE_PROFILES_JSON
+            ),
+            output_dir=_path_from_arg(_arg(args, "output_dir"), DEFAULT_LOGIN_OUTPUT_DIR),
+            jobs_dir=_path_from_arg(_arg(args, "jobs_dir"), DEFAULT_LOGIN_JOBS_DIR),
+            allow_mumu_context=False,
+            explicit_server_id=_intval(_arg(args, "server_id"), 0) or None,
+            probe_range=not bool(_arg(args, "no_probe", False)),
+            max_probe=max(1, _intval(_arg(args, "max_probe"), 64)),
+            timeout=float(_arg(args, "sdk_timeout", 20) or 20),
+        )
+    except Exception as exc:
+        raise RuntimeError(f"账号登录材料刷新失败：{_redact_error(exc)}") from exc
+
+    if not isinstance(result, dict) or not result.get("ok"):
+        error = result.get("error") if isinstance(result, dict) else "返回结构异常"
+        raise RuntimeError(f"账号登录材料刷新失败：{_redact_error(error)}")
+    raw_path = result.get("loginMaterialPath")
+    if not raw_path:
+        raise RuntimeError("账号登录材料刷新成功但未返回登录 JSON 路径")
+    path = _path_from_arg(raw_path, ROOT)
+    if not path.is_file():
+        raise RuntimeError(f"刷新后的登录材料文件不存在：{path}")
+    _LOGIN_PATH_CACHE[key] = path
+    return path
+
+
+def add_login_source_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Add the shared account/login-json source and refresh override arguments.
+
+    The helper is idempotent and tolerates callers that already added ``--login-json``
+    (the batch collector does this). Source exclusivity is enforced by argparse and
+    rechecked by :func:`resolve_login_json` for programmatic callers.
+    """
+    if getattr(parser, "_xddq_login_source_group", None) is not None:
+        return parser
+
+    login_action = parser._option_string_actions.get("--login-json")
+    if login_action is None:
+        source_group = parser.add_mutually_exclusive_group(required=True)
+        source_group.add_argument("--login-json", default="", help="已有本机登录材料 JSON")
+    else:
+        login_action.required = False
+        login_action.default = ""
+        source_group = parser.add_mutually_exclusive_group(required=True)
+        source_group._group_actions.append(login_action)
+
+    account_action = parser._option_string_actions.get("--account-id")
+    if account_action is None:
+        source_group.add_argument("--account-id", default="", help="私密账号池中的账号 ID（推荐）")
+    else:
+        account_action.required = False
+        source_group._group_actions.append(account_action)
+
+    def add_option(*flags: str, **kwargs: Any) -> None:
+        if not any(flag in parser._option_string_actions for flag in flags):
+            parser.add_argument(*flags, **kwargs)
+
+    add_option("--accounts-file", default=str(DEFAULT_ACCOUNTS_FILE))
+    add_option("--private-csv", default=str(DEFAULT_PRIVATE_CSV))
+    add_option("--context-json", "--context-path", dest="context_json", default=str(DEFAULT_CONTEXT_JSON))
+    add_option(
+        "--device-profiles-json",
+        "--device-profiles-path",
+        dest="device_profiles_json",
+        default=str(DEFAULT_DEVICE_PROFILES_JSON),
+    )
+    add_option("--output-dir", default=str(DEFAULT_LOGIN_OUTPUT_DIR))
+    add_option("--jobs-dir", default=str(DEFAULT_LOGIN_JOBS_DIR))
+    add_option("--server-id", type=int, default=0, help="优先尝试的具体区服 ID")
+    add_option("--max-probe", type=int, default=64)
+    add_option(
+        "--no-probe",
+        "--no-probe-range",
+        dest="no_probe",
+        action="store_true",
+        default=False,
+        help="不遍历账号配置的服段",
+    )
+    add_option("--sdk-timeout", type=float, default=20, help="账号/渠道 SDK 刷新超时秒数")
+    setattr(parser, "_xddq_login_source_group", source_group)
+    return parser
 
 
 def _intval(v: Any, default: int = 0) -> int:
@@ -322,12 +520,13 @@ def decode_all_join_server(buf: bytes) -> Dict[str, Any]:
 
 
 async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
-    login = base.load_login_material(pathlib.Path(args.login_json))
+    login_path = resolve_login_json(args)
+    login = base.load_login_material(login_path)
     player_id = int(args.login_player_id or login["playerId"])
-    token = str(args.token or login["token"])
+    token = str(login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
     raw_frames: List[Dict[str, Any]] = []
-    print(f"[1/6] 登录材料 OK：playerId={player_id}, ws={ws_url}, token=<redacted len={len(token)}>")
+    print(f"[1/6] 登录材料 OK：path={login_path}, playerId={player_id}, ws={ws_url}")
     ws = await base.websockets.connect(ws_url, max_size=None, ping_interval=None, close_timeout=2)
     await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
     msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
@@ -759,10 +958,9 @@ async def run(args: argparse.Namespace) -> int:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="直连 WSS 获取九幽争霸妖盟列表")
-    p.add_argument("--login-json", default=str(DEFAULT_LOGIN_JSON))
+    add_login_source_arguments(p)
     p.add_argument("--ws-url", default="")
     p.add_argument("--login-player-id", type=int, default=0)
-    p.add_argument("--token", default="", help="可选；默认从 login-json 读取，不建议在命令行明文传")
     p.add_argument("--language", default="zh_cn")
     p.add_argument("--login-timeout", type=float, default=10)
     p.add_argument("--timeout", type=float, default=15)
@@ -789,7 +987,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as e:
-        print(f"[EXCEPTION] {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"[EXCEPTION] {type(e).__name__}: {_redact_error(e)}", file=sys.stderr)
         return 1
 
 
