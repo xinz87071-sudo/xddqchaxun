@@ -114,6 +114,37 @@ export interface AdminSiteStats {
   generatedAt: string
 }
 
+export type AdminUserBaseRole = 'admin' | 'user'
+export type AdminUserStatusFilter = 'all' | 'active' | 'disabled'
+
+export interface AdminUserListItem {
+  id: number
+  username: string
+  baseRole: AdminUserBaseRole
+  effectiveRole: UserRole
+  gameRoleId: string
+  gameRoleName: string
+  allianceId: number
+  allianceName: string
+  regionId: number
+  regionName: string
+  unionId: string
+  disabled: boolean
+  createdAt: string
+  updatedAt: string
+  membershipActive: boolean
+  membershipExpiresAt: string | null
+  activeSessionCount: number
+  lastSessionAt: string | null
+}
+
+export interface AdminUserListResponse {
+  rows: AdminUserListItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
 export interface LoginResponse {
   ok: boolean
   user: LoginUser

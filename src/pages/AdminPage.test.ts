@@ -31,4 +31,12 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain('会员用户')
     expect(adminPageSource).toContain('有效会话')
   })
+
+  it('renders only the management panel selected in the full-height sidebar', () => {
+    expect(adminPageSource).toContain('activeSection')
+    expect(adminPageSource).toContain("activeSection === 'admin-users'")
+    expect(adminPageSource).toContain("activeSection === 'admin-memberships'")
+    expect(adminPageSource).toContain("activeSection === 'admin-collection'")
+    expect(adminPageSource).toContain('onSelect={setActiveSection}')
+  })
 })

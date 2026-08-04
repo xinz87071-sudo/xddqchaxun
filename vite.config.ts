@@ -3004,6 +3004,62 @@ function apiProxyPlugin(): Plugin {
             return sendJson(res, 200, siteAuth.adminSiteStats(localUser))
           }
 
+          if (pathname === '/api/admin/users' && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              res.setHeader('Cache-Control', 'no-store')
+              return sendJson(res, 200, siteAuth.listAdminUsers(localUser, {
+                search: requestUrl.searchParams.get('search'),
+                role: requestUrl.searchParams.get('role'),
+                status: requestUrl.searchParams.get('status'),
+                page: requestUrl.searchParams.get('page'),
+                pageSize: requestUrl.searchParams.get('pageSize'),
+              }))
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          const adminUserStatusMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/status$/)
+          if (adminUserStatusMatch && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              const input = parseJsonBody(body)
+              const targetUserId = Number(adminUserStatusMatch[1])
+              const result = siteAuth.setAdminUserDisabled(localUser, targetUserId, input.disabled)
+              auditRequest(req, 'admin_user_status_changed', true, {
+                targetUserId,
+                disabled: result.user.disabled,
+                revokedSessions: result.revokedSessions,
+              }, localUser)
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          const adminUserRevokeMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/revoke-sessions$/)
+          if (adminUserRevokeMatch && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              const targetUserId = Number(adminUserRevokeMatch[1])
+              const result = siteAuth.forceLogoutAdminUser(localUser, targetUserId)
+              auditRequest(req, 'admin_user_sessions_revoked', true, {
+                targetUserId,
+                revokedSessions: result.revokedSessions,
+              }, localUser)
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
           if (pathname === '/api/user/logout' && req.method === 'POST') {
             siteAuth.logout(sessionToken)
             res.setHeader('Set-Cookie', expiredSessionCookie(SECURITY_CONFIG.secureCookies))

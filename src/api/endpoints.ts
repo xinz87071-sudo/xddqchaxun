@@ -2,6 +2,8 @@ import { api } from './client'
 import type {
   AlliancesStats,
   AdminSiteStats,
+  AdminUserListResponse,
+  AdminUserStatusFilter,
   AllianceTopRow,
   AllianceMembershipRow,
   AllianceTagAdminResponse,
@@ -25,6 +27,33 @@ import type {
 
 export async function fetchAdminSiteStats() {
   const { data } = await api.get<AdminSiteStats>('/admin/site-stats')
+  return data
+}
+
+export async function fetchAdminUsers(input: {
+  search?: string
+  role?: 'all' | 'admin' | 'member' | 'user'
+  status?: AdminUserStatusFilter
+  page?: number
+  pageSize?: number
+} = {}) {
+  const { data } = await api.get<AdminUserListResponse>('/admin/users', { params: input })
+  return data
+}
+
+export async function setAdminUserDisabled(userId: number, disabled: boolean) {
+  const { data } = await api.post<{
+    ok: boolean
+    user: AdminUserListResponse['rows'][number]
+    revokedSessions: number
+  }>(`/admin/users/${userId}/status`, { disabled })
+  return data
+}
+
+export async function forceLogoutAdminUser(userId: number) {
+  const { data } = await api.post<{ ok: boolean; userId: number; revokedSessions: number }>(
+    `/admin/users/${userId}/revoke-sessions`,
+  )
   return data
 }
 

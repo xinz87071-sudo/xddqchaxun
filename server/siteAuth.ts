@@ -63,6 +63,67 @@ export interface AdminSiteStats {
   generatedAt: string
 }
 
+export type AdminUserBaseRole = 'admin' | 'user'
+export type AdminUserStatusFilter = 'all' | 'active' | 'disabled'
+
+/**
+ * Safe account projection for the administrator account list.
+ * Authentication secrets and session credentials are intentionally absent.
+ */
+export interface AdminUserListItem {
+  id: number
+  username: string
+  baseRole: AdminUserBaseRole
+  effectiveRole: SiteRole
+  roleName: string
+  roleId: string
+  gameRoleId: string
+  gameRoleName: string
+  allianceId: number
+  allianceName: string
+  regionId: number
+  regionName: string
+  unionId: string
+  disabled: boolean
+  createdAt: string
+  updatedAt: string
+  membershipActive: boolean
+  membershipExpiresAt: string | null
+  activeSessions: number
+  latestSessionAt: string | null
+  activeSessionCount: number
+  lastSessionAt: string | null
+}
+
+export interface AdminUserListSummary {
+  total: number
+  active: number
+  disabled: number
+  admins: number
+  members: number
+  users: number
+}
+
+export interface AdminUserListOptions {
+  page?: unknown
+  pageSize?: unknown
+  search?: unknown
+  role?: unknown
+  baseRole?: unknown
+  effectiveRole?: unknown
+  status?: unknown
+  disabled?: unknown
+}
+
+export interface AdminUserListResponse {
+  rows: AdminUserListItem[]
+  total: number
+  page: number
+  pageSize: number
+  totalPages: number
+  summary: AdminUserListSummary
+}
+
 interface UserRow {
   id: number
   username: string
@@ -76,6 +137,8 @@ interface UserRow {
   region_name: string
   union_id: string
   disabled: number
+  created_at: string
+  updated_at: string
 }
 
 interface MembershipRow {
@@ -396,6 +459,82 @@ export class SiteAuthService {
     return this.authDb.prepare('select * from site_users where id = ?').get(id) as UserRow | undefined
   }
 
+  private assertAdmin(admin: SiteUser) {
+    if (!admin || admin.role !== 'admin') {
+      throw new SiteAuthError('admin_required', 403, '需要管理员权限')
+    }
+    const row = this.userById(admin.id)
+    if (!row || row.base_role !== 'admin' || row.disabled) {
+      throw new SiteAuthError('admin_required', 403, '需要管理员权限')
+    }
+    return row
+  }
+
+  private parseAdminUserId(value: unknown) {
+    const text = typeof value === 'number' && Number.isSafeInteger(value)
+      ? String(value)
+      : cleanText(value)
+    if (!/^\d+$/.test(text)) {
+      throw new SiteAuthError('invalid_user_id', 400, '账号 ID 无效')
+    }
+    const id = Number(text)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new SiteAuthError('invalid_user_id', 400, '账号 ID 无效')
+    }
+    return id
+  }
+
+  private parseAdminListInteger(value: unknown, fallback: number, min: number, max: number, code: string) {
+    if (value === undefined || value === null || value === '') return fallback
+    const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : cleanText(value)
+    if (!/^\d+$/.test(text)) {
+      throw new SiteAuthError(code, 400, '分页参数无效')
+    }
+    const number = Number(text)
+    if (!Number.isSafeInteger(number) || number < min || number > max) {
+      throw new SiteAuthError(code, 400, '分页参数无效')
+    }
+    return number
+  }
+
+  private adminUserListItem(row: UserRow): AdminUserListItem {
+    const publicUser = this.publicUser(row)
+    // publicUser may persist a newly observed game role name; read the row again
+    // so updatedAt and the returned name describe the same state.
+    const syncedRow = this.userById(row.id) || row
+    const sessionSummary = this.authDb.prepare(`
+      select
+        sum(case when expires_at > ? then 1 else 0 end) as count,
+        max(created_at) as last_created_at
+      from site_sessions
+      where user_id = ?
+    `).get(nowIso(), row.id) as { count: number | null; last_created_at: string | null }
+    return {
+      id: syncedRow.id,
+      username: syncedRow.username,
+      baseRole: syncedRow.base_role,
+      effectiveRole: publicUser.role,
+      roleName: publicUser.role_name,
+      roleId: syncedRow.game_role_id,
+      gameRoleId: syncedRow.game_role_id,
+      gameRoleName: publicUser.role_name,
+      allianceId: syncedRow.alliance_id,
+      allianceName: syncedRow.alliance_name,
+      regionId: syncedRow.region_id,
+      regionName: syncedRow.region_name,
+      unionId: syncedRow.union_id,
+      disabled: Boolean(syncedRow.disabled),
+      createdAt: syncedRow.created_at,
+      updatedAt: syncedRow.updated_at,
+      membershipActive: syncedRow.base_role === 'admin' ? false : publicUser.flagship_active,
+      membershipExpiresAt: publicUser.flagship_expires_at,
+      activeSessions: Number(sessionSummary.count || 0),
+      latestSessionAt: sessionSummary.last_created_at || null,
+      activeSessionCount: Number(sessionSummary.count || 0),
+      lastSessionAt: sessionSummary.last_created_at || null,
+    }
+  }
+
   private issueSession(userId: number) {
     const token = randomBytes(32).toString('base64url')
     const createdAt = nowIso()
@@ -607,6 +746,159 @@ export class SiteAuthService {
       activeSessions: Number(activeSessions.count || 0),
       generatedAt: date.toISOString(),
     }
+  }
+
+  listAdminUsers(admin: SiteUser, options: AdminUserListOptions = {}): AdminUserListResponse {
+    this.assertAdmin(admin)
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new SiteAuthError('invalid_user_options', 400, '账号列表参数无效')
+    }
+    const page = this.parseAdminListInteger(options.page, 1, 1, 10_000, 'invalid_page')
+    const pageSize = this.parseAdminListInteger(options.pageSize, 20, 1, 100, 'invalid_page_size')
+    if (options.search !== undefined && options.search !== null && typeof options.search !== 'string') {
+      throw new SiteAuthError('invalid_user_search', 400, '搜索条件无效')
+    }
+    const search = cleanText(options.search)
+    if (search.length > 100 || hasControlCharacter(search)) {
+      throw new SiteAuthError('invalid_user_search', 400, '搜索条件无效')
+    }
+
+    const roleValue = options.role === undefined || options.role === null || options.role === ''
+      ? 'all'
+      : cleanText(options.role).toLowerCase()
+    if (!['all', 'admin', 'member', 'user'].includes(roleValue)) {
+      throw new SiteAuthError('invalid_user_role_filter', 400, '角色筛选条件无效')
+    }
+
+    const baseRoleValue = options.baseRole === undefined || options.baseRole === null || options.baseRole === ''
+      ? 'all'
+      : cleanText(options.baseRole).toLowerCase()
+    if (!['all', 'admin', 'user'].includes(baseRoleValue)) {
+      throw new SiteAuthError('invalid_user_base_role_filter', 400, '基础角色筛选条件无效')
+    }
+    const effectiveRoleValue = options.effectiveRole === undefined
+      || options.effectiveRole === null || options.effectiveRole === ''
+      ? 'all'
+      : cleanText(options.effectiveRole).toLowerCase()
+    if (!['all', 'admin', 'member', 'user'].includes(effectiveRoleValue)) {
+      throw new SiteAuthError('invalid_user_role_filter', 400, '角色筛选条件无效')
+    }
+
+    let statusValue = options.status === undefined || options.status === null || options.status === ''
+      ? 'all'
+      : cleanText(options.status).toLowerCase()
+    if (!['all', 'active', 'disabled'].includes(statusValue)) {
+      throw new SiteAuthError('invalid_user_status_filter', 400, '账号状态筛选条件无效')
+    }
+    if (options.disabled !== undefined && options.disabled !== null && options.disabled !== '') {
+      if (typeof options.disabled === 'boolean') {
+        statusValue = options.disabled ? 'disabled' : 'active'
+      } else {
+        const disabled = cleanText(options.disabled).toLowerCase()
+        if (disabled === 'true' || disabled === '1') statusValue = 'disabled'
+        else if (disabled === 'false' || disabled === '0') statusValue = 'active'
+        else if (disabled === 'all') statusValue = 'all'
+        else throw new SiteAuthError('invalid_user_status_filter', 400, '账号状态筛选条件无效')
+      }
+    }
+
+    const searchValue = search.toLocaleLowerCase()
+    const rows = this.authDb.prepare(`
+      select * from site_users order by id asc
+    `).all() as unknown as UserRow[]
+    const projected = rows.map((row) => this.adminUserListItem(row))
+    const summary: AdminUserListSummary = {
+      total: projected.length,
+      active: projected.filter((row) => !row.disabled).length,
+      disabled: projected.filter((row) => row.disabled).length,
+      admins: projected.filter((row) => row.baseRole === 'admin').length,
+      members: projected.filter((row) => row.effectiveRole === 'member').length,
+      users: projected.filter((row) => row.effectiveRole === 'user').length,
+    }
+    const filtered = projected
+      .filter((row) => {
+        if (roleValue !== 'all' && row.effectiveRole !== roleValue) return false
+        if (baseRoleValue !== 'all' && row.baseRole !== baseRoleValue) return false
+        if (effectiveRoleValue !== 'all' && row.effectiveRole !== effectiveRoleValue) return false
+        if (statusValue === 'active' && row.disabled) return false
+        if (statusValue === 'disabled' && !row.disabled) return false
+        if (!searchValue) return true
+        const haystack = [
+          row.username,
+          row.gameRoleId,
+          row.gameRoleName,
+          row.allianceName,
+          row.regionName,
+          row.unionId,
+          row.regionId,
+          row.allianceId,
+        ].join(' ').toLocaleLowerCase()
+        return haystack.includes(searchValue)
+      })
+    const offset = (page - 1) * pageSize
+    return {
+      rows: filtered.slice(offset, offset + pageSize),
+      total: filtered.length,
+      page,
+      pageSize,
+      totalPages: Math.ceil(filtered.length / pageSize),
+      summary,
+    }
+  }
+
+  setAdminUserDisabled(admin: SiteUser, userIdValue: unknown, disabledValue: unknown) {
+    this.assertAdmin(admin)
+    const userId = this.parseAdminUserId(userIdValue)
+    if (typeof disabledValue !== 'boolean') {
+      throw new SiteAuthError('invalid_account_status', 400, '账号状态无效')
+    }
+    const target = this.userById(userId)
+    if (!target) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+    if (target.base_role === 'admin') {
+      throw new SiteAuthError('admin_account_protected', 403, '不能操作管理员账号')
+    }
+    this.authDb.prepare(`
+      update site_users set disabled = ?, updated_at = ? where id = ?
+    `).run(disabledValue ? 1 : 0, nowIso(), userId)
+    let revokedSessions = 0
+    if (disabledValue) {
+      const result = this.authDb.prepare('delete from site_sessions where user_id = ?').run(userId)
+      revokedSessions = Number(result.changes || 0)
+    }
+    const updated = this.userById(userId)
+    if (!updated) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+    return {
+      user: this.adminUserListItem(updated),
+      revokedSessions,
+    }
+  }
+
+  disableUser(admin: SiteUser, userIdValue: unknown) {
+    return this.setAdminUserDisabled(admin, userIdValue, true)
+  }
+
+  enableUser(admin: SiteUser, userIdValue: unknown) {
+    return this.setAdminUserDisabled(admin, userIdValue, false)
+  }
+
+  forceLogoutAdminUser(admin: SiteUser, userIdValue: unknown) {
+    this.assertAdmin(admin)
+    const userId = this.parseAdminUserId(userIdValue)
+    const target = this.userById(userId)
+    if (!target) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+    if (target.base_role === 'admin') {
+      throw new SiteAuthError('admin_account_protected', 403, '不能操作管理员账号')
+    }
+    const result = this.authDb.prepare('delete from site_sessions where user_id = ?').run(userId)
+    const revokedSessions = Number(result.changes || 0)
+    return {
+      userId,
+      revokedSessions,
+    }
+  }
+
+  forceLogoutUser(admin: SiteUser, userIdValue: unknown) {
+    return this.forceLogoutAdminUser(admin, userIdValue)
   }
 
   membershipMap() {

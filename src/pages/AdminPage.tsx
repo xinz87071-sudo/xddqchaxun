@@ -5,6 +5,8 @@ import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminGuildAccountPanel } from '../components/AdminGuildAccountPanel'
+import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
+import { AdminUserPanel } from '../components/AdminUserPanel'
 import { fetchAdminSiteStats } from '../api/endpoints'
 import type { AdminSiteStats } from '../api/types'
 import {
@@ -33,6 +35,7 @@ import { formatDate, formatNumber } from '../utils/format'
 
 export function AdminPage() {
   const { user, loading } = useAuth()
+  const [activeSection, setActiveSection] = useState<AdminSectionId>('admin-overview')
   const [coverage, setCoverage] = useState<CrossCoverage | null>(null)
   const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
   const [dailyUpdateStatus, setDailyUpdateStatus] = useState<AdminDailyUpdateStatus | null>(null)
@@ -51,17 +54,13 @@ export function AdminPage() {
 
   const isAdmin = user?.role === 'admin'
 
-  const refreshAdminData = useCallback(async () => {
-    const [coverageData, accountRows, dailyStatus, stats] = await Promise.all([
+  const refreshCollectionData = useCallback(async () => {
+    const [coverageData, accountRows] = await Promise.all([
       fetchLocalCrossCoverage(),
       fetchCrossAccounts(),
-      fetchAdminDailyUpdateStatus(),
-      fetchAdminSiteStats(),
     ])
     setCoverage(coverageData)
     setAccounts(accountRows)
-    setDailyUpdateStatus(dailyStatus)
-    setSiteStats(stats)
   }, [])
 
   const refreshDailyUpdateStatus = useCallback(async () => {
@@ -74,19 +73,26 @@ export function AdminPage() {
 
   useEffect(() => {
     if (!isAdmin) return
-    void refreshAdminData().catch((e: unknown) => {
+    const request = activeSection === 'admin-overview'
+      ? refreshSiteStats()
+      : activeSection === 'admin-daily-updates'
+        ? refreshDailyUpdateStatus()
+        : activeSection === 'admin-collection'
+          ? refreshCollectionData()
+          : Promise.resolve()
+    void request.catch((e: unknown) => {
       setError(e instanceof Error ? e.message : '加载管理员数据失败')
     })
-  }, [isAdmin, refreshAdminData])
+  }, [activeSection, isAdmin, refreshCollectionData, refreshDailyUpdateStatus, refreshSiteStats])
 
   useEffect(() => {
     if (!isAdmin) return
     const timer = window.setInterval(() => {
-      void refreshDailyUpdateStatus().catch(() => undefined)
-      void refreshSiteStats().catch(() => undefined)
+      if (activeSection === 'admin-overview') void refreshSiteStats().catch(() => undefined)
+      if (activeSection === 'admin-daily-updates') void refreshDailyUpdateStatus().catch(() => undefined)
     }, 30_000)
     return () => window.clearInterval(timer)
-  }, [isAdmin, refreshDailyUpdateStatus, refreshSiteStats])
+  }, [activeSection, isAdmin, refreshDailyUpdateStatus, refreshSiteStats])
 
   useEffect(() => {
     if (!activeRatingJobId) return
@@ -105,7 +111,7 @@ export function AdminPage() {
         } else {
           setError(`成员评级更新结束：成功 ${job.success}，失败 ${job.failed}，跳过 ${job.skipped}。`)
         }
-        await refreshAdminData()
+        await refreshCollectionData()
       } catch (e) {
         if (!cancelled) {
           setActiveRatingJobId(null)
@@ -120,7 +126,7 @@ export function AdminPage() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [activeRatingJobId, refreshAdminData])
+  }, [activeRatingJobId, refreshCollectionData])
 
   useEffect(() => {
     if (!activeFullUnionJobId) return
@@ -139,7 +145,7 @@ export function AdminPage() {
         } else {
           setError(job.message)
         }
-        await refreshAdminData()
+        await refreshCollectionData()
       } catch (e) {
         if (!cancelled) {
           setActiveFullUnionJobId(null)
@@ -154,7 +160,7 @@ export function AdminPage() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [activeFullUnionJobId, refreshAdminData])
+  }, [activeFullUnionJobId, refreshCollectionData])
 
   useEffect(() => {
     if (!activeFullMemberJobId) return
@@ -173,7 +179,7 @@ export function AdminPage() {
         } else {
           setError(job.message)
         }
-        await refreshAdminData()
+        await refreshCollectionData()
       } catch (e) {
         if (!cancelled) {
           setActiveFullMemberJobId(null)
@@ -188,7 +194,7 @@ export function AdminPage() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [activeFullMemberJobId, refreshAdminData])
+  }, [activeFullMemberJobId, refreshCollectionData])
 
   const regionOrderById = useMemo(() => {
     const map = new Map<number, number>()
@@ -317,13 +323,22 @@ export function AdminPage() {
   }
 
   return (
-    <div>
-      <h1 className="page-title">管理员板块</h1>
+    <div className="admin-workspace">
+      <AdminSidebar activeSection={activeSection} onSelect={setActiveSection} />
+      <div className="admin-workspace-main">
+      <header className="admin-workspace-hero">
+        <div>
+          <span>WENDINGTAI ADMIN</span>
+          <h1 className="page-title">管理工作台</h1>
+          <p>站点运营与数据维护</p>
+        </div>
+        <strong>{user.role_name}</strong>
+      </header>
 
       {error && <p className="error">{error}</p>}
       {ok && <p className="hint">{ok}</p>}
 
-      <section className="section admin-site-overview">
+      {activeSection === 'admin-overview' && <section className="section admin-site-overview">
         <div className="toolbar admin-site-overview__header">
           <div>
             <h2>站点运营概览</h2>
@@ -349,19 +364,32 @@ export function AdminPage() {
           <AdminStat label="会员用户" value={siteStats ? formatNumber(siteStats.memberUsers) : '—'} />
           <AdminStat label="有效会话" value={siteStats ? formatNumber(siteStats.activeSessions) : '—'} />
         </div>
-      </section>
+      </section>}
 
-      <AdminMembershipPanel />
+      {activeSection === 'admin-users' && (
+        <AdminUserPanel />
+      )}
 
-      <AdminAllianceTagPanel />
+      {activeSection === 'admin-memberships' && (
+        <AdminMembershipPanel />
+      )}
 
-      <AdminGuildAccountPanel />
+      {activeSection === 'admin-alliance-tags' && (
+        <AdminAllianceTagPanel />
+      )}
 
+      {activeSection === 'admin-resources' && (
+        <AdminGuildAccountPanel />
+      )}
+
+      {activeSection === 'admin-daily-updates' && (
       <AdminDailyUpdatePanel
         status={dailyUpdateStatus}
         onRefresh={refreshDailyUpdateStatus}
       />
+      )}
 
+      {activeSection === 'admin-collection' && <div className="admin-collection-page">
       <section className="section">
         <div className="grid-stats">
           <AdminStat label="已知跨服" value={formatNumber(coverage?.summary.total ?? 0)} />
@@ -560,6 +588,8 @@ export function AdminPage() {
           </div>
         )}
       </section>
+      </div>}
+      </div>
     </div>
   )
 }

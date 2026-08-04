@@ -21,6 +21,8 @@ function fixture() {
       region_id integer, union_id text, total_power text, recorded_at text
     );
     insert into member_union_status values (410, '3112702255', '31127467764', '道友', null);
+    insert into member_union_status values (410, '3112702255', '31127467765', '二道友', null);
+    insert into member_union_status values (410, '3112702255', '31127467766', '三道友', null);
     insert into union_power_history values (410, '3112702255', '123456', '2026-08-01T12:00:00Z');
   `)
   history.close()
@@ -50,6 +52,16 @@ const alliance = {
   regionId: 410,
   regionName: '鹿蹄9-朝歌20',
   unionId: '3112702255',
+}
+
+function registerTestUser(service: SiteAuthService, username: string, gameRoleId = '31127467764', gameRoleName = '道友') {
+  return service.register({
+    username,
+    password: 'Password123',
+    gameRoleId,
+    gameRoleName,
+    alliance,
+  })
 }
 
 describe('site auth service', () => {
@@ -243,5 +255,120 @@ describe('site auth service', () => {
       activeSessions: 2,
     })
     expect(() => service.adminSiteStats(registered.user)).toThrowError(SiteAuthError)
+  })
+
+  it('requires an administrator before listing or changing user accounts', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, 'regular_user')
+
+    expect(() => service.listAdminUsers(registered.user)).toThrowError(SiteAuthError)
+    expect(() => service.disableUser(registered.user, registered.user.id)).toThrowError(SiteAuthError)
+    expect(() => service.forceLogoutUser(registered.user, registered.user.id)).toThrowError(SiteAuthError)
+  })
+
+  it('supports account search, role/status filters, pagination, and a secret-free projection', () => {
+    const service = fixture()
+    const first = registerTestUser(service, 'first_user')
+    const second = registerTestUser(service, 'second_user', '31127467765', '二道友')
+    const admin = service.login('admin_test', 'Admin123456').user
+    service.renewMembership(admin, alliance, { kind: 'week' })
+
+    const firstPage = service.listAdminUsers(admin, { page: 1, pageSize: 1 })
+    expect(firstPage).toMatchObject({ page: 1, pageSize: 1, total: 3 })
+    expect(firstPage.rows).toHaveLength(1)
+    expect(firstPage.rows[0]).toMatchObject({
+      username: 'admin_test',
+      baseRole: 'admin',
+      effectiveRole: 'admin',
+      membershipActive: false,
+      activeSessionCount: 1,
+    })
+
+    const secondPage = service.listAdminUsers(admin, { page: 2, pageSize: 1 })
+    expect(secondPage.rows[0]).toMatchObject({ id: first.user.id, username: 'first_user' })
+    expect(service.listAdminUsers(admin, { search: '二道友' }).rows).toMatchObject([
+      { id: second.user.id, gameRoleName: '二道友' },
+    ])
+    expect(service.listAdminUsers(admin, { role: 'member' }).rows.map((row) => row.username))
+      .toEqual(['first_user', 'second_user'])
+
+    service.disableUser(admin, second.user.id)
+    expect(service.listAdminUsers(admin, { status: 'disabled' }).rows).toMatchObject([
+      { id: second.user.id, disabled: true, activeSessionCount: 0 },
+    ])
+    for (const row of service.listAdminUsers(admin).rows) {
+      expect(row).not.toHaveProperty('password_hash')
+      expect(row).not.toHaveProperty('token')
+      expect(row).not.toHaveProperty('sessionToken')
+      expect(JSON.stringify(row)).not.toContain('scrypt$')
+    }
+  })
+
+  it('disables accounts and invalidates sessions until an administrator re-enables them', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, 'toggle_user')
+    const secondToken = service.login('toggle_user', 'Password123').token
+    const admin = service.login('admin_test', 'Admin123456').user
+
+    const disabled = service.disableUser(admin, registered.user.id)
+    expect(disabled.user).toMatchObject({ id: registered.user.id, disabled: true })
+    expect(disabled.revokedSessions).toBeGreaterThanOrEqual(2)
+    expect(service.authenticate(registered.token)).toBeNull()
+    expect(service.authenticate(secondToken)).toBeNull()
+    expect(() => service.login('toggle_user', 'Password123')).toThrowError(SiteAuthError)
+
+    const enabled = service.enableUser(admin, registered.user.id)
+    expect(enabled.user).toMatchObject({ id: registered.user.id, disabled: false })
+    const login = service.login('toggle_user', 'Password123')
+    expect(service.authenticate(login.token)?.username).toBe('toggle_user')
+  })
+
+  it('force-logs out a regular account without changing its disabled state', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, 'logout_user')
+    const secondToken = service.login('logout_user', 'Password123').token
+    const admin = service.login('admin_test', 'Admin123456').user
+
+    const result = service.forceLogoutUser(admin, registered.user.id)
+    expect(result).toMatchObject({ userId: registered.user.id })
+    expect(result.revokedSessions).toBeGreaterThanOrEqual(2)
+    expect(service.authenticate(registered.token)).toBeNull()
+    expect(service.authenticate(secondToken)).toBeNull()
+    expect(service.listAdminUsers(admin, { search: 'logout_user' }).rows[0]).toMatchObject({
+      disabled: false,
+      activeSessionCount: 0,
+    })
+  })
+
+  it('protects administrator accounts from disable, enable, and forced logout operations', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+
+    expect(() => service.disableUser(admin, admin.id)).toThrowError(SiteAuthError)
+    expect(() => service.enableUser(admin, admin.id)).toThrowError(SiteAuthError)
+    expect(() => service.forceLogoutUser(admin, admin.id)).toThrowError(SiteAuthError)
+    expect(service.login('admin_test', 'Admin123456').user.role).toBe('admin')
+  })
+
+  it('shows the latest synchronized role name in the administrator account list', () => {
+    const service = fixture()
+    registerTestUser(service, 'renamed_list_user')
+    const admin = service.login('admin_test', 'Admin123456').user
+    service.renewMembership(admin, alliance, { kind: 'week' })
+
+    const root = roots.at(-1)!
+    const history = new DatabaseSync(path.join(root, 'history.sqlite3'))
+    history.prepare(`
+      update member_union_status set player_name = ?
+      where region_id = ? and union_id = ? and player_id = ?
+    `).run('列表新名称', alliance.regionId, alliance.unionId, '31127467764')
+    history.close()
+
+    expect(service.listAdminUsers(admin, { search: 'renamed_list_user' }).rows[0]).toMatchObject({
+      gameRoleId: '31127467764',
+      gameRoleName: '列表新名称',
+      effectiveRole: 'member',
+      membershipActive: true,
+    })
   })
 })
