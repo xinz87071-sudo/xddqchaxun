@@ -82,6 +82,10 @@ interface MembershipRow {
   expires_at: string
 }
 
+interface CurrentAllianceMemberRow {
+  player_name: string | null
+}
+
 interface AllianceTagRow {
   region_id: number
   union_id: string
@@ -323,19 +327,31 @@ export class SiteAuthService {
     `).get(row.region_id, row.union_id) as { tag_name: string; tag_color: string } | undefined
   }
 
-  private isCurrentAllianceMember(row: UserRow) {
-    if (row.base_role === 'admin') return true
-    if (!this.historyDb) return false
+  private currentAllianceMember(row: UserRow): CurrentAllianceMemberRow | undefined {
+    if (!this.historyDb || !row.region_id || !row.union_id || !row.game_role_id) return undefined
     try {
-      return Boolean(this.historyDb.prepare(`
-        select 1 from member_union_status
-        where region_id = ? and union_id = ? and player_id = ? and player_name = ?
+      return this.historyDb.prepare(`
+        select player_name from member_union_status
+        where region_id = ? and union_id = ? and player_id = ?
           and departed_at is null
         limit 1
-      `).get(row.region_id, row.union_id, row.game_role_id, row.game_role_name))
+      `).get(row.region_id, row.union_id, row.game_role_id) as CurrentAllianceMemberRow | undefined
     } catch {
-      return false
+      return undefined
     }
+  }
+
+  private syncCurrentRoleName(row: UserRow, member: CurrentAllianceMemberRow | undefined) {
+    const currentName = cleanText(member?.player_name)
+    if (!currentName || currentName === row.game_role_name) return row.game_role_name
+    try {
+      this.authDb.prepare(`
+        update site_users set game_role_name = ?, updated_at = ? where id = ?
+      `).run(currentName, nowIso(), row.id)
+    } catch {
+      // Keep authentication available if legacy duplicate accounts prevent the profile sync.
+    }
+    return currentName
   }
 
   private latestAlliancePower(row: UserRow) {
@@ -354,14 +370,15 @@ export class SiteAuthService {
 
   private publicUser(row: UserRow): SiteUser {
     const membership = this.currentMembership(row)
+    const currentMember = row.base_role === 'admin' ? undefined : this.currentAllianceMember(row)
     const allianceTag = this.currentAllianceTag(row)
-    const active = row.base_role === 'admin' || Boolean(membership && this.isCurrentAllianceMember(row))
+    const active = row.base_role === 'admin' || Boolean(membership && currentMember)
     const role: SiteRole = row.base_role === 'admin' ? 'admin' : active ? 'member' : 'user'
     return {
       id: row.id,
       username: row.username,
       role,
-      role_name: row.game_role_name,
+      role_name: this.syncCurrentRoleName(row, currentMember),
       role_id: row.game_role_id,
       alliance_id: row.alliance_id,
       alliance_name: row.alliance_name,
@@ -577,7 +594,7 @@ export class SiteAuthService {
       select * from site_users where base_role = 'user' and disabled = 0
     `).all() as unknown as UserRow[]
     const memberUsers = userRows.reduce(
-      (count, row) => count + (this.currentMembership(row) && this.isCurrentAllianceMember(row) ? 1 : 0),
+      (count, row) => count + (this.currentMembership(row) && this.currentAllianceMember(row) ? 1 : 0),
       0,
     )
     return {

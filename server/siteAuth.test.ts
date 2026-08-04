@@ -107,6 +107,46 @@ describe('site auth service', () => {
     expect(new Date(second.expiresAt).getTime()).toBeGreaterThan(new Date(first.expiresAt).getTime())
   })
 
+  it('keeps membership active and syncs the stored role name after a player rename', () => {
+    const service = fixture()
+    const registered = service.register({
+      username: 'renamed_member',
+      password: 'Password123',
+      gameRoleId: '31127467764',
+      gameRoleName: '道友',
+      alliance,
+    })
+    const admin = service.login('admin_test', 'Admin123456').user
+    service.renewMembership(admin, alliance, { kind: 'week' })
+
+    const root = roots.at(-1)!
+    const history = new DatabaseSync(path.join(root, 'history.sqlite3'))
+    history.prepare(`
+      update member_union_status set player_name = ?
+      where region_id = ? and union_id = ? and player_id = ?
+    `).run('新道友', alliance.regionId, alliance.unionId, '31127467764')
+    history.close()
+
+    expect(service.authenticate(registered.token)).toMatchObject({
+      role: 'member',
+      role_name: '新道友',
+      flagship_active: true,
+    })
+
+    const departedHistory = new DatabaseSync(path.join(root, 'history.sqlite3'))
+    departedHistory.prepare(`
+      update member_union_status set departed_at = ?
+      where region_id = ? and union_id = ? and player_id = ?
+    `).run('2026-08-04T12:00:00Z', alliance.regionId, alliance.unionId, '31127467764')
+    departedHistory.close()
+
+    expect(service.authenticate(registered.token)).toMatchObject({
+      role: 'user',
+      role_name: '新道友',
+      flagship_active: false,
+    })
+  })
+
   it('lets only administrators set, update, and clear alliance tags', () => {
     const service = fixture()
     const registered = service.register({
