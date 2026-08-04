@@ -6,6 +6,7 @@ import type {
   PowerHistoryRow,
   SupremePrediction,
 } from '../api/types.ts'
+import type { RealmFilterKey } from '../utils/realm.ts'
 
 export interface LocalRawMember {
   idx_in_response?: number
@@ -282,6 +283,7 @@ export interface LocalRankingsResponse {
   trim: number
   allianceTags: LocalRankingAllianceTagOption[]
   selectedAllianceTag: string
+  selectedRealm: RealmFilterKey
 }
 
 export interface LocalCrossAllianceMember {

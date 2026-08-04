@@ -10,6 +10,12 @@ import type {
   LocalRankingSort,
 } from '../localData/types'
 import { formatAttrPercent } from '../utils/format'
+import {
+  MAJOR_REALMS,
+  parseRealmFilterKey,
+  REALM_FILTER_ALL,
+  type RealmFilterKey,
+} from '../utils/realm'
 
 const RANKING_TABS: Array<{ key: LocalRankingBoard; label: string }> = [
   { key: 'alliance_power', label: '妖盟战力榜' },
@@ -24,6 +30,7 @@ const RANKING_SORTS = new Set<LocalRankingSort>(['sum', 'buff', 'reduction'])
 const TRIM_OPTIONS = [0, 1, 2, 5]
 const ALL_ALLIANCE_TAGS = 'all'
 const NO_ALLIANCE_TAG = 'none'
+const RANKING_REALMS = MAJOR_REALMS.filter((realm) => realm.minLevel >= 156)
 
 function getBoard(value: string | null): LocalRankingBoard {
   return value && RANKING_BOARDS.has(value as LocalRankingBoard)
@@ -48,19 +55,32 @@ export function RankingsPage() {
   const requestedBoard = getBoard(searchParams.get('board'))
   const premiumAllowed = user?.role === 'member' || user?.role === 'admin'
   const board = premiumAllowed ? requestedBoard : 'alliance_power'
+  const memberBoard = board === 'leader_power' || board === 'leader_bonus'
   const sort = getSort(searchParams.get('sort'))
   const trim = getTrim(searchParams.get('trim'))
+  const requestedRealm = parseRealmFilterKey(searchParams.get('realm'))
+  const rankingRealmSelected = requestedRealm === REALM_FILTER_ALL
+    || RANKING_REALMS.some((option) => option.key === requestedRealm)
+  const realm = premiumAllowed && memberBoard && rankingRealmSelected
+    ? requestedRealm
+    : REALM_FILTER_ALL
+  const rawRealm = searchParams.get('realm')
+  const shouldNormalizeRealm = rawRealm != null
+    && rawRealm !== REALM_FILTER_ALL
+    && !RANKING_REALMS.some((option) => option.key === rawRealm)
   const requestedAllianceTag = searchParams.get('alliance') || ALL_ALLIANCE_TAGS
   const allianceTag = premiumAllowed ? requestedAllianceTag : ALL_ALLIANCE_TAGS
   const hasRestrictedRankingParams = requestedBoard !== 'alliance_power'
     || searchParams.has('alliance')
     || searchParams.has('sort')
     || searchParams.has('trim')
+    || searchParams.has('realm')
   const [data, setData] = useState<LocalRankingsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [retryKey, setRetryKey] = useState(0)
   const [allianceFiltersOpen, setAllianceFiltersOpen] = useState(false)
+  const [realmFiltersOpen, setRealmFiltersOpen] = useState(false)
 
   useEffect(() => {
     if (authLoading) return
@@ -70,7 +90,7 @@ export function RankingsPage() {
       setError(null)
       try {
         const response = await fetchLocalRankings(
-          { board, sort, trim, allianceTag },
+          { board, sort, trim, allianceTag, realm },
           { signal: controller.signal },
         )
         setData(response)
@@ -83,7 +103,7 @@ export function RankingsPage() {
       }
     })()
     return () => controller.abort()
-  }, [allianceTag, authLoading, board, sort, trim, retryKey])
+  }, [allianceTag, authLoading, board, realm, sort, trim, retryKey])
 
   useEffect(() => {
     if (authLoading || premiumAllowed || !hasRestrictedRankingParams) return
@@ -93,21 +113,36 @@ export function RankingsPage() {
       params.delete('sort')
       params.delete('trim')
       params.delete('alliance')
+      params.delete('realm')
       return params
     }, { replace: true })
   }, [authLoading, hasRestrictedRankingParams, premiumAllowed, setSearchParams])
+
+  useEffect(() => {
+    if (authLoading || !premiumAllowed || !shouldNormalizeRealm) return
+    setSearchParams((current) => {
+      const params = new URLSearchParams(current)
+      params.delete('realm')
+      return params
+    }, { replace: true })
+  }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeRealm])
 
   function updateParams(next: Partial<{
     board: LocalRankingBoard
     sort: LocalRankingSort
     trim: number
     allianceTag: string
+    realm: RealmFilterKey
   }>) {
     const params = new URLSearchParams(searchParams)
     if (next.board) params.set('board', next.board)
     if (next.sort) params.set('sort', next.sort)
     if (next.trim != null) params.set('trim', String(next.trim))
     if (next.allianceTag) params.set('alliance', next.allianceTag)
+    if (next.realm) {
+      if (next.realm === REALM_FILTER_ALL) params.delete('realm')
+      else params.set('realm', next.realm)
+    }
     setSearchParams(params, { replace: true })
   }
 
@@ -120,6 +155,9 @@ export function RankingsPage() {
     : allianceTag === NO_ALLIANCE_TAG
       ? '无联盟'
       : allianceTagOptions.find((option) => option.key === allianceTag)?.name || '全部'
+  const selectedRealmLabel = realm === REALM_FILTER_ALL
+    ? '全部'
+    : RANKING_REALMS.find((option) => option.key === realm)?.label || '全部'
 
   useEffect(() => {
     if (
@@ -161,67 +199,126 @@ export function RankingsPage() {
       </div>
 
       {premiumAllowed && <div className="ranking-controls" aria-label="排行榜筛选与计算方式">
-        <div className="ranking-alliance-filter">
-          <button
-            type="button"
-            className="distribution-filter-trigger"
-            aria-expanded={allianceFiltersOpen}
-            aria-controls="ranking-alliance-filters"
-            onClick={() => setAllianceFiltersOpen((open) => !open)}
-          >
-            <span aria-hidden="true">⌄</span>
-            按联盟筛选
-            <strong>{selectedAllianceTagLabel}</strong>
-          </button>
-          {allianceFiltersOpen && (
-            <div
-              id="ranking-alliance-filters"
-              className="distribution-filter-panel distribution-alliance-filter-panel ranking-alliance-filter-panel"
+        <div className="ranking-primary-filters">
+          <div className="ranking-alliance-filter">
+            <button
+              type="button"
+              className="distribution-filter-trigger"
+              aria-expanded={allianceFiltersOpen}
+              aria-controls="ranking-alliance-filters"
+              onClick={() => {
+                setAllianceFiltersOpen((open) => !open)
+                setRealmFiltersOpen(false)
+              }}
             >
-              <div className="distribution-alliance-tags" role="group" aria-label="排行榜联盟筛选">
-                <button
-                  type="button"
-                  className={allianceTag === ALL_ALLIANCE_TAGS ? 'selected' : ''}
-                  aria-pressed={allianceTag === ALL_ALLIANCE_TAGS}
-                  onClick={() => {
-                    updateParams({ allianceTag: ALL_ALLIANCE_TAGS })
-                    setAllianceFiltersOpen(false)
-                  }}
-                >
-                  全部联盟
-                </button>
-                <button
-                  type="button"
-                  className={allianceTag === NO_ALLIANCE_TAG ? 'selected' : ''}
-                  aria-pressed={allianceTag === NO_ALLIANCE_TAG}
-                  onClick={() => {
-                    updateParams({ allianceTag: NO_ALLIANCE_TAG })
-                    setAllianceFiltersOpen(false)
-                  }}
-                >
-                  无联盟
-                </button>
-                {allianceTagOptions.map((option) => (
+              <span aria-hidden="true">⌄</span>
+              按联盟筛选
+              <strong>{selectedAllianceTagLabel}</strong>
+            </button>
+            {allianceFiltersOpen && (
+              <div
+                id="ranking-alliance-filters"
+                className="distribution-filter-panel distribution-alliance-filter-panel ranking-alliance-filter-panel"
+              >
+                <div className="distribution-alliance-tags" role="group" aria-label="排行榜联盟筛选">
                   <button
-                    key={option.key}
                     type="button"
-                    className={allianceTag === option.key ? 'selected' : ''}
-                    style={{ '--tag-color': option.color } as CSSProperties}
-                    aria-pressed={allianceTag === option.key}
+                    className={allianceTag === ALL_ALLIANCE_TAGS ? 'selected' : ''}
+                    aria-pressed={allianceTag === ALL_ALLIANCE_TAGS}
                     onClick={() => {
-                      updateParams({ allianceTag: option.key })
+                      updateParams({ allianceTag: ALL_ALLIANCE_TAGS })
                       setAllianceFiltersOpen(false)
                     }}
                   >
-                    {option.name}
-                    <small>
-                      {option.minSid != null && option.maxSid != null
-                        ? `(${option.minSid}-${option.maxSid}山头 · ${option.count}盟)`
-                        : `(${option.count}盟)`}
-                    </small>
+                    全部联盟
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className={allianceTag === NO_ALLIANCE_TAG ? 'selected' : ''}
+                    aria-pressed={allianceTag === NO_ALLIANCE_TAG}
+                    onClick={() => {
+                      updateParams({ allianceTag: NO_ALLIANCE_TAG })
+                      setAllianceFiltersOpen(false)
+                    }}
+                  >
+                    无联盟
+                  </button>
+                  {allianceTagOptions.map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      className={allianceTag === option.key ? 'selected' : ''}
+                      style={{ '--tag-color': option.color } as CSSProperties}
+                      aria-pressed={allianceTag === option.key}
+                      onClick={() => {
+                        updateParams({ allianceTag: option.key })
+                        setAllianceFiltersOpen(false)
+                      }}
+                    >
+                      {option.name}
+                      <small>
+                        {option.minSid != null && option.maxSid != null
+                          ? `(${option.minSid}-${option.maxSid}山头 · ${option.count}盟)`
+                          : `(${option.count}盟)`}
+                      </small>
+                    </button>
+                  ))}
+                </div>
               </div>
+            )}
+          </div>
+
+          {memberBoard && (
+            <div className="ranking-realm-filter">
+              <button
+                type="button"
+                className="distribution-filter-trigger"
+                aria-expanded={realmFiltersOpen}
+                aria-controls="ranking-realm-filters"
+                onClick={() => {
+                  setRealmFiltersOpen((open) => !open)
+                  setAllianceFiltersOpen(false)
+                }}
+              >
+                <span aria-hidden="true">⌄</span>
+                按境界筛选
+                <strong>{selectedRealmLabel}</strong>
+              </button>
+              {realmFiltersOpen && (
+                <div
+                  id="ranking-realm-filters"
+                  className="distribution-filter-panel distribution-alliance-filter-panel ranking-realm-filter-panel"
+                >
+                  <div className="distribution-alliance-tags" role="group" aria-label="排行榜境界筛选">
+                    <button
+                      type="button"
+                      className={realm === REALM_FILTER_ALL ? 'selected' : ''}
+                      aria-pressed={realm === REALM_FILTER_ALL}
+                      onClick={() => {
+                        updateParams({ realm: REALM_FILTER_ALL })
+                        setRealmFiltersOpen(false)
+                      }}
+                    >
+                      全部境界
+                    </button>
+                    {RANKING_REALMS.map((option) => (
+                      <button
+                        key={option.key}
+                        type="button"
+                        className={realm === option.key ? 'selected' : ''}
+                        aria-pressed={realm === option.key}
+                        onClick={() => {
+                          updateParams({ realm: parseRealmFilterKey(option.key) })
+                          setRealmFiltersOpen(false)
+                        }}
+                      >
+                        {option.label}
+                        <small>Lv.{option.minLevel}-{option.maxLevel}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

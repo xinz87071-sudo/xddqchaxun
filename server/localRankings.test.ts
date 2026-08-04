@@ -157,6 +157,26 @@ describe('local rankings', () => {
     expect(powerRows.some((row) => 'playerName' in row && row.playerName === '已退成员')).toBe(false)
   })
 
+  it('filters individual boards by major realm before ranking and limiting', () => {
+    const dbPath = fixture()
+    const powerRows = queryLocalRankings(dbPath, {
+      board: 'leader_power',
+      limit: 1,
+      regionNames,
+      levelRange: { minLevel: 180, maxLevel: 320 },
+    })
+    const bonusRows = queryLocalRankings(dbPath, {
+      board: 'leader_bonus',
+      limit: 100,
+      regionNames,
+      levelRange: { minLevel: 180, maxLevel: 320 },
+    })
+
+    expect(powerRows).toHaveLength(1)
+    expect(powerRows[0]).toMatchObject({ playerName: '甲二', roleLevel: 200 })
+    expect(bonusRows.map((row) => 'roleLevel' in row && row.roleLevel)).toEqual([300, 200])
+  })
+
   it('uses the latest alliance name for every member-based board', () => {
     const dbPath = fixture()
     const db = new DatabaseSync(dbPath)

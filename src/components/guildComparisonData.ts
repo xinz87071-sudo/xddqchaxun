@@ -5,6 +5,16 @@ import { comparePower } from '../utils/format.ts'
 export const ALL_COMPARE_ALLIANCES = 'all'
 export const NO_COMPARE_ALLIANCE = 'none'
 
+/** 接口属性值为百分数乘十，图表统一显示为整数百分比。 */
+export function formatDistributionPercent(
+  value: number | string | null | undefined,
+): string {
+  if (value == null || value === '') return '—'
+  const raw = typeof value === 'number' ? value : Number(String(value).replace(/,/g, ''))
+  if (!Number.isFinite(raw)) return String(value)
+  return `${Math.round(raw / 10).toLocaleString('zh-CN')}%`
+}
+
 export interface GuildDistributionPoint {
   id: string
   guildName: string

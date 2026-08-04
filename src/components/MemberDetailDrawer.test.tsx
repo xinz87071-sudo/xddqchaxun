@@ -39,6 +39,7 @@ describe('MemberDetailDrawer', () => {
     expect(html).toContain('测试道友')
     expect(html).toContain('至尊')
     expect(html).toContain('LV 2,519')
+    expect(html).toContain('仙尊·后期')
     expect(html).toContain('1,140.7%')
     expect(html).toContain('505.7%')
     expect(html).toContain('aria-pressed="true"')

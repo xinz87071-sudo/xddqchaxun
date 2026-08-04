@@ -23,6 +23,7 @@ import type {
 import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
 import type { ExportScope } from './exportScope'
+import type { RealmFilterKey } from '../utils/realm'
 
 const LOCAL_DATA_CACHE_TTL_MS = 60_000
 const ownedCrossRegionsCache = new Map<string, {
@@ -117,6 +118,7 @@ export async function fetchLocalRankings(
     sort?: LocalRankingSort
     trim?: number
     allianceTag?: string
+    realm?: RealmFilterKey
   } = {},
   init?: Pick<RequestInit, 'signal'>,
 ) {
@@ -125,6 +127,7 @@ export async function fetchLocalRankings(
   if (options.sort) params.set('sort', options.sort)
   if (options.trim != null) params.set('trim', String(options.trim))
   if (options.allianceTag) params.set('alliance', options.allianceTag)
+  if (options.realm && options.realm !== 'all') params.set('realm', options.realm)
   const query = params.toString()
   return fetchJson<LocalRankingsResponse>(`/local-data/rankings${query ? `?${query}` : ''}`, init)
 }

@@ -21,6 +21,7 @@ import {
 } from 'recharts'
 import type { Member, MemberHistoryRow } from '../api/types'
 import { formatAttrPercent, formatDate, formatNumber, formatPower, rateLabel, rateTone } from '../utils/format'
+import { getRealmForLevel } from '../utils/realm'
 import { BrandLockup } from './Logo'
 import {
   buildMemberChartData,
@@ -65,6 +66,7 @@ export function MemberDetailDrawer({
   )
   const ratingTone = rateTone(member.rate)
   const lastUpdatedAt = chartData.at(-1)?.recordedAt
+  const currentRealm = getRealmForLevel(member.role_level)
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow
@@ -122,7 +124,12 @@ export function MemberDetailDrawer({
             <div className="member-detail-section__title"><span>当前战力</span></div>
             <div className="member-detail-power__row">
               <strong title={String(member.latest_power)}>{formatPower(member.latest_power)}</strong>
-              <span className="member-detail-level">LV {formatNumber(member.role_level)}</span>
+              <div className="member-detail-level-stack">
+                <span className="member-detail-level">LV {formatNumber(member.role_level)}</span>
+                <span className="member-detail-realm">
+                  {currentRealm?.displayName || '境界未知'}
+                </span>
+              </div>
             </div>
           </section>
 

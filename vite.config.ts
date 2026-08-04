@@ -76,6 +76,11 @@ import {
 } from './src/localData/ownedCrossRegions.ts'
 import { sortByCrossRegionId } from './src/localData/sort.ts'
 import {
+  getMajorRealmDefinition,
+  parseRealmFilterKey,
+  REALM_FILTER_ALL,
+} from './src/utils/realm.ts'
+import {
   buildFullUnionSnapshots,
   mergeFullUnionRegions,
 } from './src/localData/fullUnionPool.ts'
@@ -1938,6 +1943,12 @@ function localDataPlugin(): Plugin {
             const board = parseLocalRankingBoard(url.searchParams.get('board'))
             const sort = parseLocalRankingSort(url.searchParams.get('sort'))
             const trim = Math.max(0, Math.min(20, cleanNumber(url.searchParams.get('trim')) ?? 0))
+            const selectedRealm = board === 'leader_power' || board === 'leader_bonus'
+              ? parseRealmFilterKey(url.searchParams.get('realm'))
+              : REALM_FILTER_ALL
+            const realmDefinition = selectedRealm === REALM_FILTER_ALL
+              ? null
+              : getMajorRealmDefinition(selectedRealm)
             const access = resolveRankingAccess(
               authUser?.role,
               board,
@@ -2014,6 +2025,9 @@ function localDataPlugin(): Plugin {
               limit,
               regionNames,
               allianceFilter,
+              levelRange: realmDefinition
+                ? { minLevel: realmDefinition.minLevel, maxLevel: realmDefinition.maxLevel }
+                : undefined,
             })
             const rows = rankingRows.map((row) => {
               const tag = allianceTags.get(`${row.regionId}:${row.unionId}`)
@@ -2035,6 +2049,7 @@ function localDataPlugin(): Plugin {
               limit,
               sort,
               trim,
+              selectedRealm,
               allianceTags: [...tagCatalog.values()].sort(compareAllianceTagRanges),
               selectedAllianceTag,
             })

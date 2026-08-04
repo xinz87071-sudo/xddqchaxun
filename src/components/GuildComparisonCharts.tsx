@@ -11,10 +11,11 @@ import {
   ZAxis,
 } from 'recharts'
 import type { Member } from '../api/types'
-import { formatAttrPercent, formatNumber, formatPower, rateLabel } from '../utils/format'
+import { formatNumber, formatPower, rateLabel } from '../utils/format'
 import {
   buildBonusDistributionSeries,
   buildPowerDistributionSeries,
+  formatDistributionPercent,
   type GuildDistributionPoint,
 } from './guildComparisonData'
 
@@ -61,8 +62,8 @@ function DistributionTooltip({ active, payload, mode }: DistributionTooltipProps
       <span>等级 {formatNumber(point.level)} · {rateLabel(point.rate)}</span>
       {mode === 'bonus' ? (
         <>
-          <span>增伤 {formatAttrPercent(point.damageBuff)}</span>
-          <span>减伤 {formatAttrPercent(point.damageReduction)}</span>
+          <span>增伤 {formatDistributionPercent(point.damageBuff)}</span>
+          <span>减伤 {formatDistributionPercent(point.damageReduction)}</span>
         </>
       ) : null}
     </div>
@@ -208,7 +209,7 @@ export function GuildComparisonCharts({
                   tickLine={false}
                   axisLine={false}
                   fontSize={12}
-                  tickFormatter={formatAttrPercent}
+                  tickFormatter={formatDistributionPercent}
                 />
                 <YAxis
                   type="number"
@@ -225,7 +226,7 @@ export function GuildComparisonCharts({
                   tickLine={false}
                   axisLine={false}
                   fontSize={12}
-                  tickFormatter={formatAttrPercent}
+                  tickFormatter={formatDistributionPercent}
                 />
                 <ZAxis range={[42, 42]} />
                 <Tooltip cursor={{ stroke: 'var(--fg-tertiary)', strokeDasharray: '3 3' }} content={<DistributionTooltip mode="bonus" />} />

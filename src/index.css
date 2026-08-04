@@ -918,6 +918,28 @@ html[data-theme='light'] .membership-nav-button:hover {
   font-variant-numeric: tabular-nums;
 }
 
+@media (max-width: 640px) {
+  .home-data-summary {
+    display: grid;
+    grid-template-columns: max-content max-content;
+    justify-content: center;
+    gap: 0.3rem 0.65rem;
+  }
+
+  .home-data-summary span {
+    white-space: nowrap;
+  }
+
+  .home-data-summary__updated {
+    grid-column: 1 / -1;
+  }
+
+  .home-data-summary .home-data-summary__updated::before {
+    content: none;
+    margin: 0;
+  }
+}
+
 .feature-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1795,6 +1817,30 @@ table.data tr.clickable {
   margin: 0 0 1.1rem;
 }
 
+.ranking-primary-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.ranking-primary-filters > * {
+  min-width: 0;
+}
+
+.ranking-primary-filters .distribution-filter-trigger {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.ranking-primary-filters .distribution-filter-trigger strong {
+  margin-left: auto;
+}
+
+.ranking-primary-filters .distribution-filter-panel {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .ranking-control-row {
   display: flex;
   align-items: center;
@@ -2033,6 +2079,10 @@ table.data tr.clickable {
 
   .ranking-tabs button:last-child {
     grid-column: 1 / -1;
+  }
+
+  .ranking-primary-filters {
+    grid-template-columns: 1fr;
   }
 
   .ranking-control-row {
@@ -3996,8 +4046,14 @@ html[data-theme='light'] .guild-compare-backdrop {
   text-shadow: 0 5px 22px color-mix(in srgb, var(--gold) 15%, transparent);
 }
 
-.member-detail-level {
+.member-detail-level-stack {
+  display: grid;
   flex: 0 0 auto;
+  justify-items: end;
+  gap: 0.38rem;
+}
+
+.member-detail-level {
   padding: 0.25rem 0.55rem;
   color: #7ac2b4;
   border: 1px solid rgba(92, 180, 161, 0.25);
@@ -4006,6 +4062,13 @@ html[data-theme='light'] .guild-compare-backdrop {
   font-size: 0.86rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+.member-detail-realm {
+  color: color-mix(in srgb, var(--gold) 82%, var(--fg-secondary));
+  font-size: 0.82rem;
+  font-weight: 620;
+  white-space: nowrap;
 }
 
 .member-attribute-grid {
@@ -4216,6 +4279,10 @@ html[data-theme='light'] .member-attribute-card {
   .guild-stat:nth-child(3) {
     border-left: 0;
     border-top: 1px solid var(--border);
+  }
+
+  .guild-stat:nth-child(2) {
+    border-bottom: 1px solid var(--border);
   }
 }
 

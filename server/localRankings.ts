@@ -16,6 +16,10 @@ export interface LocalRankingQuery {
     mode: 'include' | 'exclude'
     keys: readonly string[]
   }
+  levelRange?: {
+    minLevel: number
+    maxLevel: number
+  }
 }
 
 export interface LocalCatalogStats {
@@ -82,6 +86,15 @@ function allianceFilter(query: LocalRankingQuery) {
     sql: `and (cast(region_id as text) || ':' || cast(union_id as text)) ${operator}
       (select value from json_each(?))`,
     params: [JSON.stringify(filter.keys)],
+  }
+}
+
+function memberLevelFilter(query: LocalRankingQuery) {
+  const range = query.levelRange
+  if (!range) return { sql: '', params: [] as number[] }
+  return {
+    sql: 'and cast(realm_id as integer) between ? and ?',
+    params: [Math.trunc(range.minLevel), Math.trunc(range.maxLevel)],
   }
 }
 
@@ -283,6 +296,7 @@ function queryAllianceLevel(db: DatabaseSync, query: LocalRankingQuery): LocalRa
 
 function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const filter = allianceFilter(query)
+  const levelFilter = memberLevelFilter(query)
   const rows = db.prepare(`
     with ${CURRENT_MEMBER_CTE}
     select region_id, union_id, player_id, player_name, union_name,
@@ -290,11 +304,12 @@ function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     from current_members
     where last_power is not null and last_power != ''
     ${filter.sql}
+    ${levelFilter.sql}
     order by length(replace(last_power, ',', '')) desc,
              replace(last_power, ',', '') desc,
              player_id asc
     limit ?
-  `).all(...filter.params, query.limit) as DatabaseRow[]
+  `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
   return rows.map((row) => ({
     board: 'leader_power',
     ...common(row, query),
@@ -307,6 +322,7 @@ function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRank
 
 function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const filter = allianceFilter(query)
+  const levelFilter = memberLevelFilter(query)
   const rows = db.prepare(`
     with ${CURRENT_MEMBER_CTE}
     select region_id, union_id, player_id, player_name, union_name,
@@ -316,9 +332,10 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     from current_members
     where damage_buff is not null and damage_reduction is not null
     ${filter.sql}
+    ${levelFilter.sql}
     order by bonus_sum desc, damage_buff desc, player_id asc
     limit ?
-  `).all(...filter.params, query.limit) as DatabaseRow[]
+  `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
   return rows.map((row) => ({
     board: 'leader_bonus',
     ...common(row, query),

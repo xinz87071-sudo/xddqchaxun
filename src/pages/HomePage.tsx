@@ -166,10 +166,9 @@ export function HomePage() {
 
       {localStatus && (
         <p className="home-data-summary anim-fade-up delay-3">
-          <span>已收录 <strong>{formatNumber(localStatus.catalog.allianceCount)}</strong> 妖盟</span>
-          <span>成员 <strong>{formatNumber(localStatus.catalog.memberCount)}</strong></span>
-          <span>跨服覆盖 <strong>{localStatus.coverage.covered}</strong></span>
-          <span>数据更新于 <strong>{formatDate(latestLocalAt, true)}</strong></span>
+          <span className="home-data-summary__catalog">已收录 <strong>{formatNumber(localStatus.catalog.allianceCount)}</strong> 妖盟</span>
+          <span className="home-data-summary__members">成员 <strong>{formatNumber(localStatus.catalog.memberCount)}</strong></span>
+          <span className="home-data-summary__updated">数据更新于 <strong>{formatDate(latestLocalAt, true)}</strong></span>
         </p>
       )}
 
