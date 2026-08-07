@@ -67,6 +67,7 @@ import {
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
   revokeJiuyouPublication,
+  resolveJiuyouServerRange,
   type JiuyouCaptureStore,
   type JiuyouHalf,
 } from './server/jiuyou.ts'
@@ -1635,16 +1636,6 @@ async function saveCrossRegionCredential(input: {
   return runtime
 }
 
-function parseJiuyouServerRange(value: unknown): { start: number | null; end: number | null } {
-  const match = cleanText(value).match(/(\d{6,})\D+(\d{6,})/)
-  if (!match) return { start: null, end: null }
-  const start = Number(match[1])
-  const end = Number(match[2])
-  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start
-    ? { start, end }
-    : { start: null, end: null }
-}
-
 async function saveJiuyouCredential(input: {
   account: string
   password: string
@@ -1671,13 +1662,16 @@ async function saveJiuyouCredential(input: {
   if (!Number.isSafeInteger(regionId) || regionId <= 0) {
     throw new Error('私密账号池中的账号缺少跨服归属')
   }
-  const range = parseJiuyouServerRange(matched.server_range)
   const region = regions.find((item) => item.id === regionId) || inferredRegion
   const regionStart = cleanNumber(region?.bid)
   const regionEnd = cleanNumber(region?.eid)
-  const serverStart = playerServerId ?? range.start ?? regionStart
-  const serverEnd = playerServerId ?? range.end ?? regionEnd
-  if (serverStart == null || serverEnd == null || serverEnd < serverStart) {
+  const serverRange = resolveJiuyouServerRange({
+    playerServerId,
+    configuredRange: cleanText(matched.server_range),
+    regionStart,
+    regionEnd,
+  })
+  if (!serverRange) {
     throw new Error('私密账号池中的账号缺少可用服段或角色记录')
   }
   return saveCrossRegionCredential({
@@ -1687,11 +1681,9 @@ async function saveJiuyouCredential(input: {
       || region?.display_name
       || region?.name
       || `跨服 ${regionId}`,
-    serverRange: playerServerId == null
-      ? cleanText(matched.server_range) || `${serverStart}-${serverEnd}`
-      : `${playerServerId}-${playerServerId}`,
-    serverStart,
-    serverEnd,
+    serverRange: `${serverRange.start}-${serverRange.end}`,
+    serverStart: serverRange.start,
+    serverEnd: serverRange.end,
     account: input.account,
     password: input.password,
     topN: cleanTopN(matched.top_n),
@@ -1734,12 +1726,15 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   if (!region) {
     throw new Error('该九幽账号所属跨服已不存在')
   }
-  const range = parseJiuyouServerRange(matched.server_range)
   const regionStart = cleanNumber(region.bid)
   const regionEnd = cleanNumber(region.eid)
-  const serverStart = playerServerId ?? range.start ?? regionStart
-  const serverEnd = playerServerId ?? range.end ?? regionEnd
-  if (serverStart == null || serverEnd == null || serverEnd < serverStart) {
+  const serverRange = resolveJiuyouServerRange({
+    playerServerId,
+    configuredRange: cleanText(matched.server_range),
+    regionStart,
+    regionEnd,
+  })
+  if (!serverRange) {
     throw new Error('该九幽账号缺少可用服段或角色记录')
   }
   const runtime = await saveCrossRegionCredential({
@@ -1749,11 +1744,9 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
       || region.display_name
       || region.name
       || `跨服 ${regionId}`,
-    serverRange: playerServerId == null
-      ? cleanText(matched.server_range) || `${serverStart}-${serverEnd}`
-      : `${playerServerId}-${playerServerId}`,
-    serverStart,
-    serverEnd,
+    serverRange: `${serverRange.start}-${serverRange.end}`,
+    serverStart: serverRange.start,
+    serverEnd: serverRange.end,
     account,
     password,
     topN: cleanTopN(matched.top_n),

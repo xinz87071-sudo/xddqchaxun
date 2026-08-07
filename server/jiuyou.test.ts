@@ -17,6 +17,7 @@ import {
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
   revokeJiuyouPublication,
+  resolveJiuyouServerRange,
   type JiuyouCapture,
 } from './jiuyou.ts'
 
@@ -885,6 +886,35 @@ describe('jiuyou account selector projection', () => {
       lastCaptureAt: null,
     })
     expect(JSON.stringify(rows)).not.toContain('secret-used')
+  })
+})
+
+describe('jiuyou capture server range', () => {
+  it('uses a verified player server before stored or region ranges', () => {
+    expect(resolveJiuyouServerRange({
+      playerServerId: 310558,
+      configuredRange: '310557-310559',
+      regionStart: 310557,
+      regionEnd: 310559,
+    })).toEqual({ start: 310558, end: 310558, source: 'player' })
+  })
+
+  it('rejects stale non-game server ids and falls back to the registered region', () => {
+    expect(resolveJiuyouServerRange({
+      playerServerId: null,
+      configuredRange: '3105569-3105600',
+      regionStart: 310557,
+      regionEnd: 310559,
+    })).toEqual({ start: 310557, end: 310559, source: 'region' })
+  })
+
+  it('constrains a broad configured range to the registered region', () => {
+    expect(resolveJiuyouServerRange({
+      playerServerId: null,
+      configuredRange: '310550-310560',
+      regionStart: 310557,
+      regionEnd: 310559,
+    })).toEqual({ start: 310557, end: 310559, source: 'configured' })
   })
 })
 

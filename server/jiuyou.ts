@@ -2,6 +2,56 @@ export type JiuyouHalf = 'upper' | 'lower'
 export type JiuyouTier = 'elite' | 'divine'
 export type JiuyouReviewStatus = 'pending_review' | 'confirmed'
 
+export interface JiuyouServerRange {
+  start: number
+  end: number
+  source: 'player' | 'configured' | 'region'
+}
+
+function isGameServerId(value: number | null | undefined): value is number {
+  return typeof value === 'number'
+    && Number.isSafeInteger(value)
+    && value >= 100_000
+    && value <= 999_999
+}
+
+function parseGameServerRange(value: string): { start: number; end: number } | null {
+  const match = value.trim().match(/(\d{6,})\D+(\d{6,})/)
+  if (!match) return null
+  const start = Number(match[1])
+  const end = Number(match[2])
+  return isGameServerId(start) && isGameServerId(end) && end >= start ? { start, end } : null
+}
+
+/**
+ * Prefer the account's verified player server.  Otherwise constrain a stored
+ * range to the maintained cross-server range so stale catalog values cannot
+ * make the SDK probe non-game server ids.
+ */
+export function resolveJiuyouServerRange(input: {
+  playerServerId: number | null
+  configuredRange: string
+  regionStart: number | null
+  regionEnd: number | null
+}): JiuyouServerRange | null {
+  if (isGameServerId(input.playerServerId)) {
+    return { start: input.playerServerId, end: input.playerServerId, source: 'player' }
+  }
+  const region = isGameServerId(input.regionStart)
+    && isGameServerId(input.regionEnd)
+    && input.regionEnd >= input.regionStart
+    ? { start: input.regionStart, end: input.regionEnd }
+    : null
+  const configured = parseGameServerRange(input.configuredRange)
+  if (configured && region) {
+    const start = Math.max(configured.start, region.start)
+    const end = Math.min(configured.end, region.end)
+    if (start <= end) return { start, end, source: 'configured' }
+  }
+  if (configured) return { ...configured, source: 'configured' }
+  return region ? { ...region, source: 'region' } : null
+}
+
 export interface JiuyouClassification {
   tier: JiuyouTier
   label: string
