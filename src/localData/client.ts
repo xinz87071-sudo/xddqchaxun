@@ -514,6 +514,20 @@ export async function fetchJiuyouAccounts() {
   return fetchJson<{ rows: JiuyouAccountOption[] }>('/local-admin/jiuyou/accounts')
 }
 
+export async function importJiuyouLocalPackage(input: unknown) {
+  return fetchJson<{
+    ok: true
+    status: 'created' | 'duplicate' | 'updated'
+    message: string
+    capture: JiuyouCapture
+    scoreUpdateCount: number
+    settledGroupCount: number
+  }>('/local-admin/jiuyou/imports', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
 export async function startJiuyouCapture(input:
   | { accountId: string }
   | { account: string; password: string }) {

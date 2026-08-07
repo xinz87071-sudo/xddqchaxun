@@ -28,6 +28,11 @@ describe('request rate-limit policies', () => {
     })
     expect(REQUEST_RATE_LIMITS.jiuyouPrediction.bucket).toBe('jiuyou-prediction')
     expect(REQUEST_RATE_LIMITS.jiuyouDiscussionReply.bucket).toBe('jiuyou-discussion-reply')
+    expect(REQUEST_RATE_LIMITS.jiuyouImport).toMatchObject({
+      bucket: 'jiuyou-import',
+      limit: 12,
+      windowMs: 10 * 60_000,
+    })
   })
 
   it('responds with retry information without invoking a protected handler', () => {
@@ -66,6 +71,7 @@ describe('request rate-limit policies', () => {
       'REQUEST_RATE_LIMITS.jiuyouPrediction',
       'REQUEST_RATE_LIMITS.jiuyouDiscussionTopic',
       'REQUEST_RATE_LIMITS.jiuyouDiscussionReply',
+      'REQUEST_RATE_LIMITS.jiuyouImport',
     ]) {
       expect(viteConfig).toContain(policy)
     }

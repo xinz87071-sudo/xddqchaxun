@@ -13,6 +13,7 @@ import {
   classifyJiuyouGameType,
   classifyJiuyouGroupId,
   confirmJiuyouCapture,
+  importJiuyouLocalPackage,
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
   revokeJiuyouPublication,
@@ -38,6 +39,44 @@ function captureFixture(): JiuyouCapture {
     primaryGroupId: 100001,
     hasSettledScores: true,
     groups: [],
+  }
+}
+
+function localImportFixture(options: { scores?: number[]; resultWeekIndex?: number } = {}) {
+  const scores = options.scores || Array.from({ length: 12 }, () => 0)
+  const resultWeekIndex = options.resultWeekIndex ?? 0
+  return {
+    format: 'wendingtai-jiuyou-import',
+    version: 1,
+    exportedAt: '2026-08-01T04:30:00Z',
+    capture: {
+      eventMonth: '2026-08',
+      weekIndex: 1,
+      resultWeekIndex,
+      createdAt: '2026-08-01T04:30:00Z',
+      zone: 1,
+      half: 'upper',
+      detectedZone: 1,
+      detectedHalf: 'upper',
+      primaryGameType: 2,
+      primaryGroupId: 100001,
+      hasSettledScores: resultWeekIndex > 0,
+      groups: [{
+        gameType: 2,
+        groupId: 100001,
+        groupLabel: '不信任的显示名',
+        tier: 'divine',
+        alliances: Array.from({ length: 12 }, (_, index) => ({
+          seedRank: index + 1,
+          unionId: `310001${String(index + 1).padStart(4, '0')}`,
+          name: `导入妖盟${index + 1}`,
+          leaderName: `盟主${index + 1}`,
+          power: String(1000 - index),
+          score: scores[index],
+          overallRank: index + 1,
+        })),
+      }],
+    },
   }
 }
 
@@ -176,6 +215,101 @@ describe('jiuyou review transitions', () => {
         { label: '中立二', unionIds: ['u-2'], neutral: true },
       ],
     })).toThrow('只能设置一个中立阵营')
+  })
+})
+
+describe('local Jiuyou import packages', () => {
+  it('creates a credential-free pending review capture and canonicalizes display fields', () => {
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture(),
+      { id: 'local-import-1' },
+    )
+
+    expect(imported.status).toBe('created')
+    expect(imported.capture).toMatchObject({
+      id: 'local-import-1',
+      accountId: undefined,
+      status: 'pending_review',
+      publishedAt: null,
+    })
+    expect(imported.capture.groups[0].groupLabel).toBe('神威A')
+    expect(JSON.stringify(imported.store)).not.toMatch(/accountId|password|token|app_pst/i)
+  })
+
+  it('updates only scores and settlement on a duplicate import without replacing review state', () => {
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture(),
+      { id: 'local-import-1' },
+    )
+    const existing = first.store.captures[0]
+    existing.status = 'confirmed'
+    existing.reviewedAt = '2026-08-01T05:00:00Z'
+    existing.publishedAt = '2026-08-01T05:01:00Z'
+    existing.groups[0].factions = [{
+      label: '青龙阵营',
+      unionIds: [existing.groups[0].alliances[0].unionId],
+      neutral: false,
+    }]
+
+    const imported = importJiuyouLocalPackage(
+      first.store,
+      localImportFixture({ scores: Array.from({ length: 12 }, (_, index) => index + 1), resultWeekIndex: 1 }),
+      { id: 'local-import-2' },
+    )
+
+    expect(imported.status).toBe('updated')
+    expect(imported.capture.id).toBe('local-import-1')
+    expect(imported.capture).toMatchObject({
+      status: 'confirmed',
+      reviewedAt: '2026-08-01T05:00:00Z',
+      publishedAt: '2026-08-01T05:01:00Z',
+    })
+    expect(imported.capture.groups[0].factions).toEqual(existing.groups[0].factions)
+    expect(imported.capture.groups[0].alliances[0]).toMatchObject({
+      score: 1, weeklyPoints: 1, finalRank: 12,
+    })
+    expect(imported.capture.groups[0].alliances[11]).toMatchObject({
+      score: 12, weeklyPoints: 12, finalRank: 1,
+    })
+    expect(imported.settledGroupCount).toBe(1)
+  })
+
+  it('uses a later local score snapshot to settle the preceding weekly group', () => {
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture(),
+      { id: 'week-one' },
+    )
+    const next = localImportFixture({
+      scores: Array.from({ length: 12 }, (_, index) => index + 1),
+      resultWeekIndex: 1,
+    }) as { capture: Record<string, unknown> }
+    next.capture.weekIndex = 2
+    next.capture.createdAt = '2026-08-08T04:30:00Z'
+    next.capture.primaryGroupId = 100101
+    const group = next.capture.groups as Array<Record<string, unknown>>
+    group[0].groupId = 100101
+
+    const imported = importJiuyouLocalPackage(first.store, next, { id: 'week-two' })
+    const settled = imported.store.captures.find((capture) => capture.id === 'week-one')
+
+    expect(imported.status).toBe('created')
+    expect(imported.settledGroupCount).toBe(1)
+    expect(settled?.groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+  })
+
+  it('rejects account or session-shaped fields instead of accepting a raw collector state file', () => {
+    const packageWithAccount = localImportFixture() as { capture: Record<string, unknown> }
+    packageWithAccount.capture.accountId = 'must-not-upload'
+    expect(() => importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      packageWithAccount,
+      { id: 'local-import-1' },
+    )).toThrow('包含不允许的字段')
   })
 })
 

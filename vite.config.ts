@@ -63,6 +63,7 @@ import {
   buildJiuyouPublicCapture,
   buildJiuyouPublicNavigation,
   confirmJiuyouCapture,
+  importJiuyouLocalPackage,
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
   revokeJiuyouPublication,
@@ -3185,6 +3186,49 @@ function localDataPlugin(): Plugin {
                 error: 'jiuyou_account_catalog_unavailable',
                 message: '九幽账号库暂不可用，请稍后重试',
               })
+            }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/imports') {
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouImport)) return
+            try {
+              const result = importJiuyouLocalPackage(
+                await loadJiuyouCaptureStore(),
+                await readRequestJson(req),
+                { id: randomUUID() },
+              )
+              if (result.status !== 'duplicate') {
+                await writeJsonAtomic(LOCAL_JIUYOU_CAPTURES_FILE, result.store)
+              }
+              const message = result.status === 'created'
+                ? '本地分组已导入，等待管理员审核'
+                : result.status === 'updated'
+                  ? `已补充赛后积分并结算 ${result.settledGroupCount} 个分组，原审核数据未覆盖`
+                  : '同月同周的相同分组已存在，未覆盖原审核数据'
+              auditRequest(req, 'admin_jiuyou_local_imported', true, {
+                status: result.status,
+                eventMonth: result.capture.eventMonth,
+                weekIndex: result.capture.weekIndex,
+                zone: result.capture.zone,
+                half: result.capture.half,
+                groupCount: result.capture.groups.length,
+                scoreUpdateCount: result.scoreUpdateCount,
+                settledGroupCount: result.settledGroupCount,
+              }, authUser)
+              return sendJson(res, result.status === 'created' ? 201 : 200, {
+                ok: true,
+                status: result.status,
+                message,
+                capture: result.capture,
+                scoreUpdateCount: result.scoreUpdateCount,
+                settledGroupCount: result.settledGroupCount,
+              })
+            } catch (error) {
+              const message = error instanceof Error && error.message.length <= 80
+                ? error.message
+                : '本地采集包无效，请重新从本机导出'
+              auditRequest(req, 'admin_jiuyou_local_imported', false, { reason: 'invalid_import' }, authUser)
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_import', message })
             }
           }
 

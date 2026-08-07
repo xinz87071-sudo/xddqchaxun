@@ -305,6 +305,58 @@ def build_capture(
     return capture
 
 
+def build_local_import_package(capture: dict[str, Any], *, exported_at: str | None = None) -> dict[str, Any]:
+    """Return the strict, credential-free envelope accepted by the website.
+
+    Keep this explicit rather than serializing ``capture`` wholesale: new
+    collector-only fields cannot accidentally become upload fields, and the
+    private account id never leaves the local machine.
+    """
+    groups: list[dict[str, Any]] = []
+    for group in capture.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        alliances: list[dict[str, Any]] = []
+        for alliance in group.get('alliances') or []:
+            if not isinstance(alliance, dict):
+                continue
+            alliances.append({
+                'seedRank': clean_int(alliance.get('seedRank')),
+                'unionId': str(alliance.get('unionId') or ''),
+                'name': str(alliance.get('name') or ''),
+                'leaderName': str(alliance.get('leaderName') or ''),
+                'power': alliance.get('power'),
+                'score': optional_int(alliance.get('score')),
+                'overallRank': optional_int(alliance.get('overallRank')),
+            })
+        groups.append({
+            'gameType': clean_int(group.get('gameType')),
+            'groupId': clean_int(group.get('groupId')),
+            'groupLabel': str(group.get('groupLabel') or ''),
+            'tier': str(group.get('tier') or ''),
+            'alliances': alliances,
+        })
+    return {
+        'format': 'wendingtai-jiuyou-import',
+        'version': 1,
+        'exportedAt': exported_at or now_iso(),
+        'capture': {
+            'eventMonth': str(capture.get('eventMonth') or ''),
+            'weekIndex': clean_int(capture.get('weekIndex')),
+            'resultWeekIndex': clean_int(capture.get('resultWeekIndex')),
+            'createdAt': str(capture.get('createdAt') or ''),
+            'zone': clean_int(capture.get('zone')),
+            'half': str(capture.get('half') or ''),
+            'detectedZone': clean_int(capture.get('detectedZone')),
+            'detectedHalf': str(capture.get('detectedHalf') or ''),
+            'primaryGameType': clean_int(capture.get('primaryGameType')),
+            'primaryGroupId': clean_int(capture.get('primaryGroupId')),
+            'hasSettledScores': capture.get('hasSettledScores') is True,
+            'groups': groups,
+        },
+    }
+
+
 def capture_schedule_week(capture: dict[str, Any]) -> int:
     fallback = clean_int(capture.get('weekIndex'))
     created_at = str(capture.get('createdAt') or '').strip()
@@ -899,20 +951,43 @@ def safe_failure_message(error: BaseException) -> str:
         return '登录遇到验证码或防刷限制，已停止重试'
     if 'ret=30' in lowered:
         return '九幽会话已失效，本次采集已停止'
-    return f'九幽分组采集失败：{text}'[:320]
+    return '本次九幽分组暂无法完成，已停止继续尝试，请待管理员确认后再处理'
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='管理员九幽分组采集')
     parser.add_argument('--account-id', required=True)
-    parser.add_argument('--job-id', required=True)
+    parser.add_argument('--job-id')
     parser.add_argument('--settlement-capture-id')
+    parser.add_argument('--export-file')
     cli = parser.parse_args(argv)
+    if not cli.job_id and not cli.export_file:
+        parser.error('需要 --job-id 或 --export-file')
+    if cli.export_file and cli.settlement_capture_id:
+        parser.error('--export-file 不能与 --settlement-capture-id 同时使用')
+    job_id = cli.job_id or str(uuid.uuid4())
     created_at = now_iso()
-    update = progress_writer(cli.job_id, created_at)
+    update = progress_writer(job_id, created_at)
     update(1, '九幽分组采集任务已启动')
     try:
         capture = asyncio.run(collect_live(build_holy_args(cli.account_id), update))
+        if cli.export_file:
+            export_path = pathlib.Path(cli.export_file).expanduser().resolve()
+            if export_path.suffix.lower() != '.json':
+                raise RuntimeError('本地采集包必须使用 .json 文件')
+            atomic_write_json(export_path, build_local_import_package(capture))
+            write_job(job_id, {
+                'id': job_id,
+                'type': 'jiuyou-local-export',
+                'status': 'success',
+                'createdAt': created_at,
+                'finishedAt': now_iso(),
+                'message': '本地九幽采集包已导出，可在管理页导入审核',
+                'progress': 100,
+                'groupCount': len(capture['groups']),
+                'hasSettledScores': capture['hasSettledScores'],
+            })
+            return 0
         if cli.settlement_capture_id:
             summary = settle_capture(cli.settlement_capture_id, capture)
             details: list[str] = []
@@ -921,8 +996,8 @@ def main(argv: list[str] | None = None) -> int:
             if summary.get('settledGroupCount'):
                 details.append(f"已结算{summary['settledGroupCount']}个分组")
             suffix = f"；{'，'.join(details)}" if details else '；尚未满足完整结算条件，可稍后重试'
-            write_job(cli.job_id, {
-                'id': cli.job_id,
+            write_job(job_id, {
+                'id': job_id,
                 'type': 'jiuyou-settlement',
                 'status': 'success',
                 'createdAt': created_at,
@@ -943,8 +1018,8 @@ def main(argv: list[str] | None = None) -> int:
             if summary.get('settledGroupCount'):
                 details.append(f"已自动结算{summary['settledGroupCount']}个分组")
             suffix = f"；{'，'.join(details)}" if details else ''
-            write_job(cli.job_id, {
-                'id': cli.job_id,
+            write_job(job_id, {
+                'id': job_id,
                 'type': 'jiuyou-group-capture',
                 'status': 'duplicate',
                 'createdAt': created_at,
@@ -957,8 +1032,8 @@ def main(argv: list[str] | None = None) -> int:
                 'updated': summary.get('updated', False),
             })
             return 0
-        write_job(cli.job_id, {
-            'id': cli.job_id,
+        write_job(job_id, {
+            'id': job_id,
             'type': 'jiuyou-group-capture',
             'status': 'success',
             'createdAt': created_at,
@@ -974,8 +1049,8 @@ def main(argv: list[str] | None = None) -> int:
         })
         return 0
     except Exception as error:
-        write_job(cli.job_id, {
-            'id': cli.job_id,
+        write_job(job_id, {
+            'id': job_id,
             'type': 'jiuyou-group-capture',
             'status': 'failed',
             'createdAt': created_at,

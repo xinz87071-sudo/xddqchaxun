@@ -6825,6 +6825,10 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   background: var(--bg-s1);
 }
 
+.jiuyou-capture-form.is-local-import {
+  grid-template-columns: minmax(10rem, 0.75fr) minmax(0, 1fr) auto;
+}
+
 .jiuyou-capture-form label,
 .jiuyou-classification-row label,
 .jiuyou-group-toolbar label {
@@ -6845,6 +6849,20 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   color: var(--fg);
   border: 1px solid var(--border);
   background: var(--bg-s2);
+}
+
+.jiuyou-local-import-field input[type='file'] {
+  min-height: 2.75rem;
+  padding: 0.32rem 0.45rem;
+  font: inherit;
+}
+
+.jiuyou-local-import-field small {
+  overflow: hidden;
+  color: var(--fg-tertiary);
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* From Uiverse.io by ahmedrizk101; pressed-state motion adapted to the project controls. */

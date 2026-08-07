@@ -23,6 +23,7 @@ export const REQUEST_RATE_LIMITS = {
   jiuyouDiscussionLike: { bucket: 'jiuyou-discussion-like', limit: 30, windowMs: 10 * 60_000 },
   jiuyouDiscussionReply: { bucket: 'jiuyou-discussion-reply', limit: 12, windowMs: 10 * 60_000 },
   jiuyouDiscussionDelete: { bucket: 'jiuyou-discussion-delete', limit: 15, windowMs: 10 * 60_000 },
+  jiuyouImport: { bucket: 'jiuyou-import', limit: 12, windowMs: 10 * 60_000 },
 } as const satisfies Record<string, RequestRateLimitPolicy>
 
 interface EnforceRequestRateLimitOptions {

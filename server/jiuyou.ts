@@ -67,6 +67,27 @@ export interface JiuyouCaptureStore {
   captures: JiuyouCapture[]
 }
 
+/**
+ * The only JSON envelope accepted from a local Jiuyou collector.  It carries
+ * display and ranking data only; account and session fields are rejected.
+ */
+export interface JiuyouLocalImportPackage {
+  format: 'wendingtai-jiuyou-import'
+  version: 1
+  exportedAt: string
+  capture: unknown
+}
+
+export type JiuyouImportStatus = 'created' | 'duplicate' | 'updated'
+
+export interface JiuyouImportResult {
+  store: JiuyouCaptureStore
+  capture: JiuyouCapture
+  status: JiuyouImportStatus
+  scoreUpdateCount: number
+  settledGroupCount: number
+}
+
 export interface JiuyouPublicAlliance {
   seedRank: number
   name: string
@@ -430,6 +451,406 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
     primaryGroupId,
     hasSettledScores: value.hasSettledScores === true,
     groups,
+  }
+}
+
+const LOCAL_IMPORT_ROOT_FIELDS = new Set(['format', 'version', 'exportedAt', 'capture'])
+const LOCAL_IMPORT_CAPTURE_FIELDS = new Set([
+  'eventMonth', 'weekIndex', 'resultWeekIndex', 'createdAt',
+  'zone', 'half', 'detectedZone', 'detectedHalf',
+  'primaryGameType', 'primaryGroupId', 'hasSettledScores', 'groups',
+])
+const LOCAL_IMPORT_GROUP_FIELDS = new Set(['gameType', 'groupId', 'groupLabel', 'tier', 'alliances'])
+const LOCAL_IMPORT_ALLIANCE_FIELDS = new Set([
+  'seedRank', 'unionId', 'name', 'leaderName', 'power', 'score', 'overallRank',
+])
+
+function importRecord(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${label}格式无效`)
+  }
+  return value as Record<string, unknown>
+}
+
+function assertImportFields(value: Record<string, unknown>, allowed: Set<string>, label: string) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`${label}包含不允许的字段`)
+  }
+}
+
+function assertImportText(value: unknown, label: string, minimum: number, maximum: number, pattern?: RegExp): string {
+  if (typeof value !== 'string') throw new Error(`${label}格式无效`)
+  const text = value.trim()
+  if (text.length < minimum || text.length > maximum || (pattern && !pattern.test(text))) {
+    throw new Error(`${label}格式无效`)
+  }
+  return text
+}
+
+function assertImportInteger(value: unknown, label: string, minimum: number, maximum: number): number {
+  const result = finiteInteger(value)
+  if (result == null || result < minimum || result > maximum) throw new Error(`${label}格式无效`)
+  return result
+}
+
+function assertImportOptionalInteger(value: unknown, label: string, minimum: number, maximum: number): number | null {
+  if (value == null) return null
+  return assertImportInteger(value, label, minimum, maximum)
+}
+
+function assertImportTimestamp(value: unknown, label: string): string {
+  const text = assertImportText(value, label, 1, 40)
+  if (!Number.isFinite(new Date(text).getTime())) throw new Error(`${label}格式无效`)
+  return text
+}
+
+function assertImportMonth(value: unknown): string {
+  const month = assertImportText(value, '活动月份', 7, 7, /^\d{4}-\d{2}$/)
+  const parsed = new Date(`${month}-01T00:00:00Z`)
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 7) !== month) {
+    throw new Error('活动月份格式无效')
+  }
+  return month
+}
+
+function groupIdentity(group: Pick<JiuyouGroupCapture, 'gameType' | 'groupId'>): string {
+  return `${group.gameType}:${group.groupId}`
+}
+
+function captureImportKeys(capture: JiuyouCapture): Set<string> {
+  return new Set(capture.groups.map((group) => (
+    `${capture.eventMonth}:${capture.weekIndex}:${groupIdentity(group)}`
+  )))
+}
+
+function sameJiuyouScope(left: JiuyouCapture, right: JiuyouCapture): boolean {
+  return left.eventMonth === right.eventMonth && left.zone === right.zone && left.half === right.half
+}
+
+function importScoreSnapshot(capture: JiuyouCapture, completeGroupsOnly: boolean): Map<string, {
+  score: number | null
+  overallRank: number | null
+}> {
+  const result = new Map<string, { score: number | null; overallRank: number | null }>()
+  const ambiguous = new Set<string>()
+  for (const group of capture.groups) {
+    if (completeGroupsOnly && group.alliances.length !== 12) continue
+    const rowIds = new Set<string>()
+    let valid = true
+    for (const row of group.alliances) {
+      if (!row.unionId || rowIds.has(row.unionId)) {
+        valid = false
+        break
+      }
+      rowIds.add(row.unionId)
+    }
+    if (!valid) continue
+    for (const row of group.alliances) {
+      if (ambiguous.has(row.unionId)) continue
+      if (result.has(row.unionId)) {
+        result.delete(row.unionId)
+        ambiguous.add(row.unionId)
+        continue
+      }
+      result.set(row.unionId, {
+        score: row.score != null && row.score >= 0 ? row.score : null,
+        overallRank: row.overallRank != null && row.overallRank > 0 ? row.overallRank : null,
+      })
+    }
+  }
+  return result
+}
+
+function mergeImportedScores(existing: JiuyouCapture, incoming: JiuyouCapture): number {
+  const scores = importScoreSnapshot(incoming, false)
+  const changedIds = new Set<string>()
+  for (const group of existing.groups) {
+    for (const row of group.alliances) {
+      const incomingRow = scores.get(row.unionId)
+      if (!incomingRow) continue
+      let changed = false
+      if (incomingRow.score != null && row.score !== incomingRow.score) {
+        row.score = incomingRow.score
+        changed = true
+      }
+      if (incomingRow.overallRank != null && row.overallRank !== incomingRow.overallRank) {
+        row.overallRank = incomingRow.overallRank
+        changed = true
+      }
+      if (changed) changedIds.add(row.unionId)
+    }
+  }
+  if (incoming.hasSettledScores) existing.hasSettledScores = true
+  existing.resultWeekIndex = Math.max(existing.resultWeekIndex, incoming.resultWeekIndex)
+  return changedIds.size
+}
+
+function baselineScores(
+  captures: JiuyouCapture[],
+  target: JiuyouCapture,
+  targetGroup: JiuyouGroupCapture,
+  overrides: Map<string, number | null>,
+): Map<string, number> {
+  const result = new Map<string, number>()
+  for (const row of targetGroup.alliances) {
+    const score = overrides.has(`${groupIdentity(targetGroup)}:${row.unionId}`)
+      ? overrides.get(`${groupIdentity(targetGroup)}:${row.unionId}`)
+      : row.score
+    if (score != null && score >= 0) result.set(row.unionId, score)
+  }
+  if (result.size === targetGroup.alliances.length) return result
+
+  const candidates = captures
+    .filter((capture) => capture.id !== target.id && sameJiuyouScope(capture, target) && capture.weekIndex < target.weekIndex)
+    .sort((left, right) => (
+      right.weekIndex - left.weekIndex
+      || right.createdAt.localeCompare(left.createdAt)
+      || right.id.localeCompare(left.id)
+    ))
+  const missing = () => targetGroup.alliances.filter((row) => !result.has(row.unionId))
+  for (const sameGroupOnly of [true, false]) {
+    for (const capture of candidates) {
+      for (const group of capture.groups) {
+        if (sameGroupOnly && groupIdentity(group) !== groupIdentity(targetGroup)) continue
+        for (const row of group.alliances) {
+          if (!missing().some((candidate) => candidate.unionId === row.unionId)) continue
+          if (row.score != null && row.score >= 0) result.set(row.unionId, row.score)
+        }
+        if (!missing().length) return result
+      }
+    }
+  }
+  return result
+}
+
+function settleImportedGroup(
+  captures: JiuyouCapture[],
+  target: JiuyouCapture,
+  targetGroup: JiuyouGroupCapture,
+  currentScores: Map<string, { score: number | null; overallRank: number | null }>,
+  overrides: Map<string, number | null>,
+): { settled: boolean; scoreUpdateCount: number } {
+  if (targetGroup.alliances.length !== 12) return { settled: false, scoreUpdateCount: 0 }
+  const unionIds = new Set(targetGroup.alliances.map((row) => row.unionId))
+  if (unionIds.size !== 12 || [...unionIds].some((unionId) => !unionId)) return { settled: false, scoreUpdateCount: 0 }
+
+  // Capture the pre-match cumulative score before refreshing this row with
+  // the just-imported post-match snapshot.
+  const baseline = baselineScores(captures, target, targetGroup, overrides)
+  const changedIds = new Set<string>()
+  for (const row of targetGroup.alliances) {
+    const current = currentScores.get(row.unionId)
+    if (!current) continue
+    if (current.score != null && row.score !== current.score) {
+      row.score = current.score
+      changedIds.add(row.unionId)
+    }
+    if (current.overallRank != null && row.overallRank !== current.overallRank) {
+      row.overallRank = current.overallRank
+      changedIds.add(row.unionId)
+    }
+  }
+
+  if (baseline.size !== 12) return { settled: false, scoreUpdateCount: changedIds.size }
+  const deltas = new Map<string, number>()
+  for (const row of targetGroup.alliances) {
+    const current = currentScores.get(row.unionId)?.score
+    const previous = baseline.get(row.unionId)
+    if (current == null || previous == null) return { settled: false, scoreUpdateCount: changedIds.size }
+    deltas.set(row.unionId, current - previous)
+  }
+  if ([...deltas.values()].some((score) => score < 1) || new Set(deltas.values()).size !== 12
+    || ![...deltas.values()].every((score) => score >= 1 && score <= 12)) {
+    return { settled: false, scoreUpdateCount: changedIds.size }
+  }
+
+  let settled = false
+  for (const row of targetGroup.alliances) {
+    const weeklyPoints = deltas.get(row.unionId) as number
+    const finalRank = 13 - weeklyPoints
+    if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
+      row.weeklyPoints = weeklyPoints
+      row.finalRank = finalRank
+      settled = true
+    }
+  }
+  return { settled, scoreUpdateCount: changedIds.size }
+}
+
+function autoSettleImportedCapture(
+  captures: JiuyouCapture[],
+  incoming: JiuyouCapture,
+  targetId?: string,
+  baselineOverrides = new Map<string, number | null>(),
+): { settledGroupCount: number; scoreUpdateCount: number } {
+  if (!incoming.hasSettledScores || incoming.resultWeekIndex < 1) {
+    return { settledGroupCount: 0, scoreUpdateCount: 0 }
+  }
+  const currentScores = importScoreSnapshot(incoming, true)
+  if (!currentScores.size) return { settledGroupCount: 0, scoreUpdateCount: 0 }
+  let candidates = captures.filter((capture) => (
+    (!targetId || capture.id === targetId) && sameJiuyouScope(capture, incoming)
+  ))
+  const exact = candidates.filter((capture) => capture.weekIndex === incoming.resultWeekIndex)
+  if (exact.length) {
+    candidates = exact
+  } else {
+    candidates = candidates.filter((capture) => (
+      capture.resultWeekIndex === incoming.resultWeekIndex && capture.weekIndex <= incoming.weekIndex
+    ))
+  }
+  let settledGroupCount = 0
+  let scoreUpdateCount = 0
+  for (const target of candidates) {
+    const overrides = target.id === incoming.id && incoming.resultWeekIndex === 1
+      ? new Map(target.groups.flatMap((group) => group.alliances.map((row) => [`${groupIdentity(group)}:${row.unionId}`, 0] as const)))
+      : baselineOverrides
+    for (const group of target.groups) {
+      const result = settleImportedGroup(captures, target, group, currentScores, overrides)
+      if (result.settled) settledGroupCount += 1
+      scoreUpdateCount += result.scoreUpdateCount
+    }
+  }
+  return { settledGroupCount, scoreUpdateCount }
+}
+
+function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
+  const root = importRecord(input, '导入文件')
+  assertImportFields(root, LOCAL_IMPORT_ROOT_FIELDS, '导入文件')
+  if (root.format !== 'wendingtai-jiuyou-import' || root.version !== 1) {
+    throw new Error('导入文件版本不受支持')
+  }
+  assertImportTimestamp(root.exportedAt, '导出时间')
+  const rawCapture = importRecord(root.capture, '采集数据')
+  assertImportFields(rawCapture, LOCAL_IMPORT_CAPTURE_FIELDS, '采集数据')
+  const eventMonth = assertImportMonth(rawCapture.eventMonth)
+  const weekIndex = assertImportInteger(rawCapture.weekIndex, '周次', 1, 4)
+  const resultWeekIndex = assertImportInteger(rawCapture.resultWeekIndex, '结算周次', 0, 4)
+  const createdAt = assertImportTimestamp(rawCapture.createdAt, '采集时间')
+  const zone = assertImportInteger(rawCapture.zone, '战区', 1, 99)
+  const half = rawCapture.half
+  const detectedZone = assertImportInteger(rawCapture.detectedZone, '识别战区', 1, 99)
+  const detectedHalf = rawCapture.detectedHalf
+  if (!isJiuyouHalf(half) || !isJiuyouHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
+    throw new Error('采集数据格式无效')
+  }
+  const primaryGameType = assertImportInteger(rawCapture.primaryGameType, '分组类型', 1, 4)
+  const primaryGroupId = assertImportInteger(rawCapture.primaryGroupId, '分组编号', 100000, Number.MAX_SAFE_INTEGER)
+  const rawGroups = rawCapture.groups
+  if (!Array.isArray(rawGroups) || rawGroups.length < 1 || rawGroups.length > 48) {
+    throw new Error('分组列表格式无效')
+  }
+  const seenGroups = new Set<string>()
+  const seenUnions = new Set<string>()
+  const groups = rawGroups.map((rawGroup, groupIndex) => {
+    const group = importRecord(rawGroup, `第${groupIndex + 1}个分组`)
+    assertImportFields(group, LOCAL_IMPORT_GROUP_FIELDS, '分组数据')
+    const gameType = assertImportInteger(group.gameType, '分组类型', 1, 4)
+    const groupId = assertImportInteger(group.groupId, '分组编号', 100000, Number.MAX_SAFE_INTEGER)
+    const classification = classifyJiuyouGameType(gameType)
+    const location = classifyJiuyouGroupId(groupId)
+    if (!classification || !location || group.tier !== classification.tier) throw new Error('分组数据格式无效')
+    const key = `${gameType}:${groupId}`
+    if (seenGroups.has(key) || location.zone !== detectedZone || location.half !== detectedHalf) {
+      throw new Error('分组归属不一致')
+    }
+    seenGroups.add(key)
+    if (!Array.isArray(group.alliances) || group.alliances.length !== 12) {
+      throw new Error('每个分组必须包含 12 个妖盟')
+    }
+    const seedRanks = new Set<number>()
+    const alliances = group.alliances.map((rawAlliance, allianceIndex) => {
+      const alliance = importRecord(rawAlliance, `第${allianceIndex + 1}个妖盟`)
+      assertImportFields(alliance, LOCAL_IMPORT_ALLIANCE_FIELDS, '妖盟数据')
+      const seedRank = assertImportInteger(alliance.seedRank, '初始排名', 1, 12)
+      const unionId = assertImportText(alliance.unionId, '妖盟编号', 1, 32, /^\d+$/)
+      const name = assertImportText(alliance.name, '妖盟名称', 1, 64)
+      const leaderName = assertImportText(alliance.leaderName, '盟主名称', 0, 64)
+      const power = alliance.power == null ? null : assertImportText(alliance.power, '妖盟战力', 1, 40, /^\d+$/)
+      const score = assertImportOptionalInteger(alliance.score, '累计积分', 0, 10_000)
+      const overallRank = assertImportOptionalInteger(alliance.overallRank, '总榜排名', 1, 1_000_000)
+      if (seedRanks.has(seedRank) || seenUnions.has(unionId)) throw new Error('分组妖盟数据重复')
+      seedRanks.add(seedRank)
+      seenUnions.add(unionId)
+      return { seedRank, unionId, name, leaderName, power, score, overallRank }
+    })
+    if (seedRanks.size !== 12) throw new Error('初始排名不完整')
+    return { gameType, groupId, groupLabel: '', tier: classification.tier, alliances }
+  })
+  const primaryLocation = classifyJiuyouGroupId(primaryGroupId)
+  if (!primaryLocation || primaryLocation.zone !== zone || primaryLocation.half !== half
+    || zone !== detectedZone || half !== detectedHalf || !seenGroups.has(`${primaryGameType}:${primaryGroupId}`)) {
+    throw new Error('战区或主分组与导入数据不一致')
+  }
+  const labels = buildJiuyouGroupLabels(groups)
+  const capture = normalizeJiuyouCapture({
+    id,
+    eventMonth,
+    weekIndex,
+    resultWeekIndex,
+    createdAt,
+    reviewedAt: null,
+    publishedAt: null,
+    status: 'pending_review',
+    zone,
+    half,
+    detectedZone,
+    detectedHalf,
+    primaryGameType,
+    primaryGroupId,
+    hasSettledScores: rawCapture.hasSettledScores,
+    groups: groups.map((group) => ({ ...group, groupLabel: labels.get(groupIdentity(group)) || '' })),
+  })
+  if (capture.eventMonth !== eventMonth || capture.weekIndex !== weekIndex) {
+    throw new Error('采集时间与活动月份或周次不一致')
+  }
+  return { ...capture, accountId: undefined, reviewedAt: null, publishedAt: null, status: 'pending_review' }
+}
+
+/**
+ * Validate a locally collected, credential-free package and merge it into the
+ * server store. A repeated grouping can refresh only scores and settlement;
+ * review, faction, and publication state are never replaced by the upload.
+ */
+export function importJiuyouLocalPackage(
+  store: JiuyouCaptureStore,
+  input: unknown,
+  options: { id: string },
+): JiuyouImportResult {
+  const next = normalizeJiuyouCaptureStore(structuredClone(store))
+  const incoming = normalizeJiuyouLocalImport(input, options.id)
+  const incomingKeys = captureImportKeys(incoming)
+  const matches = next.captures.filter((capture) => [...incomingKeys].some((key) => captureImportKeys(capture).has(key)))
+  if (matches.length > 1) throw new Error('导入分组与多份已有记录冲突，未写入')
+  if (!matches.length) {
+    next.captures.push(incoming)
+    const settlement = autoSettleImportedCapture(next.captures, incoming)
+    return {
+      store: next,
+      capture: incoming,
+      status: 'created',
+      scoreUpdateCount: settlement.scoreUpdateCount,
+      settledGroupCount: settlement.settledGroupCount,
+    }
+  }
+
+  const existing = matches[0]
+  const before = structuredClone(existing)
+  const beforeScores = new Map<string, number | null>()
+  for (const group of existing.groups) {
+    for (const row of group.alliances) beforeScores.set(`${groupIdentity(group)}:${row.unionId}`, row.score)
+  }
+  const mergedScores = mergeImportedScores(existing, incoming)
+  const settlement = autoSettleImportedCapture(next.captures, incoming, existing.id, beforeScores)
+  const status: JiuyouImportStatus = JSON.stringify(existing) !== JSON.stringify(before)
+    ? 'updated'
+    : 'duplicate'
+  return {
+    store: next,
+    capture: existing,
+    status,
+    scoreUpdateCount: mergedScores + settlement.scoreUpdateCount,
+    settledGroupCount: settlement.settledGroupCount,
   }
 }
 

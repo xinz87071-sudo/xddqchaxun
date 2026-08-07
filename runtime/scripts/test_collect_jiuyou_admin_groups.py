@@ -81,6 +81,46 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'groupId 无效'):
             collector.classify_group_id(99999)
 
+    def test_local_import_package_strips_account_and_review_fields(self):
+        capture = self._capture(week=1, result_week=0)
+        capture['accountId'] = 'private-account-id'
+        package = collector.build_local_import_package(capture, exported_at='2026-08-01T12:00:00Z')
+
+        self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
+        self.assertEqual(package['version'], 1)
+        self.assertEqual(package['exportedAt'], '2026-08-01T12:00:00Z')
+        self.assertEqual(package['capture']['eventMonth'], '2026-08')
+        self.assertEqual(package['capture']['groups'][0]['alliances'][0]['unionId'], '3100010001')
+        serialized = json.dumps(package, ensure_ascii=False)
+        self.assertNotIn('private-account-id', serialized)
+        self.assertNotIn('accountId', serialized)
+        self.assertNotIn('reviewedAt', serialized)
+        self.assertNotIn('publishedAt', serialized)
+
+    def test_cli_exports_a_local_package_without_requiring_a_job_id(self):
+        async def fake_collect_live(_args, _update):
+            return self._capture(week=1, result_week=0)
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda *_args, **_kwargs: None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = pathlib.Path(tmp) / 'local-import.json'
+                exit_code = collector.main([
+                    '--account-id', 'local-only-account-id',
+                    '--export-file', str(output),
+                ])
+                self.assertEqual(exit_code, 0)
+                package = json.loads(output.read_text(encoding='utf-8'))
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
+        self.assertNotIn('accountId', json.dumps(package))
+
     def test_group_labels_are_scoped_to_each_game_type(self):
         labels = collector.build_group_labels([
             (2, 100002), (1, 100004), (2, 100001), (1, 100003),

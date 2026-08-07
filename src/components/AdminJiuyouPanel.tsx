@@ -1,5 +1,5 @@
-import { Check, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Check, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   confirmJiuyouCapture,
   deleteAdminJiuyouDiscussionEntry,
@@ -7,6 +7,7 @@ import {
   fetchJiuyouAccounts,
   fetchJiuyouCaptureJob,
   fetchJiuyouCaptures,
+  importJiuyouLocalPackage,
   publishJiuyouCapture,
   revokeJiuyouPublication,
   settleJiuyouCapture,
@@ -26,8 +27,9 @@ import type {
 import { formatDate, formatPower } from '../utils/format'
 
 const EMPTY_FORM = { account: '', password: '' }
-type CaptureMode = 'catalog' | 'credentials'
+type CaptureMode = 'local_import' | 'catalog' | 'credentials'
 type AccountListMode = 'all' | 'used'
+const MAX_LOCAL_IMPORT_BYTES = 60 * 1024
 
 function halfLabel(value: JiuyouHalf) {
   return value === 'upper' ? '上半区' : '下半区'
@@ -55,13 +57,22 @@ function defaultGroup(capture: JiuyouCapture) {
     || capture.groups[0]
 }
 
+function displayJiuyouJobFailure(message: string) {
+  if (/player\/login|登录材料|候选区服|sdk|token|app_pst|wss/i.test(message)) {
+    return '本次九幽分组暂无法完成，已停止继续尝试，请待管理员确认后再处理。'
+  }
+  return message
+}
+
 export function AdminJiuyouPanel() {
   const [captures, setCaptures] = useState<JiuyouCapture[]>([])
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
-  const [mode, setMode] = useState<CaptureMode>('catalog')
+  const [mode, setMode] = useState<CaptureMode>('local_import')
   const [accountListMode, setAccountListMode] = useState<AccountListMode>('all')
   const [selectedAccountId, setSelectedAccountId] = useState('')
   const [form, setForm] = useState(EMPTY_FORM)
+  const [localImportFile, setLocalImportFile] = useState<File | null>(null)
+  const localImportInputRef = useRef<HTMLInputElement>(null)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [job, setJob] = useState<JiuyouCaptureJob | null>(null)
   const [selectedGroups, setSelectedGroups] = useState<Record<string, string>>({})
@@ -121,7 +132,8 @@ export function AdminJiuyouPanel() {
         if (next.status === 'queued' || next.status === 'running') return
         setActiveJobId(null)
         if (next.status === 'failed') {
-          setError(next.message)
+          setMessage(null)
+          setError(displayJiuyouJobFailure(next.message))
           return
         }
         setMessage(next.message)
@@ -143,6 +155,10 @@ export function AdminJiuyouPanel() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (mode === 'local_import' && !localImportFile) {
+      setError('请选择本地采集包')
+      return
+    }
     if (mode === 'catalog' && !selectedAccountId) {
       setError('请选择账号库中的账号')
       return
@@ -155,6 +171,26 @@ export function AdminJiuyouPanel() {
     setError(null)
     setMessage(null)
     try {
+      if (mode === 'local_import') {
+        const file = localImportFile
+        if (!file) throw new Error('请选择本地采集包')
+        if (file.size > MAX_LOCAL_IMPORT_BYTES) {
+          throw new Error('本地采集包过大，请重新导出')
+        }
+        const text = await file.text()
+        let input: unknown
+        try {
+          input = JSON.parse(text)
+        } catch {
+          throw new Error('本地采集包不是有效的 JSON 文件')
+        }
+        const result = await importJiuyouLocalPackage(input)
+        setLocalImportFile(null)
+        if (localImportInputRef.current) localImportInputRef.current.value = ''
+        setMessage(result.message)
+        await load()
+        return
+      }
       const result = mode === 'catalog'
         ? await startJiuyouCapture({ accountId: selectedAccountId })
         : await startJiuyouCapture({
@@ -352,15 +388,28 @@ export function AdminJiuyouPanel() {
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="hint" role="status">{message}</p>}
 
-      <form className="jiuyou-capture-form" onSubmit={submit}>
+      <form className={`jiuyou-capture-form${mode === 'local_import' ? ' is-local-import' : ''}`} onSubmit={submit}>
         <label className="jiuyou-capture-mode">
-          <span>采集账号来源</span>
+          <span>分组来源</span>
           <select value={mode} onChange={(event) => setMode(event.target.value as CaptureMode)}>
+            <option value="local_import">导入本地采集包</option>
             <option value="catalog">选择账号库</option>
             <option value="credentials">账号密码</option>
           </select>
         </label>
-        {mode === 'catalog' ? (
+        {mode === 'local_import' ? (
+          <label className="jiuyou-local-import-field">
+            <span>本地采集包</span>
+            <input
+              ref={localImportInputRef}
+              required
+              type="file"
+              accept="application/json,.json"
+              onChange={(event) => setLocalImportFile(event.target.files?.[0] || null)}
+            />
+            <small>{localImportFile ? localImportFile.name : '请选择 JSON 文件'}</small>
+          </label>
+        ) : mode === 'catalog' ? (
           <>
             <label>
               <span>账号列表</span>
@@ -419,8 +468,8 @@ export function AdminJiuyouPanel() {
           className="btn jiuyou-capture-submit"
           disabled={Boolean(activeJobId || busyKey === 'capture' || (mode === 'catalog' && !visibleAccountOptions.length))}
         >
-          <Play size={16} fill="currentColor" aria-hidden="true" />
-          {activeJobId ? '采集中…' : '采集分组'}
+          {mode === 'local_import' ? <FileUp size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
+          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : '采集分组'}
         </button>
       </form>
 
@@ -472,7 +521,7 @@ export function AdminJiuyouPanel() {
                         ? '结算启动中…'
                         : selectedSettled ? '重新获取结束分数' : '结算并获取结束分数'}
                     </button>
-                  ) : <span className="muted">缺少可用采集账号，暂不能结算</span>}
+                  ) : <span className="muted">请在本机结算后导入采集包</span>}
                   {canPublish && (
                     <button
                       type="button"

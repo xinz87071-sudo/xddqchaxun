@@ -203,6 +203,23 @@ cross_accounts.private.xlsx
 
 专项文档：`D:\桌面\xddq妖盟网页\docs\九幽查询交接_20260804.md`。
 
+### 6.3 本地九幽采集包导入
+
+当服务器出口受到游戏侧限制时，九幽分组和赛后积分可只在本机采集，再由管理员网站导入。标准流程：
+
+```powershell
+cd 'D:\桌面\问鼎台5199'
+python runtime\scripts\collect_jiuyou_admin_groups.py `
+  --account-id '<账号池标识>' `
+  --export-file runtime\outputs\jiuyou_admin\local-import.json
+```
+
+- 脚本只接收 `account_id`，不提供账号、密码、Token 等明文命令行参数；
+- 导出文件为 `wendingtai-jiuyou-import` JSON，只包含月份、周次、分组、妖盟、战力、累计积分和排名；不含账号标识、密码、登录 JSON、Token、`app_pst` 或设备信息；
+- 管理员在“九幽管理”中选择“导入本地采集包”并提交。服务器严格校验结构、战区半区、12 盟完整性和十进制战力，导入记录固定为待审核；
+- 同月同周相同分组不会覆盖审核、阵营或发布状态。赛后再次导入同一分组时，只补充累计积分和可验证的结束排名；
+- 服务器采集入口保留为备用。遇到验证码或防刷错误须停止，不得自动换出口或重复登录。
+
 ## 7. 管理工作台
 
 `/admin` 使用整页左侧导航，一次只渲染当前选中面板，避免所有管理模块同时挂载造成卡顿。当前主要面板包括：

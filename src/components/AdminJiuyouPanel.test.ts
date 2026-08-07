@@ -7,6 +7,7 @@ const source = fs.readFileSync(fileURLToPath(new URL('./AdminJiuyouPanel.tsx', i
 describe('AdminJiuyouPanel', () => {
   it('provides secure collection, polling, duplicate-safe review and manual classification controls', () => {
     expect(source).toContain('startJiuyouCapture')
+    expect(source).toContain('importJiuyouLocalPackage')
     expect(source).toContain('fetchJiuyouAccounts')
     expect(source).toContain('fetchJiuyouCaptureJob')
     expect(source).toContain('updateJiuyouCaptureClassification')
@@ -32,6 +33,12 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('groupId')
     expect(source).toContain('自动识别：第')
     expect(source).toContain('选择账号库')
+    expect(source).toContain('导入本地采集包')
+    expect(source).toContain("useState<CaptureMode>('local_import')")
+    expect(source).toContain('本地采集包')
+    expect(source).toContain('MAX_LOCAL_IMPORT_BYTES')
+    expect(source).toContain('displayJiuyouJobFailure')
+    expect(source).toContain('setMessage(null)')
     expect(source).toContain('账号密码')
     expect(source).toContain('已用九幽采集账号')
     expect(source).toContain('captureCount')
