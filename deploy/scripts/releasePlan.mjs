@@ -74,8 +74,16 @@ if [ ! -r "$archive_path" ]; then
 fi
 
 mkdir -p "$releases_dir"
-previous_release="$(readlink -f "$app_dir/current" 2>/dev/null || true)"
-if [ -z "$previous_release" ]; then
+current_path="$app_dir/current"
+previous_release=''
+if [ -L "$current_path" ] && [ -e "$current_path" ]; then
+  previous_release="$(readlink -f "$current_path")"
+elif [ -d "$current_path" ]; then
+  legacy_dir="$releases_dir/legacy-$(date -u +%Y%m%dT%H%M%SZ)"
+  mv "$current_path" "$legacy_dir"
+  ln -s "$legacy_dir" "$current_path"
+  previous_release="$legacy_dir"
+else
   legacy_dir="$releases_dir/legacy-$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$legacy_dir"
   (
@@ -91,6 +99,7 @@ if [ -z "$previous_release" ]; then
     tar -xf -
   )
   ln -s "$runtime_dir" "$legacy_dir/runtime"
+  ln -s "$legacy_dir" "$current_path"
   previous_release="$legacy_dir"
 fi
 
@@ -117,10 +126,12 @@ if [ "$install_service" = '1' ]; then
 fi
 
 sudo -n systemctl start wendingtai-backup.service
+if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
 ln -s "$release_dir" "$next_link"
 mv -Tf "$next_link" "$app_dir/current"
 
 if ! sudo -n systemctl restart wendingtai.service; then
+  if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
   ln -s "$previous_release" "$next_link"
   mv -Tf "$next_link" "$app_dir/current"
   sudo -n systemctl restart wendingtai.service || true
@@ -129,6 +140,7 @@ if ! sudo -n systemctl restart wendingtai.service; then
 fi
 
 if ! node "$release_dir/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz; then
+  if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
   ln -s "$previous_release" "$next_link"
   mv -Tf "$next_link" "$app_dir/current"
   sudo -n systemctl restart wendingtai.service || true
