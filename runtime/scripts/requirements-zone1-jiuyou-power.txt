@@ -1,0 +1,3 @@
+# Isolated dependency set for collect_zone1_jiuyou_power.py.
+# Install only inside the collector's dedicated virtual environment.
+websockets==13.1
