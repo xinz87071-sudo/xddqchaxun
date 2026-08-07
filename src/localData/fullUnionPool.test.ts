@@ -44,6 +44,31 @@ describe('full union pool adapter', () => {
     expect(regions[1].id).toBe(372)
   })
 
+  it('replaces stale non-game server bounds with public union server ids', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 443,
+        label: '青瑶9-九仙20',
+        alliances: [
+          { union_id: '31055710001' },
+          { union_id: '31055810001' },
+          { union_id: '31055910001' },
+        ],
+      }],
+    }, [{
+      id: 443,
+      name: '青瑶9-九仙20',
+      bid: 3105569,
+      eid: 3105600,
+    }])
+
+    expect(regions).toEqual([expect.objectContaining({
+      id: 443,
+      bid: 310557,
+      eid: 310559,
+    })])
+  })
+
   it('derives a login server range for later mountain regions from public union ids', () => {
     const regions = mergeFullUnionRegions({
       regions: [{

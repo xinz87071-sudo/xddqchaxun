@@ -36,6 +36,13 @@ function serverBoundsFromReference(region: ReferenceUnionRegion): Pick<RegionRow
   }
 }
 
+function validGameServerBounds(region: RegionRow): Pick<RegionRow, 'bid' | 'eid'> | null {
+  const bid = asNumber(region.bid)
+  const eid = asNumber(region.eid)
+  if (bid == null || eid == null || bid < 100_000 || eid > 999_999 || eid < bid) return null
+  return { bid, eid }
+}
+
 function powerOf(result: FullUnionPoolResult): string {
   return asText(result.total_power_raw ?? result.total_power) || '0'
 }
@@ -83,12 +90,13 @@ export function mergeFullUnionRegions(
   const merged = referenceRegions.map((region) => {
     const stored = storedById.get(region.id)
     storedById.delete(region.id)
+    const storedBounds = stored ? validGameServerBounds(stored) : null
     return stored
       ? {
           ...stored,
           ...region,
-          bid: stored.bid ?? region.bid,
-          eid: stored.eid ?? region.eid,
+          bid: storedBounds?.bid ?? region.bid,
+          eid: storedBounds?.eid ?? region.eid,
         }
       : region
   })
