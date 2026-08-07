@@ -39,7 +39,7 @@ import type {
   JiuyouPublicNavigation,
   JiuyouPredictionPage,
 } from '../localData/types'
-import { Link } from '../router'
+import { Link, useSearchParams } from '../router'
 import { formatPower } from '../utils/format'
 
 const DEFAULT_ZONE = 1
@@ -49,6 +49,27 @@ const SIDEBAR_STORAGE_KEY = 'wendingtai:jiuyou-sidebar-collapsed-v1'
 type JiuyouPageView = 'weekly' | 'monthly'
 type JiuyouResultView = 'seed' | 'settled'
 type JiuyouDiscussionFeedView = 'all' | 'hot' | 'mine'
+
+function readPositiveInteger(value: string | null, fallback: number) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : fallback
+}
+
+function readHalf(value: string | null): JiuyouHalf {
+  return value === 'lower' ? 'lower' : DEFAULT_HALF
+}
+
+function readPageView(value: string | null): JiuyouPageView {
+  return value === 'monthly' ? 'monthly' : 'weekly'
+}
+
+function readResultView(value: string | null): JiuyouResultView {
+  return value === 'settled' ? 'settled' : 'seed'
+}
+
+function readMonthlyTier(value: string | null): JiuyouPublicGroup['tier'] {
+  return value === 'elite' ? 'elite' : 'divine'
+}
 
 function readSidebarCollapsed() {
   if (typeof window === 'undefined') return false
@@ -980,12 +1001,15 @@ function JiuyouPredictionPanel({
 }
 
 export function JiuyouPage() {
-  const [zone, setZone] = useState(DEFAULT_ZONE)
-  const [half, setHalf] = useState<JiuyouHalf>(DEFAULT_HALF)
-  const [groupLabel, setGroupLabel] = useState(DEFAULT_GROUP)
-  const [eventMonth, setEventMonth] = useState('')
-  const [weekIndex, setWeekIndex] = useState(0)
-  const [monthlyTier, setMonthlyTier] = useState<JiuyouPublicGroup['tier']>('divine')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [zone, setZone] = useState(() => readPositiveInteger(searchParams.get('zone'), DEFAULT_ZONE))
+  const [half, setHalf] = useState<JiuyouHalf>(() => readHalf(searchParams.get('half')))
+  const [groupLabel, setGroupLabel] = useState(() => searchParams.get('group') || DEFAULT_GROUP)
+  const [eventMonth, setEventMonth] = useState(() => searchParams.get('month') || '')
+  const [weekIndex, setWeekIndex] = useState(() => readPositiveInteger(searchParams.get('week'), 0))
+  const [monthlyTier, setMonthlyTier] = useState<JiuyouPublicGroup['tier']>(
+    () => readMonthlyTier(searchParams.get('tier')),
+  )
   const [capture, setCapture] = useState<JiuyouPublicCapture | null>(null)
   const [navigation, setNavigation] = useState<JiuyouPublicNavigation>({
     eventMonth: '',
@@ -994,8 +1018,8 @@ export function JiuyouPage() {
     rows: [],
   })
   const [monthly, setMonthly] = useState<JiuyouMonthlyBoard>({ eventMonth: '', rows: [] })
-  const [pageView, setPageView] = useState<JiuyouPageView>('weekly')
-  const [resultView, setResultView] = useState<JiuyouResultView>('seed')
+  const [pageView, setPageView] = useState<JiuyouPageView>(() => readPageView(searchParams.get('view')))
+  const [resultView, setResultView] = useState<JiuyouResultView>(() => readResultView(searchParams.get('result')))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -1008,6 +1032,33 @@ export function JiuyouPage() {
       return next
     })
   }
+
+  useEffect(() => {
+    setSearchParams((current) => {
+      const params = new URLSearchParams(current)
+      if (eventMonth) params.set('month', eventMonth)
+      else params.delete('month')
+      params.set('zone', String(zone))
+      if (pageView === 'weekly') {
+        if (weekIndex > 0) params.set('week', String(weekIndex))
+        else params.delete('week')
+        params.set('half', half)
+        params.set('group', groupLabel)
+        if (resultView === 'settled') params.set('result', resultView)
+        else params.delete('result')
+      } else {
+        params.delete('week')
+        params.delete('half')
+        params.delete('group')
+        params.delete('result')
+      }
+      if (pageView === 'monthly') params.set('view', pageView)
+      else params.delete('view')
+      if (monthlyTier === 'elite') params.set('tier', monthlyTier)
+      else params.delete('tier')
+      return params.toString() === current.toString() ? current : params
+    }, { replace: true })
+  }, [eventMonth, groupLabel, half, monthlyTier, pageView, resultView, setSearchParams, weekIndex, zone])
 
   useEffect(() => {
     const controller = new AbortController()

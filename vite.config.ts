@@ -14,12 +14,10 @@ import {
   type JiuyouDiscussionEntryKind,
   type JiuyouDiscussionScope,
 } from './server/siteAuth.ts'
+import { sendAuthError, sendJson, sendPrivateJson, sendXlsx } from './server/http/response.ts'
 import { AuditLogger, SecurityMonitor } from './server/auditLog.ts'
 import {
-  applySecurityHeaders,
-  assertAllowedHost,
   expiredSessionCookie,
-  handleCorsPreflight,
   InMemoryRateLimiter,
   loadSecurityConfig,
   parseJsonBody,
@@ -28,8 +26,9 @@ import {
   requestIp,
   requestSessionToken,
   sessionCookie,
-  validateOrigin,
 } from './server/security.ts'
+import { createSecurityPlugin } from './server/http/securityPlugin.ts'
+import { createHttpPluginAssembly } from './server/http/pluginAssembly.ts'
 import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
@@ -268,84 +267,14 @@ async function writeJsonAtomic(file: string, value: unknown) {
   }
 }
 
-function sendJson(res: ServerResponse, status: number, value: unknown) {
-  const body = Buffer.from(JSON.stringify(value, null, 2))
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Content-Length', String(body.length))
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(body)
-}
-
-function sendAuthError(res: ServerResponse, error: unknown) {
-  if (error instanceof SiteAuthError) {
-    return sendJson(res, error.status, { ok: false, error: error.code, message: error.message })
-  }
-  throw error
-}
-
-function sendXlsx(res: ServerResponse, body: Buffer, filename: string) {
-  res.statusCode = 200
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-  res.setHeader('Content-Length', String(body.length))
-  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`)
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(body)
-}
-
-function securityPlugin(): Plugin {
-  return {
-    name: 'wendingtai-security',
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        try {
-          applySecurityHeaders(req, res, SECURITY_CONFIG)
-          assertAllowedHost(req, SECURITY_CONFIG)
-          const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
-          const protectedRequest = pathname.startsWith('/api/')
-            || pathname.startsWith('/local-data/')
-            || pathname.startsWith('/local-admin/')
-          const allowedOrigin = protectedRequest ? validateOrigin(req, SECURITY_CONFIG) : null
-          if (allowedOrigin) applySecurityHeaders(req, res, SECURITY_CONFIG, allowedOrigin)
-          if (protectedRequest && handleCorsPreflight(req, res, allowedOrigin)) return
-          if (protectedRequest) {
-            res.once('finish', () => {
-              if ((req.method || 'GET') !== 'GET' || res.statusCode >= 400) {
-                const user = requestSiteUser(req)
-                auditRequest(req, `http_${(req.method || 'GET').toLowerCase()}`, res.statusCode < 400, {
-                  statusCode: res.statusCode,
-                }, user)
-              }
-              if (res.statusCode >= 500) {
-                SECURITY_MONITOR.record('server_error', {
-                  route: pathname,
-                  statusCode: res.statusCode,
-                  requestId: req.headers['x-request-id'],
-                })
-              }
-            })
-          }
-          if (pathname === '/healthz') {
-            return sendJson(res, 200, {
-              ok: true,
-              service: 'wendingtai',
-              timestamp: new Date().toISOString(),
-            })
-          }
-          next()
-        } catch (error) {
-          if (error instanceof RequestSecurityError) {
-            return sendJson(res, error.status, {
-              ok: false,
-              error: error.code,
-              message: error.message,
-            })
-          }
-          next(error as Error)
-        }
-      })
-    },
-  }
+function securityPlugin() {
+  return createSecurityPlugin({
+    config: SECURITY_CONFIG,
+    sendJson,
+    requestSiteUser,
+    auditRequest,
+    securityMonitor: SECURITY_MONITOR,
+  })
 }
 
 function enforceRateLimit(
@@ -2533,7 +2462,7 @@ function localDataPlugin(): Plugin {
                   }
                 : taggedRow
             })
-            return sendJson(res, 200, {
+            return sendPrivateJson(req, res, 200, {
               board,
               rows: rows.slice(0, 250),
               limited: access.limited,
@@ -2551,7 +2480,7 @@ function localDataPlugin(): Plugin {
             const accountCount = authUser?.role === 'admin'
               ? (await loadStoredAccounts()).length
               : 0
-            return sendJson(res, 200, {
+            return sendPrivateJson(req, res, 200, {
               ok: true,
               guild: authUser ? statusBase.guild : {
                 id: 0,
@@ -2617,7 +2546,7 @@ function localDataPlugin(): Plugin {
               weekIndex: weekIndex ?? undefined,
             }
             const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)
-            return sendJson(res, 200, {
+            return sendPrivateJson(req, res, 200, {
               capture: buildJiuyouPublicCapture(store.captures, {
                 ...periodFilter,
                 zone: zone ?? undefined,
@@ -2896,7 +2825,7 @@ function localDataPlugin(): Plugin {
               }
               return true
             })
-            return sendJson(res, 200, {
+            return sendPrivateJson(req, res, 200, {
               rows: returnAll ? filteredRows : filteredRows.slice(offset, offset + limit),
               total: filteredRows.length,
               offset: returnAll ? 0 : offset,
@@ -4450,7 +4379,7 @@ export default defineConfig({
       'wouter/use-browser-location',
     ],
   },
-  plugins: [react(), securityPlugin(), localDataPlugin(), apiProxyPlugin()],
+  plugins: [react(), ...createHttpPluginAssembly(securityPlugin(), localDataPlugin(), apiProxyPlugin())],
   server: {
     host: '127.0.0.1',
     port: 5199,

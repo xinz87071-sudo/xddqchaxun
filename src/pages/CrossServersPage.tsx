@@ -1,5 +1,5 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Link } from '../router'
+import { Link, useSearchParams } from '../router'
 import { PowerText } from '../components/PowerText'
 import { fetchOwnedCrossRegions } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
@@ -66,12 +66,21 @@ function readSavedFilters(): {
   }
 }
 
+function readSid(value: string | null, fallback: number) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : fallback
+}
+
 export function CrossServersPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [saved] = useState(readSavedFilters)
   const savedCatalogRef = useRef<RangeValue | null>(saved.catalogRange)
-  const [query, setQuery] = useState(saved.query)
-  const [range, setRange] = useState<RangeValue>(saved.range)
-  const [allianceTag, setAllianceTag] = useState(saved.allianceTag)
+  const [query, setQuery] = useState(() => searchParams.get('q') ?? saved.query)
+  const [range, setRange] = useState<RangeValue>(() => ({
+    minSid: readSid(searchParams.get('sid_min'), saved.range.minSid),
+    maxSid: readSid(searchParams.get('sid_max'), saved.range.maxSid),
+  }))
+  const [allianceTag, setAllianceTag] = useState(() => searchParams.get('alliance') ?? saved.allianceTag)
   const [mountains, setMountains] = useState(FALLBACK_MOUNTAINS)
   const [rows, setRows] = useState<OwnedCrossRegion[]>([])
   const [loading, setLoading] = useState(true)
@@ -94,9 +103,19 @@ export function CrossServersPage() {
           allianceTag,
         }),
       )
+      setSearchParams((current) => {
+        const params = new URLSearchParams(current)
+        if (query.trim()) params.set('q', query.trim())
+        else params.delete('q')
+        params.set('sid_min', String(deferredRange.minSid))
+        params.set('sid_max', String(deferredRange.maxSid))
+        if (allianceTag === ALL_ALLIANCE_TAGS) params.delete('alliance')
+        else params.set('alliance', allianceTag)
+        return params.toString() === current.toString() ? current : params
+      }, { replace: true })
     }, 120)
     return () => window.clearTimeout(timeout)
-  }, [allianceTag, deferredRange, loading, mountains, query])
+  }, [allianceTag, deferredRange, loading, mountains, query, setSearchParams])
 
   useEffect(() => {
     const controller = new AbortController()

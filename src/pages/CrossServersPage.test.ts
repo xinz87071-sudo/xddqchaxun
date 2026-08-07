@@ -25,4 +25,13 @@ describe('CrossServersPage loading copy', () => {
     expect(styles).toContain('"rank id server"')
     expect(styles).toContain('.main-cross-servers .distribution-table {\n    min-width: 0;')
   })
+
+  it('keeps shareable distribution filters in the URL as well as local preferences', () => {
+    expect(source).toContain('useSearchParams')
+    expect(source).toContain("searchParams.get('q')")
+    expect(source).toContain("searchParams.get('sid_min')")
+    expect(source).toContain("searchParams.get('sid_max')")
+    expect(source).toContain("searchParams.get('alliance')")
+    expect(source).toContain('setSearchParams')
+  })
 })

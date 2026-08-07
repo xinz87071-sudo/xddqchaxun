@@ -58,6 +58,7 @@ Systemd timer
 `server/siteAuth.ts` 使用 Node SQLite 驱动保存用户和会话：密码通过带随机盐的 scrypt 派生，会话使用 256 位随机 Token，数据库只存 SHA-256 Token 哈希。
 
 `server/security.ts` 负责请求边界与限流，`server/auditLog.ts` 负责脱敏审计和 Webhook 告警。
+`server/http/` 负责可独立测试的 HTTP 响应、安全中间件和插件装配；装配顺序固定为安全边界、业务本地数据、账号 API，避免路由拆分时绕过安全检查。
 
 ## 权限模型
 
@@ -96,5 +97,7 @@ React 页面
 - `deploy/systemd/wendingtai.service`：以非 root 用户启动、只写 `runtime/`、启用 systemd 沙箱。
 - `deploy/systemd/wendingtai-backup.timer`：每日数据库一致性备份。
 - `deploy/scripts/check_health.mjs`：检查 `/healthz`。
+- `deploy/scripts/release.mjs`：从已推送的干净 Git 提交创建候选版本，在备份后以 `/srv/wendingtai/current` 原子切换；健康检查失败时恢复上一版本。运行数据始终保留在 `/srv/wendingtai/runtime`，不随候选包替换。
+- `deploy/cloudflare/cache-rules.json`：只缓存 HTML 导航外壳 60 秒，明确排除 API、本地数据、管理接口和健康检查。
 - 管理员页 `/local-admin/security/status`：查看数据库、输出、运行任务、审计、备份和告警状态。
 - Nginx/Caddy 只能选一个作为公网入口；应用端口不得在防火墙中对公网开放。

@@ -1,0 +1,159 @@
+const DEFAULT_APP_DIR = '/srv/wendingtai'
+const DEFAULT_KEEP_RELEASES = 5
+
+export function parseReleaseArguments(argv, environment = process.env) {
+  const options = {
+    host: environment.WENDINGTAI_DEPLOY_HOST || '',
+    user: environment.WENDINGTAI_DEPLOY_USER || '',
+    appDir: environment.WENDINGTAI_DEPLOY_APP_DIR || DEFAULT_APP_DIR,
+    installService: false,
+    dryRun: false,
+    keepReleases: DEFAULT_KEEP_RELEASES,
+  }
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index]
+    if (argument === '--help' || argument === '-h') return { help: true }
+    if (argument === '--dry-run') {
+      options.dryRun = true
+      continue
+    }
+    if (argument === '--install-service') {
+      options.installService = true
+      continue
+    }
+    const value = argv[index + 1]
+    if (argument === '--host') options.host = value || ''
+    else if (argument === '--user') options.user = value || ''
+    else if (argument === '--app-dir') options.appDir = value || ''
+    else if (argument === '--keep-releases') options.keepReleases = Number(value)
+    else throw new Error(`Unknown release option: ${argument}`)
+    index += 1
+  }
+
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(options.host)) {
+    throw new Error('A hostname or IP is required through --host or WENDINGTAI_DEPLOY_HOST.')
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(options.user)) {
+    throw new Error('An SSH user is required through --user or WENDINGTAI_DEPLOY_USER.')
+  }
+  if (!/^\/[A-Za-z0-9_./-]+$/.test(options.appDir) || options.appDir.includes('..')) {
+    throw new Error('The application directory must be an absolute normalized POSIX path.')
+  }
+  if (!Number.isInteger(options.keepReleases) || options.keepReleases < 2 || options.keepReleases > 20) {
+    throw new Error('--keep-releases must be an integer between 2 and 20.')
+  }
+  return options
+}
+
+export function remoteArchivePath(commit) {
+  if (!/^[a-f0-9]{7,64}$/i.test(commit)) throw new Error('Commit must be a Git object ID.')
+  return `/tmp/wendingtai-release-${commit}.tar.gz`
+}
+
+export const REMOTE_RELEASE_SCRIPT = String.raw`set -euo pipefail
+
+app_dir="$1"
+archive_path="$2"
+commit="$3"
+keep_releases="$4"
+install_service="$5"
+releases_dir="$app_dir/releases"
+runtime_dir="$app_dir/runtime"
+release_id="release-$(date -u +%Y%m%dT%H%M%SZ)-$commit"
+release_dir="$releases_dir/$release_id"
+next_link="$app_dir/.current-next"
+
+if [ ! -d "$runtime_dir" ]; then
+  echo "Persistent runtime directory is missing: $runtime_dir" >&2
+  exit 1
+fi
+if [ ! -r "$archive_path" ]; then
+  echo "Release archive is missing: $archive_path" >&2
+  exit 1
+fi
+
+mkdir -p "$releases_dir"
+previous_release="$(readlink -f "$app_dir/current" 2>/dev/null || true)"
+if [ -z "$previous_release" ]; then
+  legacy_dir="$releases_dir/legacy-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$legacy_dir"
+  (
+    cd "$app_dir"
+    tar \
+      --exclude='./runtime' \
+      --exclude='./releases' \
+      --exclude='./current' \
+      --exclude='./.current-next' \
+      -cf - .
+  ) | (
+    cd "$legacy_dir"
+    tar -xf -
+  )
+  ln -s "$runtime_dir" "$legacy_dir/runtime"
+  previous_release="$legacy_dir"
+fi
+
+mkdir -p "$release_dir"
+release_activated=0
+cleanup_candidate() {
+  rm -f "$archive_path"
+  if [ "$release_activated" != '1' ] && [ -d "$release_dir" ]; then rm -rf -- "$release_dir"; fi
+}
+trap cleanup_candidate EXIT
+tar -xzf "$archive_path" -C "$release_dir"
+ln -s "$runtime_dir" "$release_dir/runtime"
+printf '%s\n' "$commit" > "$release_dir/.release-commit"
+
+(
+  cd "$release_dir"
+  npm ci
+  npm run build
+)
+
+if [ "$install_service" = '1' ]; then
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai.service" /etc/systemd/system/wendingtai.service
+  sudo -n systemctl daemon-reload
+fi
+
+sudo -n systemctl start wendingtai-backup.service
+ln -s "$release_dir" "$next_link"
+mv -Tf "$next_link" "$app_dir/current"
+
+if ! sudo -n systemctl restart wendingtai.service; then
+  ln -s "$previous_release" "$next_link"
+  mv -Tf "$next_link" "$app_dir/current"
+  sudo -n systemctl restart wendingtai.service || true
+  echo 'Service restart failed. Previous release was restored.' >&2
+  exit 1
+fi
+
+if ! node "$release_dir/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz; then
+  ln -s "$previous_release" "$next_link"
+  mv -Tf "$next_link" "$app_dir/current"
+  sudo -n systemctl restart wendingtai.service || true
+  node "$previous_release/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz || true
+  echo 'Health check failed. Previous release was restored.' >&2
+  exit 1
+fi
+
+release_activated=1
+current_release="$(readlink -f "$app_dir/current")"
+retained=0
+while IFS= read -r release_name; do
+  candidate="$releases_dir/$release_name"
+  if [ "$candidate" = "$current_release" ] || [ "$candidate" = "$previous_release" ]; then
+    retained=$((retained + 1))
+    continue
+  fi
+  if [ "$retained" -lt "$keep_releases" ]; then
+    retained=$((retained + 1))
+    continue
+  fi
+  rm -rf -- "$candidate"
+done < <(find "$releases_dir" -mindepth 1 -maxdepth 1 -type d -name 'release-*' -printf '%f\n' | sort -r)
+
+rm -f "$archive_path"
+printf 'Released %s. Previous release: %s. Retained candidates: %s.\n' "$release_id" "$previous_release" "$keep_releases"
+trap - EXIT
+`

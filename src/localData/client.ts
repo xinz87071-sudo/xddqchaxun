@@ -39,17 +39,24 @@ import type { RealmFilterKey } from '../utils/realm'
 const LOCAL_DATA_CACHE_TTL_MS = 60_000
 const ownedCrossRegionsCache = new Map<string, {
   expiresAt: number
-  data: OwnedCrossRegionsResponse
+  data?: OwnedCrossRegionsResponse
+  pending?: Promise<OwnedCrossRegionsResponse>
 }>()
 const rankingsCache = new Map<string, {
   expiresAt: number
   data?: LocalRankingsResponse
   pending?: Promise<LocalRankingsResponse>
 }>()
+const jiuyouPageCache = new Map<string, {
+  expiresAt: number
+  data?: JiuyouPublicPageData
+  pending?: Promise<JiuyouPublicPageData>
+}>()
 
 export function clearLocalDataRequestCache() {
   ownedCrossRegionsCache.clear()
   rankingsCache.clear()
+  jiuyouPageCache.clear()
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -235,14 +242,25 @@ export async function fetchOwnedCrossRegions(
   }
   const url = `/local-data/cross/regions?${params}`
   const cached = ownedCrossRegionsCache.get(url)
-  if (cached && cached.expiresAt > Date.now()) return cached.data
+  if (cached?.data && cached.expiresAt > Date.now()) {
+    return waitForRequest(Promise.resolve(cached.data), init?.signal ?? undefined)
+  }
+  if (cached?.pending) return waitForRequest(cached.pending, init?.signal ?? undefined)
 
-  const data = await fetchJson<OwnedCrossRegionsResponse>(url, init)
-  ownedCrossRegionsCache.set(url, {
-    expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS,
-    data,
-  })
-  return data
+  const pending = fetchJson<OwnedCrossRegionsResponse>(url)
+    .then((data) => {
+      ownedCrossRegionsCache.set(url, {
+        expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS,
+        data,
+      })
+      return data
+    })
+    .catch((error: unknown) => {
+      if (ownedCrossRegionsCache.get(url)?.pending === pending) ownedCrossRegionsCache.delete(url)
+      throw error
+    })
+  ownedCrossRegionsCache.set(url, { expiresAt: 0, pending })
+  return waitForRequest(pending, init?.signal ?? undefined)
 }
 
 export async function fetchOwnedCrossGuild(regionId: number, unionId: number | string) {
@@ -678,10 +696,29 @@ export async function fetchLocalJiuyouPage(
   if (options.half) params.set('half', options.half)
   if (options.group) params.set('group', options.group)
   const query = params.toString()
-  const data = await fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(
-    `/local-data/jiuyou${query ? `?${query}` : ''}`,
-    init,
-  )
+  const url = `/local-data/jiuyou${query ? `?${query}` : ''}`
+  const now = Date.now()
+  const cached = jiuyouPageCache.get(url)
+  if (cached?.data && cached.expiresAt > now) {
+    return waitForRequest(Promise.resolve(cached.data), init?.signal ?? undefined)
+  }
+  if (cached?.pending) return waitForRequest(cached.pending, init?.signal ?? undefined)
+
+  const pending = fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(url)
+    .then((data) => normalizeJiuyouPublicPage(data))
+    .then((data) => {
+      jiuyouPageCache.set(url, { data, expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS })
+      return data
+    })
+    .catch((error: unknown) => {
+      if (jiuyouPageCache.get(url)?.pending === pending) jiuyouPageCache.delete(url)
+      throw error
+    })
+  jiuyouPageCache.set(url, { expiresAt: 0, pending })
+  return waitForRequest(pending, init?.signal ?? undefined)
+}
+
+function normalizeJiuyouPublicPage(data: JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null): JiuyouPublicPageData {
   const emptyNavigation = { eventMonth: '', weekIndex: 0, periods: [], rows: [] }
   const emptyMonthly = { eventMonth: '', rows: [] }
   if (!data) return { capture: null, navigation: emptyNavigation, monthly: emptyMonthly }

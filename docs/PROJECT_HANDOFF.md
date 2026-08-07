@@ -293,6 +293,15 @@ python runtime\scripts\test_collect_jiuyou_union_power.py
 
 Nginx 和 Caddy 只能选择一个作为 443 入口。
 
+### 10.1 候选发布和回滚
+
+`deploy/scripts/release.mjs` 提供无凭据命令行的候选发布流程：仅从已推送且干净的 Git 提交创建归档，先启动 SQLite 备份服务，再在候选目录执行 `npm ci && npm run build`。通过后原子切换 `/srv/wendingtai/current`，重启服务并调用本机 `/healthz`；失败会自动恢复上一候选版本。
+
+- 持久状态固定为 `/srv/wendingtai/runtime`，候选版本只建立符号链接，绝不覆盖数据库、输出或私密文件；
+- 首次切换需先安装版本化 systemd 单元，并将所选 Nginx/Caddy 的静态根目录改为 `/srv/wendingtai/current/dist`；
+- 该脚本只接受 SSH 主机、用户和非私密部署参数，要求受信任主机密钥、SSH key/agent 与非交互 sudo；
+- `deploy/cloudflare/cache-rules.json` 仅用于缓存 HTML 外壳 60 秒，`/api/`、`/local-data/`、`/local-admin/`、`/healthz` 必须排除。
+
 ## 11. 当前已知约束和后续工作
 
 1. `vite.config.ts` 仍集中承载大量服务端路由，后续应按认证、公开数据、管理接口和采集任务拆分，但不能在业务迭代中无测试大规模迁移。
@@ -302,6 +311,7 @@ Nginx 和 Caddy 只能选择一个作为 443 入口。
 5. 评级只能在目标跨服存在可用评级账号时取得；没有配置时前端不显示评级行。
 6. 全量采集受账号风控、验证码和服务器内存限制。调整并发前先观察完整一轮 CPU、内存、swap 和失败率。
 7. 图表和历史结论依赖每日数据积累；数据量不足的预测功能应保持隐藏或明确空态。
+8. 排行榜、跨服和九幽页面会在客户端短时复用相同请求；跨服和九幽的公开筛选状态会写入 URL，便于分享和刷新恢复，内部采集字段不进入地址栏。
 
 ## 12. 最近关键提交
 

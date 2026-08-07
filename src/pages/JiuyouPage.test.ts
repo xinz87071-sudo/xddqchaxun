@@ -123,6 +123,15 @@ describe('JiuyouPage', () => {
     expect(source).toContain("(['upper', 'lower'] as const)")
   })
 
+  it('persists the selected Jiuyou view and scope in a shareable URL', () => {
+    expect(source).toContain('useSearchParams')
+    expect(source).toContain("searchParams.get('month')")
+    expect(source).toContain("searchParams.get('view')")
+    expect(source).toContain("params.set('zone'")
+    expect(source).toContain("params.set('tier'")
+    expect(source).toContain('setSearchParams')
+  })
+
   it('renders a group-scoped forum discussion below the weekly roster', () => {
     expect(source).toContain('JiuyouDiscussionPanel')
     expect(source).toContain('fetchJiuyouDiscussion')

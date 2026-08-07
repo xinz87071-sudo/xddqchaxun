@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest'
+import { parseReleaseArguments, REMOTE_RELEASE_SCRIPT, remoteArchivePath } from './releasePlan.mjs'
+
+describe('release plan', () => {
+  it('accepts only non-secret SSH deployment options', () => {
+    expect(parseReleaseArguments(['--host', 'deploy.example.test', '--user', 'wendingtai'])).toMatchObject({
+      host: 'deploy.example.test',
+      user: 'wendingtai',
+      appDir: '/srv/wendingtai',
+      installService: false,
+    })
+    expect(() => parseReleaseArguments(['--password', 'not-allowed'])).toThrow('Unknown release option')
+  })
+
+  it('keeps generated archives commit-bound and validates their identifier', () => {
+    expect(remoteArchivePath('a1b2c3d')).toBe('/tmp/wendingtai-release-a1b2c3d.tar.gz')
+    expect(() => remoteArchivePath('../invalid')).toThrow('Git object ID')
+  })
+
+  it('backs up before switching and rolls back on an unhealthy candidate', () => {
+    expect(REMOTE_RELEASE_SCRIPT.indexOf('systemctl start wendingtai-backup.service'))
+      .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('mv -Tf "$next_link" "$app_dir/current"'))
+    expect(REMOTE_RELEASE_SCRIPT).toContain('Health check failed. Previous release was restored.')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('ln -s "$runtime_dir" "$release_dir/runtime"')
+    expect(REMOTE_RELEASE_SCRIPT).toContain("-name 'release-*'")
+    expect(REMOTE_RELEASE_SCRIPT).toContain('rm -rf -- "$candidate"')
+  })
+})

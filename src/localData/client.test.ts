@@ -102,6 +102,25 @@ describe('local data client', () => {
     expect(requests).toEqual(['/local-data/cross/regions?all=1&q=cache-probe'])
   })
 
+  it('deduplicates concurrent complete cross-region requests', async () => {
+    let resolveResponse: ((response: Response) => void) | undefined
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => {
+      resolveResponse = resolve
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first = fetchOwnedCrossRegions({ all: true, query: 'shared-request' })
+    const second = fetchOwnedCrossRegions({ all: true, query: 'shared-request' })
+    resolveResponse?.(new Response(JSON.stringify({
+      rows: [], total: 0, offset: 0, limit: 0,
+      mountains: { minSid: 1, maxSid: 1, names: ['蓬莱'] },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+
+    await Promise.all([first, second])
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('loads persisted daily update coverage for the admin panel', async () => {
     const requests: string[] = []
     vi.stubGlobal('localStorage', { getItem: () => null })
@@ -786,6 +805,20 @@ describe('local data client', () => {
     expect(requests).toEqual([
       '/local-data/jiuyou?eventMonth=2026-08&weekIndex=1&zone=2&half=lower',
     ])
+  })
+
+  it('deduplicates and briefly reuses the same Jiuyou page request', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ capture: null }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const options = { eventMonth: '2026-08', weekIndex: 1, zone: 2, half: 'lower' as const }
+
+    await Promise.all([fetchLocalJiuyouPage(options), fetchLocalJiuyouPage(options)])
+    await fetchLocalJiuyouPage(options)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('returns published Jiuyou navigation without inventing zone options', async () => {
