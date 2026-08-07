@@ -770,6 +770,7 @@ export interface JiuyouCaptureJob {
   id: string
   type: 'jiuyou-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
+  failureCode?: string
   createdAt: string
   finishedAt: string | null
   message: string

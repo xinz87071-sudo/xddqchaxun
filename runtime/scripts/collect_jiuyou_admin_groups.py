@@ -804,11 +804,15 @@ def settle_capture(
     return summary
 
 
-def progress_writer(job_id: str, created_at: str) -> Callable[[int, str], None]:
+def progress_writer(
+    job_id: str,
+    created_at: str,
+    job_type: str = 'jiuyou-group-capture',
+) -> Callable[[int, str], None]:
     def update(percent: int, message: str) -> None:
         write_job(job_id, {
             'id': job_id,
-            'type': 'jiuyou-group-capture',
+            'type': job_type,
             'status': 'running',
             'createdAt': created_at,
             'finishedAt': None,
@@ -944,14 +948,70 @@ def build_holy_args(account_id: str) -> argparse.Namespace:
     ])
 
 
-def safe_failure_message(error: BaseException) -> str:
+def safe_failure_details(error: BaseException) -> dict[str, str]:
     text = holy._redact_error(error)
     lowered = text.lower()
     if '验证码' in text or '防刷' in text or 'captcha' in lowered:
-        return '登录遇到验证码或防刷限制，已停止重试'
+        return {
+            'code': 'risk_control_or_captcha',
+            'message': '采集账号遇到验证码或防刷限制，已停止重试',
+        }
     if 'ret=30' in lowered:
-        return '九幽会话已失效，本次采集已停止'
-    return '本次九幽分组暂无法完成，已停止继续尝试，请待管理员确认后再处理'
+        return {
+            'code': 'game_session_expired',
+            'message': '游戏会话已失效，本次采集已停止，请待管理员确认后再试',
+        }
+    if any(marker in lowered for marker in (
+        '未找到跨区账号', '账号密码为空', '账号或密码为空', '私密 csv',
+        'cross_accounts.local.json', '账号池',
+    )):
+        return {
+            'code': 'account_configuration',
+            'message': '采集账号配置不可用，请核对账号库后再试',
+        }
+    if any(marker in lowered for marker in (
+        '候选区服', '目标区服', 'serverid', 'server_id', 'createplayer',
+        '服号不匹配', 'player/login', '服段过大',
+    )):
+        return {
+            'code': 'server_verification',
+            'message': '游戏区服验证失败，请核对账号归属后再试',
+        }
+    if any(marker in lowered for marker in (
+        '九幽基础信息', '未返回可查询的九幽分组',
+    )):
+        return {
+            'code': 'jiuyou_data_unavailable',
+            'message': '当前未返回九幽分组数据，请在活动开放后由管理员重试',
+        }
+    if '分组查询返回' in text:
+        return {
+            'code': 'group_data_error',
+            'message': '九幽分组响应异常，采集已停止，请待管理员确认后再试',
+        }
+    if any(marker in lowered for marker in (
+        '网络错误', 'connection', 'connect', 'timeout', 'timed out', '超时',
+        'websocket', 'wss', 'dns', 'ssl', 'http ',
+    )):
+        return {
+            'code': 'network_error',
+            'message': '连接游戏服务失败，采集已停止，请检查本机网络后由管理员重试',
+        }
+    if any(marker in lowered for marker in (
+        '渠道登录', '登录材料', 'ws 登录', '游戏会话', 'app_pst', 'uid', 'uname',
+    )):
+        return {
+            'code': 'game_session_error',
+            'message': '采集账号暂无法建立游戏会话，请待管理员确认后再处理',
+        }
+    return {
+        'code': 'unknown_error',
+        'message': '九幽采集出现未分类异常，已停止继续尝试，请待管理员确认后再处理',
+    }
+
+
+def safe_failure_message(error: BaseException) -> str:
+    return safe_failure_details(error)['message']
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -966,8 +1026,15 @@ def main(argv: list[str] | None = None) -> int:
     if cli.export_file and cli.settlement_capture_id:
         parser.error('--export-file 不能与 --settlement-capture-id 同时使用')
     job_id = cli.job_id or str(uuid.uuid4())
+    job_type = (
+        'jiuyou-local-export'
+        if cli.export_file
+        else 'jiuyou-settlement'
+        if cli.settlement_capture_id
+        else 'jiuyou-group-capture'
+    )
     created_at = now_iso()
-    update = progress_writer(job_id, created_at)
+    update = progress_writer(job_id, created_at, job_type)
     update(1, '九幽分组采集任务已启动')
     try:
         capture = asyncio.run(collect_live(build_holy_args(cli.account_id), update))
@@ -1049,13 +1116,15 @@ def main(argv: list[str] | None = None) -> int:
         })
         return 0
     except Exception as error:
+        failure = safe_failure_details(error)
         write_job(job_id, {
             'id': job_id,
-            'type': 'jiuyou-group-capture',
+            'type': job_type,
             'status': 'failed',
             'createdAt': created_at,
             'finishedAt': now_iso(),
-            'message': safe_failure_message(error),
+            'message': failure['message'],
+            'failureCode': failure['code'],
             'progress': 100,
             'requiresAdminAttention': True,
         })

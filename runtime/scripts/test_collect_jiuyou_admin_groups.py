@@ -121,6 +121,48 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
         self.assertNotIn('accountId', json.dumps(package))
 
+    def test_failure_details_use_safe_actionable_categories(self):
+        cases = [
+            ('验证码', 'risk_control_or_captcha', None),
+            ('所有候选区服 player/login 均失败', 'server_verification', 'player/login'),
+            ('渠道登录网络错误：connection refused', 'network_error', 'connection refused'),
+            ('当前账号未返回可查询的九幽分组', 'jiuyou_data_unavailable', None),
+            ('分组查询返回 ret=9', 'group_data_error', 'ret=9'),
+            ('未找到跨区账号', 'account_configuration', None),
+            ('未预期的运行时异常', 'unknown_error', '未预期的运行时异常'),
+        ]
+        for raw_message, expected_code, redacted_fragment in cases:
+            with self.subTest(raw_message=raw_message):
+                details = collector.safe_failure_details(RuntimeError(raw_message))
+                self.assertEqual(details['code'], expected_code)
+                if redacted_fragment:
+                    self.assertNotIn(redacted_fragment, details['message'])
+
+    def test_failed_local_export_keeps_export_job_type_and_safe_failure_code(self):
+        jobs = []
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+
+        async def failing_collect_live(_args, _update):
+            raise RuntimeError('无法确定目标区服 serverId；请给该账号设置 serverId 或服段')
+
+        collector.collect_live = failing_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        try:
+            exit_code = collector.main([
+                '--account-id', 'fixture-account-id',
+                '--job-id', 'fixture-local-export-job',
+                '--export-file', 'local-import.json',
+            ])
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(jobs[-1]['type'], 'jiuyou-local-export')
+        self.assertEqual(jobs[-1]['failureCode'], 'server_verification')
+        self.assertNotIn('serverId', jobs[-1]['message'])
+
     def test_group_labels_are_scoped_to_each_game_type(self):
         labels = collector.build_group_labels([
             (2, 100002), (1, 100004), (2, 100001), (1, 100003),
