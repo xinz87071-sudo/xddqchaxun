@@ -64,6 +64,16 @@ release_id="release-$(date -u +%Y%m%dT%H%M%SZ)-$commit"
 release_dir="$releases_dir/$release_id"
 next_link="$app_dir/.current-next"
 
+wait_for_health() {
+  for attempt in $(seq 1 15); do
+    if node "$release_dir/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 if [ ! -d "$runtime_dir" ]; then
   echo "Persistent runtime directory is missing: $runtime_dir" >&2
   exit 1
@@ -139,12 +149,12 @@ if ! sudo -n systemctl restart wendingtai.service; then
   exit 1
 fi
 
-if ! node "$release_dir/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz; then
+if ! wait_for_health; then
   if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
   ln -s "$previous_release" "$next_link"
   mv -Tf "$next_link" "$app_dir/current"
   sudo -n systemctl restart wendingtai.service || true
-  node "$previous_release/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz || true
+  wait_for_health || true
   echo 'Health check failed. Previous release was restored.' >&2
   exit 1
 fi

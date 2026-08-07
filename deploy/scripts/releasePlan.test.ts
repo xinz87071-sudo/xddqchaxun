@@ -26,5 +26,7 @@ describe('release plan', () => {
     expect(REMOTE_RELEASE_SCRIPT).toContain('rm -rf -- "$candidate"')
     expect(REMOTE_RELEASE_SCRIPT).toContain('[ -L "$current_path" ] && [ -e "$current_path" ]')
     expect(REMOTE_RELEASE_SCRIPT).toContain('ln -s "$legacy_dir" "$current_path"')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('wait_for_health()')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('for attempt in $(seq 1 15)')
   })
 })
