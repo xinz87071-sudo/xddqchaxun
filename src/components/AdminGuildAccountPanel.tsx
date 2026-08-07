@@ -361,6 +361,7 @@ export function AdminGuildAccountPanel() {
                 <span>
                   <strong>{account.crossServerName || account.label}</strong>
                   <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
+                  <small>采集编号：<code>{account.id}</code></small>
                 </span>
                 <span className="admin-managed-actions">
                   <em>{account.tokenStatus === 'valid' ? '可用' : account.tokenStatus === 'error' ? '待复核' : '待审核'}</em>

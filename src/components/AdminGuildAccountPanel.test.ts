@@ -16,5 +16,7 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain("accountImportMode === 'manual'")
     expect(source).toContain('admin-account-catalog-error')
     expect(source).toContain('暂无可用跨服')
+    expect(source).toContain('采集编号：')
+    expect(source).toContain('{account.id}')
   })
 })
