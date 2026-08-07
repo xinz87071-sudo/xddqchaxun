@@ -93,6 +93,12 @@ describe('JiuyouPage', () => {
     expect(styles).toMatch(/\.jiuyou-public-table\.is-settled td:first-child::before\s*\{[^}]*content:\s*'排名';/s)
   })
 
+  it('keeps mobile monthly rankings as a compact two-column scorecard', () => {
+    expect(styles).toMatch(/\.jiuyou-public-table\.jiuyou-monthly-table tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/s)
+    expect(styles).toMatch(/\.jiuyou-public-table\.jiuyou-monthly-table td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/s)
+    expect(styles).toMatch(/\.jiuyou-public-table\.jiuyou-monthly-table td:nth-child\(5\)\s*\{[^}]*grid-column:\s*1 \/ -1;/s)
+  })
+
   it('provides separate weekly, settled, and monthly ranking views', () => {
     expect(source).toContain('月度积分榜')
     expect(source).toContain('初始状态')

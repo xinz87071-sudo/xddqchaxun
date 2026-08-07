@@ -7223,6 +7223,28 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-public-table.is-settled .jiuyou-alliance-with-faction {
     min-width: 0;
   }
+  .jiuyou-public-table.jiuyou-monthly-table tr {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 0 0.75rem;
+  }
+  .jiuyou-public-table.jiuyou-monthly-table td {
+    grid-column: auto;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    padding: 0.28rem 0;
+  }
+  .jiuyou-public-table.jiuyou-monthly-table td:nth-child(-n + 4) {
+    padding-bottom: 0.55rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .jiuyou-public-table.jiuyou-monthly-table td:nth-child(n + 3) {
+    padding-top: 0.55rem;
+  }
+  .jiuyou-public-table.jiuyou-monthly-table td:nth-child(5) {
+    grid-column: 1 / -1;
+  }
   .jiuyou-public-table td::before {
     content: attr(data-label);
     color: var(--fg-tertiary);
