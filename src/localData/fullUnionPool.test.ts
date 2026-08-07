@@ -44,7 +44,7 @@ describe('full union pool adapter', () => {
     expect(regions[1].id).toBe(372)
   })
 
-  it('replaces stale non-game server bounds with public union server ids', () => {
+  it('keeps maintained seven-digit bounds instead of collapsing them to six digits', () => {
     const regions = mergeFullUnionRegions({
       regions: [{
         id: 443,
@@ -64,8 +64,8 @@ describe('full union pool adapter', () => {
 
     expect(regions).toEqual([expect.objectContaining({
       id: 443,
-      bid: 310557,
-      eid: 310559,
+      bid: 3105569,
+      eid: 3105600,
     })])
   })
 

@@ -73,10 +73,9 @@ import {
 } from './server/jiuyou.ts'
 import { resolveRankingAccess } from './server/rankingAccess.ts'
 import {
-  findRegistrationRegionForServer,
+  findRegistrationServerForEntityId,
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
-  serverIdFromUnionId,
 } from './server/registrationDiscovery.ts'
 import { hasPremiumAccess } from './src/auth/access.ts'
 import {
@@ -785,10 +784,8 @@ async function loadRegions() {
 
 function createJiuyouGuildPathResolver(regions: RegionRow[]) {
   return (unionId: string) => {
-    const serverId = serverIdFromUnionId(unionId)
-    if (serverId == null) return null
-    const region = findRegistrationRegionForServer(regions, serverId)
-    return region ? `/guild/cross/${region.id}/${encodeURIComponent(unionId)}` : null
+    const matched = findRegistrationServerForEntityId(regions, unionId)
+    return matched ? `/guild/cross/${matched.region.id}/${encodeURIComponent(unionId)}` : null
   }
 }
 
@@ -1167,7 +1164,7 @@ async function upsertRuntimeCrossAccount(input: {
   const retainedServerId = cleanInteger(existing?.serverId)
   const serverId = retainedServerId != null
     && retainedServerId >= 100_000
-    && retainedServerId <= 999_999
+    && retainedServerId <= 9_999_999
     && input.serverStart != null
     && input.serverEnd != null
     && retainedServerId >= input.serverStart
@@ -1415,11 +1412,10 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
       throw new Error('全量 update running')
     }
 
-    const serverId = serverIdFromUnionId(unionId)
     const storedRegions = await readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
-    const inferredRegion = serverId == null
-      ? null
-      : findRegistrationRegionForServer(storedRegions, serverId)
+    const inferred = findRegistrationServerForEntityId(storedRegions, unionId)
+    const serverId = inferred?.serverId ?? null
+    const inferredRegion = inferred?.region ?? null
     const region = known
       ? {
           id: known.regionId,
@@ -1661,13 +1657,10 @@ async function saveJiuyouCredential(input: {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const playerServerId = /^\d{6,}$/.test(playerIdText)
-    ? Number(playerIdText.slice(0, 6))
-    : null
   const regions = await loadRegions()
-  const inferredRegion = playerServerId == null
-    ? null
-    : findRegistrationRegionForServer(regions, playerServerId)
+  const inferred = findRegistrationServerForEntityId(regions, playerIdText)
+  const playerServerId = inferred?.serverId ?? null
+  const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
   if (!Number.isSafeInteger(regionId) || regionId <= 0) {
     throw new Error('私密账号池中的账号缺少跨服归属')
@@ -1721,13 +1714,10 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const playerServerId = /^\d{6,}$/.test(playerIdText)
-    ? Number(playerIdText.slice(0, 6))
-    : null
   const regions = await loadRegions()
-  const inferredRegion = playerServerId == null
-    ? null
-    : findRegistrationRegionForServer(regions, playerServerId)
+  const inferred = findRegistrationServerForEntityId(regions, playerIdText)
+  const playerServerId = inferred?.serverId ?? null
+  const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
   if (!Number.isSafeInteger(regionId) || regionId <= 0) {
     throw new Error('该九幽账号缺少跨服归属')

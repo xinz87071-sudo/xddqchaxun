@@ -12,7 +12,7 @@ function isGameServerId(value: number | null | undefined): value is number {
   return typeof value === 'number'
     && Number.isSafeInteger(value)
     && value >= 100_000
-    && value <= 999_999
+    && value <= 9_999_999
 }
 
 function parseGameServerRange(value: string): { start: number; end: number } | null {
@@ -51,6 +51,7 @@ export function resolveJiuyouServerRange(input: {
     const start = Math.max(configured.start, region.start)
     const end = Math.min(configured.end, region.end)
     if (start <= end) return { start, end, source: 'configured' }
+    return { ...region, source: 'region' }
   }
   if (configured) return { ...configured, source: 'configured' }
   return region ? { ...region, source: 'region' } : null
@@ -809,9 +810,11 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
       throw new Error('分组归属不一致')
     }
     seenGroups.add(key)
-    if (!Array.isArray(group.alliances) || group.alliances.length !== 12) {
-      throw new Error('每个分组必须包含 12 个妖盟')
-    }
+    if (!Array.isArray(group.alliances)) throw new Error('分组妖盟列表格式无效')
+    // 游戏侧在分组阶段可能已返回少于 12 个妖盟（例如部分精锐组）。
+    // 保留其真实名单供审核/发布；只有完整 12 盟分组才能参与赛后结算。
+    if (group.alliances.length < 1) throw new Error('每个分组至少包含 1 个妖盟')
+    if (group.alliances.length > 12) throw new Error('每个分组最多包含 12 个妖盟')
     const seedRanks = new Set<number>()
     const alliances = group.alliances.map((rawAlliance, allianceIndex) => {
       const alliance = importRecord(rawAlliance, `第${allianceIndex + 1}个妖盟`)
@@ -828,7 +831,6 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
       seenUnions.add(unionId)
       return { seedRank, unionId, name, leaderName, power, score, overallRank }
     })
-    if (seedRanks.size !== 12) throw new Error('初始排名不完整')
     return { gameType, groupId, groupLabel: '', tier: classification.tier, alliances }
   })
   const primaryLocation = classifyJiuyouGroupId(primaryGroupId)

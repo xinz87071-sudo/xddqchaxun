@@ -217,7 +217,10 @@ def private_row_to_runtime_account(row: Mapping[str, str], account_id: str) -> d
         'label': f'{region_id} {cross_server_name}{(" " + account_text) if account_text else ""}',
         'crossServerName': cross_server_name,
         'regionId': region_id,
-        'serverId': player_server_id(player_id) if player_id else None,
+        'serverId': player_server_id(
+            player_id,
+            (server_start, server_end) if is_game_server_range(server_start, server_end) else None,
+        ) if player_id else None,
         'playerId': player_id,
         'serverRange': clean_text(row.get('server_range')) or None,
         'serverStart': server_start,
@@ -357,7 +360,7 @@ def account_server_range(account: Mapping[str, Any], credential: Mapping[str, st
         if is_game_server_range(start, end):
             return start, end
     server_range = clean_text(account.get('serverRange')) or clean_text((credential or {}).get('server_range'))
-    match = re.search(r'(\d{6})\s*[-–]\s*(\d{6})', server_range)
+    match = re.search(r'(\d{6,7})\s*[-–]\s*(\d{6,7})', server_range)
     if match:
         start, end = int(match.group(1)), int(match.group(2))
         if is_game_server_range(start, end):
@@ -365,15 +368,29 @@ def account_server_range(account: Mapping[str, Any], credential: Mapping[str, st
     return None
 
 
-def player_server_id(player_id: Any) -> int | None:
+def player_server_id_candidates(player_id: Any) -> list[int]:
     text = clean_text(player_id)
     if not re.fullmatch(r'\d{6,}', text):
-        return None
-    return int(text[:6])
+        return []
+    lengths = (7, 6) if len(text) >= 7 else (6,)
+    return uniq([int(text[:length]) for length in lengths])
+
+
+def player_server_id(
+    player_id: Any,
+    server_range: tuple[int, int] | None = None,
+) -> int | None:
+    candidates = player_server_id_candidates(player_id)
+    if server_range:
+        matched = next((item for item in candidates if is_in_server_range(item, server_range)), None)
+        if matched is not None:
+            return matched
+    # Existing six-digit servers remain the default when no maintained range is available.
+    return candidates[-1] if candidates else None
 
 
 def is_game_server_id(value: int | None) -> bool:
-    return value is not None and 100_000 <= value <= 999_999
+    return value is not None and 100_000 <= value <= 9_999_999
 
 
 def is_game_server_range(start: int | None, end: int | None) -> bool:
@@ -416,9 +433,10 @@ def candidate_server_ids(
     server_id = to_int(account.get('serverId'))
     if is_in_server_range(server_id, server_range):
         candidates.append(server_id)
-    player_sid = player_server_id(account.get('playerId')) or player_server_id(credential.get('player_id'))
-    if is_in_server_range(player_sid, server_range):
-        candidates.append(player_sid)
+    for player_id in (account.get('playerId'), credential.get('player_id')):
+        player_sid = player_server_id(player_id, server_range)
+        if is_in_server_range(player_sid, server_range):
+            candidates.append(player_sid)
     if probe_range and server_range:
         start, end = server_range
         if end - start + 1 > max_probe:
@@ -462,7 +480,8 @@ def player_login_once(
     parsed = game_session.normalize_player_login_response(parsed_raw)
     if truthy(parsed.get('createPlayer')):
         raise RuntimeError(f'server {server_id} 没有现有角色（createPlayer=true）')
-    if player_server_id(parsed.get('playerId')) not in (None, server_id):
+    player_id_text = clean_text(parsed.get('playerId'))
+    if player_id_text and not player_id_text.startswith(str(server_id)):
         raise RuntimeError(f'server {server_id} 返回 playerId 服号不匹配')
     artifact = game_session.build_login_artifact(
         region_id=region_id,

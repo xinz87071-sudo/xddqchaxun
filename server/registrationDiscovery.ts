@@ -35,6 +35,22 @@ export function findRegistrationRegionForServer(
   ))[0] || null
 }
 
+export function findRegistrationServerForEntityId(
+  regions: readonly RegistrationRegionRange[],
+  value: unknown,
+): { serverId: number; region: RegistrationRegionRange } | null {
+  const normalized = String(value ?? '').trim().replace(/^#/, '')
+  if (!/^\d{6,20}$/.test(normalized)) return null
+  for (const length of [7, 6]) {
+    if (normalized.length < length) continue
+    const serverId = Number(normalized.slice(0, length))
+    if (!Number.isSafeInteger(serverId)) continue
+    const region = findRegistrationRegionForServer(regions, serverId)
+    if (region) return { serverId, region }
+  }
+  return null
+}
+
 export function shanghaiDateKey(value: Date): string {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai',

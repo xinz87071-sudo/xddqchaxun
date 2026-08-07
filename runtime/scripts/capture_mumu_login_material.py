@@ -259,10 +259,10 @@ def extract_server_id(logcat: str, preferences: dict[str, str], explicit: int = 
         return explicit
     for key in ('lastServerId', 'serverId', 'curSelectServer'):
         value = preferences.get(key, '')
-        match = re.search(r'\d{6}', value)
+        match = re.search(r'\d{6,7}(?!\d)', value)
         if match:
             return int(match.group())
-    hits = re.findall(r'"serverId"\s*:\s*"?(\d{6})', logcat)
+    hits = re.findall(r'"serverId"\s*:\s*"?(\d{6,7})(?!\d)', logcat)
     if hits:
         return int(hits[-1])
     raise RuntimeError('未能从当前登录缓存或 logcat 识别 serverId；可用 --server-id 指定')

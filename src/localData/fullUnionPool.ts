@@ -39,7 +39,7 @@ function serverBoundsFromReference(region: ReferenceUnionRegion): Pick<RegionRow
 function validGameServerBounds(region: RegionRow): Pick<RegionRow, 'bid' | 'eid'> | null {
   const bid = asNumber(region.bid)
   const eid = asNumber(region.eid)
-  if (bid == null || eid == null || bid < 100_000 || eid > 999_999 || eid < bid) return null
+  if (bid == null || eid == null || bid < 100_000 || eid > 9_999_999 || eid < bid) return null
   return { bid, eid }
 }
 

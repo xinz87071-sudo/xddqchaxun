@@ -238,6 +238,50 @@ describe('local Jiuyou import packages', () => {
     expect(JSON.stringify(imported.store)).not.toMatch(/accountId|password|token|app_pst/i)
   })
 
+  it('accepts an authoritative underfilled group without marking it settled', () => {
+    const packageWithElevenAlliances = localImportFixture() as {
+      capture: { groups: Array<{ alliances: unknown[] }> }
+    }
+    packageWithElevenAlliances.capture.groups[0].alliances.pop()
+
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      packageWithElevenAlliances,
+      { id: 'local-import-eleven' },
+    )
+
+    expect(imported.status).toBe('created')
+    expect(imported.capture.groups[0].alliances).toHaveLength(11)
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+  })
+
+  it('continues to reject empty or oversized groups', () => {
+    const emptyGroup = localImportFixture() as { capture: { groups: Array<{ alliances: unknown[] }> } }
+    emptyGroup.capture.groups[0].alliances = []
+    expect(() => importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      emptyGroup,
+      { id: 'local-import-empty' },
+    )).toThrow('每个分组至少包含 1 个妖盟')
+
+    const oversizedGroup = localImportFixture() as { capture: { groups: Array<{ alliances: unknown[] }> } }
+    oversizedGroup.capture.groups[0].alliances.push({
+      seedRank: 12,
+      unionId: '3100019999',
+      name: '额外妖盟',
+      leaderName: '',
+      power: '1',
+      score: 0,
+      overallRank: 13,
+    })
+    expect(() => importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      oversizedGroup,
+      { id: 'local-import-oversized' },
+    )).toThrow('每个分组最多包含 12 个妖盟')
+  })
+
   it('updates only scores and settlement on a duplicate import without replacing review state', () => {
     const first = importJiuyouLocalPackage(
       { version: 1, captures: [] },
@@ -890,40 +934,40 @@ describe('jiuyou account selector projection', () => {
 })
 
 describe('jiuyou capture server range', () => {
-  it('uses a verified player server before stored or region ranges', () => {
+  it('uses a verified seven-digit player server before stored or region ranges', () => {
     expect(resolveJiuyouServerRange({
-      playerServerId: 310558,
-      configuredRange: '310557-310559',
-      regionStart: 310557,
-      regionEnd: 310559,
-    })).toEqual({ start: 310558, end: 310558, source: 'player' })
+      playerServerId: 3105596,
+      configuredRange: '3105569-3105600',
+      regionStart: 3105569,
+      regionEnd: 3105600,
+    })).toEqual({ start: 3105596, end: 3105596, source: 'player' })
   })
 
-  it('rejects stale non-game server ids and falls back to the registered region', () => {
+  it('rejects a stale compressed range and falls back to the registered region', () => {
     expect(resolveJiuyouServerRange({
       playerServerId: null,
-      configuredRange: '3105569-3105600',
-      regionStart: 310557,
-      regionEnd: 310559,
-    })).toEqual({ start: 310557, end: 310559, source: 'region' })
+      configuredRange: '310557-310559',
+      regionStart: 3105569,
+      regionEnd: 3105600,
+    })).toEqual({ start: 3105569, end: 3105600, source: 'region' })
   })
 
-  it('does not let a stale but six-digit player server escape the public region', () => {
+  it('does not let a stale player server escape the public region', () => {
     expect(resolveJiuyouServerRange({
-      playerServerId: 310556,
+      playerServerId: 3105568,
       configuredRange: '3105569-3105600',
-      regionStart: 310557,
-      regionEnd: 310559,
-    })).toEqual({ start: 310557, end: 310559, source: 'region' })
+      regionStart: 3105569,
+      regionEnd: 3105600,
+    })).toEqual({ start: 3105569, end: 3105600, source: 'configured' })
   })
 
   it('constrains a broad configured range to the registered region', () => {
     expect(resolveJiuyouServerRange({
       playerServerId: null,
-      configuredRange: '310550-310560',
-      regionStart: 310557,
-      regionEnd: 310559,
-    })).toEqual({ start: 310557, end: 310559, source: 'configured' })
+      configuredRange: '3105500-3105650',
+      regionStart: 3105569,
+      regionEnd: 3105600,
+    })).toEqual({ start: 3105569, end: 3105600, source: 'configured' })
   })
 })
 

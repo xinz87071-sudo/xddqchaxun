@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  findRegistrationServerForEntityId,
   findRegistrationRegionForServer,
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
@@ -18,6 +19,17 @@ describe('registration discovery', () => {
       { id: 1, name: '大范围', bid: 311400, eid: 311500 },
       { id: 2, name: '目标山头', bid: 311425, eid: 311456 },
     ], 311432)?.id).toBe(2)
+  })
+
+  it('uses a seven-digit prefix when the maintained mountain range requires it', () => {
+    expect(findRegistrationServerForEntityId([
+      { id: 442, name: '前一山头', bid: 3105537, eid: 3105568 },
+      { id: 443, name: '目标山头', bid: 3105569, eid: 3105600 },
+      { id: 444, name: '后一山头', bid: 3105601, eid: 3105632 },
+    ], '3105596033319')).toEqual({
+      serverId: 3105596,
+      region: { id: 443, name: '目标山头', bid: 3105569, eid: 3105600 },
+    })
   })
 
   it('refreshes the directory once per Shanghai calendar day', () => {

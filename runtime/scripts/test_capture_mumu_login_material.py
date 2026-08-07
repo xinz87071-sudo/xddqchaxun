@@ -5,6 +5,7 @@ from capture_mumu_login_material import (
     CAPTURE_STEPS,
     build_adb_shell_args,
     build_login_request,
+    extract_server_id,
     format_progress_line,
     normalize_login_response,
     redact,
@@ -64,6 +65,16 @@ class CaptureLoginMaterialTests(unittest.TestCase):
         self.assertEqual(payload['percent'], round(3 * 100 / len(CAPTURE_STEPS)))
         self.assertIn('token=***', payload['message'])
         self.assertNotIn('private-token', line)
+
+    def test_extract_server_id_keeps_seven_digit_game_server(self):
+        self.assertEqual(
+            extract_server_id('', {'lastServerId': '{"lastServerId":3105596}'}),
+            3105596,
+        )
+        self.assertEqual(
+            extract_server_id('{"serverId":3105596}', {}),
+            3105596,
+        )
 
 
 if __name__ == '__main__':

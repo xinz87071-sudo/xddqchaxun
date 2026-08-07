@@ -27,21 +27,27 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             for row in rows:
                 writer.writerow({key: row.get(key, '') for key in PRIVATE_ACCOUNT_HEADER})
 
-    def test_candidate_servers_discard_stale_ids_outside_public_range(self):
+    def test_candidate_servers_accept_verified_seven_digit_server(self):
         candidates = candidate_server_ids(
             {
-                'serverId': 3105569,
-                'playerId': 31055612345,
+                'serverId': 3105596,
+                'playerId': 3105596033319,
                 'serverStart': 3105569,
                 'serverEnd': 3105600,
             },
             {
-                'server_range': '310557-310559',
-                'player_id': '31055612345',
+                'server_range': '3105569-3105600',
+                'player_id': '3105596033319',
             },
         )
 
-        self.assertEqual(candidates, [310557, 310558, 310559])
+        self.assertEqual(candidates, [3105596, 3105569, 3105570, 3105571, 3105572,
+                                      3105573, 3105574, 3105575, 3105576, 3105577,
+                                      3105578, 3105579, 3105580, 3105581, 3105582,
+                                      3105583, 3105584, 3105585, 3105586, 3105587,
+                                      3105588, 3105589, 3105590, 3105591, 3105592,
+                                      3105593, 3105594, 3105595, 3105597, 3105598,
+                                      3105599, 3105600])
 
     def test_refresh_account_login_material_uses_credentials_and_probes_server_range(self):
         with tempfile.TemporaryDirectory() as tmp:
