@@ -124,6 +124,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
     def test_failure_details_use_safe_actionable_categories(self):
         cases = [
             ('验证码', 'risk_control_or_captcha', None),
+            ('所有候选区服 player/login 均失败：s310558 没有现有角色（createPlayer=true）', 'account_role_not_found', None),
             ('所有候选区服 player/login 均失败', 'server_verification', 'player/login'),
             ('渠道登录网络错误：connection refused', 'network_error', 'connection refused'),
             ('当前账号未返回可查询的九幽分组', 'jiuyou_data_unavailable', None),

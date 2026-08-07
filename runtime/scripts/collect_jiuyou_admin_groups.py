@@ -969,6 +969,11 @@ def safe_failure_details(error: BaseException) -> dict[str, str]:
             'code': 'account_configuration',
             'message': '采集账号配置不可用，请核对账号库后再试',
         }
+    if 'createplayer=true' in lowered:
+        return {
+            'code': 'account_role_not_found',
+            'message': '所选跨服未找到该账号的角色，请核对账号归属或重新选择跨服',
+        }
     if any(marker in lowered for marker in (
         '候选区服', '目标区服', 'serverid', 'server_id', 'createplayer',
         '服号不匹配', 'player/login', '服段过大',
