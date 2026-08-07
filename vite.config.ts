@@ -1164,13 +1164,23 @@ async function upsertRuntimeCrossAccount(input: {
     : undefined
   const safeAccount = cleanText(input.accountText).replace(/[^0-9A-Za-z_-]+/g, '').slice(0, 18)
   const id = existing?.id || input.accountId || `cross-${input.regionId}-${safeAccount || randomUUID().slice(0, 8)}-${randomUUID().slice(0, 8)}`
+  const retainedServerId = cleanInteger(existing?.serverId)
+  const serverId = retainedServerId != null
+    && retainedServerId >= 100_000
+    && retainedServerId <= 999_999
+    && input.serverStart != null
+    && input.serverEnd != null
+    && retainedServerId >= input.serverStart
+    && retainedServerId <= input.serverEnd
+    ? retainedServerId
+    : null
   const account: StoredCrossAccount = {
     ...(existing || {}),
     id,
     label: existing?.label || `${input.regionId} ${input.crossServerName}${input.accountText ? ` ${input.accountText}` : ''}`,
     crossServerName: input.crossServerName,
     regionId: input.regionId,
-    serverId: existing?.serverId ?? null,
+    serverId,
     playerId: existing?.playerId ?? null,
     serverRange: input.serverRange,
     serverStart: input.serverStart,

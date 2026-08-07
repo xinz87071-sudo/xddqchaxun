@@ -908,6 +908,15 @@ describe('jiuyou capture server range', () => {
     })).toEqual({ start: 310557, end: 310559, source: 'region' })
   })
 
+  it('does not let a stale but six-digit player server escape the public region', () => {
+    expect(resolveJiuyouServerRange({
+      playerServerId: 310556,
+      configuredRange: '3105569-3105600',
+      regionStart: 310557,
+      regionEnd: 310559,
+    })).toEqual({ start: 310557, end: 310559, source: 'region' })
+  })
+
   it('constrains a broad configured range to the registered region', () => {
     expect(resolveJiuyouServerRange({
       playerServerId: null,

@@ -34,14 +34,18 @@ export function resolveJiuyouServerRange(input: {
   regionStart: number | null
   regionEnd: number | null
 }): JiuyouServerRange | null {
-  if (isGameServerId(input.playerServerId)) {
-    return { start: input.playerServerId, end: input.playerServerId, source: 'player' }
-  }
   const region = isGameServerId(input.regionStart)
     && isGameServerId(input.regionEnd)
     && input.regionEnd >= input.regionStart
     ? { start: input.regionStart, end: input.regionEnd }
     : null
+  const player = isGameServerId(input.playerServerId)
+    && (!region || (input.playerServerId >= region.start && input.playerServerId <= region.end))
+    ? input.playerServerId
+    : null
+  if (player != null) {
+    return { start: player, end: player, source: 'player' }
+  }
   const configured = parseGameServerRange(input.configuredRange)
   if (configured && region) {
     const start = Math.max(configured.start, region.start)

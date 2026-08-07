@@ -11,6 +11,7 @@ from private_accounts_workbook import sync_csv_from_workbook, workbook_path_for_
 
 from refresh_login_material_from_credentials import (
     PRIVATE_ACCOUNT_HEADER,
+    candidate_server_ids,
     read_private_rows,
     refresh_account_login_material,
     sort_private_rows,
@@ -25,6 +26,22 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             writer.writeheader()
             for row in rows:
                 writer.writerow({key: row.get(key, '') for key in PRIVATE_ACCOUNT_HEADER})
+
+    def test_candidate_servers_discard_stale_ids_outside_public_range(self):
+        candidates = candidate_server_ids(
+            {
+                'serverId': 3105569,
+                'playerId': 31055612345,
+                'serverStart': 3105569,
+                'serverEnd': 3105600,
+            },
+            {
+                'server_range': '310557-310559',
+                'player_id': '31055612345',
+            },
+        )
+
+        self.assertEqual(candidates, [310557, 310558, 310559])
 
     def test_refresh_account_login_material_uses_credentials_and_probes_server_range(self):
         with tempfile.TemporaryDirectory() as tmp:

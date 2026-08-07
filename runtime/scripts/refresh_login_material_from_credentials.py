@@ -354,13 +354,13 @@ def account_server_range(account: Mapping[str, Any], credential: Mapping[str, st
     for start_key, end_key in (('serverStart', 'serverEnd'), ('bid', 'eid'), ('min_sid', 'max_sid')):
         start = to_int(account.get(start_key))
         end = to_int(account.get(end_key))
-        if start is not None and end is not None and end >= start:
+        if is_game_server_range(start, end):
             return start, end
     server_range = clean_text(account.get('serverRange')) or clean_text((credential or {}).get('server_range'))
     match = re.search(r'(\d{6})\s*[-–]\s*(\d{6})', server_range)
     if match:
         start, end = int(match.group(1)), int(match.group(2))
-        if end >= start:
+        if is_game_server_range(start, end):
             return start, end
     return None
 
@@ -370,6 +370,24 @@ def player_server_id(player_id: Any) -> int | None:
     if not re.fullmatch(r'\d{6,}', text):
         return None
     return int(text[:6])
+
+
+def is_game_server_id(value: int | None) -> bool:
+    return value is not None and 100_000 <= value <= 999_999
+
+
+def is_game_server_range(start: int | None, end: int | None) -> bool:
+    return (
+        is_game_server_id(start)
+        and is_game_server_id(end)
+        and end >= start
+    )
+
+
+def is_in_server_range(server_id: int | None, server_range: tuple[int, int] | None) -> bool:
+    if not is_game_server_id(server_id):
+        return False
+    return server_range is None or (server_range[0] <= server_id <= server_range[1])
 
 
 def uniq(items: Iterable[int]) -> list[int]:
@@ -392,21 +410,21 @@ def candidate_server_ids(
     max_probe: int = 64,
 ) -> list[int]:
     candidates: list[int] = []
-    if explicit_server_id:
+    server_range = account_server_range(account, credential)
+    if is_in_server_range(explicit_server_id, server_range):
         candidates.append(explicit_server_id)
     server_id = to_int(account.get('serverId'))
-    if server_id:
+    if is_in_server_range(server_id, server_range):
         candidates.append(server_id)
     player_sid = player_server_id(account.get('playerId')) or player_server_id(credential.get('player_id'))
-    if player_sid:
+    if is_in_server_range(player_sid, server_range):
         candidates.append(player_sid)
-    server_range = account_server_range(account, credential)
     if probe_range and server_range:
         start, end = server_range
         if end - start + 1 > max_probe:
             raise RuntimeError(f'服段过大（{start}-{end}），请先给该账号设置具体 serverId')
         candidates.extend(range(start, end + 1))
-    result = uniq([item for item in candidates if item > 0])
+    result = uniq([item for item in candidates if is_game_server_id(item)])
     if not result:
         raise RuntimeError('无法确定目标区服 serverId；请给账号设置 serverId 或服段')
     return result
