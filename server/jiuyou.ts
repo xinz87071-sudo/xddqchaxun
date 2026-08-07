@@ -638,17 +638,24 @@ export function buildJiuyouPublicView(
             tier,
             alliances: [...group.alliances]
             .sort((left, right) => (
-              (finiteInteger(left.seedRank) ?? Number.MAX_SAFE_INTEGER)
+              compareDecimalPowerDescending(
+                normalizeDecimalString(left.power),
+                normalizeDecimalString(right.power),
+              )
+              || (finiteInteger(left.seedRank) ?? Number.MAX_SAFE_INTEGER)
               - (finiteInteger(right.seedRank) ?? Number.MAX_SAFE_INTEGER)
               || textValue(left.name).localeCompare(textValue(right.name), 'zh-CN')
             ))
-            .map((alliance) => publicAlliance(
-              alliance,
-              options,
-              monthlyIndex,
-              `${capture.zone}:${capture.half}:${tier}`,
-              factionsByUnionId.get(textValue(alliance.unionId)),
-            )),
+            .map((alliance, index) => ({
+              ...publicAlliance(
+                alliance,
+                options,
+                monthlyIndex,
+                `${capture.zone}:${capture.half}:${tier}`,
+                factionsByUnionId.get(textValue(alliance.unionId)),
+              ),
+              seedRank: index + 1,
+            })),
           }
           if (factions.length) {
             result.factions = factions.map((faction) => ({

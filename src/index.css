@@ -7161,10 +7161,42 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
     display: grid;
     grid-template-columns: subgrid;
     grid-column: 1 / -1;
+    align-items: baseline;
     gap: 0.75rem;
     padding: 0;
     border: 0;
-    text-align: right;
+    text-align: left;
+  }
+  .jiuyou-public-table table.data td.num {
+    text-align: left;
+  }
+  .jiuyou-public-table.is-seed tr {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 0 0.75rem;
+  }
+  .jiuyou-public-table.is-seed td {
+    grid-column: auto;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    padding: 0.28rem 0;
+  }
+  .jiuyou-public-table.is-seed td:first-child::before {
+    content: '排名';
+  }
+  .jiuyou-public-table.is-seed td:nth-child(-n + 2) {
+    padding-bottom: 0.55rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .jiuyou-public-table.is-seed td:nth-child(n + 3) {
+    padding-top: 0.55rem;
+  }
+  .jiuyou-public-table.is-seed td:nth-child(3) {
+    white-space: nowrap;
+  }
+  .jiuyou-public-table.is-seed .jiuyou-alliance-with-faction {
+    min-width: 0;
   }
   .jiuyou-public-table td::before {
     content: attr(data-label);

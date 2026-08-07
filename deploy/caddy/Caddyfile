@@ -22,8 +22,22 @@ xddqone.xyz {
             header_up Host {host}
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-Proto {scheme}
+            header_down -Strict-Transport-Security
+            header_down -X-Content-Type-Options
+            header_down -X-Frame-Options
+            header_down -Referrer-Policy
+            header_down -Permissions-Policy
+            header_down -Cross-Origin-Opener-Policy
+            header_down -Cross-Origin-Resource-Policy
+            header_down -Content-Security-Policy
         }
     }
+
+    @spa_shell {
+        method GET HEAD
+        path / /login /register /rankings /search /cross-servers /cross-servers/* /jiuyou /admin /me /guild/*
+    }
+    header @spa_shell Cache-Control "public, max-age=0, s-maxage=60, must-revalidate"
 
     handle {
         root * /srv/wendingtai/dist

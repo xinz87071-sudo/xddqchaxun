@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest'
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const css = fs.readFileSync(path.join(sourceRoot, 'src/index.css'), 'utf8')
 const nginx = fs.readFileSync(path.join(sourceRoot, 'deploy/nginx/wendingtai.conf'), 'utf8')
+const nginxProxy = fs.readFileSync(path.join(sourceRoot, 'deploy/nginx/wendingtai-proxy.conf'), 'utf8')
+const caddy = fs.readFileSync(path.join(sourceRoot, 'deploy/caddy/Caddyfile'), 'utf8')
 const indexHtml = fs.readFileSync(path.join(sourceRoot, 'index.html'), 'utf8')
 const vite = fs.readFileSync(path.join(sourceRoot, 'vite.config.ts'), 'utf8')
 
@@ -33,7 +35,21 @@ describe('production delivery performance', () => {
     expect(nginx).toContain('location ~* ^/assets/.*\\.(?:js|css)$')
     expect(nginx).toContain('expires 1y;')
     expect(nginx).toContain('location = /index.html')
-    expect(nginx).toContain('expires -1;')
+    expect(nginx).toContain('public, max-age=0, s-maxage=60, must-revalidate')
+    expect(nginx).not.toContain('expires -1;')
+    expect(caddy).toContain('header @spa_shell Cache-Control "public, max-age=0, s-maxage=60, must-revalidate"')
+  })
+
+  it('suppresses duplicate application security headers at either reverse proxy', () => {
+    for (const header of [
+      'Strict-Transport-Security',
+      'X-Content-Type-Options',
+      'X-Frame-Options',
+      'Content-Security-Policy',
+    ]) {
+      expect(nginxProxy).toContain(`proxy_hide_header ${header};`)
+      expect(caddy).toContain(`header_down -${header}`)
+    }
   })
 
   it('discovers the correct hero artwork before React mounts', () => {

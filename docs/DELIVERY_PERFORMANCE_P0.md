@@ -6,8 +6,9 @@
 
 在 Cloudflare 创建一个 Cache Rule，匹配站点的 SPA 页面路由。规则应只处理会回退到同一份 `index.html` 的 `GET`/`HEAD` 页面请求。
 
-- Edge Cache TTL：30 至 60 秒。
-- Browser Cache TTL：0 秒。
+- Cache eligibility：Eligible for cache。
+- Edge Cache TTL：Respect origin，源站 HTML 已返回 `s-maxage=60`；也可在规则中固定覆盖为 60 秒。
+- Browser Cache TTL：Respect origin，源站 HTML 的 `max-age=0` 保证浏览器不长期缓存。
 - Cache key 不包含 Cookie，也不按登录态区分；HTML 不嵌入用户数据。
 - 排除 `/api/*`、`/local-data/*`、`/local-admin/*`、`/healthz`、`/assets/*`、`/fonts/*`、`/images/*`、`/media/*`。
 - 排除非 `GET`/`HEAD` 请求。
@@ -25,6 +26,8 @@ and (
 ```
 
 在 Cloudflare 界面确认该规则优先级低于 API 的 bypass 规则，高于默认缓存规则。规则发布后访问 `/`、`/rankings` 和一个不存在的页面路由，确认响应仍是同一 HTML 壳且 API 响应没有 `cf-cache-status: HIT`。
+
+仅部署 Nginx/Caddy 配置不会让 Cloudflare 自动缓存 HTML。必须同时发布上述 Cache Rule；发布后 Purge Cache，再连续请求页面路由，第二次响应应出现 `cf-cache-status: HIT`，API 和健康检查必须保持 `DYNAMIC`。
 
 ## 原子发布与回滚
 

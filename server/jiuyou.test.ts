@@ -217,10 +217,10 @@ describe('jiuyou result projection', () => {
       { label: '青龙阵营', allianceCount: 2, neutral: false },
       { label: '中立观察', allianceCount: 1, neutral: true },
     ])
-    expect(projected?.groups[0].alliances[0]).toMatchObject({
+    expect(projected?.groups[0].alliances.find((alliance) => alliance.name === '妖盟1')).toMatchObject({
       name: '妖盟1', factionLabel: '青龙阵营', factionNeutral: false,
     })
-    expect(projected?.groups[0].alliances[2]).toMatchObject({
+    expect(projected?.groups[0].alliances.find((alliance) => alliance.name === '妖盟3')).toMatchObject({
       name: '妖盟3', factionLabel: '中立观察', factionNeutral: true,
     })
     expect(JSON.stringify(projected)).not.toContain('unionId')
@@ -416,7 +416,7 @@ describe('jiuyou public projection', () => {
           label: '神威B',
           tier: 'divine',
           alliances: [{
-            seedRank: 2,
+            seedRank: 1,
             name: '新妖盟',
             leaderName: '新盟主',
             power: '42',
@@ -428,6 +428,31 @@ describe('jiuyou public projection', () => {
     })
     const serialized = JSON.stringify(view)
     expect(serialized).not.toMatch(/gameType|groupId|captureId|primaryGameType|primaryGroupId|detectedZone|detectedHalf|unionId|secret-/)
+  })
+
+  it('orders the initial public group by decimal-string power and recomputes its ranks', () => {
+    const capture = captureFixture()
+    capture.status = 'confirmed'
+    capture.groups = [{
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: [
+        { seedRank: 1, unionId: 'low', name: '低战力', leaderName: '', power: '900', score: null, overallRank: null },
+        { seedRank: 3, unionId: 'high', name: '高战力', leaderName: '', power: '100000000000000000000', score: null, overallRank: null },
+        { seedRank: 2, unionId: 'mid', name: '中战力', leaderName: '', power: '1000', score: null, overallRank: null },
+        { seedRank: 4, unionId: 'mid-2', name: '同战力后位', leaderName: '', power: '1000', score: null, overallRank: null },
+      ],
+    }]
+
+    const alliances = buildJiuyouPublicView([capture]).rows[0]?.groups[0]?.alliances
+    expect(alliances?.map((alliance) => [alliance.seedRank, alliance.name, alliance.power])).toEqual([
+      [1, '高战力', '100000000000000000000'],
+      [2, '中战力', '1000'],
+      [3, '同战力后位', '1000'],
+      [4, '低战力', '900'],
+    ])
   })
 
   it('filters the latest public rows by zone, half, and visible group label', () => {
