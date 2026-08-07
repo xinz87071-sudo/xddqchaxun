@@ -1,3 +1,4 @@
 # Isolated dependency set for collect_zone1_jiuyou_power.py.
 # Install only inside the collector's dedicated virtual environment.
+openpyxl==3.1.5
 websockets==13.1
