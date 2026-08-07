@@ -207,14 +207,20 @@ cross_accounts.private.xlsx
 
 当服务器出口受到游戏侧限制时，九幽分组和赛后积分可只在本机采集，再由管理员网站导入。标准流程：
 
+1. 在本机 `http://127.0.0.1:5199/admin` 打开“九幽管理”，默认选择“本机采集并下载包”；
+2. 在“账号库”中按采集编号、跨服、备注或掩码账号筛选，也可只查看已用九幽采集账号；必要时切换“账号密码”并输入已配置账号的凭据；
+3. 等待任务完成，点击“下载采集包”；
+4. 在公网“九幽管理”选择“导入本地采集包”，再执行审核和发布。
+
+脚本入口仍保留用于故障排查：
+
 ```powershell
 cd 'D:\桌面\问鼎台5199'
-python runtime\scripts\collect_jiuyou_admin_groups.py `
-  --account-id '<账号池标识>' `
-  --export-file runtime\outputs\jiuyou_admin\local-import.json
+python runtime\scripts\collect_jiuyou_admin_groups.py --account-id '<账号池标识>' --export-file runtime\outputs\jiuyou_admin\local-import.json
 ```
 
 - 脚本只接收 `account_id`，不提供账号、密码、Token 等明文命令行参数；
+- 面板导出接口仅接受非生产环境的 `127.0.0.1` 或 `localhost` Host，且必须有管理员会话；
 - 导出文件为 `wendingtai-jiuyou-import` JSON，只包含月份、周次、分组、妖盟、战力、累计积分和排名；不含账号标识、密码、登录 JSON、Token、`app_pst` 或设备信息；
 - 管理员在“九幽管理”中选择“导入本地采集包”并提交。服务器严格校验结构、战区半区、12 盟完整性和十进制战力，导入记录固定为待审核；
 - 同月同周相同分组不会覆盖审核、阵营或发布状态。赛后再次导入同一分组时，只补充累计积分和可验证的结束排名；

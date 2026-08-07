@@ -1,8 +1,9 @@
-import { Check, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
+import { Check, Download, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   confirmJiuyouCapture,
   deleteAdminJiuyouDiscussionEntry,
+  downloadJiuyouLocalExport,
   fetchAdminJiuyouDiscussionEntries,
   fetchJiuyouAccounts,
   fetchJiuyouCaptureJob,
@@ -12,6 +13,7 @@ import {
   revokeJiuyouPublication,
   settleJiuyouCapture,
   startJiuyouCapture,
+  startJiuyouLocalExport,
   updateJiuyouCaptureClassification,
   updateJiuyouGroupFactions,
 } from '../localData/client'
@@ -27,9 +29,15 @@ import type {
 import { formatDate, formatPower } from '../utils/format'
 
 const EMPTY_FORM = { account: '', password: '' }
-type CaptureMode = 'local_import' | 'catalog' | 'credentials'
+type CaptureMode = 'local_export' | 'local_import' | 'catalog' | 'credentials'
 type AccountListMode = 'all' | 'used'
+type LocalAccountSource = 'catalog' | 'credentials'
 const MAX_LOCAL_IMPORT_BYTES = 60 * 1024
+
+function isLocalJiuyouExportHost() {
+  if (typeof window === 'undefined') return false
+  return window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'
+}
 
 function halfLabel(value: JiuyouHalf) {
   return value === 'upper' ? '上半区' : '下半区'
@@ -67,8 +75,10 @@ function displayJiuyouJobFailure(message: string) {
 export function AdminJiuyouPanel() {
   const [captures, setCaptures] = useState<JiuyouCapture[]>([])
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
-  const [mode, setMode] = useState<CaptureMode>('local_import')
+  const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
   const [accountListMode, setAccountListMode] = useState<AccountListMode>('all')
+  const [localAccountSource, setLocalAccountSource] = useState<LocalAccountSource>('catalog')
+  const [accountQuery, setAccountQuery] = useState('')
   const [selectedAccountId, setSelectedAccountId] = useState('')
   const [form, setForm] = useState(EMPTY_FORM)
   const [localImportFile, setLocalImportFile] = useState<File | null>(null)
@@ -159,11 +169,11 @@ export function AdminJiuyouPanel() {
       setError('请选择本地采集包')
       return
     }
-    if (mode === 'catalog' && !selectedAccountId) {
+    if (usesAccountCatalog && !selectedAccountId) {
       setError('请选择账号库中的账号')
       return
     }
-    if (mode === 'credentials' && (!form.account.trim() || !form.password)) {
+    if (usesAccountCredentials && (!form.account.trim() || !form.password)) {
       setError('请输入账号和密码')
       return
     }
@@ -191,17 +201,17 @@ export function AdminJiuyouPanel() {
         await load()
         return
       }
-      const result = mode === 'catalog'
-        ? await startJiuyouCapture({ accountId: selectedAccountId })
-        : await startJiuyouCapture({
-          account: form.account.trim(),
-          password: form.password,
-        })
+      const input = usesAccountCatalog
+        ? { accountId: selectedAccountId }
+        : { account: form.account.trim(), password: form.password }
+      const result = mode === 'local_export'
+        ? await startJiuyouLocalExport(input)
+        : await startJiuyouCapture(input)
       setForm(EMPTY_FORM)
       setSelectedAccountId('')
       setJob(null)
       setActiveJobId(result.jobId)
-      setMessage('九幽分组采集已启动')
+      setMessage(mode === 'local_export' ? '本机九幽采集已启动，完成后可下载导入包' : '九幽分组采集已启动')
     } catch (reason) {
       setForm((current) => ({ ...current, password: '' }))
       setError(reason instanceof Error ? reason.message : '启动九幽采集失败')
@@ -325,6 +335,22 @@ export function AdminJiuyouPanel() {
     }
   }
 
+  async function downloadLocalExport() {
+    if (!job || job.type !== 'jiuyou-local-export' || job.status !== 'success') return
+    const key = `local-export:${job.id}`
+    setBusyKey(key)
+    setError(null)
+    setMessage(null)
+    try {
+      await downloadJiuyouLocalExport(job.id)
+      setMessage('本地九幽采集包已下载，请在公网管理页导入审核')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '下载本地采集包失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
   async function loadDiscussionEntries() {
     setDiscussionLoading(true)
     setDiscussionError(null)
@@ -355,15 +381,17 @@ export function AdminJiuyouPanel() {
     }
   }
 
-  const visibleAccountOptions = useMemo(
-    () => accountListMode === 'used'
-      ? accountOptions.filter((option) => option.captureCount > 0)
-      : accountOptions,
-    [accountListMode, accountOptions],
-  )
+  const visibleAccountOptions = useMemo(() => {
+    const query = accountQuery.trim().toLocaleLowerCase()
+    return accountOptions.filter((option) => (
+      (accountListMode !== 'used' || option.captureCount > 0)
+      && (!query || [option.accountId, option.label, option.crossServerName, option.maskedAccount]
+        .some((value) => value.toLocaleLowerCase().includes(query)))
+    ))
+  }, [accountListMode, accountOptions, accountQuery])
 
   useEffect(() => {
-    if (accountListMode !== 'used' || !selectedAccountId) return
+    if (!selectedAccountId) return
     if (!visibleAccountOptions.some((option) => option.accountId === selectedAccountId)) setSelectedAccountId('')
   }, [accountListMode, selectedAccountId, visibleAccountOptions])
 
@@ -371,6 +399,12 @@ export function AdminJiuyouPanel() {
     () => captures.reduce((total, capture) => total + capture.groups.length, 0),
     [captures],
   )
+  const usesAccountCatalog = mode === 'local_export'
+    ? localAccountSource === 'catalog'
+    : mode === 'catalog'
+  const usesAccountCredentials = mode === 'local_export'
+    ? localAccountSource === 'credentials'
+    : mode === 'credentials'
 
   return (
     <section className="section admin-jiuyou-panel">
@@ -392,11 +426,18 @@ export function AdminJiuyouPanel() {
         <label className="jiuyou-capture-mode">
           <span>分组来源</span>
           <select value={mode} onChange={(event) => setMode(event.target.value as CaptureMode)}>
+            {isLocalJiuyouExportHost() && <option value="local_export">本机采集并下载包</option>}
             <option value="local_import">导入本地采集包</option>
-            <option value="catalog">选择账号库</option>
-            <option value="credentials">账号密码</option>
+            {!isLocalJiuyouExportHost() && <option value="catalog">选择账号库</option>}
+            {!isLocalJiuyouExportHost() && <option value="credentials">账号密码</option>}
           </select>
         </label>
+        {mode === 'local_export' && (
+          <div className="jiuyou-account-source" role="group" aria-label="本机采集账号来源">
+            <button type="button" className={localAccountSource === 'catalog' ? 'is-active' : undefined} aria-pressed={localAccountSource === 'catalog'} onClick={() => setLocalAccountSource('catalog')}>账号库</button>
+            <button type="button" className={localAccountSource === 'credentials' ? 'is-active' : undefined} aria-pressed={localAccountSource === 'credentials'} onClick={() => setLocalAccountSource('credentials')}>账号密码</button>
+          </div>
+        )}
         {mode === 'local_import' ? (
           <label className="jiuyou-local-import-field">
             <span>本地采集包</span>
@@ -409,7 +450,7 @@ export function AdminJiuyouPanel() {
             />
             <small>{localImportFile ? localImportFile.name : '请选择 JSON 文件'}</small>
           </label>
-        ) : mode === 'catalog' ? (
+        ) : usesAccountCatalog ? (
           <>
             <label>
               <span>账号列表</span>
@@ -417,6 +458,15 @@ export function AdminJiuyouPanel() {
                 <option value="all">全部账号</option>
                 <option value="used">已用九幽采集账号</option>
               </select>
+            </label>
+            <label>
+              <span>编号或跨服</span>
+              <input
+                type="search"
+                value={accountQuery}
+                onChange={(event) => setAccountQuery(event.target.value)}
+                placeholder="采集编号、跨服或账号"
+              />
             </label>
             <label>
               <span>九幽账号</span>
@@ -430,6 +480,7 @@ export function AdminJiuyouPanel() {
               {visibleAccountOptions.map((option) => (
                 <option key={option.accountId} value={option.accountId} disabled={!option.ready}>
                   {option.label || option.crossServerName || '未命名账号'}
+                  {' · 编号 ' + option.accountId}
                   {option.maskedAccount && ' · ' + option.maskedAccount}
                   {option.captureCount > 0 && ` · 已采集 ${option.captureCount} 次`}
                   {!option.ready && ' · 暂不可用'}
@@ -466,10 +517,10 @@ export function AdminJiuyouPanel() {
         <button
           type="submit"
           className="btn jiuyou-capture-submit"
-          disabled={Boolean(activeJobId || busyKey === 'capture' || (mode === 'catalog' && !visibleAccountOptions.length))}
+          disabled={Boolean(activeJobId || busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length))}
         >
           {mode === 'local_import' ? <FileUp size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
-          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : '采集分组'}
+          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
         </button>
       </form>
 
@@ -485,6 +536,12 @@ export function AdminJiuyouPanel() {
           <span>{job.message}</span>
           <strong>{job.progress}%</strong>
           <progress max={100} value={job.progress} />
+          {job.type === 'jiuyou-local-export' && job.status === 'success' && (
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busyKey === `local-export:${job.id}`} onClick={() => void downloadLocalExport()}>
+              <Download size={15} aria-hidden="true" />
+              下载采集包
+            </button>
+          )}
         </div>
       )}
 

@@ -768,7 +768,7 @@ export interface JiuyouDiscussionAdminEntry extends JiuyouDiscussionScope {
 
 export interface JiuyouCaptureJob {
   id: string
-  type: 'jiuyou-group-capture' | 'jiuyou-settlement'
+  type: 'jiuyou-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
   createdAt: string
   finishedAt: string | null

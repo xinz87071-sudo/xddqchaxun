@@ -537,6 +537,39 @@ export async function startJiuyouCapture(input:
   )
 }
 
+export async function startJiuyouLocalExport(input:
+  | { accountId: string }
+  | { account: string; password: string }) {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
+    '/local-admin/jiuyou/local-exports',
+    { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+export async function downloadJiuyouLocalExport(jobId: string) {
+  const res = await fetch(`/local-admin/jiuyou/local-exports/${encodeURIComponent(jobId)}`, {
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    const message = data && typeof data === 'object' && 'message' in data
+      ? String((data as { message: unknown }).message)
+      : `导出失败（HTTP ${res.status}）`
+    throw new Error(message)
+  }
+  const file = await res.blob()
+  const objectUrl = URL.createObjectURL(file)
+  const anchor = document.createElement('a')
+  anchor.href = objectUrl
+  anchor.download = `wendingtai-jiuyou-import-${jobId}.json`
+  try {
+    anchor.click()
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
 export async function settleJiuyouCapture(captureId: string) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/settlement`,

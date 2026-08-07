@@ -16,6 +16,7 @@ import {
   deleteJiuyouDiscussionEntry,
   fetchAdminJiuyouDiscussionEntries,
   deleteAdminJiuyouDiscussionEntry,
+  downloadJiuyouLocalExport,
   confirmJiuyouCapture,
   configureCrossRegionRatingAccount,
   downloadOwnedCrossExport,
@@ -33,6 +34,7 @@ import {
   fetchOwnedCrossRegions,
   saveCrossRegionCredential,
   saveCatalogCrossRegionCredential,
+  startJiuyouLocalExport,
   startMonthlyRatingUpdate,
   startJiuyouCapture,
   startFullMemberUpdate,
@@ -50,6 +52,60 @@ describe('local data client', () => {
   afterEach(() => {
     clearLocalDataRequestCache()
     vi.unstubAllGlobals()
+  })
+
+  it('starts a local Jiuyou export using an existing account id', async () => {
+    const requests: Array<{ url: string; method?: string; body?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? String(init.body) : undefined,
+      })
+      return new Response(JSON.stringify({ ok: true, jobId: 'export-job', status: 'queued' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await expect(startJiuyouLocalExport({ accountId: 'cross-407-a' })).resolves.toEqual({
+      ok: true,
+      jobId: 'export-job',
+      status: 'queued',
+    })
+    expect(requests).toEqual([{
+      url: '/local-admin/jiuyou/local-exports',
+      method: 'POST',
+      body: JSON.stringify({ accountId: 'cross-407-a' }),
+    }])
+  })
+
+  it('downloads a completed local Jiuyou export package', async () => {
+    const requests: string[] = []
+    const click = vi.fn()
+    const revoke = vi.fn()
+    const anchor = { href: '', download: '', click } as unknown as HTMLAnchorElement
+    vi.stubGlobal('document', { createElement: vi.fn(() => anchor) })
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:jiuyou-export'),
+      revokeObjectURL: revoke,
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(typeof input === 'string' ? input : input.toString())
+      return new Response(new Blob(['{}']), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await downloadJiuyouLocalExport('c5b3fd6e-851b-4c72-a4aa-88a6f86c3447')
+
+    expect(requests).toEqual([
+      '/local-admin/jiuyou/local-exports/c5b3fd6e-851b-4c72-a4aa-88a6f86c3447',
+    ])
+    expect(anchor.download).toBe('wendingtai-jiuyou-import-c5b3fd6e-851b-4c72-a4aa-88a6f86c3447.json')
+    expect(click).toHaveBeenCalledOnce()
+    expect(revoke).toHaveBeenCalledWith('blob:jiuyou-export')
   })
 
   it('loads the owned cross-region distribution without requesting snapshots', async () => {

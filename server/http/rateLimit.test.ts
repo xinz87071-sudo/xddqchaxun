@@ -33,6 +33,11 @@ describe('request rate-limit policies', () => {
       limit: 12,
       windowMs: 10 * 60_000,
     })
+    expect(REQUEST_RATE_LIMITS.jiuyouLocalExport).toMatchObject({
+      bucket: 'jiuyou-local-export',
+      limit: 4,
+      windowMs: 10 * 60_000,
+    })
   })
 
   it('responds with retry information without invoking a protected handler', () => {
@@ -72,6 +77,7 @@ describe('request rate-limit policies', () => {
       'REQUEST_RATE_LIMITS.jiuyouDiscussionTopic',
       'REQUEST_RATE_LIMITS.jiuyouDiscussionReply',
       'REQUEST_RATE_LIMITS.jiuyouImport',
+      'REQUEST_RATE_LIMITS.jiuyouLocalExport',
     ]) {
       expect(viteConfig).toContain(policy)
     }

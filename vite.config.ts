@@ -152,7 +152,9 @@ const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_mem
 const LOCAL_JIUYOU_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_jiuyou_admin_groups.py')
 const LOCAL_JIUYOU_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_jobs')
 const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'captures.json')
+const LOCAL_JIUYOU_EXPORTS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'exports')
 const LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT = path.join(RUNTIME_ROOT, 'backups')
+const LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES = 64 * 1024
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON || 'python'
 const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
   12,
@@ -332,6 +334,12 @@ function upstreamRouteAllowed(pathname: string, method: string | undefined) {
 
 async function readRequestJson(req: IncomingMessage) {
   return parseJsonBody(await readLimitedBody(req, SECURITY_CONFIG.maxBodyBytes))
+}
+
+function isLocalJiuyouExportRequest(req: IncomingMessage) {
+  const host = String(req.headers.host || '').trim().toLowerCase()
+  return process.env.NODE_ENV !== 'production'
+    && /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/.test(host)
 }
 
 async function loadLocalGuildData() {
@@ -1753,6 +1761,20 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   return { accountId, account: runtime.account }
 }
 
+async function resolveJiuyouCaptureAccount(input: Record<string, unknown>) {
+  const accountIdText = cleanText(input.accountId)
+  const accountText = cleanText(input.account)
+  const passwordText = cleanText(input.password)
+  if (accountIdText && (accountText || passwordText)) {
+    throw new Error('账号库模式不能同时提交账号密码')
+  }
+  if (!accountIdText && (!accountText || accountText.length > 64 || !passwordText || passwordText.length > 128)) {
+    throw new Error('请选择账号库中的账号，或输入有效的账号和密码')
+  }
+  if (accountIdText) return (await saveJiuyouCredentialByAccountId(accountIdText)).accountId
+  return (await saveJiuyouCredential({ account: accountText, password: passwordText })).account.id
+}
+
 async function loadJiuyouCaptureStore(): Promise<JiuyouCaptureStore> {
   return normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
 }
@@ -1889,6 +1911,70 @@ async function startJiuyouCaptureJob(accountId: string) {
     })
   })
   return jobId
+}
+
+async function startJiuyouLocalExportJob(accountId: string) {
+  const jobId = randomUUID()
+  const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
+  await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
+    id: jobId,
+    type: 'jiuyou-local-export',
+    status: 'queued',
+    createdAt: new Date().toISOString(),
+    finishedAt: null,
+    message: '本机九幽采集任务等待启动',
+    progress: 0,
+  })
+  const child = spawn(PYTHON_COMMAND, [
+    LOCAL_JIUYOU_CAPTURE_SCRIPT,
+    '--account-id',
+    accountId,
+    '--job-id',
+    jobId,
+    '--export-file',
+    exportPath,
+  ], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeJiuyouJobId = jobId
+  activeCollectionAccounts.set(accountId, jobId)
+  const clear = () => {
+    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
+  }
+  child.once('exit', clear)
+  child.once('error', async () => {
+    clear()
+    await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'jiuyou-local-export',
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动本机九幽采集器',
+      progress: 100,
+    })
+  })
+  return jobId
+}
+
+async function readJiuyouLocalExportPackage(jobId: string) {
+  const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
+  const raw = await fs.readFile(exportPath)
+  if (raw.byteLength > LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES) {
+    throw new Error('本地采集包过大，请重新采集')
+  }
+  const payload = JSON.parse(raw.toString('utf8')) as unknown
+  importJiuyouLocalPackage({ version: 1, captures: [] }, payload, { id: randomUUID() })
+  return payload
 }
 
 async function startJiuyouSettlementJob(captureId: string, accountId: string) {
@@ -3189,6 +3275,66 @@ function localDataPlugin(): Plugin {
             }
           }
 
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/local-exports') {
+            if (!isLocalJiuyouExportRequest(req)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'local_export_only',
+                message: '本机九幽采集只能在本地管理页启动',
+              })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouLocalExport)) return
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              const accountId = await resolveJiuyouCaptureAccount(await readRequestJson(req))
+              const jobId = await startJiuyouLocalExportJob(accountId)
+              auditRequest(req, 'admin_jiuyou_local_export_started', true, { jobId }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const rawMessage = error instanceof Error ? error.message : '本机九幽采集启动失败'
+              const busy = rawMessage.includes('正在执行') || rawMessage.includes('稍后重试')
+              const sensitive = /runtime|secrets|password|token|workbook|xlsx|csv|login_material/i.test(rawMessage)
+              const message = busy || !sensitive ? rawMessage : '本机九幽账号配置暂不可用，请稍后重试'
+              auditRequest(req, 'admin_jiuyou_local_export_started', false, { reason: busy ? 'busy' : 'invalid_input' }, authUser)
+              return sendJson(res, busy ? 409 : 400, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'jiuyou_account_invalid',
+                message,
+              })
+            } finally {
+              if (reserved) jiuyouStartPending = false
+            }
+          }
+
+          const jiuyouLocalExportMatch = pathname.match(/^\/local-admin\/jiuyou\/local-exports\/([0-9a-f-]{36})$/)
+          if (jiuyouLocalExportMatch && req.method === 'GET') {
+            if (!isLocalJiuyouExportRequest(req)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'local_export_only',
+                message: '本机九幽采集包只能在本地管理页下载',
+              })
+            }
+            const jobId = jiuyouLocalExportMatch[1]
+            const job = await readJson(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
+            if (!job || job.type !== 'jiuyou-local-export') {
+              return sendJson(res, 404, { ok: false, error: 'job_not_found', message: '本机九幽采集任务不存在' })
+            }
+            if (job.status !== 'success') {
+              return sendJson(res, 409, { ok: false, error: 'export_not_ready', message: '本机采集包尚未准备完成' })
+            }
+            try {
+              const payload = await readJiuyouLocalExportPackage(jobId)
+              auditRequest(req, 'admin_jiuyou_local_export_downloaded', true, { jobId }, authUser)
+              return sendJson(res, 200, payload)
+            } catch {
+              auditRequest(req, 'admin_jiuyou_local_export_downloaded', false, { jobId, reason: 'invalid_export' }, authUser)
+              return sendJson(res, 409, { ok: false, error: 'export_not_ready', message: '本机采集包不可用，请重新采集' })
+            }
+          }
+
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/imports') {
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouImport)) return
             try {
@@ -3233,38 +3379,12 @@ function localDataPlugin(): Plugin {
           }
 
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/captures') {
-            const input = await readRequestJson(req)
-            const accountIdText = cleanText(input.accountId)
-            const accountText = cleanText(input.account)
-            const passwordText = cleanText(input.password)
-            if (accountIdText && (accountText || passwordText)) {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'invalid_account_source',
-                message: '账号库模式不能同时提交账号密码',
-              })
-            }
-            if (!accountIdText && (!accountText || accountText.length > 64 || !passwordText || passwordText.length > 128)) {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'invalid_credentials',
-                message: '请选择账号库中的账号，或输入有效的账号和密码',
-              })
-            }
             let reserved = false
             try {
               reserveJiuyouStart()
               reserved = true
-              const selected = accountIdText
-                ? await saveJiuyouCredentialByAccountId(accountIdText)
-                : {
-                    accountId: '',
-                    account: (await saveJiuyouCredential({
-                      account: accountText,
-                      password: passwordText,
-                    })).account,
-                  }
-              const jobId = await startJiuyouCaptureJob(selected.accountId || selected.account.id)
+              const accountId = await resolveJiuyouCaptureAccount(await readRequestJson(req))
+              const jobId = await startJiuyouCaptureJob(accountId)
               auditRequest(req, 'admin_jiuyou_capture_started', true, { jobId })
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {
