@@ -363,7 +363,7 @@ export function AdminGuildAccountPanel() {
                   <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
                 </span>
                 <span className="admin-managed-actions">
-                  <em>{account.tokenStatus === 'valid' ? '可用' : account.tokenStatus === 'error' ? '异常' : '待刷新'}</em>
+                  <em>{account.tokenStatus === 'valid' ? '可用' : account.tokenStatus === 'error' ? '待复核' : '待审核'}</em>
                   <small>{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
                   <button type="button" className="btn btn-danger btn-sm" disabled={busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
                 </span>

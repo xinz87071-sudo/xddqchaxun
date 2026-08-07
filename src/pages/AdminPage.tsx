@@ -12,6 +12,7 @@ import { fetchAdminSiteStats } from '../api/endpoints'
 import type { AdminSiteStats } from '../api/types'
 import {
   fetchAdminDailyUpdateStatus,
+  fetchCollectionJob,
   fetchCrossAccounts,
   fetchRatingUpdateJob,
   fetchFullMemberUpdateJob,
@@ -20,6 +21,7 @@ import {
   startMonthlyRatingUpdate,
   startFullMemberUpdate,
   startFullUnionUpdate,
+  startRatingAccountCollection,
 } from '../localData/client'
 import { sortByCrossRegionId } from '../localData/sort'
 import type {
@@ -30,6 +32,7 @@ import type {
   FullUnionUpdateJob,
   RatingUpdateJob,
   RatingUpdateMode,
+  CollectionJob,
   SafeCrossAccount,
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
@@ -44,6 +47,8 @@ export function AdminPage() {
   const [activeRatingJobId, setActiveRatingJobId] = useState<string | null>(null)
   const [activeRatingMode, setActiveRatingMode] = useState<RatingUpdateMode | null>(null)
   const [ratingJob, setRatingJob] = useState<RatingUpdateJob | null>(null)
+  const [activeRatingAccountId, setActiveRatingAccountId] = useState<string | null>(null)
+  const [ratingAccountJob, setRatingAccountJob] = useState<CollectionJob | null>(null)
   const [activeFullUnionJobId, setActiveFullUnionJobId] = useState<string | null>(null)
   const [activeFullUnionMode, setActiveFullUnionMode] = useState<BulkUpdateMode | null>(null)
   const [fullUnionJob, setFullUnionJob] = useState<FullUnionUpdateJob | null>(null)
@@ -128,6 +133,38 @@ export function AdminPage() {
       window.clearInterval(timer)
     }
   }, [activeRatingJobId, refreshCollectionData])
+
+  useEffect(() => {
+    if (!activeRatingAccountId || !ratingAccountJob) return
+    const jobId = ratingAccountJob.id
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const job = await fetchCollectionJob(jobId)
+        if (cancelled) return
+        setRatingAccountJob(job)
+        if (job.status === 'running') return
+        setActiveRatingAccountId(null)
+        if (job.status === 'success') {
+          setOk('该跨服评级已更新。')
+        } else {
+          setError('本次评级更新未完成，请待风控结束后重新采集。')
+        }
+        await refreshCollectionData()
+      } catch (e) {
+        if (!cancelled) {
+          setActiveRatingAccountId(null)
+          setError(e instanceof Error ? e.message : '读取评级更新状态失败')
+        }
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeRatingAccountId, ratingAccountJob, refreshCollectionData])
 
   useEffect(() => {
     if (!activeFullUnionJobId) return
@@ -246,6 +283,27 @@ export function AdminPage() {
     } catch (e) {
       setActiveRatingMode(null)
       setError(e instanceof Error ? e.message : '启动成员评级更新失败')
+    }
+  }
+
+  async function onRatingAccountCollection(account: SafeCrossAccount) {
+    setError(null)
+    setOk(null)
+    try {
+      const job = await startRatingAccountCollection(account.id)
+      setActiveRatingAccountId(account.id)
+      setRatingAccountJob({
+        id: job.jobId,
+        type: 'rating-account-update',
+        accountId: account.id,
+        regionId: Number(account.regionId || 0),
+        status: 'running',
+        createdAt: new Date().toISOString(),
+        finishedAt: null,
+        message: '正在更新评级数据',
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '启动评级更新失败')
     }
   }
 
@@ -407,7 +465,7 @@ export function AdminPage() {
       <section className="section">
         <div className="toolbar">
           <h2 style={{ margin: 0 }}>评级账号状态</h2>
-          <span className="hint">采集异常会保留在这里供管理员处理</span>
+          <span className="hint">待审核与待复核账号由管理员确认后处理</span>
         </div>
         {ratingAccounts.length ? (
           <div className="table-wrap">
@@ -417,20 +475,40 @@ export function AdminPage() {
                   <th className="num">regionId</th>
                   <th>跨服</th>
                   <th>状态</th>
-                  <th>最后异常</th>
+                  <th>审核说明</th>
                   <th>最后采集</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>
                 {ratingAccounts.map((account) => {
                   const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
+                  const collecting = activeRatingAccountId === account.id
+                  const status = collecting
+                    ? '更新中'
+                    : failed
+                      ? '待复核'
+                      : account.tokenStatus === 'valid'
+                        ? '可用'
+                        : '待审核'
+                  const actionLabel = failed ? '重新采集' : account.tokenStatus === 'valid' ? '更新评级' : '开始采集'
                   return (
                     <tr key={account.id}>
                       <td className="num">{account.regionId || '—'}</td>
                       <td>{account.crossServerName || account.label}</td>
-                      <td>{failed ? '异常' : account.tokenStatus === 'valid' ? '正常' : '等待采集'}</td>
-                      <td className={failed ? 'error' : 'muted'}>{account.lastError || '—'}</td>
+                      <td>{status}</td>
+                      <td className={failed ? 'error' : 'muted'}>{failed ? '上次更新未完成，可在风控结束后重新采集。' : '—'}</td>
                       <td>{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '—'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={Boolean(activeRatingAccountId || activeRatingJobId || activeFullUnionJobId || activeFullMemberJobId)}
+                          onClick={() => void onRatingAccountCollection(account)}
+                        >
+                          {collecting ? '更新中…' : actionLabel}
+                        </button>
+                      </td>
                     </tr>
                   )
                 })}

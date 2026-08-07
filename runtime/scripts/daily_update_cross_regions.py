@@ -299,7 +299,11 @@ def select_rating_accounts(accounts: Iterable[dict[str, Any]]) -> list[dict[str,
     by_region: dict[int, dict[str, Any]] = {}
     for account in accounts:
         region_id = account_region_id(account)
-        if not region_id or account.get('ratingAccount') is not True:
+        if (
+            not region_id
+            or account.get('ratingAccount') is not True
+            or account.get('ratingReviewStatus') == 'pending'
+        ):
             continue
         current = by_region.get(region_id)
         if current is None or clean_text(account.get('updatedAt')) > clean_text(current.get('updatedAt')):

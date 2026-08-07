@@ -452,9 +452,8 @@ export async function configureCrossRegionRatingAccount(
 ) {
   return fetchJson<{
     ok: true
-    status: 'collecting' | 'saved'
-    jobId: string | null
-    refreshError: string
+    status: 'pending_review'
+    message: string
     account: SafeCrossAccount
   }>(`/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}/rating-account`, {
     method: 'POST',
@@ -462,13 +461,10 @@ export async function configureCrossRegionRatingAccount(
   })
 }
 
-export async function fetchRatingAccountJob(
-  regionId: number,
-  unionId: number | string,
-  jobId: string,
-) {
-  return fetchJson<CollectionJob>(
-    `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}/rating-account/jobs/${encodeURIComponent(jobId)}`,
+export async function startRatingAccountCollection(accountId: string) {
+  return fetchJson<{ jobId: string; status: 'running' }>(
+    `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/rating-collection`,
+    { method: 'POST' },
   )
 }
 

@@ -4,6 +4,7 @@ import {
   clearLocalDataRequestCache,
   fetchAdminDailyUpdateStatus,
   fetchAdminCrossRegionOptions,
+  startRatingAccountCollection,
   fetchJiuyouAccounts,
   fetchJiuyouDiscussion,
   fetchJiuyouPredictions,
@@ -18,7 +19,6 @@ import {
   confirmJiuyouCapture,
   configureCrossRegionRatingAccount,
   downloadOwnedCrossExport,
-  fetchRatingAccountJob,
   fetchJiuyouCaptureJob,
   fetchJiuyouCaptures,
   fetchLocalJiuyou,
@@ -253,12 +253,11 @@ describe('local data client', () => {
         })
         return new Response(JSON.stringify({
           ok: true,
-          status: 'collecting',
-          jobId: 'rating-job',
-          refreshError: '',
+          status: 'pending_review',
+          message: '评级账号已提交，等待管理员审核',
           account: { id: 'rating-408', hasToken: false },
         }), {
-          status: 202,
+          status: 201,
           headers: { 'Content-Type': 'application/json' },
         })
       }),
@@ -275,7 +274,7 @@ describe('local data client', () => {
     }])
   })
 
-  it('polls rating progress through the same own-guild scope', async () => {
+  it('starts rating collection from the administrator-only account route', async () => {
     const requests: string[] = []
     vi.stubGlobal('localStorage', {
       getItem: () => null,
@@ -301,10 +300,10 @@ describe('local data client', () => {
       }),
     )
 
-    await fetchRatingAccountJob(408, '4081001', 'rating-job')
+    await startRatingAccountCollection('rating-408')
 
     expect(requests).toEqual([
-      '/local-data/cross/408/union/4081001/rating-account/jobs/rating-job',
+      '/local-admin/cross-accounts/rating-408/rating-collection',
     ])
   })
 

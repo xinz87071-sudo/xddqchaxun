@@ -406,7 +406,7 @@ export function GuildPage() {
               {!premiumAccess ? (
                 <span>会员可见</span>
               ) : !ratingAccountReady ? (
-                <span className="guild-rating-status">评级账号等待采集或最近采集异常</span>
+                <span className="guild-rating-status">评级账号已提交，等待管理员审核</span>
               ) : <>
                 <span>至尊 <b>{grades.S?.current ?? guild.grade_s_num}/{grades.S?.max ?? guild.grade_s_max}</b></span>
                 <span>巅峰 <b>{grades.A?.current ?? guild.grade_a_num}/{grades.A?.max ?? guild.grade_a_max}</b></span>

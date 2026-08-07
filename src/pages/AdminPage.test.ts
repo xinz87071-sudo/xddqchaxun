@@ -41,4 +41,11 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain('<AdminJiuyouPanel />')
     expect(adminPageSource).toContain('onSelect={setActiveSection}')
   })
+
+  it('keeps rating collection review and retry controls in the administrator view', () => {
+    expect(adminPageSource).toContain('startRatingAccountCollection')
+    expect(adminPageSource).toContain('待审核与待复核账号由管理员确认后处理')
+    expect(adminPageSource).toContain("failed ? '重新采集'")
+    expect(adminPageSource).toContain('风控结束后重新采集')
+  })
 })

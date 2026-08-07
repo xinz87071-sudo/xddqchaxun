@@ -690,6 +690,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
       ratingConfigured: Boolean(ratingAccount),
       ratingAccountReady: Boolean(
         ratingAccount
+        && ratingAccount.ratingReviewStatus !== 'pending'
         && (ratingAccount.token || ratingAccount.loginMaterialPath)
         && ratingAccount.tokenStatus !== 'expired'
         && ratingAccount.tokenStatus !== 'error'
@@ -1144,6 +1145,7 @@ async function upsertRuntimeCrossAccount(input: {
   serverEnd: number | null
   topN?: number | null
   ratingAccount?: boolean
+  ratingReviewStatus?: 'pending' | 'approved'
 }): Promise<{ account: StoredCrossAccount; rows: StoredCrossAccount[] }> {
   const now = new Date().toISOString()
   const accounts = await loadStoredAccounts()
@@ -1165,12 +1167,15 @@ async function upsertRuntimeCrossAccount(input: {
     serverEnd: input.serverEnd,
     topN: cleanTopN(input.topN ?? existing?.topN),
     ratingAccount: input.ratingAccount === true || existing?.ratingAccount === true,
+    ratingReviewStatus: input.ratingAccount === true
+      ? (input.ratingReviewStatus || 'pending')
+      : existing?.ratingReviewStatus,
     loginMaterialPath: existing?.loginMaterialPath,
     tokenStatus: existing?.tokenStatus || 'pending',
     lastVerifiedAt: existing?.lastVerifiedAt ?? null,
     lastCollectedAt: existing?.lastCollectedAt ?? null,
     lastError: existing?.lastError ?? null,
-    note: existing?.note || '管理员页录入；等待登录采集',
+    note: input.ratingAccount === true ? '等待管理员审核' : (existing?.note || '管理员页录入；等待处理'),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   }
@@ -1179,7 +1184,7 @@ async function upsertRuntimeCrossAccount(input: {
     .filter((row) => row.id !== account.id)
     .map((row) => (
       input.ratingAccount === true && row.regionId === input.regionId
-        ? { ...row, ratingAccount: false }
+        ? { ...row, ratingAccount: false, ratingReviewStatus: undefined }
         : row
     ))
   const rows = [account, ...remaining]
@@ -1594,6 +1599,7 @@ async function saveCrossRegionCredential(input: {
   password: string
   topN?: number | null
   ratingAccount?: boolean
+  ratingReviewStatus?: 'pending' | 'approved'
 }) {
   const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
   const runtime = await upsertRuntimeCrossAccount({
@@ -1606,6 +1612,7 @@ async function saveCrossRegionCredential(input: {
     serverEnd: input.serverEnd,
     topN: input.topN,
     ratingAccount: input.ratingAccount,
+    ratingReviewStatus: input.ratingReviewStatus,
   })
   await upsertPrivateCrossAccount({
     accountId: runtime.account.id,
@@ -2112,21 +2119,14 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
     account: accountText,
     password: passwordText,
     ratingAccount: true,
+    ratingReviewStatus: 'pending',
   })
-  let jobId: string | null = null
-  let refreshError = ''
-  try {
-    jobId = startRatingCollectionJob(account.id)
-  } catch (error) {
-    refreshError = error instanceof Error ? error.message : String(error)
-  }
   return {
-    statusCode: jobId ? 202 : 201,
+    statusCode: 201,
     body: {
       ok: true,
-      status: jobId ? 'collecting' : 'saved',
-      jobId,
-      refreshError,
+      status: 'pending_review',
+      message: '评级账号已提交，等待管理员审核',
       account: sanitizeCrossAccount(account),
       rows: rows.map(sanitizeCrossAccount),
     },
@@ -3692,6 +3692,29 @@ function localDataPlugin(): Plugin {
               return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
             }
             const jobId = startCollectionJob(accountId)
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
+          const ratingCollectMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/rating-collection$/)
+          if (ratingCollectMatch && req.method === 'POST') {
+            const accountId = decodeURIComponent(ratingCollectMatch[1])
+            const accounts = await loadStoredAccounts()
+            const account = accounts.find((row) => row.id === accountId)
+            if (!account) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            if (account.ratingAccount !== true) {
+              return sendJson(res, 400, { ok: false, error: 'not_rating_account', message: '该账号未配置为评级账号' })
+            }
+            const reviewedAccount = {
+              ...account,
+              ratingReviewStatus: 'approved' as const,
+              updatedAt: new Date().toISOString(),
+            }
+            await writeJson(LOCAL_ACCOUNTS_FILE, accounts.map((row) => (
+              row.id === accountId ? reviewedAccount : row
+            )))
+            const jobId = startRatingCollectionJob(accountId)
             return sendJson(res, 202, { jobId, status: 'running' })
           }
 

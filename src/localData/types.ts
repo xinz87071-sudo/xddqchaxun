@@ -449,6 +449,7 @@ export interface StoredCrossAccount {
   serverEnd?: number | null
   topN?: number | null
   ratingAccount?: boolean
+  ratingReviewStatus?: 'pending' | 'approved'
   loginMaterialPath?: string
   token?: string
   tokenStatus?: 'pending' | 'valid' | 'expired' | 'error'

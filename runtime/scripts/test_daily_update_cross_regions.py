@@ -11,6 +11,7 @@ from daily_update_cross_regions import (
     filter_accounts_pending_month,
     is_token_expired_message,
     run_daily_update,
+    select_rating_accounts,
 )
 
 
@@ -51,10 +52,18 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
                 'ratingAccount': False,
                 'lastCollectedAt': None,
             },
+            {
+                'id': 'pending-411',
+                'regionId': 411,
+                'ratingAccount': True,
+                'ratingReviewStatus': 'pending',
+                'lastCollectedAt': None,
+            },
         ]
 
         pending = filter_accounts_pending_month(accounts[:2], now_text='2026-08-15T04:00:00Z')
         self.assertEqual([row['regionId'] for row in pending], [409])
+        self.assertEqual([row['regionId'] for row in select_rating_accounts(accounts)], [408, 409])
 
         with (
             patch('daily_update_cross_regions.load_accounts', return_value=accounts),
