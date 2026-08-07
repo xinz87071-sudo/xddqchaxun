@@ -1344,7 +1344,6 @@ export function JiuyouPage() {
                           <th className="num">结束排名</th>
                           <th>妖盟</th>
                           <th className="num">本周加分</th>
-                          <th className="num">结束累计积分</th>
                           <th className="num">{selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}</th>
                           <th className="num">{selectedGroup.tier === 'divine' ? '月榜' : '周榜'}</th>
                           <th>当前状态</th>
@@ -1374,9 +1373,6 @@ export function JiuyouPage() {
                           </td>
                           <td className="num jiuyou-weekly-points" data-label="本周加分">
                             {alliance.weeklyPoints == null ? '—' : `+${alliance.weeklyPoints}`}
-                          </td>
-                          <td className="num" data-label="结束累计积分">
-                            {alliance.score == null ? '—' : `${alliance.score} 分`}
                           </td>
                           <td
                             className="num"

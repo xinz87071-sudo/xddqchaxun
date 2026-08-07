@@ -198,6 +198,26 @@ describe('local data client', () => {
     ])
   })
 
+  it('deduplicates and briefly reuses identical ranking requests', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      board: 'alliance_power',
+      rows: [],
+      limited: false,
+      limit: 100,
+      sort: 'sum',
+      trim: 0,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await Promise.all([
+      fetchLocalRankings({ board: 'alliance_power' }),
+      fetchLocalRankings({ board: 'alliance_power' }),
+    ])
+    await fetchLocalRankings({ board: 'alliance_power' })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('stores a rating account through the member own-guild endpoint', async () => {
     const requests: Array<{ url: string; body: string }> = []
     vi.stubGlobal('localStorage', {

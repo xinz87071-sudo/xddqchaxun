@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { fetchMe, login as apiLogin, logout as apiLogout, register as apiRegister } from '../api/endpoints'
 import type { MeUser } from '../api/types'
+import { clearLocalDataRequestCache } from '../localData/client'
 
 interface AuthState {
   user: MeUser | null
@@ -33,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   const refresh = useCallback(async () => {
+    clearLocalDataRequestCache()
     try {
       const me = await fetchMe()
       setUser(me)
@@ -54,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!res.ok) {
       throw new Error(res.error || '登录失败')
     }
+    clearLocalDataRequestCache()
     const me = await fetchMe()
     setUser({ ...me, role: me.role ?? res.user.role })
   }, [])
@@ -68,12 +71,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }) => {
     const res = await apiRegister(input)
     if (!res.ok) throw new Error(res.error || '注册失败')
+    clearLocalDataRequestCache()
     const me = await fetchMe()
     setUser(me)
   }, [])
 
   const logout = useCallback(async () => {
     await apiLogout()
+    clearLocalDataRequestCache()
     setUser(null)
   }, [])
 

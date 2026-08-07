@@ -41,9 +41,15 @@ const ownedCrossRegionsCache = new Map<string, {
   expiresAt: number
   data: OwnedCrossRegionsResponse
 }>()
+const rankingsCache = new Map<string, {
+  expiresAt: number
+  data?: LocalRankingsResponse
+  pending?: Promise<LocalRankingsResponse>
+}>()
 
 export function clearLocalDataRequestCache() {
   ownedCrossRegionsCache.clear()
+  rankingsCache.clear()
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -65,6 +71,22 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(message)
   }
   return data as T
+}
+
+function createAbortError() {
+  const error = new Error('请求已取消')
+  error.name = 'AbortError'
+  return error
+}
+
+function waitForRequest<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return request
+  if (signal.aborted) return Promise.reject(createAbortError())
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError())
+    signal.addEventListener('abort', onAbort, { once: true })
+    request.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
 }
 
 export function isLocalGuildRouteId(value: string | undefined): boolean {
@@ -140,7 +162,26 @@ export async function fetchLocalRankings(
   if (options.allianceTag) params.set('alliance', options.allianceTag)
   if (options.realm && options.realm !== 'all') params.set('realm', options.realm)
   const query = params.toString()
-  return fetchJson<LocalRankingsResponse>(`/local-data/rankings${query ? `?${query}` : ''}`, init)
+  const url = `/local-data/rankings${query ? `?${query}` : ''}`
+  const now = Date.now()
+  const cached = rankingsCache.get(url)
+  if (cached?.data && cached.expiresAt > now) {
+    return waitForRequest(Promise.resolve(cached.data), init?.signal ?? undefined)
+  }
+  if (cached?.pending) return waitForRequest(cached.pending, init?.signal ?? undefined)
+
+  // Keep the shared request independent from one page's unmount AbortSignal.
+  const pending = fetchJson<LocalRankingsResponse>(url)
+    .then((data) => {
+      rankingsCache.set(url, { data, expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS })
+      return data
+    })
+    .catch((error: unknown) => {
+      if (rankingsCache.get(url)?.pending === pending) rankingsCache.delete(url)
+      throw error
+  })
+  rankingsCache.set(url, { expiresAt: 0, pending })
+  return waitForRequest(pending, init?.signal ?? undefined)
 }
 
 export async function fetchLocalSearch(

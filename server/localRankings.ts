@@ -32,6 +32,42 @@ interface DatabaseRow {
   [key: string]: unknown
 }
 
+interface ReadDatabase {
+  db: DatabaseSync
+  version: string
+}
+
+const readDatabases = new Map<string, ReadDatabase>()
+
+function fileVersion(file: string) {
+  try {
+    const stat = fs.statSync(file)
+    return `${stat.size}:${stat.mtimeMs}`
+  } catch {
+    return 'missing'
+  }
+}
+
+/** Changes whenever the SQLite database or its active WAL file changes. */
+export function getLocalRankingDataVersion(dbPath: string) {
+  return `${fileVersion(dbPath)}|${fileVersion(`${dbPath}-wal`)}`
+}
+
+function getReadDatabase(dbPath: string) {
+  const version = getLocalRankingDataVersion(dbPath)
+  const current = readDatabases.get(dbPath)
+  if (current?.version === version) return current.db
+  current?.db.close()
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  readDatabases.set(dbPath, { db, version })
+  return db
+}
+
+export function closeLocalRankingConnections() {
+  for (const { db } of readDatabases.values()) db.close()
+  readDatabases.clear()
+}
+
 export function compareAllianceTagRanges(
   left: { minSid: number | null; maxSid: number | null; name: string; color: string },
   right: { minSid: number | null; maxSid: number | null; name: string; color: string },
@@ -358,22 +394,18 @@ export function queryLocalRankings(
     ...query,
     limit: Math.max(1, Math.min(100, Math.trunc(query.limit || 100))),
   }
-  const db = new DatabaseSync(dbPath, { readOnly: true })
-  try {
-    switch (normalizedQuery.board) {
-      case 'alliance_avg_bonus':
-        return queryAllianceBonus(db, normalizedQuery)
-      case 'alliance_avg_level':
-        return queryAllianceLevel(db, normalizedQuery)
-      case 'leader_power':
-        return queryLeaderPower(db, normalizedQuery)
-      case 'leader_bonus':
-        return queryLeaderBonus(db, normalizedQuery)
-      default:
-        return queryAlliancePower(db, normalizedQuery)
-    }
-  } finally {
-    db.close()
+  const db = getReadDatabase(dbPath)
+  switch (normalizedQuery.board) {
+    case 'alliance_avg_bonus':
+      return queryAllianceBonus(db, normalizedQuery)
+    case 'alliance_avg_level':
+      return queryAllianceLevel(db, normalizedQuery)
+    case 'leader_power':
+      return queryLeaderPower(db, normalizedQuery)
+    case 'leader_bonus':
+      return queryLeaderBonus(db, normalizedQuery)
+    default:
+      return queryAlliancePower(db, normalizedQuery)
   }
 }
 
@@ -389,22 +421,18 @@ export function queryLocalCatalogStats(
   if (!fs.existsSync(dbPath)) {
     return mergeCurrent({ allianceCount: 0, memberCount: 0, lastUpdated: '' })
   }
-  const db = new DatabaseSync(dbPath, { readOnly: true })
-  try {
-    const totals = db.prepare(`
-      select
-        count(*) as member_count,
-        count(distinct cast(region_id as text) || ':' || cast(union_id as text)) as alliance_count,
-        max(last_seen_at) as last_updated
-      from member_union_status
-      where departed_at is null
-    `).get() as { member_count: number; alliance_count: number; last_updated: string | null }
-    return mergeCurrent({
-      allianceCount: Number(totals.alliance_count || 0),
-      memberCount: Number(totals.member_count || 0),
-      lastUpdated: totals.last_updated || '',
-    })
-  } finally {
-    db.close()
-  }
+  const db = getReadDatabase(dbPath)
+  const totals = db.prepare(`
+    select
+      count(*) as member_count,
+      count(distinct cast(region_id as text) || ':' || cast(union_id as text)) as alliance_count,
+      max(last_seen_at) as last_updated
+    from member_union_status
+    where departed_at is null
+  `).get() as { member_count: number; alliance_count: number; last_updated: string | null }
+  return mergeCurrent({
+    allianceCount: Number(totals.alliance_count || 0),
+    memberCount: Number(totals.member_count || 0),
+    lastUpdated: totals.last_updated || '',
+  })
 }

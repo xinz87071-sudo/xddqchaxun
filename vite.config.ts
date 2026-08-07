@@ -43,11 +43,13 @@ import {
 } from './server/memberPublicId.ts'
 import {
   compareAllianceTagRanges,
+  getLocalRankingDataVersion,
   parseLocalRankingBoard,
   parseLocalRankingSort,
   queryLocalCatalogStats,
   queryLocalRankings,
 } from './server/localRankings.ts'
+import { TtlCache } from './server/ttlCache.ts'
 import { queryAdminDailyUpdateStatus } from './server/adminDailyUpdateStatus.ts'
 import {
   applyJiuyouClassification,
@@ -184,6 +186,37 @@ let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
 const registrationDiscoveryRate = new Map<string, number[]>()
 let privateWorkbookSyncQueue = Promise.resolve()
+const jsonFileCache = new Map<string, { version: string; value: unknown }>()
+const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
+
+interface LocalStatusBase {
+  guild: {
+    id: number
+    name: string
+    memberCount: number
+    totalPower: string
+    lastUpdated: string
+  }
+  crossTop: {
+    createdAt: string | null
+    crossServerCount: number
+    unionCount: number
+    topN: number
+    memberCount: number
+  }
+  coverage: {
+    total: number
+    covered: number
+    missing: number
+  }
+  catalog: {
+    allianceCount: number
+    memberCount: number
+    lastUpdated: string
+  }
+}
+
+const localStatusCache = new TtlCache<LocalStatusBase>(60_000)
 const siteAuth = new SiteAuthService({
   authDbPath: LOCAL_SITE_AUTH_DB,
   historyDbPath: LOCAL_HISTORY_DB,
@@ -191,11 +224,30 @@ const siteAuth = new SiteAuthService({
   sessionDays: SESSION_DAYS,
 })
 
+async function fileVersion(file: string) {
+  try {
+    const stat = await fs.stat(file)
+    return `${stat.size}:${stat.mtimeMs}`
+  } catch {
+    return 'missing'
+  }
+}
+
 async function readJson<T>(file: string, fallback: T): Promise<T> {
   try {
+    const version = await fileVersion(file)
+    if (version === 'missing') {
+      jsonFileCache.delete(file)
+      return fallback
+    }
+    const cached = jsonFileCache.get(file)
+    if (cached?.version === version) return cached.value as T
     const text = await fs.readFile(file, 'utf8')
-    return JSON.parse(text) as T
+    const value = JSON.parse(text) as T
+    jsonFileCache.set(file, { version, value })
+    return value
   } catch {
+    jsonFileCache.delete(file)
     return fallback
   }
 }
@@ -379,6 +431,53 @@ async function loadCrossTop() {
     topUnions,
     memberCount: topUnions.reduce((sum, union) => sum + Number(union.amount || 0), 0),
   }
+}
+
+async function loadLocalStatusBase() {
+  const sourceVersion = [
+    getLocalRankingDataVersion(LOCAL_HISTORY_DB),
+    ...(await Promise.all([
+      fileVersion(path.join(LOCAL_OUTPUTS_ROOT, 'shushan_union_members_direct_latest.json')),
+      fileVersion(path.join(LOCAL_OUTPUTS_ROOT, 'shushan_member_attrs_selected_latest.json')),
+      fileVersion(LOCAL_REFERENCE_INDEX_FILE),
+      fileVersion(LOCAL_FULL_UNION_FILE),
+      fileVersion(LOCAL_REGIONS_FILE),
+      fileVersion(LOCAL_ACCOUNTS_FILE),
+    ])),
+  ].join('|')
+  return localStatusCache.getOrLoad('local-status', sourceVersion, async () => {
+    const [guildData, snapshots, regions, accounts, crossTop] = await Promise.all([
+      loadLocalGuildData(),
+      loadCrossSnapshots(),
+      loadRegions(),
+      loadStoredAccounts(),
+      loadCrossTop(),
+    ])
+    const coverage = buildCrossCoverage(regions, snapshots, accounts)
+    const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB, {
+      allianceCount: crossTop.unionCount,
+      memberCount: crossTop.memberCount,
+      lastUpdated: crossTop.createdAt || undefined,
+    })
+    return {
+      guild: {
+        id: guildData.guild.id,
+        name: guildData.guild.name,
+        memberCount: guildData.members.length,
+        totalPower: guildData.guild.total_power,
+        lastUpdated: guildData.guild.last_update_at,
+      },
+      crossTop: {
+        createdAt: crossTop.createdAt || null,
+        crossServerCount: crossTop.crossServerCount || crossTop.crossServers?.length || 0,
+        unionCount: crossTop.unionCount || 0,
+        topN: crossTop.topN || crossTop.topUnions?.length || 0,
+        memberCount: crossTop.memberCount || 0,
+      },
+      coverage: coverage.summary,
+      catalog,
+    }
+  })
 }
 
 const LOCAL_SEARCH_SCOPES: LocalSearchScope[] = ['all', 'alliances', 'members', 'regions']
@@ -2394,17 +2493,33 @@ function localDataPlugin(): Plugin {
                     keys: (allianceKeysByTag.get(selectedAllianceTag) || [])
                       .filter((key) => !excludedKeys.has(key)),
                   }
-            const rankingRows = queryLocalRankings(LOCAL_HISTORY_DB, {
+            const rankingCacheKey = JSON.stringify({
               board,
               sort,
               trim,
+              permission: access.limited ? 'limited' : 'full',
               limit,
-              regionNames,
-              allianceFilter,
-              levelRange: realmDefinition
-                ? { minLevel: realmDefinition.minLevel, maxLevel: realmDefinition.maxLevel }
-                : undefined,
+              realm: selectedRealm,
+              regions: [...regionNames.entries()],
+              allianceFilter: allianceFilter
+                ? { mode: allianceFilter.mode, keys: [...allianceFilter.keys].sort() }
+                : null,
             })
+            const rankingRows = await rankingRowsCache.getOrLoad(
+              rankingCacheKey,
+              getLocalRankingDataVersion(LOCAL_HISTORY_DB),
+              () => queryLocalRankings(LOCAL_HISTORY_DB, {
+                board,
+                sort,
+                trim,
+                limit,
+                regionNames,
+                allianceFilter,
+                levelRange: realmDefinition
+                  ? { minLevel: realmDefinition.minLevel, maxLevel: realmDefinition.maxLevel }
+                  : undefined,
+              }),
+            )
             const rows = rankingRows.map((row) => {
               const tag = allianceTags.get(`${row.regionId}:${row.unionId}`)
               const taggedRow = {
@@ -2432,44 +2547,23 @@ function localDataPlugin(): Plugin {
           }
 
           if (req.method === 'GET' && pathname === '/local-data/status') {
-            const [guildData, snapshots, regions, accounts, crossTop] = await Promise.all([
-              loadLocalGuildData(),
-              loadCrossSnapshots(),
-              loadRegions(),
-              loadStoredAccounts(),
-              loadCrossTop(),
-            ])
-            const coverage = buildCrossCoverage(regions, snapshots, accounts)
-            const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB, {
-              allianceCount: crossTop.unionCount,
-              memberCount: crossTop.memberCount,
-              lastUpdated: crossTop.createdAt || undefined,
-            })
+            const statusBase = await loadLocalStatusBase()
+            const accountCount = authUser?.role === 'admin'
+              ? (await loadStoredAccounts()).length
+              : 0
             return sendJson(res, 200, {
               ok: true,
-              guild: authUser ? {
-                id: guildData.guild.id,
-                name: guildData.guild.name,
-                memberCount: guildData.members.length,
-                totalPower: guildData.guild.total_power,
-                lastUpdated: guildData.guild.last_update_at,
-              } : {
+              guild: authUser ? statusBase.guild : {
                 id: 0,
                 name: '',
                 memberCount: 0,
                 totalPower: '0',
                 lastUpdated: '',
               },
-              crossTop: {
-                createdAt: crossTop.createdAt || null,
-                crossServerCount: crossTop.crossServerCount || crossTop.crossServers?.length || 0,
-                unionCount: crossTop.unionCount || 0,
-                topN: crossTop.topN || crossTop.topUnions?.length || 0,
-                memberCount: crossTop.memberCount || 0,
-              },
-              coverage: coverage.summary,
-              catalog,
-              accountCount: authUser?.role === 'admin' ? accounts.length : 0,
+              crossTop: statusBase.crossTop,
+              coverage: statusBase.coverage,
+              catalog: statusBase.catalog,
+              accountCount,
             })
           }
 

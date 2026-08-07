@@ -4,6 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  closeLocalRankingConnections,
   compareAllianceTagRanges,
   parseLocalRankingBoard,
   parseLocalRankingSort,
@@ -56,6 +57,7 @@ function fixture() {
 }
 
 afterEach(() => {
+  closeLocalRankingConnections()
   while (roots.length) fs.rmSync(roots.pop()!, { recursive: true, force: true })
 })
 
