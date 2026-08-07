@@ -10,6 +10,8 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('saveCatalogCrossRegionCredential')
     expect(source).toContain('选择已有跨服')
     expect(source).toContain('筛选跨服')
+    expect(source).toContain('region.mountainRange')
+    expect(source).toContain('跨服、山头或服段')
     expect(source).toContain('手动录入')
     expect(source).toContain("accountImportMode === 'manual'")
     expect(source).toContain('admin-account-catalog-error')

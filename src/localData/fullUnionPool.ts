@@ -18,6 +18,24 @@ function asNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+function serverIdFromUnionId(value: unknown): number | null {
+  const unionId = asText(value)
+  if (!/^\d{6,}$/.test(unionId)) return null
+  return asNumber(unionId.slice(0, 6))
+}
+
+function serverBoundsFromReference(region: ReferenceUnionRegion): Pick<RegionRow, 'bid' | 'eid'> {
+  const serverIds = (region.alliances || [])
+    .map((alliance) => serverIdFromUnionId(alliance.union_id))
+    .filter((serverId): serverId is number => serverId != null)
+
+  if (!serverIds.length) return {}
+  return {
+    bid: Math.min(...serverIds),
+    eid: Math.max(...serverIds),
+  }
+}
+
 function powerOf(result: FullUnionPoolResult): string {
   return asText(result.total_power_raw ?? result.total_power) || '0'
 }
@@ -46,6 +64,7 @@ function regionFromReference(region: ReferenceUnionRegion, sortOrder: number): R
     max_sid: asNumber(region.max_sid) ?? undefined,
     size: asNumber(region.size) ?? undefined,
     band_label: asText(region.bandLabel) || undefined,
+    ...serverBoundsFromReference(region),
   }
 }
 
@@ -68,8 +87,8 @@ export function mergeFullUnionRegions(
       ? {
           ...stored,
           ...region,
-          bid: stored.bid,
-          eid: stored.eid,
+          bid: stored.bid ?? region.bid,
+          eid: stored.eid ?? region.eid,
         }
       : region
   })

@@ -106,6 +106,7 @@ import {
   buildFullUnionSnapshots,
   mergeFullUnionRegions,
 } from './src/localData/fullUnionPool.ts'
+import { buildAdminCrossRegionOptions } from './src/localData/adminCrossRegionOptions.ts'
 import type {
   FullUnionPoolArtifact,
   ReferenceUnionIndex,
@@ -3410,22 +3411,7 @@ function localDataPlugin(): Plugin {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross-regions/options') {
-            const rows = (await loadRegions())
-              .map((region) => {
-                const bid = cleanInteger(region.bid)
-                const eid = cleanInteger(region.eid)
-                if (bid == null || eid == null || eid < bid) return null
-                return {
-                  id: region.id,
-                  name: region.display_name || region.name || `跨服 ${region.id}`,
-                  bid,
-                  eid,
-                  serverRange: `${bid}-${eid}`,
-                  sortOrder: cleanInteger(region.sort_order) ?? region.id,
-                }
-              })
-              .filter((region): region is NonNullable<typeof region> => region != null)
-              .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)
+            const rows = buildAdminCrossRegionOptions(await loadRegions())
             return sendJson(res, 200, { rows })
           }
 

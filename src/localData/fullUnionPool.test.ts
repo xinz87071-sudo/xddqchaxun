@@ -43,4 +43,24 @@ describe('full union pool adapter', () => {
     })
     expect(regions[1].id).toBe(372)
   })
+
+  it('derives a login server range for later mountain regions from public union ids', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 2421,
+        label: '陈伯山1服',
+        min_sid: 1019,
+        max_sid: 1019,
+        alliances: [{ union_id: '31203617867' }],
+      }],
+    }, [])
+
+    expect(regions).toEqual([expect.objectContaining({
+      id: 2421,
+      min_sid: 1019,
+      max_sid: 1019,
+      bid: 312036,
+      eid: 312036,
+    })])
+  })
 })

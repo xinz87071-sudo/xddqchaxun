@@ -123,7 +123,7 @@ export function AdminGuildAccountPanel() {
     return crossRegions.filter((region) => (
       String(region.id) === selectedRegionId
       || !normalized
-      || `${region.id} ${region.name} ${region.serverRange}`.toLocaleLowerCase().includes(normalized)
+      || `${region.id} ${region.name} ${region.mountainRange} ${region.serverRange}`.toLocaleLowerCase().includes(normalized)
     ))
   }, [crossRegionQuery, crossRegions, selectedRegionId])
 
@@ -331,13 +331,13 @@ export function AdminGuildAccountPanel() {
           <form className={`admin-account-form is-${accountImportMode}`} onSubmit={addAccount}>
             {accountImportMode === 'catalog' ? (
               <>
-                <label><span>筛选跨服</span><input type="search" value={crossRegionQuery} onChange={(event) => setCrossRegionQuery(event.target.value)} placeholder="名称、编号或服段" /></label>
+                <label><span>筛选跨服</span><input type="search" value={crossRegionQuery} onChange={(event) => setCrossRegionQuery(event.target.value)} placeholder="跨服、山头或服段" /></label>
                 <label>
                   <span>已有跨服</span>
                   <select required disabled={!crossRegions.length} value={selectedRegionId} onChange={(event) => setSelectedRegionId(event.target.value)}>
                     <option value="">{crossRegions.length ? '请选择' : '暂无可用跨服'}</option>
                     {filteredCrossRegions.map((region) => (
-                      <option value={region.id} key={region.id}>#{region.id} · {region.name} · {region.serverRange}</option>
+                      <option value={region.id} key={region.id}>#{region.id} · {region.name}{region.mountainRange ? ` · 山头 ${region.mountainRange}` : ''} · {region.serverRange}</option>
                     ))}
                   </select>
                 </label>

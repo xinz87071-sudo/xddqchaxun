@@ -149,6 +149,9 @@ export interface ReferenceUnionRegion {
   label?: string
   min_sid?: number | string
   max_sid?: number | string
+  alliances?: Array<{
+    union_id?: number | string
+  }>
 }
 
 export interface ReferenceMountain {
@@ -834,5 +837,6 @@ export interface AdminCrossRegionOption {
   bid: number
   eid: number
   serverRange: string
+  mountainRange: string
   sortOrder: number
 }
