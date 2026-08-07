@@ -10,6 +10,8 @@
 | 登录限流 | 应用层按 IP 8 次/15 分钟，按 IP+用户名 10 次/15 分钟；Nginx 再限速 |
 | 注册限流 | 应用层按 IP 5 次/小时；Nginx 再限速 |
 | 角色验证限流 | 应用层按 IP 30 次/10 分钟；Nginx 再限速 |
+| 高成本业务限流 | 排行榜按 IP 120 次/分钟；跨服全集 `all=1` 12 次/分钟；成员导出 4 次/10 分钟；Nginx 在跨服、导出和九幽写入前再限速 |
+| 九幽互动限流 | 押胜负 15 次/10 分钟；发主题 4 次/10 分钟；回复 12 次/10 分钟；点赞 30 次/10 分钟 |
 | 会话 | `HttpOnly; Secure; SameSite=Lax` Cookie，服务端只存 Token 哈希 |
 | CSRF/CORS | 写请求强制校验 Origin，仅允许配置中的同源/白名单来源 |
 | 安全头 | CSP、HSTS、DENY frame、nosniff、Referrer/Permissions/COOP/CORP |
@@ -56,6 +58,17 @@
 - 数据库备份失败
 
 Webhook 不应指向公网不可信地址，接收端应再次限制来源并设置独立密钥。
+
+## 只读压测
+
+`deploy/scripts/loadtest.mjs` 只允许匿名 `GET` 首页或游客妖盟战力榜，连接数最多 20、单轮最长 30 秒，不携带会话或身份信息：
+
+```bash
+node deploy/scripts/loadtest.mjs --url 'https://xddqone.xyz/' --connections 10 --seconds 15
+node deploy/scripts/loadtest.mjs --url 'http://127.0.0.1:5199/local-data/rankings?board=union_power' --host-header 'xddqone.xyz' --connections 4 --seconds 10
+```
+
+它输出请求数、状态码分布、失败数和延迟 p50/p95；仅用于读取链路的受控基准。跨服全集、成员导出和管理员接口需要有效会员或管理员身份，不得为压测读取私密会话、登录材料或账号凭据。
 
 ## 备份与恢复
 

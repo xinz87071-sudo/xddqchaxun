@@ -30,6 +30,11 @@ import {
 import { createSecurityPlugin } from './server/http/securityPlugin.ts'
 import { createHttpPluginAssembly } from './server/http/pluginAssembly.ts'
 import {
+  enforceRequestRateLimit,
+  REQUEST_RATE_LIMITS,
+  type RequestRateLimitPolicy,
+} from './server/http/rateLimit.ts'
+import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
   canReadLegacyLocalGuild,
@@ -280,17 +285,17 @@ function securityPlugin() {
 function enforceRateLimit(
   req: IncomingMessage,
   res: ServerResponse,
-  bucket: string,
-  limit: number,
-  windowMs: number,
+  policy: RequestRateLimitPolicy,
 ) {
-  const result = REQUEST_LIMITER.check(`${bucket}:${requestIp(req, SECURITY_CONFIG)}`, limit, windowMs)
-  res.setHeader('X-RateLimit-Remaining', String(result.remaining))
-  if (result.allowed) return true
-  res.setHeader('Retry-After', String(result.retryAfterSeconds))
-  SECURITY_MONITOR.record('rate_limited', { bucket, ip: requestIp(req, SECURITY_CONFIG) })
-  sendJson(res, 429, { error: 'rate_limited', message: '请求过于频繁，请稍后再试' })
-  return false
+  return enforceRequestRateLimit({
+    request: req,
+    response: res,
+    limiter: REQUEST_LIMITER,
+    policy,
+    config: SECURITY_CONFIG,
+    sendJson,
+    record: SECURITY_MONITOR.record.bind(SECURITY_MONITOR),
+  })
 }
 
 function auditRequest(
@@ -2364,6 +2369,7 @@ function localDataPlugin(): Plugin {
                 message: '非会员仅可查看妖盟战力榜前 10 名',
               })
             }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
             const selectedAllianceTag = access.allianceTag
             const limit = access.limit
             const regions = await loadRegions()
@@ -2609,7 +2615,7 @@ function localDataPlugin(): Plugin {
                 message: '会员可参与九幽胜负预测',
               })
             }
-            if (!enforceRateLimit(req, res, 'jiuyou-prediction', 15, 10 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouPrediction)) return
             const input = await readRequestJson(req)
             const scope = parseJiuyouDiscussionScope(input)
             const store = await loadJiuyouCaptureStore()
@@ -2635,7 +2641,7 @@ function localDataPlugin(): Plugin {
                 message: '会员可发布九幽讨论',
               })
             }
-            if (!enforceRateLimit(req, res, 'jiuyou-discussion-topic', 4, 10 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionTopic)) return
             const input = await readRequestJson(req)
             const scope = parseJiuyouDiscussionScope(input)
             const store = await loadJiuyouCaptureStore()
@@ -2663,7 +2669,7 @@ function localDataPlugin(): Plugin {
                 message: '会员可点赞九幽讨论',
               })
             }
-            if (!enforceRateLimit(req, res, 'jiuyou-discussion-like', 30, 10 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionLike)) return
             const topicId = Number(jiuyouDiscussionLikeMatch[1])
             const scope = siteAuth.jiuyouDiscussionTopicScope(authUser, topicId)
             const store = await loadJiuyouCaptureStore()
@@ -2687,7 +2693,7 @@ function localDataPlugin(): Plugin {
                 message: '会员可回复九幽讨论',
               })
             }
-            if (!enforceRateLimit(req, res, 'jiuyou-discussion-reply', 12, 10 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionReply)) return
             const topicId = Number(jiuyouDiscussionReplyMatch[1])
             const scope = siteAuth.jiuyouDiscussionTopicScope(authUser, topicId)
             const store = await loadJiuyouCaptureStore()
@@ -2712,7 +2718,7 @@ function localDataPlugin(): Plugin {
                 message: '会员可管理自己的九幽讨论',
               })
             }
-            if (!enforceRateLimit(req, res, 'jiuyou-discussion-delete', 15, 10 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionDelete)) return
             const kind: JiuyouDiscussionEntryKind = jiuyouDiscussionDeleteMatch[1] === 'topics' ? 'topic' : 'reply'
             const entryId = Number(jiuyouDiscussionDeleteMatch[2])
             const deleted = siteAuth.deleteJiuyouDiscussionEntry(authUser, kind, entryId)
@@ -2802,6 +2808,7 @@ function localDataPlugin(): Plugin {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可查看跨服数据' })
             }
             const returnAll = url.searchParams.get('all') === '1'
+            if (returnAll && !enforceRateLimit(req, res, REQUEST_RATE_LIMITS.crossRegionsFull)) return
             const query = cleanText(url.searchParams.get('q')).toLocaleLowerCase()
             const sidMinRaw = cleanNumber(url.searchParams.get('sid_min'))
             const sidMaxRaw = cleanNumber(url.searchParams.get('sid_max'))
@@ -2846,6 +2853,7 @@ function localDataPlugin(): Plugin {
                 message: '会员只能导出自己所属妖盟的数据',
               })
             }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.crossMemberExport)) return
             const scope = parseExportScope(cleanText(url.searchParams.get('scope')))
             const regions = await loadRegions()
             let exportRegionIds: number[]
@@ -3868,7 +3876,7 @@ function apiProxyPlugin(): Plugin {
           }
 
           if (pathname === '/api/user/login' && req.method === 'POST') {
-            if (!enforceRateLimit(req, res, 'login', 8, 15 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.login)) return
             const input = parseJsonBody(body)
             const username = cleanText(input.username).toLocaleLowerCase()
             const usernameLimit = REQUEST_LIMITER.check(
@@ -3973,7 +3981,7 @@ function apiProxyPlugin(): Plugin {
           }
 
           if (pathname === '/api/user/register' && req.method === 'POST') {
-            if (!enforceRateLimit(req, res, 'register', 5, 60 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.register)) return
             const input = parseJsonBody(body)
             const regionId = cleanNumber(input.regionId)
             const unionId = cleanText(input.unionId)
@@ -4069,7 +4077,7 @@ function apiProxyPlugin(): Plugin {
           }
 
           if (pathname === '/api/registration/member/verify' && req.method === 'POST') {
-            if (!enforceRateLimit(req, res, 'member-verify', 30, 10 * 60_000)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.memberVerify)) return
             const input = parseJsonBody(body)
             const regionId = cleanNumber(input.regionId)
             const unionId = cleanText(input.unionId)

@@ -777,7 +777,7 @@ describe('jiuyou capture start guard', () => {
     expect(viteSource).toContain("pathname === '/local-data/jiuyou/discussions'")
     expect(viteSource).toContain("pathname === '/local-data/jiuyou/discussions/topics'")
     expect(viteSource).toContain('assertPublishedJiuyouDiscussionScope(store, scope)')
-    expect(viteSource).toContain("'jiuyou-discussion-topic', 4, 10 * 60_000")
+    expect(viteSource).toContain('REQUEST_RATE_LIMITS.jiuyouDiscussionTopic')
     expect(viteSource).toContain("pathname === '/local-admin/jiuyou/discussions'")
     expect(viteSource).toContain('startJiuyouSettlementJob(captureId, accountId)')
     expect(viteSource).toContain('backupJiuyouCaptureStoreForSettlement()')

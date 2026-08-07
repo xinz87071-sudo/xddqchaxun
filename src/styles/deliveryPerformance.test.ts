@@ -40,6 +40,16 @@ describe('production delivery performance', () => {
     expect(caddy).toContain('header @spa_shell Cache-Control "public, max-age=0, s-maxage=60, must-revalidate"')
   })
 
+  it('adds reverse-proxy limits before expensive cross exports and Jiuyou writes reach Node', () => {
+    expect(nginx).toContain('zone=wendingtai_export:10m')
+    expect(nginx).toContain('zone=wendingtai_cross_regions:10m')
+    expect(nginx).toContain('zone=wendingtai_jiuyou_write:10m')
+    expect(nginx).toContain('location ~ ^/local-data/cross/\\d+/union/[^/]+/export$')
+    expect(nginx).toContain('location = /local-data/cross/regions')
+    expect(nginx).toContain('location ~ ^/local-data/jiuyou/(?:predictions|discussions/(?:topics|replies))')
+    expect(nginx).toContain('limit_req_status 429;')
+  })
+
   it('suppresses duplicate application security headers at either reverse proxy', () => {
     for (const header of [
       'Strict-Transport-Security',
