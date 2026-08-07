@@ -88,6 +88,9 @@ describe('JiuyouPage', () => {
     expect(styles).toMatch(/\.jiuyou-public-table\.is-seed tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/s)
     expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/s)
     expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:first-child::before\s*\{[^}]*content:\s*'排名';/s)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-settled tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/s)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-settled td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/s)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-settled td:first-child::before\s*\{[^}]*content:\s*'排名';/s)
   })
 
   it('provides separate weekly, settled, and monthly ranking views', () => {
