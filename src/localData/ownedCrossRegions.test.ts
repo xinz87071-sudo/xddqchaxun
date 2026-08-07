@@ -79,6 +79,33 @@ describe('owned cross-region distribution', () => {
     ).toEqual({ minSid: 1, maxSid: 6, names: ['蓬莱', '方丈', '瀛洲', '泰山', '天机', '飞雪'] })
   })
 
+  it('uses explicit mountain ids and places single-server mountain names at their real position', () => {
+    const catalog = buildMountainCatalog([
+      { id: 371, name: '蓬莱山1-方丈山12', min_sid: 1, max_sid: 2, sort_order: 1 },
+      { id: 2421, name: '陈伯山1服', min_sid: 1019, max_sid: 1019, sort_order: 914 },
+    ])
+
+    expect(catalog.minSid).toBe(1)
+    expect(catalog.maxSid).toBe(1019)
+    expect(catalog.names[0]).toBe('蓬莱山')
+    expect(catalog.names[1]).toBe('方丈山')
+    expect(catalog.names[1018]).toBe('陈伯山')
+  })
+
+  it('prefers the complete public mountain catalog over regions that currently contain alliances', () => {
+    const catalog = buildMountainCatalog([], {
+      mountainMaxSid: 1035,
+      mountains: [
+        { sid: 1, name: '蓬莱山' },
+        { sid: 1019, name: '陈伯山' },
+        { sid: 1035, name: '无尽山' },
+      ],
+    })
+
+    expect(catalog).toMatchObject({ minSid: 1, maxSid: 1035 })
+    expect(catalog.names[1018]).toBe('陈伯山')
+  })
+
   it('keeps the locally maintained sort_order instead of sorting by cross-region id', () => {
     const regions = buildOwnedCrossRegions(
       [

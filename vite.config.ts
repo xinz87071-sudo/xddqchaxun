@@ -11,6 +11,8 @@ import {
   SiteAuthError,
   SiteAuthService,
   type SiteAllianceIdentity,
+  type JiuyouDiscussionEntryKind,
+  type JiuyouDiscussionScope,
 } from './server/siteAuth.ts'
 import { AuditLogger, SecurityMonitor } from './server/auditLog.ts'
 import {
@@ -47,6 +49,20 @@ import {
   queryLocalRankings,
 } from './server/localRankings.ts'
 import { queryAdminDailyUpdateStatus } from './server/adminDailyUpdateStatus.ts'
+import {
+  applyJiuyouClassification,
+  applyJiuyouFactions,
+  buildJiuyouAccountOptions,
+  buildJiuyouMonthlyBoard,
+  buildJiuyouPublicCapture,
+  buildJiuyouPublicNavigation,
+  confirmJiuyouCapture,
+  normalizeJiuyouCaptureStore,
+  publishJiuyouCapture,
+  revokeJiuyouPublication,
+  type JiuyouCaptureStore,
+  type JiuyouHalf,
+} from './server/jiuyou.ts'
 import { resolveRankingAccess } from './server/rankingAccess.ts'
 import {
   findRegistrationRegionForServer,
@@ -125,6 +141,10 @@ const LOCAL_CROSS_MEMBER_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_c
 const LOCAL_REFERENCE_INDEX_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_reference_union_index.py')
 const LOCAL_FULL_UNION_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
 const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
+const LOCAL_JIUYOU_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_jiuyou_admin_groups.py')
+const LOCAL_JIUYOU_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_jobs')
+const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'captures.json')
+const LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT = path.join(RUNTIME_ROOT, 'backups')
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON || 'python'
 const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
   12,
@@ -157,6 +177,8 @@ let activeFullUnionUpdateJobId: string | null = null
 let activeFullUnionUpdateMode: 'all-existing' | 'only-pending-today' | null = null
 let activeFullMemberUpdateJobId: string | null = null
 let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = null
+let activeJiuyouJobId: string | null = null
+let jiuyouStartPending = false
 let registrationCatalogRefreshPromise: Promise<void> | null = null
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
@@ -181,6 +203,17 @@ async function readJson<T>(file: string, fallback: T): Promise<T> {
 async function writeJson(file: string, value: unknown) {
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.writeFile(file, JSON.stringify(value, null, 2), 'utf8')
+}
+
+async function writeJsonAtomic(file: string, value: unknown) {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const tempFile = `${file}.${randomUUID()}.tmp`
+  try {
+    await fs.writeFile(tempFile, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    await fs.rename(tempFile, file)
+  } finally {
+    await fs.unlink(tempFile).catch(() => undefined)
+  }
 }
 
 function sendJson(res: ServerResponse, status: number, value: unknown) {
@@ -703,6 +736,23 @@ async function loadRegions() {
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
   ])
   return mergeFullUnionRegions(reference, stored)
+}
+
+function createJiuyouGuildPathResolver(regions: RegionRow[]) {
+  return (unionId: string) => {
+    const serverId = serverIdFromUnionId(unionId)
+    if (serverId == null) return null
+    const region = findRegistrationRegionForServer(regions, serverId)
+    return region ? `/guild/cross/${region.id}/${encodeURIComponent(unionId)}` : null
+  }
+}
+
+async function loadMountainCatalog() {
+  const [regions, reference] = await Promise.all([
+    loadRegions(),
+    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+  ])
+  return buildMountainCatalog(regions, reference)
 }
 
 interface RegistrationUnionSource {
@@ -1535,6 +1585,325 @@ async function saveCrossRegionCredential(input: {
   return runtime
 }
 
+function parseJiuyouServerRange(value: unknown): { start: number | null; end: number | null } {
+  const match = cleanText(value).match(/(\d{6,})\D+(\d{6,})/)
+  if (!match) return { start: null, end: null }
+  const start = Number(match[1])
+  const end = Number(match[2])
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start
+    ? { start, end }
+    : { start: null, end: null }
+}
+
+async function saveJiuyouCredential(input: {
+  account: string
+  password: string
+}) {
+  const privateRows = await readPrivateAccountRows()
+  const accountMatches = privateRows.filter((row) => cleanText(row.account) === input.account)
+  if (accountMatches.length > 1) {
+    throw new Error('私密账号池中存在重复账号配置，请先清理后重试')
+  }
+  const matched = accountMatches[0]
+  if (!matched) {
+    throw new Error('该账号尚未录入私密账号池，请先在“妖盟与账号”中保存')
+  }
+
+  const playerIdText = cleanText(matched.player_id)
+  const playerServerId = /^\d{6,}$/.test(playerIdText)
+    ? Number(playerIdText.slice(0, 6))
+    : null
+  const regions = await loadRegions()
+  const inferredRegion = playerServerId == null
+    ? null
+    : findRegistrationRegionForServer(regions, playerServerId)
+  const regionId = Number(matched.region_id) || inferredRegion?.id || 0
+  if (!Number.isSafeInteger(regionId) || regionId <= 0) {
+    throw new Error('私密账号池中的账号缺少跨服归属')
+  }
+  const range = parseJiuyouServerRange(matched.server_range)
+  const region = regions.find((item) => item.id === regionId) || inferredRegion
+  const regionStart = cleanNumber(region?.bid)
+  const regionEnd = cleanNumber(region?.eid)
+  const serverStart = playerServerId ?? range.start ?? regionStart
+  const serverEnd = playerServerId ?? range.end ?? regionEnd
+  if (serverStart == null || serverEnd == null || serverEnd < serverStart) {
+    throw new Error('私密账号池中的账号缺少可用服段或角色记录')
+  }
+  return saveCrossRegionCredential({
+    accountId: cleanText(matched.account_id) || undefined,
+    regionId,
+    crossServerName: cleanText(matched.cross_server_name)
+      || region?.display_name
+      || region?.name
+      || `跨服 ${regionId}`,
+    serverRange: playerServerId == null
+      ? cleanText(matched.server_range) || `${serverStart}-${serverEnd}`
+      : `${playerServerId}-${playerServerId}`,
+    serverStart,
+    serverEnd,
+    account: input.account,
+    password: input.password,
+    topN: cleanTopN(matched.top_n),
+  })
+}
+
+async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
+  const accountId = cleanText(accountIdInput)
+  if (!accountId || accountId.length > 128) {
+    throw new Error('九幽账号编号无效')
+  }
+  const privateRows = await readPrivateAccountRows()
+  const matches = privateRows.filter((row) => cleanText(row.account_id) === accountId)
+  if (matches.length > 1) {
+    throw new Error('私密账号池中存在重复账号配置，请先清理后重试')
+  }
+  const matched = matches[0]
+  if (!matched) {
+    throw new Error('该九幽账号不在可用账号库中')
+  }
+  const account = cleanText(matched.account)
+  const password = cleanText(matched.password)
+  if (!account || !password) {
+    throw new Error('该九幽账号缺少可用凭据')
+  }
+
+  const playerIdText = cleanText(matched.player_id)
+  const playerServerId = /^\d{6,}$/.test(playerIdText)
+    ? Number(playerIdText.slice(0, 6))
+    : null
+  const regions = await loadRegions()
+  const inferredRegion = playerServerId == null
+    ? null
+    : findRegistrationRegionForServer(regions, playerServerId)
+  const regionId = Number(matched.region_id) || inferredRegion?.id || 0
+  if (!Number.isSafeInteger(regionId) || regionId <= 0) {
+    throw new Error('该九幽账号缺少跨服归属')
+  }
+  const region = regions.find((item) => item.id === regionId) || inferredRegion
+  if (!region) {
+    throw new Error('该九幽账号所属跨服已不存在')
+  }
+  const range = parseJiuyouServerRange(matched.server_range)
+  const regionStart = cleanNumber(region.bid)
+  const regionEnd = cleanNumber(region.eid)
+  const serverStart = playerServerId ?? range.start ?? regionStart
+  const serverEnd = playerServerId ?? range.end ?? regionEnd
+  if (serverStart == null || serverEnd == null || serverEnd < serverStart) {
+    throw new Error('该九幽账号缺少可用服段或角色记录')
+  }
+  const runtime = await saveCrossRegionCredential({
+    accountId,
+    regionId,
+    crossServerName: cleanText(matched.cross_server_name)
+      || region.display_name
+      || region.name
+      || `跨服 ${regionId}`,
+    serverRange: playerServerId == null
+      ? cleanText(matched.server_range) || `${serverStart}-${serverEnd}`
+      : `${playerServerId}-${playerServerId}`,
+    serverStart,
+    serverEnd,
+    account,
+    password,
+    topN: cleanTopN(matched.top_n),
+  })
+  return { accountId, account: runtime.account }
+}
+
+async function loadJiuyouCaptureStore(): Promise<JiuyouCaptureStore> {
+  return normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
+}
+
+async function backupJiuyouCaptureStoreForSettlement() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const backupDirectory = path.join(LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT, `pre-jiuyou-settlement-${stamp}-${randomUUID().slice(0, 8)}`)
+  await fs.mkdir(backupDirectory, { recursive: true })
+  await fs.copyFile(LOCAL_JIUYOU_CAPTURES_FILE, path.join(backupDirectory, 'captures.json'))
+}
+
+function parseJiuyouDiscussionScope(input: Record<string, unknown>): JiuyouDiscussionScope {
+  const eventMonth = cleanText(input.eventMonth)
+  const weekIndex = cleanInteger(input.weekIndex)
+  const zone = cleanInteger(input.zone)
+  const half = cleanText(input.half)
+  const groupLabel = cleanText(input.groupLabel || input.group)
+  if (!/^\d{4}-\d{2}$/.test(eventMonth)
+    || weekIndex == null || weekIndex < 1 || weekIndex > 4
+    || zone == null || zone < 1 || zone > 99
+    || (half !== 'upper' && half !== 'lower')
+    || !groupLabel || groupLabel.length > 48) {
+    throw new SiteAuthError('invalid_discussion_scope', 400, '九幽讨论分组无效')
+  }
+  return { eventMonth, weekIndex, zone, half, groupLabel }
+}
+
+function assertPublishedJiuyouDiscussionScope(
+  store: JiuyouCaptureStore,
+  scope: JiuyouDiscussionScope,
+) {
+  const capture = buildJiuyouPublicCapture(store.captures, {
+    eventMonth: scope.eventMonth,
+    weekIndex: scope.weekIndex,
+    zone: scope.zone,
+    half: scope.half,
+    group: scope.groupLabel,
+  })
+  if (!capture?.groups.some((group) => group.label === scope.groupLabel)) {
+    throw new SiteAuthError('jiuyou_discussion_unavailable', 404, '该分组尚未发布或不存在')
+  }
+}
+
+function publishedJiuyouPredictionFactions(
+  store: JiuyouCaptureStore,
+  scope: JiuyouDiscussionScope,
+): string[] {
+  const capture = buildJiuyouPublicCapture(store.captures, {
+    eventMonth: scope.eventMonth,
+    weekIndex: scope.weekIndex,
+    zone: scope.zone,
+    half: scope.half,
+    group: scope.groupLabel,
+  })
+  const group = capture?.groups.find((item) => item.label === scope.groupLabel)
+  if (!group) throw new SiteAuthError('jiuyou_prediction_unavailable', 404, '该分组尚未发布或不存在')
+  return (group.factions || []).filter((faction) => !faction.neutral).map((faction) => faction.label)
+}
+
+async function updateJiuyouCapture(
+  captureId: string,
+  updater: (capture: JiuyouCaptureStore['captures'][number]) => JiuyouCaptureStore['captures'][number],
+) {
+  const store = await loadJiuyouCaptureStore()
+  const index = store.captures.findIndex((capture) => capture.id === captureId)
+  if (index < 0) return null
+  store.captures[index] = updater(store.captures[index])
+  await writeJsonAtomic(LOCAL_JIUYOU_CAPTURES_FILE, store)
+  return store.captures[index]
+}
+
+function ensureJiuyouCollectionAvailable() {
+  if (activeJiuyouJobId) throw new Error('已有九幽分组采集任务正在执行')
+  if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
+    throw new Error('账号登录或评级采集正在执行，请稍后重试')
+  }
+  if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
+    throw new Error('全量采集正在执行，请完成后再采集九幽分组')
+  }
+}
+
+function reserveJiuyouStart() {
+  if (jiuyouStartPending) throw new Error('已有九幽分组采集任务正在启动')
+  ensureJiuyouCollectionAvailable()
+  jiuyouStartPending = true
+}
+
+async function startJiuyouCaptureJob(accountId: string) {
+  const jobId = randomUUID()
+  await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
+    id: jobId,
+    accountId,
+    type: 'jiuyou-group-capture',
+    status: 'queued',
+    createdAt: new Date().toISOString(),
+    finishedAt: null,
+    message: '九幽分组采集任务等待启动',
+    progress: 0,
+  })
+  const child = spawn(PYTHON_COMMAND, [
+    LOCAL_JIUYOU_CAPTURE_SCRIPT,
+    '--account-id',
+    accountId,
+    '--job-id',
+    jobId,
+  ], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeJiuyouJobId = jobId
+  activeCollectionAccounts.set(accountId, jobId)
+  const clear = () => {
+    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
+  }
+  child.once('exit', clear)
+  child.once('error', async () => {
+    clear()
+    await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'jiuyou-group-capture',
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动九幽分组采集器',
+      progress: 100,
+    })
+  })
+  return jobId
+}
+
+async function startJiuyouSettlementJob(captureId: string, accountId: string) {
+  const jobId = randomUUID()
+  await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
+    id: jobId,
+    captureId,
+    accountId,
+    type: 'jiuyou-settlement',
+    status: 'queued',
+    createdAt: new Date().toISOString(),
+    finishedAt: null,
+    message: '九幽赛后结算任务等待启动',
+    progress: 0,
+  })
+  const child = spawn(PYTHON_COMMAND, [
+    LOCAL_JIUYOU_CAPTURE_SCRIPT,
+    '--account-id',
+    accountId,
+    '--job-id',
+    jobId,
+    '--settlement-capture-id',
+    captureId,
+  ], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    },
+  })
+  activeJiuyouJobId = jobId
+  activeCollectionAccounts.set(accountId, jobId)
+  const clear = () => {
+    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
+  }
+  child.once('exit', clear)
+  child.once('error', async () => {
+    clear()
+    await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      captureId,
+      type: 'jiuyou-settlement',
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动九幽赛后结算器',
+      progress: 100,
+    })
+  })
+  return jobId
+}
+
 function requestSiteUser(req: IncomingMessage) {
   return siteAuth.authenticate(requestSessionToken(req))
 }
@@ -1544,6 +1913,7 @@ async function readCollectionJob(jobId: string) {
 }
 
 function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
@@ -1574,6 +1944,7 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
 }
 
 function startLoginCollectJob(accountId: string) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
@@ -1602,6 +1973,7 @@ function startLoginCollectJob(accountId: string) {
 }
 
 function startRefreshLoginMaterialJob(accountId: string) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
   }
@@ -1635,6 +2007,7 @@ function startRefreshLoginMaterialJob(accountId: string) {
 }
 
 function startRatingCollectionJob(accountId: string) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
   }
@@ -1727,6 +2100,7 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
 }
 
 function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeRatingUpdateJobId) {
     throw new Error('已有成员评级更新任务正在执行')
   }
@@ -1784,6 +2158,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
 }
 
 function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeFullUnionUpdateJobId) {
     throw new Error('已有全妖盟战力更新正在执行')
   }
@@ -1852,6 +2227,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 }
 
 function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeFullMemberUpdateJobId) {
     throw new Error('已有全妖盟成员更新正在执行')
   }
@@ -2064,7 +2440,11 @@ function localDataPlugin(): Plugin {
               loadCrossTop(),
             ])
             const coverage = buildCrossCoverage(regions, snapshots, accounts)
-            const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB)
+            const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB, {
+              allianceCount: crossTop.unionCount,
+              memberCount: crossTop.memberCount,
+              lastUpdated: crossTop.createdAt || undefined,
+            })
             return sendJson(res, 200, {
               ok: true,
               guild: authUser ? {
@@ -2105,6 +2485,218 @@ function localDataPlugin(): Plugin {
               ok: false,
               error: 'admin_required',
               message: '需要管理员权限',
+            })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/jiuyou') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可查看九幽分组',
+              })
+            }
+            const zoneText = cleanText(url.searchParams.get('zone'))
+            const halfText = cleanText(url.searchParams.get('half'))
+            const eventMonth = cleanText(url.searchParams.get('eventMonth'))
+            const weekIndexText = cleanText(url.searchParams.get('weekIndex'))
+            const zone = zoneText ? cleanInteger(zoneText) : null
+            const weekIndex = weekIndexText ? cleanInteger(weekIndexText) : null
+            if (zoneText && (zone == null || zone < 1 || zone > 99)) {
+              return sendJson(res, 400, { error: 'invalid_zone', message: '战区编号无效' })
+            }
+            if (halfText && halfText !== 'upper' && halfText !== 'lower') {
+              return sendJson(res, 400, { error: 'invalid_half', message: '半区无效' })
+            }
+            if (eventMonth && !/^\d{4}-\d{2}$/.test(eventMonth)) {
+              return sendJson(res, 400, { error: 'invalid_event_month', message: '九幽月份无效' })
+            }
+            if (weekIndexText && (weekIndex == null || weekIndex < 1 || weekIndex > 4)) {
+              return sendJson(res, 400, { error: 'invalid_week_index', message: '九幽周次无效' })
+            }
+            const [store, regions] = await Promise.all([
+              loadJiuyouCaptureStore(),
+              loadRegions(),
+            ])
+            const guildPathResolver = createJiuyouGuildPathResolver(regions)
+            const periodFilter = {
+              eventMonth: eventMonth || undefined,
+              weekIndex: weekIndex ?? undefined,
+            }
+            const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)
+            return sendJson(res, 200, {
+              capture: buildJiuyouPublicCapture(store.captures, {
+                ...periodFilter,
+                zone: zone ?? undefined,
+                half: halfText === 'upper' || halfText === 'lower' ? halfText : undefined,
+                group: cleanText(url.searchParams.get('group'))
+                  || cleanText(url.searchParams.get('groupLabel'))
+                  || undefined,
+              }, { guildPathResolver }),
+              navigation,
+              monthly: buildJiuyouMonthlyBoard(
+                store.captures,
+                navigation.eventMonth || undefined,
+                { guildPathResolver },
+              ),
+            })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/jiuyou/discussions') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可查看九幽分组讨论',
+              })
+            }
+            const scope = parseJiuyouDiscussionScope({
+              eventMonth: url.searchParams.get('eventMonth'),
+              weekIndex: url.searchParams.get('weekIndex'),
+              zone: url.searchParams.get('zone'),
+              half: url.searchParams.get('half'),
+              groupLabel: url.searchParams.get('groupLabel') || url.searchParams.get('group'),
+            })
+            const store = await loadJiuyouCaptureStore()
+            assertPublishedJiuyouDiscussionScope(store, scope)
+            return sendJson(res, 200, siteAuth.listJiuyouDiscussion(authUser, scope))
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/jiuyou/predictions') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可查看九幽胜负预测',
+              })
+            }
+            const scope = parseJiuyouDiscussionScope({
+              eventMonth: url.searchParams.get('eventMonth'),
+              weekIndex: url.searchParams.get('weekIndex'),
+              zone: url.searchParams.get('zone'),
+              half: url.searchParams.get('half'),
+              groupLabel: url.searchParams.get('groupLabel') || url.searchParams.get('group'),
+            })
+            const store = await loadJiuyouCaptureStore()
+            const factionLabels = publishedJiuyouPredictionFactions(store, scope)
+            return sendJson(res, 200, siteAuth.listJiuyouPredictions(authUser, scope, factionLabels))
+          }
+
+          if ((req.method === 'POST' || req.method === 'DELETE') && pathname === '/local-data/jiuyou/predictions') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可参与九幽胜负预测',
+              })
+            }
+            if (!enforceRateLimit(req, res, 'jiuyou-prediction', 15, 10 * 60_000)) return
+            const input = await readRequestJson(req)
+            const scope = parseJiuyouDiscussionScope(input)
+            const store = await loadJiuyouCaptureStore()
+            const factionLabels = publishedJiuyouPredictionFactions(store, scope)
+            const prediction = req.method === 'POST'
+              ? siteAuth.setJiuyouPrediction(authUser, scope, input.factionLabel, factionLabels)
+              : siteAuth.clearJiuyouPrediction(authUser, scope, factionLabels)
+            auditRequest(req, 'jiuyou_prediction_updated', true, {
+              eventMonth: scope.eventMonth,
+              weekIndex: scope.weekIndex,
+              zone: scope.zone,
+              half: scope.half,
+              groupLabel: scope.groupLabel,
+              action: req.method === 'POST' ? 'set' : 'clear',
+            }, authUser)
+            return sendJson(res, 200, prediction)
+          }
+
+          if (req.method === 'POST' && pathname === '/local-data/jiuyou/discussions/topics') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可发布九幽讨论',
+              })
+            }
+            if (!enforceRateLimit(req, res, 'jiuyou-discussion-topic', 4, 10 * 60_000)) return
+            const input = await readRequestJson(req)
+            const scope = parseJiuyouDiscussionScope(input)
+            const store = await loadJiuyouCaptureStore()
+            assertPublishedJiuyouDiscussionScope(store, scope)
+            const created = siteAuth.createJiuyouDiscussionTopic(authUser, scope, input)
+            auditRequest(req, 'jiuyou_discussion_topic_created', true, {
+              eventMonth: scope.eventMonth,
+              weekIndex: scope.weekIndex,
+              zone: scope.zone,
+              half: scope.half,
+              groupLabel: scope.groupLabel,
+              topicId: created.id,
+            }, authUser)
+            return sendJson(res, 201, {
+              ok: true,
+              discussion: siteAuth.listJiuyouDiscussion(authUser, scope),
+            })
+          }
+
+          const jiuyouDiscussionLikeMatch = pathname.match(/^\/local-data\/jiuyou\/discussions\/topics\/(\d+)\/like$/)
+          if (jiuyouDiscussionLikeMatch && (req.method === 'POST' || req.method === 'DELETE')) {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可点赞九幽讨论',
+              })
+            }
+            if (!enforceRateLimit(req, res, 'jiuyou-discussion-like', 30, 10 * 60_000)) return
+            const topicId = Number(jiuyouDiscussionLikeMatch[1])
+            const scope = siteAuth.jiuyouDiscussionTopicScope(authUser, topicId)
+            const store = await loadJiuyouCaptureStore()
+            assertPublishedJiuyouDiscussionScope(store, scope)
+            const updated = siteAuth.setJiuyouDiscussionTopicLiked(authUser, topicId, req.method === 'POST')
+            auditRequest(req, 'jiuyou_discussion_topic_liked', true, {
+              topicId,
+              liked: updated.liked,
+            }, authUser)
+            return sendJson(res, 200, {
+              ok: true,
+              discussion: siteAuth.listJiuyouDiscussion(authUser, scope),
+            })
+          }
+
+          const jiuyouDiscussionReplyMatch = pathname.match(/^\/local-data\/jiuyou\/discussions\/topics\/(\d+)\/replies$/)
+          if (jiuyouDiscussionReplyMatch && req.method === 'POST') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可回复九幽讨论',
+              })
+            }
+            if (!enforceRateLimit(req, res, 'jiuyou-discussion-reply', 12, 10 * 60_000)) return
+            const topicId = Number(jiuyouDiscussionReplyMatch[1])
+            const scope = siteAuth.jiuyouDiscussionTopicScope(authUser, topicId)
+            const store = await loadJiuyouCaptureStore()
+            assertPublishedJiuyouDiscussionScope(store, scope)
+            const input = await readRequestJson(req)
+            const created = siteAuth.createJiuyouDiscussionReply(authUser, topicId, input)
+            auditRequest(req, 'jiuyou_discussion_reply_created', true, {
+              topicId,
+              replyId: created.id,
+            }, authUser)
+            return sendJson(res, 201, {
+              ok: true,
+              discussion: siteAuth.listJiuyouDiscussion(authUser, scope),
+            })
+          }
+
+          const jiuyouDiscussionDeleteMatch = pathname.match(/^\/local-data\/jiuyou\/discussions\/(topics|replies)\/(\d+)$/)
+          if (jiuyouDiscussionDeleteMatch && req.method === 'DELETE') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, {
+                error: 'membership_required',
+                message: '会员可管理自己的九幽讨论',
+              })
+            }
+            if (!enforceRateLimit(req, res, 'jiuyou-discussion-delete', 15, 10 * 60_000)) return
+            const kind: JiuyouDiscussionEntryKind = jiuyouDiscussionDeleteMatch[1] === 'topics' ? 'topic' : 'reply'
+            const entryId = Number(jiuyouDiscussionDeleteMatch[2])
+            const deleted = siteAuth.deleteJiuyouDiscussionEntry(authUser, kind, entryId)
+            auditRequest(req, 'jiuyou_discussion_entry_deleted', true, { kind, entryId }, authUser)
+            return sendJson(res, 200, {
+              ok: true,
+              discussion: siteAuth.listJiuyouDiscussion(authUser, deleted.scope),
             })
           }
 
@@ -2193,7 +2785,7 @@ function localDataPlugin(): Plugin {
             const offset = Math.max(0, Math.floor(cleanNumber(url.searchParams.get('offset')) ?? 0))
             const limit = Math.min(100, Math.max(1, Math.floor(cleanNumber(url.searchParams.get('limit')) ?? 24)))
             const allRows = await loadOwnedCrossRegions()
-            const mountains = buildMountainCatalog(await loadRegions())
+            const mountains = await loadMountainCatalog()
             const filteredRows = allRows.filter((row) => {
               if (sidMinRaw != null && (row.maxSid == null || row.maxSid < sidMinRaw)) return false
               if (sidMaxRaw != null && (row.minSid == null || row.minSid > sidMaxRaw)) return false
@@ -2481,7 +3073,7 @@ function localDataPlugin(): Plugin {
             return sendJson(res, 200, result)
           }
 
-          if (req.method === 'GET' && pathname === '/local-data/cross/coverage') {
+          if (req.method === 'GET' && pathname === '/local-admin/cross/coverage') {
             const [regions, snapshots, accounts] = await Promise.all([
               loadRegions(),
               loadCrossSnapshots(),
@@ -2520,11 +3112,290 @@ function localDataPlugin(): Plugin {
             })
           }
 
+          if (req.method === 'GET' && pathname === '/local-admin/jiuyou/captures') {
+            const store = await loadJiuyouCaptureStore()
+            return sendJson(res, 200, {
+              rows: [...store.captures].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+              activeJobId: activeJiuyouJobId,
+            })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-admin/jiuyou/discussions') {
+            return sendJson(res, 200, {
+              rows: siteAuth.listAdminJiuyouDiscussionEntries(authUser, cleanInteger(url.searchParams.get('limit')) ?? 80),
+            })
+          }
+
+          const adminJiuyouDiscussionDeleteMatch = pathname.match(/^\/local-admin\/jiuyou\/discussions\/(topics|replies)\/(\d+)$/)
+          if (adminJiuyouDiscussionDeleteMatch && req.method === 'DELETE') {
+            const input = await readRequestJson(req)
+            const kind: JiuyouDiscussionEntryKind = adminJiuyouDiscussionDeleteMatch[1] === 'topics' ? 'topic' : 'reply'
+            const entryId = Number(adminJiuyouDiscussionDeleteMatch[2])
+            siteAuth.deleteJiuyouDiscussionEntry(authUser, kind, entryId, input.reason)
+            auditRequest(req, 'admin_jiuyou_discussion_entry_deleted', true, { kind, entryId }, authUser)
+            return sendJson(res, 200, { ok: true })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-admin/jiuyou/accounts') {
+            try {
+              const [privateRows, runtimeAccounts, regions, captureStore] = await Promise.all([
+                readPrivateAccountRows(),
+                loadStoredAccounts(),
+                loadRegions(),
+                loadJiuyouCaptureStore(),
+              ])
+              return sendJson(res, 200, {
+                rows: buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions, captureStore.captures),
+              })
+            } catch {
+              return sendJson(res, 503, {
+                ok: false,
+                error: 'jiuyou_account_catalog_unavailable',
+                message: '九幽账号库暂不可用，请稍后重试',
+              })
+            }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/captures') {
+            const input = await readRequestJson(req)
+            const accountIdText = cleanText(input.accountId)
+            const accountText = cleanText(input.account)
+            const passwordText = cleanText(input.password)
+            if (accountIdText && (accountText || passwordText)) {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_account_source',
+                message: '账号库模式不能同时提交账号密码',
+              })
+            }
+            if (!accountIdText && (!accountText || accountText.length > 64 || !passwordText || passwordText.length > 128)) {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_credentials',
+                message: '请选择账号库中的账号，或输入有效的账号和密码',
+              })
+            }
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              const selected = accountIdText
+                ? await saveJiuyouCredentialByAccountId(accountIdText)
+                : {
+                    accountId: '',
+                    account: (await saveJiuyouCredential({
+                      account: accountText,
+                      password: passwordText,
+                    })).account,
+                  }
+              const jobId = await startJiuyouCaptureJob(selected.accountId || selected.account.id)
+              auditRequest(req, 'admin_jiuyou_capture_started', true, { jobId })
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const rawMessage = error instanceof Error ? error.message : '九幽分组采集启动失败'
+              const busy = rawMessage.includes('正在执行') || rawMessage.includes('稍后重试')
+              const sensitive = /runtime|secrets|password|token|workbook|xlsx|csv|login_material/i.test(rawMessage)
+              const message = busy || !sensitive ? rawMessage : '九幽账号配置暂不可用，请稍后重试'
+              auditRequest(req, 'admin_jiuyou_capture_started', false, { reason: busy ? 'busy' : 'invalid_input' })
+              return sendJson(res, busy ? 409 : 400, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'jiuyou_account_invalid',
+                message,
+              })
+            } finally {
+              if (reserved) jiuyouStartPending = false
+            }
+          }
+
+          const jiuyouSettlementMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/settlement$/)
+          if (jiuyouSettlementMatch && req.method === 'POST') {
+            const captureId = decodeURIComponent(jiuyouSettlementMatch[1])
+            const store = await loadJiuyouCaptureStore()
+            const capture = store.captures.find((item) => item.id === captureId)
+            const accountId = cleanText(capture?.accountId)
+            if (!capture) {
+              return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到要结算的九幽分组记录' })
+            }
+            if (!accountId) {
+              return sendJson(res, 409, {
+                ok: false,
+                error: 'jiuyou_settlement_account_unavailable',
+                message: '该分组缺少可用的采集账号，无法获取结束分数',
+              })
+            }
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              await backupJiuyouCaptureStoreForSettlement()
+              const jobId = await startJiuyouSettlementJob(captureId, accountId)
+              auditRequest(req, 'admin_jiuyou_settlement_started', true, { captureId, jobId })
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const rawMessage = error instanceof Error ? error.message : '九幽赛后结算启动失败'
+              const busy = rawMessage.includes('正在执行') || rawMessage.includes('稍后重试')
+              const sensitive = /runtime|secrets|password|token|workbook|xlsx|csv|login_material/i.test(rawMessage)
+              const message = busy || !sensitive ? rawMessage : '九幽结算账号暂不可用，请稍后重试'
+              auditRequest(req, 'admin_jiuyou_settlement_started', false, { captureId, reason: busy ? 'busy' : 'unavailable' })
+              return sendJson(res, busy ? 409 : 400, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'jiuyou_settlement_unavailable',
+                message,
+              })
+            } finally {
+              if (reserved) jiuyouStartPending = false
+            }
+          }
+
+          const jiuyouJobMatch = pathname.match(/^\/local-admin\/jiuyou\/jobs\/([^/]+)$/)
+          if (jiuyouJobMatch && req.method === 'GET') {
+            const jobId = decodeURIComponent(jiuyouJobMatch[1])
+            if (!/^[0-9a-f-]{36}$/i.test(jobId)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_job_id', message: '任务编号无效' })
+            }
+            const job = await readJson(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
+            if (!job) return sendJson(res, 404, { ok: false, error: 'job_not_found', message: '九幽采集任务不存在' })
+            return sendJson(res, 200, job)
+          }
+
+          const jiuyouClassificationMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/classification$/)
+          if (jiuyouClassificationMatch && req.method === 'POST') {
+            const captureId = decodeURIComponent(jiuyouClassificationMatch[1])
+            const input = await readRequestJson(req)
+            try {
+              const capture = await updateJiuyouCapture(captureId, (current) => applyJiuyouClassification(current, {
+                zone: cleanInteger(input.zone) ?? 0,
+                half: cleanText(input.half) as JiuyouHalf,
+              }))
+              if (!capture) return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到九幽分组记录' })
+              auditRequest(req, 'admin_jiuyou_classification_changed', true, { captureId, zone: capture.zone, half: capture.half })
+              return sendJson(res, 200, { ok: true, capture })
+            } catch (error) {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_classification',
+                message: error instanceof Error ? error.message : '战区划分无效',
+              })
+            }
+          }
+
+          const jiuyouFactionsMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/factions$/)
+          if (jiuyouFactionsMatch && req.method === 'POST') {
+            const captureId = decodeURIComponent(jiuyouFactionsMatch[1])
+            const input = await readRequestJson(req)
+            try {
+              if (!Array.isArray(input.factions)) {
+                throw new Error('阵营列表无效')
+              }
+              const factions = input.factions.map((value) => {
+                const faction = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+                return {
+                  label: cleanText(faction.label),
+                  unionIds: Array.isArray(faction.unionIds)
+                    ? faction.unionIds.map((unionId) => cleanText(unionId))
+                    : [],
+                  neutral: faction.neutral === true,
+                }
+              })
+              const capture = await updateJiuyouCapture(captureId, (current) => applyJiuyouFactions(current, {
+                gameType: cleanInteger(input.gameType) ?? 0,
+                groupId: cleanInteger(input.groupId) ?? 0,
+                factions,
+              }))
+              if (!capture) return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到九幽分组记录' })
+              auditRequest(req, 'admin_jiuyou_factions_changed', true, {
+                captureId,
+                factionCount: factions.length,
+              }, authUser)
+              return sendJson(res, 200, { ok: true, capture })
+            } catch (error) {
+              auditRequest(req, 'admin_jiuyou_factions_changed', false, { captureId, reason: 'invalid_input' }, authUser)
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_jiuyou_factions',
+                message: error instanceof Error ? error.message : '阵营划分无效',
+              })
+            }
+          }
+
+          const jiuyouConfirmMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/confirm$/)
+          if (jiuyouConfirmMatch && req.method === 'POST') {
+            const captureId = decodeURIComponent(jiuyouConfirmMatch[1])
+            const capture = await updateJiuyouCapture(captureId, (current) => (
+              confirmJiuyouCapture(current, new Date().toISOString())
+            ))
+            if (!capture) return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到九幽分组记录' })
+            auditRequest(req, 'admin_jiuyou_capture_confirmed', true, { captureId })
+            return sendJson(res, 200, { ok: true, capture })
+          }
+
+          const jiuyouPublishMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/publish$/)
+          if (jiuyouPublishMatch && req.method === 'POST') {
+            const captureId = decodeURIComponent(jiuyouPublishMatch[1])
+            try {
+              const capture = await updateJiuyouCapture(
+                captureId,
+                (current) => publishJiuyouCapture(current, new Date().toISOString()),
+              )
+              if (!capture) return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到九幽分组记录' })
+              auditRequest(req, 'admin_jiuyou_capture_published', true, { captureId })
+              return sendJson(res, 200, { ok: true, capture })
+            } catch (error) {
+              auditRequest(req, 'admin_jiuyou_capture_published', false, { captureId, reason: 'not_confirmed' })
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'capture_not_confirmed',
+                message: error instanceof Error ? error.message : '九幽分组尚未审核',
+              })
+            }
+          }
+
+          const jiuyouRevokePublishMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/publish\/revoke$/)
+          if (jiuyouRevokePublishMatch && req.method === 'POST') {
+            const captureId = decodeURIComponent(jiuyouRevokePublishMatch[1])
+            try {
+              const capture = await updateJiuyouCapture(
+                captureId,
+                (current) => revokeJiuyouPublication(current),
+              )
+              if (!capture) return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到九幽分组记录' })
+              auditRequest(req, 'admin_jiuyou_capture_publication_revoked', true, { captureId })
+              return sendJson(res, 200, { ok: true, capture })
+            } catch (error) {
+              auditRequest(req, 'admin_jiuyou_capture_publication_revoked', false, { captureId, reason: 'not_published' })
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'capture_not_published',
+                message: error instanceof Error ? error.message : '九幽分组当前未发布',
+              })
+            }
+          }
+
           const ratingAccountMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/rating-account$/)
           if (ratingAccountMatch && req.method === 'POST') {
             const regionId = Number(ratingAccountMatch[1])
             const result = await configureRatingAccountForRegion(regionId, await readRequestJson(req))
             return sendJson(res, result.statusCode, result.body)
+          }
+
+          if (req.method === 'GET' && pathname === '/local-admin/cross-regions/options') {
+            const rows = (await loadRegions())
+              .map((region) => {
+                const bid = cleanInteger(region.bid)
+                const eid = cleanInteger(region.eid)
+                if (bid == null || eid == null || eid < bid) return null
+                return {
+                  id: region.id,
+                  name: region.display_name || region.name || `跨服 ${region.id}`,
+                  bid,
+                  eid,
+                  serverRange: `${bid}-${eid}`,
+                  sortOrder: cleanInteger(region.sort_order) ?? region.id,
+                }
+              })
+              .filter((region): region is NonNullable<typeof region> => region != null)
+              .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)
+            return sendJson(res, 200, { rows })
           }
 
           const saveCredentialMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/accounts$/)
@@ -2533,15 +3404,27 @@ function localDataPlugin(): Plugin {
             const regionId = Number(saveCredentialMatch[1])
             const accountText = cleanText(input.account)
             const passwordText = cleanText(input.password)
-            const crossServerName = cleanText(input.crossServerName)
-            const serverRangeText = cleanText(input.serverRange)
-            if (!Number.isFinite(regionId)) {
+            let crossServerName = cleanText(input.crossServerName)
+            let serverRangeText = cleanText(input.serverRange)
+            let serverStart = cleanInteger(input.serverStart)
+            let serverEnd = cleanInteger(input.serverEnd)
+            if (!Number.isSafeInteger(regionId) || regionId <= 0) {
               return sendJson(res, 400, { ok: false, error: 'invalid_region_id', message: 'regionId 无效' })
             }
             if (!accountText || !passwordText) {
               return sendJson(res, 400, { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' })
             }
-            if (!crossServerName || !serverRangeText) {
+            if (cleanText(input.source) === 'catalog') {
+              const region = (await loadRegions()).find((row) => row.id === regionId)
+              if (!region) {
+                return sendJson(res, 404, { ok: false, error: 'region_not_found', message: '未找到对应跨服' })
+              }
+              serverStart = cleanInteger(region.bid)
+              serverEnd = cleanInteger(region.eid)
+              crossServerName = region.display_name || region.name || `跨服 ${regionId}`
+              serverRangeText = serverStart != null && serverEnd != null ? `${serverStart}-${serverEnd}` : ''
+            }
+            if (!crossServerName || !serverRangeText || serverStart == null || serverEnd == null || serverEnd < serverStart) {
               return sendJson(res, 400, { ok: false, error: 'missing_region_meta', message: '跨服名和服段不能为空' })
             }
             const { account, rows } = await saveCrossRegionCredential({
@@ -2549,8 +3432,8 @@ function localDataPlugin(): Plugin {
               regionId,
               crossServerName,
               serverRange: serverRangeText,
-              serverStart: cleanInteger(input.serverStart),
-              serverEnd: cleanInteger(input.serverEnd),
+              serverStart,
+              serverEnd,
               account: accountText,
               password: passwordText,
               topN: cleanTopN(input.topN),
@@ -3453,6 +4336,15 @@ function apiProxyPlugin(): Plugin {
 // 固定 IPv4 + 5199，避免只监听 [::1] 导致 127.0.0.1 连不上。
 export default defineConfig({
   cacheDir: path.join(RUNTIME_ROOT, 'cache', 'vite'),
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/recharts')) return 'charts'
+        },
+      },
+    },
+  },
   optimizeDeps: {
     noDiscovery: true,
     include: [

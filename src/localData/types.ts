@@ -151,10 +151,18 @@ export interface ReferenceUnionRegion {
   max_sid?: number | string
 }
 
+export interface ReferenceMountain {
+  sid?: number | string
+  name?: string
+}
+
 export interface ReferenceUnionIndex {
   capturedAt?: string
   regionCount?: number
   unionCount?: number
+  mountainCount?: number
+  mountainMaxSid?: number
+  mountains?: ReferenceMountain[]
   regions?: ReferenceUnionRegion[]
 }
 
@@ -540,6 +548,238 @@ export interface RatingUpdateJob {
   results: RatingUpdateResultRow[]
 }
 
+export type JiuyouHalf = 'upper' | 'lower'
+export type JiuyouTier = 'elite' | 'divine'
+
+export interface JiuyouAllianceRow {
+  seedRank: number
+  unionId: string
+  name: string
+  leaderName: string
+  power: string | null
+  score: number | null
+  overallRank: number | null
+  finalRank?: number | null
+  weeklyPoints?: number | null
+}
+
+export interface JiuyouFaction {
+  label: string
+  unionIds: string[]
+  neutral: boolean
+}
+
+export interface JiuyouGroupCapture {
+  gameType: number
+  groupId: number
+  groupLabel: string
+  tier: JiuyouTier
+  alliances: JiuyouAllianceRow[]
+  factions?: JiuyouFaction[]
+}
+
+export interface JiuyouCapture {
+  id: string
+  accountId?: string
+  eventMonth: string
+  weekIndex: number
+  resultWeekIndex: number
+  createdAt: string
+  publishedAt: string | null
+  reviewedAt: string | null
+  status: 'pending_review' | 'confirmed'
+  zone: number
+  half: JiuyouHalf
+  detectedZone: number
+  detectedHalf: JiuyouHalf
+  primaryGameType: number
+  primaryGroupId: number
+  hasSettledScores: boolean
+  groups: JiuyouGroupCapture[]
+}
+
+/** Credentials and protocol identifiers are intentionally absent from this option. */
+export interface JiuyouAccountOption {
+  accountId: string
+  label: string
+  crossServerName: string
+  regionId: number | null
+  maskedAccount: string
+  ready: boolean
+  lastVerifiedAt: string | null
+  captureCount: number
+  lastCaptureAt: string | null
+}
+
+/** Public Jiuyou data. It must not grow storage/protocol identifiers. */
+export interface JiuyouPublicAllianceRow {
+  seedRank: number
+  name: string
+  leaderName: string
+  power: string | null
+  score: number | null
+  overallRank: number | null
+  finalRank?: number
+  weeklyPoints?: number
+  monthlyPoints?: number
+  monthlyRank?: number
+  qualificationZone?: boolean
+  qualified?: boolean
+  factionLabel?: string
+  factionNeutral?: boolean
+  guildPath?: string
+}
+
+export interface JiuyouPublicFaction {
+  label: string
+  allianceCount: number
+  neutral: boolean
+}
+
+export interface JiuyouPublicGroup {
+  key: string
+  label: string
+  tier: JiuyouTier
+  alliances: JiuyouPublicAllianceRow[]
+  factions?: JiuyouPublicFaction[]
+  settled?: boolean
+}
+
+export interface JiuyouMonthlyAlliance {
+  name: string
+  leaderName: string
+  power: string | null
+  monthlyPoints: number
+  monthlyRank: number
+  qualificationZone: boolean
+  qualified: boolean
+  latestFinalRank?: number
+  latestWeekIndex: number
+  guildPath?: string
+}
+
+export interface JiuyouMonthlyBoard {
+  eventMonth: string
+  rows: Array<{
+    zone: number
+    half: JiuyouHalf
+    tier: JiuyouTier
+    alliances: JiuyouMonthlyAlliance[]
+  }>
+}
+
+export interface JiuyouPublicCapture {
+  eventMonth: string
+  weekIndex: number
+  publishedAt: string
+  zone: number
+  half: JiuyouHalf
+  groups: JiuyouPublicGroup[]
+}
+
+export interface JiuyouPublicNavigation {
+  eventMonth: string
+  weekIndex: number
+  periods: Array<{
+    eventMonth: string
+    weeks: number[]
+  }>
+  rows: Array<{
+    zone: number
+    half: JiuyouHalf
+    groups: Array<Pick<JiuyouPublicGroup, 'key' | 'label' | 'tier'>>
+  }>
+}
+
+export interface JiuyouPublicPageData {
+  capture: JiuyouPublicCapture | null
+  navigation: JiuyouPublicNavigation
+  monthly: JiuyouMonthlyBoard
+}
+
+export interface JiuyouDiscussionScope {
+  eventMonth: string
+  weekIndex: number
+  zone: number
+  half: JiuyouHalf
+  groupLabel: string
+}
+
+export interface JiuyouDiscussionReply {
+  id: number
+  floor: number
+  authorName: string
+  body: string
+  createdAt: string
+  deleted: boolean
+  canDelete: boolean
+  replies: JiuyouDiscussionReply[]
+}
+
+export interface JiuyouDiscussionTopic {
+  id: number
+  title: string
+  body: string
+  authorName: string
+  createdAt: string
+  deleted: boolean
+  isAuthor: boolean
+  replyCount: number
+  likeCount: number
+  liked: boolean
+  canDelete: boolean
+  replies: JiuyouDiscussionReply[]
+}
+
+export interface JiuyouDiscussionPage {
+  scope: JiuyouDiscussionScope
+  topics: JiuyouDiscussionTopic[]
+}
+
+export interface JiuyouPredictionOption {
+  label: string
+  voteCount: number
+  selected: boolean
+}
+
+export interface JiuyouPredictionPage {
+  scope: JiuyouDiscussionScope
+  closesAt: string
+  open: boolean
+  selectedFactionLabel: string | null
+  factions: JiuyouPredictionOption[]
+}
+
+export interface JiuyouDiscussionAdminEntry extends JiuyouDiscussionScope {
+  id: number
+  kind: 'topic' | 'reply'
+  topicId: number
+  title: string | null
+  body: string
+  authorName: string
+  createdAt: string
+  deleted: boolean
+  deletedAt: string | null
+}
+
+export interface JiuyouCaptureJob {
+  id: string
+  type: 'jiuyou-group-capture' | 'jiuyou-settlement'
+  status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
+  createdAt: string
+  finishedAt: string | null
+  message: string
+  progress: number
+  captureId?: string
+  duplicateCaptureId?: string
+  groupCount?: number
+  hasSettledScores?: boolean
+  scoreUpdateCount?: number
+  settledGroupCount?: number
+  updated?: boolean
+  requiresAdminAttention?: boolean
+}
+
 export interface FullUnionUpdateJob {
   id: string
   type: 'full-union-update'
@@ -586,4 +826,13 @@ export interface LoginCollectInput {
   password: string
   accountId?: string
   topN?: number | null
+}
+
+export interface AdminCrossRegionOption {
+  id: number
+  name: string
+  bid: number
+  eid: number
+  serverRange: string
+  sortOrder: number
 }

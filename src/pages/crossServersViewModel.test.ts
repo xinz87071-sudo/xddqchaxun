@@ -4,6 +4,7 @@ import {
   buildAllianceTagFilterOptions,
   filterOwnedCrossRegions,
   NO_ALLIANCE_TAG,
+  reconcileMountainRange,
 } from './crossServersViewModel'
 
 const rows: OwnedCrossRegion[] = [
@@ -75,5 +76,27 @@ describe('cross-server distribution filters', () => {
       '九霄联盟\u001f#49a985',
       '九霄联盟\u001f#667eea',
     ])
+  })
+
+  it('expands a previously full mountain range when the catalog grows', () => {
+    expect(reconcileMountainRange(
+      { minSid: 1, maxSid: 886 },
+      { minSid: 1, maxSid: 886 },
+      { minSid: 1, maxSid: 1019 },
+    )).toEqual({ minSid: 1, maxSid: 1019 })
+  })
+
+  it('migrates legacy ranges once but preserves an intentional partial range', () => {
+    expect(reconcileMountainRange(
+      { minSid: 1, maxSid: 886 },
+      null,
+      { minSid: 1, maxSid: 1019 },
+    )).toEqual({ minSid: 1, maxSid: 1019 })
+
+    expect(reconcileMountainRange(
+      { minSid: 100, maxSid: 800 },
+      { minSid: 1, maxSid: 886 },
+      { minSid: 1, maxSid: 1019 },
+    )).toEqual({ minSid: 100, maxSid: 800 })
   })
 })

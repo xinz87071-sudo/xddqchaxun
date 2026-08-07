@@ -1,0 +1,1441 @@
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CornerDownRight,
+  Crown,
+  ListOrdered,
+  MessageSquareText,
+  RefreshCw,
+  Swords,
+  ThumbsUp,
+  Trash2,
+  Trophy,
+  Vote,
+  X,
+} from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  clearJiuyouPrediction,
+  createJiuyouDiscussionReply,
+  createJiuyouDiscussionTopic,
+  deleteJiuyouDiscussionEntry,
+  fetchJiuyouDiscussion,
+  fetchJiuyouPredictions,
+  fetchLocalJiuyouPage,
+  setJiuyouPrediction,
+  setJiuyouDiscussionTopicLiked,
+} from '../localData/client'
+import type {
+  JiuyouDiscussionPage,
+  JiuyouDiscussionReply,
+  JiuyouDiscussionScope,
+  JiuyouHalf,
+  JiuyouMonthlyAlliance,
+  JiuyouMonthlyBoard,
+  JiuyouPublicCapture,
+  JiuyouPublicGroup,
+  JiuyouPublicNavigation,
+  JiuyouPredictionPage,
+} from '../localData/types'
+import { Link } from '../router'
+import { formatPower } from '../utils/format'
+
+const DEFAULT_ZONE = 1
+const DEFAULT_HALF: JiuyouHalf = 'upper'
+const DEFAULT_GROUP = '神威A'
+const SIDEBAR_STORAGE_KEY = 'wendingtai:jiuyou-sidebar-collapsed-v1'
+type JiuyouPageView = 'weekly' | 'monthly'
+type JiuyouResultView = 'seed' | 'settled'
+type JiuyouDiscussionFeedView = 'all' | 'hot' | 'mine'
+
+function readSidebarCollapsed() {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function writeSidebarCollapsed(value: boolean) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(value))
+  } catch {
+    // Storage can be disabled by the browser; the in-memory state still works.
+  }
+}
+
+function halfLabel(value: JiuyouHalf) {
+  return value === 'upper' ? '上半区' : '下半区'
+}
+
+function tierLabel(value: JiuyouPublicGroup['tier']) {
+  return value === 'divine' ? '神威' : '精锐'
+}
+
+function formatPredictionCloseAt(value: string) {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+interface SidebarSelectOption {
+  value: string
+  label: string
+}
+
+interface SidebarSelectProps {
+  label: string
+  value: string
+  options: SidebarSelectOption[]
+  placeholder: string
+  disabled?: boolean
+  emphasis?: boolean
+  onChange: (value: string) => void
+}
+
+function SidebarSelect({ label, value, options, placeholder, disabled, emphasis, onChange }: SidebarSelectProps) {
+  const id = useId()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const [open, setOpen] = useState(false)
+  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value))
+  const selected = options.find((option) => option.value === value)
+
+  useEffect(() => {
+    if (!open) return
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOnOutsidePress)
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePress)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    optionRefs.current[selectedIndex]?.focus()
+  }, [open, selectedIndex])
+
+  function selectOption(option: SidebarSelectOption) {
+    onChange(option.value)
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
+
+  function moveOptionFocus(currentIndex: number, direction: number) {
+    const next = (currentIndex + direction + options.length) % options.length
+    optionRefs.current[next]?.focus()
+  }
+
+  return (
+    <div className={`jiuyou-filter-field${emphasis ? ' is-primary' : ''}`} ref={rootRef}>
+      <span id={`${id}-label`}>{label}</span>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="jiuyou-filter-trigger"
+        aria-labelledby={`${id}-label ${id}-value`}
+        aria-controls={`${id}-listbox`}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        disabled={disabled || !options.length}
+        onClick={() => setOpen((current) => !current)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            setOpen(true)
+          }
+        }}
+      >
+        <span id={`${id}-value`}>{selected?.label || placeholder}</span>
+        <ChevronDown size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <div id={`${id}-listbox`} className="jiuyou-filter-menu" role="listbox" aria-labelledby={`${id}-label`}>
+          {options.map((option, index) => (
+            <button
+              ref={(node) => { optionRefs.current[index] = node }}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              className={option.value === value ? 'is-selected' : undefined}
+              key={option.value}
+              onClick={() => selectOption(option)}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  moveOptionFocus(index, 1)
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  moveOptionFocus(index, -1)
+                } else if (event.key === 'Home') {
+                  event.preventDefault()
+                  optionRefs.current[0]?.focus()
+                } else if (event.key === 'End') {
+                  event.preventDefault()
+                  optionRefs.current.at(-1)?.focus()
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setOpen(false)
+                  triggerRef.current?.focus()
+                }
+              }}
+            >
+              <span>{option.label}</span>
+              {option.value === value && <Check size={15} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function GuildNameLink({ name, guildPath }: { name: string; guildPath?: string }) {
+  const label = name || '未命名妖盟'
+  return guildPath
+    ? <Link to={guildPath} className="jiuyou-guild-link">{label}</Link>
+    : <span>{label}</span>
+}
+
+function PageViewSwitch({ value, onChange }: {
+  value: JiuyouPageView
+  onChange: (value: JiuyouPageView) => void
+}) {
+  return (
+    // From Uiverse.io by andrew-demchenk0; adapted as a labeled project mode switch.
+    <div className="jiuyou-view-switch" role="radiogroup" aria-label="九幽页面内容">
+      <button
+        type="button"
+        role="radio"
+        aria-checked={value === 'weekly'}
+        className={value === 'weekly' ? 'is-active' : undefined}
+        onClick={() => onChange('weekly')}
+      >
+        <ListOrdered size={15} aria-hidden="true" />
+        本周分组
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={value === 'monthly'}
+        className={value === 'monthly' ? 'is-active' : undefined}
+        onClick={() => onChange('monthly')}
+      >
+        <Trophy size={15} aria-hidden="true" />
+        月度积分榜
+      </button>
+    </div>
+  )
+}
+
+function ResultViewSwitch({ value, settled, onChange }: {
+  value: JiuyouResultView
+  settled: boolean
+  onChange: (value: JiuyouResultView) => void
+}) {
+  return (
+    <div className="jiuyou-result-switch" role="radiogroup" aria-label="分组名单状态">
+      <button
+        type="button"
+        role="radio"
+        aria-checked={value === 'seed'}
+        className={value === 'seed' ? 'is-active' : undefined}
+        onClick={() => onChange('seed')}
+      >
+        初始状态
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={value === 'settled'}
+        className={value === 'settled' ? 'is-active' : undefined}
+        disabled={!settled}
+        title={settled ? '查看本组结算排名' : '本组尚未结算'}
+        onClick={() => onChange('settled')}
+      >
+        结算状态
+      </button>
+    </div>
+  )
+}
+
+function MonthlyAllianceTable({
+  alliances,
+  tier,
+}: {
+  alliances: JiuyouMonthlyAlliance[]
+  tier: JiuyouPublicGroup['tier']
+}) {
+  const rankLabel = tier === 'divine' ? '月榜' : '周榜'
+  const pointsLabel = tier === 'divine' ? '累计积分' : '本周积分'
+  if (!alliances.length) return <div className="empty">当前半区暂无{pointsLabel}</div>
+  return (
+    <div className={`table-wrap jiuyou-public-table jiuyou-monthly-table is-${tier}`}>
+      <table className="data">
+        <thead>
+          <tr>
+            <th className="num">{rankLabel}</th>
+            <th>妖盟</th>
+            <th className="num">{pointsLabel}</th>
+            <th className="num">妖力</th>
+            <th>晋级状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          {alliances.map((alliance) => (
+            <tr key={`${alliance.guildPath || alliance.name}:${alliance.monthlyRank}`}>
+              <td className="num" data-label={rankLabel}>{alliance.monthlyRank}</td>
+              <td data-label="妖盟"><GuildNameLink name={alliance.name} guildPath={alliance.guildPath} /></td>
+              <td className="num" data-label={pointsLabel}>{alliance.monthlyPoints} 分</td>
+              <td className="num" data-label="妖力">
+                {alliance.power ? formatPower(alliance.power) : '—'}
+              </td>
+              <td data-label="晋级状态">
+                {alliance.qualified ? (
+                  <span className="jiuyou-qualified">
+                    {tier === 'divine' ? '晋级巅峰对决' : '晋级神威'}
+                  </span>
+                ) : alliance.qualificationZone ? (
+                  <span className="jiuyou-qualification-zone">
+                    {tier === 'divine' ? '当前前 6' : '当前前 12'}
+                  </span>
+                ) : <span className="muted">排名竞争中</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function formatDiscussionTime(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+interface DiscussionReplyTarget {
+  topicId: number
+  parentReplyId: number | null
+  parentAuthorName?: string
+}
+
+interface JiuyouReplyComposerProps {
+  body: string
+  disabled: boolean
+  parentAuthorName?: string
+  onBodyChange: (value: string) => void
+  onCancel: () => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+}
+
+function JiuyouReplyComposer({
+  body,
+  disabled,
+  parentAuthorName,
+  onBodyChange,
+  onCancel,
+  onSubmit,
+}: JiuyouReplyComposerProps) {
+  const label = parentAuthorName ? `回复 ${parentAuthorName}` : '回复主题'
+  return (
+    <form className="jiuyou-reply-composer" onSubmit={onSubmit}>
+      <label className="sr-only" htmlFor={parentAuthorName ? `jiuyou-reply-${parentAuthorName}` : 'jiuyou-reply-topic'}>
+        {label}
+      </label>
+      <textarea
+        id={parentAuthorName ? `jiuyou-reply-${parentAuthorName}` : 'jiuyou-reply-topic'}
+        value={body}
+        maxLength={1200}
+        rows={2}
+        required
+        disabled={disabled}
+        placeholder={label}
+        onChange={(event) => onBodyChange(event.target.value)}
+      />
+      <div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} disabled={disabled}>
+          取消
+        </button>
+        <button type="submit" className="btn jiuyou-discussion-publish btn-sm" disabled={disabled}>
+          {disabled ? '发布中' : '发布回复'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+interface JiuyouDiscussionReplyItemProps {
+  reply: JiuyouDiscussionReply
+  topicId: number
+  replyTarget: DiscussionReplyTarget | null
+  replyBody: string
+  postingReply: boolean
+  deletingId: string | null
+  onBodyChange: (value: string) => void
+  onCancelReply: () => void
+  onOpenReply: (topicId: number, parentReplyId: number, parentAuthorName: string) => void
+  onPublishReply: (event: FormEvent<HTMLFormElement>) => void
+  onDelete: (id: number) => void
+}
+
+function JiuyouDiscussionReplyItem({
+  reply,
+  topicId,
+  replyTarget,
+  replyBody,
+  postingReply,
+  deletingId,
+  onBodyChange,
+  onCancelReply,
+  onOpenReply,
+  onPublishReply,
+  onDelete,
+}: JiuyouDiscussionReplyItemProps) {
+  const composerOpen = replyTarget?.topicId === topicId && replyTarget.parentReplyId === reply.id
+  return (
+    <div className={`jiuyou-reply${reply.deleted ? ' is-deleted' : ''}`}>
+      <div className="jiuyou-reply-meta">
+        <span className="jiuyou-reply-floor">
+          {reply.floor === 1 && <Crown size={14} aria-label="一楼" />}
+          {reply.floor} 楼
+        </span>
+        <span>{reply.authorName}</span>
+        <time>{formatDiscussionTime(reply.createdAt)}</time>
+        {!reply.deleted && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm jiuyou-reply-action"
+            title={`回复 ${reply.authorName}`}
+            aria-label={`回复 ${reply.authorName} 的第 ${reply.floor} 楼`}
+            onClick={() => onOpenReply(topicId, reply.id, reply.authorName)}
+          >
+            <CornerDownRight size={14} aria-hidden="true" />
+            回复
+          </button>
+        )}
+        {reply.canDelete && (
+          <button
+            type="button"
+            className="icon-btn jiuyou-discussion-delete"
+            disabled={deletingId === `reply:${reply.id}`}
+            title="删除回复"
+            aria-label="删除回复"
+            onClick={() => onDelete(reply.id)}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <p>{reply.body}</p>
+      {composerOpen && (
+        <JiuyouReplyComposer
+          body={replyBody}
+          disabled={postingReply}
+          parentAuthorName={reply.authorName}
+          onBodyChange={onBodyChange}
+          onCancel={onCancelReply}
+          onSubmit={onPublishReply}
+        />
+      )}
+      {reply.replies.length > 0 && (
+        <div className="jiuyou-replies jiuyou-reply-children">
+          {reply.replies.map((child) => (
+            <JiuyouDiscussionReplyItem
+              key={child.id}
+              reply={child}
+              topicId={topicId}
+              replyTarget={replyTarget}
+              replyBody={replyBody}
+              postingReply={postingReply}
+              deletingId={deletingId}
+              onBodyChange={onBodyChange}
+              onCancelReply={onCancelReply}
+              onOpenReply={onOpenReply}
+              onPublishReply={onPublishReply}
+              onDelete={onDelete}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function JiuyouDiscussionPanel({ scope }: { scope: JiuyouDiscussionScope }) {
+  const [discussion, setDiscussion] = useState<JiuyouDiscussionPage | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [body, setBody] = useState('')
+  const [postingTopic, setPostingTopic] = useState(false)
+  const [discussionFeedView, setDiscussionFeedView] = useState<JiuyouDiscussionFeedView>('all')
+  const [expandedReplyTopicIds, setExpandedReplyTopicIds] = useState<Set<number>>(() => new Set())
+  const [replyTarget, setReplyTarget] = useState<DiscussionReplyTarget | null>(null)
+  const [replyBody, setReplyBody] = useState('')
+  const [postingReply, setPostingReply] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [likingTopicId, setLikingTopicId] = useState<number | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setLoading(true)
+    setError(null)
+    void fetchJiuyouDiscussion(scope, { signal: controller.signal })
+      .then((value) => {
+        if (active) setDiscussion(value)
+      })
+      .catch((reason: unknown) => {
+        if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        setDiscussion(null)
+        setError(reason instanceof Error ? reason.message : '加载讨论失败')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [reloadKey, scope])
+
+  const publishTopic = async () => {
+    setPostingTopic(true)
+    setError(null)
+    try {
+      const result = await createJiuyouDiscussionTopic(scope, { body })
+      setDiscussion(result.discussion)
+      setBody('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '发布主题失败')
+    } finally {
+      setPostingTopic(false)
+    }
+  }
+
+  const publishReply = async () => {
+    if (!replyTarget) return
+    setPostingReply(true)
+    setError(null)
+    try {
+      const result = await createJiuyouDiscussionReply(replyTarget.topicId, {
+        body: replyBody,
+        ...(replyTarget.parentReplyId == null ? {} : { parentReplyId: replyTarget.parentReplyId }),
+      })
+      setDiscussion(result.discussion)
+      setExpandedReplyTopicIds((current) => new Set(current).add(replyTarget.topicId))
+      setReplyBody('')
+      setReplyTarget(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '发布回复失败')
+    } finally {
+      setPostingReply(false)
+    }
+  }
+
+  const deleteEntry = async (kind: 'topic' | 'reply', id: number) => {
+    const key = `${kind}:${id}`
+    setDeletingId(key)
+    setError(null)
+    try {
+      const result = await deleteJiuyouDiscussionEntry(kind, id)
+      setDiscussion(result.discussion)
+      if ((kind === 'topic' && replyTarget?.topicId === id)
+        || (kind === 'reply' && replyTarget?.parentReplyId === id)) {
+        setReplyTarget(null)
+        setReplyBody('')
+      }
+      if (kind === 'topic') {
+        setExpandedReplyTopicIds((current) => {
+          const next = new Set(current)
+          next.delete(id)
+          return next
+        })
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '删除讨论失败')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const openReplyComposer = (topicId: number, parentReplyId: number | null, parentAuthorName?: string) => {
+    setReplyTarget((current) => (
+      current?.topicId === topicId && current.parentReplyId === parentReplyId
+        ? null
+        : { topicId, parentReplyId, parentAuthorName }
+    ))
+    setReplyBody('')
+  }
+
+  const closeReplyComposer = () => {
+    setReplyTarget(null)
+    setReplyBody('')
+  }
+
+  const toggleTopicReplies = (topicId: number) => {
+    setExpandedReplyTopicIds((current) => {
+      const next = new Set(current)
+      if (next.has(topicId)) next.delete(topicId)
+      else next.add(topicId)
+      return next
+    })
+  }
+
+  const toggleTopicLike = async (topicId: number, liked: boolean) => {
+    setLikingTopicId(topicId)
+    setError(null)
+    try {
+      const result = await setJiuyouDiscussionTopicLiked(topicId, !liked)
+      setDiscussion(result.discussion)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '点赞操作失败')
+    } finally {
+      setLikingTopicId(null)
+    }
+  }
+
+  const visibleTopics = useMemo(() => {
+    const topics = discussion?.topics || []
+    if (discussionFeedView === 'mine') return topics.filter((topic) => topic.isAuthor)
+    if (discussionFeedView === 'hot') {
+      return [...topics].sort((left, right) => (
+        right.likeCount - left.likeCount
+        || right.replyCount - left.replyCount
+        || Date.parse(right.createdAt) - Date.parse(left.createdAt)
+        || right.id - left.id
+      ))
+    }
+    return topics
+  }, [discussion, discussionFeedView])
+
+  return (
+    <section className="jiuyou-discussion" aria-labelledby="jiuyou-discussion-title">
+      <header className="jiuyou-discussion-heading">
+        <div>
+          <p className="eyebrow">
+            {scope.eventMonth} · 第 {scope.weekIndex} 周 · {scope.groupLabel}
+          </p>
+          <h2 id="jiuyou-discussion-title">
+            <MessageSquareText size={19} aria-hidden="true" />
+            比赛讨论
+          </h2>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => setReloadKey((value) => value + 1)}
+          disabled={loading || postingTopic || postingReply}
+          title="刷新讨论"
+        >
+          <RefreshCw size={15} aria-hidden="true" />
+          刷新
+        </button>
+      </header>
+
+      <div className="jiuyou-discussion-tabs" role="tablist" aria-label="讨论筛选">
+        {([
+          ['all', '全部'],
+          ['hot', '热门'],
+          ['mine', '我的'],
+        ] as const).map(([value, label]) => (
+          <button
+            type="button"
+            role="tab"
+            key={value}
+            aria-selected={discussionFeedView === value}
+            className={discussionFeedView === value ? 'is-active' : undefined}
+            onClick={() => setDiscussionFeedView(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <form
+        className="jiuyou-feed-composer"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void publishTopic()
+        }}
+      >
+        <label className="sr-only" htmlFor="jiuyou-feed-body">发布讨论</label>
+        <textarea
+          id="jiuyou-feed-body"
+          value={body}
+          maxLength={1200}
+          rows={1}
+          required
+          disabled={postingTopic}
+          placeholder="说说你对本场比赛的看法..."
+          onChange={(event) => setBody(event.target.value)}
+        />
+        <button type="submit" className="btn jiuyou-discussion-publish" disabled={postingTopic || !body.trim()}>
+          {postingTopic ? '发布中' : '发布'}
+        </button>
+      </form>
+
+      {error && (
+        <div className="jiuyou-discussion-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="btn btn-sm" onClick={() => setReloadKey((value) => value + 1)}>
+            重试
+          </button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="jiuyou-discussion-state" aria-busy="true">加载讨论中</div>
+      ) : !discussion?.topics.length ? (
+        <div className="jiuyou-discussion-state">还没有主题，可以从一个对局分析开始。</div>
+      ) : !visibleTopics.length ? (
+        <div className="jiuyou-discussion-state">当前筛选下还没有主题。</div>
+      ) : (
+        <div className="jiuyou-discussion-list">
+          {visibleTopics.map((topic) => (
+            <article className={`jiuyou-topic${topic.deleted ? ' is-deleted' : ''}`} key={topic.id}>
+              <header className="jiuyou-topic-header">
+                <div className="jiuyou-topic-author">
+                  <strong>{topic.authorName}</strong>
+                  <time>{formatDiscussionTime(topic.createdAt)}</time>
+                </div>
+                {topic.canDelete && (
+                  <button
+                    type="button"
+                    className="icon-btn jiuyou-discussion-delete"
+                    disabled={deletingId === `topic:${topic.id}`}
+                    title="删除主题"
+                    aria-label="删除主题"
+                    onClick={() => void deleteEntry('topic', topic.id)}
+                  >
+                    <Trash2 size={15} aria-hidden="true" />
+                  </button>
+                )}
+              </header>
+              <p className="jiuyou-topic-body">{topic.body}</p>
+              {!topic.deleted && (
+                <div className="jiuyou-topic-footer">
+                  <button
+                    type="button"
+                    className={`jiuyou-topic-like${topic.liked ? ' is-liked' : ''}`}
+                    disabled={likingTopicId === topic.id}
+                    aria-pressed={topic.liked}
+                    title={topic.liked ? '取消点赞' : '点赞'}
+                    onClick={() => void toggleTopicLike(topic.id, topic.liked)}
+                  >
+                    <ThumbsUp size={15} aria-hidden="true" />
+                    <span>{topic.likeCount || '点赞'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="jiuyou-topic-reply-toggle"
+                    aria-expanded={expandedReplyTopicIds.has(topic.id)}
+                    onClick={() => toggleTopicReplies(topic.id)}
+                  >
+                    <MessageSquareText size={15} aria-hidden="true" />
+                    <span>{expandedReplyTopicIds.has(topic.id) ? '收起回复' : `${topic.replyCount} 条回复`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm jiuyou-topic-reply-action"
+                    onClick={() => openReplyComposer(topic.id, null)}
+                  >
+                    回复
+                  </button>
+                </div>
+              )}
+              {!topic.deleted && expandedReplyTopicIds.has(topic.id) && topic.replies.length > 0 && (
+                <div className="jiuyou-replies">
+                  {topic.replies.map((reply) => (
+                    <JiuyouDiscussionReplyItem
+                      key={reply.id}
+                      reply={reply}
+                      topicId={topic.id}
+                      replyTarget={replyTarget}
+                      replyBody={replyBody}
+                      postingReply={postingReply}
+                      deletingId={deletingId}
+                      onBodyChange={setReplyBody}
+                      onCancelReply={closeReplyComposer}
+                      onOpenReply={openReplyComposer}
+                      onPublishReply={(event) => {
+                        event.preventDefault()
+                        void publishReply()
+                      }}
+                      onDelete={(id) => void deleteEntry('reply', id)}
+                    />
+                  ))}
+                </div>
+              )}
+              {replyTarget?.topicId === topic.id && replyTarget.parentReplyId == null && (
+                <JiuyouReplyComposer
+                  body={replyBody}
+                  disabled={postingReply}
+                  onBodyChange={setReplyBody}
+                  onCancel={closeReplyComposer}
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    void publishReply()
+                  }}
+                />
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function JiuyouPredictionPanel({
+  scope,
+  factions,
+  alliances,
+}: {
+  scope: JiuyouDiscussionScope
+  factions: JiuyouPublicGroup['factions']
+  alliances: JiuyouPublicGroup['alliances']
+}) {
+  const [prediction, setPrediction] = useState<JiuyouPredictionPage | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setLoading(true)
+    setError(null)
+    void fetchJiuyouPredictions(scope, { signal: controller.signal })
+      .then((next) => {
+        if (active) setPrediction(next)
+      })
+      .catch((reason: unknown) => {
+        if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        setPrediction(null)
+        setError(reason instanceof Error ? reason.message : '加载胜负预测失败')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [reloadKey, scope])
+
+  async function chooseFaction(label: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      setPrediction(await setJiuyouPrediction(scope, label))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '提交胜负预测失败')
+      setReloadKey((value) => value + 1)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function clearPrediction() {
+    setBusy(true)
+    setError(null)
+    try {
+      setPrediction(await clearJiuyouPrediction(scope))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '取消胜负预测失败')
+      setReloadKey((value) => value + 1)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const neutralFactions = (factions || []).filter((faction) => faction.neutral)
+  const configuredPrediction = (prediction?.factions?.length || 0) >= 2 ? prediction : null
+
+  function factionMembers(label: string) {
+    return alliances.filter((alliance) => alliance.factionLabel === label)
+  }
+
+  return (
+    <section className="jiuyou-prediction" aria-labelledby="jiuyou-prediction-title">
+      <header className="jiuyou-prediction__heading">
+        <div>
+          <p className="eyebrow">胜负预测</p>
+          <h2 id="jiuyou-prediction-title"><Vote size={19} aria-hidden="true" />押胜负</h2>
+        </div>
+        {prediction && (
+          <span className={`jiuyou-prediction-status${prediction.open ? ' is-open' : ' is-closed'}`}>
+            {prediction.open ? `截止 ${formatPredictionCloseAt(prediction.closesAt)}` : '本场预测已截止'}
+          </span>
+        )}
+      </header>
+
+      {loading ? (
+        <div className="jiuyou-prediction-state" aria-busy="true">加载预测状态中…</div>
+      ) : error ? (
+        <div className="jiuyou-prediction-state is-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setReloadKey((value) => value + 1)}>重试</button>
+        </div>
+      ) : !configuredPrediction ? (
+        <div className="jiuyou-prediction-state">管理员尚未完成可预测阵营配置。</div>
+      ) : (
+        <div className="jiuyou-prediction-options">
+          {configuredPrediction.factions.map((faction) => {
+            const members = factionMembers(faction.label)
+            return (
+              <article
+                className={`jiuyou-prediction-option${faction.selected ? ' is-selected' : ''}`}
+                key={faction.label}
+              >
+                <div className="jiuyou-prediction-option__header">
+                  <div>
+                    <strong>{faction.label}</strong>
+                    <span>{faction.voteCount} 票</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={faction.selected ? 'btn btn-ghost btn-sm' : 'btn btn-sm'}
+                    disabled={busy || !configuredPrediction.open}
+                    onClick={() => void chooseFaction(faction.label)}
+                  >
+                    {faction.selected ? '已选择' : configuredPrediction.open ? '选择此阵营' : '已截止'}
+                  </button>
+                </div>
+                <div className="jiuyou-prediction-members">
+                  <span className="jiuyou-prediction-members__label">本阵妖盟</span>
+                  {members.length ? (
+                    <div className="jiuyou-prediction-members__list">
+                      {members.map((alliance) => (
+                        <span className="jiuyou-prediction-member" key={alliance.guildPath || alliance.name}>
+                          <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                        </span>
+                      ))}
+                    </div>
+                  ) : <span className="jiuyou-prediction-members__empty">暂未划入妖盟</span>}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
+
+      {neutralFactions.length > 0 && (
+        <div className="jiuyou-neutral-factions" aria-label="中立阵营">
+          {neutralFactions.map((faction) => {
+            const members = factionMembers(faction.label)
+            return (
+              <article className="jiuyou-neutral-faction" key={faction.label}>
+                <span className="jiuyou-faction-chip is-neutral">
+                  {faction.label} · 中立，不参与押注 · {faction.allianceCount} 个妖盟
+                </span>
+                <div className="jiuyou-prediction-members">
+                  <span className="jiuyou-prediction-members__label">本阵妖盟</span>
+                  {members.length ? (
+                    <div className="jiuyou-prediction-members__list">
+                      {members.map((alliance) => (
+                        <span className="jiuyou-prediction-member" key={alliance.guildPath || alliance.name}>
+                          <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                        </span>
+                      ))}
+                    </div>
+                  ) : <span className="jiuyou-prediction-members__empty">暂未划入妖盟</span>}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
+
+      {prediction?.selectedFactionLabel && prediction.open && (
+        <button type="button" className="btn btn-ghost btn-sm jiuyou-prediction-clear" disabled={busy} onClick={() => void clearPrediction()}>
+          <X size={15} aria-hidden="true" />
+          取消预测
+        </button>
+      )}
+    </section>
+  )
+}
+
+export function JiuyouPage() {
+  const [zone, setZone] = useState(DEFAULT_ZONE)
+  const [half, setHalf] = useState<JiuyouHalf>(DEFAULT_HALF)
+  const [groupLabel, setGroupLabel] = useState(DEFAULT_GROUP)
+  const [eventMonth, setEventMonth] = useState('')
+  const [weekIndex, setWeekIndex] = useState(0)
+  const [monthlyTier, setMonthlyTier] = useState<JiuyouPublicGroup['tier']>('divine')
+  const [capture, setCapture] = useState<JiuyouPublicCapture | null>(null)
+  const [navigation, setNavigation] = useState<JiuyouPublicNavigation>({
+    eventMonth: '',
+    weekIndex: 0,
+    periods: [],
+    rows: [],
+  })
+  const [monthly, setMonthly] = useState<JiuyouMonthlyBoard>({ eventMonth: '', rows: [] })
+  const [pageView, setPageView] = useState<JiuyouPageView>('weekly')
+  const [resultView, setResultView] = useState<JiuyouResultView>('seed')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((current) => {
+      const next = !current
+      writeSidebarCollapsed(next)
+      return next
+    })
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setLoading(true)
+    setError(null)
+    void fetchLocalJiuyouPage({
+      eventMonth: eventMonth || undefined,
+      weekIndex: pageView === 'weekly' ? weekIndex || undefined : undefined,
+      zone,
+      half,
+    }, { signal: controller.signal })
+      .then((next) => {
+        if (!active) return
+        setCapture(next.capture)
+        setNavigation(next.navigation)
+        setMonthly(next.monthly)
+        if (!eventMonth && next.navigation.eventMonth) setEventMonth(next.navigation.eventMonth)
+        if (!weekIndex && next.navigation.weekIndex) setWeekIndex(next.navigation.weekIndex)
+      })
+      .catch((reason: unknown) => {
+        if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        setCapture(null)
+        setMonthly({ eventMonth: '', rows: [] })
+        setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [eventMonth, half, pageView, reloadKey, weekIndex, zone])
+
+  const periodOptions = useMemo(() => {
+    const periods = navigation.periods?.length
+      ? navigation.periods
+      : navigation.eventMonth
+        ? [{ eventMonth: navigation.eventMonth, weeks: [navigation.weekIndex] }]
+        : []
+    return periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
+  }, [navigation.eventMonth, navigation.periods, navigation.weekIndex])
+
+  const selectedEventMonth = eventMonth || navigation.eventMonth
+  const selectedPeriod = navigation.periods?.find((period) => period.eventMonth === selectedEventMonth)
+  const weekOptions = useMemo(() => {
+    const weeks = selectedPeriod?.weeks?.length
+      ? selectedPeriod.weeks
+      : selectedEventMonth === navigation.eventMonth && navigation.weekIndex > 0
+        ? [navigation.weekIndex]
+        : []
+    return weeks.map((value) => ({ value: String(value), label: `第 ${value} 周` }))
+  }, [navigation.eventMonth, navigation.weekIndex, selectedEventMonth, selectedPeriod])
+
+  useEffect(() => {
+    if (!periodOptions.length) return
+    if (!periodOptions.some((option) => option.value === selectedEventMonth)) {
+      const next = periodOptions[0].value
+      const period = navigation.periods.find((item) => item.eventMonth === next)
+      setEventMonth(next)
+      setWeekIndex(period?.weeks.at(-1) || navigation.weekIndex || 1)
+    }
+  }, [navigation.periods, navigation.weekIndex, periodOptions, selectedEventMonth])
+
+  useEffect(() => {
+    if (!weekOptions.length) return
+    if (!weekOptions.some((option) => Number(option.value) === weekIndex)) {
+      setWeekIndex(Number(weekOptions.at(-1)?.value || navigation.weekIndex || 1))
+    }
+  }, [navigation.weekIndex, weekIndex, weekOptions])
+
+  const zoneOptions = useMemo(() => (
+    [...new Set((pageView === 'monthly' ? monthly.rows : navigation.rows).map((row) => row.zone))]
+      .sort((left, right) => left - right)
+      .map((value) => ({ value: String(value), label: `第 ${value} 战区` }))
+  ), [monthly.rows, navigation.rows, pageView])
+
+  const halfOptions = useMemo(() => {
+    const values = new Set(
+      navigation.rows.filter((row) => row.zone === zone).map((row) => row.half),
+    )
+    return (['upper', 'lower'] as const)
+      .filter((value) => values.has(value))
+      .map((value) => ({ value, label: halfLabel(value) }))
+  }, [navigation.rows, zone])
+
+  useEffect(() => {
+    if (!zoneOptions.length || zoneOptions.some((option) => Number(option.value) === zone)) return
+    setZone(Number(zoneOptions[0].value))
+  }, [zone, zoneOptions])
+
+  useEffect(() => {
+    if (!halfOptions.length || halfOptions.some((option) => option.value === half)) return
+    setHalf(halfOptions[0].value)
+  }, [half, halfOptions])
+
+  const groups = useMemo(() => capture?.groups || [], [capture])
+  const selectedGroup = useMemo(
+    () => groups.find((group) => group.label === groupLabel) || groups[0] || null,
+    [groupLabel, groups],
+  )
+
+  useEffect(() => {
+    if (!groups.length) return
+    if (groups.some((group) => group.label === groupLabel)) return
+    setGroupLabel(groups[0].label)
+  }, [groupLabel, groups])
+
+  useEffect(() => {
+    if (!selectedGroup?.settled && resultView === 'settled') setResultView('seed')
+  }, [resultView, selectedGroup?.settled])
+
+  const selectedGroupLabel = selectedGroup?.label || groupLabel
+  const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
+  const hasPredictableFactions = (selectedGroup?.factions || []).filter((faction) => !faction.neutral).length >= 2
+  const visibleAlliances = useMemo(() => {
+    const alliances = [...(selectedGroup?.alliances || [])]
+    return resultView === 'settled'
+      ? alliances.sort((left, right) => (left.finalRank ?? 99) - (right.finalRank ?? 99))
+      : alliances
+  }, [resultView, selectedGroup])
+  const monthlyRows = useMemo(
+    () => monthly.rows.filter((row) => row.zone === zone && row.tier === monthlyTier),
+    [monthly.rows, monthlyTier, zone],
+  )
+  const discussionScope = useMemo<JiuyouDiscussionScope | null>(() => {
+    if (!capture || !selectedGroup) return null
+    return {
+      eventMonth: capture.eventMonth,
+      weekIndex: capture.weekIndex,
+      zone: capture.zone,
+      half: capture.half,
+      groupLabel: selectedGroup.label,
+    }
+  }, [capture, selectedGroup])
+
+  return (
+    <section
+      className={`jiuyou-page${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}
+      aria-labelledby="jiuyou-title"
+    >
+      <aside className="jiuyou-group-sidebar" aria-label="九幽分组筛选">
+          <div className="jiuyou-sidebar-header">
+            <div className="jiuyou-sidebar-brand">
+              <span className="jiuyou-sidebar-mark" aria-hidden="true">
+                <Swords size={18} />
+              </span>
+              <div className="jiuyou-sidebar-copy">
+                <strong>九幽分组</strong>
+                <span>WENDINGTAI JIUYOU</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="jiuyou-sidebar-toggle"
+              aria-label={sidebarCollapsed ? '展开九幽分组侧栏' : '收起九幽分组侧栏'}
+              aria-expanded={!sidebarCollapsed}
+              aria-controls="jiuyou-sidebar-filters"
+              title={sidebarCollapsed ? '展开九幽分组侧栏' : '收起九幽分组侧栏'}
+              onClick={toggleSidebar}
+            >
+              {sidebarCollapsed ? (
+                <ChevronRight size={17} aria-hidden="true" />
+              ) : (
+                <ChevronLeft size={17} aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          <div id="jiuyou-sidebar-filters" className="jiuyou-filters">
+            <SidebarSelect
+              label="月份"
+              value={selectedEventMonth}
+              options={periodOptions}
+              placeholder="暂无月份"
+              emphasis
+              onChange={(value) => {
+                const period = navigation.periods.find((item) => item.eventMonth === value)
+                setEventMonth(value)
+                setWeekIndex(period?.weeks.at(-1) || 1)
+                setResultView('seed')
+              }}
+            />
+            {pageView === 'weekly' && (
+              <SidebarSelect
+                label="周次"
+                value={String(weekIndex || navigation.weekIndex || '')}
+                options={weekOptions}
+                placeholder="暂无周次"
+                disabled={!periodOptions.length}
+                onChange={(value) => {
+                  setWeekIndex(Number(value))
+                  setResultView('seed')
+                }}
+              />
+            )}
+            <SidebarSelect
+              label="战区"
+              value={String(zone)}
+              options={zoneOptions}
+              placeholder="暂无战区"
+              onChange={(value) => setZone(Number(value))}
+            />
+            {pageView === 'weekly' && (
+              <>
+                <SidebarSelect
+                  label="半区"
+                  value={half}
+                  options={halfOptions}
+                  placeholder="暂无半区"
+                  onChange={(value) => setHalf(value as JiuyouHalf)}
+                />
+                <SidebarSelect
+                  label="分组"
+                  value={selectedGroupLabel}
+                  options={groupOptions}
+                  placeholder="暂无分组"
+                  onChange={setGroupLabel}
+                />
+              </>
+            )}
+            {pageView === 'monthly' && (
+              <SidebarSelect
+                label="榜单"
+                value={monthlyTier}
+                options={[
+                  { value: 'divine', label: '神威' },
+                  { value: 'elite', label: '精锐' },
+                ]}
+                placeholder="暂无榜单"
+                onChange={(value) => setMonthlyTier(value as JiuyouPublicGroup['tier'])}
+              />
+            )}
+          </div>
+      </aside>
+
+      <div className="jiuyou-page-main">
+          <header className="jiuyou-page-heading">
+            <div>
+              <h1 id="jiuyou-title" className="page-title">九幽分组</h1>
+            </div>
+            <div className="jiuyou-heading-actions">
+              <PageViewSwitch value={pageView} onChange={setPageView} />
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={loading}
+                onClick={() => setReloadKey((value) => value + 1)}
+                title="重新加载九幽分组"
+              >
+                <RefreshCw size={15} aria-hidden="true" />
+                {loading ? '加载中…' : '刷新'}
+              </button>
+            </div>
+          </header>
+
+          <div className="jiuyou-group-content">
+            {error && (
+              <div className="jiuyou-state jiuyou-error" role="alert">
+                <span>{error}</span>
+                <button type="button" className="btn btn-sm" onClick={() => setReloadKey((value) => value + 1)}>
+                  重试
+                </button>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="jiuyou-state" aria-busy="true">加载中…</div>
+            ) : error ? null : pageView === 'monthly' ? (
+              !monthlyRows.length ? (
+                <div className="jiuyou-state">
+                  <strong>
+                    当前战区暂无{tierLabel(monthlyTier)}{monthlyTier === 'divine' ? '累计积分' : '本周积分'}
+                  </strong>
+                </div>
+              ) : (
+                <section className="jiuyou-group-panel jiuyou-monthly-board" aria-labelledby="jiuyou-monthly-title">
+                  <header className="jiuyou-group-heading">
+                    <div>
+                      <p className="eyebrow">{monthly.eventMonth || navigation.eventMonth}</p>
+                      <h2 id="jiuyou-monthly-title">
+                        第 {zone} 战区 · {tierLabel(monthlyTier)}{monthlyTier === 'divine' ? '月度' : '本周'}积分排名
+                      </h2>
+                    </div>
+                    <span className="jiuyou-tier-badge">{tierLabel(monthlyTier)}</span>
+                  </header>
+                  <div className="jiuyou-monthly-halves">
+                    {(['upper', 'lower'] as const).map((value) => {
+                      const row = monthlyRows.find((item) => item.half === value)
+                      return (
+                        <section className="jiuyou-monthly-half" aria-labelledby={`jiuyou-monthly-${value}`} key={value}>
+                          <h3 id={`jiuyou-monthly-${value}`}>{halfLabel(value)}</h3>
+                          <MonthlyAllianceTable alliances={row?.alliances || []} tier={monthlyTier} />
+                        </section>
+                      )
+                    })}
+                  </div>
+                </section>
+              )
+            ) : !capture ? (
+              <div className="jiuyou-state">
+                <strong>暂无本周已发布的九幽分组</strong>
+              </div>
+            ) : !selectedGroup ? (
+              <div className="jiuyou-state">
+                <strong>当前筛选暂无分组</strong>
+                <span>请切换战区、半区或稍后再试。</span>
+              </div>
+            ) : (
+              <>
+              <section className="jiuyou-group-panel" aria-labelledby="jiuyou-group-title">
+                <header className="jiuyou-group-heading">
+                  <div>
+                    <p className="eyebrow">{capture.eventMonth} · 第 {capture.weekIndex} 周</p>
+                    <h2 id="jiuyou-group-title">
+                      第 {capture.zone} 战区 · {halfLabel(capture.half)} · {selectedGroup.label}
+                    </h2>
+                  </div>
+                  <div className="jiuyou-group-actions">
+                    <ResultViewSwitch
+                      value={resultView}
+                      settled={Boolean(selectedGroup.settled)}
+                      onChange={setResultView}
+                    />
+                    <span className="jiuyou-tier-badge">{tierLabel(selectedGroup.tier)}</span>
+                  </div>
+                </header>
+                <div className={`table-wrap jiuyou-public-table is-${resultView}`}>
+                  <table className="data">
+                    <thead>
+                      {resultView === 'settled' ? (
+                        <tr>
+                          <th className="num">结束排名</th>
+                          <th>妖盟</th>
+                          <th className="num">本周加分</th>
+                          <th className="num">结束累计积分</th>
+                          <th className="num">{selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}</th>
+                          <th className="num">{selectedGroup.tier === 'divine' ? '月榜' : '周榜'}</th>
+                          <th>当前状态</th>
+                        </tr>
+                      ) : (
+                        <tr>
+                          <th className="num">初始排名</th>
+                          <th>妖盟</th>
+                          <th className="num">战力</th>
+                          <th>盟主</th>
+                        </tr>
+                      )}
+                    </thead>
+                    <tbody>
+                      {visibleAlliances.map((alliance) => resultView === 'settled' ? (
+                        <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
+                          <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
+                          <td data-label="妖盟">
+                            <div className="jiuyou-alliance-with-faction">
+                              <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                              {alliance.factionLabel && (
+                                <span className={`jiuyou-alliance-faction${alliance.factionNeutral ? ' is-neutral' : ''}`}>
+                                  {alliance.factionLabel}{alliance.factionNeutral ? ' · 中立' : ''}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="num jiuyou-weekly-points" data-label="本周加分">
+                            {alliance.weeklyPoints == null ? '—' : `+${alliance.weeklyPoints}`}
+                          </td>
+                          <td className="num" data-label="结束累计积分">
+                            {alliance.score == null ? '—' : `${alliance.score} 分`}
+                          </td>
+                          <td
+                            className="num"
+                            data-label={selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}
+                          >
+                            {alliance.monthlyPoints == null ? '—' : `${alliance.monthlyPoints} 分`}
+                          </td>
+                          <td
+                            className="num"
+                            data-label={selectedGroup.tier === 'divine' ? '月榜' : '周榜'}
+                          >
+                            {alliance.monthlyRank ?? '—'}
+                          </td>
+                          <td data-label="当前状态">
+                            {alliance.qualified ? (
+                              <span className="jiuyou-qualified">
+                                {selectedGroup.tier === 'divine' ? '晋级巅峰对决' : '晋级神威'}
+                              </span>
+                            ) : alliance.qualificationZone ? (
+                              <span className="jiuyou-qualification-zone">
+                                {selectedGroup.tier === 'divine' ? '当前前 6' : '当前前 12'}
+                              </span>
+                            ) : <span className="muted">排名累计中</span>}
+                          </td>
+                        </tr>
+                      ) : (
+                        <tr key={`${alliance.guildPath || alliance.name}:${alliance.seedRank}`}>
+                          <td className="num" data-label="初始排名">{alliance.seedRank || '—'}</td>
+                          <td data-label="妖盟">
+                            <div className="jiuyou-alliance-with-faction">
+                              <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                              {alliance.factionLabel && (
+                                <span className={`jiuyou-alliance-faction${alliance.factionNeutral ? ' is-neutral' : ''}`}>
+                                  {alliance.factionLabel}{alliance.factionNeutral ? ' · 中立' : ''}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
+                          <td data-label="盟主">{alliance.leaderName || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {!visibleAlliances.length && <div className="empty">当前分组暂无妖盟数据</div>}
+              </section>
+              {discussionScope && hasPredictableFactions && (
+                <JiuyouPredictionPanel
+                  scope={discussionScope}
+                  factions={selectedGroup.factions}
+                  alliances={selectedGroup.alliances}
+                />
+              )}
+              {discussionScope && <JiuyouDiscussionPanel scope={discussionScope} />}
+              </>
+            )}
+          </div>
+      </div>
+    </section>
+  )
+}

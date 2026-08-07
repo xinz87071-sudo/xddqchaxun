@@ -15,7 +15,8 @@ import urllib.request
 from typing import Any
 
 
-DEFAULT_API = "https://xddq.lwwusgnn.cn/api/alliance-distribution"
+DEFAULT_API = "https://xddq.com.cn/api/alliance-distribution"
+DEFAULT_MOUNTAINS_API = "https://xddq.com.cn/api/mountains"
 DEFAULT_OUTPUT_DIR = pathlib.Path(__file__).resolve().parents[1] / "outputs" / "reference_union_index"
 
 
@@ -26,10 +27,9 @@ def decode_json_response(body: bytes, content_encoding: str = "") -> dict[str, A
     return json.loads(body.decode("utf-8"))
 
 
-def fetch_page(api_url: str, offset: int, limit: int, timeout: float) -> dict[str, Any]:
-    query = urllib.parse.urlencode({"offset": offset, "limit": limit})
+def fetch_json(api_url: str, timeout: float) -> dict[str, Any]:
     request = urllib.request.Request(
-        f"{api_url}?{query}",
+        api_url,
         headers={
             "Accept": "application/json",
             "Accept-Encoding": "identity",
@@ -43,6 +43,35 @@ def fetch_page(api_url: str, offset: int, limit: int, timeout: float) -> dict[st
             response.read(),
             response.headers.get("Content-Encoding", ""),
         )
+
+
+def fetch_page(api_url: str, offset: int, limit: int, timeout: float) -> dict[str, Any]:
+    query = urllib.parse.urlencode({"offset": offset, "limit": limit})
+    return fetch_json(f"{api_url}?{query}", timeout)
+
+
+def normalize_mountain_catalog(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    source = payload.get("mountains") or []
+    if not isinstance(source, list):
+        raise RuntimeError("invalid response: mountains is not a list")
+    by_sid: dict[int, dict[str, Any]] = {}
+    for item in source:
+        if not isinstance(item, dict):
+            continue
+        try:
+            sid = int(item.get("sid") or 0)
+        except (TypeError, ValueError):
+            continue
+        name = str(item.get("name") or "").strip()
+        if sid > 0 and name:
+            by_sid[sid] = {"sid": sid, "name": name}
+    mountains = [by_sid[sid] for sid in sorted(by_sid)]
+    try:
+        declared_max = int(payload.get("maxSid") or 0)
+    except (TypeError, ValueError):
+        declared_max = 0
+    max_sid = max(declared_max, max(by_sid, default=0))
+    return mountains, max_sid
 
 
 def collect(api_url: str, page_size: int, timeout: float, delay: float) -> list[dict[str, Any]]:
@@ -115,8 +144,11 @@ def flatten(regions: list[dict[str, Any]], captured_at: str) -> list[dict[str, A
 def write_outputs(
     output_dir: pathlib.Path,
     api_url: str,
+    mountains_api_url: str,
     regions: list[dict[str, Any]],
     rows: list[dict[str, Any]],
+    mountains: list[dict[str, Any]],
+    mountain_max_sid: int,
     captured_at: str,
 ) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path, pathlib.Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -128,9 +160,13 @@ def write_outputs(
 
     artifact = {
         "source": api_url,
+        "mountainSource": mountains_api_url,
         "capturedAt": captured_at,
         "regionCount": len(regions),
         "unionCount": len(rows),
+        "mountainCount": len(mountains),
+        "mountainMaxSid": mountain_max_sid,
+        "mountains": mountains,
         "regions": regions,
         "unions": rows,
     }
@@ -183,6 +219,7 @@ def write_outputs(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--api-url", default=DEFAULT_API)
+    parser.add_argument("--mountains-api-url", default=DEFAULT_MOUNTAINS_API)
     parser.add_argument("--page-size", type=int, default=100)
     parser.add_argument("--timeout", type=float, default=20)
     parser.add_argument("--delay", type=float, default=0.1)
@@ -192,8 +229,18 @@ def main() -> int:
     captured_at = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
     regions = collect(args.api_url, max(1, min(args.page_size, 200)), args.timeout, args.delay)
     rows = flatten(regions, captured_at)
+    mountains, mountain_max_sid = normalize_mountain_catalog(
+        fetch_json(args.mountains_api_url, args.timeout)
+    )
     json_path, csv_path, ids_path, regions_path = write_outputs(
-        args.output_dir, args.api_url, regions, rows, captured_at
+        args.output_dir,
+        args.api_url,
+        args.mountains_api_url,
+        regions,
+        rows,
+        mountains,
+        mountain_max_sid,
+        captured_at,
     )
     missing_union_id = sum(
         1
@@ -203,6 +250,7 @@ def main() -> int:
     )
     print(
         f"done regions={len(regions)} unions={len(rows)} "
+        f"mountains={len(mountains)}/{mountain_max_sid} "
         f"missingUnionId={missing_union_id}"
     )
     print(f"json={json_path}")

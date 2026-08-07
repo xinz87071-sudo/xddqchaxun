@@ -19,6 +19,17 @@ describe('RankingsPage', () => {
     expect(source).toContain("premiumAllowed ? RANKING_TABS : RANKING_TABS.slice(0, 1)")
     expect(source).toContain('非会员可查看妖盟战力榜前 10 名')
     expect(source).toContain('{premiumAllowed && <div className="ranking-controls"')
+    expect(source).toContain('const showGuestAccessNote = !authLoading && !premiumAllowed')
+    expect(source).not.toContain('{limited &&')
+  })
+
+  it('reserves the guest note and ranking row space while async data is loading', () => {
+    expect(source).toContain('{showGuestAccessNote && (')
+    expect(source).toContain('<RankingLoadingRows />')
+    expect(source).toContain('aria-busy={loading}')
+    expect(source).toContain('function RankingLoadingRows()')
+    expect(source).toContain('Array.from({ length: 10 }')
+    expect(source).toContain('ranking-row-skeleton')
   })
 
   it('offers a server-side high-realm filter on both individual boards', () => {

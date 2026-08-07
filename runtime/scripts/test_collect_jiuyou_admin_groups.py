@@ -1,0 +1,507 @@
+import asyncio
+import datetime as dt
+import json
+import pathlib
+import tempfile
+import unittest
+
+import collect_jiuyou_admin_groups as collector
+
+
+class CollectJiuyouAdminGroupsTests(unittest.TestCase):
+    @staticmethod
+    def _group(*, scores=None, game_type=2, group_id=100001, tier='divine', union_start=3100010001, label=None):
+        values = list(scores if scores is not None else [0] * 12)
+        alliances = []
+        for index in range(12):
+            union_id = str(union_start + index)
+            row = {
+                'seedRank': index + 1,
+                'unionId': union_id,
+                'name': f'测试盟{index + 1}',
+                'leaderName': f'盟主{index + 1}',
+                'power': str(1000 + index),
+                'score': values[index],
+                'overallRank': index + 1,
+            }
+            alliances.append(row)
+        return {
+            'gameType': game_type,
+            'groupId': group_id,
+            'groupLabel': label or ('神威A' if tier == 'divine' else '精锐A'),
+            'tier': tier,
+            'alliances': alliances,
+        }
+
+    @classmethod
+    def _capture(
+        cls,
+        *,
+        week,
+        result_week,
+        scores=None,
+        tier='divine',
+        status='pending_review',
+        groups=None,
+    ):
+        capture_day = 1 + 7 * (week - 1)
+        return {
+            'id': f'capture-{week}-{result_week}-{tier}',
+            'eventMonth': '2026-08',
+            'weekIndex': week,
+            'resultWeekIndex': result_week,
+            'createdAt': f'2026-08-{capture_day:02d}T12:00:00Z',
+            'reviewedAt': '2026-08-01T12:00:00Z' if status == 'confirmed' else None,
+            'publishedAt': '2026-08-01T12:30:00Z' if status == 'confirmed' else None,
+            'status': status,
+            'zone': 1,
+            'half': 'upper',
+            'detectedZone': 1,
+            'detectedHalf': 'upper',
+            'primaryGameType': 2,
+            'primaryGroupId': 100001,
+            'hasSettledScores': result_week > 0,
+            'groups': groups if groups is not None else [cls._group(scores=scores, tier=tier)],
+        }
+
+    def test_game_type_only_identifies_the_activity_group_type(self):
+        self.assertEqual(collector.classify_game_type(1), {'tier': 'elite', 'label': '精锐'})
+        self.assertEqual(collector.classify_game_type(2), {'tier': 'divine', 'label': '神威'})
+        self.assertEqual(collector.classify_game_type(3), {'tier': 'elite', 'label': '群英对决'})
+        self.assertEqual(collector.classify_game_type(4), {'tier': 'divine', 'label': '巅峰对决'})
+        with self.assertRaisesRegex(RuntimeError, 'gameType 无效'):
+            collector.classify_game_type(5)
+
+    def test_group_id_identifies_zone_and_half(self):
+        self.assertEqual(collector.classify_group_id(100001), {'zone': 1, 'half': 'upper'})
+        self.assertEqual(collector.classify_group_id(200099), {'zone': 1, 'half': 'lower'})
+        self.assertEqual(collector.classify_group_id(300001), {'zone': 2, 'half': 'upper'})
+        self.assertEqual(collector.classify_group_id(400001), {'zone': 2, 'half': 'lower'})
+        self.assertEqual(collector.classify_group_id(1100001), {'zone': 6, 'half': 'upper'})
+        with self.assertRaisesRegex(RuntimeError, 'groupId 无效'):
+            collector.classify_group_id(99999)
+
+    def test_group_labels_are_scoped_to_each_game_type(self):
+        labels = collector.build_group_labels([
+            (2, 100002), (1, 100004), (2, 100001), (1, 100003),
+        ])
+        self.assertEqual(labels[(2, 100001)], '神威A')
+        self.assertEqual(labels[(2, 100002)], '神威B')
+        self.assertEqual(labels[(1, 100003)], '精锐A')
+        self.assertEqual(labels[(1, 100004)], '精锐B')
+
+    def test_final_group_labels_use_their_own_activity_names(self):
+        labels = collector.build_group_labels([
+            (3, 100101), (3, 100102), (4, 100201),
+        ])
+        self.assertEqual(labels[(3, 100101)], '群英对决A')
+        self.assertEqual(labels[(3, 100102)], '群英对决B')
+        self.assertEqual(labels[(4, 100201)], '巅峰对决')
+
+    def test_capture_uses_primary_group_id_for_detected_zone_and_half(self):
+        capture = collector.build_capture(
+            {'gameType': 2, 'group': 400001},
+            [{'gameType': 2, 'groupId': 400001, 'groupInfo': []}],
+            {},
+            {},
+            captured_at=dt.datetime(2026, 8, 5, 12, tzinfo=collector.CHINA_TZ),
+        )
+        self.assertEqual(capture['zone'], 2)
+        self.assertEqual(capture['half'], 'lower')
+        self.assertEqual(capture['detectedZone'], 2)
+        self.assertEqual(capture['detectedHalf'], 'lower')
+
+    def test_event_schedule_stays_in_first_week_until_second_saturday(self):
+        cases = [
+            (dt.datetime(2026, 8, 1, 12, tzinfo=collector.CHINA_TZ), 1),
+            (dt.datetime(2026, 8, 5, 12, tzinfo=collector.CHINA_TZ), 1),
+            (dt.datetime(2026, 8, 7, 23, 59, tzinfo=collector.CHINA_TZ), 1),
+            (dt.datetime(2026, 8, 8, 0, 0, tzinfo=collector.CHINA_TZ), 2),
+            (dt.datetime(2026, 8, 29, 12, tzinfo=collector.CHINA_TZ), 4),
+            (dt.datetime(2026, 8, 31, 12, tzinfo=collector.CHINA_TZ), 4),
+            (dt.datetime(2026, 9, 10, 12, tzinfo=collector.CHINA_TZ), 1),
+        ]
+        for captured_at, expected_week in cases:
+            with self.subTest(captured_at=captured_at):
+                month, week = collector.event_schedule(captured_at)
+                self.assertEqual(month, '2026-08' if captured_at.month == 8 else '2026-09')
+                self.assertEqual(week, expected_week)
+
+    def test_completed_week_cutoff_uses_china_time(self):
+        saturday = dt.date(2026, 8, 1)
+        before = dt.datetime.combine(saturday, dt.time(20, 59), tzinfo=collector.CHINA_TZ)
+        at_cutoff = dt.datetime.combine(saturday, dt.time(21, 0), tzinfo=collector.CHINA_TZ)
+        sunday = dt.datetime(2026, 8, 2, 10, 0, tzinfo=collector.CHINA_TZ)
+        self.assertEqual(collector.completed_week_index(before), 0)
+        self.assertEqual(collector.completed_week_index(at_cutoff), 1)
+        self.assertEqual(collector.completed_week_index(sunday), 1)
+
+    def test_capture_contains_strings_for_power_and_first_week_score_signal(self):
+        capture = collector.build_capture(
+            {
+                'gameType': 2,
+                'group': 100001,
+                'gameTypeGroupDataArray': [
+                    {'gameType': 2, 'groupIdArray': [100001]},
+                ],
+            },
+            [{
+                'gameType': 2,
+                'groupId': 100001,
+                'groupInfo': [{
+                    'unionId': 3100010001,
+                    'unionName': '测试盟',
+                    'masterName': '测试盟主',
+                    'rank': 1,
+                }],
+            }],
+            {3100010001: {'unionRank': 1, 'unionScore': 12}},
+            {3100010001: '123456789012345'},
+            captured_at=dt.datetime(2026, 8, 5, 12, tzinfo=collector.CHINA_TZ),
+            account_id='jiuyou-account-1',
+        )
+        self.assertEqual(capture['weekIndex'], 1)
+        self.assertEqual(capture['accountId'], 'jiuyou-account-1')
+        self.assertEqual(capture['resultWeekIndex'], 1)
+        self.assertTrue(capture['hasSettledScores'])
+        self.assertEqual(capture['groups'][0]['groupLabel'], '神威A')
+        row = capture['groups'][0]['alliances'][0]
+        self.assertEqual(row['power'], '123456789012345')
+        self.assertEqual(row['score'], 12)
+
+    def test_rank_snapshot_requests_each_group_and_feeds_both_scores(self):
+        calls = []
+        original = collector.holy.request_rank_list
+
+        async def fake_request_rank_list(ws, player_id, game_type, group_id, page, page_size, timeout, raw_frames):
+            calls.append((game_type, group_id))
+            start = 3100010001 if group_id == 100001 else 3100010101
+            score = 11 if group_id == 100001 else 22
+            return {
+                'ret': 0,
+                'unionRankDataArray': [
+                    {'unionId': start + index, 'unionRank': index + 1, 'unionScore': score + index}
+                    for index in range(12)
+                ],
+            }
+
+        collector.holy.request_rank_list = fake_request_rank_list
+        try:
+            ranks = asyncio.run(collector.collect_rank_snapshots(
+                object(),
+                99,
+                [(2, 100001), (2, 100002)],
+                1.0,
+                [],
+                0,
+            ))
+        finally:
+            collector.holy.request_rank_list = original
+
+        self.assertEqual(calls, [(2, 100001), (2, 100002)])
+        self.assertEqual(ranks[3100010001]['unionScore'], 11)
+        self.assertEqual(ranks[3100010101]['unionScore'], 22)
+        groups = []
+        for group_id, start in ((100001, 3100010001), (100002, 3100010101)):
+            groups.append({
+                'gameType': 2,
+                'groupId': group_id,
+                'groupInfo': [
+                    {
+                        'unionId': start + index,
+                        'unionName': f'测试盟{index + 1}',
+                        'masterName': f'盟主{index + 1}',
+                        'rank': index + 1,
+                    }
+                    for index in range(12)
+                ],
+            })
+        capture = collector.build_capture(
+            {'gameType': 2, 'group': 100001},
+            groups,
+            ranks,
+            {},
+            captured_at=dt.datetime(2026, 8, 5, 12, tzinfo=collector.CHINA_TZ),
+        )
+        self.assertEqual(capture['groups'][0]['alliances'][0]['score'], 11)
+        self.assertEqual(capture['groups'][1]['alliances'][0]['score'], 22)
+        rank_map = collector._build_rank_map(capture)
+        self.assertEqual(rank_map['3100010001']['score'], 11)
+        self.assertEqual(rank_map['3100010101']['score'], 22)
+
+    def test_first_week_score_delta_settles_to_12_through_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            current_scores = list(range(1, 13))
+            incoming = self._capture(week=2, result_week=1, scores=current_scores)
+            self.assertEqual(collector.save_capture(baseline, path), (True, None))
+            created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertTrue(created)
+            self.assertIsNone(duplicate_id)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = saved['captures'][0]
+            rows = target['groups'][0]['alliances']
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+            self.assertEqual([row['score'] for row in rows], current_scores)
+            self.assertEqual(target['status'], 'confirmed')
+            self.assertEqual(target['publishedAt'], '2026-08-01T12:30:00Z')
+
+    def test_first_week_post_match_capture_settles_without_saved_zero_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            incoming = self._capture(week=1, result_week=1, groups=[
+                self._group(scores=list(range(1, 13))),
+                self._group(
+                    game_type=1, group_id=100003, tier='elite',
+                    union_start=3100010101, scores=list(range(1, 13)),
+                ),
+            ])
+            created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertTrue(created)
+            self.assertIsNone(duplicate_id)
+            self.assertEqual(summary['settledGroupCount'], 2)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            for group in saved['captures'][0]['groups']:
+                self.assertEqual(
+                    [row['finalRank'] for row in group['alliances']],
+                    list(range(12, 0, -1)),
+                )
+
+    def test_next_week_uses_cumulative_score_difference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous = self._capture(week=1, result_week=0, scores=[0] * 12)
+            next_baseline = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            next_baseline['id'] = 'week-2-baseline'
+            next_baseline['createdAt'] = '2026-08-08T12:00:00Z'
+            next_result = self._capture(week=3, result_week=2, scores=[(index + 1) * 2 for index in range(12)])
+            self.assertEqual(collector.save_capture(previous, path), (True, None))
+            self.assertEqual(collector.save_capture(next_baseline, path), (True, None))
+            created, _, summary = collector.save_capture(next_result, path, detailed=True)
+            self.assertTrue(created)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == 'week-2-baseline')
+            self.assertEqual([row['weeklyPoints'] for row in target['groups'][0]['alliances']], list(range(1, 13)))
+            self.assertEqual([row['score'] for row in target['groups'][0]['alliances']], [(index + 1) * 2 for index in range(12)])
+
+    def test_duplicate_pre_match_capture_keeps_file_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            first = self._capture(week=1, result_week=0, scores=[0] * 12)
+            duplicate = self._capture(week=1, result_week=0, scores=[0] * 12)
+            duplicate['id'] = 'different-id'
+            duplicate['createdAt'] = '2026-08-01T12:01:00Z'
+            self.assertEqual(collector.save_capture(first, path), (True, None))
+            before = path.read_bytes()
+            self.assertEqual(collector.save_capture(duplicate, path), (False, first['id']))
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_legacy_second_week_label_is_deduplicated_as_first_week(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            legacy = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            legacy['weekIndex'] = 2
+            legacy['createdAt'] = '2026-08-05T12:00:00Z'
+            incoming = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            incoming['id'] = 'incoming-correct-week'
+            incoming['createdAt'] = '2026-08-06T12:00:00Z'
+            collector.save_capture(legacy, path)
+            created, duplicate_id, _summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, legacy['id'])
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(saved['captures']), 1)
+            self.assertEqual(saved['captures'][0]['weekIndex'], 1)
+            self.assertEqual(saved['captures'][0]['status'], 'confirmed')
+
+    def test_invalid_score_delta_does_not_settle(self):
+        for scores in ([1] * 12, list(range(0, 12)), list(range(1, 12)) + [14]):
+            with self.subTest(scores=scores):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = pathlib.Path(tmp) / 'captures.json'
+                    baseline = self._capture(week=1, result_week=0, scores=[0] * 12)
+                    incoming = self._capture(week=2, result_week=1, scores=scores)
+                    collector.save_capture(baseline, path)
+                    _, _, summary = collector.save_capture(incoming, path, detailed=True)
+                    self.assertEqual(summary['settledGroupCount'], 0)
+                    saved = json.loads(path.read_text(encoding='utf-8'))
+                    self.assertNotIn('finalRank', saved['captures'][0]['groups'][0]['alliances'][0])
+
+    def test_divine_and_elite_groups_are_both_settled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(week=1, result_week=0, groups=[
+                self._group(scores=[0] * 12),
+                self._group(
+                    game_type=1, group_id=100003, tier='elite',
+                    union_start=3100010101, scores=[0] * 12,
+                ),
+            ])
+            incoming = self._capture(week=2, result_week=1, groups=[
+                self._group(scores=list(range(1, 13))),
+                self._group(
+                    game_type=1, group_id=100003, tier='elite',
+                    union_start=3100010101, scores=list(range(1, 13)),
+                ),
+            ])
+            collector.save_capture(baseline, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertEqual(summary['settledGroupCount'], 2)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            for group in saved['captures'][0]['groups']:
+                self.assertTrue(all('finalRank' in row for row in group['alliances']))
+                self.assertEqual(
+                    [row['finalRank'] for row in group['alliances']],
+                    list(range(12, 0, -1)),
+                )
+
+    def test_new_week_append_settles_previous_week_without_replacing_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            collector.save_capture(baseline, path)
+            created, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertTrue(created)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(saved['captures']), 2)
+            self.assertEqual(saved['captures'][0]['id'], baseline['id'])
+            self.assertEqual(saved['captures'][1]['id'], incoming['id'])
+
+    def test_multiple_divine_groups_settle_from_one_union_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(
+                week=1,
+                result_week=0,
+                groups=[
+                    self._group(group_id=100001, union_start=3100010001, label='神威A'),
+                    self._group(group_id=100002, union_start=3100010101, label='神威B'),
+                ],
+            )
+            incoming = self._capture(
+                week=2,
+                result_week=1,
+                groups=[
+                    # The game has re-assigned group ids; only union ids are
+                    # stable enough to connect the score snapshot.
+                    self._group(group_id=100101, union_start=3100010101, scores=list(range(1, 13)), label='神威A'),
+                    self._group(group_id=100102, union_start=3100010001, scores=list(range(1, 13)), label='神威B'),
+                ],
+            )
+            collector.save_capture(baseline, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertEqual(summary['settledGroupCount'], 2)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            for group in saved['captures'][0]['groups']:
+                self.assertEqual([row['weeklyPoints'] for row in group['alliances']], list(range(1, 13)))
+
+    def test_cross_week_reassigned_members_use_union_id_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(
+                week=2,
+                result_week=1,
+                scores=list(range(1, 13)),
+            )
+            current_group = self._group(
+                game_type=2,
+                group_id=100999,
+                scores=list(range(1, 13)),
+                union_start=3100010001,
+            )
+            # Re-order the current group, while keeping each union's score
+            # attached to its own row.  Group identity and row order are both
+            # intentionally different from the saved target.
+            current_group['alliances'].reverse()
+            for row in current_group['alliances']:
+                row['score'] = 2 * (int(row['unionId']) - 3100010000)
+            incoming = self._capture(week=3, result_week=2, groups=[current_group])
+            collector.save_capture(baseline, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual({row['weeklyPoints'] for row in rows}, set(range(1, 13)))
+
+    def test_same_week_post_match_duplicate_settles_existing_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            pre_match = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            post_match = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            collector.save_capture(pre_match, path)
+            created, duplicate_id, summary = collector.save_capture(post_match, path, detailed=True)
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, pre_match['id'])
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(saved['captures']), 1)
+            self.assertEqual(saved['captures'][0]['status'], 'confirmed')
+            self.assertTrue(all(row.get('finalRank') for row in saved['captures'][0]['groups'][0]['alliances']))
+
+    def test_targeted_settlement_updates_only_the_requested_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            self.assertTrue(summary['updated'])
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(saved['captures']), 1)
+            rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual([row['score'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+
+    def test_targeted_settlement_rejects_a_different_battlefield_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12)
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            incoming['half'] = 'lower'
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+
+            with self.assertRaisesRegex(ValueError, '战区或半区'):
+                collector.settle_capture(target['id'], incoming, path)
+
+    def test_missing_baseline_keeps_group_unsettled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(week=1, result_week=0, scores=[None] * 12)
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            collector.save_capture(baseline, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertEqual(summary['settledGroupCount'], 0)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertTrue(all('finalRank' not in row for row in saved['captures'][0]['groups'][0]['alliances']))
+
+    def test_duplicate_group_does_not_overwrite_capture_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            first = {
+                'id': 'first', 'eventMonth': '2026-08', 'weekIndex': 2,
+                'groups': [{'gameType': 2, 'groupId': 100001}],
+            }
+            duplicate = {
+                'id': 'second', 'eventMonth': '2026-08', 'weekIndex': 2,
+                'groups': [{'gameType': 2, 'groupId': 100001}],
+            }
+            self.assertEqual(collector.save_capture(first, path), (True, None))
+            before = path.read_bytes()
+            self.assertEqual(collector.save_capture(duplicate, path), (False, 'first'))
+            self.assertEqual(path.read_bytes(), before)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(saved['captures']), 1)
+            self.assertNotIn('password', json.dumps(saved).lower())
+
+
+if __name__ == '__main__':
+    unittest.main()

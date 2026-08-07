@@ -228,11 +228,11 @@ export function RegisterPage() {
               <button type="button" onClick={() => { setStep(3); setError(null) }}>修改角色</button>
             </div>
             <div className="form-grid">
-              <label className="field field-span"><span>用户名</span><input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></label>
+              <label className="field field-span"><span>用户名</span><input autoComplete="username" minLength={1} maxLength={24} value={username} onChange={(e) => setUsername(e.target.value)} required /></label>
               <label className="field"><span>密码</span><input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
               <label className="field"><span>确认密码</span><input type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required /></label>
             </div>
-            <p className="hint">用户名使用 3-24 位字母、数字或下划线；密码至少 8 位并包含字母和数字。</p>
+            <p className="hint">用户名可使用 1-24 位汉字、字母、数字或下划线；密码至少 8 位并包含字母和数字。</p>
             <button className="btn" type="submit" disabled={busy}>{busy ? '正在注册…' : '创建账号'}</button>
           </form>
         )}

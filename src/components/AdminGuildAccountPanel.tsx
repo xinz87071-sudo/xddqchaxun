@@ -8,13 +8,16 @@ import {
 import type { ManagedAllianceAdminRow } from '../api/types'
 import {
   deleteCrossAccount,
+  fetchAdminCrossRegionOptions,
   fetchCrossAccounts,
+  saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
 } from '../localData/client'
-import type { SafeCrossAccount } from '../localData/types'
+import type { AdminCrossRegionOption, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
+type AccountImportMode = 'catalog' | 'manual'
 
 const EMPTY_ACCOUNT_FORM = {
   regionId: '',
@@ -28,6 +31,7 @@ const EMPTY_ACCOUNT_FORM = {
 export function AdminGuildAccountPanel() {
   const [rows, setRows] = useState<ManagedAllianceAdminRow[]>([])
   const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
+  const [crossRegions, setCrossRegions] = useState<AdminCrossRegionOption[]>([])
   const [summary, setSummary] = useState({ active: 0, excluded: 0, matched: 0 })
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AllianceStatusFilter>('all')
@@ -35,6 +39,10 @@ export function AdminGuildAccountPanel() {
   const [discoveryJobId, setDiscoveryJobId] = useState<string | null>(null)
   const [discoveryMessage, setDiscoveryMessage] = useState('')
   const [accountForm, setAccountForm] = useState(EMPTY_ACCOUNT_FORM)
+  const [accountImportMode, setAccountImportMode] = useState<AccountImportMode>('catalog')
+  const [crossRegionQuery, setCrossRegionQuery] = useState('')
+  const [selectedRegionId, setSelectedRegionId] = useState('')
+  const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
   const [message, setMessage] = useState<string | null>(null)
@@ -44,13 +52,22 @@ export function AdminGuildAccountPanel() {
     setLoading(true)
     setError(null)
     try {
-      const [alliances, accountRows] = await Promise.all([
+      const regionOptionsRequest = fetchAdminCrossRegionOptions()
+        .then((result) => ({ rows: result.rows, error: '' }))
+        .catch((reason: unknown) => ({
+          rows: [] as AdminCrossRegionOption[],
+          error: reason instanceof Error ? reason.message : '加载跨服目录失败',
+        }))
+      const [alliances, accountRows, regionOptions] = await Promise.all([
         fetchManagedAlliances(nextQuery.trim(), nextStatus),
         fetchCrossAccounts(),
+        regionOptionsRequest,
       ])
       setRows(alliances.rows)
       setSummary({ active: alliances.active, excluded: alliances.excluded, matched: alliances.total })
       setAccounts(accountRows)
+      setCrossRegions(regionOptions.rows)
+      setCatalogError(regionOptions.error)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载妖盟与账号管理数据失败')
     } finally {
@@ -100,6 +117,15 @@ export function AdminGuildAccountPanel() {
     )),
     [accounts],
   )
+
+  const filteredCrossRegions = useMemo(() => {
+    const normalized = crossRegionQuery.trim().toLocaleLowerCase()
+    return crossRegions.filter((region) => (
+      String(region.id) === selectedRegionId
+      || !normalized
+      || `${region.id} ${region.name} ${region.serverRange}`.toLocaleLowerCase().includes(normalized)
+    ))
+  }, [crossRegionQuery, crossRegions, selectedRegionId])
 
   async function search(event: FormEvent) {
     event.preventDefault()
@@ -156,9 +182,9 @@ export function AdminGuildAccountPanel() {
 
   async function addAccount(event: FormEvent) {
     event.preventDefault()
-    const regionId = Number(accountForm.regionId)
+    const regionId = Number(accountImportMode === 'catalog' ? selectedRegionId : accountForm.regionId)
     if (!Number.isInteger(regionId) || regionId <= 0) {
-      setError('请输入正确的跨服编号')
+      setError(accountImportMode === 'catalog' ? '请选择已有跨服' : '请输入正确的跨服编号')
       return
     }
     setBusyKey('add-account')
@@ -166,19 +192,27 @@ export function AdminGuildAccountPanel() {
     setMessage(null)
     try {
       const range = accountForm.serverRange.match(/(\d+)\D+(\d+)/)
-      const result = await saveCrossRegionCredential({
-        regionId,
-        crossServerName: accountForm.crossServerName.trim(),
-        serverRange: accountForm.serverRange.trim(),
-        serverStart: range ? Number(range[1]) : null,
-        serverEnd: range ? Number(range[2]) : null,
-        account: accountForm.account.trim(),
-        password: accountForm.password,
-        topN: Number(accountForm.topN) || 3,
-      })
+      const result = accountImportMode === 'catalog'
+        ? await saveCatalogCrossRegionCredential({
+            regionId,
+            account: accountForm.account.trim(),
+            password: accountForm.password,
+          })
+        : await saveCrossRegionCredential({
+            regionId,
+            crossServerName: accountForm.crossServerName.trim(),
+            serverRange: accountForm.serverRange.trim(),
+            serverStart: range ? Number(range[1]) : null,
+            serverEnd: range ? Number(range[2]) : null,
+            account: accountForm.account.trim(),
+            password: accountForm.password,
+            topN: Number(accountForm.topN) || 3,
+          })
       setAccounts(result.rows)
       setAccountForm(EMPTY_ACCOUNT_FORM)
-      setMessage('跨服账号已写入私密账号表，等待登录材料刷新')
+      setSelectedRegionId('')
+      setCrossRegionQuery('')
+      setMessage('跨服账号已导入私密账号表，等待登录材料刷新')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存跨服账号失败')
     } finally {
@@ -284,14 +318,41 @@ export function AdminGuildAccountPanel() {
 
         <div className="admin-resource-pane">
           <h3>跨服账号池</h3>
-          <form className="admin-account-form" onSubmit={addAccount}>
-            <label><span>跨服编号</span><input inputMode="numeric" required value={accountForm.regionId} onChange={(event) => setAccountForm({ ...accountForm, regionId: event.target.value.replace(/\D/g, '') })} /></label>
-            <label><span>跨服名称</span><input required value={accountForm.crossServerName} onChange={(event) => setAccountForm({ ...accountForm, crossServerName: event.target.value })} /></label>
-            <label><span>服段</span><input required placeholder="例如 311185-311216" value={accountForm.serverRange} onChange={(event) => setAccountForm({ ...accountForm, serverRange: event.target.value })} /></label>
+          <div className="admin-account-mode" role="group" aria-label="账号导入方式">
+            <button type="button" className={accountImportMode === 'catalog' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'catalog'} onClick={() => setAccountImportMode('catalog')}>选择已有跨服</button>
+            <button type="button" className={accountImportMode === 'manual' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'manual'} onClick={() => setAccountImportMode('manual')}>手动录入</button>
+          </div>
+          {accountImportMode === 'catalog' && catalogError && (
+            <div className="admin-account-catalog-error">
+              <span className="error" role="alert">{catalogError}</span>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={loading} onClick={() => void load(query, status)}>重试</button>
+            </div>
+          )}
+          <form className={`admin-account-form is-${accountImportMode}`} onSubmit={addAccount}>
+            {accountImportMode === 'catalog' ? (
+              <>
+                <label><span>筛选跨服</span><input type="search" value={crossRegionQuery} onChange={(event) => setCrossRegionQuery(event.target.value)} placeholder="名称、编号或服段" /></label>
+                <label>
+                  <span>已有跨服</span>
+                  <select required disabled={!crossRegions.length} value={selectedRegionId} onChange={(event) => setSelectedRegionId(event.target.value)}>
+                    <option value="">{crossRegions.length ? '请选择' : '暂无可用跨服'}</option>
+                    {filteredCrossRegions.map((region) => (
+                      <option value={region.id} key={region.id}>#{region.id} · {region.name} · {region.serverRange}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <>
+                <label><span>跨服编号</span><input inputMode="numeric" required value={accountForm.regionId} onChange={(event) => setAccountForm({ ...accountForm, regionId: event.target.value.replace(/\D/g, '') })} /></label>
+                <label><span>跨服名称</span><input required value={accountForm.crossServerName} onChange={(event) => setAccountForm({ ...accountForm, crossServerName: event.target.value })} /></label>
+                <label><span>服段</span><input required placeholder="例如 311185-311216" value={accountForm.serverRange} onChange={(event) => setAccountForm({ ...accountForm, serverRange: event.target.value })} /></label>
+              </>
+            )}
             <label><span>账号</span><input required autoComplete="off" value={accountForm.account} onChange={(event) => setAccountForm({ ...accountForm, account: event.target.value })} /></label>
             <label><span>密码</span><input required type="password" autoComplete="new-password" value={accountForm.password} onChange={(event) => setAccountForm({ ...accountForm, password: event.target.value })} /></label>
-            <label><span>采集妖盟数</span><input type="number" min="1" max="10" value={accountForm.topN} onChange={(event) => setAccountForm({ ...accountForm, topN: event.target.value })} /></label>
-            <button className="btn" type="submit" disabled={busyKey === 'add-account'}>{busyKey === 'add-account' ? '保存中…' : '保存账号'}</button>
+            {accountImportMode === 'manual' && <label><span>采集妖盟数</span><input type="number" min="1" max="10" value={accountForm.topN} onChange={(event) => setAccountForm({ ...accountForm, topN: event.target.value })} /></label>}
+            <button className="btn admin-account-submit" type="submit" disabled={busyKey === 'add-account'}>{busyKey === 'add-account' ? '导入中…' : '导入账号'}</button>
           </form>
 
           <div className="admin-managed-list admin-account-list">

@@ -3,9 +3,27 @@ import {
   collectExistingLoginCrossAccount,
   clearLocalDataRequestCache,
   fetchAdminDailyUpdateStatus,
+  fetchAdminCrossRegionOptions,
+  fetchJiuyouAccounts,
+  fetchJiuyouDiscussion,
+  fetchJiuyouPredictions,
+  createJiuyouDiscussionTopic,
+  createJiuyouDiscussionReply,
+  setJiuyouDiscussionTopicLiked,
+  setJiuyouPrediction,
+  clearJiuyouPrediction,
+  deleteJiuyouDiscussionEntry,
+  fetchAdminJiuyouDiscussionEntries,
+  deleteAdminJiuyouDiscussionEntry,
+  confirmJiuyouCapture,
   configureCrossRegionRatingAccount,
   downloadOwnedCrossExport,
   fetchRatingAccountJob,
+  fetchJiuyouCaptureJob,
+  fetchJiuyouCaptures,
+  fetchLocalJiuyou,
+  fetchLocalJiuyouPage,
+  fetchLocalCrossCoverage,
   refreshLoginMaterialCrossAccount,
   fetchLocalCrossMemberHistory,
   fetchLocalCrossPowerHistory,
@@ -14,11 +32,18 @@ import {
   fetchOwnedCrossGuild,
   fetchOwnedCrossRegions,
   saveCrossRegionCredential,
+  saveCatalogCrossRegionCredential,
   startMonthlyRatingUpdate,
+  startJiuyouCapture,
   startFullMemberUpdate,
   startFullUnionUpdate,
   updateCrossAccountSettings,
   updateCrossRegionSettings,
+  updateJiuyouCaptureClassification,
+  updateJiuyouGroupFactions,
+  publishJiuyouCapture,
+  revokeJiuyouPublication,
+  settleJiuyouCapture,
 } from './client'
 
 describe('local data client', () => {
@@ -95,6 +120,22 @@ describe('local data client', () => {
     expect(status.alliances.updated).toBe(2098)
     expect(status.members.remaining).toBe(23125)
     expect(requests).toEqual(['/local-admin/daily-update-status'])
+  })
+
+  it('loads cross coverage through an administrator-only endpoint', async () => {
+    const requests: string[] = []
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(typeof input === 'string' ? input : input.toString())
+      return new Response(JSON.stringify({ summary: {}, regions: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await fetchLocalCrossCoverage()
+
+    expect(requests).toEqual(['/local-admin/cross/coverage'])
   })
 
   it('requests the local fuzzy-search endpoint with its selected scope', async () => {
@@ -424,6 +465,42 @@ describe('local data client', () => {
     ])
   })
 
+  it('imports account credentials by selecting canonical cross-region metadata', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal('localStorage', { getItem: () => 'local-admin:test' })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      requests.push({
+        url,
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(JSON.stringify(url.endsWith('/options')
+        ? { rows: [{ id: 408, name: '金星5-泰威16', bid: 311185, eid: 311216, serverRange: '311185-311216', sortOrder: 408 }] }
+        : { accountId: 'cross-408-catalog', status: 'saved', rows: [] }), {
+        status: init?.method === 'POST' ? 201 : 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    const options = await fetchAdminCrossRegionOptions()
+    const result = await saveCatalogCrossRegionCredential({
+      regionId: options.rows[0].id,
+      account: 'catalog-account',
+      password: 'catalog-password',
+    })
+
+    expect(result.accountId).toBe('cross-408-catalog')
+    expect(requests).toEqual([
+      { url: '/local-admin/cross-regions/options', method: undefined, body: undefined },
+      {
+        url: '/local-admin/cross-regions/408/accounts',
+        method: 'POST',
+        body: { source: 'catalog', account: 'catalog-account', password: 'catalog-password' },
+      },
+    ])
+  })
+
   it('updates topN settings for one account or a whole region', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []
     vi.stubGlobal('localStorage', {
@@ -495,6 +572,223 @@ describe('local data client', () => {
         body: { onlyPendingMonth: true },
       },
     ])
+  })
+
+  it('uses dedicated administrator routes for Jiuyou capture and review', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        requests.push({
+          url,
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        })
+        const payload = url.endsWith('/captures') && init?.method === 'POST'
+          ? { ok: true, jobId: 'job-1', status: 'queued' }
+          : url.includes('/jobs/')
+            ? { id: 'job-1', type: 'jiuyou-group-capture', status: 'running', progress: 20 }
+          : url.endsWith('/classification') || url.endsWith('/factions') || url.endsWith('/confirm') || url.endsWith('/publish') || url.endsWith('/publish/revoke')
+              ? { ok: true, capture: { id: 'capture-1' } }
+              : { rows: [], activeJobId: null }
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await fetchJiuyouCaptures()
+    await startJiuyouCapture({ account: 'fixture-account', password: 'fixture-password' })
+    await fetchJiuyouCaptureJob('job-1')
+    await updateJiuyouCaptureClassification('capture-1', { zone: 2, half: 'lower' })
+    await updateJiuyouGroupFactions('capture-1', {
+      gameType: 2,
+      groupId: 100001,
+      factions: [{ label: '青龙阵营', unionIds: ['u-1'], neutral: false }],
+    })
+    await settleJiuyouCapture('capture-1')
+    await confirmJiuyouCapture('capture-1')
+    await publishJiuyouCapture('capture-1')
+    await revokeJiuyouPublication('capture-1')
+
+    expect(requests).toEqual([
+      { url: '/local-admin/jiuyou/captures', method: undefined, body: undefined },
+      {
+        url: '/local-admin/jiuyou/captures',
+        method: 'POST',
+        body: { account: 'fixture-account', password: 'fixture-password' },
+      },
+      { url: '/local-admin/jiuyou/jobs/job-1', method: undefined, body: undefined },
+      {
+        url: '/local-admin/jiuyou/captures/capture-1/classification',
+        method: 'POST',
+        body: { zone: 2, half: 'lower' },
+      },
+      {
+        url: '/local-admin/jiuyou/captures/capture-1/factions',
+        method: 'POST',
+        body: {
+          gameType: 2,
+          groupId: 100001,
+          factions: [{ label: '青龙阵营', unionIds: ['u-1'], neutral: false }],
+        },
+      },
+      { url: '/local-admin/jiuyou/captures/capture-1/settlement', method: 'POST', body: undefined },
+      { url: '/local-admin/jiuyou/captures/capture-1/confirm', method: 'POST', body: undefined },
+      { url: '/local-admin/jiuyou/captures/capture-1/publish', method: 'POST', body: undefined },
+      { url: '/local-admin/jiuyou/captures/capture-1/publish/revoke', method: 'POST', body: undefined },
+    ])
+  })
+
+  it('loads sanitized Jiuyou account options and sends accountId without exposing credentials', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push({
+          url: typeof input === 'string' ? input : input.toString(),
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        })
+        return new Response(JSON.stringify({ rows: [{ accountId: 'private-1', label: '跨服一', ready: true }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await fetchJiuyouAccounts()
+    await startJiuyouCapture({ accountId: 'private-1' })
+
+    expect(requests).toEqual([
+      { url: '/local-admin/jiuyou/accounts', method: undefined, body: undefined },
+      { url: '/local-admin/jiuyou/captures', method: 'POST', body: { accountId: 'private-1' } },
+    ])
+  })
+
+  it('uses scoped member and administrator routes for Jiuyou forum discussions', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      requests.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      return new Response(JSON.stringify(url.includes('/local-admin/') ? { rows: [] } : { scope: {}, topics: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+    const scope = { eventMonth: '2026-08', weekIndex: 2, zone: 1, half: 'upper' as const, groupLabel: '神威A' }
+
+    await fetchJiuyouDiscussion(scope)
+    await createJiuyouDiscussionTopic(scope, { title: '对局分析', body: '测试内容' })
+    await createJiuyouDiscussionReply(9, { body: '回复内容', parentReplyId: 7 })
+    await setJiuyouDiscussionTopicLiked(9, true)
+    await setJiuyouDiscussionTopicLiked(9, false)
+    await deleteJiuyouDiscussionEntry('reply', 7)
+    await fetchAdminJiuyouDiscussionEntries(25)
+    await deleteAdminJiuyouDiscussionEntry('topic', 9, '管理员审核')
+
+    expect(requests).toEqual([
+      { url: '/local-data/jiuyou/discussions?eventMonth=2026-08&weekIndex=2&zone=1&half=upper&groupLabel=%E7%A5%9E%E5%A8%81A', method: undefined, body: undefined },
+      { url: '/local-data/jiuyou/discussions/topics', method: 'POST', body: { ...scope, title: '对局分析', body: '测试内容' } },
+      { url: '/local-data/jiuyou/discussions/topics/9/replies', method: 'POST', body: { body: '回复内容', parentReplyId: 7 } },
+      { url: '/local-data/jiuyou/discussions/topics/9/like', method: 'POST', body: {} },
+      { url: '/local-data/jiuyou/discussions/topics/9/like', method: 'DELETE', body: {} },
+      { url: '/local-data/jiuyou/discussions/replies/7', method: 'DELETE', body: {} },
+      { url: '/local-admin/jiuyou/discussions?limit=25', method: undefined, body: undefined },
+      { url: '/local-admin/jiuyou/discussions/topics/9', method: 'DELETE', body: { reason: '管理员审核' } },
+    ])
+  })
+
+  it('uses member-scoped routes for Jiuyou winner predictions', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(JSON.stringify({ scope: {}, factions: [], open: true, selectedFactionLabel: null, closesAt: '' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+    const scope = { eventMonth: '2026-08', weekIndex: 2, zone: 1, half: 'upper' as const, groupLabel: '神威A' }
+
+    await fetchJiuyouPredictions(scope)
+    await setJiuyouPrediction(scope, '青龙阵营')
+    await clearJiuyouPrediction(scope)
+
+    expect(requests).toEqual([
+      { url: '/local-data/jiuyou/predictions?eventMonth=2026-08&weekIndex=2&zone=1&half=upper&groupLabel=%E7%A5%9E%E5%A8%81A', method: undefined, body: undefined },
+      { url: '/local-data/jiuyou/predictions', method: 'POST', body: { ...scope, factionLabel: '青龙阵营' } },
+      { url: '/local-data/jiuyou/predictions', method: 'DELETE', body: scope },
+    ])
+  })
+
+  it('loads the public Jiuyou DTO from the member route', async () => {
+    const requests: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requests.push(typeof input === 'string' ? input : input.toString())
+        return new Response(JSON.stringify({ capture: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await fetchLocalJiuyou()
+    expect(requests).toEqual(['/local-data/jiuyou'])
+  })
+
+  it('requests an exact published Jiuyou month and week', async () => {
+    const requests: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requests.push(typeof input === 'string' ? input : input.toString())
+        return new Response(JSON.stringify({ capture: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await fetchLocalJiuyouPage({
+      eventMonth: '2026-08',
+      weekIndex: 1,
+      zone: 2,
+      half: 'lower',
+    })
+    expect(requests).toEqual([
+      '/local-data/jiuyou?eventMonth=2026-08&weekIndex=1&zone=2&half=lower',
+    ])
+  })
+
+  it('returns published Jiuyou navigation without inventing zone options', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({
+        capture: null,
+        navigation: {
+          eventMonth: '2026-08',
+          weekIndex: 2,
+          periods: [{ eventMonth: '2026-08', weeks: [1, 2] }],
+          rows: [{ zone: 3, half: 'lower', groups: [{ key: '神威A', label: '神威A', tier: 'divine' }] }],
+        },
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })),
+    )
+
+    await expect(fetchLocalJiuyouPage()).resolves.toMatchObject({
+      capture: null,
+      navigation: { rows: [{ zone: 3, half: 'lower' }] },
+    })
   })
 
   it('starts both full-pool updates in only-pending-today mode when requested', async () => {

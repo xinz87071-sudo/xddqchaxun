@@ -33,8 +33,8 @@
   --radius-surface: 26px;
   --radius-dialog: 32px;
   --radius: var(--radius-surface);
-  --font: 'Source Han Sans SC Local', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
-  --font-heading: 'Source Han Sans SC Local', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans SC', 'Source Han Sans SC Local', sans-serif;
+  --font-heading: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans SC', 'Source Han Sans SC Local', sans-serif;
   --mono: 'Cascadia Code', 'Consolas', ui-monospace, monospace;
   --body-bg: radial-gradient(1200px 600px at 10% -10%, #1a2440 0%, transparent 55%),
     radial-gradient(900px 500px at 100% 0%, #1a1830 0%, transparent 50%), var(--bg);
@@ -551,7 +551,8 @@ html[data-theme='light'] .membership-nav-button:hover {
   padding-right: 0.75rem;
 }
 
-.main-admin {
+.main-admin,
+.main-jiuyou {
   width: 100%;
   max-width: none;
   padding: 0;
@@ -562,13 +563,14 @@ html[data-theme='light'] .membership-nav-button:hover {
   .main-rankings,
   .main-search,
   .main-cross-servers {
-    width: 100vw;
-    max-width: 100vw;
+    width: 100%;
+    max-width: 100%;
     padding-left: 1rem;
     padding-right: 1rem;
   }
 
-  .main-admin {
+  .main-admin,
+  .main-jiuyou {
     width: 100%;
     padding: 0;
   }
@@ -899,6 +901,7 @@ html[data-theme='light'] .membership-nav-button:hover {
   flex-wrap: wrap;
   justify-content: center;
   gap: 0.35rem 0.65rem;
+  min-height: 1.5rem;
   margin: 0.2rem 0 1.5rem;
   color: var(--fg-secondary);
   font-size: 0.95rem;
@@ -917,12 +920,42 @@ html[data-theme='light'] .membership-nav-button:hover {
   font-variant-numeric: tabular-nums;
 }
 
+.home-data-summary--loading {
+  align-items: center;
+}
+
+.home-data-summary--loading span + span::before {
+  content: none;
+  margin: 0;
+}
+
+.home-data-summary__skeleton {
+  display: block;
+  height: 1em;
+  border-radius: 2px;
+  background: var(--bg-s3);
+  opacity: 0.72;
+}
+
+.home-data-summary__skeleton--catalog {
+  width: 8.75rem;
+}
+
+.home-data-summary__skeleton--members {
+  width: 5.25rem;
+}
+
+.home-data-summary__skeleton--updated {
+  width: 11rem;
+}
+
 @media (max-width: 640px) {
   .home-data-summary {
     display: grid;
     grid-template-columns: max-content max-content;
     justify-content: center;
     gap: 0.3rem 0.65rem;
+    min-height: 3.3rem;
   }
 
   .home-data-summary span {
@@ -936,6 +969,11 @@ html[data-theme='light'] .membership-nav-button:hover {
   .home-data-summary .home-data-summary__updated::before {
     content: none;
     margin: 0;
+  }
+
+  .home-data-summary--loading .home-data-summary__skeleton--updated {
+    grid-column: 1 / -1;
+    justify-self: center;
   }
 }
 
@@ -1896,6 +1934,34 @@ table.data tr.clickable {
   overflow: hidden;
 }
 
+.ranking-row-skeleton {
+  pointer-events: none;
+}
+
+.ranking-row-skeleton__rank,
+.ranking-row-skeleton__identity,
+.ranking-row-skeleton__value {
+  display: block;
+  height: 0.9rem;
+  border-radius: 2px;
+  background: var(--bg-s3);
+  opacity: 0.72;
+}
+
+.ranking-row-skeleton__rank {
+  flex: 0 0 2rem;
+  width: 2rem;
+}
+
+.ranking-row-skeleton__identity {
+  width: min(15rem, 44%);
+}
+
+.ranking-row-skeleton__value {
+  width: 6.75rem;
+  margin-left: auto;
+}
+
 .ranking-state {
   min-height: 120px;
   display: grid;
@@ -1996,8 +2062,8 @@ table.data tr.clickable {
 
 @media (max-width: 900px) {
   .topbar {
-    width: 100vw;
-    max-width: 100vw;
+    width: 100%;
+    max-width: 100%;
     flex-wrap: wrap;
     gap: 0.5rem;
     padding: 0.55rem 0.75rem;
@@ -2921,6 +2987,41 @@ table.data tr.clickable {
   .distribution-table-wrap {
     margin-right: -0.2rem;
     border-radius: 12px;
+  }
+  .main-cross-servers .distribution-table {
+    min-width: 0;
+  }
+  .main-cross-servers .distribution-table-wrap {
+    overflow-x: hidden;
+  }
+  .main-cross-servers .distribution-alliance-row {
+    grid-template-columns: 1.75rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      "rank name power"
+      "rank id server";
+    gap: 0.18rem 0.5rem;
+    min-height: 4rem;
+    padding: 0.55rem 0.7rem;
+  }
+  .main-cross-servers .distribution-rank {
+    grid-area: rank;
+  }
+  .main-cross-servers .distribution-alliance-name {
+    grid-area: name;
+  }
+  .main-cross-servers .distribution-alliance-tag {
+    max-width: 4.5rem;
+  }
+  .main-cross-servers .distribution-union-id {
+    grid-area: id;
+  }
+  .main-cross-servers .distribution-server {
+    grid-area: server;
+    text-align: right;
+  }
+  .main-cross-servers .distribution-power {
+    grid-area: power;
+    font-size: 0.9rem;
   }
 }
 
@@ -4457,8 +4558,8 @@ html[data-theme='light'] .member-attribute-card {
 
 @media (max-width: 640px) {
   .main-guild {
-    width: 100vw;
-    max-width: 100vw;
+    width: 100%;
+    max-width: 100%;
     overflow-x: hidden;
   }
 }
@@ -5532,7 +5633,8 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-inline-form input,
 .admin-list-filter input,
 .admin-list-filter select,
-.admin-account-form input {
+.admin-account-form input,
+.admin-account-form select {
   width: 100%;
   min-height: 2.75rem;
   padding: 0.55rem 0.72rem;
@@ -5540,6 +5642,39 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
   border: 1px solid var(--border);
   background: var(--bg-s2);
 }
+.admin-account-mode {
+  display: inline-flex;
+  gap: 0.2rem;
+  margin-top: 0.9rem;
+  padding: 0.2rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s2);
+}
+.admin-account-mode button {
+  min-height: 2.25rem;
+  padding: 0.4rem 0.72rem;
+  color: var(--fg-secondary);
+  border: 0;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: transparent;
+  font: inherit;
+  font-size: 0.8rem;
+}
+.admin-account-mode button.is-active {
+  color: var(--fg);
+  background: var(--bg-s1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.admin-account-catalog-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.7rem;
+}
+.admin-account-catalog-error .error { margin: 0; }
+.admin-account-form.is-catalog .admin-account-submit { grid-column: 1 / -1; }
 .admin-progress-note {
   margin: 0.75rem 0 0;
   color: var(--accent);
@@ -5604,6 +5739,7 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .admin-workspace-sidebar.is-collapsed .admin-sidebar-nav button {
     flex: 0 0 auto;
     grid-template-columns: 28px minmax(0, 1fr);
+    width: auto;
     min-width: 148px;
     min-height: 46px;
     padding: 0.42rem 0.58rem;
@@ -5647,6 +5783,1418 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .admin-user-detail > header { grid-template-columns: 42px minmax(0, 1fr); }
   .admin-user-detail > header .admin-account-status { grid-column: 2; justify-self: start; }
   .admin-user-actions { grid-template-columns: 1fr; }
+}
+
+.admin-jiuyou-panel {
+  display: grid;
+  gap: 1rem;
+}
+
+.jiuyou-page {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  min-height: calc(100dvh - 4rem);
+}
+
+.jiuyou-group-sidebar {
+  position: sticky;
+  top: 4rem;
+  display: grid;
+  align-content: start;
+  width: 272px;
+  height: calc(100dvh - 4rem);
+  padding: 1rem 0.85rem;
+  overflow: hidden auto;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-s1) 96%, var(--primary) 4%);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.13);
+  transition: width 0.18s ease;
+}
+
+.jiuyou-page.is-sidebar-collapsed .jiuyou-group-sidebar {
+  width: 76px;
+}
+
+.jiuyou-sidebar-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 48px;
+  padding: 0.25rem;
+}
+
+.jiuyou-sidebar-brand {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.jiuyou-sidebar-mark,
+.jiuyou-sidebar-toggle {
+  display: inline-grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  color: var(--gold);
+  border: 1px solid color-mix(in srgb, var(--gold) 38%, var(--border));
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--gold) 8%, var(--bg-s2));
+}
+
+.jiuyou-sidebar-toggle {
+  width: 30px;
+  height: 30px;
+  color: var(--fg-secondary);
+  border-color: var(--border);
+  background: transparent;
+}
+
+.jiuyou-sidebar-toggle:hover,
+.jiuyou-sidebar-toggle:focus-visible {
+  color: var(--fg);
+  border-color: var(--primary);
+  background: var(--bg-s2);
+}
+
+.jiuyou-sidebar-copy {
+  min-width: 0;
+}
+
+.jiuyou-sidebar-copy strong,
+.jiuyou-sidebar-copy span {
+  display: block;
+}
+
+.jiuyou-sidebar-copy strong {
+  font-size: 0.96rem;
+}
+
+.jiuyou-sidebar-copy span {
+  margin-top: 0.1rem;
+  overflow: hidden;
+  color: var(--fg-tertiary);
+  font-size: 0.66rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-header {
+  grid-template-columns: 1fr;
+  justify-items: center;
+}
+
+.jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-brand {
+  grid-template-columns: 1fr;
+  justify-items: center;
+}
+
+.jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-copy,
+.jiuyou-page.is-sidebar-collapsed .jiuyou-filters {
+  display: none;
+}
+
+.jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-toggle {
+  margin-top: 0.35rem;
+}
+
+.jiuyou-page-main {
+  display: grid;
+  min-width: 0;
+  gap: 1.15rem;
+  padding: 1.5rem clamp(1rem, 2vw, 2rem) 3rem;
+}
+
+.jiuyou-group-content {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+}
+
+.jiuyou-page-heading,
+.jiuyou-group-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.jiuyou-heading-actions,
+.jiuyou-group-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+}
+
+/* From Uiverse.io by andrew-demchenk0; adapted to the project segmented controls. */
+.jiuyou-view-switch,
+.jiuyou-result-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-s2);
+}
+
+.jiuyou-view-switch button,
+.jiuyou-result-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0.32rem 0.68rem;
+  color: var(--fg-secondary);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.jiuyou-view-switch button:hover,
+.jiuyou-result-switch button:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--primary) 7%, var(--bg-s3));
+}
+
+.jiuyou-view-switch button:focus-visible,
+.jiuyou-result-switch button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 58%, transparent);
+  outline-offset: 1px;
+}
+
+.jiuyou-view-switch button.is-active,
+.jiuyou-result-switch button.is-active {
+  color: var(--primary-hover);
+  background: var(--bg-s1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+.jiuyou-result-switch button:disabled {
+  color: var(--fg-tertiary);
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.jiuyou-result-switch button:disabled:hover {
+  color: var(--fg-tertiary);
+  background: transparent;
+}
+
+.jiuyou-page-heading .page-title,
+.jiuyou-page-heading .page-sub {
+  margin-bottom: 0;
+}
+
+.jiuyou-page-heading .page-sub {
+  margin-top: 0.35rem;
+}
+
+.jiuyou-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.jiuyou-filter-field {
+  position: relative;
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.jiuyou-filter-field > span {
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+}
+
+.jiuyou-filter-trigger {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1rem;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.72rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s2);
+  text-align: left;
+}
+
+.jiuyou-filter-field.is-primary .jiuyou-filter-trigger {
+  min-height: 3rem;
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--gold) 35%, var(--border));
+  background: color-mix(in srgb, var(--gold) 7%, var(--bg-s2));
+  font-size: 0.96rem;
+  font-weight: 650;
+}
+
+.jiuyou-filter-field.is-primary > span {
+  color: var(--gold);
+  font-weight: 650;
+}
+
+.jiuyou-filter-trigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jiuyou-filter-trigger svg {
+  transition: transform 0.16s ease;
+}
+
+.jiuyou-filter-trigger[aria-expanded='true'] {
+  border-color: var(--primary);
+  background: var(--bg-s3);
+}
+
+.jiuyou-filter-trigger[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.jiuyou-filter-trigger:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 58%, transparent);
+  outline-offset: 2px;
+}
+
+.jiuyou-filter-trigger:disabled {
+  color: var(--fg-tertiary);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.jiuyou-filter-menu {
+  position: absolute;
+  inset: calc(100% + 0.35rem) 0 auto;
+  z-index: 40;
+  display: grid;
+  gap: 0.2rem;
+  max-height: 17rem;
+  padding: 0.35rem;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-s1);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.24);
+}
+
+.jiuyou-filter-menu button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1rem;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.35rem;
+  padding: 0.45rem 0.6rem;
+  color: var(--fg-secondary);
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-control) - 3px);
+  background: transparent;
+  text-align: left;
+}
+
+.jiuyou-filter-menu button:hover,
+.jiuyou-filter-menu button:focus-visible {
+  color: var(--fg);
+  border-color: var(--border);
+  outline: 0;
+  background: var(--bg-s2);
+}
+
+.jiuyou-filter-menu button.is-selected {
+  color: var(--primary-hover);
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--bg-s1));
+}
+
+.jiuyou-filter-menu button svg {
+  justify-self: end;
+}
+
+.jiuyou-state {
+  display: grid;
+  place-items: center;
+  gap: 0.45rem;
+  min-height: 10rem;
+  padding: 1.25rem;
+  color: var(--fg-tertiary);
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-error {
+  display: flex;
+  justify-content: space-between;
+  min-height: 0;
+  color: var(--danger);
+  text-align: left;
+}
+
+.jiuyou-group-panel {
+  width: min(100%, 1200px);
+  min-width: 0;
+  margin-inline: auto;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-group-heading h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.jiuyou-group-heading .eyebrow {
+  margin: 0 0 0.35rem;
+}
+
+.jiuyou-group-panel > .jiuyou-public-table {
+  margin-top: 0.85rem;
+}
+
+.jiuyou-tier-badge {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.6rem;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 0.8rem;
+}
+
+.jiuyou-public-table table {
+  table-layout: fixed;
+  min-width: 860px;
+}
+
+.jiuyou-public-table th,
+.jiuyou-public-table td {
+  vertical-align: middle;
+  line-height: 1.4;
+}
+
+.jiuyou-public-table th { cursor: default; }
+.jiuyou-public-table th.num {
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-variant-numeric: normal;
+}
+.jiuyou-public-table.is-seed table { min-width: 680px; }
+.jiuyou-public-table.is-seed th:nth-child(1) { width: 7rem; }
+.jiuyou-public-table.is-seed th:nth-child(2) { width: 36%; }
+.jiuyou-public-table.is-seed th:nth-child(3) { width: 13rem; }
+.jiuyou-public-table.is-seed th:nth-child(4) { width: auto; }
+.jiuyou-public-table.is-settled th:nth-child(1) { width: 6.5rem; }
+.jiuyou-public-table.is-settled th:nth-child(2) { width: 27%; }
+.jiuyou-public-table.is-settled th:nth-child(3),
+.jiuyou-public-table.is-settled th:nth-child(4),
+.jiuyou-public-table.is-settled th:nth-child(5),
+.jiuyou-public-table.is-settled th:nth-child(6) { width: 7rem; }
+.jiuyou-public-table.is-settled th:nth-child(7) { width: 9.5rem; }
+
+.jiuyou-guild-link {
+  color: var(--fg);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.jiuyou-guild-link:hover,
+.jiuyou-guild-link:focus-visible {
+  color: var(--primary-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.jiuyou-weekly-points {
+  color: var(--success);
+  font-weight: 750;
+}
+
+.jiuyou-qualified {
+  color: var(--success);
+  font-weight: 700;
+}
+
+.jiuyou-qualification-zone {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.jiuyou-monthly-halves {
+  display: grid;
+  gap: 1.25rem;
+  margin-top: 1rem;
+}
+
+.jiuyou-monthly-half + .jiuyou-monthly-half {
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--border);
+}
+
+.jiuyou-monthly-half h3 {
+  margin: 0 0 0.65rem;
+  font-size: 1rem;
+}
+
+.jiuyou-monthly-table table { min-width: 700px; }
+.jiuyou-monthly-table th:nth-child(1) { width: 5.5rem; }
+.jiuyou-monthly-table th:nth-child(2) { width: 34%; }
+.jiuyou-monthly-table th:nth-child(3) { width: 7.5rem; }
+.jiuyou-monthly-table th:nth-child(4) { width: 11rem; }
+.jiuyou-monthly-table th:nth-child(5) { width: 10rem; }
+.jiuyou-monthly-table.is-elite table { min-width: 590px; }
+
+.jiuyou-prediction {
+  width: min(100%, 1200px);
+  min-width: 0;
+  margin: 1rem auto 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-prediction__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.jiuyou-prediction__heading .eyebrow { margin: 0 0 0.3rem; }
+
+.jiuyou-prediction__heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.jiuyou-prediction-status,
+.jiuyou-faction-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.9rem;
+  padding: 0.22rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--fg-secondary);
+  background: var(--bg-s2);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.jiuyou-prediction-status.is-open {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 48%, var(--border));
+  background: color-mix(in srgb, var(--success) 8%, var(--bg-s2));
+}
+
+.jiuyou-prediction-status.is-closed {
+  color: var(--fg-tertiary);
+}
+
+.jiuyou-prediction-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.9rem;
+}
+
+.jiuyou-prediction-option {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-s2);
+}
+
+.jiuyou-prediction-option.is-selected {
+  border-color: color-mix(in srgb, var(--success) 55%, var(--border));
+  background: color-mix(in srgb, var(--success) 9%, var(--bg-s2));
+}
+
+.jiuyou-prediction-option__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.jiuyou-prediction-option__header > div {
+  display: grid;
+  min-width: 0;
+  gap: 0.15rem;
+}
+
+.jiuyou-prediction-option__header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jiuyou-prediction-option__header span {
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+}
+
+.jiuyou-prediction-members {
+  display: grid;
+  gap: 0.38rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+.jiuyou-prediction-members__label {
+  color: var(--fg-tertiary);
+  font-size: 0.78rem;
+}
+
+.jiuyou-prediction-members__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.jiuyou-prediction-member,
+.jiuyou-alliance-faction {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: 0.18rem 0.46rem;
+  border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--border));
+  border-radius: 5px;
+  color: var(--fg-secondary);
+  background: color-mix(in srgb, var(--primary) 7%, var(--bg-s1));
+  font-size: 0.78rem;
+}
+
+.jiuyou-prediction-member .jiuyou-guild-link {
+  font-weight: 600;
+}
+
+.jiuyou-prediction-members__empty {
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+}
+
+.jiuyou-prediction-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+  padding: 0.85rem;
+  color: var(--fg-tertiary);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--bg-s2);
+}
+
+.jiuyou-prediction-state.is-error {
+  color: var(--danger);
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+}
+
+.jiuyou-neutral-factions {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+}
+
+.jiuyou-neutral-faction {
+  padding: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-s2);
+}
+
+.jiuyou-neutral-faction .jiuyou-prediction-members {
+  margin-top: 0.6rem;
+}
+
+.jiuyou-faction-chip.is-neutral {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-s2));
+}
+
+.jiuyou-alliance-with-faction {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.jiuyou-alliance-faction {
+  color: var(--primary-hover);
+}
+
+.jiuyou-alliance-faction.is-neutral {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-s1));
+}
+
+.jiuyou-prediction-clear {
+  margin-top: 0.75rem;
+}
+
+.jiuyou-discussion {
+  width: min(100%, 1200px);
+  min-width: 0;
+  margin: 1rem auto 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-discussion-heading,
+.jiuyou-reply-meta,
+.jiuyou-reply-composer > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.jiuyou-discussion-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.jiuyou-discussion-heading .eyebrow,
+.jiuyou-reply-meta,
+.jiuyou-topic-body,
+.jiuyou-reply p {
+  margin: 0;
+}
+
+.jiuyou-discussion-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.jiuyou-discussion-tabs button {
+  min-height: 2.3rem;
+  padding: 0.1rem 0;
+  color: var(--fg-tertiary);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font: inherit;
+  font-size: 0.87rem;
+  cursor: pointer;
+}
+
+.jiuyou-discussion-tabs button:hover,
+.jiuyou-discussion-tabs button:focus-visible,
+.jiuyou-discussion-tabs button.is-active {
+  color: var(--fg);
+  border-bottom-color: var(--primary);
+}
+
+.jiuyou-feed-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.9rem;
+  padding: 0.7rem 0 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.jiuyou-feed-composer textarea,
+.jiuyou-reply-composer textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 0.55rem 0.7rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: 0;
+  resize: vertical;
+  background: var(--bg-s2);
+  font: inherit;
+  line-height: 1.45;
+}
+
+.jiuyou-feed-composer textarea {
+  min-height: 2.55rem;
+  max-height: 8rem;
+}
+
+.jiuyou-feed-composer textarea:focus,
+.jiuyou-reply-composer textarea:focus {
+  border-color: color-mix(in srgb, var(--primary) 60%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 13%, transparent);
+}
+
+.jiuyou-reply-composer {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.jiuyou-discussion-publish {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.7rem;
+  color: #fff;
+  border-color: color-mix(in srgb, var(--success) 72%, var(--border));
+  background: color-mix(in srgb, var(--success) 78%, #17231d);
+}
+
+.jiuyou-discussion-publish:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--success) 90%, #17231d);
+}
+
+.jiuyou-discussion-state,
+.jiuyou-discussion-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.8rem;
+  padding: 0.85rem;
+  color: var(--fg-tertiary);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--bg-s2);
+}
+
+.jiuyou-discussion-error {
+  color: var(--danger);
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+}
+
+.jiuyou-discussion-list {
+  display: grid;
+  margin-top: 0.25rem;
+}
+
+.jiuyou-topic {
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.jiuyou-topic.is-deleted,
+.jiuyou-reply.is-deleted {
+  opacity: 0.68;
+}
+
+.jiuyou-topic-header {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.jiuyou-topic-author {
+  display: grid;
+  min-width: 0;
+  gap: 0.08rem;
+}
+
+.jiuyou-topic-author strong {
+  overflow: hidden;
+  color: var(--fg);
+  font-size: 0.88rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jiuyou-topic-author time,
+.jiuyou-reply-meta {
+  margin-top: 0.25rem;
+  color: var(--fg-tertiary);
+  font-size: 0.78rem;
+}
+
+.jiuyou-topic-body,
+.jiuyou-reply p {
+  margin-top: 0.7rem;
+  color: var(--fg-secondary);
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.jiuyou-topic-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-top: 0.8rem;
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+}
+
+.jiuyou-topic-like,
+.jiuyou-topic-reply-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  min-height: 1.9rem;
+  padding: 0.15rem 0;
+  color: var(--fg-tertiary);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.jiuyou-topic-like:hover:not(:disabled),
+.jiuyou-topic-like:focus-visible,
+.jiuyou-topic-like.is-liked,
+.jiuyou-topic-reply-toggle:hover,
+.jiuyou-topic-reply-toggle:focus-visible {
+  color: var(--primary);
+}
+
+.jiuyou-topic-reply-action {
+  margin-left: auto;
+  min-height: 1.9rem;
+  padding: 0.15rem 0;
+  color: var(--fg-tertiary);
+}
+
+.jiuyou-replies {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  padding-left: 0.85rem;
+  border-left: 2px solid color-mix(in srgb, var(--primary) 36%, var(--border));
+}
+
+.jiuyou-reply {
+  padding: 0.65rem 0.7rem;
+  border-radius: 6px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-reply-meta {
+  margin-top: 0;
+  flex-wrap: wrap;
+}
+
+.jiuyou-reply-meta time {
+  margin-right: auto;
+  white-space: nowrap;
+}
+
+.jiuyou-reply-floor {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  color: var(--accent);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.jiuyou-reply-floor svg { color: var(--gold); }
+
+.jiuyou-reply-action {
+  flex: 0 0 auto;
+  min-height: 1.85rem;
+  padding: 0.24rem 0.48rem;
+}
+
+.jiuyou-reply-children {
+  margin-top: 0.7rem;
+  margin-left: 0.3rem;
+  padding-left: 0.7rem;
+  border-left-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.jiuyou-discussion-delete {
+  width: 1.85rem;
+  height: 1.85rem;
+  color: var(--danger);
+  border-color: transparent;
+  background: transparent;
+}
+
+.jiuyou-discussion-delete:hover:not(:disabled),
+.jiuyou-discussion-delete:focus-visible {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-s1));
+}
+
+.jiuyou-reply-composer {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.jiuyou-reply-composer > div {
+  justify-content: flex-end;
+}
+
+.jiuyou-discussion-moderation {
+  margin-top: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-discussion-moderation > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.jiuyou-discussion-moderation > summary::-webkit-details-marker { display: none; }
+.jiuyou-discussion-moderation > summary > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 700;
+}
+.jiuyou-discussion-moderation > summary small { color: var(--fg-tertiary); }
+
+.jiuyou-discussion-moderation__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.jiuyou-discussion-moderation__table { margin: 0; }
+.jiuyou-discussion-moderation__table table { min-width: 960px; }
+.jiuyou-discussion-moderation__body { min-width: 17rem; }
+.jiuyou-discussion-moderation__body strong,
+.jiuyou-discussion-moderation__body span { display: block; }
+.jiuyou-discussion-moderation__body span {
+  margin-top: 0.2rem;
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-jiuyou-heading h2,
+.admin-jiuyou-heading p {
+  margin: 0;
+}
+
+.jiuyou-capture-form {
+  display: grid;
+  grid-template-columns: minmax(10rem, 0.75fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-capture-form label,
+.jiuyou-classification-row label,
+.jiuyou-group-toolbar label {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+}
+
+.jiuyou-capture-form input,
+.jiuyou-classification-row select,
+.jiuyou-group-toolbar select,
+.jiuyou-capture-form select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.72rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  background: var(--bg-s2);
+}
+
+/* From Uiverse.io by ahmedrizk101; pressed-state motion adapted to the project controls. */
+.jiuyou-capture-submit {
+  min-height: 2.75rem;
+  border-color: color-mix(in srgb, var(--success) 72%, var(--border));
+  background: color-mix(in srgb, var(--success) 78%, #17231d);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--success) 44%, #09120d);
+  transition: background 0.15s, box-shadow 0.15s, transform 0.15s, opacity 0.15s;
+}
+
+.jiuyou-capture-submit:hover {
+  background: color-mix(in srgb, var(--success) 88%, #17231d);
+}
+
+.jiuyou-capture-submit:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--success) 44%, #09120d);
+}
+
+.jiuyou-job-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.45rem 0.75rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+  border-radius: 8px;
+  background: var(--bg-s2);
+}
+
+.jiuyou-job-status.is-failed { border-left-color: var(--danger); }
+.jiuyou-job-status.is-success { border-left-color: var(--success); }
+.jiuyou-job-status.is-duplicate { border-left-color: var(--gold); }
+.jiuyou-job-status progress { grid-column: 1 / -1; width: 100%; }
+
+.jiuyou-capture-list {
+  display: grid;
+  gap: 1rem;
+}
+
+.jiuyou-capture-record {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-capture-record__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.jiuyou-capture-record__header strong,
+.jiuyou-capture-record__header small {
+  display: block;
+}
+
+.jiuyou-capture-record__header small {
+  margin-top: 0.25rem;
+  color: var(--fg-tertiary);
+}
+
+.jiuyou-review-state {
+  flex: 0 0 auto;
+  padding: 0.22rem 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 999px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  font-size: 0.78rem;
+}
+
+.jiuyou-review-state.is-confirmed {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 55%, var(--border));
+  background: color-mix(in srgb, var(--success) 9%, transparent);
+}
+
+.jiuyou-review-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.jiuyou-publish-button {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--border));
+  background: color-mix(in srgb, var(--accent) 74%, #17231d);
+}
+
+.jiuyou-revoke-button {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-s1));
+}
+
+.jiuyou-account-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  color: var(--danger);
+  background: var(--bg-s2);
+}
+
+.jiuyou-classification-row {
+  display: grid;
+  grid-template-columns: 9rem 9rem auto auto;
+  align-items: end;
+  gap: 0.65rem;
+  margin-top: 0.9rem;
+}
+
+.jiuyou-confirm-button {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--success) 68%, var(--border));
+  background: color-mix(in srgb, var(--success) 76%, #17231d);
+}
+
+.jiuyou-detection-note {
+  margin: 0.7rem 0 0;
+  color: var(--accent);
+  font-size: 0.82rem;
+}
+
+.jiuyou-group-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.jiuyou-group-toolbar label {
+  width: min(100%, 22rem);
+}
+
+.jiuyou-score-ready {
+  color: var(--success);
+  font-size: 0.84rem;
+}
+
+.jiuyou-faction-editor {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.jiuyou-faction-editor__header,
+.jiuyou-faction-editor__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.jiuyou-faction-editor__header h4,
+.jiuyou-faction-editor__header p {
+  margin: 0;
+}
+
+.jiuyou-faction-editor__header p { margin-top: 0.2rem; }
+
+.jiuyou-faction-editor__actions {
+  flex: 0 0 auto;
+  justify-content: flex-end;
+}
+
+.jiuyou-faction-list {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.jiuyou-faction-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 15rem) max-content max-content 2rem;
+  align-items: center;
+  justify-content: start;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.jiuyou-faction-row:last-child { border-bottom: 0; }
+
+.jiuyou-faction-row input,
+.jiuyou-faction-assignment select {
+  width: 100%;
+  min-height: 2.3rem;
+  padding: 0.4rem 0.55rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-s2);
+  font: inherit;
+}
+
+.jiuyou-faction-neutral {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 0.45rem;
+  color: var(--fg-secondary);
+  font-size: 0.86rem;
+  white-space: nowrap;
+}
+
+.jiuyou-faction-neutral input { accent-color: var(--accent); }
+
+.jiuyou-faction-count {
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.jiuyou-faction-assignment { min-width: 10rem; }
+
+.jiuyou-group-table {
+  margin-top: 0.75rem;
+}
+
+.jiuyou-group-table table {
+  table-layout: fixed;
+  min-width: 1040px;
+}
+
+.jiuyou-group-table th:nth-child(1) { width: 6.5rem; }
+.jiuyou-group-table th:nth-child(2) { width: 20%; }
+.jiuyou-group-table th:nth-child(3) { width: 9rem; }
+.jiuyou-group-table th:nth-child(4) { width: 15%; }
+.jiuyou-group-table th:nth-child(5),
+.jiuyou-group-table th:nth-child(6),
+.jiuyou-group-table th:nth-child(7),
+.jiuyou-group-table th:nth-child(8),
+.jiuyou-group-table th:nth-child(9),
+.jiuyou-group-table th:nth-child(10),
+.jiuyou-group-table th:nth-child(11) { width: 6.5rem; }
+
+@media (max-width: 980px) {
+  .jiuyou-capture-form { grid-template-columns: 1fr 1fr; }
+  .jiuyou-classification-row { grid-template-columns: 1fr 1fr; }
+}
+
+@media (max-width: 780px) {
+  .jiuyou-page { display: block; min-height: 0; }
+  .jiuyou-group-sidebar,
+  .jiuyou-page.is-sidebar-collapsed .jiuyou-group-sidebar {
+    position: static;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    padding: 0.75rem 1rem;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    box-shadow: none;
+  }
+  .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-header {
+    grid-template-columns: minmax(0, 1fr) 30px;
+    justify-items: stretch;
+  }
+  .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-brand {
+    grid-template-columns: 38px minmax(0, 1fr);
+    justify-items: stretch;
+  }
+  .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-copy { display: block; }
+  .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-toggle { margin-top: 0; }
+  .jiuyou-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .jiuyou-page-main { padding-top: 1.1rem; }
+}
+
+@media (max-width: 620px) {
+  .jiuyou-page-heading,
+  .jiuyou-group-heading { align-items: stretch; flex-direction: column; }
+  .jiuyou-heading-actions { justify-content: space-between; }
+  .jiuyou-group-actions { align-items: flex-start; flex-direction: column-reverse; }
+  .jiuyou-filters { grid-template-columns: 1fr; }
+  .jiuyou-public-table { overflow: visible; }
+  .jiuyou-public-table table,
+  .jiuyou-public-table tbody,
+  .jiuyou-public-table tr,
+  .jiuyou-public-table td { display: block; width: 100%; }
+  .jiuyou-public-table table,
+  .jiuyou-public-table.is-seed table,
+  .jiuyou-monthly-table table,
+  .jiuyou-monthly-table.is-elite table { min-width: 0; }
+  .jiuyou-public-table thead { display: none; }
+  .jiuyou-public-table tbody { display: grid; gap: 0.55rem; }
+  .jiuyou-public-table tr {
+    display: grid;
+    grid-template-columns: minmax(4.75rem, auto) minmax(0, 1fr);
+    gap: 0.35rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-s2);
+  }
+  .jiuyou-public-table td {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    gap: 0.75rem;
+    padding: 0;
+    border: 0;
+    text-align: right;
+  }
+  .jiuyou-public-table td::before {
+    content: attr(data-label);
+    color: var(--fg-tertiary);
+    text-align: left;
+  }
+  .jiuyou-capture-form,
+  .jiuyou-classification-row { grid-template-columns: 1fr; }
+  .jiuyou-group-toolbar,
+  .jiuyou-capture-record__header,
+  .jiuyou-faction-editor__header,
+  .jiuyou-faction-editor__actions,
+  .jiuyou-prediction__heading { align-items: stretch; flex-direction: column; }
+  .jiuyou-group-toolbar label { width: 100%; }
+  .jiuyou-review-state { align-self: flex-start; }
+  .jiuyou-review-actions { justify-content: flex-start; }
+  .jiuyou-account-error { align-items: stretch; flex-direction: column; }
+  .jiuyou-faction-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .jiuyou-faction-row > label:first-child { grid-column: 1 / -1; }
+  .jiuyou-faction-count { justify-self: end; }
+  .jiuyou-prediction-option { align-items: stretch; flex-direction: column; }
+  .jiuyou-prediction-option .btn { width: 100%; }
+  .jiuyou-prediction-state { align-items: stretch; flex-direction: column; }
+  .jiuyou-discussion { padding: 0.8rem; }
+  .jiuyou-discussion-heading,
+  .jiuyou-topic-header { align-items: flex-start; }
+  .jiuyou-feed-composer {
+    align-items: center;
+  }
+  .jiuyou-topic-footer { gap: 0.65rem; }
+  .jiuyou-discussion-moderation__toolbar { align-items: stretch; flex-direction: column; }
+  .jiuyou-discussion-moderation__toolbar .btn { align-self: flex-start; }
 }
 
 /* Final radius layer: consistent sizing plus continuous-corner geometry. */

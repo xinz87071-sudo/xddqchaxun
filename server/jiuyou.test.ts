@@ -1,0 +1,762 @@
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  applyJiuyouClassification,
+  applyJiuyouFactions,
+  buildJiuyouAccountOptions,
+  buildJiuyouPublicCapture,
+  buildJiuyouGroupLabels,
+  buildJiuyouPublicNavigation,
+  buildJiuyouPublicView,
+  buildJiuyouMonthlyBoard,
+  classifyJiuyouGameType,
+  classifyJiuyouGroupId,
+  confirmJiuyouCapture,
+  normalizeJiuyouCaptureStore,
+  publishJiuyouCapture,
+  revokeJiuyouPublication,
+  type JiuyouCapture,
+} from './jiuyou.ts'
+
+const viteSource = fs.readFileSync(fileURLToPath(new URL('../vite.config.ts', import.meta.url)), 'utf8')
+
+function captureFixture(): JiuyouCapture {
+  return {
+    id: 'capture-1',
+    eventMonth: '2026-08',
+    weekIndex: 2,
+    resultWeekIndex: 1,
+    createdAt: '2026-08-08T00:00:00Z',
+    reviewedAt: null,
+    status: 'pending_review',
+    zone: 1,
+    half: 'upper',
+    detectedZone: 1,
+    detectedHalf: 'upper',
+    primaryGameType: 2,
+    primaryGroupId: 100001,
+    hasSettledScores: true,
+    groups: [],
+  }
+}
+
+describe('jiuyou game type mapping', () => {
+  it('uses gameType only for activity type and groupId for zone/half', () => {
+    expect(classifyJiuyouGameType(1)).toEqual({ tier: 'elite', label: '精锐' })
+    expect(classifyJiuyouGameType(2)).toEqual({ tier: 'divine', label: '神威' })
+    expect(classifyJiuyouGameType(3)).toEqual({ tier: 'elite', label: '群英对决' })
+    expect(classifyJiuyouGameType(4)).toEqual({ tier: 'divine', label: '巅峰对决' })
+    expect(classifyJiuyouGameType(5)).toBeNull()
+    expect(classifyJiuyouGameType(0)).toBeNull()
+    expect(classifyJiuyouGroupId(100001)).toEqual({ zone: 1, half: 'upper' })
+    expect(classifyJiuyouGroupId(200099)).toEqual({ zone: 1, half: 'lower' })
+    expect(classifyJiuyouGroupId(300001)).toEqual({ zone: 2, half: 'upper' })
+    expect(classifyJiuyouGroupId(400001)).toEqual({ zone: 2, half: 'lower' })
+    expect(classifyJiuyouGroupId(1100001)).toEqual({ zone: 6, half: 'upper' })
+    expect(classifyJiuyouGroupId(99999)).toBeNull()
+  })
+
+  it('labels sorted groups independently inside each game type', () => {
+    const labels = buildJiuyouGroupLabels([
+      { gameType: 2, groupId: 100002 },
+      { gameType: 1, groupId: 100004 },
+      { gameType: 2, groupId: 100001 },
+      { gameType: 1, groupId: 100003 },
+      { gameType: 3, groupId: 100001 },
+      { gameType: 4, groupId: 100001 },
+      { gameType: 2, groupId: 300001 },
+    ])
+    expect(labels.get('2:100001')).toBe('神威A')
+    expect(labels.get('2:100002')).toBe('神威B')
+    expect(labels.get('1:100003')).toBe('精锐A')
+    expect(labels.get('1:100004')).toBe('精锐B')
+    expect(labels.get('3:100001')).toBe('群英对决A')
+    expect(labels.get('4:100001')).toBe('巅峰对决')
+    expect(labels.get('2:300001')).toBe('神威A')
+  })
+})
+
+describe('jiuyou review transitions', () => {
+  it('migrates legacy automatic zone/half values from the primary groupId', () => {
+    const legacy = {
+      ...captureFixture(),
+      zone: 1,
+      half: 'upper' as const,
+      detectedZone: 1,
+      detectedHalf: 'upper' as const,
+      primaryGameType: 2,
+      primaryGroupId: 300001,
+    }
+    const migrated = normalizeJiuyouCaptureStore({ captures: [legacy] }).captures[0]
+    expect(migrated).toMatchObject({ zone: 2, half: 'upper', detectedZone: 2, detectedHalf: 'upper' })
+  })
+
+  it('keeps an explicit manual zone/half override while refreshing auto detection', () => {
+    const manual = {
+      ...captureFixture(),
+      zone: 9,
+      half: 'lower' as const,
+      detectedZone: 1,
+      detectedHalf: 'upper' as const,
+      primaryGameType: 2,
+      primaryGroupId: 300001,
+    }
+    const normalized = normalizeJiuyouCaptureStore({ captures: [manual] }).captures[0]
+    expect(normalized).toMatchObject({ zone: 9, half: 'lower', detectedZone: 2, detectedHalf: 'upper' })
+  })
+
+  it('returns a capture to pending review after a manual classification change', () => {
+    const changed = applyJiuyouClassification(
+      { ...captureFixture(), status: 'confirmed', reviewedAt: '2026-08-05T01:00:00Z' },
+      { zone: 2, half: 'lower' },
+    )
+    expect(changed.zone).toBe(2)
+    expect(changed.half).toBe('lower')
+    expect(changed.status).toBe('pending_review')
+    expect(changed.reviewedAt).toBeNull()
+  })
+
+  it('marks a reviewed capture as confirmed', () => {
+    const confirmed = confirmJiuyouCapture(captureFixture(), '2026-08-05T02:00:00Z')
+    expect(confirmed.status).toBe('confirmed')
+    expect(confirmed.reviewedAt).toBe('2026-08-05T02:00:00Z')
+  })
+
+  it('publishes only an already-confirmed capture', () => {
+    expect(() => publishJiuyouCapture(captureFixture(), '2026-08-05T03:00:00Z')).toThrow('必须先完成审核')
+    const confirmed = publishJiuyouCapture(
+      { ...captureFixture(), status: 'confirmed' },
+      '2026-08-05T03:00:00Z',
+    )
+    expect(confirmed.publishedAt).toBe('2026-08-05T03:00:00Z')
+  })
+
+  it('supports several exclusive factions and returns faction edits to review', () => {
+    const capture = {
+      ...captureFixture(),
+      status: 'confirmed' as const,
+      publishedAt: '2026-08-07T00:00:00Z',
+      groups: [{
+        gameType: 2,
+        groupId: 100001,
+        groupLabel: '神威A',
+        tier: 'divine' as const,
+        alliances: [
+          { seedRank: 1, unionId: 'u-1', name: '妖盟1', leaderName: '盟主1', power: '1', score: null, overallRank: null },
+          { seedRank: 2, unionId: 'u-2', name: '妖盟2', leaderName: '盟主2', power: '2', score: null, overallRank: null },
+          { seedRank: 3, unionId: 'u-3', name: '妖盟3', leaderName: '盟主3', power: '3', score: null, overallRank: null },
+        ],
+      }],
+    }
+    const updated = applyJiuyouFactions(capture, {
+      gameType: 2,
+      groupId: 100001,
+      factions: [
+        { label: '青龙阵营', unionIds: ['u-1', 'u-2'] },
+        { label: '中立观察', unionIds: ['u-3'], neutral: true },
+      ],
+    })
+
+    expect(updated.groups[0].factions).toEqual([
+      { label: '青龙阵营', unionIds: ['u-1', 'u-2'], neutral: false },
+      { label: '中立观察', unionIds: ['u-3'], neutral: true },
+    ])
+    expect(updated).toMatchObject({ status: 'pending_review', reviewedAt: null, publishedAt: null })
+    expect(() => applyJiuyouFactions(capture, {
+      gameType: 2,
+      groupId: 100001,
+      factions: [{ label: '重复归属', unionIds: ['u-1'] }, { label: '另一阵营', unionIds: ['u-1'] }],
+    })).toThrow('只能归属一个阵营')
+    expect(() => applyJiuyouFactions(capture, {
+      gameType: 2,
+      groupId: 100001,
+      factions: [
+        { label: '中立一', unionIds: ['u-1'], neutral: true },
+        { label: '中立二', unionIds: ['u-2'], neutral: true },
+      ],
+    })).toThrow('只能设置一个中立阵营')
+  })
+})
+
+describe('jiuyou result projection', () => {
+  function divineGroup(): JiuyouCapture['groups'][number] {
+    return {
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: Array.from({ length: 12 }, (_, index) => ({
+        seedRank: index + 1,
+        unionId: `u-${index + 1}`,
+        name: `妖盟${index + 1}`,
+        leaderName: `盟主${index + 1}`,
+        power: String(index + 1),
+        score: null,
+        overallRank: null,
+      })),
+    }
+  }
+
+  it('projects faction labels without exposing alliance identifiers', () => {
+    const capture = {
+      ...captureFixture(),
+      status: 'confirmed' as const,
+      publishedAt: '2026-08-07T00:00:00Z',
+      groups: [{
+        ...divineGroup(),
+        factions: [
+          { label: '青龙阵营', unionIds: ['u-1', 'u-2'], neutral: false },
+          { label: '中立观察', unionIds: ['u-3'], neutral: true },
+        ],
+      }],
+    }
+    const projected = buildJiuyouPublicCapture([capture], { eventMonth: '2026-08', weekIndex: 2 })
+
+    expect(projected?.groups[0].factions).toEqual([
+      { label: '青龙阵营', allianceCount: 2, neutral: false },
+      { label: '中立观察', allianceCount: 1, neutral: true },
+    ])
+    expect(projected?.groups[0].alliances[0]).toMatchObject({
+      name: '妖盟1', factionLabel: '青龙阵营', factionNeutral: false,
+    })
+    expect(projected?.groups[0].alliances[2]).toMatchObject({
+      name: '妖盟3', factionLabel: '中立观察', factionNeutral: true,
+    })
+    expect(JSON.stringify(projected)).not.toContain('unionId')
+    expect(JSON.stringify(projected)).not.toContain('u-1')
+  })
+
+  it('deep-normalizes legacy captures and keeps decimal power as a string', () => {
+    const store = normalizeJiuyouCaptureStore({
+      version: 1,
+      captures: [{
+        id: 'legacy',
+        eventMonth: '2026-08',
+        weekIndex: '2',
+        zone: 9,
+        half: 'upper',
+        primaryGameType: 7,
+        groups: [{
+          gameType: 2,
+          groupId: 100001,
+          groupLabel: '神威A',
+          tier: 'divine',
+          alliances: [{
+            unionId: 'u-1',
+            seedRank: '1',
+            power: '00042',
+            finalRank: '2',
+            weeklyPoints: 12,
+          }],
+        }],
+      }],
+    })
+    const alliance = store.captures[0].groups[0].alliances[0]
+    expect(store.captures[0].weekIndex).toBe(2)
+    expect(store.captures[0]).toMatchObject({ detectedZone: 1, detectedHalf: 'upper' })
+    expect(alliance.power).toBe('42')
+    expect(alliance.finalRank).toBe(2)
+    expect(alliance.weeklyPoints).toBe(11)
+  })
+
+  it('corrects legacy week numbers from the China-time capture date', () => {
+    const store = normalizeJiuyouCaptureStore({
+      version: 1,
+      captures: [{
+        ...captureFixture(),
+        weekIndex: 2,
+        createdAt: '2026-08-05T12:00:00Z',
+      }],
+    })
+    expect(store.captures[0].weekIndex).toBe(1)
+  })
+
+  it('strictly infers first-week group results from unique 1-12 scores', () => {
+    const group = divineGroup()
+    group.tier = 'elite'
+    group.gameType = 1
+    group.groupLabel = '精锐A'
+    group.alliances = group.alliances.map((alliance, index) => ({
+      ...alliance,
+      score: index + 1,
+    }))
+    const store = normalizeJiuyouCaptureStore({
+      version: 1,
+      captures: [{
+        ...captureFixture(),
+        weekIndex: 2,
+        resultWeekIndex: 1,
+        createdAt: '2026-08-05T12:00:00Z',
+        groups: [group],
+      }],
+    })
+    expect(store.captures[0].weekIndex).toBe(1)
+    expect(store.captures[0].groups[0].alliances[0]).toMatchObject({ weeklyPoints: 1, finalRank: 12 })
+    expect(store.captures[0].groups[0].alliances[11]).toMatchObject({ weeklyPoints: 12, finalRank: 1 })
+  })
+
+  it('ranks both tiers by latest cumulative score, breaking ties by decimal power', () => {
+    const makeCapture = (id: string, weekIndex: number, half: 'upper' | 'lower'): JiuyouCapture => {
+      const makeGroup = (tier: 'divine' | 'elite') => ({
+        ...divineGroup(),
+        gameType: tier === 'divine' ? 2 : 1,
+        groupId: tier === 'divine' ? 100001 : 100003,
+        groupLabel: tier === 'divine' ? '神威A' : '精锐A',
+        tier,
+        alliances: divineGroup().alliances.map((alliance, index) => ({
+          ...alliance,
+          unionId: `${half}-${tier}-${index + 1}`,
+          name: `${tier}-${index + 1}`,
+          score: 12 - index,
+          power: String(100 + index),
+        })),
+      })
+      return {
+        ...captureFixture(),
+        id,
+        weekIndex,
+        half,
+        createdAt: `2026-08-${String(1 + 7 * (weekIndex - 1)).padStart(2, '0')}T00:00:00Z`,
+        status: 'confirmed',
+        publishedAt: `2026-08-0${weekIndex}T01:00:00Z`,
+        groups: [makeGroup('divine'), makeGroup('elite')],
+      }
+    }
+    const firstUpper = makeCapture('upper-1', 1, 'upper')
+    const secondUpper = makeCapture('upper-2', 2, 'upper')
+    secondUpper.resultWeekIndex = 2
+    firstUpper.groups[1].alliances[11].unionId = 'promoted-away'
+    firstUpper.groups[1].alliances[11].name = '已晋级旧精锐'
+    secondUpper.groups[1].alliances[11].unionId = 'new-elite'
+    secondUpper.groups[1].alliances[11].name = '新精锐'
+    for (const group of secondUpper.groups) {
+      group.alliances[0].score = 20
+      group.alliances[0].power = '900719925474099300000'
+      group.alliances[1].score = 20
+      group.alliances[1].power = '900719925474099400000'
+    }
+    const lower = makeCapture('lower-1', 1, 'lower')
+    const board = buildJiuyouMonthlyBoard([firstUpper, secondUpper, lower])
+    expect(board.eventMonth).toBe('2026-08')
+    const upperDivine = board.rows.find((row) => row.half === 'upper' && row.tier === 'divine')
+    const upperElite = board.rows.find((row) => row.half === 'upper' && row.tier === 'elite')
+    expect(upperDivine?.alliances[0]).toMatchObject({
+      name: 'divine-2', monthlyPoints: 20, monthlyRank: 1, qualificationZone: true, qualified: false,
+    })
+    expect(upperElite?.alliances[0]).toMatchObject({
+      name: 'elite-2', monthlyPoints: 20, monthlyRank: 1, qualificationZone: true, qualified: true,
+    })
+    expect(upperElite?.alliances).toHaveLength(12)
+    expect(upperElite?.alliances.some((alliance) => alliance.name === '已晋级旧精锐')).toBe(false)
+    expect(upperElite?.alliances.filter((alliance) => alliance.qualified)).toHaveLength(12)
+    expect(upperDivine?.alliances.filter((alliance) => alliance.qualificationZone)).toHaveLength(6)
+    expect(upperDivine?.alliances.filter((alliance) => alliance.qualified)).toHaveLength(0)
+    expect(board.rows.find((row) => row.half === 'lower' && row.tier === 'divine')
+      ?.alliances.filter((alliance) => alliance.qualificationZone))
+      .toHaveLength(6)
+    const finalUpper = makeCapture('upper-4', 4, 'upper')
+    finalUpper.resultWeekIndex = 4
+    const finalBoard = buildJiuyouMonthlyBoard([firstUpper, secondUpper, finalUpper])
+    expect(finalBoard.rows.find((row) => row.half === 'upper' && row.tier === 'divine')
+      ?.alliances.filter((alliance) => alliance.qualified)).toHaveLength(6)
+    expect(JSON.stringify(board)).not.toMatch(/unionId|gameType|groupId|captureId/)
+  })
+})
+
+describe('jiuyou public projection', () => {
+  it('publishes only the latest confirmed period and strips protocol identifiers', () => {
+    const older = captureFixture()
+    older.id = 'older'
+    older.eventMonth = '2026-07'
+    older.status = 'confirmed'
+    older.groups = [{
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: [{
+        seedRank: 1,
+        unionId: 'secret-old',
+        name: '旧妖盟',
+        leaderName: '旧盟主',
+        power: '10',
+        score: 12,
+        overallRank: 1,
+      }],
+    }]
+    const latest = captureFixture()
+    latest.id = 'latest'
+    latest.status = 'confirmed'
+    latest.createdAt = '2026-08-05T02:00:00Z'
+    latest.groups = [{
+      gameType: 2,
+      groupId: 100002,
+      groupLabel: '神威B',
+      tier: 'divine',
+      alliances: [{
+        seedRank: 2,
+        unionId: 'secret-new',
+        name: '新妖盟',
+        leaderName: '新盟主',
+        power: '00042',
+        score: 11,
+        overallRank: 2,
+      }],
+    }]
+
+    const view = buildJiuyouPublicView([older, latest])
+    expect(view).toEqual({
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      rows: [{
+        zone: 1,
+        half: 'upper',
+        groups: [{
+          label: '神威B',
+          tier: 'divine',
+          alliances: [{
+            seedRank: 2,
+            name: '新妖盟',
+            leaderName: '新盟主',
+            power: '42',
+            score: 11,
+            overallRank: 2,
+          }],
+        }],
+      }],
+    })
+    const serialized = JSON.stringify(view)
+    expect(serialized).not.toMatch(/gameType|groupId|captureId|primaryGameType|primaryGroupId|detectedZone|detectedHalf|unionId|secret-/)
+  })
+
+  it('filters the latest public rows by zone, half, and visible group label', () => {
+    const upper = captureFixture()
+    upper.status = 'confirmed'
+    upper.groups = [{
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: [],
+    }]
+    const lower = {
+      ...upper,
+      id: 'lower',
+      zone: 2,
+      half: 'lower' as const,
+      groups: [{
+        gameType: 4,
+        groupId: 100003,
+        groupLabel: '神威A',
+        tier: 'divine' as const,
+        alliances: [],
+      }],
+    }
+    expect(buildJiuyouPublicView([upper, lower], { zone: 2, half: 'lower', group: '神威A' }).rows)
+      .toHaveLength(1)
+    expect(buildJiuyouPublicView([upper, lower], { group: '不存在' }).rows).toEqual([])
+  })
+
+  it('requires publication before returning the client DTO', () => {
+    const capture = captureFixture()
+    capture.status = 'confirmed'
+    capture.publishedAt = '2026-08-05T03:00:00Z'
+    capture.groups = [{
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: [],
+    }]
+    expect(buildJiuyouPublicCapture([capture])).toEqual({
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      publishedAt: '2026-08-05T03:00:00Z',
+      zone: 1,
+      half: 'upper',
+      groups: [{ key: '神威A', label: '神威A', tier: 'divine', alliances: [] }],
+    })
+    capture.publishedAt = null
+    expect(buildJiuyouPublicCapture([capture])).toBeNull()
+  })
+
+  it('adds settlement fields and a resolved guild path without leaking unionId', () => {
+    const capture = captureFixture()
+    capture.status = 'confirmed'
+    capture.publishedAt = '2026-08-05T03:00:00Z'
+    const group = {
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine' as const,
+      alliances: Array.from({ length: 12 }, (_, index) => ({
+        seedRank: index + 1,
+        unionId: `u-${index + 1}`,
+        name: `妖盟${index + 1}`,
+        leaderName: `盟主${index + 1}`,
+        power: '00042',
+        score: 12 - index,
+        overallRank: null,
+        finalRank: index + 1,
+        weeklyPoints: 12 - index,
+      })),
+    }
+    const eliteGroup = {
+      ...group,
+      gameType: 1,
+      groupId: 100003,
+      groupLabel: '精锐A',
+      tier: 'elite' as const,
+      alliances: group.alliances.map((alliance, index) => ({
+        ...alliance,
+        unionId: `e-${index + 1}`,
+      })),
+    }
+    capture.groups = [group, eliteGroup]
+    const result = buildJiuyouPublicCapture([capture], {}, {
+      guildPathResolver: (unionId) => `/guild/cross/1/${unionId}`,
+    })
+    expect(result?.groups.find((item) => item.label === '神威A')).toMatchObject({ settled: true })
+    expect(result?.groups.find((item) => item.label === '精锐A'))
+      .toMatchObject({ tier: 'elite', settled: true })
+    expect(result?.groups.find((item) => item.label === '神威A')?.alliances[0]).toMatchObject({
+      finalRank: 1,
+      weeklyPoints: 12,
+      monthlyPoints: 12,
+      monthlyRank: 1,
+      qualificationZone: true,
+      qualified: false,
+      guildPath: '/guild/cross/1/u-1',
+    })
+    expect(JSON.stringify(result)).not.toMatch(/unionId|gameType|groupId/)
+  })
+
+  it('builds navigation only from published zone and half captures', () => {
+    const upper = captureFixture()
+    upper.status = 'confirmed'
+    upper.publishedAt = '2026-08-05T03:00:00Z'
+    upper.groups = [{
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: [],
+    }]
+    const lower = {
+      ...upper,
+      id: 'capture-2',
+      zone: 3,
+      half: 'lower' as const,
+      groups: [{
+        gameType: 11,
+        groupId: 300001,
+        groupLabel: '精锐A',
+        tier: 'elite' as const,
+        alliances: [],
+      }],
+    }
+    const unpublished = { ...upper, id: 'capture-3', zone: 12, publishedAt: null }
+
+    expect(buildJiuyouPublicNavigation([upper, lower, unpublished])).toEqual({
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      periods: [{ eventMonth: '2026-08', weeks: [2] }],
+      rows: [
+        { zone: 1, half: 'upper', groups: [{ key: '神威A', label: '神威A', tier: 'divine' }] },
+        { zone: 3, half: 'lower', groups: [{ key: '精锐A', label: '精锐A', tier: 'elite' }] },
+      ],
+    })
+  })
+
+  it('lists published months and weeks while selecting an exact public period', () => {
+    const augustWeekOne = captureFixture()
+    augustWeekOne.id = 'august-week-one'
+    augustWeekOne.status = 'confirmed'
+    augustWeekOne.publishedAt = '2026-08-01T03:00:00Z'
+    augustWeekOne.weekIndex = 1
+    augustWeekOne.groups = [{
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威A',
+      tier: 'divine',
+      alliances: [],
+    }]
+
+    const augustWeekTwo = captureFixture()
+    augustWeekTwo.id = 'august-week-two'
+    augustWeekTwo.status = 'confirmed'
+    augustWeekTwo.publishedAt = '2026-08-08T03:00:00Z'
+    augustWeekTwo.weekIndex = 2
+    augustWeekTwo.groups = [{
+      gameType: 2,
+      groupId: 100002,
+      groupLabel: '神威B',
+      tier: 'divine',
+      alliances: [],
+    }]
+
+    const july = captureFixture()
+    july.id = 'july-week-four'
+    july.status = 'confirmed'
+    july.publishedAt = '2026-07-25T03:00:00Z'
+    july.eventMonth = '2026-07'
+    july.weekIndex = 4
+    july.groups = [{
+      gameType: 2,
+      groupId: 100004,
+      groupLabel: '神威D',
+      tier: 'divine',
+      alliances: [],
+    }]
+
+    const unpublished = captureFixture()
+    unpublished.id = 'unpublished-week-three'
+    unpublished.status = 'confirmed'
+    unpublished.publishedAt = null
+    unpublished.weekIndex = 3
+
+    const captures = [augustWeekOne, augustWeekTwo, july, unpublished]
+    expect(buildJiuyouPublicNavigation(captures, {
+      eventMonth: '2026-08',
+      weekIndex: 1,
+    })).toEqual({
+      eventMonth: '2026-08',
+      weekIndex: 1,
+      periods: [
+        { eventMonth: '2026-08', weeks: [1, 2] },
+        { eventMonth: '2026-07', weeks: [4] },
+      ],
+      rows: [{
+        zone: 1,
+        half: 'upper',
+        groups: [{ key: '神威A', label: '神威A', tier: 'divine' }],
+      }],
+    })
+    expect(buildJiuyouPublicCapture(captures, {
+      eventMonth: '2026-08',
+      weekIndex: 1,
+    })).toMatchObject({ eventMonth: '2026-08', weekIndex: 1 })
+  })
+
+  it('revokes publication without discarding the reviewed capture', () => {
+    const capture = captureFixture()
+    capture.status = 'confirmed'
+    capture.publishedAt = '2026-08-05T03:00:00Z'
+    expect(revokeJiuyouPublication(capture)).toMatchObject({
+      status: 'confirmed',
+      publishedAt: null,
+    })
+    expect(() => revokeJiuyouPublication({ ...capture, publishedAt: null })).toThrow('当前未发布')
+  })
+})
+
+describe('jiuyou account selector projection', () => {
+  it('masks credentials, marks duplicate or incomplete rows, and sorts stably', () => {
+    const rows = buildJiuyouAccountOptions([
+      {
+        accountId: 'acct-b',
+        regionId: 2,
+        crossServerName: '跨服二',
+        serverRange: '200001-200099',
+        account: 'player-b',
+        password: 'pw-b',
+      },
+      {
+        accountId: 'acct-a',
+        regionId: 1,
+        crossServerName: '跨服一',
+        serverRange: '100001-100099',
+        account: 'player-a',
+        password: 'pw-a',
+      },
+      {
+        accountId: 'acct-a',
+        regionId: 1,
+        crossServerName: '跨服一',
+        serverRange: '100001-100099',
+        account: 'player-a-copy',
+        password: 'pw-copy',
+      },
+      {
+        accountId: 'acct-missing',
+        regionId: 1,
+        account: 'player-missing',
+        password: '',
+      },
+    ], [], [
+      { id: 1, name: '一', display_name: '跨服一', bid: 100001, eid: 100099 },
+      { id: 2, name: '二', display_name: '跨服二', bid: 200001, eid: 200099 },
+    ])
+    expect(rows.map((row) => row.accountId)).toEqual(['acct-a', 'acct-missing', 'acct-b'])
+    expect(rows[0]).toMatchObject({ ready: false, status: 'duplicate_config', maskedAccount: 'pl****-a' })
+    expect(rows[1]).toMatchObject({ ready: false, status: 'missing_password' })
+    expect(rows[2]).toMatchObject({ ready: true, status: 'ready', maskedAccount: 'pl****-b' })
+    const serialized = JSON.stringify(rows)
+    expect(serialized).not.toContain('pw-a')
+    expect(serialized).not.toContain('player-a')
+  })
+
+  it('marks accounts already used for Jiuyou capture without exposing credentials', () => {
+    const rows = buildJiuyouAccountOptions([
+      {
+        accountId: 'acct-used',
+        regionId: 1,
+        serverRange: '100001-100099',
+        account: 'player-used',
+        password: 'secret-used',
+      },
+      {
+        accountId: 'acct-new',
+        regionId: 1,
+        serverRange: '100001-100099',
+        account: 'player-new',
+        password: 'secret-new',
+      },
+    ], [], [{ id: 1, name: '一', bid: 100001, eid: 100099 }], [
+      { accountId: 'acct-used', createdAt: '2026-08-05T01:00:00Z' },
+      { accountId: 'acct-used', createdAt: '2026-08-06T01:00:00Z' },
+    ])
+    expect(rows.find((row) => row.accountId === 'acct-used')).toMatchObject({
+      captureCount: 2,
+      lastCaptureAt: '2026-08-06T01:00:00Z',
+    })
+    expect(rows.find((row) => row.accountId === 'acct-new')).toMatchObject({
+      captureCount: 0,
+      lastCaptureAt: null,
+    })
+    expect(JSON.stringify(rows)).not.toContain('secret-used')
+  })
+})
+
+describe('jiuyou capture start guard', () => {
+  it('reserves the Jiuyou login slot before asynchronous credential persistence', () => {
+    expect(viteSource).toContain('let jiuyouStartPending = false')
+    expect(viteSource).toContain('reserveJiuyouStart()')
+    expect(viteSource).toContain('activeJiuyouJobId || jiuyouStartPending')
+    expect(viteSource).toContain('if (reserved) jiuyouStartPending = false')
+  })
+
+  it('exposes premium public data and an accountId-only admin start path', () => {
+    expect(viteSource).toContain("pathname === '/local-data/jiuyou'")
+    expect(viteSource).toContain('if (!premiumAllowed)')
+    expect(viteSource).toContain('const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)')
+    expect(viteSource).toContain("url.searchParams.get('eventMonth')")
+    expect(viteSource).toContain("url.searchParams.get('weekIndex')")
+    expect(viteSource).toContain("pathname === '/local-admin/jiuyou/accounts'")
+    expect(viteSource).toContain('saveJiuyouCredentialByAccountId(accountIdText)')
+    expect(viteSource).toContain('startJiuyouCaptureJob(selected.accountId || selected.account.id)')
+    expect(viteSource).toContain('publishJiuyouCapture(current, new Date().toISOString())')
+    expect(viteSource).toContain('buildJiuyouMonthlyBoard(')
+    expect(viteSource).toContain('createJiuyouGuildPathResolver(regions)')
+    expect(viteSource).toContain("pathname === '/local-data/jiuyou/discussions'")
+    expect(viteSource).toContain("pathname === '/local-data/jiuyou/discussions/topics'")
+    expect(viteSource).toContain('assertPublishedJiuyouDiscussionScope(store, scope)')
+    expect(viteSource).toContain("'jiuyou-discussion-topic', 4, 10 * 60_000")
+    expect(viteSource).toContain("pathname === '/local-admin/jiuyou/discussions'")
+    expect(viteSource).toContain('startJiuyouSettlementJob(captureId, accountId)')
+    expect(viteSource).toContain('backupJiuyouCaptureStoreForSettlement()')
+    expect(viteSource).toContain("type: 'jiuyou-settlement'")
+    expect(viteSource).toContain('admin_jiuyou_settlement_started')
+  })
+})

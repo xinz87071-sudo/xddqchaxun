@@ -147,7 +147,7 @@ export function RankingsPage() {
   }
 
   const rows = data?.board === board ? data.rows : []
-  const limited = data?.board === board && data.limited
+  const showGuestAccessNote = !authLoading && !premiumAllowed
   const visibleRankingTabs = premiumAllowed ? RANKING_TABS : RANKING_TABS.slice(0, 1)
   const allianceTagOptions = data?.allianceTags || []
   const selectedAllianceTagLabel = allianceTag === ALL_ALLIANCE_TAGS
@@ -176,7 +176,7 @@ export function RankingsPage() {
   return (
     <div className="rankings-page">
       <h1 className="page-title">排行榜</h1>
-      {limited && (
+      {showGuestAccessNote && (
         <div className="ranking-access-note">
           非会员可查看妖盟战力榜前 10 名。
           {!user && <Link to="/login">登录</Link>}
@@ -375,21 +375,38 @@ export function RankingsPage() {
         </div>
       )}
 
-      {loading ? (
-        <div className="card ranking-state">加载中…</div>
-      ) : !error ? (
-        <div className="card ranking-list">
-          {rows.map((row, index) => (
-            <RankingRow
-              key={`${row.board}-${row.regionId}-${row.unionId}-${'playerId' in row ? row.playerId : ''}`}
-              index={index}
-              row={row}
-            />
-          ))}
-          {!rows.length && <div className="ranking-state">暂无排行数据</div>}
+      {!error && (
+        <div className="card ranking-list" aria-busy={loading}>
+          {loading ? <RankingLoadingRows /> : (
+            <>
+              {rows.map((row, index) => (
+                <RankingRow
+                  key={`${row.board}-${row.regionId}-${row.unionId}-${'playerId' in row ? row.playerId : ''}`}
+                  index={index}
+                  row={row}
+                />
+              ))}
+              {!rows.length && <div className="ranking-state">暂无排行数据</div>}
+            </>
+          )}
         </div>
-      ) : null}
+      )}
     </div>
+  )
+}
+
+function RankingLoadingRows() {
+  return (
+    <>
+      <span className="sr-only">排行榜加载中</span>
+      {Array.from({ length: 10 }, (_, index) => (
+        <div className="list-row ranking-row-skeleton" aria-hidden="true" key={index}>
+          <span className="ranking-row-skeleton__rank" />
+          <span className="ranking-row-skeleton__identity" />
+          <span className="ranking-row-skeleton__value" />
+        </div>
+      ))}
+    </>
   )
 }
 

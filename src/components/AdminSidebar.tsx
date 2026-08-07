@@ -6,11 +6,12 @@ import {
   DatabaseZap,
   RefreshCw,
   Settings2,
+  Swords,
   Tags,
   UsersRound,
   Waypoints,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const STORAGE_KEY = 'wendingtai:admin-sidebar-collapsed-v1'
 
@@ -22,6 +23,7 @@ const items = [
   { id: 'admin-resources', label: '妖盟与账号', detail: '采集资源配置', icon: Waypoints },
   { id: 'admin-daily-updates', label: '更新概览', detail: '今日数据进度', icon: RefreshCw },
   { id: 'admin-collection', label: '采集任务', detail: '全量与评级更新', icon: DatabaseZap },
+  { id: 'admin-jiuyou', label: '九幽管理', detail: '分组采集与审核', icon: Swords },
 ] as const
 
 export type AdminSectionId = typeof items[number]['id']
@@ -38,6 +40,21 @@ function initialCollapsed() {
 
 export function AdminSidebar({ activeSection, onSelect }: AdminSidebarProps) {
   const [collapsed, setCollapsed] = useState(initialCollapsed)
+  const navRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    const nav = navRef.current
+    if (!nav || nav.scrollWidth <= nav.clientWidth) return
+
+    const activeItem = nav.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!activeItem) return
+
+    activeItem.scrollIntoView({
+      behavior: 'auto',
+      block: 'nearest',
+      inline: 'center',
+    })
+  }, [activeSection])
 
   function toggleCollapsed() {
     setCollapsed((current) => {
@@ -67,7 +84,7 @@ export function AdminSidebar({ activeSection, onSelect }: AdminSidebarProps) {
       </div>
 
       <span className="admin-sidebar-label">管理功能</span>
-      <nav className="admin-sidebar-nav">
+      <nav ref={navRef} className="admin-sidebar-nav">
         {items.map(({ id, label, detail, icon: Icon }) => (
           <button
             type="button"

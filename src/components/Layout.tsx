@@ -9,6 +9,7 @@ import { BrandLockup } from './Logo'
 import { MembershipDialog } from './MembershipDialog'
 import { getMainClassName } from './layoutClassName'
 import { markMembershipIntroSeen, shouldShowMembershipIntro } from './membershipIntro'
+import { preloadIdleRoutes, preloadRoute } from '../routePreload'
 
 export function Layout({ children }: { children: ReactNode }) {
   const { user, logout, loading } = useAuth()
@@ -29,6 +30,19 @@ export function Layout({ children }: { children: ReactNode }) {
     setMembershipOpen(true)
   }, [loading, user])
 
+  useEffect(() => {
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (idleWindow.requestIdleCallback) {
+      const idleId = idleWindow.requestIdleCallback(() => preloadIdleRoutes(premiumAllowed), { timeout: 1_500 })
+      return () => idleWindow.cancelIdleCallback?.(idleId)
+    }
+    const timeoutId = window.setTimeout(() => preloadIdleRoutes(premiumAllowed), 1_500)
+    return () => window.clearTimeout(timeoutId)
+  }, [premiumAllowed])
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -39,7 +53,12 @@ export function Layout({ children }: { children: ReactNode }) {
           <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : undefined)}>
             首页
           </NavLink>
-          <NavLink to="/rankings" className={({ isActive }) => (isActive ? 'active' : undefined)}>
+          <NavLink
+            to="/rankings"
+            className={({ isActive }) => (isActive ? 'active' : undefined)}
+            onMouseEnter={() => preloadRoute('/rankings')}
+            onFocus={() => preloadRoute('/rankings')}
+          >
             排行榜
           </NavLink>
           {premiumAllowed && (
@@ -47,10 +66,25 @@ export function Layout({ children }: { children: ReactNode }) {
               <NavLink
                 to="/cross-servers"
                 className={({ isActive }) => (isActive ? 'active' : undefined)}
+                onMouseEnter={() => preloadRoute('/cross-servers')}
+                onFocus={() => preloadRoute('/cross-servers')}
               >
                 跨服
               </NavLink>
-              <NavLink to="/search" className={({ isActive }) => (isActive ? 'active' : undefined)}>
+              <NavLink
+                to="/jiuyou"
+                className={({ isActive }) => (isActive ? 'active' : undefined)}
+                onMouseEnter={() => preloadRoute('/jiuyou')}
+                onFocus={() => preloadRoute('/jiuyou')}
+              >
+                九幽
+              </NavLink>
+              <NavLink
+                to="/search"
+                className={({ isActive }) => (isActive ? 'active' : undefined)}
+                onMouseEnter={() => preloadRoute('/search')}
+                onFocus={() => preloadRoute('/search')}
+              >
                 搜索
               </NavLink>
             </>
@@ -59,12 +93,19 @@ export function Layout({ children }: { children: ReactNode }) {
             <NavLink
               to={guildPath}
               className={({ isActive }) => (isActive ? 'active' : undefined)}
+              onMouseEnter={() => preloadRoute(guildPath)}
+              onFocus={() => preloadRoute(guildPath)}
             >
               我的妖盟
             </NavLink>
           )}
           {user?.role === 'admin' && (
-            <NavLink to="/admin" className={({ isActive }) => (isActive ? 'active' : undefined)}>
+            <NavLink
+              to="/admin"
+              className={({ isActive }) => (isActive ? 'active' : undefined)}
+              onMouseEnter={() => preloadRoute('/admin')}
+              onFocus={() => preloadRoute('/admin')}
+            >
               管理
             </NavLink>
           )}
@@ -94,7 +135,13 @@ export function Layout({ children }: { children: ReactNode }) {
             <span className="muted">…</span>
           ) : user ? (
             <>
-              <NavLink to="/me" className="account-link" title={user.username}>
+              <NavLink
+                to="/me"
+                className="account-link"
+                title={user.username}
+                onMouseEnter={() => preloadRoute('/me')}
+                onFocus={() => preloadRoute('/me')}
+              >
                 <span>{user.role_name}</span>
                 <span className={`role-badge role-${user.role || 'user'}`}>
                   {user.role === 'admin' ? '管理' : user.role === 'member' ? '会员' : '用户'}

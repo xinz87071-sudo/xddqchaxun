@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link } from '../router'
 import { PowerText } from '../components/PowerText'
 import { fetchOwnedCrossRegions } from '../localData/client'
@@ -9,6 +9,7 @@ import {
   buildAllianceTagFilterOptions,
   filterOwnedCrossRegions,
   NO_ALLIANCE_TAG,
+  reconcileMountainRange,
 } from './crossServersViewModel'
 
 const FILTER_STORAGE_KEY = 'wendingtai.cross-server-distribution.filters'
@@ -25,16 +26,25 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
-function readSavedFilters(): { query: string; range: RangeValue; allianceTag: string } {
+function readSavedFilters(): {
+  query: string
+  range: RangeValue
+  allianceTag: string
+  catalogRange: RangeValue | null
+} {
   try {
     const saved = JSON.parse(localStorage.getItem(FILTER_STORAGE_KEY) || '{}') as {
       query?: unknown
       minSid?: unknown
       maxSid?: unknown
+      catalogMinSid?: unknown
+      catalogMaxSid?: unknown
       allianceTag?: unknown
     }
     const minSid = Number(saved.minSid)
     const maxSid = Number(saved.maxSid)
+    const catalogMinSid = Number(saved.catalogMinSid)
+    const catalogMaxSid = Number(saved.catalogMaxSid)
     return {
       query: typeof saved.query === 'string' ? saved.query : '',
       range: {
@@ -42,14 +52,23 @@ function readSavedFilters(): { query: string; range: RangeValue; allianceTag: st
         maxSid: Number.isFinite(maxSid) ? maxSid : FALLBACK_MOUNTAINS.maxSid,
       },
       allianceTag: typeof saved.allianceTag === 'string' ? saved.allianceTag : ALL_ALLIANCE_TAGS,
+      catalogRange: Number.isFinite(catalogMinSid) && Number.isFinite(catalogMaxSid)
+        ? { minSid: catalogMinSid, maxSid: catalogMaxSid }
+        : null,
     }
   } catch {
-    return { query: '', range: { ...FALLBACK_MOUNTAINS }, allianceTag: ALL_ALLIANCE_TAGS }
+    return {
+      query: '',
+      range: { ...FALLBACK_MOUNTAINS },
+      allianceTag: ALL_ALLIANCE_TAGS,
+      catalogRange: null,
+    }
   }
 }
 
 export function CrossServersPage() {
   const [saved] = useState(readSavedFilters)
+  const savedCatalogRef = useRef<RangeValue | null>(saved.catalogRange)
   const [query, setQuery] = useState(saved.query)
   const [range, setRange] = useState<RangeValue>(saved.range)
   const [allianceTag, setAllianceTag] = useState(saved.allianceTag)
@@ -62,6 +81,7 @@ export function CrossServersPage() {
   const deferredRange = useDeferredValue(range)
 
   useEffect(() => {
+    if (loading) return
     const timeout = window.setTimeout(() => {
       localStorage.setItem(
         FILTER_STORAGE_KEY,
@@ -69,12 +89,14 @@ export function CrossServersPage() {
           query,
           minSid: deferredRange.minSid,
           maxSid: deferredRange.maxSid,
+          catalogMinSid: mountains.minSid,
+          catalogMaxSid: mountains.maxSid,
           allianceTag,
         }),
       )
     }, 120)
     return () => window.clearTimeout(timeout)
-  }, [allianceTag, deferredRange, query])
+  }, [allianceTag, deferredRange, loading, mountains, query])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -88,11 +110,12 @@ export function CrossServersPage() {
         if (!active) return
         setRows(data.rows)
         setMountains(data.mountains)
-        setRange((current) => {
-          const minSid = clamp(current.minSid, data.mountains.minSid, data.mountains.maxSid)
-          const maxSid = clamp(current.maxSid, data.mountains.minSid, data.mountains.maxSid)
-          return minSid <= maxSid ? { minSid, maxSid } : { minSid: maxSid, maxSid: minSid }
-        })
+        setRange((current) => reconcileMountainRange(
+          current,
+          savedCatalogRef.current,
+          data.mountains,
+        ))
+        savedCatalogRef.current = data.mountains
       })
       .catch((reason: unknown) => {
         if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return

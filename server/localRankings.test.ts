@@ -230,4 +230,16 @@ describe('local rankings', () => {
       lastUpdated: '2026-08-01 20:00:00',
     })
   })
+
+  it('prefers the current full-union catalog over incomplete member-history coverage', () => {
+    expect(queryLocalCatalogStats(fixture(), {
+      allianceCount: 2111,
+      memberCount: 121911,
+      lastUpdated: '2026-08-05T12:06:06+08:00',
+    })).toEqual({
+      allianceCount: 2111,
+      memberCount: 121911,
+      lastUpdated: '2026-08-05T12:06:06+08:00',
+    })
+  })
 })

@@ -1,14 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from '../router'
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 import {
   downloadExport,
   fetchDepartedMembers,
@@ -28,12 +19,9 @@ import type {
 } from '../api/types'
 import type { ExportScope } from '../localData/exportScope'
 import type { LocalExportOption } from '../localData/types'
-import { MemberDetailDrawer } from '../components/MemberDetailDrawer'
-import { buildPowerAxisDomain } from '../components/memberDetailData'
 import { MemberTable } from '../components/MemberTable'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
-import { GuildComparisonCharts } from '../components/GuildComparisonCharts'
 import { GuildCompareDialog } from '../components/GuildCompareDialog'
 import type { GuildCompareCandidate } from '../components/guildComparisonData'
 import { useAuth } from '../auth/AuthContext'
@@ -50,11 +38,21 @@ import {
   fetchLocalPowerHistory,
   isLocalGuildRouteId,
 } from '../localData/client'
-import { formatDate, formatNumber, formatPower } from '../utils/format'
-import { buildGuildPowerChartData, formatGuildPowerAxis } from './guildPowerChart'
+import { formatDate, formatNumber } from '../utils/format'
+import { buildGuildPowerChartData } from './guildPowerChart'
 import { resolveGuildViewCapabilities } from './guildViewCapabilities'
 
 type Tab = 'active' | 'departed'
+
+const GuildComparisonCharts = lazy(() => import('../components/GuildComparisonCharts').then((module) => ({
+  default: module.GuildComparisonCharts,
+})))
+const GuildPowerHistoryChart = lazy(() => import('../components/GuildPowerHistoryChart').then((module) => ({
+  default: module.GuildPowerHistoryChart,
+})))
+const MemberDetailDrawer = lazy(() => import('../components/MemberDetailDrawer').then((module) => ({
+  default: module.MemberDetailDrawer,
+})))
 
 export function GuildPage() {
   const { user } = useAuth()
@@ -244,7 +242,6 @@ export function GuildPage() {
   }, [selected, memberHistoryDays, isLocalCrossGuild, isLocalGuild, localCrossRegionId, unionId])
 
   const chartData = useMemo(() => buildGuildPowerChartData(history), [history])
-  const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
 
   async function onExport(g: ExportScope, label: string) {
     if (isLocalGuild) {
@@ -490,51 +487,9 @@ export function GuildPage() {
         <div className="card">
           <div className="chart-box">
             {chartData.length ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart
-                  data={chartData}
-                  margin={{ top: 12, right: 12, bottom: 0, left: 0 }}
-                  accessibilityLayer={false}
-                >
-                  <defs>
-                    <linearGradient id="pwr" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6c8cff" stopOpacity={0.45} />
-                      <stop offset="100%" stopColor="#6c8cff" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
-                  <XAxis dataKey="t" stroke="var(--fg-tertiary)" fontSize={11} minTickGap={24} />
-                  <YAxis
-                    stroke="var(--fg-tertiary)"
-                    fontSize={11}
-                    axisLine={false}
-                    tickLine={false}
-                    domain={powerAxisDomain}
-                    tickCount={5}
-                    allowDataOverflow
-                    tickFormatter={(value) => formatGuildPowerAxis(Number(value))}
-                    width={82}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      background: 'var(--bg-s2)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                    }}
-                    formatter={(value, _n, item) => {
-                      const raw = (item?.payload as { raw?: string })?.raw
-                      return [formatPower(raw ?? String(value)), '总战力']
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="power"
-                    stroke="#6c8cff"
-                    fill="url(#pwr)"
-                    strokeWidth={2}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
+              <Suspense fallback={<div className="empty" aria-busy="true">加载历史图表中…</div>}>
+                <GuildPowerHistoryChart data={chartData} />
+              </Suspense>
             ) : (
               <div className="empty">暂无历史</div>
             )}
@@ -543,15 +498,17 @@ export function GuildPage() {
       </section>
 
       {isLocalCrossGuild && (
-        <GuildComparisonCharts
-          primary={{ name: guild.name, members }}
-          comparison={comparison ? { name: comparison.guild.name, members: comparison.members } : null}
-          actionLabel={comparisonActionLabel}
-          actionDisabled={comparisonLoading}
-          status={comparisonLoading ? '正在读取对比妖盟成员数据…' : null}
-          error={comparisonError}
-          onAction={handleComparisonAction}
-        />
+        <Suspense fallback={<section className="section guild-section"><div className="card empty" aria-busy="true">加载对比图表中…</div></section>}>
+          <GuildComparisonCharts
+            primary={{ name: guild.name, members }}
+            comparison={comparison ? { name: comparison.guild.name, members: comparison.members } : null}
+            actionLabel={comparisonActionLabel}
+            actionDisabled={comparisonLoading}
+            status={comparisonLoading ? '正在读取对比妖盟成员数据…' : null}
+            error={comparisonError}
+            onAction={handleComparisonAction}
+          />
+        </Suspense>
       )}
 
       {/* MVP1: 成员表 */}
@@ -616,15 +573,17 @@ export function GuildPage() {
       </section>
 
       {selected && (
-        <MemberDetailDrawer
-          member={selected}
-          history={memberHist}
-          loading={memberHistLoading}
-          days={memberHistoryDays}
-          showRating={ratingConfigured}
-          onDaysChange={setMemberHistoryDays}
-          onClose={closeMemberDetails}
-        />
+        <Suspense fallback={<div className="empty" aria-busy="true">加载成员详情中…</div>}>
+          <MemberDetailDrawer
+            member={selected}
+            history={memberHist}
+            loading={memberHistLoading}
+            days={memberHistoryDays}
+            showRating={ratingConfigured}
+            onDaysChange={setMemberHistoryDays}
+            onClose={closeMemberDetails}
+          />
+        </Suspense>
       )}
       </>}
       {ratingDialogOpen && guildView.showRatingAccountAction && isLocalCrossGuild && (

@@ -65,6 +65,191 @@ function registerTestUser(service: SiteAuthService, username: string, gameRoleId
 }
 
 describe('site auth service', () => {
+  it('stores Jiuyou forum topics and replies in their published-group scope', () => {
+    const service = fixture()
+    const author = registerTestUser(service, 'discussion_author').user
+    const other = registerTestUser(service, 'discussion_other', '31127467765', '二道友').user
+    const scope = {
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      zone: 1,
+      half: 'upper' as const,
+      groupLabel: '神威A',
+    }
+    const created = service.createJiuyouDiscussionTopic(author, scope, {
+      title: '神威 A 对局讨论',
+      body: '这一组的阵容和战力差距怎么看？\n可以结合初始排名分析。',
+    })
+    const reply = service.createJiuyouDiscussionReply(author, created.id, {
+      body: '先看当前初始排名和战力。',
+    })
+    const nestedReply = service.createJiuyouDiscussionReply(other, created.id, {
+      body: '我同意，也要看阵容克制。',
+      parentReplyId: reply.id,
+    })
+    const page = service.listJiuyouDiscussion(author, scope)
+    expect(page.topics).toMatchObject([{
+      id: created.id,
+      title: '神威 A 对局讨论',
+      authorName: 'discussion_author',
+      replyCount: 2,
+      canDelete: true,
+      replies: [{
+        id: reply.id,
+        floor: 1,
+        authorName: 'discussion_author',
+        canDelete: true,
+        replies: [{ id: nestedReply.id, floor: 2, authorName: 'discussion_other', canDelete: false }],
+      }],
+    }])
+    expect(() => service.deleteJiuyouDiscussionEntry(other, 'reply', reply.id)).toThrowError(SiteAuthError)
+    const admin = service.login('admin_test', 'Admin123456').user
+    expect(service.listAdminJiuyouDiscussionEntries(admin)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: nestedReply.id, kind: 'reply', topicId: created.id, groupLabel: '神威A' }),
+      expect.objectContaining({ id: reply.id, kind: 'reply', topicId: created.id, groupLabel: '神威A' }),
+      expect.objectContaining({ id: created.id, kind: 'topic', topicId: created.id, groupLabel: '神威A' }),
+    ]))
+    service.deleteJiuyouDiscussionEntry(admin, 'reply', nestedReply.id, '与讨论无关')
+    expect(service.listJiuyouDiscussion(author, scope).topics[0].replies[0].replies[0]).toMatchObject({
+      deleted: true,
+      body: '该回复已删除',
+    })
+  })
+
+  it('accepts a one-character Chinese username while rejecting unsupported characters', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, '道', '31127467766', '三道友')
+
+    expect(registered.user.username).toBe('道')
+    expect(() => service.register({
+      username: '道友!',
+      password: 'Password123',
+      gameRoleId: '31127467765',
+      gameRoleName: '二道友',
+      alliance,
+    })).toThrowError(SiteAuthError)
+  })
+
+  it('tracks topic likes per account without leaking another account\'s like state', () => {
+    const service = fixture()
+    const author = registerTestUser(service, 'like_author').user
+    const other = registerTestUser(service, 'like_other', '31127467765', '二道友').user
+    const scope = {
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      zone: 1,
+      half: 'upper' as const,
+      groupLabel: '神威A',
+    }
+    const topic = service.createJiuyouDiscussionTopic(author, scope, {
+      title: '点赞测试',
+      body: '测试点赞状态。',
+    })
+
+    expect(service.setJiuyouDiscussionTopicLiked(author, topic.id, true)).toMatchObject({ liked: true, likeCount: 1 })
+    expect(service.listJiuyouDiscussion(author, scope).topics[0]).toMatchObject({
+      isAuthor: true,
+      liked: true,
+      likeCount: 1,
+    })
+    expect(service.listJiuyouDiscussion(other, scope).topics[0]).toMatchObject({
+      isAuthor: false,
+      liked: false,
+      likeCount: 1,
+    })
+    expect(service.setJiuyouDiscussionTopicLiked(author, topic.id, false)).toMatchObject({ liked: false, likeCount: 0 })
+  })
+
+  it('stores one Jiuyou winner prediction per account and closes at 21:00 Beijing time', () => {
+    const service = fixture()
+    const author = registerTestUser(service, 'prediction_author').user
+    const other = registerTestUser(service, 'prediction_other', '31127467765', '二道友').user
+    const scope = {
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      zone: 1,
+      half: 'upper' as const,
+      groupLabel: '神威A',
+    }
+    const factions = ['青龙阵营', '白虎阵营']
+    const beforeClose = new Date('2026-08-08T12:59:00.000Z')
+
+    const authorFirstPrediction = service.setJiuyouPrediction(author, scope, '青龙阵营', factions, beforeClose)
+    expect(authorFirstPrediction).toMatchObject({ selectedFactionLabel: '青龙阵营', open: true })
+    expect(authorFirstPrediction.factions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: '青龙阵营', voteCount: 1, selected: true }),
+    ]))
+    expect(service.setJiuyouPrediction(other, scope, '白虎阵营', factions, beforeClose).factions)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: '青龙阵营', voteCount: 1, selected: false }),
+        expect.objectContaining({ label: '白虎阵营', voteCount: 1, selected: true }),
+      ]))
+    expect(service.setJiuyouPrediction(author, scope, '白虎阵营', factions, beforeClose).selectedFactionLabel)
+      .toBe('白虎阵营')
+    expect(() => service.setJiuyouPrediction(author, scope, '青龙阵营', factions, new Date('2026-08-08T13:00:00.000Z')))
+      .toThrowError(SiteAuthError)
+    expect(service.listJiuyouPredictions(author, scope, factions, new Date('2026-08-08T13:00:00.000Z')))
+      .toMatchObject({ open: false, selectedFactionLabel: '白虎阵营' })
+  })
+
+  it('keeps unconfigured or noncompetitive factions out of Jiuyou predictions', () => {
+    const service = fixture()
+    const user = registerTestUser(service, 'prediction_empty').user
+    const scope = {
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      zone: 1,
+      half: 'upper' as const,
+      groupLabel: '神威A',
+    }
+    const beforeClose = new Date('2026-08-08T12:59:00.000Z')
+
+    expect(service.listJiuyouPredictions(user, scope, [], beforeClose)).toMatchObject({
+      open: true,
+      selectedFactionLabel: null,
+      factions: [],
+    })
+    expect(() => service.setJiuyouPrediction(user, scope, '中立', ['中立'], beforeClose))
+      .toThrow('至少配置两个非中立阵营')
+    expect(() => service.clearJiuyouPrediction(user, scope, ['中立'], beforeClose))
+      .toThrow('至少配置两个非中立阵营')
+  })
+
+  it('validates Jiuyou discussion scopes and protects entry ownership', () => {
+    const service = fixture()
+    const author = registerTestUser(service, 'scope_author').user
+    const scope = {
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      zone: 1,
+      half: 'upper' as const,
+      groupLabel: '神威A',
+    }
+    expect(() => service.createJiuyouDiscussionTopic(author, { ...scope, weekIndex: 5 }, {
+      title: '测试主题',
+      body: '测试内容',
+    })).toThrowError(SiteAuthError)
+    const created = service.createJiuyouDiscussionTopic(author, scope, {
+      title: '测试主题',
+      body: '测试内容',
+    })
+    const reply = service.createJiuyouDiscussionReply(author, created.id, { body: '一级回复' })
+    const otherTopic = service.createJiuyouDiscussionTopic(author, scope, {
+      title: '另一个主题',
+      body: '用于校验回复归属。',
+    })
+    expect(() => service.createJiuyouDiscussionReply(author, otherTopic.id, {
+      body: '错误地跨主题回复。',
+      parentReplyId: reply.id,
+    })).toThrowError(SiteAuthError)
+    service.deleteJiuyouDiscussionEntry(author, 'topic', created.id)
+    expect(service.listJiuyouDiscussion(author, scope).topics.find((topic) => topic.id === created.id)).toMatchObject({
+      deleted: true,
+      replyCount: 0,
+      canDelete: false,
+    })
+  })
+
   it('verifies the selected alliance member before account credentials are submitted', () => {
     const service = fixture()
     expect(service.hasCurrentAllianceMembers(410, '3112702255')).toBe(true)

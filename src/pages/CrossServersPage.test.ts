@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./CrossServersPage.tsx', import.meta.url)), 'utf8')
+const styles = fs.readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8')
 
 describe('CrossServersPage loading copy', () => {
   it('uses user-facing loading text without exposing the storage source', () => {
@@ -16,5 +17,12 @@ describe('CrossServersPage loading copy', () => {
     expect(source).toContain('requestIdleCallback')
     expect(source).toContain('rows.slice(0, visibleCount).map')
     expect(source).toContain('setVisibleCount((count) => Math.min(rows.length, count + REGION_BATCH_SIZE))')
+  })
+
+  it('uses a compact two-row alliance grid on mobile instead of clipping desktop columns', () => {
+    expect(styles).toContain('grid-template-areas:')
+    expect(styles).toContain('"rank name power"')
+    expect(styles).toContain('"rank id server"')
+    expect(styles).toContain('.main-cross-servers .distribution-table {\n    min-width: 0;')
   })
 })

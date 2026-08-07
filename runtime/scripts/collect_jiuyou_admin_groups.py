@@ -1,0 +1,991 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Collect a sanitized Jiuyou grouping draft for administrator review."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import copy
+import datetime as dt
+import importlib.util
+import json
+import pathlib
+import sys
+import tempfile
+import time
+import uuid
+from typing import Any, Callable
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+HOLY_SCRIPT = SCRIPT_DIR / 'direct_holyland_union_list_ws.py'
+JOBS_DIR = ROOT / 'outputs' / 'jiuyou_jobs'
+CAPTURES_FILE = ROOT / 'outputs' / 'jiuyou_admin' / 'captures.json'
+CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+# The collector stores only public capture data.  Keep the result of the last
+# save on the function as a small compatibility bridge for callers that still
+# expect ``(created, duplicate_id)`` while the CLI needs richer job metadata.
+LAST_SAVE_SUMMARY: dict[str, Any] = {
+    'updated': False,
+    'scoreUpdateCount': 0,
+    'settledGroupCount': 0,
+}
+
+
+def load_module(name: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('无法加载九幽协议脚本')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+holy = load_module('collect_jiuyou_admin_holy', HOLY_SCRIPT)
+
+
+def clean_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def optional_int(value: Any) -> int | None:
+    """Parse an integer while keeping missing/invalid values distinguishable."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+
+def _as_china_time(value: dt.datetime | None) -> dt.datetime:
+    """Normalize a datetime to Asia/Shanghai without consulting host locale."""
+    current = value or dt.datetime.now(CHINA_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=CHINA_TZ)
+    return current.astimezone(CHINA_TZ)
+
+
+def month_competition_saturdays(year: int, month: int) -> list[dt.date]:
+    """Return the first four Saturdays in a calendar month."""
+    first = dt.date(year, month, 1)
+    saturdays: list[dt.date] = []
+    cursor = first
+    while cursor.month == month:
+        if cursor.weekday() == 5:
+            saturdays.append(cursor)
+        cursor += dt.timedelta(days=1)
+    return saturdays[:4]
+
+
+def completed_week_index(now: dt.datetime | None = None) -> int:
+    """Return the latest completed weekly match index (1..4), or zero.
+
+    A Saturday match is considered complete at 21:00 China time.  On Sunday
+    and later dates the latest Saturday is already complete.  This function is
+    intentionally independent of ``event_schedule`` because the latter names
+    the currently displayed grouping week.
+    """
+    current = _as_china_time(now)
+    saturdays = month_competition_saturdays(current.year, current.month)
+    completed = 0
+    for index, day in enumerate(saturdays, 1):
+        if current.date() > day:
+            completed = index
+            continue
+        if current.date() == day:
+            match_time = (current.hour, current.minute, current.second, current.microsecond)
+            if match_time >= (21, 0, 0, 0):
+                completed = index
+        break
+    return completed
+
+
+def atomic_write_json(path: pathlib.Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            'w', encoding='utf-8', delete=False, dir=path.parent, suffix='.tmp'
+        ) as handle:
+            temp_path = pathlib.Path(handle.name)
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.write('\n')
+        temp_path.replace(path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def read_json(path: pathlib.Path, fallback: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+        return fallback
+
+
+def write_job(job_id: str, payload: dict[str, Any], jobs_dir: pathlib.Path = JOBS_DIR) -> None:
+    atomic_write_json(jobs_dir / f'{job_id}.json', payload)
+
+
+def classify_game_type(game_type: int) -> dict[str, Any]:
+    if game_type not in (1, 2, 3, 4):
+        raise RuntimeError('gameType 无效')
+    return {
+        1: {'tier': 'elite', 'label': '精锐'},
+        2: {'tier': 'divine', 'label': '神威'},
+        3: {'tier': 'elite', 'label': '群英对决'},
+        4: {'tier': 'divine', 'label': '巅峰对决'},
+    }[game_type]
+
+
+def classify_group_id(group_id: int) -> dict[str, Any]:
+    """Derive the zone and half from the 100000-wide group-id range."""
+    if group_id < 100000:
+        raise RuntimeError('groupId 无效')
+    range_index = group_id // 100000
+    return {
+        'zone': (range_index + 1) // 2,
+        'half': 'upper' if range_index % 2 == 1 else 'lower',
+    }
+
+
+def group_letter(index: int) -> str:
+    value = index + 1
+    label = ''
+    while value > 0:
+        value -= 1
+        label = chr(65 + value % 26) + label
+        value //= 26
+    return label
+
+
+def build_group_labels(targets: list[tuple[int, int]]) -> dict[tuple[int, int], str]:
+    by_type: dict[tuple[int, int], set[int]] = {}
+    for game_type, group_id in targets:
+        try:
+            activity = classify_game_type(game_type)
+            classify_group_id(group_id)
+        except RuntimeError:
+            continue
+        range_index = group_id // 100000
+        by_type.setdefault((game_type, range_index), set()).add(group_id)
+    result: dict[tuple[int, int], str] = {}
+    for (game_type, _range_index), group_ids in by_type.items():
+        activity = classify_game_type(game_type)
+        prefix = activity['label']
+        for index, group_id in enumerate(sorted(group_ids)):
+            suffix = '' if game_type == 4 else group_letter(index)
+            result[(game_type, group_id)] = f'{prefix}{suffix}'
+    return result
+
+
+def event_schedule(now: dt.datetime | None = None) -> tuple[str, int]:
+    current = _as_china_time(now)
+    competition_days = month_competition_saturdays(current.year, current.month)
+    week_index = 1
+    for index, day in enumerate(competition_days, 1):
+        if current.date() >= day:
+            # The first Saturday starts week 1; the second Saturday starts
+            # week 2.  Dates between Saturdays remain in the prior week.
+            week_index = index
+        else:
+            break
+    return f'{current.year:04d}-{current.month:02d}', week_index
+
+
+def group_targets(base_info: dict[str, Any]) -> list[tuple[int, int]]:
+    targets: list[tuple[int, int]] = []
+    for item in base_info.get('gameTypeGroupDataArray') or []:
+        game_type = clean_int(item.get('gameType'))
+        for group_id_value in item.get('groupIdArray') or []:
+            target = (game_type, clean_int(group_id_value))
+            try:
+                classify_game_type(target[0])
+                classify_group_id(target[1])
+            except RuntimeError:
+                continue
+            if target not in targets:
+                targets.append(target)
+    fallback = (clean_int(base_info.get('gameType')), clean_int(base_info.get('group')))
+    if not targets:
+        try:
+            classify_game_type(fallback[0])
+            classify_group_id(fallback[1])
+        except RuntimeError:
+            pass
+        else:
+            targets.append(fallback)
+    return sorted(targets)
+
+
+def build_capture(
+    base_info: dict[str, Any],
+    groups: list[dict[str, Any]],
+    ranks: dict[int, dict[str, Any]],
+    powers: dict[int, str | None],
+    *,
+    captured_at: dt.datetime | None = None,
+    account_id: str | None = None,
+) -> dict[str, Any]:
+    targets = [(clean_int(group.get('gameType')), clean_int(group.get('groupId'))) for group in groups]
+    labels = build_group_labels(targets)
+    capture_groups: list[dict[str, Any]] = []
+    for response in sorted(groups, key=lambda row: (clean_int(row.get('gameType')), clean_int(row.get('groupId')))):
+        game_type = clean_int(response.get('gameType'))
+        group_id = clean_int(response.get('groupId'))
+        classification = classify_game_type(game_type)
+        classify_group_id(group_id)
+        alliances = []
+        for item in sorted(response.get('groupInfo') or [], key=lambda row: clean_int(row.get('rank'), 999)):
+            union_id = clean_int(item.get('unionId'))
+            rank = ranks.get(union_id, {})
+            score = optional_int(rank.get('unionScore')) if rank else None
+            overall_rank = optional_int(rank.get('unionRank')) if rank else None
+            alliances.append({
+                'seedRank': clean_int(item.get('rank')),
+                'unionId': str(union_id),
+                'name': str(item.get('unionName') or ''),
+                'leaderName': str(item.get('masterName') or ''),
+                'power': powers.get(union_id),
+                'score': score,
+                'overallRank': overall_rank,
+            })
+        capture_groups.append({
+            'gameType': game_type,
+            'groupId': group_id,
+            'groupLabel': labels.get((game_type, group_id), str(group_id)),
+            'tier': classification['tier'],
+            'alliances': alliances,
+        })
+
+    primary_game_type = clean_int(base_info.get('gameType'))
+    primary_group_id = clean_int(base_info.get('group'))
+    primary = classify_group_id(primary_group_id)
+    score_values = [
+        clean_int(row.get('unionScore'))
+        for row in ranks.values()
+        if row.get('unionScore') is not None
+    ]
+    has_settled_scores = any(score > 0 for score in score_values)
+    event_month, week_index = event_schedule(captured_at)
+    capture = {
+        'id': str(uuid.uuid4()),
+        'accountId': str(account_id or '').strip() or None,
+        'eventMonth': event_month,
+        'weekIndex': week_index,
+        # The score response may be collected on Saturday evening or later;
+        # derive the result week from the China-time match cutoff rather than
+        # the currently displayed grouping week.
+        'resultWeekIndex': completed_week_index(captured_at),
+        'createdAt': now_iso(),
+        'reviewedAt': None,
+        'status': 'pending_review',
+        'zone': primary['zone'],
+        'half': primary['half'],
+        'detectedZone': primary['zone'],
+        'detectedHalf': primary['half'],
+        'primaryGameType': primary_game_type,
+        'primaryGroupId': primary_group_id,
+        'hasSettledScores': has_settled_scores,
+        'groups': capture_groups,
+    }
+    return capture
+
+
+def capture_schedule_week(capture: dict[str, Any]) -> int:
+    fallback = clean_int(capture.get('weekIndex'))
+    created_at = str(capture.get('createdAt') or '').strip()
+    try:
+        captured_at = dt.datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+    except ValueError:
+        return fallback
+    event_month, week_index = event_schedule(captured_at)
+    return week_index if event_month == str(capture.get('eventMonth') or '') else fallback
+
+
+def capture_keys(capture: dict[str, Any]) -> set[str]:
+    prefix = f"{capture.get('eventMonth')}:{capture_schedule_week(capture)}"
+    return {
+        f"{prefix}:{clean_int(group.get('gameType'))}:{clean_int(group.get('groupId'))}"
+        for group in capture.get('groups') or []
+    }
+
+
+def _group_identity(group: dict[str, Any]) -> tuple[int, int]:
+    return clean_int(group.get('gameType')), clean_int(group.get('groupId'))
+
+
+def _row_union_id(row: dict[str, Any]) -> str:
+    value = row.get('unionId', row.get('union_id'))
+    if value is None:
+        return ''
+    return str(value)
+
+
+def _row_score(row: dict[str, Any]) -> int | None:
+    value = row.get('score', row.get('unionScore'))
+    parsed = optional_int(value)
+    return parsed if parsed is not None and parsed >= 0 else None
+
+
+def _row_overall_rank(row: dict[str, Any]) -> int | None:
+    value = row.get('overallRank', row.get('unionRank'))
+    parsed = optional_int(value)
+    return parsed if parsed is not None and parsed > 0 else None
+
+
+def _capture_scope(capture: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return capture.get('eventMonth'), capture.get('zone'), capture.get('half')
+
+
+def _same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return _capture_scope(left) == _capture_scope(right)
+
+
+def _group_by_identity(capture: dict[str, Any], identity: tuple[int, int]) -> dict[str, Any] | None:
+    for group in capture.get('groups') or []:
+        if isinstance(group, dict) and _group_identity(group) == identity:
+            return group
+    return None
+
+
+def _rows_by_union(group: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    result: dict[str, dict[str, Any]] = {}
+    for row in group.get('alliances') or []:
+        if isinstance(row, dict):
+            union_id = _row_union_id(row)
+            if union_id and union_id not in result:
+                result[union_id] = row
+    return result
+
+
+def _snapshot_baseline_scores(
+    captures: list[dict[str, Any]],
+    target: dict[str, Any],
+    target_group: dict[str, Any],
+    overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+) -> dict[str, int]:
+    """Find pre-match cumulative scores for a target group.
+
+    The target week's own score is preferred.  Missing rows fall back to the
+    newest earlier capture in the same event month/zone/half, first for the
+    same group identity and then for any group containing the union id.
+    """
+    identity = _group_identity(target_group)
+    result: dict[str, int] = {}
+    target_rows = _rows_by_union(target_group)
+    for union_id, row in target_rows.items():
+        if overrides and (identity, union_id) in overrides:
+            score = overrides[(identity, union_id)]
+        else:
+            score = _row_score(row)
+        if score is not None:
+            result[union_id] = score
+
+    target_week = optional_int(target.get('weekIndex'))
+    candidates = [
+        capture for capture in captures
+        if capture is not target
+        and _same_scope(capture, target)
+        and (target_week is None or (optional_int(capture.get('weekIndex')) or 0) < target_week)
+    ]
+    candidates.sort(key=lambda capture: (
+        optional_int(capture.get('weekIndex')) or 0,
+        str(capture.get('createdAt') or ''),
+        str(capture.get('id') or ''),
+    ), reverse=True)
+    missing = set(target_rows) - set(result)
+    if not missing:
+        return result
+
+    # Prefer the same group key when looking through prior snapshots.
+    for same_group_only in (True, False):
+        for capture in candidates:
+            groups = capture.get('groups') or []
+            for candidate_group in groups:
+                if not isinstance(candidate_group, dict):
+                    continue
+                if same_group_only and _group_identity(candidate_group) != identity:
+                    continue
+                for union_id, row in _rows_by_union(candidate_group).items():
+                    if union_id not in missing:
+                        continue
+                    score = _row_score(row)
+                    if score is not None:
+                        result[union_id] = score
+                        missing.discard(union_id)
+                if not missing:
+                    return result
+    return result
+
+
+def _build_rank_map(
+    capture: dict[str, Any], *, complete_groups_only: bool = True
+) -> dict[str, dict[str, int | None]]:
+    """Build a union-id keyed rank snapshot from one capture.
+
+    Settlement uses only complete 12-alliance groups. Duplicate union ids are
+    removed from the map because their score provenance is ambiguous; ordinary
+    duplicate merges may use incomplete groups as well.
+    """
+    rank_map: dict[str, dict[str, int | None]] = {}
+    ambiguous: set[str] = set()
+    for group in capture.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        if complete_groups_only:
+            rows = _rows_by_union(group)
+            if len(group.get('alliances') or []) != 12 or len(rows) != 12:
+                continue
+        else:
+            rows = _rows_by_union(group)
+        for union_id, row in rows.items():
+            if union_id in ambiguous:
+                continue
+            snapshot = {
+                'score': _row_score(row),
+                'overallRank': _row_overall_rank(row),
+            }
+            existing = rank_map.get(union_id)
+            if existing is not None:
+                rank_map.pop(union_id, None)
+                ambiguous.add(union_id)
+            else:
+                rank_map[union_id] = snapshot
+    return rank_map
+
+
+def _merge_capture_scores(
+    existing: dict[str, Any], incoming: dict[str, Any]
+) -> int:
+    """Merge only rank-list fields from an incoming duplicate capture."""
+    rank_map = _build_rank_map(incoming, complete_groups_only=False)
+    changed_rows = 0
+    changed_row_ids: set[str] = set()
+    for existing_group in existing.get('groups') or []:
+        if not isinstance(existing_group, dict):
+            continue
+        for union_id, row in _rows_by_union(existing_group).items():
+            incoming_row = rank_map.get(union_id)
+            if incoming_row is None:
+                continue
+            changed = False
+            score = incoming_row.get('score')
+            if score is not None and row.get('score') != score:
+                row['score'] = score
+                changed = True
+            overall_rank = incoming_row.get('overallRank')
+            if overall_rank is not None and row.get('overallRank') != overall_rank:
+                row['overallRank'] = overall_rank
+                changed = True
+            if changed and union_id not in changed_row_ids:
+                changed_row_ids.add(union_id)
+                changed_rows += 1
+    return changed_rows
+
+
+def _settle_group_from_rank_map(
+    captures: list[dict[str, Any]],
+    target: dict[str, Any],
+    target_group: dict[str, Any],
+    current_map: dict[str, dict[str, int | None]],
+    overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+) -> tuple[bool, int]:
+    """Apply a validated 1..12 delta settlement to one saved weekly group."""
+    target_rows = _rows_by_union(target_group)
+    if (
+        len(target_group.get('alliances') or []) != 12
+        or len(target_rows) != 12
+    ):
+        return False, 0
+    baseline = _snapshot_baseline_scores(captures, target, target_group, overrides)
+    score_update_ids: set[str] = set()
+    # Keep the saved target's rank snapshot current whenever this collection
+    # contains the union.  Settlement itself remains gated by complete
+    # baseline/current evidence below.
+    for union_id, target_row in target_rows.items():
+        current = current_map.get(union_id)
+        if current is None:
+            continue
+        current_score = current.get('score')
+        if current_score is not None and target_row.get('score') != current_score:
+            target_row['score'] = current_score
+            score_update_ids.add(union_id)
+        overall_rank = current.get('overallRank')
+        if overall_rank is not None and target_row.get('overallRank') != overall_rank:
+            target_row['overallRank'] = overall_rank
+            score_update_ids.add(union_id)
+    score_update_count = len(score_update_ids)
+    if len(baseline) != 12:
+        return False, score_update_count
+    current_scores: dict[str, int] = {}
+    for union_id in target_rows:
+        current = current_map.get(union_id)
+        score = current.get('score') if current is not None else None
+        if score is None:
+            return False, score_update_count
+        current_scores[union_id] = score
+    deltas = {union_id: current_scores[union_id] - baseline[union_id] for union_id in target_rows}
+    if any(delta < 1 for delta in deltas.values()) or set(deltas.values()) != set(range(1, 13)):
+        return False, score_update_count
+
+    settled_changed = False
+    for union_id, target_row in target_rows.items():
+        weekly_points = deltas[union_id]
+        final_rank = 13 - weekly_points
+        if target_row.get('finalRank') != final_rank or target_row.get('weeklyPoints') != weekly_points:
+            target_row['finalRank'] = final_rank
+            target_row['weeklyPoints'] = weekly_points
+            settled_changed = True
+    return settled_changed, score_update_count
+
+
+def _auto_settle(
+    captures: list[dict[str, Any]],
+    incoming: dict[str, Any],
+    *,
+    target_id: str | None = None,
+    baseline_overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+) -> tuple[int, int]:
+    """Automatically settle every eligible weekly group from one rank snapshot."""
+    if incoming.get('hasSettledScores') is not True:
+        return 0, 0
+    result_week = optional_int(incoming.get('resultWeekIndex')) or 0
+    if result_week <= 0:
+        return 0, 0
+    current_map = _build_rank_map(incoming, complete_groups_only=True)
+    if not current_map:
+        return 0, 0
+
+    candidates: list[dict[str, Any]] = []
+    for capture in captures:
+        if not isinstance(capture, dict):
+            continue
+        is_incoming = str(capture.get('id') or '') == str(incoming.get('id') or '')
+        if target_id is None and is_incoming:
+            if result_week != 1 or optional_int(incoming.get('weekIndex')) != 1:
+                continue
+        if target_id is not None and str(capture.get('id') or '') != target_id:
+            continue
+        if not _same_scope(capture, incoming):
+            continue
+        candidates.append(capture)
+    exact = [capture for capture in candidates if optional_int(capture.get('weekIndex')) == result_week]
+    if exact:
+        candidates = exact
+    else:
+        candidates = [
+            capture for capture in candidates
+            if optional_int(capture.get('resultWeekIndex')) == result_week
+            and (optional_int(capture.get('weekIndex')) or 0) <= (optional_int(incoming.get('weekIndex')) or 0)
+        ]
+    candidates.sort(key=lambda capture: (
+        optional_int(capture.get('weekIndex')) or 0,
+        str(capture.get('createdAt') or ''),
+        str(capture.get('id') or ''),
+    ))
+    settled_count = 0
+    score_update_count = 0
+    for target in candidates:
+        target_overrides = baseline_overrides
+        if target is incoming and result_week == 1:
+            target_overrides = {
+                (_group_identity(group), union_id): 0
+                for group in target.get('groups') or []
+                if isinstance(group, dict)
+                for union_id in _rows_by_union(group)
+            }
+        for target_group in target.get('groups') or []:
+            if not isinstance(target_group, dict):
+                continue
+            changed, score_updates = _settle_group_from_rank_map(
+                captures,
+                target,
+                target_group,
+                current_map,
+                target_overrides,
+            )
+            if changed:
+                settled_count += 1
+            score_update_count += score_updates
+    return settled_count, score_update_count
+
+
+def save_capture(
+    capture: dict[str, Any], captures_file: pathlib.Path = CAPTURES_FILE, *, detailed: bool = False
+) -> tuple[bool, str | None] | tuple[bool, str | None, dict[str, Any]]:
+    """Append or merge a capture and automatically settle score deltas.
+
+    The default two-item return is kept for existing callers.  ``detailed``
+    adds a summary with ``updated``, ``scoreUpdateCount`` and
+    ``settledGroupCount`` for job reporting.
+    """
+    global LAST_SAVE_SUMMARY
+    store = read_json(captures_file, {'version': 1, 'captures': []})
+    captures = store.get('captures') if isinstance(store, dict) else []
+    if not isinstance(captures, list):
+        captures = []
+    incoming_keys = capture_keys(capture)
+    duplicate: dict[str, Any] | None = next(
+        (
+            existing for existing in captures
+            if isinstance(existing, dict) and incoming_keys.intersection(capture_keys(existing))
+        ),
+        None,
+    )
+    summary = {'updated': False, 'scoreUpdateCount': 0, 'settledGroupCount': 0}
+    if duplicate is not None:
+        before = copy.deepcopy(duplicate)
+        duplicate['weekIndex'] = capture_schedule_week(duplicate)
+        baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
+        for group in before.get('groups') or []:
+            if not isinstance(group, dict):
+                continue
+            identity = _group_identity(group)
+            for union_id, row in _rows_by_union(group).items():
+                baseline_overrides[(identity, union_id)] = _row_score(row)
+        summary['scoreUpdateCount'] = _merge_capture_scores(duplicate, capture)
+        settled_count, settlement_score_updates = _auto_settle(
+            captures,
+            capture,
+            target_id=str(duplicate.get('id') or ''),
+            baseline_overrides=baseline_overrides,
+        )
+        summary['settledGroupCount'] = settled_count
+        summary['scoreUpdateCount'] += settlement_score_updates
+        summary['updated'] = duplicate != before
+        if summary['updated']:
+            next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+            next_store['captures'] = captures
+            atomic_write_json(captures_file, next_store)
+        duplicate_id = str(duplicate.get('id') or '') or None
+        LAST_SAVE_SUMMARY = copy.deepcopy(summary)
+        save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
+        result = (False, duplicate_id, summary) if detailed else (False, duplicate_id)
+        return result
+
+    captures.append(capture)
+    settled_count, settlement_score_updates = _auto_settle(captures, capture)
+    summary['settledGroupCount'] = settled_count
+    summary['scoreUpdateCount'] = settlement_score_updates
+    summary['updated'] = True
+    next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+    next_store['captures'] = captures
+    atomic_write_json(captures_file, next_store)
+    LAST_SAVE_SUMMARY = copy.deepcopy(summary)
+    save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
+    result = (True, None, summary) if detailed else (True, None)
+    return result
+
+
+def settle_capture(
+    capture_id: str,
+    incoming: dict[str, Any],
+    captures_file: pathlib.Path = CAPTURES_FILE,
+) -> dict[str, Any]:
+    """Refresh one saved capture with current rank scores and settle it when valid.
+
+    Unlike ``save_capture``, this is intentionally unable to append a new
+    grouping draft.  The administrator uses it after a match to refresh the
+    exact reviewed capture with the game's cumulative score snapshot.
+    """
+    target_id = str(capture_id or '').strip()
+    if not target_id:
+        raise ValueError('缺少要结算的九幽分组记录')
+    store = read_json(captures_file, {'version': 1, 'captures': []})
+    captures = store.get('captures') if isinstance(store, dict) else []
+    if not isinstance(captures, list):
+        raise ValueError('九幽分组记录格式无效')
+    target = next(
+        (
+            capture for capture in captures
+            if isinstance(capture, dict) and str(capture.get('id') or '') == target_id
+        ),
+        None,
+    )
+    if target is None:
+        raise ValueError('未找到要结算的九幽分组记录')
+    if not _same_scope(target, incoming):
+        raise ValueError('采集账号返回的战区或半区与要结算的记录不一致')
+
+    before = copy.deepcopy(target)
+    target['weekIndex'] = capture_schedule_week(target)
+    baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
+    for group in before.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        identity = _group_identity(group)
+        for union_id, row in _rows_by_union(group).items():
+            baseline_overrides[(identity, union_id)] = _row_score(row)
+
+    score_update_count = _merge_capture_scores(target, incoming)
+    settled_group_count, settlement_score_updates = _auto_settle(
+        captures,
+        incoming,
+        target_id=target_id,
+        baseline_overrides=baseline_overrides,
+    )
+    score_update_count += settlement_score_updates
+    updated = target != before
+    summary = {
+        'updated': updated,
+        'scoreUpdateCount': score_update_count,
+        'settledGroupCount': settled_group_count,
+    }
+    if updated:
+        next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+        next_store['captures'] = captures
+        atomic_write_json(captures_file, next_store)
+    return summary
+
+
+def progress_writer(job_id: str, created_at: str) -> Callable[[int, str], None]:
+    def update(percent: int, message: str) -> None:
+        write_job(job_id, {
+            'id': job_id,
+            'type': 'jiuyou-group-capture',
+            'status': 'running',
+            'createdAt': created_at,
+            'finishedAt': None,
+            'message': message,
+            'progress': max(0, min(100, percent)),
+        })
+    return update
+
+
+async def reconnect(args: argparse.Namespace):
+    ws, player_id, _ws_url, _login_rsp, raw_frames = await holy.ws_connect_and_login(args)
+    return ws, player_id, raw_frames
+
+
+async def collect_rank_snapshots(
+    ws: Any,
+    player_id: int,
+    targets: list[tuple[int, int]],
+    timeout: float,
+    raw_frames: list[dict[str, Any]],
+    sleep_seconds: float,
+    update: Callable[[int, str], None] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Read one cumulative rank page for every concrete game/group target.
+
+    A game type can expose multiple divine groups.  Each request therefore
+    carries its own ``group_id``; a non-zero response is merged without
+    clearing ranks collected from other successful groups.
+    """
+    ranks: dict[int, dict[str, Any]] = {}
+    total = max(1, len(targets))
+    for index, (game_type, group_id) in enumerate(targets, 1):
+        response = await holy.request_rank_list(
+            ws, player_id, game_type, group_id, 1, 100, timeout, raw_frames
+        )
+        if response.get('ret') == 0:
+            for item in response.get('unionRankDataArray') or []:
+                union_id = clean_int(item.get('unionId'))
+                if union_id:
+                    ranks[union_id] = item
+        if update is not None:
+            update(40 + round(10 * index / total), '已读取九幽积分榜')
+        # Keep the existing serial throttle between every rank request.
+        await asyncio.sleep(sleep_seconds)
+    return ranks
+
+
+async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
+    update(5, '正在串行刷新登录材料')
+    ws, player_id, raw_frames = await reconnect(args)
+    try:
+        update(15, '正在读取九幽基础分组')
+        base_info = await holy.request_base_info(ws, player_id, args.timeout, raw_frames)
+        if base_info.get('ret') != 0:
+            raise RuntimeError(f"九幽基础信息返回 ret={base_info.get('ret')}")
+        targets = group_targets(base_info)
+        if not targets:
+            raise RuntimeError('当前账号未返回可查询的九幽分组')
+
+        groups: list[dict[str, Any]] = []
+        for index, (game_type, group_id) in enumerate(targets, 1):
+            response = await holy.request_group(
+                ws, player_id, game_type, group_id, args.timeout, raw_frames
+            )
+            if response.get('ret') != 0:
+                raise RuntimeError(f'分组查询返回 ret={response.get("ret")}')
+            response['gameType'] = game_type
+            response['groupId'] = group_id
+            groups.append(response)
+            update(15 + round(25 * index / len(targets)), f'已读取分组 {index}/{len(targets)}')
+            await asyncio.sleep(args.sleep)
+
+        ranks = await collect_rank_snapshots(
+            ws,
+            player_id,
+            targets,
+            args.timeout,
+            raw_frames,
+            args.sleep,
+            update,
+        )
+
+        union_ids = []
+        for group in groups:
+            for item in group.get('groupInfo') or []:
+                union_id = clean_int(item.get('unionId'))
+                if union_id and union_id not in union_ids:
+                    union_ids.append(union_id)
+        powers: dict[int, str | None] = {}
+        for index, union_id in enumerate(union_ids, 1):
+            response: dict[str, Any] = {'ret': None, 'joinMemberList': []}
+            for attempt in range(2):
+                try:
+                    response = await holy.request_member_list(
+                        ws, player_id, union_id, args.timeout, raw_frames
+                    )
+                except Exception:
+                    response = {'ret': None, 'joinMemberList': []}
+                if response.get('ret') == 0:
+                    break
+                if attempt == 0:
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                    await asyncio.sleep(args.retry_sleep)
+                    ws, player_id, raw_frames = await reconnect(args)
+            if response.get('ret') == 0:
+                power = 0
+                for member in response.get('joinMemberList') or []:
+                    value = holy.base.fight_to_int(member.get('fightValue'))
+                    if value is not None:
+                        power += value
+                powers[union_id] = str(power)
+            else:
+                powers[union_id] = None
+            update(50 + round(45 * index / max(1, len(union_ids))), f'已读取妖盟战力 {index}/{len(union_ids)}')
+            await asyncio.sleep(args.sleep)
+        return build_capture(base_info, groups, ranks, powers, account_id=args.account_id)
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
+def build_holy_args(account_id: str) -> argparse.Namespace:
+    parser = holy.build_arg_parser()
+    return parser.parse_args([
+        '--account-id', account_id,
+        '--no-include-rank',
+        '--no-include-members',
+    ])
+
+
+def safe_failure_message(error: BaseException) -> str:
+    text = holy._redact_error(error)
+    lowered = text.lower()
+    if '验证码' in text or '防刷' in text or 'captcha' in lowered:
+        return '登录遇到验证码或防刷限制，已停止重试'
+    if 'ret=30' in lowered:
+        return '九幽会话已失效，本次采集已停止'
+    return f'九幽分组采集失败：{text}'[:320]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='管理员九幽分组采集')
+    parser.add_argument('--account-id', required=True)
+    parser.add_argument('--job-id', required=True)
+    parser.add_argument('--settlement-capture-id')
+    cli = parser.parse_args(argv)
+    created_at = now_iso()
+    update = progress_writer(cli.job_id, created_at)
+    update(1, '九幽分组采集任务已启动')
+    try:
+        capture = asyncio.run(collect_live(build_holy_args(cli.account_id), update))
+        if cli.settlement_capture_id:
+            summary = settle_capture(cli.settlement_capture_id, capture)
+            details: list[str] = []
+            if summary.get('scoreUpdateCount'):
+                details.append(f"已更新{summary['scoreUpdateCount']}个妖盟累计积分/总榜")
+            if summary.get('settledGroupCount'):
+                details.append(f"已结算{summary['settledGroupCount']}个分组")
+            suffix = f"；{'，'.join(details)}" if details else '；尚未满足完整结算条件，可稍后重试'
+            write_job(cli.job_id, {
+                'id': cli.job_id,
+                'type': 'jiuyou-settlement',
+                'status': 'success',
+                'createdAt': created_at,
+                'finishedAt': now_iso(),
+                'message': f'已读取赛后积分{suffix}',
+                'progress': 100,
+                'captureId': cli.settlement_capture_id,
+                'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
+                'settledGroupCount': summary.get('settledGroupCount', 0),
+                'updated': summary.get('updated', False),
+            })
+            return 0
+        created, duplicate_id, summary = save_capture(capture, detailed=True)
+        if not created:
+            details: list[str] = []
+            if summary.get('scoreUpdateCount'):
+                details.append(f"已更新{summary['scoreUpdateCount']}个妖盟积分/总榜")
+            if summary.get('settledGroupCount'):
+                details.append(f"已自动结算{summary['settledGroupCount']}个分组")
+            suffix = f"；{'，'.join(details)}" if details else ''
+            write_job(cli.job_id, {
+                'id': cli.job_id,
+                'type': 'jiuyou-group-capture',
+                'status': 'duplicate',
+                'createdAt': created_at,
+                'finishedAt': now_iso(),
+                'message': f'同月同周的相同分组已存在，未覆盖原审核数据{suffix}',
+                'progress': 100,
+                'duplicateCaptureId': duplicate_id,
+                'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
+                'settledGroupCount': summary.get('settledGroupCount', 0),
+                'updated': summary.get('updated', False),
+            })
+            return 0
+        write_job(cli.job_id, {
+            'id': cli.job_id,
+            'type': 'jiuyou-group-capture',
+            'status': 'success',
+            'createdAt': created_at,
+            'finishedAt': now_iso(),
+            'message': '分组已采集，等待管理员审核',
+            'progress': 100,
+            'captureId': capture['id'],
+            'groupCount': len(capture['groups']),
+            'hasSettledScores': capture['hasSettledScores'],
+            'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
+            'settledGroupCount': summary.get('settledGroupCount', 0),
+            'updated': summary.get('updated', False),
+        })
+        return 0
+    except Exception as error:
+        write_job(cli.job_id, {
+            'id': cli.job_id,
+            'type': 'jiuyou-group-capture',
+            'status': 'failed',
+            'createdAt': created_at,
+            'finishedAt': now_iso(),
+            'message': safe_failure_message(error),
+            'progress': 100,
+            'requiresAdminAttention': True,
+        })
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -10,6 +10,11 @@ export interface CrossServerFilter {
   allianceTag?: string
 }
 
+export interface MountainRange {
+  minSid: number
+  maxSid: number
+}
+
 export interface AllianceTagFilterOption {
   key: string
   name: string
@@ -21,6 +26,24 @@ export interface AllianceTagFilterOption {
 
 export function allianceTagFilterKey(tag: { name: string; color: string }) {
   return `${tag.name}\u001f${tag.color.toLocaleLowerCase()}`
+}
+
+export function reconcileMountainRange(
+  current: MountainRange,
+  previousCatalog: MountainRange | null,
+  nextCatalog: MountainRange,
+): MountainRange {
+  if (nextCatalog.minSid > nextCatalog.maxSid) return current
+  const clamp = (value: number) => Math.min(nextCatalog.maxSid, Math.max(nextCatalog.minSid, value))
+  if (!previousCatalog) return { ...nextCatalog }
+
+  const minSid = current.minSid <= previousCatalog.minSid
+    ? nextCatalog.minSid
+    : clamp(current.minSid)
+  const maxSid = current.maxSid >= previousCatalog.maxSid
+    ? nextCatalog.maxSid
+    : clamp(current.maxSid)
+  return minSid <= maxSid ? { minSid, maxSid } : { ...nextCatalog }
 }
 
 export function buildAllianceTagFilterOptions(regions: OwnedCrossRegion[]): AllianceTagFilterOption[] {

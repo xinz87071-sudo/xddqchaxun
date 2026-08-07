@@ -56,6 +56,7 @@ export function HomePage() {
   const [localStatus, setLocalStatus] = useState<LocalStatus | null>(null)
   const [localRanking, setLocalRanking] = useState<LocalAlliancePowerRankingRow[]>([])
   const [err, setErr] = useState<string | null>(null)
+  const [summaryLoading, setSummaryLoading] = useState(true)
 
   useEffect(() => {
     let dead = false
@@ -73,6 +74,8 @@ export function HomePage() {
         ))
       } catch {
         if (!dead) setErr('数据加载失败，请稍后重试')
+      } finally {
+        if (!dead) setSummaryLoading(false)
       }
     })()
     return () => {
@@ -164,11 +167,21 @@ export function HomePage() {
 
       {err && <p className="error">{err}</p>}
 
-      {localStatus && (
+      {localStatus ? (
         <p className="home-data-summary anim-fade-up delay-3">
           <span className="home-data-summary__catalog">已收录 <strong>{formatNumber(localStatus.catalog.allianceCount)}</strong> 妖盟</span>
           <span className="home-data-summary__members">成员 <strong>{formatNumber(localStatus.catalog.memberCount)}</strong></span>
           <span className="home-data-summary__updated">数据更新于 <strong>{formatDate(latestLocalAt, true)}</strong></span>
+        </p>
+      ) : (
+        <p
+          className="home-data-summary home-data-summary--loading"
+          aria-busy={summaryLoading}
+        >
+          <span className="sr-only">{summaryLoading ? '数据摘要加载中' : '数据摘要暂不可用'}</span>
+          <span className="home-data-summary__skeleton home-data-summary__skeleton--catalog" aria-hidden="true" />
+          <span className="home-data-summary__skeleton home-data-summary__skeleton--members" aria-hidden="true" />
+          <span className="home-data-summary__skeleton home-data-summary__skeleton--updated" aria-hidden="true" />
         </p>
       )}
 

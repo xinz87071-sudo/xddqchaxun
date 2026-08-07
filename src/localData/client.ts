@@ -1,10 +1,21 @@
 import type {
   CollectionJob,
   AdminDailyUpdateStatus,
+  AdminCrossRegionOption,
   CrossCoverage,
   BulkUpdateStartOptions,
   FullMemberUpdateJob,
   FullUnionUpdateJob,
+  JiuyouAccountOption,
+  JiuyouCapture,
+  JiuyouCaptureJob,
+  JiuyouDiscussionAdminEntry,
+  JiuyouDiscussionPage,
+  JiuyouDiscussionScope,
+  JiuyouHalf,
+  JiuyouPredictionPage,
+  JiuyouPublicCapture,
+  JiuyouPublicPageData,
   LocalGuildData,
   LocalRankingBoard,
   LocalRankingsResponse,
@@ -257,7 +268,7 @@ export async function fetchLocalCrossMemberHistory(
 }
 
 export async function fetchLocalCrossCoverage() {
-  return fetchJson<CrossCoverage>('/local-data/cross/coverage')
+  return fetchJson<CrossCoverage>('/local-admin/cross/coverage')
 }
 
 export async function fetchCrossAccounts() {
@@ -351,6 +362,30 @@ export async function saveCrossRegionCredential(input: LoginCollectInput) {
   })
 }
 
+export async function fetchAdminCrossRegionOptions() {
+  return fetchJson<{ rows: AdminCrossRegionOption[] }>('/local-admin/cross-regions/options')
+}
+
+export async function saveCatalogCrossRegionCredential(input: {
+  regionId: number
+  account: string
+  password: string
+}) {
+  return fetchJson<{
+    accountId: string
+    status: 'saved'
+    account: SafeCrossAccount
+    rows: SafeCrossAccount[]
+  }>(`/local-admin/cross-regions/${encodeURIComponent(String(input.regionId))}/accounts`, {
+    method: 'POST',
+    body: JSON.stringify({
+      source: 'catalog',
+      account: input.account,
+      password: input.password,
+    }),
+  })
+}
+
 export async function configureCrossRegionRatingAccount(
   regionId: number,
   unionId: number | string,
@@ -412,6 +447,238 @@ export async function startMonthlyRatingUpdate(options: RatingUpdateStartOptions
 
 export async function fetchRatingUpdateJob(jobId: string) {
   return fetchJson<RatingUpdateJob>(`/local-admin/rating-update/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export async function fetchJiuyouCaptures() {
+  return fetchJson<{ rows: JiuyouCapture[]; activeJobId: string | null }>(
+    '/local-admin/jiuyou/captures',
+  )
+}
+
+export async function fetchJiuyouAccounts() {
+  return fetchJson<{ rows: JiuyouAccountOption[] }>('/local-admin/jiuyou/accounts')
+}
+
+export async function startJiuyouCapture(input:
+  | { accountId: string }
+  | { account: string; password: string }) {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
+    '/local-admin/jiuyou/captures',
+    { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+export async function settleJiuyouCapture(captureId: string) {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/settlement`,
+    { method: 'POST' },
+  )
+}
+
+export async function fetchJiuyouCaptureJob(jobId: string) {
+  return fetchJson<JiuyouCaptureJob>(
+    `/local-admin/jiuyou/jobs/${encodeURIComponent(jobId)}`,
+  )
+}
+
+export async function updateJiuyouCaptureClassification(
+  captureId: string,
+  input: { zone: number; half: JiuyouHalf },
+) {
+  return fetchJson<{ ok: true; capture: JiuyouCapture }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/classification`,
+    { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+export async function updateJiuyouGroupFactions(
+  captureId: string,
+  input: { gameType: number; groupId: number; factions: Array<{ label: string; unionIds: string[]; neutral: boolean }> },
+) {
+  return fetchJson<{ ok: true; capture: JiuyouCapture }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/factions`,
+    { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+export async function confirmJiuyouCapture(captureId: string) {
+  return fetchJson<{ ok: true; capture: JiuyouCapture }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/confirm`,
+    { method: 'POST' },
+  )
+}
+
+export async function publishJiuyouCapture(captureId: string) {
+  return fetchJson<{ ok: true; capture: JiuyouCapture }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/publish`,
+    { method: 'POST' },
+  )
+}
+
+export async function revokeJiuyouPublication(captureId: string) {
+  return fetchJson<{ ok: true; capture: JiuyouCapture }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/publish/revoke`,
+    { method: 'POST' },
+  )
+}
+
+function jiuyouDiscussionQuery(scope: JiuyouDiscussionScope) {
+  const params = new URLSearchParams({
+    eventMonth: scope.eventMonth,
+    weekIndex: String(scope.weekIndex),
+    zone: String(scope.zone),
+    half: scope.half,
+    groupLabel: scope.groupLabel,
+  })
+  return params.toString()
+}
+
+export async function fetchJiuyouDiscussion(
+  scope: JiuyouDiscussionScope,
+  init?: Pick<RequestInit, 'signal'>,
+) {
+  return fetchJson<JiuyouDiscussionPage>(
+    `/local-data/jiuyou/discussions?${jiuyouDiscussionQuery(scope)}`,
+    init,
+  )
+}
+
+export async function fetchJiuyouPredictions(
+  scope: JiuyouDiscussionScope,
+  init?: Pick<RequestInit, 'signal'>,
+) {
+  return fetchJson<JiuyouPredictionPage>(
+    `/local-data/jiuyou/predictions?${jiuyouDiscussionQuery(scope)}`,
+    init,
+  )
+}
+
+export async function setJiuyouPrediction(scope: JiuyouDiscussionScope, factionLabel: string) {
+  return fetchJson<JiuyouPredictionPage>('/local-data/jiuyou/predictions', {
+    method: 'POST',
+    body: JSON.stringify({ ...scope, factionLabel }),
+  })
+}
+
+export async function clearJiuyouPrediction(scope: JiuyouDiscussionScope) {
+  return fetchJson<JiuyouPredictionPage>('/local-data/jiuyou/predictions', {
+    method: 'DELETE',
+    body: JSON.stringify(scope),
+  })
+}
+
+export async function createJiuyouDiscussionTopic(
+  scope: JiuyouDiscussionScope,
+  input: { title?: string; body: string },
+) {
+  return fetchJson<{ ok: true; discussion: JiuyouDiscussionPage }>('/local-data/jiuyou/discussions/topics', {
+    method: 'POST',
+    body: JSON.stringify({ ...scope, ...input }),
+  })
+}
+
+export async function setJiuyouDiscussionTopicLiked(topicId: number, liked: boolean) {
+  return fetchJson<{ ok: true; discussion: JiuyouDiscussionPage }>(
+    `/local-data/jiuyou/discussions/topics/${topicId}/like`,
+    { method: liked ? 'POST' : 'DELETE', body: JSON.stringify({}) },
+  )
+}
+
+export async function createJiuyouDiscussionReply(
+  topicId: number,
+  input: { body: string; parentReplyId?: number },
+) {
+  return fetchJson<{ ok: true; discussion: JiuyouDiscussionPage }>(
+    `/local-data/jiuyou/discussions/topics/${topicId}/replies`,
+    { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+export async function deleteJiuyouDiscussionEntry(kind: 'topic' | 'reply', id: number) {
+  const segment = kind === 'topic' ? 'topics' : 'replies'
+  return fetchJson<{ ok: true; discussion: JiuyouDiscussionPage }>(
+    `/local-data/jiuyou/discussions/${segment}/${id}`,
+    { method: 'DELETE', body: JSON.stringify({}) },
+  )
+}
+
+export async function fetchAdminJiuyouDiscussionEntries(limit = 80) {
+  return fetchJson<{ rows: JiuyouDiscussionAdminEntry[] }>(
+    `/local-admin/jiuyou/discussions?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`,
+  )
+}
+
+export async function deleteAdminJiuyouDiscussionEntry(
+  kind: 'topic' | 'reply',
+  id: number,
+  reason: string,
+) {
+  const segment = kind === 'topic' ? 'topics' : 'replies'
+  return fetchJson<{ ok: true }>(`/local-admin/jiuyou/discussions/${segment}/${id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ reason }),
+  })
+}
+
+export async function fetchLocalJiuyouPage(
+  options: {
+    eventMonth?: string
+    weekIndex?: number
+    zone?: number
+    half?: JiuyouHalf
+    group?: string
+  } = {},
+  init?: Pick<RequestInit, 'signal'>,
+): Promise<JiuyouPublicPageData> {
+  const params = new URLSearchParams()
+  if (options.eventMonth) params.set('eventMonth', options.eventMonth)
+  if (options.weekIndex != null) params.set('weekIndex', String(options.weekIndex))
+  if (options.zone != null) params.set('zone', String(options.zone))
+  if (options.half) params.set('half', options.half)
+  if (options.group) params.set('group', options.group)
+  const query = params.toString()
+  const data = await fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(
+    `/local-data/jiuyou${query ? `?${query}` : ''}`,
+    init,
+  )
+  const emptyNavigation = { eventMonth: '', weekIndex: 0, periods: [], rows: [] }
+  const emptyMonthly = { eventMonth: '', rows: [] }
+  if (!data) return { capture: null, navigation: emptyNavigation, monthly: emptyMonthly }
+  if (typeof data === 'object' && 'capture' in data) {
+    return {
+      capture: data.capture || null,
+      navigation: data.navigation || emptyNavigation,
+      monthly: data.monthly || emptyMonthly,
+    }
+  }
+  const capture = data as JiuyouPublicCapture
+  return {
+    capture,
+    navigation: {
+      eventMonth: capture.eventMonth,
+      weekIndex: capture.weekIndex,
+      periods: [{ eventMonth: capture.eventMonth, weeks: [capture.weekIndex] }],
+      rows: [{
+        zone: capture.zone,
+        half: capture.half,
+        groups: capture.groups.map(({ key, label, tier }) => ({ key, label, tier })),
+      }],
+    },
+    monthly: emptyMonthly,
+  }
+}
+
+export async function fetchLocalJiuyou(
+  options: {
+    eventMonth?: string
+    weekIndex?: number
+    zone?: number
+    half?: JiuyouHalf
+    group?: string
+  } = {},
+  init?: Pick<RequestInit, 'signal'>,
+): Promise<JiuyouPublicCapture | null> {
+  return (await fetchLocalJiuyouPage(options, init)).capture
 }
 
 export async function startFullUnionUpdate(options: BulkUpdateStartOptions = {}) {

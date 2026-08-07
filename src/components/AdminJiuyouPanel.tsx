@@ -1,0 +1,803 @@
+import { Check, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import {
+  confirmJiuyouCapture,
+  deleteAdminJiuyouDiscussionEntry,
+  fetchAdminJiuyouDiscussionEntries,
+  fetchJiuyouAccounts,
+  fetchJiuyouCaptureJob,
+  fetchJiuyouCaptures,
+  publishJiuyouCapture,
+  revokeJiuyouPublication,
+  settleJiuyouCapture,
+  startJiuyouCapture,
+  updateJiuyouCaptureClassification,
+  updateJiuyouGroupFactions,
+} from '../localData/client'
+import type {
+  JiuyouAccountOption,
+  JiuyouCapture,
+  JiuyouCaptureJob,
+  JiuyouDiscussionAdminEntry,
+  JiuyouFaction,
+  JiuyouGroupCapture,
+  JiuyouHalf,
+} from '../localData/types'
+import { formatDate, formatPower } from '../utils/format'
+
+const EMPTY_FORM = { account: '', password: '' }
+type CaptureMode = 'catalog' | 'credentials'
+type AccountListMode = 'all' | 'used'
+
+function halfLabel(value: JiuyouHalf) {
+  return value === 'upper' ? '上半区' : '下半区'
+}
+
+function groupKey(group: JiuyouGroupCapture) {
+  return `${group.gameType}:${group.groupId}`
+}
+
+function factionDraftKey(capture: JiuyouCapture, group: JiuyouGroupCapture) {
+  return `${capture.id}:${groupKey(group)}`
+}
+
+function copyFactions(factions?: JiuyouFaction[]) {
+  return (factions || []).map((faction) => ({
+    label: faction.label,
+    unionIds: [...faction.unionIds],
+    neutral: faction.neutral === true,
+  }))
+}
+
+function defaultGroup(capture: JiuyouCapture) {
+  return capture.groups.find((group) => group.tier === 'divine' && group.groupLabel === '神威A')
+    || capture.groups.find((group) => group.gameType === capture.primaryGameType && group.groupId === capture.primaryGroupId)
+    || capture.groups[0]
+}
+
+export function AdminJiuyouPanel() {
+  const [captures, setCaptures] = useState<JiuyouCapture[]>([])
+  const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [mode, setMode] = useState<CaptureMode>('catalog')
+  const [accountListMode, setAccountListMode] = useState<AccountListMode>('all')
+  const [selectedAccountId, setSelectedAccountId] = useState('')
+  const [form, setForm] = useState(EMPTY_FORM)
+  const [activeJobId, setActiveJobId] = useState<string | null>(null)
+  const [job, setJob] = useState<JiuyouCaptureJob | null>(null)
+  const [selectedGroups, setSelectedGroups] = useState<Record<string, string>>({})
+  const [classification, setClassification] = useState<Record<string, { zone: string; half: JiuyouHalf }>>({})
+  const [factionDrafts, setFactionDrafts] = useState<Record<string, JiuyouFaction[]>>({})
+  const [loading, setLoading] = useState(true)
+  const [accountsLoading, setAccountsLoading] = useState(true)
+  const [busyKey, setBusyKey] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [accountsError, setAccountsError] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  const [discussionEntries, setDiscussionEntries] = useState<JiuyouDiscussionAdminEntry[]>([])
+  const [discussionLoading, setDiscussionLoading] = useState(false)
+  const [discussionError, setDiscussionError] = useState<string | null>(null)
+  const [discussionOpen, setDiscussionOpen] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setAccountsLoading(true)
+    setError(null)
+    setAccountsError(null)
+    try {
+      const result = await fetchJiuyouCaptures()
+      setCaptures(result.rows)
+      setActiveJobId(result.activeJobId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
+    } finally {
+      setLoading(false)
+    }
+    try {
+      const result = await fetchJiuyouAccounts()
+      setAccountOptions(result.rows)
+    } catch (reason) {
+      setAccountOptions([])
+      setAccountsError(reason instanceof Error ? reason.message : '加载九幽账号库失败')
+    } finally {
+      setAccountsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    if (!selectedAccountId || accountOptions.some((option) => option.accountId === selectedAccountId)) return
+    setSelectedAccountId('')
+  }, [accountOptions, selectedAccountId])
+
+  useEffect(() => {
+    if (!activeJobId) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const next = await fetchJiuyouCaptureJob(activeJobId)
+        if (cancelled) return
+        setJob(next)
+        if (next.status === 'queued' || next.status === 'running') return
+        setActiveJobId(null)
+        if (next.status === 'failed') {
+          setError(next.message)
+          return
+        }
+        setMessage(next.message)
+        await load()
+      } catch (reason) {
+        if (!cancelled) {
+          setActiveJobId(null)
+          setError(reason instanceof Error ? reason.message : '读取九幽采集进度失败')
+        }
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeJobId, load])
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (mode === 'catalog' && !selectedAccountId) {
+      setError('请选择账号库中的账号')
+      return
+    }
+    if (mode === 'credentials' && (!form.account.trim() || !form.password)) {
+      setError('请输入账号和密码')
+      return
+    }
+    setBusyKey('capture')
+    setError(null)
+    setMessage(null)
+    try {
+      const result = mode === 'catalog'
+        ? await startJiuyouCapture({ accountId: selectedAccountId })
+        : await startJiuyouCapture({
+          account: form.account.trim(),
+          password: form.password,
+        })
+      setForm(EMPTY_FORM)
+      setSelectedAccountId('')
+      setJob(null)
+      setActiveJobId(result.jobId)
+      setMessage('九幽分组采集已启动')
+    } catch (reason) {
+      setForm((current) => ({ ...current, password: '' }))
+      setError(reason instanceof Error ? reason.message : '启动九幽采集失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function saveClassification(capture: JiuyouCapture) {
+    const draft = classification[capture.id] || { zone: String(capture.zone), half: capture.half }
+    setBusyKey(`classification:${capture.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await updateJiuyouCaptureClassification(capture.id, {
+        zone: Number(draft.zone),
+        half: draft.half,
+      })
+      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      setMessage('战区划分已保存，请重新确认审核')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存战区划分失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  function factionsFor(capture: JiuyouCapture, group: JiuyouGroupCapture) {
+    const key = factionDraftKey(capture, group)
+    return factionDrafts[key] || copyFactions(group.factions)
+  }
+
+  function updateFactionDraft(capture: JiuyouCapture, group: JiuyouGroupCapture, factions: JiuyouFaction[]) {
+    const key = factionDraftKey(capture, group)
+    setFactionDrafts((current) => ({ ...current, [key]: factions }))
+  }
+
+  async function saveFactions(capture: JiuyouCapture, group: JiuyouGroupCapture) {
+    const key = factionDraftKey(capture, group)
+    setBusyKey(`factions:${key}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await updateJiuyouGroupFactions(capture.id, {
+        gameType: group.gameType,
+        groupId: group.groupId,
+        factions: factionsFor(capture, group),
+      })
+      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      setFactionDrafts((current) => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
+      setMessage('阵营划分已保存，请重新确认审核后再发布')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存阵营划分失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function confirm(capture: JiuyouCapture) {
+    setBusyKey(`confirm:${capture.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await confirmJiuyouCapture(capture.id)
+      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      setMessage('九幽分组已确认，当前仍仅管理员可见')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '确认九幽分组失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function publish(capture: JiuyouCapture) {
+    setBusyKey('publish:' + capture.id)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await publishJiuyouCapture(capture.id)
+      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      setMessage('本周九幽分组已发布，会员现在可以查看')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '发布九幽分组失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function revokePublication(capture: JiuyouCapture) {
+    setBusyKey('revoke:' + capture.id)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await revokeJiuyouPublication(capture.id)
+      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      setMessage('九幽分组已撤回发布，会员暂不可查看')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '撤回九幽分组发布失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function settle(capture: JiuyouCapture) {
+    setBusyKey(`settlement:${capture.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await settleJiuyouCapture(capture.id)
+      setJob(null)
+      setActiveJobId(result.jobId)
+      setMessage('正在获取赛后累计积分并结算分组')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '启动九幽赛后结算失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function loadDiscussionEntries() {
+    setDiscussionLoading(true)
+    setDiscussionError(null)
+    try {
+      const result = await fetchAdminJiuyouDiscussionEntries()
+      setDiscussionEntries(result.rows)
+    } catch (reason) {
+      setDiscussionError(reason instanceof Error ? reason.message : '加载讨论审核列表失败')
+    } finally {
+      setDiscussionLoading(false)
+    }
+  }
+
+  async function removeDiscussionEntry(entry: JiuyouDiscussionAdminEntry) {
+    const key = `discussion:${entry.kind}:${entry.id}`
+    setBusyKey(key)
+    setDiscussionError(null)
+    try {
+      await deleteAdminJiuyouDiscussionEntry(entry.kind, entry.id, '管理员审核')
+      setDiscussionEntries((current) => current.map((item) => item.kind === entry.kind && item.id === entry.id
+        ? { ...item, deleted: true, deletedAt: new Date().toISOString() }
+        : item))
+      setMessage('讨论记录已删除')
+    } catch (reason) {
+      setDiscussionError(reason instanceof Error ? reason.message : '删除讨论记录失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  const visibleAccountOptions = useMemo(
+    () => accountListMode === 'used'
+      ? accountOptions.filter((option) => option.captureCount > 0)
+      : accountOptions,
+    [accountListMode, accountOptions],
+  )
+
+  useEffect(() => {
+    if (accountListMode !== 'used' || !selectedAccountId) return
+    if (!visibleAccountOptions.some((option) => option.accountId === selectedAccountId)) setSelectedAccountId('')
+  }, [accountListMode, selectedAccountId, visibleAccountOptions])
+
+  const totalGroups = useMemo(
+    () => captures.reduce((total, capture) => total + capture.groups.length, 0),
+    [captures],
+  )
+
+  return (
+    <section className="section admin-jiuyou-panel">
+      <div className="toolbar admin-jiuyou-heading">
+        <div>
+          <h2>九幽管理</h2>
+          <p className="hint">待审核 {captures.filter((capture) => capture.status === 'pending_review').length} 份 · 已采集 {totalGroups} 个分组</p>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={loading || accountsLoading} onClick={() => void load()}>
+          <RefreshCw size={15} aria-hidden="true" />
+          {loading || accountsLoading ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+
+      {error && <p className="error" role="alert">{error}</p>}
+      {message && <p className="hint" role="status">{message}</p>}
+
+      <form className="jiuyou-capture-form" onSubmit={submit}>
+        <label className="jiuyou-capture-mode">
+          <span>采集账号来源</span>
+          <select value={mode} onChange={(event) => setMode(event.target.value as CaptureMode)}>
+            <option value="catalog">选择账号库</option>
+            <option value="credentials">账号密码</option>
+          </select>
+        </label>
+        {mode === 'catalog' ? (
+          <>
+            <label>
+              <span>账号列表</span>
+              <select value={accountListMode} onChange={(event) => setAccountListMode(event.target.value as AccountListMode)}>
+                <option value="all">全部账号</option>
+                <option value="used">已用九幽采集账号</option>
+              </select>
+            </label>
+            <label>
+              <span>九幽账号</span>
+            <select
+              required
+              value={selectedAccountId}
+              disabled={accountsLoading || !visibleAccountOptions.length}
+              onChange={(event) => setSelectedAccountId(event.target.value)}
+            >
+              <option value="">{accountsLoading ? '正在加载账号库…' : visibleAccountOptions.length ? '请选择账号' : '暂无已用九幽账号'}</option>
+              {visibleAccountOptions.map((option) => (
+                <option key={option.accountId} value={option.accountId} disabled={!option.ready}>
+                  {option.label || option.crossServerName || '未命名账号'}
+                  {option.maskedAccount && ' · ' + option.maskedAccount}
+                  {option.captureCount > 0 && ` · 已采集 ${option.captureCount} 次`}
+                  {!option.ready && ' · 暂不可用'}
+                </option>
+              ))}
+            </select>
+            </label>
+          </>
+        ) : (
+          <>
+            <label>
+              <span>账号</span>
+              <input
+                required
+                autoComplete="off"
+                maxLength={64}
+                value={form.account}
+                onChange={(event) => setForm({ ...form, account: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>密码</span>
+              <input
+                required
+                type="password"
+                autoComplete="new-password"
+                maxLength={128}
+                value={form.password}
+                onChange={(event) => setForm({ ...form, password: event.target.value })}
+              />
+            </label>
+          </>
+        )}
+        <button
+          type="submit"
+          className="btn jiuyou-capture-submit"
+          disabled={Boolean(activeJobId || busyKey === 'capture' || (mode === 'catalog' && !visibleAccountOptions.length))}
+        >
+          <Play size={16} fill="currentColor" aria-hidden="true" />
+          {activeJobId ? '采集中…' : '采集分组'}
+        </button>
+      </form>
+
+      {accountsError && (
+        <div className="jiuyou-account-error" role="alert">
+          <span>{accountsError}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load()}>重试账号库</button>
+        </div>
+      )}
+
+      {job && (
+        <div className={`jiuyou-job-status is-${job.status}`} aria-live="polite">
+          <span>{job.message}</span>
+          <strong>{job.progress}%</strong>
+          <progress max={100} value={job.progress} />
+        </div>
+      )}
+
+      <div className="jiuyou-capture-list">
+        {captures.map((capture) => {
+          const preferred = defaultGroup(capture)
+          const selectedKey = selectedGroups[capture.id] || (preferred ? groupKey(preferred) : '')
+          const selected = capture.groups.find((group) => groupKey(group) === selectedKey) || preferred
+          const draft = classification[capture.id] || { zone: String(capture.zone), half: capture.half }
+          const selectedSettled = selected?.alliances.length === 12
+            && selected.alliances.every((alliance) => alliance.finalRank != null && alliance.weeklyPoints != null)
+          const canPublish = capture.status === 'confirmed' && !capture.publishedAt
+          const selectedFactions = selected ? factionsFor(capture, selected) : []
+          return (
+            <article className="jiuyou-capture-record" key={capture.id}>
+              <header className="jiuyou-capture-record__header">
+                <div>
+                  <strong>第 {capture.zone} 战区 · {halfLabel(capture.half)}</strong>
+                  <small>{capture.eventMonth} 第 {capture.weekIndex} 周 · {formatDate(capture.createdAt, true)}</small>
+                </div>
+                <div className="jiuyou-review-actions">
+                  <span className={`jiuyou-review-state is-${capture.status}`}>
+                    {capture.publishedAt ? '已发布' : capture.status === 'confirmed' ? '已审核' : '待审核'}
+                  </span>
+                  {capture.accountId ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={Boolean(activeJobId) || busyKey === `settlement:${capture.id}`}
+                      onClick={() => void settle(capture)}
+                    >
+                      <RefreshCw size={15} aria-hidden="true" />
+                      {busyKey === `settlement:${capture.id}`
+                        ? '结算启动中…'
+                        : selectedSettled ? '重新获取结束分数' : '结算并获取结束分数'}
+                    </button>
+                  ) : <span className="muted">缺少可用采集账号，暂不能结算</span>}
+                  {canPublish && (
+                    <button
+                      type="button"
+                      className="btn btn-sm jiuyou-publish-button"
+                      disabled={busyKey === 'publish:' + capture.id}
+                      onClick={() => void publish(capture)}
+                    >
+                      <Upload size={15} aria-hidden="true" />
+                      发布本周分组
+                    </button>
+                  )}
+                  {capture.publishedAt && (
+                    <button
+                      type="button"
+                      className="btn btn-sm jiuyou-revoke-button"
+                      disabled={busyKey === 'revoke:' + capture.id}
+                      onClick={() => void revokePublication(capture)}
+                    >
+                      <Undo2 size={15} aria-hidden="true" />
+                      撤回发布
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              <div className="jiuyou-classification-row">
+                <label>
+                  <span>战区</span>
+                  <select
+                    value={draft.zone}
+                    onChange={(event) => setClassification({
+                      ...classification,
+                      [capture.id]: { ...draft, zone: event.target.value },
+                    })}
+                  >
+                    {Array.from({ length: 12 }, (_, index) => index + 1).map((zone) => (
+                      <option value={zone} key={zone}>第 {zone} 战区</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>半区</span>
+                  <select
+                    value={draft.half}
+                    onChange={(event) => setClassification({
+                      ...classification,
+                      [capture.id]: { ...draft, half: event.target.value as JiuyouHalf },
+                    })}
+                  >
+                    <option value="upper">上半区</option>
+                    <option value="lower">下半区</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busyKey === `classification:${capture.id}`}
+                  onClick={() => void saveClassification(capture)}
+                >
+                  <Save size={15} aria-hidden="true" />
+                  保存划分
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm jiuyou-confirm-button"
+                  disabled={capture.status === 'confirmed' || Boolean(capture.publishedAt) || busyKey === 'confirm:' + capture.id}
+                  onClick={() => void confirm(capture)}
+                >
+                  <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+                  {capture.status === 'confirmed' ? '已审核' : '确认审核'}
+                </button>
+              </div>
+
+              <p className="jiuyou-detection-note">
+                自动识别：第 {capture.detectedZone} 战区 · {halfLabel(capture.detectedHalf)}
+                {capture.detectedZone !== capture.zone || capture.detectedHalf !== capture.half ? '（当前已手动调整）' : '（与当前划分一致）'}
+              </p>
+
+              <div className="jiuyou-group-toolbar">
+                <label>
+                  <span>分组</span>
+                  <select
+                    value={selectedKey}
+                    onChange={(event) => setSelectedGroups({ ...selectedGroups, [capture.id]: event.target.value })}
+                  >
+                    {capture.groups.map((group) => (
+                      <option value={groupKey(group)} key={groupKey(group)}>
+                        {group.groupLabel}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className={capture.hasSettledScores ? 'jiuyou-score-ready' : 'muted'}>
+                  {selectedSettled
+                    ? `已按第 ${capture.resultWeekIndex} 周结束累计积分结算`
+                    : capture.hasSettledScores
+                    ? `已读取第 ${capture.resultWeekIndex} 周累计积分，等待结算校验`
+                    : '游戏累计积分暂未返回'}
+                </span>
+              </div>
+
+              {selected ? (
+                <>
+                  <section className="jiuyou-faction-editor" aria-labelledby={`jiuyou-factions-${capture.id}`}>
+                    <div className="jiuyou-faction-editor__header">
+                      <div>
+                        <h4 id={`jiuyou-factions-${capture.id}`}>阵营划分</h4>
+                        <p className="hint">中立阵营仅展示，不参与胜负预测。</p>
+                      </div>
+                      <div className="jiuyou-faction-editor__actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={selectedFactions.length >= 12}
+                          onClick={() => updateFactionDraft(capture, selected, [
+                            ...selectedFactions,
+                            { label: `阵营${selectedFactions.length + 1}`, unionIds: [], neutral: false },
+                          ])}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          添加阵营
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={selectedFactions.length >= 12 || selectedFactions.some((faction) => faction.neutral)}
+                          onClick={() => updateFactionDraft(capture, selected, [
+                            ...selectedFactions,
+                            { label: '中立阵营', unionIds: [], neutral: true },
+                          ])}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          添加中立阵营
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busyKey === `factions:${factionDraftKey(capture, selected)}`}
+                          onClick={() => void saveFactions(capture, selected)}
+                        >
+                          <Save size={15} aria-hidden="true" />
+                          {busyKey === `factions:${factionDraftKey(capture, selected)}` ? '保存中…' : '保存阵营划分'}
+                        </button>
+                      </div>
+                    </div>
+                    {selectedFactions.length ? (
+                      <div className="jiuyou-faction-list">
+                        {selectedFactions.map((faction, factionIndex) => (
+                          <div className="jiuyou-faction-row" key={`${factionIndex}:${faction.label}`}>
+                            <label>
+                              <span className="sr-only">阵营名称</span>
+                              <input
+                                aria-label={`阵营 ${factionIndex + 1} 名称`}
+                                maxLength={24}
+                                value={faction.label}
+                                onChange={(event) => updateFactionDraft(capture, selected, selectedFactions.map((item, index) => (
+                                  index === factionIndex ? { ...item, label: event.target.value } : item
+                                )))}
+                              />
+                            </label>
+                            <label className="jiuyou-faction-neutral">
+                              <input
+                                type="checkbox"
+                                checked={faction.neutral}
+                                onChange={(event) => updateFactionDraft(capture, selected, selectedFactions.map((item, index) => (
+                                  index === factionIndex
+                                    ? { ...item, neutral: event.target.checked }
+                                    : event.target.checked ? { ...item, neutral: false } : item
+                                )))}
+                              />
+                              <span>中立，不参与押注</span>
+                            </label>
+                            <span className="jiuyou-faction-count">{faction.unionIds.length} 个妖盟</span>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="删除阵营"
+                              aria-label={`删除${faction.label || `阵营 ${factionIndex + 1}`}`}
+                              onClick={() => updateFactionDraft(capture, selected, selectedFactions.filter((_, index) => index !== factionIndex))}
+                            >
+                              <Trash2 size={15} aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : <p className="hint">暂未划分阵营。添加阵营后，可在下方为妖盟分配归属。</p>}
+                  </section>
+
+                  <div className="table-wrap jiuyou-group-table">
+                  <table className="data">
+                    <thead>
+                      <tr>
+                        <th className="num">初始排名</th>
+                        <th>妖盟</th>
+                        <th className="num">战力</th>
+                        <th>盟主</th>
+                        <th className="num">{selectedSettled ? '结束累计积分' : '当前累计积分'}</th>
+                        <th className="num">总榜</th>
+                        <th>阵营</th>
+                        <th className="num">gameType</th>
+                        <th className="num">groupId</th>
+                        {selectedSettled && <th className="num">结束排名</th>}
+                        {selectedSettled && <th className="num">本周加分</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {selected.alliances.map((alliance) => (
+                        <tr key={alliance.unionId}>
+                          <td className="num">{alliance.seedRank || '—'}</td>
+                          <td>{alliance.name || '未命名妖盟'}</td>
+                          <td className="num">{alliance.power ? formatPower(alliance.power) : '—'}</td>
+                          <td>{alliance.leaderName || '—'}</td>
+                          <td className="num">{alliance.score == null ? '—' : `${alliance.score} 分`}</td>
+                          <td className="num">{alliance.overallRank || '—'}</td>
+                          <td className="jiuyou-faction-assignment">
+                            <select
+                              aria-label={`${alliance.name || '妖盟'}阵营`}
+                              value={selectedFactions.find((faction) => faction.unionIds.includes(alliance.unionId))?.label || ''}
+                              onChange={(event) => {
+                                const label = event.target.value
+                                updateFactionDraft(capture, selected, selectedFactions.map((faction) => {
+                                  const withoutAlliance = faction.unionIds.filter((unionId) => unionId !== alliance.unionId)
+                                  return faction.label === label
+                                    ? { ...faction, unionIds: [...withoutAlliance, alliance.unionId] }
+                                    : { ...faction, unionIds: withoutAlliance }
+                                }))
+                              }}
+                            >
+                              <option value="">未划分</option>
+                              {selectedFactions.map((faction, index) => (
+                                <option value={faction.label} key={`${index}:${faction.label}`}>
+                                  {faction.label || `阵营 ${index + 1}`}{faction.neutral ? '（中立）' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="num">{selected.gameType}</td>
+                          <td className="num">{selected.groupId}</td>
+                          {selectedSettled && <td className="num">{alliance.finalRank}</td>}
+                          {selectedSettled && (
+                            <td className="num jiuyou-weekly-points">+{alliance.weeklyPoints}</td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                </>
+              ) : <div className="empty">本次采集没有可审核的分组</div>}
+            </article>
+          )
+        })}
+        {!captures.length && !loading && <div className="empty">暂无九幽分组采集记录</div>}
+        {loading && !captures.length && <div className="empty">正在加载九幽分组…</div>}
+      </div>
+
+      <details
+        className="jiuyou-discussion-moderation"
+        open={discussionOpen}
+        onToggle={(event) => {
+          const open = event.currentTarget.open
+          setDiscussionOpen(open)
+          if (open && !discussionEntries.length && !discussionLoading) void loadDiscussionEntries()
+        }}
+      >
+        <summary>
+          <span><MessageSquareText size={17} aria-hidden="true" />讨论审核</span>
+          <small>最近 {discussionEntries.length} 条</small>
+        </summary>
+        <div className="jiuyou-discussion-moderation__toolbar">
+          <span className="hint">客户端的分组讨论在此独立处理。</span>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={discussionLoading} onClick={() => void loadDiscussionEntries()}>
+            <RefreshCw size={15} aria-hidden="true" />
+            {discussionLoading ? '刷新中…' : '刷新'}
+          </button>
+        </div>
+        {discussionError && <p className="error" role="alert">{discussionError}</p>}
+        {discussionLoading && !discussionEntries.length ? <div className="empty">正在加载讨论审核列表…</div> : (
+          <div className="table-wrap jiuyou-discussion-moderation__table">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>分组</th>
+                  <th>类型</th>
+                  <th>作者</th>
+                  <th>内容</th>
+                  <th>时间</th>
+                  <th>状态</th>
+                  <th aria-label="操作" />
+                </tr>
+              </thead>
+              <tbody>
+                {discussionEntries.map((entry) => (
+                  <tr key={`${entry.kind}:${entry.id}`}>
+                    <td>第 {entry.zone} 战区·{halfLabel(entry.half)}·{entry.groupLabel}</td>
+                    <td>{entry.kind === 'topic' ? '主题' : '回复'}</td>
+                    <td>{entry.authorName}</td>
+                    <td className="jiuyou-discussion-moderation__body">
+                      {entry.title && <strong>{entry.title}</strong>}
+                      <span>{entry.body}</span>
+                    </td>
+                    <td>{formatDate(entry.createdAt, true)}</td>
+                    <td>{entry.deleted ? '已删除' : '可见'}</td>
+                    <td>
+                      {!entry.deleted && (
+                        <button
+                          type="button"
+                          className="icon-btn jiuyou-discussion-delete"
+                          disabled={busyKey === `discussion:${entry.kind}:${entry.id}`}
+                          title="删除讨论记录"
+                          aria-label="删除讨论记录"
+                          onClick={() => void removeDiscussionEntry(entry)}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!discussionEntries.length && <div className="empty">暂无需审核的讨论记录</div>}
+          </div>
+        )}
+      </details>
+    </section>
+  )
+}

@@ -5,6 +5,7 @@ import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminGuildAccountPanel } from '../components/AdminGuildAccountPanel'
+import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
 import { AdminUserPanel } from '../components/AdminUserPanel'
 import { fetchAdminSiteStats } from '../api/endpoints'
@@ -387,6 +388,10 @@ export function AdminPage() {
         status={dailyUpdateStatus}
         onRefresh={refreshDailyUpdateStatus}
       />
+      )}
+
+      {activeSection === 'admin-jiuyou' && (
+        <AdminJiuyouPanel />
       )}
 
       {activeSection === 'admin-collection' && <div className="admin-collection-page">

@@ -124,6 +124,74 @@ export interface AdminUserListResponse {
   summary: AdminUserListSummary
 }
 
+export type JiuyouDiscussionHalf = 'upper' | 'lower'
+export type JiuyouDiscussionEntryKind = 'topic' | 'reply'
+
+export interface JiuyouDiscussionScope {
+  eventMonth: string
+  weekIndex: number
+  zone: number
+  half: JiuyouDiscussionHalf
+  groupLabel: string
+}
+
+export interface JiuyouDiscussionReply {
+  id: number
+  floor: number
+  authorName: string
+  body: string
+  createdAt: string
+  deleted: boolean
+  canDelete: boolean
+  replies: JiuyouDiscussionReply[]
+}
+
+export interface JiuyouDiscussionTopic {
+  id: number
+  title: string
+  body: string
+  authorName: string
+  createdAt: string
+  deleted: boolean
+  isAuthor: boolean
+  replyCount: number
+  likeCount: number
+  liked: boolean
+  canDelete: boolean
+  replies: JiuyouDiscussionReply[]
+}
+
+export interface JiuyouDiscussionPage {
+  scope: JiuyouDiscussionScope
+  topics: JiuyouDiscussionTopic[]
+}
+
+export interface JiuyouPredictionOption {
+  label: string
+  voteCount: number
+  selected: boolean
+}
+
+export interface JiuyouPredictionPage {
+  scope: JiuyouDiscussionScope
+  closesAt: string
+  open: boolean
+  selectedFactionLabel: string | null
+  factions: JiuyouPredictionOption[]
+}
+
+export interface JiuyouDiscussionModerationEntry extends JiuyouDiscussionScope {
+  id: number
+  kind: JiuyouDiscussionEntryKind
+  topicId: number
+  title: string | null
+  body: string
+  authorName: string
+  createdAt: string
+  deleted: boolean
+  deletedAt: string | null
+}
+
 interface UserRow {
   id: number
   username: string
@@ -243,13 +311,88 @@ function hasControlCharacter(value: string) {
   })
 }
 
+function hasUnsafeDiscussionCharacter(value: string) {
+  return [...value].some((character) => {
+    const code = character.codePointAt(0) ?? 0
+    return (code <= 31 && code !== 10 && code !== 13) || code === 127
+  })
+}
+
 function validateCredentials(username: string, password: string) {
-  if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) {
-    throw new SiteAuthError('invalid_username', 400, '用户名须为 3-24 位字母、数字或下划线')
+  if (!/^[\p{Script=Han}A-Za-z0-9_]{1,24}$/u.test(username)) {
+    throw new SiteAuthError('invalid_username', 400, '用户名须为 1-24 位汉字、字母、数字或下划线')
   }
   if (password.length < 8 || password.length > 72 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
     throw new SiteAuthError('weak_password', 400, '密码须为 8-72 位，并同时包含字母和数字')
   }
+}
+
+function normalizeJiuyouDiscussionScope(value: Partial<JiuyouDiscussionScope>): JiuyouDiscussionScope {
+  const eventMonth = cleanText(value.eventMonth)
+  const weekIndex = Number(value.weekIndex)
+  const zone = Number(value.zone)
+  const half = value.half
+  const groupLabel = cleanText(value.groupLabel)
+  if (!/^\d{4}-\d{2}$/.test(eventMonth)) {
+    throw new SiteAuthError('invalid_discussion_scope', 400, '九幽月份无效')
+  }
+  if (!Number.isInteger(weekIndex) || weekIndex < 1 || weekIndex > 4) {
+    throw new SiteAuthError('invalid_discussion_scope', 400, '九幽周次无效')
+  }
+  if (!Number.isInteger(zone) || zone < 1 || zone > 99) {
+    throw new SiteAuthError('invalid_discussion_scope', 400, '九幽战区无效')
+  }
+  if (half !== 'upper' && half !== 'lower') {
+    throw new SiteAuthError('invalid_discussion_scope', 400, '九幽半区无效')
+  }
+  if (!groupLabel || groupLabel.length > 48 || hasControlCharacter(groupLabel)) {
+    throw new SiteAuthError('invalid_discussion_scope', 400, '九幽分组无效')
+  }
+  return { eventMonth, weekIndex, zone, half, groupLabel }
+}
+
+function jiuyouPredictionCloseAt(scope: JiuyouDiscussionScope): string {
+  const [year, month] = scope.eventMonth.split('-').map(Number)
+  let day = 1
+  while (new Date(Date.UTC(year, month - 1, day)).getUTCDay() !== 6) day += 1
+  day += (scope.weekIndex - 1) * 7
+  return new Date(Date.UTC(year, month - 1, day, 13)).toISOString()
+}
+
+function normalizeJiuyouPredictionFactions(value: readonly string[], minimum = 0): string[] {
+  if (!Array.isArray(value) || value.length > 12) {
+    throw new SiteAuthError('invalid_prediction_factions', 400, '胜负预测阵营无效')
+  }
+  const labels = value.map((label) => cleanText(label))
+  if (labels.some((label) => (
+    !label || [...label].length > 24 || hasUnsafeDiscussionCharacter(label)
+  ))) {
+    throw new SiteAuthError('invalid_prediction_factions', 400, '胜负预测阵营无效')
+  }
+  const unique = new Set(labels.map((label) => label.toLocaleLowerCase()))
+  if (unique.size !== labels.length) {
+    throw new SiteAuthError('invalid_prediction_factions', 400, '胜负预测阵营重复')
+  }
+  if (labels.length < minimum) {
+    throw new SiteAuthError('jiuyou_prediction_unavailable', 409, '至少配置两个非中立阵营后才能进行胜负预测')
+  }
+  return labels
+}
+
+function normalizeDiscussionText(value: unknown, field: string, minLength: number, maxLength: number) {
+  const text = cleanText(value)
+  if (text.length < minLength || text.length > maxLength || hasUnsafeDiscussionCharacter(text)) {
+    throw new SiteAuthError('invalid_discussion_content', 400, `${field}须为 ${minLength}-${maxLength} 个字符`)
+  }
+  return text
+}
+
+function normalizeDiscussionId(value: unknown, code: string) {
+  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : cleanText(value)
+  if (!/^\d+$/.test(text)) throw new SiteAuthError(code, 400, '讨论记录无效')
+  const id = Number(text)
+  if (!Number.isSafeInteger(id) || id <= 0) throw new SiteAuthError(code, 400, '讨论记录无效')
+  return id
 }
 
 export class SiteAuthService {
@@ -342,6 +485,68 @@ export class SiteAuthService {
       );
       create index if not exists idx_site_managed_alliances_status
         on site_managed_alliances(status, region_id, union_id);
+      create table if not exists jiuyou_discussion_topics (
+        id integer primary key autoincrement,
+        event_month text not null,
+        week_index integer not null check (week_index between 1 and 4),
+        zone integer not null check (zone between 1 and 99),
+        half text not null check (half in ('upper', 'lower')),
+        group_label text not null,
+        author_user_id integer not null references site_users(id),
+        author_username text not null,
+        title text not null,
+        body text not null,
+        created_at text not null,
+        deleted_at text,
+        deleted_by integer references site_users(id),
+        deleted_reason text
+      );
+      create index if not exists idx_jiuyou_discussion_topics_scope
+        on jiuyou_discussion_topics(event_month, week_index, zone, half, group_label, created_at desc);
+      create table if not exists jiuyou_discussion_replies (
+        id integer primary key autoincrement,
+        topic_id integer not null references jiuyou_discussion_topics(id),
+        parent_reply_id integer references jiuyou_discussion_replies(id),
+        author_user_id integer not null references site_users(id),
+        author_username text not null,
+        body text not null,
+        created_at text not null,
+        deleted_at text,
+        deleted_by integer references site_users(id),
+        deleted_reason text
+      );
+      create index if not exists idx_jiuyou_discussion_replies_topic
+        on jiuyou_discussion_replies(topic_id, created_at asc);
+      create table if not exists jiuyou_discussion_topic_likes (
+        topic_id integer not null references jiuyou_discussion_topics(id),
+        user_id integer not null references site_users(id),
+        created_at text not null,
+        primary key (topic_id, user_id)
+      );
+      create index if not exists idx_jiuyou_discussion_topic_likes_topic
+        on jiuyou_discussion_topic_likes(topic_id, created_at asc);
+      create table if not exists jiuyou_match_predictions (
+        event_month text not null,
+        week_index integer not null check (week_index between 1 and 4),
+        zone integer not null check (zone between 1 and 99),
+        half text not null check (half in ('upper', 'lower')),
+        group_label text not null,
+        user_id integer not null references site_users(id),
+        faction_label text not null,
+        created_at text not null,
+        updated_at text not null,
+        primary key (event_month, week_index, zone, half, group_label, user_id)
+      );
+      create index if not exists idx_jiuyou_match_predictions_scope
+        on jiuyou_match_predictions(event_month, week_index, zone, half, group_label, faction_label);
+    `)
+    const replyColumns = this.authDb.prepare('pragma table_info(jiuyou_discussion_replies)').all() as Array<{ name: string }>
+    if (!replyColumns.some((column) => column.name === 'parent_reply_id')) {
+      this.authDb.exec('alter table jiuyou_discussion_replies add column parent_reply_id integer')
+    }
+    this.authDb.exec(`
+      create index if not exists idx_jiuyou_discussion_replies_parent
+        on jiuyou_discussion_replies(topic_id, parent_reply_id, created_at asc);
     `)
   }
 
@@ -711,6 +916,491 @@ export class SiteAuthService {
         clicks = clicks + excluded.clicks,
         updated_at = excluded.updated_at
     `).run(day, pageViews, clicks, date.toISOString())
+  }
+
+  private assertDiscussionActor(user: SiteUser) {
+    const row = this.userById(user?.id)
+    if (!row || row.disabled) {
+      throw new SiteAuthError('authentication_required', 401, '请先登录')
+    }
+    return row
+  }
+
+  listJiuyouPredictions(
+    user: SiteUser,
+    scopeInput: Partial<JiuyouDiscussionScope>,
+    factionLabelsInput: readonly string[],
+    now = new Date(),
+  ): JiuyouPredictionPage {
+    const actor = this.assertDiscussionActor(user)
+    const scope = normalizeJiuyouDiscussionScope(scopeInput)
+    const factionLabels = normalizeJiuyouPredictionFactions(factionLabelsInput)
+    const closesAt = jiuyouPredictionCloseAt(scope)
+    if (!factionLabels.length) {
+      return {
+        scope,
+        closesAt,
+        open: now.getTime() < new Date(closesAt).getTime(),
+        selectedFactionLabel: null,
+        factions: [],
+      }
+    }
+    const placeholders = factionLabels.map(() => '?').join(', ')
+    const counts = this.authDb.prepare(`
+      select faction_label, count(*) as count
+      from jiuyou_match_predictions
+      where event_month = ? and week_index = ? and zone = ? and half = ? and group_label = ?
+        and faction_label in (${placeholders})
+      group by faction_label
+    `).all(
+      scope.eventMonth,
+      scope.weekIndex,
+      scope.zone,
+      scope.half,
+      scope.groupLabel,
+      ...factionLabels,
+    ) as Array<{ faction_label: string; count: number }>
+    const selected = this.authDb.prepare(`
+      select faction_label from jiuyou_match_predictions
+      where event_month = ? and week_index = ? and zone = ? and half = ? and group_label = ? and user_id = ?
+    `).get(
+      scope.eventMonth,
+      scope.weekIndex,
+      scope.zone,
+      scope.half,
+      scope.groupLabel,
+      actor.id,
+    ) as { faction_label: string } | undefined
+    const selectedFactionLabel = selected && factionLabels.includes(selected.faction_label)
+      ? selected.faction_label
+      : null
+    const countsByLabel = new Map(counts.map((row) => [row.faction_label, Number(row.count || 0)]))
+    return {
+      scope,
+      closesAt,
+      open: now.getTime() < new Date(closesAt).getTime(),
+      selectedFactionLabel,
+      factions: factionLabels.map((label) => ({
+        label,
+        voteCount: countsByLabel.get(label) || 0,
+        selected: label === selectedFactionLabel,
+      })),
+    }
+  }
+
+  setJiuyouPrediction(
+    user: SiteUser,
+    scopeInput: Partial<JiuyouDiscussionScope>,
+    factionLabelInput: unknown,
+    factionLabelsInput: readonly string[],
+    now = new Date(),
+  ): JiuyouPredictionPage {
+    const actor = this.assertDiscussionActor(user)
+    const scope = normalizeJiuyouDiscussionScope(scopeInput)
+    const factionLabels = normalizeJiuyouPredictionFactions(factionLabelsInput, 2)
+    const factionLabel = cleanText(factionLabelInput)
+    if (!factionLabels.includes(factionLabel)) {
+      throw new SiteAuthError('invalid_prediction_faction', 400, '请选择当前分组的可预测阵营')
+    }
+    const closesAt = jiuyouPredictionCloseAt(scope)
+    if (now.getTime() >= new Date(closesAt).getTime()) {
+      throw new SiteAuthError('jiuyou_prediction_closed', 409, '本组胜负预测已于比赛日 21:00 截止')
+    }
+    const timestamp = now.toISOString()
+    this.authDb.prepare(`
+      insert into jiuyou_match_predictions (
+        event_month, week_index, zone, half, group_label, user_id, faction_label, created_at, updated_at
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(event_month, week_index, zone, half, group_label, user_id) do update set
+        faction_label = excluded.faction_label,
+        updated_at = excluded.updated_at
+    `).run(
+      scope.eventMonth,
+      scope.weekIndex,
+      scope.zone,
+      scope.half,
+      scope.groupLabel,
+      actor.id,
+      factionLabel,
+      timestamp,
+      timestamp,
+    )
+    return this.listJiuyouPredictions(user, scope, factionLabels, now)
+  }
+
+  clearJiuyouPrediction(
+    user: SiteUser,
+    scopeInput: Partial<JiuyouDiscussionScope>,
+    factionLabelsInput: readonly string[],
+    now = new Date(),
+  ): JiuyouPredictionPage {
+    const actor = this.assertDiscussionActor(user)
+    const scope = normalizeJiuyouDiscussionScope(scopeInput)
+    const factionLabels = normalizeJiuyouPredictionFactions(factionLabelsInput, 2)
+    const closesAt = jiuyouPredictionCloseAt(scope)
+    if (now.getTime() >= new Date(closesAt).getTime()) {
+      throw new SiteAuthError('jiuyou_prediction_closed', 409, '本组胜负预测已于比赛日 21:00 截止')
+    }
+    this.authDb.prepare(`
+      delete from jiuyou_match_predictions
+      where event_month = ? and week_index = ? and zone = ? and half = ? and group_label = ? and user_id = ?
+    `).run(scope.eventMonth, scope.weekIndex, scope.zone, scope.half, scope.groupLabel, actor.id)
+    return this.listJiuyouPredictions(user, scope, factionLabels, now)
+  }
+
+  listJiuyouDiscussion(user: SiteUser, scopeInput: Partial<JiuyouDiscussionScope>): JiuyouDiscussionPage {
+    const actor = this.assertDiscussionActor(user)
+    const scope = normalizeJiuyouDiscussionScope(scopeInput)
+    const topics = this.authDb.prepare(`
+      select
+        topic.id, topic.author_user_id, topic.author_username, topic.title, topic.body,
+        topic.created_at, topic.deleted_at,
+        (select count(*) from jiuyou_discussion_replies reply
+          where reply.topic_id = topic.id and reply.deleted_at is null) as reply_count
+        , (select count(*) from jiuyou_discussion_topic_likes topic_like
+          where topic_like.topic_id = topic.id) as like_count
+        , exists(select 1 from jiuyou_discussion_topic_likes topic_like
+          where topic_like.topic_id = topic.id and topic_like.user_id = ?) as liked
+      from jiuyou_discussion_topics topic
+      where topic.event_month = ? and topic.week_index = ? and topic.zone = ?
+        and topic.half = ? and topic.group_label = ?
+      order by topic.created_at desc, topic.id desc
+      limit 30
+    `).all(
+      actor.id,
+      scope.eventMonth,
+      scope.weekIndex,
+      scope.zone,
+      scope.half,
+      scope.groupLabel,
+    ) as unknown as Array<{
+      id: number
+      author_user_id: number
+      author_username: string
+      title: string
+      body: string
+      created_at: string
+      deleted_at: string | null
+      reply_count: number
+      like_count: number
+      liked: number
+    }>
+    const topicIds = topics.filter((topic) => !topic.deleted_at).map((topic) => topic.id)
+    const repliesByTopic = new Map<number, JiuyouDiscussionReply[]>()
+    if (topicIds.length) {
+      const placeholders = topicIds.map(() => '?').join(', ')
+      const replies = this.authDb.prepare(`
+        select id, topic_id, parent_reply_id, author_user_id, author_username, body, created_at, deleted_at
+        from jiuyou_discussion_replies
+        where topic_id in (${placeholders})
+        order by created_at asc, id asc
+      `).all(...topicIds) as unknown as Array<{
+        id: number
+        topic_id: number
+        parent_reply_id: number | null
+        author_user_id: number
+        author_username: string
+        body: string
+        created_at: string
+        deleted_at: string | null
+      }>
+      const flatRepliesByTopic = new Map<number, JiuyouDiscussionReply[]>()
+      const repliesById = new Map<number, JiuyouDiscussionReply>()
+      for (const reply of replies) {
+        const values = flatRepliesByTopic.get(reply.topic_id) || []
+        const value: JiuyouDiscussionReply = {
+          id: reply.id,
+          floor: values.length + 1,
+          authorName: reply.author_username,
+          body: reply.deleted_at ? '该回复已删除' : reply.body,
+          createdAt: reply.created_at,
+          deleted: Boolean(reply.deleted_at),
+          canDelete: !reply.deleted_at && (actor.id === reply.author_user_id || actor.base_role === 'admin'),
+          replies: [],
+        }
+        values.push(value)
+        repliesById.set(reply.id, value)
+        flatRepliesByTopic.set(reply.topic_id, values)
+      }
+      for (const topicId of flatRepliesByTopic.keys()) {
+        const roots: JiuyouDiscussionReply[] = []
+        for (const reply of replies.filter((value) => value.topic_id === topicId)) {
+          const value = repliesById.get(reply.id)!
+          const parent = reply.parent_reply_id == null ? null : repliesById.get(reply.parent_reply_id)
+          if (parent) parent.replies.push(value)
+          else roots.push(value)
+        }
+        repliesByTopic.set(topicId, roots)
+      }
+    }
+    return {
+      scope,
+      topics: topics.map((topic) => ({
+        id: topic.id,
+        title: topic.deleted_at ? '已删除主题' : topic.title,
+        body: topic.deleted_at ? '该主题已删除' : topic.body,
+        authorName: topic.author_username,
+        createdAt: topic.created_at,
+        deleted: Boolean(topic.deleted_at),
+        isAuthor: actor.id === topic.author_user_id,
+        replyCount: topic.deleted_at ? 0 : Number(topic.reply_count || 0),
+        likeCount: topic.deleted_at ? 0 : Number(topic.like_count || 0),
+        liked: !topic.deleted_at && Boolean(topic.liked),
+        canDelete: !topic.deleted_at && (actor.id === topic.author_user_id || actor.base_role === 'admin'),
+        replies: topic.deleted_at ? [] : repliesByTopic.get(topic.id) || [],
+      })),
+    }
+  }
+
+  createJiuyouDiscussionTopic(
+    user: SiteUser,
+    scopeInput: Partial<JiuyouDiscussionScope>,
+    input: { title?: unknown; body?: unknown },
+  ) {
+    const actor = this.assertDiscussionActor(user)
+    const scope = normalizeJiuyouDiscussionScope(scopeInput)
+    const body = normalizeDiscussionText(input.body, '内容', 1, 1_200)
+    const title = cleanText(input.title)
+      ? normalizeDiscussionText(input.title, '标题', 1, 60)
+      : [...body].slice(0, 60).join('')
+    const timestamp = nowIso()
+    const result = this.authDb.prepare(`
+      insert into jiuyou_discussion_topics (
+        event_month, week_index, zone, half, group_label,
+        author_user_id, author_username, title, body, created_at
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      scope.eventMonth,
+      scope.weekIndex,
+      scope.zone,
+      scope.half,
+      scope.groupLabel,
+      actor.id,
+      actor.username,
+      title,
+      body,
+      timestamp,
+    )
+    return { id: Number(result.lastInsertRowid), scope }
+  }
+
+  jiuyouDiscussionTopicScope(user: SiteUser, topicIdValue: unknown) {
+    this.assertDiscussionActor(user)
+    const topicId = normalizeDiscussionId(topicIdValue, 'invalid_discussion_topic')
+    const topic = this.authDb.prepare(`
+      select event_month, week_index, zone, half, group_label, deleted_at
+      from jiuyou_discussion_topics where id = ?
+    `).get(topicId) as {
+      event_month: string
+      week_index: number
+      zone: number
+      half: JiuyouDiscussionHalf
+      group_label: string
+      deleted_at: string | null
+    } | undefined
+    if (!topic || topic.deleted_at) {
+      throw new SiteAuthError('discussion_topic_not_found', 404, '讨论主题不存在')
+    }
+    return normalizeJiuyouDiscussionScope({
+      eventMonth: topic.event_month,
+      weekIndex: topic.week_index,
+      zone: topic.zone,
+      half: topic.half,
+      groupLabel: topic.group_label,
+    })
+  }
+
+  setJiuyouDiscussionTopicLiked(user: SiteUser, topicIdValue: unknown, liked: boolean) {
+    const actor = this.assertDiscussionActor(user)
+    const topicId = normalizeDiscussionId(topicIdValue, 'invalid_discussion_topic')
+    const scope = this.jiuyouDiscussionTopicScope(user, topicId)
+    if (liked) {
+      this.authDb.prepare(`
+        insert or ignore into jiuyou_discussion_topic_likes (topic_id, user_id, created_at)
+        values (?, ?, ?)
+      `).run(topicId, actor.id, nowIso())
+    } else {
+      this.authDb.prepare(`
+        delete from jiuyou_discussion_topic_likes where topic_id = ? and user_id = ?
+      `).run(topicId, actor.id)
+    }
+    const likeCount = this.authDb.prepare(`
+      select count(*) as count from jiuyou_discussion_topic_likes where topic_id = ?
+    `).get(topicId) as { count: number }
+    return { topicId, scope, liked, likeCount: Number(likeCount.count || 0) }
+  }
+
+  createJiuyouDiscussionReply(
+    user: SiteUser,
+    topicIdValue: unknown,
+    input: { body?: unknown; parentReplyId?: unknown },
+  ) {
+    const actor = this.assertDiscussionActor(user)
+    const topicId = normalizeDiscussionId(topicIdValue, 'invalid_discussion_topic')
+    const body = normalizeDiscussionText(input.body, '内容', 1, 1_200)
+    const topic = this.authDb.prepare(`
+      select event_month, week_index, zone, half, group_label, deleted_at
+      from jiuyou_discussion_topics where id = ?
+    `).get(topicId) as {
+      event_month: string
+      week_index: number
+      zone: number
+      half: JiuyouDiscussionHalf
+      group_label: string
+      deleted_at: string | null
+    } | undefined
+    if (!topic || topic.deleted_at) {
+      throw new SiteAuthError('discussion_topic_not_found', 404, '讨论主题不存在')
+    }
+    const hasParent = input.parentReplyId !== undefined && input.parentReplyId !== null && input.parentReplyId !== ''
+    const parentReplyId = hasParent
+      ? normalizeDiscussionId(input.parentReplyId, 'invalid_discussion_parent_reply')
+      : null
+    if (parentReplyId != null) {
+      const parent = this.authDb.prepare(`
+        select topic_id, deleted_at from jiuyou_discussion_replies where id = ?
+      `).get(parentReplyId) as { topic_id: number; deleted_at: string | null } | undefined
+      if (!parent || parent.topic_id !== topicId || parent.deleted_at) {
+        throw new SiteAuthError('discussion_parent_reply_not_found', 404, '要回复的内容不存在')
+      }
+    }
+    const replyCount = this.authDb.prepare(`
+      select count(*) as count from jiuyou_discussion_replies
+      where topic_id = ? and deleted_at is null
+    `).get(topicId) as { count: number }
+    if (Number(replyCount.count || 0) >= 120) {
+      throw new SiteAuthError('discussion_reply_limit', 409, '该主题的回复已达上限')
+    }
+    const timestamp = nowIso()
+    const result = this.authDb.prepare(`
+      insert into jiuyou_discussion_replies (
+        topic_id, parent_reply_id, author_user_id, author_username, body, created_at
+      ) values (?, ?, ?, ?, ?, ?)
+    `).run(topicId, parentReplyId, actor.id, actor.username, body, timestamp)
+    return {
+      id: Number(result.lastInsertRowid),
+      topicId,
+      scope: normalizeJiuyouDiscussionScope({
+        eventMonth: topic.event_month,
+        weekIndex: topic.week_index,
+        zone: topic.zone,
+        half: topic.half,
+        groupLabel: topic.group_label,
+      }),
+    }
+  }
+
+  deleteJiuyouDiscussionEntry(
+    user: SiteUser,
+    kind: JiuyouDiscussionEntryKind,
+    entryIdValue: unknown,
+    reasonValue?: unknown,
+  ) {
+    const actor = this.assertDiscussionActor(user)
+    const entryId = normalizeDiscussionId(entryIdValue, 'invalid_discussion_entry')
+    const isTopic = kind === 'topic'
+    const entry = this.authDb.prepare(isTopic ? `
+      select id, author_user_id, deleted_at, event_month, week_index, zone, half, group_label
+      from jiuyou_discussion_topics where id = ?
+    ` : `
+      select reply.id, reply.author_user_id, reply.deleted_at,
+        topic.event_month, topic.week_index, topic.zone, topic.half, topic.group_label
+      from jiuyou_discussion_replies reply
+      join jiuyou_discussion_topics topic on topic.id = reply.topic_id
+      where reply.id = ?
+    `).get(entryId) as {
+      id: number
+      author_user_id: number
+      deleted_at: string | null
+      event_month: string
+      week_index: number
+      zone: number
+      half: JiuyouDiscussionHalf
+      group_label: string
+    } | undefined
+    if (!entry) throw new SiteAuthError('discussion_entry_not_found', 404, '讨论记录不存在')
+    if (entry.deleted_at) throw new SiteAuthError('discussion_entry_deleted', 409, '讨论记录已删除')
+    if (actor.id !== entry.author_user_id && actor.base_role !== 'admin') {
+      throw new SiteAuthError('discussion_delete_forbidden', 403, '无权删除该讨论记录')
+    }
+    const reason = actor.base_role === 'admin' && reasonValue != null && cleanText(reasonValue)
+      ? normalizeDiscussionText(reasonValue, '删除原因', 1, 160)
+      : null
+    this.authDb.prepare(isTopic ? `
+      update jiuyou_discussion_topics
+      set deleted_at = ?, deleted_by = ?, deleted_reason = ?
+      where id = ?
+    ` : `
+      update jiuyou_discussion_replies
+      set deleted_at = ?, deleted_by = ?, deleted_reason = ?
+      where id = ?
+    `).run(nowIso(), actor.id, reason, entryId)
+    return {
+      scope: normalizeJiuyouDiscussionScope({
+        eventMonth: entry.event_month,
+        weekIndex: entry.week_index,
+        zone: entry.zone,
+        half: entry.half,
+        groupLabel: entry.group_label,
+      }),
+    }
+  }
+
+  listAdminJiuyouDiscussionEntries(admin: SiteUser, limitValue: unknown = 80): JiuyouDiscussionModerationEntry[] {
+    this.assertAdmin(admin)
+    const limit = typeof limitValue === 'number' && Number.isInteger(limitValue)
+      ? Math.max(1, Math.min(limitValue, 200))
+      : 80
+    return this.authDb.prepare(`
+      select * from (
+        select
+          topic.id, 'topic' as kind, topic.id as topic_id, topic.event_month, topic.week_index,
+          topic.zone, topic.half, topic.group_label, topic.title, topic.body, topic.author_username,
+          topic.created_at, topic.deleted_at
+        from jiuyou_discussion_topics topic
+        union all
+        select
+          reply.id, 'reply' as kind, reply.topic_id, topic.event_month, topic.week_index,
+          topic.zone, topic.half, topic.group_label, null as title, reply.body, reply.author_username,
+          reply.created_at, reply.deleted_at
+        from jiuyou_discussion_replies reply
+        join jiuyou_discussion_topics topic on topic.id = reply.topic_id
+      ) entries
+      order by created_at desc, id desc
+      limit ?
+    `).all(limit).map((entry) => {
+      const row = entry as {
+        id: number
+        kind: JiuyouDiscussionEntryKind
+        topic_id: number
+        event_month: string
+        week_index: number
+        zone: number
+        half: JiuyouDiscussionHalf
+        group_label: string
+        title: string | null
+        body: string
+        author_username: string
+        created_at: string
+        deleted_at: string | null
+      }
+      return {
+        id: row.id,
+        kind: row.kind,
+        topicId: row.topic_id,
+        eventMonth: row.event_month,
+        weekIndex: row.week_index,
+        zone: row.zone,
+        half: row.half,
+        groupLabel: row.group_label,
+        title: row.title,
+        body: row.body,
+        authorName: row.author_username,
+        createdAt: row.created_at,
+        deleted: Boolean(row.deleted_at),
+        deletedAt: row.deleted_at,
+      }
+    })
   }
 
   adminSiteStats(admin: SiteUser, date = new Date()): AdminSiteStats {

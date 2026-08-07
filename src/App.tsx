@@ -1,18 +1,31 @@
+import { lazy, Suspense, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from './router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { hasPremiumAccess, ownGuildPath } from './auth/access'
 import { Layout } from './components/Layout'
-import { AdminPage } from './pages/AdminPage'
-import { AccountPage } from './pages/AccountPage'
-import { CrossServersPage } from './pages/CrossServersPage'
-import { GuildPage } from './pages/GuildPage'
 import { HomePage } from './pages/HomePage'
 import { LoginPage } from './pages/LoginPage'
-import { RankingsPage } from './pages/RankingsPage'
-import { RegisterPage } from './pages/RegisterPage'
-import { SearchPage } from './pages/SearchPage'
+import {
+  loadAccountPage,
+  loadAdminPage,
+  loadCrossServersPage,
+  loadGuildPage,
+  loadJiuyouPage,
+  loadRankingsPage,
+  loadRegisterPage,
+  loadSearchPage,
+} from './routePreload'
 
-function RequireAuth({ children }: { children: React.ReactNode }) {
+const AccountPage = lazy(() => loadAccountPage().then(({ AccountPage }) => ({ default: AccountPage })))
+const AdminPage = lazy(() => loadAdminPage().then(({ AdminPage }) => ({ default: AdminPage })))
+const CrossServersPage = lazy(() => loadCrossServersPage().then(({ CrossServersPage }) => ({ default: CrossServersPage })))
+const GuildPage = lazy(() => loadGuildPage().then(({ GuildPage }) => ({ default: GuildPage })))
+const JiuyouPage = lazy(() => loadJiuyouPage().then(({ JiuyouPage }) => ({ default: JiuyouPage })))
+const RankingsPage = lazy(() => loadRankingsPage().then(({ RankingsPage }) => ({ default: RankingsPage })))
+const RegisterPage = lazy(() => loadRegisterPage().then(({ RegisterPage }) => ({ default: RegisterPage })))
+const SearchPage = lazy(() => loadSearchPage().then(({ SearchPage }) => ({ default: SearchPage })))
+
+function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <div className="empty">加载中…</div>
@@ -20,7 +33,7 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   return children
 }
 
-function RequireAdmin({ children }: { children: React.ReactNode }) {
+function RequireAdmin({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <div className="empty">加载中…</div>
@@ -29,7 +42,7 @@ function RequireAdmin({ children }: { children: React.ReactNode }) {
   return children
 }
 
-function RequireMember({ children }: { children: React.ReactNode }) {
+function RequireMember({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <div className="empty">加载中…</div>
@@ -48,22 +61,25 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <Layout>
-          <Routes>
-            <Route path="/"><HomePage /></Route>
-            <Route path="/login"><LoginPage /></Route>
-            <Route path="/register"><RegisterPage /></Route>
-            <Route path="/rankings"><RankingsPage /></Route>
-            <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
-            <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
-            <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
-            <Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
-            <Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
-            <Route path="/guild/cross/:regionId/:unionId"><RequireAuth><GuildPage /></RequireAuth></Route>
-            <Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>
-            <Route path="/admin"><RequireAdmin><AdminPage /></RequireAdmin></Route>
-            <Route path="/me"><RequireAuth><AccountPage /></RequireAuth></Route>
-            <Route><Navigate to="/" replace /></Route>
-          </Routes>
+          <Suspense fallback={<div className="empty" aria-busy="true">页面加载中…</div>}>
+            <Routes>
+              <Route path="/"><HomePage /></Route>
+              <Route path="/login"><LoginPage /></Route>
+              <Route path="/register"><RegisterPage /></Route>
+              <Route path="/rankings"><RankingsPage /></Route>
+              <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
+              <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
+              <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
+              <Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>
+              <Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
+              <Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
+              <Route path="/guild/cross/:regionId/:unionId"><RequireAuth><GuildPage /></RequireAuth></Route>
+              <Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>
+              <Route path="/admin"><RequireAdmin><AdminPage /></RequireAdmin></Route>
+              <Route path="/me"><RequireAuth><AccountPage /></RequireAuth></Route>
+              <Route><Navigate to="/" replace /></Route>
+            </Routes>
+          </Suspense>
         </Layout>
       </AuthProvider>
     </BrowserRouter>

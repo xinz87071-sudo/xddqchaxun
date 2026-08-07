@@ -10,6 +10,7 @@ describe('getMainClassName', () => {
   it('uses dedicated wide canvases for rankings and search', () => {
     expect(getMainClassName('/rankings')).toBe('main main-rankings')
     expect(getMainClassName('/search')).toBe('main main-search')
+    expect(getMainClassName('/jiuyou')).toBe('main main-jiuyou')
   })
 
   it('keeps a dedicated wide canvas for guild detail routes', () => {

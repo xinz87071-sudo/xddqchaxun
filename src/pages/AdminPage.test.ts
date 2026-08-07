@@ -37,6 +37,8 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain("activeSection === 'admin-users'")
     expect(adminPageSource).toContain("activeSection === 'admin-memberships'")
     expect(adminPageSource).toContain("activeSection === 'admin-collection'")
+    expect(adminPageSource).toContain("activeSection === 'admin-jiuyou'")
+    expect(adminPageSource).toContain('<AdminJiuyouPanel />')
     expect(adminPageSource).toContain('onSelect={setActiveSection}')
   })
 })

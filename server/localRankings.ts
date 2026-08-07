@@ -377,8 +377,18 @@ export function queryLocalRankings(
   }
 }
 
-export function queryLocalCatalogStats(dbPath: string): LocalCatalogStats {
-  if (!fs.existsSync(dbPath)) return { allianceCount: 0, memberCount: 0, lastUpdated: '' }
+export function queryLocalCatalogStats(
+  dbPath: string,
+  current: Partial<LocalCatalogStats> = {},
+): LocalCatalogStats {
+  const mergeCurrent = (fallback: LocalCatalogStats): LocalCatalogStats => ({
+    allianceCount: Number.isFinite(current.allianceCount) ? Number(current.allianceCount) : fallback.allianceCount,
+    memberCount: Number.isFinite(current.memberCount) ? Number(current.memberCount) : fallback.memberCount,
+    lastUpdated: current.lastUpdated?.trim() || fallback.lastUpdated,
+  })
+  if (!fs.existsSync(dbPath)) {
+    return mergeCurrent({ allianceCount: 0, memberCount: 0, lastUpdated: '' })
+  }
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
     const totals = db.prepare(`
@@ -389,11 +399,11 @@ export function queryLocalCatalogStats(dbPath: string): LocalCatalogStats {
       from member_union_status
       where departed_at is null
     `).get() as { member_count: number; alliance_count: number; last_updated: string | null }
-    return {
+    return mergeCurrent({
       allianceCount: Number(totals.alliance_count || 0),
       memberCount: Number(totals.member_count || 0),
       lastUpdated: totals.last_updated || '',
-    }
+    })
   } finally {
     db.close()
   }

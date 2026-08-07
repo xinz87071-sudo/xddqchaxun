@@ -1,4 +1,4 @@
-import type { LocalCrossTopOutput, RegionRow } from './types.ts'
+import type { LocalCrossTopOutput, ReferenceUnionIndex, RegionRow } from './types.ts'
 
 export interface OwnedCrossAlliance {
   id: string
@@ -64,7 +64,7 @@ export interface MountainCatalog {
 }
 
 function getMountainToken(part: string): string | null {
-  const token = part.trim().replace(/\d+$/, '')
+  const token = part.trim().replace(/\d+(?:服)?$/, '')
   return token && token.toUpperCase() !== 'X' ? token : null
 }
 
@@ -84,7 +84,52 @@ function buildMountainIndex(regions: RegionRow[]): Map<string, number> {
   return mountainIds
 }
 
-export function buildMountainCatalog(regions: RegionRow[]): MountainCatalog {
+export function buildMountainCatalog(
+  regions: RegionRow[],
+  reference: Pick<ReferenceUnionIndex, 'mountains' | 'mountainMaxSid'> = {},
+): MountainCatalog {
+  const publicMountains = (reference.mountains || []).flatMap((mountain) => {
+    const sid = asFiniteNumber(mountain.sid)
+    const name = mountain.name?.trim()
+    return sid != null && sid > 0 && name ? [{ sid, name }] : []
+  })
+  if (publicMountains.length) {
+    const minSid = Math.min(...publicMountains.map((mountain) => mountain.sid))
+    const maxSid = Math.max(
+      asFiniteNumber(reference.mountainMaxSid) ?? 0,
+      ...publicMountains.map((mountain) => mountain.sid),
+    )
+    const names = Array.from({ length: maxSid }, () => '')
+    for (const mountain of publicMountains) names[mountain.sid - 1] = mountain.name
+    return { minSid, maxSid, names }
+  }
+
+  const explicit = regions.flatMap((region) => {
+    const minSid = asFiniteNumber(region.min_sid)
+    const maxSid = asFiniteNumber(region.max_sid)
+    if (minSid == null || maxSid == null || minSid <= 0 || maxSid < minSid) return []
+    return [{ region, minSid, maxSid }]
+  })
+  if (explicit.length) {
+    const minSid = Math.min(...explicit.map((row) => row.minSid))
+    const maxSid = Math.max(...explicit.map((row) => row.maxSid))
+    const names = Array.from({ length: maxSid }, () => '')
+    for (const { region, minSid: firstSid, maxSid: lastSid } of explicit) {
+      const tokens = region.name
+        .split('-')
+        .map(getMountainToken)
+        .filter((token): token is string => token != null)
+      if (!tokens.length) continue
+      if (tokens.length === lastSid - firstSid + 1) {
+        tokens.forEach((token, index) => { names[firstSid + index - 1] = token })
+      } else {
+        names[firstSid - 1] = tokens[0]
+        names[lastSid - 1] = tokens.at(-1) || tokens[0]
+      }
+    }
+    return { minSid, maxSid, names }
+  }
+
   const mountainIds = buildMountainIndex(regions)
   return {
     minSid: mountainIds.size ? 1 : 0,
