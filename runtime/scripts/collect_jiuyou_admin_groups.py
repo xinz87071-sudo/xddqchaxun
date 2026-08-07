@@ -951,6 +951,14 @@ def build_holy_args(account_id: str) -> argparse.Namespace:
 def safe_failure_details(error: BaseException) -> dict[str, str]:
     text = holy._redact_error(error)
     lowered = text.lower()
+    # asyncio/websocket connection timeouts commonly carry an empty message.
+    # Classify them before matching text so the admin is not left with a
+    # misleading generic error while no credentials or protocol details leak.
+    if isinstance(error, TimeoutError) or 'timeout' in type(error).__name__.lower():
+        return {
+            'code': 'network_error',
+            'message': '连接游戏服务失败，采集已停止，请检查本机网络后由管理员重试',
+        }
     if '验证码' in text or '防刷' in text or 'captcha' in lowered:
         return {
             'code': 'risk_control_or_captcha',

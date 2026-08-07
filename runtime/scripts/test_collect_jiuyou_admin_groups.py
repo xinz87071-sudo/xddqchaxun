@@ -139,6 +139,12 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                 if redacted_fragment:
                     self.assertNotIn(redacted_fragment, details['message'])
 
+    def test_blank_connection_timeout_is_not_reported_as_an_unknown_error(self):
+        details = collector.safe_failure_details(TimeoutError())
+
+        self.assertEqual(details['code'], 'network_error')
+        self.assertEqual(details['message'], '连接游戏服务失败，采集已停止，请检查本机网络后由管理员重试')
+
     def test_failed_local_export_keeps_export_job_type_and_safe_failure_code(self):
         jobs = []
         original_collect_live = collector.collect_live
