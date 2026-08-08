@@ -12,5 +12,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+# The backup process reads the persistent SQLite databases and writes only backups.
+ReadOnlyPaths=/srv/wendingtai/runtime/data
 ReadWritePaths=/srv/wendingtai/runtime/backups
 UMask=0077
