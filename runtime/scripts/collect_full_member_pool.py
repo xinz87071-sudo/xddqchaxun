@@ -35,6 +35,30 @@ ATTR_COLUMNS = {
     "弱灵": "weak_spirit",
 }
 
+CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+class CollectionDayExpired(RuntimeError):
+    """Raised when a daily collection reaches the next China calendar day."""
+
+
+def assert_collection_day(expected_day: str) -> None:
+    current_day = now_iso()[:10]
+    if current_day != expected_day:
+        raise CollectionDayExpired(
+            f"采集跨越中国日期边界（{expected_day} -> {current_day}），已停止"
+        )
+
+
+def seconds_until_next_day() -> float:
+    now = dt.datetime.now(CHINA_TZ)
+    next_day = dt.datetime.combine(
+        now.date() + dt.timedelta(days=1),
+        dt.time.min,
+        tzinfo=CHINA_TZ,
+    )
+    return max(0.0, (next_day - now).total_seconds())
+
 
 def now_iso() -> str:
     return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
@@ -265,9 +289,11 @@ async def collect_union_shard(
     coordinator: pool.RefreshCoordinator,
     members_out: list[dict[str, Any]],
     failures_out: list[dict[str, Any]],
+    collection_day: str,
 ) -> None:
     current = sessions[worker_index]
     for source in shard:
+        assert_collection_day(collection_day)
         members: list[dict[str, Any]] = []
         error = ""
         for attempt in range(2):
@@ -422,9 +448,11 @@ async def collect_attribute_shard(
     batch_sleep: float,
     retry_sleep: float,
     coordinator: pool.RefreshCoordinator,
+    collection_day: str,
 ) -> None:
     current = sessions[worker_index]
     for start in range(0, len(shard), batch_size):
+        assert_collection_day(collection_day)
         batch = shard[start:start + batch_size]
         try:
             batch_results = await request_attribute_batch(current, batch, timeout)
@@ -466,6 +494,7 @@ async def run(args: argparse.Namespace) -> int:
     )
     if not all_sources:
         raise RuntimeError("no unions to collect")
+    assert_collection_day(started_at[:10])
     if args.only_pending_today:
         sources, pending_attribute_members = load_pending_today_plan(
             all_sources,
@@ -507,13 +536,22 @@ async def run(args: argparse.Namespace) -> int:
     )
     write_job(args.job_id, progress.payload("sessions", "正在验证成员采集账号池"))
     coordinator = pool.RefreshCoordinator(args.auto_refresh, args.refresh_timeout)
-    sessions, rejected = await pool.select_pool(
-        candidates,
-        min(args.pool_size, len(candidates)),
-        args.validation_concurrency,
-        args.login_timeout,
-        coordinator,
-    )
+    try:
+        sessions, rejected = await asyncio.wait_for(
+            pool.select_pool(
+                candidates,
+                min(args.pool_size, len(candidates)),
+                args.validation_concurrency,
+                args.login_timeout,
+                coordinator,
+            ),
+            timeout=seconds_until_next_day(),
+        )
+    except asyncio.TimeoutError as exc:
+        raise CollectionDayExpired(
+            "账号池验证已到中国日期边界，已停止"
+        ) from exc
+    assert_collection_day(started_at[:10])
     if not sessions:
         raise RuntimeError("no account session passed WebSocket login")
     print(f"[pool] sessions={len(sessions)} rejected={len(rejected)}", flush=True)
@@ -531,9 +569,11 @@ async def run(args: argparse.Namespace) -> int:
             coordinator,
             all_members,
             union_failures,
+            started_at[:10],
         )
         for index, shard in enumerate(union_shards)
     ))
+    assert_collection_day(started_at[:10])
 
     by_player: dict[str, dict[str, Any]] = {
         member["player_id"]: member for member in pending_attribute_members
@@ -563,10 +603,11 @@ async def run(args: argparse.Namespace) -> int:
             shard,
             progress,
             args.attribute_timeout,
-            max(1, min(2, args.attribute_window)),
+            max(1, min(4, args.attribute_window)),
             args.batch_sleep,
             args.retry_sleep,
             coordinator,
+            started_at[:10],
         )
         for index, shard in enumerate(member_shards)
     ))
@@ -663,6 +704,34 @@ def main() -> int:
     args = parse_args()
     try:
         return asyncio.run(run(args))
+    except CollectionDayExpired as exc:
+        message = str(exc)
+        print(f"[stopped] {message}", flush=True)
+        job_path = JOBS_DIR / f"{args.job_id}.json"
+        try:
+            value = json.loads(job_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            value = {
+                "id": args.job_id,
+                "type": "full-member-update",
+                "mode": "only-pending-today" if args.only_pending_today else "all-existing",
+                "unionTotal": 0,
+                "unionCompleted": 0,
+                "unionSuccess": 0,
+                "unionFailed": 0,
+                "memberTotal": 0,
+                "memberCompleted": 0,
+                "attributeSuccess": 0,
+                "attributeFailed": 0,
+            }
+        value.update({
+            "status": "stopped",
+            "phase": "stopped",
+            "finishedAt": now_iso(),
+            "message": message,
+        })
+        write_job(args.job_id, value)
+        return 3
     except KeyboardInterrupt:
         return 130
     except Exception as exc:

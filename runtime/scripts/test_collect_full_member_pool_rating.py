@@ -1,9 +1,15 @@
 import unittest
+from unittest.mock import patch
 
-from collect_full_member_pool import normalize_member
+from collect_full_member_pool import CollectionDayExpired, assert_collection_day, normalize_member
 
 
 class FullMemberPoolRatingTests(unittest.TestCase):
+    def test_collection_stops_when_china_day_changes(self):
+        with patch('collect_full_member_pool.now_iso', return_value='2026-08-09T00:00:01+08:00'):
+            with self.assertRaises(CollectionDayExpired):
+                assert_collection_day('2026-08-08')
+
     def test_untrusted_pool_member_detail_does_not_emit_rating(self):
         row = normalize_member(
             {
