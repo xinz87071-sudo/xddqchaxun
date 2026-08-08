@@ -4559,6 +4559,11 @@ export default defineConfig({
     port: 5199,
     strictPort: true,
     allowedHosts: [...SECURITY_CONFIG.allowedHosts],
+    // 运行数据包含数据库备份、采集产物和候选发布记录；生产 Vite
+    // 不应监听它们，否则备份增长会耗尽 Linux inotify 监视器并导致 502。
+    watch: {
+      ignored: ['**/runtime/**'],
+    },
   },
   preview: {
     host: '127.0.0.1',
