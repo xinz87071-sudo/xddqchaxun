@@ -166,7 +166,11 @@ const FULL_UNION_POOL_SIZE = Math.min(
 )
 const FULL_MEMBER_POOL_SIZE = Math.min(
   24,
-  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_POOL_SIZE) ?? 8)),
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_POOL_SIZE) ?? 12)),
+)
+const FULL_MEMBER_ATTRIBUTE_WINDOW = Math.min(
+  4,
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_ATTRIBUTE_WINDOW) ?? 3)),
 )
 const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'
@@ -2359,7 +2363,7 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
     '--job-id', jobId,
     '--pool-size', String(FULL_MEMBER_POOL_SIZE),
     '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
-    '--attribute-window', '2',
+    '--attribute-window', String(FULL_MEMBER_ATTRIBUTE_WINDOW),
     '--report-every-unions', '200',
     '--report-every-members', '1000',
   ]
