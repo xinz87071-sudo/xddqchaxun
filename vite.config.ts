@@ -63,6 +63,7 @@ import {
   buildJiuyouPublicCapture,
   buildJiuyouPublicNavigation,
   confirmJiuyouCapture,
+  currentJiuyouPeriod,
   importJiuyouLocalPackage,
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
@@ -3233,6 +3234,7 @@ function localDataPlugin(): Plugin {
             return sendJson(res, 200, {
               rows: [...store.captures].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
               activeJobId: activeJiuyouJobId,
+              defaultPeriod: currentJiuyouPeriod(),
             })
           }
 

@@ -27,6 +27,7 @@ import type {
   JiuyouHalf,
 } from '../localData/types'
 import { formatDate, formatPower } from '../utils/format'
+import { filterAdminJiuyouCaptures, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
 
 const EMPTY_FORM = { account: '', password: '' }
 type CaptureMode = 'local_export' | 'local_import' | 'catalog' | 'credentials'
@@ -74,6 +75,11 @@ function displayJiuyouJobFailure(message: string) {
 
 export function AdminJiuyouPanel() {
   const [captures, setCaptures] = useState<JiuyouCapture[]>([])
+  const [defaultPeriod, setDefaultPeriod] = useState<{ eventMonth: string; weekIndex: number } | null>(null)
+  const [captureEventMonth, setCaptureEventMonth] = useState('')
+  const [captureWeekIndex, setCaptureWeekIndex] = useState<number | null>(null)
+  const [captureZone, setCaptureZone] = useState<number | null>(null)
+  const [captureSettlement, setCaptureSettlement] = useState<JiuyouSettlementFilter>('all')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
   const [accountListMode, setAccountListMode] = useState<AccountListMode>('all')
@@ -108,6 +114,7 @@ export function AdminJiuyouPanel() {
       const result = await fetchJiuyouCaptures()
       setCaptures(result.rows)
       setActiveJobId(result.activeJobId)
+      setDefaultPeriod(result.defaultPeriod)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
     } finally {
@@ -395,9 +402,28 @@ export function AdminJiuyouPanel() {
     if (!visibleAccountOptions.some((option) => option.accountId === selectedAccountId)) setSelectedAccountId('')
   }, [accountListMode, selectedAccountId, visibleAccountOptions])
 
+  const selectedEventMonth = captureEventMonth || defaultPeriod?.eventMonth || ''
+  const selectedWeekIndex = captureWeekIndex || defaultPeriod?.weekIndex || 1
+  const captureMonthOptions = useMemo(() => [...new Set([
+    defaultPeriod?.eventMonth,
+    ...captures.map((capture) => capture.eventMonth),
+  ].filter((value): value is string => Boolean(value)))].sort((left, right) => right.localeCompare(left)), [captures, defaultPeriod])
+  const captureZoneOptions = useMemo(() => [...new Set(captures.map((capture) => capture.zone))].sort((left, right) => left - right), [captures])
+  const filteredCaptures = useMemo(() => selectedEventMonth
+    ? filterAdminJiuyouCaptures(captures, {
+      eventMonth: selectedEventMonth,
+      weekIndex: selectedWeekIndex,
+      zone: captureZone,
+      settlement: captureSettlement,
+    })
+    : [], [captures, captureSettlement, captureZone, selectedEventMonth, selectedWeekIndex])
   const totalGroups = useMemo(
-    () => captures.reduce((total, capture) => total + capture.groups.length, 0),
-    [captures],
+    () => filteredCaptures.reduce((total, item) => total + item.groups.length, 0),
+    [filteredCaptures],
+  )
+  const pendingReviewCount = useMemo(
+    () => filteredCaptures.filter(({ capture }) => capture.status === 'pending_review').length,
+    [filteredCaptures],
   )
   const usesAccountCatalog = mode === 'local_export'
     ? localAccountSource === 'catalog'
@@ -411,7 +437,7 @@ export function AdminJiuyouPanel() {
       <div className="toolbar admin-jiuyou-heading">
         <div>
           <h2>九幽管理</h2>
-          <p className="hint">待审核 {captures.filter((capture) => capture.status === 'pending_review').length} 份 · 已采集 {totalGroups} 个分组</p>
+          <p className="hint">待审核 {pendingReviewCount} 份 · 已采集 {totalGroups} 个分组</p>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" disabled={loading || accountsLoading} onClick={() => void load()}>
           <RefreshCw size={15} aria-hidden="true" />
@@ -421,6 +447,44 @@ export function AdminJiuyouPanel() {
 
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="hint" role="status">{message}</p>}
+
+      <div className="jiuyou-admin-filters" aria-label="九幽分组筛选">
+        <label>
+          <span>月份</span>
+          <select
+            value={selectedEventMonth}
+            disabled={!defaultPeriod && loading}
+            onChange={(event) => {
+              const nextMonth = event.target.value
+              setCaptureEventMonth(nextMonth)
+              setCaptureWeekIndex(nextMonth === defaultPeriod?.eventMonth ? null : 1)
+            }}
+          >
+            {!selectedEventMonth && <option value="">正在加载当前周期…</option>}
+            {captureMonthOptions.map((month) => <option key={month} value={month}>{month}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>周次</span>
+          <select value={selectedWeekIndex} onChange={(event) => setCaptureWeekIndex(Number(event.target.value))}>
+            {[1, 2, 3, 4].map((weekIndex) => <option key={weekIndex} value={weekIndex}>第 {weekIndex} 周</option>)}
+          </select>
+        </label>
+        <label>
+          <span>战区</span>
+          <select value={captureZone ?? ''} onChange={(event) => setCaptureZone(event.target.value ? Number(event.target.value) : null)}>
+            <option value="">全部战区</option>
+            {captureZoneOptions.map((zone) => <option key={zone} value={zone}>第 {zone} 战区</option>)}
+          </select>
+        </label>
+        <label>
+          <span>结算</span>
+          <select value={captureSettlement} onChange={(event) => setCaptureSettlement(event.target.value as JiuyouSettlementFilter)}>
+            <option value="all">全部状态</option>
+            <option value="unsettled">待自动结算</option>
+          </select>
+        </label>
+      </div>
 
       <form className={`jiuyou-capture-form${mode === 'local_import' ? ' is-local-import' : ''}`} onSubmit={submit}>
         <label className="jiuyou-capture-mode">
@@ -546,13 +610,12 @@ export function AdminJiuyouPanel() {
       )}
 
       <div className="jiuyou-capture-list">
-        {captures.map((capture) => {
-          const preferred = defaultGroup(capture)
+        {filteredCaptures.map(({ capture, groups }) => {
+          const preferred = defaultGroup({ ...capture, groups })
           const selectedKey = selectedGroups[capture.id] || (preferred ? groupKey(preferred) : '')
-          const selected = capture.groups.find((group) => groupKey(group) === selectedKey) || preferred
+          const selected = groups.find((group) => groupKey(group) === selectedKey) || preferred
           const draft = classification[capture.id] || { zone: String(capture.zone), half: capture.half }
-          const selectedSettled = selected?.alliances.length === 12
-            && selected.alliances.every((alliance) => alliance.finalRank != null && alliance.weeklyPoints != null)
+          const selectedSettled = selected ? isAdminJiuyouGroupSettled(selected) : false
           const canPublish = capture.status === 'confirmed' && !capture.publishedAt
           const selectedFactions = selected ? factionsFor(capture, selected) : []
           return (
@@ -664,7 +727,7 @@ export function AdminJiuyouPanel() {
                     value={selectedKey}
                     onChange={(event) => setSelectedGroups({ ...selectedGroups, [capture.id]: event.target.value })}
                   >
-                    {capture.groups.map((group) => (
+                    {groups.map((group) => (
                       <option value={groupKey(group)} key={groupKey(group)}>
                         {group.groupLabel}
                       </option>
@@ -831,7 +894,7 @@ export function AdminJiuyouPanel() {
             </article>
           )
         })}
-        {!captures.length && !loading && <div className="empty">暂无九幽分组采集记录</div>}
+        {!filteredCaptures.length && !loading && <div className="empty">当前筛选条件下暂无九幽分组</div>}
         {loading && !captures.length && <div className="empty">正在加载九幽分组…</div>}
       </div>
 

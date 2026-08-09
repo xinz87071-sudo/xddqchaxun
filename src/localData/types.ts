@@ -602,6 +602,15 @@ export interface JiuyouCapture {
   groups: JiuyouGroupCapture[]
 }
 
+export interface JiuyouCaptureList {
+  rows: JiuyouCapture[]
+  activeJobId: string | null
+  defaultPeriod: {
+    eventMonth: string
+    weekIndex: number
+  }
+}
+
 /** Credentials and protocol identifiers are intentionally absent from this option. */
 export interface JiuyouAccountOption {
   accountId: string

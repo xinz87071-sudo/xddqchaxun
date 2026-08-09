@@ -8,6 +8,7 @@ import type {
   FullUnionUpdateJob,
   JiuyouAccountOption,
   JiuyouCapture,
+  JiuyouCaptureList,
   JiuyouCaptureJob,
   JiuyouDiscussionAdminEntry,
   JiuyouDiscussionPage,
@@ -505,7 +506,7 @@ export async function fetchRatingUpdateJob(jobId: string) {
 }
 
 export async function fetchJiuyouCaptures() {
-  return fetchJson<{ rows: JiuyouCapture[]; activeJobId: string | null }>(
+  return fetchJson<JiuyouCaptureList>(
     '/local-admin/jiuyou/captures',
   )
 }

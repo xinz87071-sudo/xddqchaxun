@@ -956,7 +956,7 @@ function normalizeDecimalString(value: unknown): string | null {
   return text.replace(/^0+(?=\d)/, '') || '0'
 }
 
-function scheduledJiuyouWeekIndex(eventMonth: string, createdAt: string, fallback: number): number {
+export function scheduledJiuyouWeekIndex(eventMonth: string, createdAt: string, fallback: number): number {
   const parsed = new Date(createdAt)
   if (!/^\d{4}-\d{2}$/.test(eventMonth) || !Number.isFinite(parsed.getTime())) return fallback
   const chinaTime = new Date(parsed.getTime() + 8 * 60 * 60 * 1000)
@@ -968,6 +968,16 @@ function scheduledJiuyouWeekIndex(eventMonth: string, createdAt: string, fallbac
     if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() === 6) saturdayCount += 1
   }
   return Math.min(4, Math.max(1, saturdayCount))
+}
+
+/** Returns the current Jiuyou weekly-cycle period in the China time zone. */
+export function currentJiuyouPeriod(now = new Date()): { eventMonth: string; weekIndex: number } {
+  const chinaTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+  const eventMonth = `${chinaTime.getUTCFullYear().toString().padStart(4, '0')}-${String(chinaTime.getUTCMonth() + 1).padStart(2, '0')}`
+  return {
+    eventMonth,
+    weekIndex: scheduledJiuyouWeekIndex(eventMonth, now.toISOString(), 1),
+  }
 }
 
 function compareDecimalPowerDescending(left: string | null, right: string | null): number {

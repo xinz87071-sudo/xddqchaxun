@@ -13,6 +13,7 @@ import {
   classifyJiuyouGameType,
   classifyJiuyouGroupId,
   confirmJiuyouCapture,
+  currentJiuyouPeriod,
   importJiuyouLocalPackage,
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
@@ -114,6 +115,13 @@ describe('jiuyou game type mapping', () => {
     expect(labels.get('3:100001')).toBe('群英对决A')
     expect(labels.get('4:100001')).toBe('巅峰对决')
     expect(labels.get('2:300001')).toBe('神威A')
+  })
+})
+
+describe('Jiuyou current period', () => {
+  it('uses China time and caps the weekly cycle at the fourth Saturday', () => {
+    expect(currentJiuyouPeriod(new Date('2026-08-09T15:59:00.000Z'))).toEqual({ eventMonth: '2026-08', weekIndex: 2 })
+    expect(currentJiuyouPeriod(new Date('2026-08-30T15:59:00.000Z'))).toEqual({ eventMonth: '2026-08', weekIndex: 4 })
   })
 })
 
@@ -986,6 +994,7 @@ describe('jiuyou capture start guard', () => {
     expect(viteSource).toContain("url.searchParams.get('eventMonth')")
     expect(viteSource).toContain("url.searchParams.get('weekIndex')")
     expect(viteSource).toContain("pathname === '/local-admin/jiuyou/accounts'")
+    expect(viteSource).toContain('defaultPeriod: currentJiuyouPeriod()')
     expect(viteSource).toContain('saveJiuyouCredentialByAccountId(accountIdText)')
     expect(viteSource).toContain('resolveJiuyouCaptureAccount(await readRequestJson(req))')
     expect(viteSource).toContain('startJiuyouCaptureJob(accountId)')
