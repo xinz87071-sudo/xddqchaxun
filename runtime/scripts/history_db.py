@@ -1401,36 +1401,59 @@ def query_member_power_history(
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> list[dict[str, Any]]:
     params: list[Any] = [int(region_id), to_text(union_id), to_text(player_id)]
-    where = 'where region_id = ? and union_id = ? and player_id = ?'
+    daily_where = 'where daily.region_id = ? and daily.union_id = ? and daily.player_id = ?'
+    legacy_where = 'where region_id = ? and union_id = ? and player_id = ?'
+    legacy_params = list(params)
     if days and days > 0:
-        cutoff = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - days * 86400))
-        where += ' and recorded_at >= ?'
-        params.append(cutoff)
+        cutoff_timestamp = time.time() - days * 86400
+        daily_where += ' and daily.recorded_day >= ?'
+        params.append(time.strftime('%Y-%m-%d', time.localtime(cutoff_timestamp)))
+        legacy_where += ' and recorded_at >= ?'
+        legacy_params.append(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(cutoff_timestamp)))
     with closing(connect_db(db_path)) as conn:
+        has_provenance = conn.execute(
+            "select 1 from sqlite_master where type = 'table' and name = 'member_daily_backfill_provenance'"
+        ).fetchone() is not None
+        provenance_join = '''
+            left join member_daily_backfill_provenance as provenance
+              on provenance.player_id = daily.player_id
+             and provenance.recorded_day = daily.recorded_day
+        ''' if has_provenance else ''
+        provenance_fields = '''
+            provenance.source_kind, provenance.source_recorded_at
+        ''' if has_provenance else "'' as source_kind, '' as source_recorded_at"
         daily_rows = conn.execute(
             f'''
-            select recorded_at, fight_power, realm_id
-            from member_daily_history
-            {where}
-            order by recorded_day asc
+            select daily.recorded_day, daily.recorded_at, daily.fight_power, daily.realm_id,
+                   {provenance_fields}
+            from member_daily_history as daily
+            {provenance_join}
+            {daily_where}
+            order by daily.recorded_day asc
             ''',
             params,
         ).fetchall()
         if daily_rows:
-            return [
-                {
-                    'recorded_at': row['recorded_at'],
+            result: list[dict[str, Any]] = []
+            for row in daily_rows:
+                source_kind = to_text(row['source_kind'])
+                fallback = source_kind == 'prior-day'
+                item = {
+                    'recorded_at': f"{row['recorded_day']}T00:00:00+08:00" if fallback else row['recorded_at'],
                     'power': row['fight_power'] or '0',
                     'role_level': to_int(row['realm_id'], 0) or 0,
                 }
-                for row in daily_rows
-            ]
+                if fallback:
+                    item['source_kind'] = source_kind
+                    item['source_recorded_at'] = row['source_recorded_at'] or row['recorded_at']
+                result.append(item)
+            return result
         rows = conn.execute(
             f'''
             with filtered as (
               select recorded_at, fight_power, realm_id
               from member_attr_history
-              {where}
+              {legacy_where}
             ), latest_per_day as (
               select substr(recorded_at, 1, 10) as day, max(recorded_at) as recorded_at
               from filtered
@@ -1442,7 +1465,7 @@ def query_member_power_history(
               on latest_per_day.recorded_at = filtered.recorded_at
             order by filtered.recorded_at asc
             ''',
-            params,
+            legacy_params,
         ).fetchall()
     return [
         {

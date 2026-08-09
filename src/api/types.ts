@@ -219,6 +219,8 @@ export interface MemberHistoryRow {
   power: string
   role_level: number
   recorded_at: string
+  source_kind?: 'prior-day'
+  source_recorded_at?: string
 }
 
 export interface SupremePrediction {

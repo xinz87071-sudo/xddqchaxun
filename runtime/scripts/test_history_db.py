@@ -401,6 +401,41 @@ class HistoryDbTests(unittest.TestCase):
                 },
             ])
 
+    def test_query_member_power_history_uses_backfill_day_for_chart_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_daily_history (
+                       player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                       player_name, union_name, fight_power, realm_id, position, rate
+                     ) values ('1001', '2026-08-08', '2026-08-07 15:48:08', 408, '4081',
+                               311190, '甲', '测试盟', '100', 10, '1', null)'''
+                )
+                conn.execute(
+                    '''create table member_daily_backfill_provenance (
+                       player_id text not null, recorded_day text not null,
+                       source_kind text not null, source_day text not null,
+                       source_recorded_at text not null, imported_at text not null,
+                       primary key (player_id, recorded_day)
+                     )'''
+                )
+                conn.execute(
+                    "insert into member_daily_backfill_provenance values ('1001', '2026-08-08', 'prior-day', '2026-08-07', '2026-08-07 15:48:08', '2026-08-09 01:00:00')"
+                )
+                conn.commit()
+
+            rows = query_member_power_history(408, 4081, 1001, db_path=db_path)
+
+            self.assertEqual(rows, [{
+                'recorded_at': '2026-08-08T00:00:00+08:00',
+                'power': '100',
+                'role_level': 10,
+                'source_kind': 'prior-day',
+                'source_recorded_at': '2026-08-07 15:48:08',
+            }])
+
     def test_import_all_snapshots_skips_latest_alias(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
