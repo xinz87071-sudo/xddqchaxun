@@ -46,6 +46,10 @@ runtime/scripts/test_*_debug.py
 *.secrets.json
 *.sync-state.json
 
+# Local deployment reference. It only records local tool/key paths and must
+# never be committed with credentials or private key contents.
+LOCAL_DEPLOY_ACCESS.md
+
 # Only the mountain catalog is a checked-in runtime fixture.
 samples/*
 !samples/regions.json
