@@ -788,6 +788,13 @@ export interface JiuyouCaptureJob {
   duplicateCaptureId?: string
   groupCount?: number
   hasSettledScores?: boolean
+  partial?: boolean
+  missingPowerCount?: number
+  missingRankCount?: number
+  collectionWarnings?: Array<{
+    phase: 'rank_snapshot' | 'member_power'
+    code: string
+  }>
   scoreUpdateCount?: number
   settledGroupCount?: number
   updated?: boolean

@@ -598,6 +598,13 @@ export function AdminJiuyouPanel() {
       {job && (
         <div className={`jiuyou-job-status is-${job.status}`} aria-live="polite">
           <span>{job.message}</span>
+          {job.partial && (
+            <small>
+              待补充：{job.missingRankCount ? `积分/排名 ${job.missingRankCount} 项` : ''}
+              {job.missingRankCount && job.missingPowerCount ? '；' : ''}
+              {job.missingPowerCount ? `妖盟战力 ${job.missingPowerCount} 项` : ''}
+            </small>
+          )}
           <strong>{job.progress}%</strong>
           <progress max={100} value={job.progress} />
           {job.type === 'jiuyou-local-export' && job.status === 'success' && (

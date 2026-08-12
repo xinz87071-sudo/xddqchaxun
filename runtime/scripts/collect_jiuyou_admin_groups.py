@@ -835,6 +835,7 @@ async def collect_rank_snapshots(
     raw_frames: list[dict[str, Any]],
     sleep_seconds: float,
     update: Callable[[int, str], None] | None = None,
+    on_error: Callable[[BaseException], None] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Read one cumulative rank page for every concrete game/group target.
 
@@ -845,19 +846,90 @@ async def collect_rank_snapshots(
     ranks: dict[int, dict[str, Any]] = {}
     total = max(1, len(targets))
     for index, (game_type, group_id) in enumerate(targets, 1):
-        response = await holy.request_rank_list(
-            ws, player_id, game_type, group_id, 1, 100, timeout, raw_frames
-        )
+        try:
+            response = await holy.request_rank_list(
+                ws, player_id, game_type, group_id, 1, 100, timeout, raw_frames
+            )
+        except Exception as error:
+            # Ranking is supplementary to the complete 209502 grouping.  Keep
+            # the grouping and avoid further requests after this connection has
+            # already failed.  The reviewable draft will carry empty rank data.
+            if on_error is not None:
+                on_error(error)
+            break
         if response.get('ret') == 0:
             for item in response.get('unionRankDataArray') or []:
                 union_id = clean_int(item.get('unionId'))
                 if union_id:
                     ranks[union_id] = item
+        elif on_error is not None:
+            on_error(RuntimeError(f'积分榜查询返回 ret={response.get("ret")}'))
+            break
         if update is not None:
             update(40 + round(10 * index / total), '已读取九幽积分榜')
         # Keep the existing serial throttle between every rank request.
         await asyncio.sleep(sleep_seconds)
     return ranks
+
+
+def add_collection_warning(
+    warnings: list[dict[str, str]],
+    *,
+    phase: str,
+    error: BaseException | None = None,
+) -> None:
+    """Record a credential-free partial-collection warning for the local job.
+
+    The capture package intentionally does not contain warnings.  They describe
+    a transient local runtime condition, while the package remains a strict
+    public-data envelope for the review/import workflow.
+    """
+    if any(item.get('phase') == phase for item in warnings):
+        return
+    details = safe_failure_details(error or RuntimeError(phase))
+    warnings.append({
+        'phase': phase,
+        'code': details['code'],
+    })
+
+
+def capture_collection_summary(capture: dict[str, Any]) -> dict[str, Any]:
+    """Return local-only counts used to explain a partial export safely."""
+    rows = [
+        row
+        for group in capture.get('groups') or []
+        if isinstance(group, dict)
+        for row in group.get('alliances') or []
+        if isinstance(row, dict)
+    ]
+    warnings = capture.get('collectionWarnings') or []
+    return {
+        'partial': bool(warnings),
+        'collectionWarnings': warnings,
+        'missingPowerCount': sum(1 for row in rows if row.get('power') is None),
+        'missingRankCount': sum(
+            1 for row in rows
+            if row.get('score') is None or row.get('overallRank') is None
+        ),
+    }
+
+
+def partial_export_message(summary: dict[str, Any]) -> str:
+    """Use an actionable but protocol-safe completion message for the panel."""
+    if not summary.get('partial'):
+        return '本地九幽采集包已导出，可在管理页导入审核'
+    phases = {
+        warning.get('phase')
+        for warning in summary.get('collectionWarnings') or []
+        if isinstance(warning, dict)
+    }
+    missing: list[str] = []
+    if 'rank_snapshot' in phases or summary.get('missingRankCount'):
+        missing.append('积分或排名')
+    if 'member_power' in phases or summary.get('missingPowerCount'):
+        missing.append('妖盟战力')
+    details = '、'.join(missing) or '补充数据'
+    return f'分组已采集并导出；部分{details}暂未获取，导入后可由管理员补充或稍后重新采集结算'
 
 
 async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
@@ -885,6 +957,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             update(15 + round(25 * index / len(targets)), f'已读取分组 {index}/{len(targets)}')
             await asyncio.sleep(args.sleep)
 
+        collection_warnings: list[dict[str, str]] = []
         ranks = await collect_rank_snapshots(
             ws,
             player_id,
@@ -893,7 +966,12 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             raw_frames,
             args.sleep,
             update,
+            lambda error: add_collection_warning(
+                collection_warnings, phase='rank_snapshot', error=error
+            ),
         )
+        if any(warning.get('phase') == 'rank_snapshot' for warning in collection_warnings):
+            update(50, '分组已读取，部分积分榜暂未获取，继续读取妖盟战力')
 
         union_ids = []
         for group in groups:
@@ -902,24 +980,35 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 if union_id and union_id not in union_ids:
                     union_ids.append(union_id)
         powers: dict[int, str | None] = {}
+        member_collection_stopped = False
         for index, union_id in enumerate(union_ids, 1):
             response: dict[str, Any] = {'ret': None, 'joinMemberList': []}
-            for attempt in range(2):
-                try:
-                    response = await holy.request_member_list(
-                        ws, player_id, union_id, args.timeout, raw_frames
-                    )
-                except Exception:
-                    response = {'ret': None, 'joinMemberList': []}
-                if response.get('ret') == 0:
-                    break
-                if attempt == 0:
+            if not member_collection_stopped:
+                for attempt in range(2):
                     try:
-                        await ws.close()
+                        response = await holy.request_member_list(
+                            ws, player_id, union_id, args.timeout, raw_frames
+                        )
                     except Exception:
-                        pass
-                    await asyncio.sleep(args.retry_sleep)
-                    ws, player_id, raw_frames = await reconnect(args)
+                        response = {'ret': None, 'joinMemberList': []}
+                    if response.get('ret') == 0:
+                        break
+                    if attempt == 0:
+                        try:
+                            await ws.close()
+                        except Exception:
+                            pass
+                        await asyncio.sleep(args.retry_sleep)
+                        try:
+                            ws, player_id, raw_frames = await reconnect(args)
+                        except Exception as error:
+                            # Do not discard all previously collected groups when
+                            # a post-group reconnect fails.  Remaining rows stay
+                            # deliberately empty and the reviewer can import them.
+                            add_collection_warning(collection_warnings, phase='member_power', error=error)
+                            member_collection_stopped = True
+                            response = {'ret': None, 'joinMemberList': []}
+                            break
             if response.get('ret') == 0:
                 power = 0
                 for member in response.get('joinMemberList') or []:
@@ -929,9 +1018,14 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 powers[union_id] = str(power)
             else:
                 powers[union_id] = None
+                add_collection_warning(collection_warnings, phase='member_power')
             update(50 + round(45 * index / max(1, len(union_ids))), f'已读取妖盟战力 {index}/{len(union_ids)}')
-            await asyncio.sleep(args.sleep)
-        return build_capture(base_info, groups, ranks, powers, account_id=args.account_id)
+            if not member_collection_stopped:
+                await asyncio.sleep(args.sleep)
+        capture = build_capture(base_info, groups, ranks, powers, account_id=args.account_id)
+        if collection_warnings:
+            capture['collectionWarnings'] = collection_warnings
+        return capture
     finally:
         try:
             await ws.close()
@@ -1018,8 +1112,8 @@ def safe_failure_details(error: BaseException) -> dict[str, str]:
             'message': '采集账号暂无法建立游戏会话，请待管理员确认后再处理',
         }
     return {
-        'code': 'unknown_error',
-        'message': '九幽采集出现未分类异常，已停止继续尝试，请待管理员确认后再处理',
+        'code': 'collection_runtime_error',
+        'message': '九幽采集遇到运行异常，已停止继续尝试，请由管理员重新采集',
     }
 
 
@@ -1056,16 +1150,21 @@ def main(argv: list[str] | None = None) -> int:
             if export_path.suffix.lower() != '.json':
                 raise RuntimeError('本地采集包必须使用 .json 文件')
             atomic_write_json(export_path, build_local_import_package(capture))
+            collection_summary = capture_collection_summary(capture)
             write_job(job_id, {
                 'id': job_id,
                 'type': 'jiuyou-local-export',
                 'status': 'success',
                 'createdAt': created_at,
                 'finishedAt': now_iso(),
-                'message': '本地九幽采集包已导出，可在管理页导入审核',
+                'message': partial_export_message(collection_summary),
                 'progress': 100,
                 'groupCount': len(capture['groups']),
                 'hasSettledScores': capture['hasSettledScores'],
+                'partial': collection_summary['partial'],
+                'missingPowerCount': collection_summary['missingPowerCount'],
+                'missingRankCount': collection_summary['missingRankCount'],
+                'collectionWarnings': collection_summary['collectionWarnings'],
             })
             return 0
         if cli.settlement_capture_id:

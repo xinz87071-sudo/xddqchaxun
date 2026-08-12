@@ -4,6 +4,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 import collect_jiuyou_admin_groups as collector
 
@@ -121,6 +122,167 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
         self.assertNotIn('accountId', json.dumps(package))
 
+    def test_partial_local_export_remains_downloadable_without_runtime_diagnostics(self):
+        jobs = []
+        capture = self._capture(week=2, result_week=0)
+        capture['accountId'] = 'private-account-id'
+        capture['collectionWarnings'] = [
+            {'phase': 'rank_snapshot', 'code': 'network_error'},
+            {'phase': 'member_power', 'code': 'game_session_error'},
+        ]
+        for row in capture['groups'][0]['alliances']:
+            row['power'] = None
+            row['score'] = None
+            row['overallRank'] = None
+
+        async def fake_collect_live(_args, _update):
+            return capture
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = pathlib.Path(tmp) / 'partial-local-import.json'
+                exit_code = collector.main([
+                    '--account-id', 'private-account-id',
+                    '--job-id', 'partial-local-export-job',
+                    '--export-file', str(output),
+                ])
+                package = json.loads(output.read_text(encoding='utf-8'))
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(jobs[-1]['status'], 'success')
+        self.assertTrue(jobs[-1]['partial'])
+        self.assertEqual(jobs[-1]['missingPowerCount'], 12)
+        self.assertEqual(jobs[-1]['missingRankCount'], 12)
+        self.assertIn('分组已采集并导出', jobs[-1]['message'])
+        self.assertIn('积分或排名', jobs[-1]['message'])
+        self.assertIn('妖盟战力', jobs[-1]['message'])
+        serialized = json.dumps(package, ensure_ascii=False)
+        self.assertNotIn('private-account-id', serialized)
+        self.assertNotIn('collectionWarnings', serialized)
+        self.assertIsNone(package['capture']['groups'][0]['alliances'][0]['power'])
+        self.assertIsNone(package['capture']['groups'][0]['alliances'][0]['score'])
+
+    def test_collect_live_exports_groups_when_rank_and_member_reconnect_fail(self):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+        original_rank_list = collector.holy.request_rank_list
+        original_member_list = collector.holy.request_member_list
+        original_fight_to_int = collector.holy.base.fight_to_int
+        reconnect_calls = 0
+
+        async def fake_reconnect(_args):
+            nonlocal reconnect_calls
+            reconnect_calls += 1
+            if reconnect_calls == 1:
+                return FakeWs(), 99, []
+            raise TimeoutError()
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'gameType': 2,
+                'group': 100001,
+                'gameTypeGroupDataArray': [
+                    {'gameType': 2, 'groupIdArray': [100001]},
+                ],
+            }
+
+        async def fake_group(_ws, _player_id, _game_type, _group_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'groupInfo': [{
+                    'unionId': 3100010001,
+                    'unionName': '测试盟',
+                    'masterName': '测试盟主',
+                    'rank': 1,
+                }],
+            }
+
+        async def failing_rank_list(*_args):
+            raise TimeoutError()
+
+        async def unavailable_member_list(*_args):
+            return {'ret': 30, 'joinMemberList': []}
+
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = fake_group
+        collector.holy.request_rank_list = failing_rank_list
+        collector.holy.request_member_list = unavailable_member_list
+        collector.holy.base.fight_to_int = lambda value: int(value)
+        try:
+            capture = asyncio.run(collector.collect_live(
+                SimpleNamespace(account_id='private-account-id', timeout=0.1, sleep=0, retry_sleep=0),
+                lambda _progress, _message: None,
+            ))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+            collector.holy.request_rank_list = original_rank_list
+            collector.holy.request_member_list = original_member_list
+            collector.holy.base.fight_to_int = original_fight_to_int
+
+        self.assertEqual(capture['groups'][0]['alliances'][0]['name'], '测试盟')
+        self.assertIsNone(capture['groups'][0]['alliances'][0]['power'])
+        self.assertIsNone(capture['groups'][0]['alliances'][0]['score'])
+        self.assertEqual(
+            {warning['phase'] for warning in capture['collectionWarnings']},
+            {'rank_snapshot', 'member_power'},
+        )
+        self.assertEqual(collector.capture_collection_summary(capture)['missingPowerCount'], 1)
+
+    def test_collect_live_still_fails_when_group_request_fails(self):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+
+        async def fake_reconnect(_args):
+            return FakeWs(), 99, []
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'gameType': 2,
+                'group': 100001,
+                'gameTypeGroupDataArray': [
+                    {'gameType': 2, 'groupIdArray': [100001]},
+                ],
+            }
+
+        async def failed_group(*_args):
+            return {'ret': 9, 'groupInfo': []}
+
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = failed_group
+        try:
+            with self.assertRaisesRegex(RuntimeError, '分组查询返回'):
+                asyncio.run(collector.collect_live(
+                    SimpleNamespace(account_id='private-account-id', timeout=0.1, sleep=0, retry_sleep=0),
+                    lambda _progress, _message: None,
+                ))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+
     def test_failure_details_use_safe_actionable_categories(self):
         cases = [
             ('验证码', 'risk_control_or_captcha', None),
@@ -130,7 +292,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             ('当前账号未返回可查询的九幽分组', 'jiuyou_data_unavailable', None),
             ('分组查询返回 ret=9', 'group_data_error', 'ret=9'),
             ('未找到跨区账号', 'account_configuration', None),
-            ('未预期的运行时异常', 'unknown_error', '未预期的运行时异常'),
+            ('未预期的运行时异常', 'collection_runtime_error', '未预期的运行时异常'),
         ]
         for raw_message, expected_code, redacted_fragment in cases:
             with self.subTest(raw_message=raw_message):
