@@ -98,6 +98,28 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertNotIn('reviewedAt', serialized)
         self.assertNotIn('publishedAt', serialized)
 
+    def test_local_export_filename_uses_month_week_zone_and_half(self):
+        upper = self._capture(week=2, result_week=0)
+        lower = self._capture(week=3, result_week=0)
+        lower['zone'] = 2
+        lower['half'] = 'lower'
+
+        self.assertEqual(
+            collector.local_export_filename(upper),
+            '问鼎台-九幽分组-2026-08-第2周-第1战区上半区.json',
+        )
+        self.assertEqual(
+            collector.local_export_filename(lower),
+            '问鼎台-九幽分组-2026-08-第3周-第2战区下半区.json',
+        )
+
+    def test_local_export_filename_rejects_missing_public_scope(self):
+        capture = self._capture(week=1, result_week=0)
+        capture['half'] = ''
+
+        with self.assertRaises(collector.LocalExportWriteError):
+            collector.local_export_filename(capture)
+
     def test_cli_exports_a_local_package_without_requiring_a_job_id(self):
         async def fake_collect_live(_args, _update):
             return self._capture(week=1, result_week=0)

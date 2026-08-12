@@ -791,6 +791,7 @@ export interface JiuyouCaptureJob {
   partial?: boolean
   missingPowerCount?: number
   missingRankCount?: number
+  exportFileName?: string
   collectionWarnings?: Array<{
     phase: 'rank_snapshot' | 'member_power'
     code: string

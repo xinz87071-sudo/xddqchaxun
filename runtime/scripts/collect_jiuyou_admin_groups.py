@@ -968,6 +968,18 @@ def partial_export_message(summary: dict[str, Any]) -> str:
     return f'分组已采集并导出；部分{details}暂未获取，导入后可由管理员补充或稍后重新采集结算'
 
 
+def local_export_filename(capture: dict[str, Any]) -> str:
+    """Build a readable browser-download name from public capture metadata."""
+    event_month = str(capture.get('eventMonth') or '').strip()
+    week_index = clean_int(capture.get('weekIndex'))
+    zone = clean_int(capture.get('zone'))
+    half = str(capture.get('half') or '').strip()
+    if not event_month or week_index < 1 or zone < 1 or half not in ('upper', 'lower'):
+        raise LocalExportWriteError('本地采集包缺少可用的活动范围')
+    half_label = '上半区' if half == 'upper' else '下半区'
+    return f'问鼎台-九幽分组-{event_month}-第{week_index}周-第{zone}战区{half_label}.json'
+
+
 async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
     update(5, '正在串行刷新登录材料')
     ws, player_id, raw_frames = await reconnect(args)
@@ -1219,6 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
                 'missingPowerCount': collection_summary['missingPowerCount'],
                 'missingRankCount': collection_summary['missingRankCount'],
                 'collectionWarnings': collection_summary['collectionWarnings'],
+                'exportFileName': local_export_filename(capture),
             })
             return 0
         if cli.settlement_capture_id:

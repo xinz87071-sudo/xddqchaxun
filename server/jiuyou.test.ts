@@ -1000,6 +1000,8 @@ describe('jiuyou capture start guard', () => {
     expect(applicationSource).toContain('startJiuyouCaptureJob(accountId)')
     expect(applicationSource).toContain('startJiuyouLocalExportJob(accountId)')
     expect(applicationSource).toContain("pathname === '/local-admin/jiuyou/local-exports'")
+    expect(applicationSource).toContain('jiuyouLocalExportDownloadName(job)')
+    expect(applicationSource).toContain('sendJiuyouLocalExport(res, payload')
     expect(applicationSource).toContain('publishJiuyouCapture(current, new Date().toISOString())')
     expect(applicationSource).toContain('buildJiuyouMonthlyBoard(')
     expect(applicationSource).toContain('createJiuyouGuildPathResolver(regions)')

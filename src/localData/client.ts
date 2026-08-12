@@ -563,7 +563,10 @@ export async function downloadJiuyouLocalExport(jobId: string) {
   const objectUrl = URL.createObjectURL(file)
   const anchor = document.createElement('a')
   anchor.href = objectUrl
-  anchor.download = `wendingtai-jiuyou-import-${jobId}.json`
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  const filename = encodedFilename ? decodeURIComponent(encodedFilename) : ''
+  anchor.download = filename || '问鼎台-九幽分组.json'
   try {
     anchor.click()
   } finally {

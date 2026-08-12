@@ -80,7 +80,7 @@ describe('local data client', () => {
     }])
   })
 
-  it('downloads a completed local Jiuyou export package', async () => {
+  it('downloads a completed local Jiuyou export package using the server-provided business filename', async () => {
     const requests: string[] = []
     const click = vi.fn()
     const revoke = vi.fn()
@@ -94,7 +94,10 @@ describe('local data client', () => {
       requests.push(typeof input === 'string' ? input : input.toString())
       return new Response(new Blob(['{}']), {
         status: 200,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Disposition': "attachment; filename*=UTF-8''%E9%97%AE%E9%BC%8E%E5%8F%B0-%E4%B9%9D%E5%B9%BD%E5%88%86%E7%BB%84-2026-08-%E7%AC%AC2%E5%91%A8-%E7%AC%AC1%E6%88%98%E5%8C%BA%E4%B8%8A%E5%8D%8A%E5%8C%BA.json",
+        },
       })
     }))
 
@@ -103,7 +106,7 @@ describe('local data client', () => {
     expect(requests).toEqual([
       '/local-admin/jiuyou/local-exports/c5b3fd6e-851b-4c72-a4aa-88a6f86c3447',
     ])
-    expect(anchor.download).toBe('wendingtai-jiuyou-import-c5b3fd6e-851b-4c72-a4aa-88a6f86c3447.json')
+    expect(anchor.download).toBe('问鼎台-九幽分组-2026-08-第2周-第1战区上半区.json')
     expect(click).toHaveBeenCalledOnce()
     expect(revoke).toHaveBeenCalledWith('blob:jiuyou-export')
   })

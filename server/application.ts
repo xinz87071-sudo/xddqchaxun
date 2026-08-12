@@ -1967,6 +1967,24 @@ async function readJiuyouLocalExportPackage(jobId: string) {
   return payload
 }
 
+function jiuyouLocalExportDownloadName(job: Record<string, unknown>) {
+  const value = cleanText(job.exportFileName)
+  if (/^问鼎台-九幽分组-\d{4}-\d{2}-第[1-4]周-第\d+战区(?:上半区|下半区)\.json$/.test(value)) {
+    return value
+  }
+  return '问鼎台-九幽分组.json'
+}
+
+function sendJiuyouLocalExport(res: ServerResponse, payload: unknown, filename: string) {
+  const body = Buffer.from(JSON.stringify(payload, null, 2))
+  res.statusCode = 200
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Content-Length', String(body.length))
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`)
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(body)
+}
+
 async function startJiuyouSettlementJob(captureId: string, accountId: string) {
   const jobId = randomUUID()
   await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
@@ -3316,7 +3334,7 @@ function localDataMiddleware(): HttpMiddleware {
             try {
               const payload = await readJiuyouLocalExportPackage(jobId)
               auditRequest(req, 'admin_jiuyou_local_export_downloaded', true, { jobId }, authUser)
-              return sendJson(res, 200, payload)
+              return sendJiuyouLocalExport(res, payload, jiuyouLocalExportDownloadName(job))
             } catch {
               auditRequest(req, 'admin_jiuyou_local_export_downloaded', false, { jobId, reason: 'invalid_export' }, authUser)
               return sendJson(res, 409, { ok: false, error: 'export_not_ready', message: '本机采集包不可用，请重新采集' })
