@@ -29,4 +29,9 @@ describe('release plan', () => {
     expect(REMOTE_RELEASE_SCRIPT).toContain('wait_for_health()')
     expect(REMOTE_RELEASE_SCRIPT).toContain('for attempt in $(seq 1 15)')
   })
+
+  it('builds the standalone Node server before pruning all development dependencies', () => {
+    expect(REMOTE_RELEASE_SCRIPT.indexOf('npm run build'))
+      .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('npm prune --omit=dev'))
+  })
 })

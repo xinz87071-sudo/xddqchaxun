@@ -61,7 +61,7 @@
 浏览器
   -> HTTPS 443 (Nginx/Caddy)
   -> 静态资源 /srv/wendingtai/dist
-  -> 127.0.0.1:5199 Vite Connect 服务
+  -> 127.0.0.1:5199 独立 Node HTTP 服务
        -> security 中间件
        -> /api 站内账号和白名单接口
        -> /local-data 本机业务数据接口
@@ -82,7 +82,7 @@ site_auth.sqlite3
 技术栈：
 
 - 前端：React 19、TypeScript、Vite 8、wouter、Axios、Recharts；
-- 服务端：Vite Connect 中间件、Node 内置 SQLite；
+- 服务端：独立 Node HTTP 中间件、Node 内置 SQLite；
 - 数据采集：Python 3、HTTP/WSS、渠道 SDK 登录；
 - 存储：两个 SQLite 数据库加受控 JSON/XLSX 运行产物；
 - 部署：Nginx 或 Caddy、systemd、Let's Encrypt。
@@ -318,7 +318,7 @@ Nginx 和 Caddy 只能选择一个作为 443 入口。
 
 ### 10.1 候选发布和回滚
 
-`deploy/scripts/release.mjs` 提供无凭据命令行的候选发布流程：仅从已推送且干净的 Git 提交创建归档，先启动 SQLite 备份服务，再在候选目录执行 `npm ci && npm run build`。通过后原子切换 `/srv/wendingtai/current`，重启服务并调用本机 `/healthz`；失败会自动恢复上一候选版本。
+`deploy/scripts/release.mjs` 提供无凭据命令行的候选发布流程：仅从已推送且干净的 Git 提交创建归档，先启动 SQLite 备份服务，再在候选目录执行 `npm ci && npm run build && npm prune --omit=dev`。通过后原子切换 `/srv/wendingtai/current`，重启独立 Node 服务并调用本机 `/healthz`；失败会自动恢复上一候选版本。
 
 - 持久状态固定为 `/srv/wendingtai/runtime`，候选版本只建立符号链接，绝不覆盖数据库、输出或私密文件；
 - 首次切换需先安装版本化 systemd 单元，并将所选 Nginx/Caddy 的静态根目录改为 `/srv/wendingtai/current/dist`；
@@ -327,7 +327,7 @@ Nginx 和 Caddy 只能选择一个作为 443 入口。
 
 ## 11. 当前已知约束和后续工作
 
-1. `vite.config.ts` 仍集中承载大量服务端路由，后续应按认证、公开数据、管理接口和采集任务拆分，但不能在业务迭代中无测试大规模迁移。
+1. `server/application.ts` 当前集中承载大量服务端路由，后续应按认证、公开数据、管理接口和采集任务拆分，但不能在业务迭代中无测试大规模迁移。`vite.config.ts` 只保留开发服务器与前端构建配置，生产环境运行 `dist-server/index.mjs`。
 2. 九幽 SDK 新链路已完成单元和模拟 WSS 验证，尚未用负责人选定的真实 `account_id` 做一次线上窄范围复现。
 3. `docs/source/API清单.md` 主要记录早期参考站接口，部分权限数量和旧路由已过期，只能作为历史参考，不能覆盖当前代码事实。
 4. 根目录 `README.md` 仍保留部分早期 MVP 说明；启动命令有效，但功能边界以本文、`SYSTEM_ARCHITECTURE.md` 和当前代码为准，后续应单独精简 README。

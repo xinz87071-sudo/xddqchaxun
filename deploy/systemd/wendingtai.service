@@ -11,7 +11,7 @@ WorkingDirectory=/srv/wendingtai/current
 Environment=NODE_ENV=production
 Environment=NODE_OPTIONS=--max-old-space-size=384
 EnvironmentFile=/etc/wendingtai/wendingtai.env
-ExecStart=/usr/bin/node /srv/wendingtai/current/node_modules/vite/bin/vite.js --configLoader runner --host 127.0.0.1 --port 5199 --strictPort
+ExecStart=/usr/bin/node /srv/wendingtai/current/dist-server/index.mjs
 Restart=on-failure
 RestartSec=5s
 SuccessExitStatus=143

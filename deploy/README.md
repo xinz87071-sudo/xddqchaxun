@@ -2,7 +2,7 @@
 
 ## Atomic release
 
-The release utility creates a candidate from the pushed Git commit, starts the SQLite backup service, builds the candidate, switches `/srv/wendingtai/current` atomically, restarts the service, and restores the previous release if the local health check fails. Persistent state is always the existing `/srv/wendingtai/runtime` directory and is never packaged or overwritten.
+The release utility creates a candidate from the pushed Git commit, starts the SQLite backup service, builds the frontend and standalone Node API, removes all development dependencies with `npm prune --omit=dev`, switches `/srv/wendingtai/current` atomically, restarts the service, and restores the previous release if the local health check fails. Persistent state is always the existing `/srv/wendingtai/runtime` directory and is never packaged or overwritten. The production unit runs `dist-server/index.mjs`; Vite is never a production process.
 
 The first cutover must install the versioned service unit and point the active Nginx or Caddy static root at `/srv/wendingtai/current/dist`. Install and validate the selected proxy configuration first; do not run both proxies.
 

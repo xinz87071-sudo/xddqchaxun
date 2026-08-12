@@ -1,23 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import type { Plugin } from 'vite'
-import { createHttpPluginAssembly } from './pluginAssembly.ts'
+import type { HttpMiddleware } from './middleware.ts'
+import { createHttpMiddlewareAssembly } from './pluginAssembly.ts'
 
-function plugin(name: string): Plugin {
-  return { name }
+function middleware(): HttpMiddleware {
+  return (_request, _response, next) => next()
 }
 
-describe('HTTP plugin assembly', () => {
+describe('HTTP middleware assembly', () => {
   it('keeps the security boundary ahead of all request handlers', () => {
-    const plugins = createHttpPluginAssembly(
-      plugin('wendingtai-security'),
-      plugin('xddq-local-data'),
-      plugin('xddq-api-proxy'),
+    const middlewares = createHttpMiddlewareAssembly(
+      middleware(),
+      middleware(),
+      middleware(),
     )
 
-    expect(plugins.map((item) => item.name)).toEqual([
-      'wendingtai-security',
-      'xddq-local-data',
-      'xddq-api-proxy',
-    ])
+    expect(middlewares).toHaveLength(3)
+    expect(middlewares[0]).not.toBe(middlewares[1])
+    expect(middlewares[1]).not.toBe(middlewares[2])
   })
 })

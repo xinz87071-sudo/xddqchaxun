@@ -9,8 +9,8 @@ import {
   enforceRequestRateLimit,
 } from './rateLimit.ts'
 
-const viteConfig = fs.readFileSync(
-  path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../vite.config.ts'),
+const applicationSource = fs.readFileSync(
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../application.ts'),
   'utf8',
 )
 
@@ -79,7 +79,7 @@ describe('request rate-limit policies', () => {
       'REQUEST_RATE_LIMITS.jiuyouImport',
       'REQUEST_RATE_LIMITS.jiuyouLocalExport',
     ]) {
-      expect(viteConfig).toContain(policy)
+      expect(applicationSource).toContain(policy)
     }
   })
 })

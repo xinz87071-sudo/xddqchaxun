@@ -1,13 +1,10 @@
-import type { Plugin } from 'vite'
+import type { HttpMiddleware } from './middleware.ts'
 
-/**
- * Connect middleware is order-sensitive: request security must run before
- * local data and account routes. Keep that invariant outside Vite config.
- */
-export function createHttpPluginAssembly(
-  security: Plugin,
-  localData: Plugin,
-  api: Plugin,
-): Plugin[] {
+/** Connect middleware is order-sensitive. Keep that invariant outside Vite. */
+export function createHttpMiddlewareAssembly(
+  security: HttpMiddleware,
+  localData: HttpMiddleware,
+  api: HttpMiddleware,
+): HttpMiddleware[] {
   return [security, localData, api]
 }

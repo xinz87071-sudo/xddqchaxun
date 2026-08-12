@@ -9,6 +9,9 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-server
+.smoke-runtime/
+.production-prune-check/
 dist-ssr
 *.local
 .venv/

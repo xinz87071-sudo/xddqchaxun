@@ -128,6 +128,7 @@ printf '%s\n' "$commit" > "$release_dir/.release-commit"
   cd "$release_dir"
   npm ci
   npm run build
+  npm prune --omit=dev
 )
 
 if [ "$install_service" = '1' ]; then

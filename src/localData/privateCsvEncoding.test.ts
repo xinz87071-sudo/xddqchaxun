@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { describe, expect, it } from 'vitest'
-import { decodeLocalCsvBuffer } from '../../vite.config'
+import { decodeLocalCsvBuffer } from '../../server/csvEncoding.ts'
 
 describe('private csv encoding', () => {
   it('decodes GBK/ANSI csv exported by spreadsheet apps', () => {

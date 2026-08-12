@@ -20,7 +20,7 @@
 | 审计 | 登录、注册、角色验证、密码修改、会员续费和管理员写操作写入 JSONL |
 | 告警 | 重复登录失败、限流和 5xx 可发送 Webhook，5 分钟同类告警冷却 |
 | 备份 | 每日 SQLite 在线一致性备份、完整性校验、SHA-256 清单和保留期清理 |
-| 依赖审计 | 移除存在公告冲突的 React Router，改用 `wouter`；`npm audit` 为 0 |
+| 依赖审计 | Vite 仅作为开发/构建依赖；候选版本构建后执行 `npm prune --omit=dev`，生产服务只运行打包的 Node API；完整 `npm audit` 为 0 |
 
 本地九幽采集包导入只接受管理员会话和严格 JSON 白名单字段。账号、密码、账号标识、Token、登录材料、设备字段、审核状态、阵营与发布状态均不属于导入格式；重复导入只允许补充游戏累计积分和结算结果。本机采集包导出仅在非生产环境的 `127.0.0.1` 或 `localhost` Host 开放，下载前再次校验包结构和大小。
 
@@ -94,6 +94,7 @@ npm audit
 npm test -- --run
 npm run lint
 npm run build
+npm prune --omit=dev
 node deploy/scripts/check_health.mjs
 systemctl status wendingtai
 systemctl status wendingtai-backup.timer

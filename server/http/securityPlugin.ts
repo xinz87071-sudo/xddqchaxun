@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Plugin } from 'vite'
 import {
   applySecurityHeaders,
   assertAllowedHost,
@@ -77,14 +76,5 @@ export function createSecurityMiddleware(options: SecurityPluginOptions) {
       }
       next(error as Error)
     }
-  }
-}
-
-export function createSecurityPlugin(options: SecurityPluginOptions): Plugin {
-  return {
-    name: 'wendingtai-security',
-    configureServer(server) {
-      server.middlewares.use(createSecurityMiddleware(options))
-    },
   }
 }
