@@ -362,6 +362,32 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(capture['detectedZone'], 2)
         self.assertEqual(capture['detectedHalf'], 'lower')
 
+    def test_capture_falls_back_to_a_successfully_read_group_when_base_group_is_missing(self):
+        capture = collector.build_capture(
+            {'gameType': 2, 'group': 0},
+            [{'gameType': 2, 'groupId': 400001, 'groupInfo': []}],
+            {},
+            {},
+            captured_at=dt.datetime(2026, 8, 5, 12, tzinfo=collector.CHINA_TZ),
+        )
+
+        self.assertEqual(capture['primaryGameType'], 2)
+        self.assertEqual(capture['primaryGroupId'], 400001)
+        self.assertEqual(capture['zone'], 2)
+        self.assertEqual(capture['half'], 'lower')
+
+    def test_capture_build_error_is_reported_without_raw_response_details(self):
+        details = collector.safe_failure_details(collector.CaptureBuildError('private raw response'))
+
+        self.assertEqual(details['code'], 'capture_build_error')
+        self.assertNotIn('private raw response', details['message'])
+
+    def test_local_export_write_error_is_reported_without_path_details(self):
+        details = collector.safe_failure_details(collector.LocalExportWriteError('D:/private/export.json'))
+
+        self.assertEqual(details['code'], 'local_export_write_error')
+        self.assertNotIn('D:/private/export.json', details['message'])
+
     def test_event_schedule_stays_in_first_week_until_second_saturday(self):
         cases = [
             (dt.datetime(2026, 8, 1, 12, tzinfo=collector.CHINA_TZ), 1),

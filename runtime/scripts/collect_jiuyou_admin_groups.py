@@ -36,6 +36,14 @@ LAST_SAVE_SUMMARY: dict[str, Any] = {
 }
 
 
+class CaptureBuildError(RuntimeError):
+    """The game responses were read but could not be normalized into a draft."""
+
+
+class LocalExportWriteError(RuntimeError):
+    """A normalized draft could not be written to the local export path."""
+
+
 def load_module(name: str, path: pathlib.Path):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
@@ -231,6 +239,35 @@ def group_targets(base_info: dict[str, Any]) -> list[tuple[int, int]]:
     return sorted(targets)
 
 
+def capture_primary_target(
+    base_info: dict[str, Any], groups: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """Choose the capture's battlefield without trusting an optional base field.
+
+    ``209501.group`` normally identifies the current group, but can be absent
+    or transiently zero even though the same response provides valid concrete
+    targets and every ``209502`` group query has completed.  A successful
+    collection must not lose all groups at the final normalization step merely
+    because that optional current-group field is stale.
+    """
+    candidates = [
+        (clean_int(base_info.get('gameType')), clean_int(base_info.get('group'))),
+        *[
+            (clean_int(group.get('gameType')), clean_int(group.get('groupId')))
+            for group in groups
+            if isinstance(group, dict)
+        ],
+    ]
+    for game_type, group_id in candidates:
+        try:
+            classify_game_type(game_type)
+            classify_group_id(group_id)
+        except RuntimeError:
+            continue
+        return game_type, group_id
+    raise CaptureBuildError('采集到的九幽分组缺少有效战区信息')
+
+
 def build_capture(
     base_info: dict[str, Any],
     groups: list[dict[str, Any]],
@@ -271,8 +308,7 @@ def build_capture(
             'alliances': alliances,
         })
 
-    primary_game_type = clean_int(base_info.get('gameType'))
-    primary_group_id = clean_int(base_info.get('group'))
+    primary_game_type, primary_group_id = capture_primary_target(base_info, groups)
     primary = classify_group_id(primary_group_id)
     score_values = [
         clean_int(row.get('unionScore'))
@@ -1022,7 +1058,12 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             update(50 + round(45 * index / max(1, len(union_ids))), f'已读取妖盟战力 {index}/{len(union_ids)}')
             if not member_collection_stopped:
                 await asyncio.sleep(args.sleep)
-        capture = build_capture(base_info, groups, ranks, powers, account_id=args.account_id)
+        try:
+            capture = build_capture(base_info, groups, ranks, powers, account_id=args.account_id)
+        except CaptureBuildError:
+            raise
+        except Exception as error:
+            raise CaptureBuildError('九幽分组整理失败') from error
         if collection_warnings:
             capture['collectionWarnings'] = collection_warnings
         return capture
@@ -1111,6 +1152,16 @@ def safe_failure_details(error: BaseException) -> dict[str, str]:
             'code': 'game_session_error',
             'message': '采集账号暂无法建立游戏会话，请待管理员确认后再处理',
         }
+    if isinstance(error, CaptureBuildError):
+        return {
+            'code': 'capture_build_error',
+            'message': '九幽分组已读取，但整理审核数据时失败，请由管理员重新采集',
+        }
+    if isinstance(error, LocalExportWriteError):
+        return {
+            'code': 'local_export_write_error',
+            'message': '九幽分组已读取，但本机采集包写入失败，请检查本机可用空间后重新采集',
+        }
     return {
         'code': 'collection_runtime_error',
         'message': '九幽采集遇到运行异常，已停止继续尝试，请由管理员重新采集',
@@ -1148,8 +1199,11 @@ def main(argv: list[str] | None = None) -> int:
         if cli.export_file:
             export_path = pathlib.Path(cli.export_file).expanduser().resolve()
             if export_path.suffix.lower() != '.json':
-                raise RuntimeError('本地采集包必须使用 .json 文件')
-            atomic_write_json(export_path, build_local_import_package(capture))
+                raise LocalExportWriteError('本地采集包必须使用 .json 文件')
+            try:
+                atomic_write_json(export_path, build_local_import_package(capture))
+            except Exception as error:
+                raise LocalExportWriteError('本地采集包写入失败') from error
             collection_summary = capture_collection_summary(capture)
             write_job(job_id, {
                 'id': job_id,
