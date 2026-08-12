@@ -18,6 +18,7 @@ import { formatDate } from '../utils/format'
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
+type AccountPoolStatusFilter = 'all' | 'ready' | 'pending' | 'review' | 'rating'
 
 const EMPTY_ACCOUNT_FORM = {
   regionId: '',
@@ -28,7 +29,7 @@ const EMPTY_ACCOUNT_FORM = {
   topN: '3',
 }
 
-export function AdminGuildAccountPanel() {
+export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts' }) {
   const [rows, setRows] = useState<ManagedAllianceAdminRow[]>([])
   const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
   const [crossRegions, setCrossRegions] = useState<AdminCrossRegionOption[]>([])
@@ -42,6 +43,8 @@ export function AdminGuildAccountPanel() {
   const [accountImportMode, setAccountImportMode] = useState<AccountImportMode>('catalog')
   const [crossRegionQuery, setCrossRegionQuery] = useState('')
   const [selectedRegionId, setSelectedRegionId] = useState('')
+  const [accountPoolQuery, setAccountPoolQuery] = useState('')
+  const [accountPoolStatus, setAccountPoolStatus] = useState<AccountPoolStatusFilter>('all')
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -52,28 +55,40 @@ export function AdminGuildAccountPanel() {
     setLoading(true)
     setError(null)
     try {
-      const regionOptionsRequest = fetchAdminCrossRegionOptions()
+      const regionOptionsRequest = view === 'accounts'
+        ? fetchAdminCrossRegionOptions()
         .then((result) => ({ rows: result.rows, error: '' }))
         .catch((reason: unknown) => ({
           rows: [] as AdminCrossRegionOption[],
           error: reason instanceof Error ? reason.message : '加载跨服目录失败',
         }))
+        : Promise.resolve({ rows: [] as AdminCrossRegionOption[], error: '' })
+      const alliancesRequest = view === 'alliances'
+        ? fetchManagedAlliances(nextQuery.trim(), nextStatus)
+        : Promise.resolve(null)
+      const accountsRequest = view === 'accounts'
+        ? fetchCrossAccounts()
+        : Promise.resolve([] as SafeCrossAccount[])
       const [alliances, accountRows, regionOptions] = await Promise.all([
-        fetchManagedAlliances(nextQuery.trim(), nextStatus),
-        fetchCrossAccounts(),
+        alliancesRequest,
+        accountsRequest,
         regionOptionsRequest,
       ])
-      setRows(alliances.rows)
-      setSummary({ active: alliances.active, excluded: alliances.excluded, matched: alliances.total })
-      setAccounts(accountRows)
-      setCrossRegions(regionOptions.rows)
-      setCatalogError(regionOptions.error)
+      if (alliances) {
+        setRows(alliances.rows)
+        setSummary({ active: alliances.active, excluded: alliances.excluded, matched: alliances.total })
+      }
+      if (view === 'accounts') {
+        setAccounts(accountRows)
+        setCrossRegions(regionOptions.rows)
+        setCatalogError(regionOptions.error)
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载妖盟与账号管理数据失败')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [view])
 
   useEffect(() => { void load('', 'all') }, [load])
 
@@ -117,6 +132,24 @@ export function AdminGuildAccountPanel() {
     )),
     [accounts],
   )
+
+  const visibleAccounts = useMemo(() => {
+    const normalized = accountPoolQuery.trim().toLocaleLowerCase()
+    return sortedAccounts.filter((account) => {
+      const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
+      const accountStatus = account.tokenStatus === 'valid' ? 'ready' : failed ? 'review' : 'pending'
+      return (accountPoolStatus === 'all'
+        || accountPoolStatus === accountStatus
+        || (accountPoolStatus === 'rating' && account.ratingAccount === true))
+        && (!normalized || [
+          account.id,
+          account.label,
+          account.crossServerName,
+          account.regionId,
+          account.serverRange,
+        ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized)))
+    })
+  }, [accountPoolQuery, accountPoolStatus, sortedAccounts])
 
   const filteredCrossRegions = useMemo(() => {
     const normalized = crossRegionQuery.trim().toLocaleLowerCase()
@@ -240,8 +273,10 @@ export function AdminGuildAccountPanel() {
     <section className="section admin-resource-management">
       <div className="toolbar admin-resource-management__heading">
         <div>
-          <h2>妖盟与账号管理</h2>
-          <p className="hint">采集中 {summary.active} 个，已停用 {summary.excluded} 个；账号池 {accounts.length} 个。</p>
+          <h2>{view === 'alliances' ? '妖盟管理' : '跨服账号池管理'}</h2>
+          <p className="hint">{view === 'alliances'
+            ? `采集中 ${summary.active} 个，已停用 ${summary.excluded} 个。`
+            : `已配置 ${accounts.length} 个跨服采集账号。`}</p>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" disabled={loading} onClick={() => void load(query, status)}>
           {loading ? '刷新中…' : '刷新'}
@@ -251,8 +286,7 @@ export function AdminGuildAccountPanel() {
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="hint" role="status">{message}</p>}
 
-      <div className="admin-resource-grid">
-        <div className="admin-resource-pane">
+      {view === 'alliances' && <div className="admin-resource-pane">
           <h3>妖盟采集清单</h3>
           <form className="admin-inline-form" onSubmit={addAlliance}>
             <label>
@@ -314,9 +348,9 @@ export function AdminGuildAccountPanel() {
           {summary.matched > rows.length && (
             <p className="hint">当前显示前 {rows.length} 个，共匹配 {summary.matched} 个；可使用上方搜索精确定位。</p>
           )}
-        </div>
+      </div>}
 
-        <div className="admin-resource-pane">
+      {view === 'accounts' && <div className="admin-resource-pane">
           <h3>跨服账号池</h3>
           <div className="admin-account-mode" role="group" aria-label="账号导入方式">
             <button type="button" className={accountImportMode === 'catalog' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'catalog'} onClick={() => setAccountImportMode('catalog')}>选择已有跨服</button>
@@ -355,8 +389,24 @@ export function AdminGuildAccountPanel() {
             <button className="btn admin-account-submit" type="submit" disabled={busyKey === 'add-account'}>{busyKey === 'add-account' ? '导入中…' : '导入账号'}</button>
           </form>
 
+          <div className="admin-list-filter admin-account-pool-filter" role="search" aria-label="跨服账号池筛选">
+            <input
+              type="search"
+              value={accountPoolQuery}
+              onChange={(event) => setAccountPoolQuery(event.target.value)}
+              placeholder="跨服、编号、服段或采集账号"
+            />
+            <select value={accountPoolStatus} onChange={(event) => setAccountPoolStatus(event.target.value as AccountPoolStatusFilter)} aria-label="账号状态">
+              <option value="all">全部状态</option>
+              <option value="pending">待审核</option>
+              <option value="ready">可用</option>
+              <option value="review">待复核</option>
+              <option value="rating">已配置评级</option>
+            </select>
+          </div>
+
           <div className="admin-managed-list admin-account-list">
-            {sortedAccounts.map((account) => (
+            {visibleAccounts.map((account) => (
               <div className="admin-managed-row" key={account.id}>
                 <span>
                   <strong>{account.crossServerName || account.label}</strong>
@@ -370,10 +420,9 @@ export function AdminGuildAccountPanel() {
                 </span>
               </div>
             ))}
-            {!sortedAccounts.length && <div className="empty">账号池为空</div>}
+            {!visibleAccounts.length && <div className="empty">没有匹配的跨服账号</div>}
           </div>
-        </div>
-      </div>
+      </div>}
     </section>
   )
 }

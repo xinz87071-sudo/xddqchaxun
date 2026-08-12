@@ -4,7 +4,8 @@ import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
-import { AdminGuildAccountPanel } from '../components/AdminGuildAccountPanel'
+import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
+import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
 import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
 import { AdminUserPanel } from '../components/AdminUserPanel'
@@ -49,6 +50,8 @@ export function AdminPage() {
   const [ratingJob, setRatingJob] = useState<RatingUpdateJob | null>(null)
   const [activeRatingAccountId, setActiveRatingAccountId] = useState<string | null>(null)
   const [ratingAccountJob, setRatingAccountJob] = useState<CollectionJob | null>(null)
+  const [ratingAccountQuery, setRatingAccountQuery] = useState('')
+  const [ratingAccountStatus, setRatingAccountStatus] = useState<'all' | 'pending' | 'ready' | 'review'>('all')
   const [activeFullUnionJobId, setActiveFullUnionJobId] = useState<string | null>(null)
   const [activeFullUnionMode, setActiveFullUnionMode] = useState<BulkUpdateMode | null>(null)
   const [fullUnionJob, setFullUnionJob] = useState<FullUnionUpdateJob | null>(null)
@@ -258,6 +261,22 @@ export function AdminPage() {
     [accounts, regionOrderById],
   )
 
+  const visibleRatingAccounts = useMemo(() => {
+    const normalized = ratingAccountQuery.trim().toLocaleLowerCase()
+    return ratingAccounts.filter((account) => {
+      const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
+      const status = account.tokenStatus === 'valid' ? 'ready' : failed ? 'review' : 'pending'
+      return (ratingAccountStatus === 'all' || ratingAccountStatus === status)
+        && (!normalized || [
+          account.id,
+          account.label,
+          account.crossServerName,
+          account.regionId,
+          account.serverRange,
+        ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized)))
+    })
+  }, [ratingAccountQuery, ratingAccountStatus, ratingAccounts])
+
   async function onRatingUpdate(mode: RatingUpdateMode) {
     setError(null)
     setOk(null)
@@ -437,8 +456,12 @@ export function AdminPage() {
         <AdminAllianceTagPanel />
       )}
 
-      {activeSection === 'admin-resources' && (
-        <AdminGuildAccountPanel />
+      {activeSection === 'admin-alliances' && (
+        <AdminAllianceManagementPanel />
+      )}
+
+      {activeSection === 'admin-cross-accounts' && (
+        <AdminCrossAccountPanel />
       )}
 
       {activeSection === 'admin-daily-updates' && (
@@ -464,10 +487,27 @@ export function AdminPage() {
 
       <section className="section">
         <div className="toolbar">
-          <h2 style={{ margin: 0 }}>评级账号状态</h2>
-          <span className="hint">待审核与待复核账号由管理员确认后处理</span>
+          <div>
+            <h2 style={{ margin: 0 }}>评级账号状态</h2>
+            <span className="hint">待审核与待复核账号由管理员确认后处理</span>
+          </div>
+          <span className="hint">匹配 {visibleRatingAccounts.length} 个</span>
         </div>
-        {ratingAccounts.length ? (
+        <div className="admin-list-filter admin-rating-account-filter" role="search" aria-label="评级账号筛选">
+          <input
+            type="search"
+            value={ratingAccountQuery}
+            onChange={(event) => setRatingAccountQuery(event.target.value)}
+            placeholder="跨服、编号或服段"
+          />
+          <select value={ratingAccountStatus} onChange={(event) => setRatingAccountStatus(event.target.value as typeof ratingAccountStatus)} aria-label="评级账号状态">
+            <option value="all">全部状态</option>
+            <option value="pending">待审核</option>
+            <option value="ready">可用</option>
+            <option value="review">待复核</option>
+          </select>
+        </div>
+        {visibleRatingAccounts.length ? (
           <div className="table-wrap">
             <table className="data">
               <thead>
@@ -481,7 +521,7 @@ export function AdminPage() {
                 </tr>
               </thead>
               <tbody>
-                {ratingAccounts.map((account) => {
+                {visibleRatingAccounts.map((account) => {
                   const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
                   const collecting = activeRatingAccountId === account.id
                   const status = collecting
@@ -516,7 +556,7 @@ export function AdminPage() {
             </table>
           </div>
         ) : (
-          <div className="empty">暂未配置评级账号</div>
+          <div className="empty">{ratingAccounts.length ? '没有匹配的评级账号' : '暂未配置评级账号'}</div>
         )}
       </section>
 

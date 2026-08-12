@@ -36,6 +36,8 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain('activeSection')
     expect(adminPageSource).toContain("activeSection === 'admin-users'")
     expect(adminPageSource).toContain("activeSection === 'admin-memberships'")
+    expect(adminPageSource).toContain("activeSection === 'admin-alliances'")
+    expect(adminPageSource).toContain("activeSection === 'admin-cross-accounts'")
     expect(adminPageSource).toContain("activeSection === 'admin-collection'")
     expect(adminPageSource).toContain("activeSection === 'admin-jiuyou'")
     expect(adminPageSource).toContain('<AdminJiuyouPanel />')
@@ -45,6 +47,9 @@ describe('AdminPage', () => {
   it('keeps rating collection review and retry controls in the administrator view', () => {
     expect(adminPageSource).toContain('startRatingAccountCollection')
     expect(adminPageSource).toContain('待审核与待复核账号由管理员确认后处理')
+    expect(adminPageSource).toContain('ratingAccountQuery')
+    expect(adminPageSource).toContain('ratingAccountStatus')
+    expect(adminPageSource).toContain('跨服、编号或服段')
     expect(adminPageSource).toContain("failed ? '重新采集'")
     expect(adminPageSource).toContain('风控结束后重新采集')
   })

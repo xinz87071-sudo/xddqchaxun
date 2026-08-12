@@ -5677,6 +5677,8 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 }
 .admin-account-catalog-error .error { margin: 0; }
 .admin-account-form.is-catalog .admin-account-submit { grid-column: 1 / -1; }
+.admin-account-pool-filter,
+.admin-rating-account-filter { margin-top: 1rem; }
 .admin-progress-note {
   margin: 0.75rem 0 0;
   color: var(--accent);
