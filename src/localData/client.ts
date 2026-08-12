@@ -512,7 +512,10 @@ export async function fetchJiuyouCaptures() {
 }
 
 export async function fetchJiuyouAccounts() {
-  return fetchJson<{ rows: JiuyouAccountOption[] }>('/local-admin/jiuyou/accounts')
+  return fetchJson<{
+    rows: JiuyouAccountOption[]
+    recentAccountIds: string[]
+  }>('/local-admin/jiuyou/accounts')
 }
 
 export async function importJiuyouLocalPackage(input: unknown) {

@@ -1769,6 +1769,37 @@ async function loadJiuyouCaptureStore(): Promise<JiuyouCaptureStore> {
   return normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
 }
 
+async function loadJiuyouLocalExportUsage(): Promise<Array<Record<string, unknown>>> {
+  const entries = await fs.readdir(LOCAL_JIUYOU_JOBS_ROOT, { withFileTypes: true }).catch(() => [])
+  const jobs = await Promise.all(entries
+    .filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.json$/i.test(entry.name))
+    .map((entry) => readJson(
+      path.join(LOCAL_JIUYOU_JOBS_ROOT, entry.name),
+      null as Record<string, unknown> | null,
+    )))
+  // Local export packages intentionally omit account ids.  Their local task
+  // records are therefore the authoritative, administrator-only usage source.
+  // Direct captures already retain their account id in the capture store and
+  // must not be counted a second time from their job record.
+  return jobs.filter((job): job is Record<string, unknown> => (
+    job != null && job.type === 'jiuyou-local-export'
+  ))
+}
+
+function sanitizeJiuyouCaptureJob(job: Record<string, unknown>) {
+  const { accountId: _accountId, ...safe } = job
+  return safe
+}
+
+function usedJiuyouAccountIds(options: Array<{ accountId: string; captureCount: number; lastCaptureAt: string | null }>) {
+  return options
+    .filter((option) => option.captureCount > 0 && option.lastCaptureAt)
+    .sort((left, right) => right.lastCaptureAt!.localeCompare(left.lastCaptureAt!)
+      || right.captureCount - left.captureCount
+      || left.accountId.localeCompare(right.accountId))
+    .map((option) => option.accountId)
+}
+
 async function backupJiuyouCaptureStoreForSettlement() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const backupDirectory = path.join(LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT, `pre-jiuyou-settlement-${stamp}-${randomUUID().slice(0, 8)}`)
@@ -1908,6 +1939,7 @@ async function startJiuyouLocalExportJob(accountId: string) {
   const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
   await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
     id: jobId,
+    accountId,
     type: 'jiuyou-local-export',
     status: 'queued',
     createdAt: new Date().toISOString(),
@@ -2221,7 +2253,7 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
     body: {
       ok: true,
       status: 'pending_review',
-      message: '评级账号已提交，等待管理员审核',
+      message: '评级账号已加入当前跨服账号池，等待管理员审核',
       account: sanitizeCrossAccount(account),
       rows: rows.map(sanitizeCrossAccount),
     },
@@ -3263,14 +3295,22 @@ function localDataMiddleware(): HttpMiddleware {
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/accounts') {
             try {
-              const [privateRows, runtimeAccounts, regions, captureStore] = await Promise.all([
+              const [privateRows, runtimeAccounts, regions, captureStore, localExportUsage] = await Promise.all([
                 readPrivateAccountRows(),
                 loadStoredAccounts(),
                 loadRegions(),
                 loadJiuyouCaptureStore(),
+                loadJiuyouLocalExportUsage(),
               ])
+              const rows = buildJiuyouAccountOptions(
+                  privateRows,
+                  runtimeAccounts,
+                  regions,
+                  [...localExportUsage, ...captureStore.captures],
+                )
               return sendJson(res, 200, {
-                rows: buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions, captureStore.captures),
+                rows,
+                recentAccountIds: usedJiuyouAccountIds(rows).slice(0, 20),
               })
             } catch {
               return sendJson(res, 503, {
@@ -3457,7 +3497,7 @@ function localDataMiddleware(): HttpMiddleware {
             }
             const job = await readJson(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
             if (!job) return sendJson(res, 404, { ok: false, error: 'job_not_found', message: '九幽采集任务不存在' })
-            return sendJson(res, 200, job)
+            return sendJson(res, 200, sanitizeJiuyouCaptureJob(job))
           }
 
           const jiuyouClassificationMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/classification$/)

@@ -31,7 +31,7 @@ import { filterAdminJiuyouCaptures, isAdminJiuyouGroupSettled, type JiuyouSettle
 
 const EMPTY_FORM = { account: '', password: '' }
 type CaptureMode = 'local_export' | 'local_import' | 'catalog' | 'credentials'
-type AccountListMode = 'all' | 'used'
+type AccountListMode = 'all' | 'recent' | 'used'
 type LocalAccountSource = 'catalog' | 'credentials'
 const MAX_LOCAL_IMPORT_BYTES = 60 * 1024
 
@@ -81,6 +81,7 @@ export function AdminJiuyouPanel() {
   const [captureZone, setCaptureZone] = useState<number | null>(null)
   const [captureSettlement, setCaptureSettlement] = useState<JiuyouSettlementFilter>('all')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [recentAccountIds, setRecentAccountIds] = useState<string[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
   const [accountListMode, setAccountListMode] = useState<AccountListMode>('all')
   const [localAccountSource, setLocalAccountSource] = useState<LocalAccountSource>('catalog')
@@ -123,8 +124,10 @@ export function AdminJiuyouPanel() {
     try {
       const result = await fetchJiuyouAccounts()
       setAccountOptions(result.rows)
+      setRecentAccountIds(result.recentAccountIds || [])
     } catch (reason) {
       setAccountOptions([])
+      setRecentAccountIds([])
       setAccountsError(reason instanceof Error ? reason.message : '加载九幽账号库失败')
     } finally {
       setAccountsLoading(false)
@@ -390,12 +393,33 @@ export function AdminJiuyouPanel() {
 
   const visibleAccountOptions = useMemo(() => {
     const query = accountQuery.trim().toLocaleLowerCase()
-    return accountOptions.filter((option) => (
-      (accountListMode !== 'used' || option.captureCount > 0)
-      && (!query || [option.accountId, option.label, option.crossServerName, option.maskedAccount]
+    const recentIds = new Set(recentAccountIds)
+    return accountOptions
+      .filter((option) => (
+        (accountListMode === 'all'
+          || (accountListMode === 'recent' && recentIds.has(option.accountId))
+          || (accountListMode === 'used' && option.captureCount > 0))
+        && (!query || [option.accountId, option.label, option.crossServerName, option.maskedAccount]
         .some((value) => value.toLocaleLowerCase().includes(query)))
-    ))
-  }, [accountListMode, accountOptions, accountQuery])
+      ))
+      .sort((left, right) => {
+        if (accountListMode === 'recent') {
+          return recentAccountIds.indexOf(left.accountId) - recentAccountIds.indexOf(right.accountId)
+        }
+        if (accountListMode === 'used') {
+          return (right.lastCaptureAt || '').localeCompare(left.lastCaptureAt || '')
+            || right.captureCount - left.captureCount
+            || left.label.localeCompare(right.label, 'zh-CN')
+        }
+        return 0
+      })
+  }, [accountListMode, accountOptions, accountQuery, recentAccountIds])
+
+  const emptyAccountLabel = accountListMode === 'recent'
+    ? '暂无最近九幽采集账号'
+    : accountListMode === 'used'
+      ? '暂无已用九幽采集账号'
+      : '暂无可用账号'
 
   useEffect(() => {
     if (!selectedAccountId) return
@@ -520,6 +544,7 @@ export function AdminJiuyouPanel() {
               <span>账号列表</span>
               <select value={accountListMode} onChange={(event) => setAccountListMode(event.target.value as AccountListMode)}>
                 <option value="all">全部账号</option>
+                <option value="recent">最近 20 个九幽采集账号</option>
                 <option value="used">已用九幽采集账号</option>
               </select>
             </label>
@@ -540,7 +565,7 @@ export function AdminJiuyouPanel() {
               disabled={accountsLoading || !visibleAccountOptions.length}
               onChange={(event) => setSelectedAccountId(event.target.value)}
             >
-              <option value="">{accountsLoading ? '正在加载账号库…' : visibleAccountOptions.length ? '请选择账号' : '暂无已用九幽账号'}</option>
+              <option value="">{accountsLoading ? '正在加载账号库…' : visibleAccountOptions.length ? '请选择账号' : emptyAccountLabel}</option>
               {visibleAccountOptions.map((option) => (
                 <option key={option.accountId} value={option.accountId} disabled={!option.ready}>
                   {option.label || option.crossServerName || '未命名账号'}

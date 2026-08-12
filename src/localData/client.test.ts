@@ -313,7 +313,7 @@ describe('local data client', () => {
         return new Response(JSON.stringify({
           ok: true,
           status: 'pending_review',
-          message: '评级账号已提交，等待管理员审核',
+          message: '评级账号已加入当前跨服账号池，等待管理员审核',
           account: { id: 'rating-408', hasToken: false },
         }), {
           status: 201,
@@ -749,14 +749,20 @@ describe('local data client', () => {
           method: init?.method,
           body: init?.body ? JSON.parse(String(init.body)) : undefined,
         })
-        return new Response(JSON.stringify({ rows: [{ accountId: 'private-1', label: '跨服一', ready: true }] }), {
+        return new Response(JSON.stringify({
+          rows: [{ accountId: 'private-1', label: '跨服一', ready: true }],
+          recentAccountIds: ['private-1'],
+        }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         })
       }),
     )
 
-    await fetchJiuyouAccounts()
+    await expect(fetchJiuyouAccounts()).resolves.toEqual({
+      rows: [{ accountId: 'private-1', label: '跨服一', ready: true }],
+      recentAccountIds: ['private-1'],
+    })
     await startJiuyouCapture({ accountId: 'private-1' })
 
     expect(requests).toEqual([

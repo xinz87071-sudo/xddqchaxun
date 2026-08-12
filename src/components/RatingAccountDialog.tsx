@@ -80,7 +80,7 @@ export function RatingAccountDialog({
             </p>
           </section>
           <p className="rating-dialog-security">
-            账号信息仅用于审核与评级更新，网页不会再次显示。审核进度和评级结果会在
+            提交后会加入当前跨服账号池，仅用于审核与评级更新，网页不会再次显示。审核进度和评级结果会在
             <strong>{regionId} · {regionName}</strong> 的成员页面更新。
           </p>
           <label>

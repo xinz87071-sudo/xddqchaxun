@@ -265,7 +265,9 @@ export interface JiuyouAccountOption {
 export interface JiuyouAccountUsage {
   accountId?: unknown
   createdAt?: unknown
+  finishedAt?: unknown
   status?: unknown
+  type?: unknown
 }
 
 export interface JiuyouPrivateAccountRow {
@@ -1460,10 +1462,22 @@ export function buildJiuyouAccountOptions(
   for (const capture of captureUsage) {
     const accountId = textValue(capture.accountId || (capture as Record<string, unknown>).account_id)
     if (!accountId) continue
+    const status = textValue(capture.status)
+    const type = textValue(capture.type)
+    // Task records are authoritative because local import packages deliberately
+    // omit account ids.  A duplicate group has still completed collection and
+    // is counted, while settlement jobs only read results and never count as a
+    // grouping collection.  Untyped saved captures remain a legacy fallback.
+    const isCompletedCapture = type === 'jiuyou-local-export'
+      ? status === 'success'
+      : type === 'jiuyou-group-capture'
+        ? status === 'success' || status === 'duplicate'
+        : !type
+    if (!isCompletedCapture) continue
     const current = usageByAccountId.get(accountId) || { count: 0, lastCaptureAt: null }
     current.count += 1
-    const createdAt = textValue(capture.createdAt)
-    if (createdAt && (!current.lastCaptureAt || createdAt > current.lastCaptureAt)) current.lastCaptureAt = createdAt
+    const capturedAt = textValue(capture.finishedAt) || textValue(capture.createdAt)
+    if (capturedAt && (!current.lastCaptureAt || capturedAt > current.lastCaptureAt)) current.lastCaptureAt = capturedAt
     usageByAccountId.set(accountId, current)
   }
   const runtimeById = new Map<string, JiuyouRuntimeAccountRow>()

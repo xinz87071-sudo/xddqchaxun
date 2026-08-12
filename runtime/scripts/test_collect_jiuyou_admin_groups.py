@@ -191,6 +191,33 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertIsNone(package['capture']['groups'][0]['alliances'][0]['power'])
         self.assertIsNone(package['capture']['groups'][0]['alliances'][0]['score'])
 
+    def test_local_export_job_keeps_account_id_for_internal_usage_history_only(self):
+        jobs = []
+
+        async def fake_collect_live(_args, _update):
+            return self._capture(week=2, result_week=0)
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = pathlib.Path(tmp) / 'local-import.json'
+                exit_code = collector.main([
+                    '--account-id', 'cross-407-jiuyou-a',
+                    '--job-id', 'local-export-usage-job',
+                    '--export-file', str(output),
+                ])
+                package = json.loads(output.read_text(encoding='utf-8'))
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(jobs[-1]['accountId'], 'cross-407-jiuyou-a')
+        self.assertNotIn('cross-407-jiuyou-a', json.dumps(package, ensure_ascii=False))
+
     def test_collect_live_exports_groups_when_rank_and_member_reconnect_fail(self):
         class FakeWs:
             async def close(self):

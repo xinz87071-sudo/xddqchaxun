@@ -844,10 +844,12 @@ def progress_writer(
     job_id: str,
     created_at: str,
     job_type: str = 'jiuyou-group-capture',
+    account_id: str | None = None,
 ) -> Callable[[int, str], None]:
     def update(percent: int, message: str) -> None:
         write_job(job_id, {
             'id': job_id,
+            'accountId': account_id,
             'type': job_type,
             'status': 'running',
             'createdAt': created_at,
@@ -1204,7 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
         else 'jiuyou-group-capture'
     )
     created_at = now_iso()
-    update = progress_writer(job_id, created_at, job_type)
+    update = progress_writer(job_id, created_at, job_type, cli.account_id)
     update(1, '九幽分组采集任务已启动')
     try:
         capture = asyncio.run(collect_live(build_holy_args(cli.account_id), update))
@@ -1219,6 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
             collection_summary = capture_collection_summary(capture)
             write_job(job_id, {
                 'id': job_id,
+                'accountId': cli.account_id,
                 'type': 'jiuyou-local-export',
                 'status': 'success',
                 'createdAt': created_at,
@@ -1244,6 +1247,7 @@ def main(argv: list[str] | None = None) -> int:
             suffix = f"；{'，'.join(details)}" if details else '；尚未满足完整结算条件，可稍后重试'
             write_job(job_id, {
                 'id': job_id,
+                'accountId': cli.account_id,
                 'type': 'jiuyou-settlement',
                 'status': 'success',
                 'createdAt': created_at,
@@ -1266,6 +1270,7 @@ def main(argv: list[str] | None = None) -> int:
             suffix = f"；{'，'.join(details)}" if details else ''
             write_job(job_id, {
                 'id': job_id,
+                'accountId': cli.account_id,
                 'type': 'jiuyou-group-capture',
                 'status': 'duplicate',
                 'createdAt': created_at,
@@ -1280,6 +1285,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         write_job(job_id, {
             'id': job_id,
+            'accountId': cli.account_id,
             'type': 'jiuyou-group-capture',
             'status': 'success',
             'createdAt': created_at,
@@ -1298,6 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
         failure = safe_failure_details(error)
         write_job(job_id, {
             'id': job_id,
+            'accountId': cli.account_id,
             'type': job_type,
             'status': 'failed',
             'createdAt': created_at,

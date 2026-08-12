@@ -939,6 +939,84 @@ describe('jiuyou account selector projection', () => {
     })
     expect(JSON.stringify(rows)).not.toContain('secret-used')
   })
+
+  it('counts only successful task usage and orders by task completion time', () => {
+    const rows = buildJiuyouAccountOptions([
+      {
+        accountId: 'acct-recent',
+        regionId: 1,
+        serverRange: '100001-100099',
+        account: 'player-recent',
+        password: 'secret-recent',
+      },
+      {
+        accountId: 'acct-failed',
+        regionId: 1,
+        serverRange: '100001-100099',
+        account: 'player-failed',
+        password: 'secret-failed',
+      },
+    ], [], [{ id: 1, name: '一', bid: 100001, eid: 100099 }], [
+      {
+        type: 'jiuyou-local-export',
+        status: 'success',
+        accountId: 'acct-recent',
+        createdAt: '2026-08-08T01:00:00Z',
+        finishedAt: '2026-08-08T01:02:00Z',
+      },
+      {
+        type: 'jiuyou-local-export',
+        status: 'failed',
+        accountId: 'acct-failed',
+        createdAt: '2026-08-09T01:00:00Z',
+        finishedAt: '2026-08-09T01:02:00Z',
+      },
+      {
+        type: 'jiuyou-local-export',
+        status: 'success',
+        accountId: 'acct-recent',
+        createdAt: '2026-08-10T01:00:00Z',
+        finishedAt: '2026-08-10T01:03:00Z',
+      },
+    ])
+
+    expect(rows.find((row) => row.accountId === 'acct-recent')).toMatchObject({
+      captureCount: 2,
+      lastCaptureAt: '2026-08-10T01:03:00Z',
+    })
+    expect(rows.find((row) => row.accountId === 'acct-failed')).toMatchObject({
+      captureCount: 0,
+      lastCaptureAt: null,
+    })
+  })
+
+  it('counts a completed duplicate grouping but excludes settlement reads', () => {
+    const rows = buildJiuyouAccountOptions([{
+      accountId: 'acct-used',
+      regionId: 1,
+      serverRange: '100001-100099',
+      account: 'player-used',
+      password: 'secret-used',
+    }], [], [{ id: 1, name: '一', bid: 100001, eid: 100099 }], [
+      {
+        type: 'jiuyou-group-capture',
+        status: 'duplicate',
+        accountId: 'acct-used',
+        finishedAt: '2026-08-11T01:03:00Z',
+      },
+      {
+        type: 'jiuyou-settlement',
+        status: 'success',
+        accountId: 'acct-used',
+        finishedAt: '2026-08-12T01:03:00Z',
+      },
+    ])
+
+    expect(rows.find((row) => row.accountId === 'acct-used')).toMatchObject({
+      captureCount: 1,
+      lastCaptureAt: '2026-08-11T01:03:00Z',
+    })
+  })
 })
 
 describe('jiuyou capture server range', () => {
