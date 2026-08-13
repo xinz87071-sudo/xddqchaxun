@@ -1,5 +1,7 @@
 # 问鼎台项目交接文档
 
+> 维护、上传、发布、回滚和故障排查请优先阅读 [维护与发布交接手册](./MAINTENANCE_HANDOFF.md)。本文保留业务架构与功能交接细节。
+
 > 文档版本：V2.0<br>
 > 更新时间：2026-08-05<br>
 > 功能基线提交：`cebc928 Use SDK credentials for Jiuyou queries`<br>
