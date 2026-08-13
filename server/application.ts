@@ -222,7 +222,7 @@ function isDailyCollectionServiceActive(): boolean {
 function spawnLockedCollection(command: string, args: string[], options: Parameters<typeof spawn>[2]) {
   if (process.platform === 'win32') return spawn(command, args, options)
   mkdirSync(path.dirname(COLLECTION_LOCK_FILE), { recursive: true, mode: 0o700 })
-  return spawn('/usr/bin/flock', ['-n', COLLECTION_LOCK_FILE, command, ...args], options)
+  return spawn('/usr/bin/flock', ['-E', '75', '-n', COLLECTION_LOCK_FILE, command, ...args], options)
 }
 
 interface LocalStatusBase {
@@ -1892,7 +1892,6 @@ async function updateJiuyouCapture(
 
 function ensureJiuyouCollectionAvailable() {
   if (activeJiuyouJobId) throw new Error('已有九幽分组采集任务正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再采集九幽分组')
   if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
     throw new Error('账号登录或评级采集正在执行，请稍后重试')
   }
@@ -1919,7 +1918,7 @@ async function startJiuyouCaptureJob(accountId: string) {
     message: '九幽分组采集任务等待启动',
     progress: 0,
   })
-  const child = spawnLockedCollection(PYTHON_COMMAND, [
+  const child = spawn(PYTHON_COMMAND, [
     LOCAL_JIUYOU_CAPTURE_SCRIPT,
     '--account-id',
     accountId,
@@ -1971,7 +1970,7 @@ async function startJiuyouLocalExportJob(accountId: string) {
     message: '本机九幽采集任务等待启动',
     progress: 0,
   })
-  const child = spawnLockedCollection(PYTHON_COMMAND, [
+  const child = spawn(PYTHON_COMMAND, [
     LOCAL_JIUYOU_CAPTURE_SCRIPT,
     '--account-id',
     accountId,
@@ -2054,7 +2053,7 @@ async function startJiuyouSettlementJob(captureId: string, accountId: string) {
     message: '九幽赛后结算任务等待启动',
     progress: 0,
   })
-  const child = spawnLockedCollection(PYTHON_COMMAND, [
+  const child = spawn(PYTHON_COMMAND, [
     LOCAL_JIUYOU_CAPTURE_SCRIPT,
     '--account-id',
     accountId,
@@ -2106,7 +2105,6 @@ async function readCollectionJob(jobId: string) {
 
 function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再启动采集')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
@@ -2114,7 +2112,7 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
   const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_cross_region.py')
   const args = [collector, '--account-id', accountId, '--job-id', jobId]
   if (options.useExistingLogin) args.push('--use-existing-login')
-  const child = spawnLockedCollection(PYTHON_COMMAND, args, {
+  const child = spawn(PYTHON_COMMAND, args, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2138,13 +2136,12 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
 
 function startLoginCollectJob(accountId: string) {
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再启动采集')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
   const jobId = randomUUID()
   const collector = path.join(LOCAL_SCRIPTS_ROOT, 'login_and_collect_cross_region.py')
-  const child = spawnLockedCollection(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
+  const child = spawn(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2168,13 +2165,12 @@ function startLoginCollectJob(accountId: string) {
 
 function startRefreshLoginMaterialJob(accountId: string) {
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再刷新登录材料')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
   }
   const jobId = randomUUID()
   const refresher = path.join(LOCAL_SCRIPTS_ROOT, 'refresh_login_material_from_credentials.py')
-  const child = spawnLockedCollection(PYTHON_COMMAND, [refresher, '--account-id', accountId, '--job-id', jobId], {
+  const child = spawn(PYTHON_COMMAND, [refresher, '--account-id', accountId, '--job-id', jobId], {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2203,13 +2199,12 @@ function startRefreshLoginMaterialJob(accountId: string) {
 
 function startRatingCollectionJob(accountId: string) {
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再启动评级采集')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
   }
   const jobId = randomUUID()
   const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_rating_account.py')
-  const child = spawnLockedCollection(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
+  const child = spawn(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2290,7 +2285,6 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
 
 function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再启动评级更新')
   if (activeRatingUpdateJobId) {
     throw new Error('已有成员评级更新任务正在执行')
   }
@@ -2305,7 +2299,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
   const collector = path.join(LOCAL_SCRIPTS_ROOT, 'daily_update_cross_regions.py')
   const args = [collector, '--job-id', jobId, '--rating-only']
   if (options.onlyPendingMonth) args.push('--only-pending-month')
-  const child = spawnLockedCollection(PYTHON_COMMAND, args, {
+  const child = spawn(PYTHON_COMMAND, args, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2387,10 +2381,27 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   })
   activeFullUnionUpdateJobId = jobId
   activeFullUnionUpdateMode = mode
-  child.once('exit', () => {
+  child.once('exit', async (code) => {
     if (activeFullUnionUpdateJobId === jobId) {
       activeFullUnionUpdateJobId = null
       activeFullUnionUpdateMode = null
+    }
+    if (code === 75) {
+      await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+        id: jobId,
+        type: 'full-union-update',
+        mode,
+        status: 'failed',
+        createdAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        message: '每日全量采集正在执行，请完成后再手动启动',
+        total: 0,
+        completed: 0,
+        success: 0,
+        unavailable: 0,
+        failed: 1,
+        stale: 0,
+      })
     }
   })
   child.once('error', async (error) => {
@@ -2459,10 +2470,30 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
   })
   activeFullMemberUpdateJobId = jobId
   activeFullMemberUpdateMode = mode
-  child.once('exit', () => {
+  child.once('exit', async (code) => {
     if (activeFullMemberUpdateJobId === jobId) {
       activeFullMemberUpdateJobId = null
       activeFullMemberUpdateMode = null
+    }
+    if (code === 75) {
+      await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+        id: jobId,
+        type: 'full-member-update',
+        mode,
+        status: 'failed',
+        phase: 'failed',
+        createdAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        message: '每日全量采集正在执行，请完成后再手动启动',
+        unionTotal: 0,
+        unionCompleted: 0,
+        unionSuccess: 0,
+        unionFailed: 1,
+        memberTotal: 0,
+        memberCompleted: 0,
+        attributeSuccess: 0,
+        attributeFailed: 0,
+      })
     }
   })
   child.once('error', async (error) => {
