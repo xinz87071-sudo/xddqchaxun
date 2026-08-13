@@ -1,12 +1,26 @@
 import asyncio
 import datetime as dt
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 import collect_jiuyou_admin_groups as collector
+
+
+class RuntimeOutputPathTests(unittest.TestCase):
+    def test_collector_output_paths_follow_runtime_environment(self):
+        runtime_root, outputs_root = collector.resolve_output_roots(
+            pathlib.Path('D:/project/runtime'),
+            'D:/persistent/runtime',
+            'D:/persistent/outputs',
+        )
+        self.assertEqual(runtime_root, pathlib.Path('D:/persistent/runtime'))
+        self.assertEqual(outputs_root, pathlib.Path('D:/persistent/outputs'))
+        self.assertEqual(collector.JOBS_DIR, collector.OUTPUTS_ROOT / 'jiuyou_jobs')
+        self.assertEqual(collector.CAPTURES_FILE, collector.OUTPUTS_ROOT / 'jiuyou_admin' / 'captures.json')
 
 
 class CollectJiuyouAdminGroupsTests(unittest.TestCase):

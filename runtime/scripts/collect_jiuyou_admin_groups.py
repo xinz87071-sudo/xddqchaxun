@@ -10,6 +10,7 @@ import copy
 import datetime as dt
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -21,8 +22,25 @@ from typing import Any, Callable
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 HOLY_SCRIPT = SCRIPT_DIR / 'direct_holyland_union_list_ws.py'
-JOBS_DIR = ROOT / 'outputs' / 'jiuyou_jobs'
-CAPTURES_FILE = ROOT / 'outputs' / 'jiuyou_admin' / 'captures.json'
+def resolve_output_roots(
+    project_runtime: pathlib.Path,
+    runtime_root_value: str | None = None,
+    outputs_root_value: str | None = None,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    runtime_root = pathlib.Path(runtime_root_value or project_runtime).expanduser()
+    outputs_root = pathlib.Path(
+        outputs_root_value or runtime_root / 'outputs',
+    ).expanduser()
+    return runtime_root, outputs_root
+
+
+RUNTIME_ROOT, OUTPUTS_ROOT = resolve_output_roots(
+    ROOT,
+    os.environ.get('XDDQ_RUNTIME_ROOT'),
+    os.environ.get('XDDQ_OUTPUTS_ROOT'),
+)
+JOBS_DIR = OUTPUTS_ROOT / 'jiuyou_jobs'
+CAPTURES_FILE = OUTPUTS_ROOT / 'jiuyou_admin' / 'captures.json'
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 
 
