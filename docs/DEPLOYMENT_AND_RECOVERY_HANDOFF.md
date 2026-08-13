@@ -184,6 +184,37 @@ Cloudflare 如果已缓存 HTML 外壳，发布后只清理 HTML 页面缓存；
 /healthz
 ```
 
+## 6.1 每日全量采集定时任务
+
+候选发布使用 `--install-service` 时会一并安装并启用
+`wendingtai-daily-collection.timer`。该 timer 按 `Asia/Shanghai` 每天
+北京时间 02:00 触发，`Persistent=true`，不设置随机延迟。oneshot service
+先执行 `all-existing` 全妖盟战力更新，进程完全结束后再执行
+`all-existing` 全妖盟成员更新；成员采集已有的跨北京时间日期自动停止逻辑
+保持不变。脚本明确使用 `/srv/wendingtai/runtime` 和环境文件中的受控并发，
+不通过命令行传入账号、密码、Token 或登录材料。定时脚本与管理员手动全量
+入口共享 `/srv/wendingtai/runtime/locks/daily-collection.lock` 的 `flock`，
+锁由文件描述符持有，进程异常退出后会自动释放。
+
+只读检查：
+
+```bash
+systemctl is-enabled wendingtai-daily-collection.timer
+systemctl is-active wendingtai-daily-collection.timer
+systemctl list-timers wendingtai-daily-collection.timer --all
+systemctl status wendingtai-daily-collection.service
+```
+
+每日 service 在两次运行之间应为 `inactive`；管理员手动启动全妖盟或全成员
+更新时，如果该 service 正在运行，服务端会拒绝启动以避免重叠。回滚定时任务：
+
+```bash
+sudo systemctl disable --now wendingtai-daily-collection.timer
+sudo rm /etc/systemd/system/wendingtai-daily-collection.service
+sudo rm /etc/systemd/system/wendingtai-daily-collection.timer
+sudo systemctl daemon-reload
+```
+
 ## 7. 回滚与故障处理
 
 发布脚本在候选构建、服务重启或本机健康检查失败时会自动切回上一版本。不要手动覆盖 `runtime` 来回滚代码。

@@ -133,6 +133,8 @@ printf '%s\n' "$commit" > "$release_dir/.release-commit"
 
 if [ "$install_service" = '1' ]; then
   sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai.service" /etc/systemd/system/wendingtai.service
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.service" /etc/systemd/system/wendingtai-daily-collection.service
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.timer" /etc/systemd/system/wendingtai-daily-collection.timer
   sudo -n systemctl daemon-reload
 fi
 
@@ -158,6 +160,10 @@ if ! wait_for_health; then
   wait_for_health || true
   echo 'Health check failed. Previous release was restored.' >&2
   exit 1
+fi
+
+if [ "$install_service" = '1' ]; then
+  sudo -n systemctl enable --now wendingtai-daily-collection.timer
 fi
 
 release_activated=1

@@ -22,8 +22,9 @@ SQLite（独立挂载）
   |-- xddq_history.sqlite3：妖盟、成员、每日历史
   `-- site_auth.sqlite3：用户、会话、妖盟会员
 
-Systemd timer
-  `-- SQLite Backup API -> runtime/backups/backup-*/ + manifest.json
+Systemd timers
+  |-- SQLite Backup API -> runtime/backups/backup-*/ + manifest.json
+  `-- 02:00 Asia/Shanghai -> full alliance update -> full member update
 ```
 
 应用进程不直接监听公网地址。Nginx/Caddy 负责 TLS、静态文件、安全头和第一层请求限制，应用层再次执行 Host、Origin、请求体、认证、权限和限流检查。
@@ -98,6 +99,7 @@ React 页面
 
 - `deploy/systemd/wendingtai.service`：以非 root 用户运行 `dist-server/index.mjs`、只写 `runtime/`、启用 systemd 沙箱。
 - `deploy/systemd/wendingtai-backup.timer`：每日数据库一致性备份。
+- `deploy/systemd/wendingtai-daily-collection.timer`：按 `Asia/Shanghai` 每日 02:00 串行启动全量妖盟战力和成员采集。该任务使用持久 `runtime/`、保留成员采集的跨北京时间日期停止条件，并与管理员手动全量入口共享 `runtime/locks/daily-collection.lock`，避免并发重叠。
 - `deploy/scripts/check_health.mjs`：检查 `/healthz`。
 - `deploy/scripts/release.mjs`：从已推送的干净 Git 提交创建候选版本，在备份后以 `/srv/wendingtai/current` 原子切换；健康检查失败时恢复上一版本。运行数据始终保留在 `/srv/wendingtai/runtime`，不随候选包替换。
 - `deploy/cloudflare/cache-rules.json`：只缓存 HTML 导航外壳 60 秒，明确排除 API、本地数据、管理接口和健康检查。

@@ -34,4 +34,14 @@ describe('release plan', () => {
     expect(REMOTE_RELEASE_SCRIPT.indexOf('npm run build'))
       .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('npm prune --omit=dev'))
   })
+
+  it('installs and enables the versioned daily collection timer only on requested service installs', () => {
+    expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-daily-collection.service')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-daily-collection.timer')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('systemctl enable --now wendingtai-daily-collection.timer')
+    expect(REMOTE_RELEASE_SCRIPT.indexOf('systemctl enable --now wendingtai-daily-collection.timer'))
+      .toBeGreaterThan(REMOTE_RELEASE_SCRIPT.indexOf('if ! wait_for_health; then'))
+    expect(REMOTE_RELEASE_SCRIPT.indexOf('systemctl daemon-reload'))
+      .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('systemctl enable --now wendingtai-daily-collection.timer'))
+  })
 })

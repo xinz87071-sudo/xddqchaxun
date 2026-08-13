@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Wendingtai daily full collection at 02:00 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1min
+Unit=wendingtai-daily-collection.service
+
+[Install]
+WantedBy=timers.target

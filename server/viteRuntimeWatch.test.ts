@@ -28,3 +28,13 @@ describe('Full-member collector default throughput', () => {
     expect(applicationSource).toContain("'--attribute-window', String(FULL_MEMBER_ATTRIBUTE_WINDOW)")
   })
 })
+
+describe('Scheduled collection overlap guard', () => {
+  it('checks the optional systemd daily collection unit before manual full updates', () => {
+    expect(applicationSource).toContain("wendingtai-daily-collection.service")
+    expect(applicationSource).toContain("systemctl', ['is-active', '--quiet'")
+    expect(applicationSource).toContain('每日全量采集正在执行，请完成后再手动启动')
+    expect(applicationSource).toContain("spawn('/usr/bin/flock', ['-n', COLLECTION_LOCK_FILE")
+    expect(applicationSource).toContain('spawnLockedCollection(PYTHON_COMMAND, args')
+  })
+})
