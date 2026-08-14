@@ -239,6 +239,7 @@ class Zone1PowerTests(unittest.TestCase):
         self.assertEqual(args.pool_size, 8)
         self.assertEqual(args.pool_offset, 0)
         self.assertEqual(args.rating_region_id, 0)
+        self.assertEqual(args.sleep, 0.1)
         self.assertFalse(args.no_sdk_refresh)
         destinations = {action.dest for action in parser._actions}
         self.assertNotIn("account_id", destinations)

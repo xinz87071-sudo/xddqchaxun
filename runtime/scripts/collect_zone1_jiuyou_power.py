@@ -631,7 +631,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--login-timeout", type=float, default=10)
     parser.add_argument("--reconnect-sleep", type=float, default=0.2)
     parser.add_argument("--ret-retries", type=int, default=1)
-    parser.add_argument("--sleep", type=float, default=0.0, help="每个连接两次请求间隔秒数")
+    parser.add_argument(
+        "--sleep",
+        type=float,
+        default=0.1,
+        help="每个连接两次妖盟请求间隔秒数；默认 0.1 秒",
+    )
     parser.add_argument("--language", default="zh_cn")
     parser.add_argument("--ws-url", default="")
     parser.add_argument("--login-player-id", type=int, default=0)
