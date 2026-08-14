@@ -46,6 +46,8 @@ git status --short
 
 上述目录不进 Git、不进发布归档、不由代码发布覆盖。不要把本地数据库或输出直接复制到线上。
 
+运行目录的权限是服务可用性的前置条件：`/srv/wendingtai/runtime` 必须为 `wendingtai:wendingtai` 且可由该用户写入；`/srv/wendingtai/runtime/locks` 必须预先存在、归属 `wendingtai:wendingtai`，建议权限为 `0700`。网页手动全量采集和每日 timer 都会在该目录取得同一个 `daily-collection.lock`。如果页面出现 `EACCES: permission denied, mkdir .../runtime/locks`，先修复目录属主和权限，不要重复启动采集。
+
 ## 3. 系统组成
 
 ### 3.1 前端
@@ -280,6 +282,17 @@ Invoke-WebRequest -Uri 'https://xddqone.xyz/healthz' -UseBasicParsing
 ### 采集越来越慢或跨天
 
 检查 service 日志、CPU、内存、swap、失败率、重试和锁；确认全成员任务没有与高并发总战力任务重叠。不要只提高并发来掩盖风控或下游延迟。
+
+### 手动采集报 `EACCES` 或 timer 立即失败
+
+先检查锁目录，而不是重试采集：
+
+```bash
+stat -c '%A %a %U:%G %n' /srv/wendingtai/runtime /srv/wendingtai/runtime/locks
+systemctl show wendingtai-daily-collection.service -p ActiveState -p Result -p ExecMainStatus
+```
+
+正确状态应为 `runtime` 属主 `wendingtai:wendingtai`、`locks` 属主 `wendingtai:wendingtai` 且仅服务用户可写。修复后用服务账户创建并删除一个临时锁文件验证，再执行 `systemctl reset-failed wendingtai-daily-collection.service`；不要为了验证而手动启动实际全量采集。
 
 ## 10. 安全红线
 
