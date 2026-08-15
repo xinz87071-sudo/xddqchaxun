@@ -21,6 +21,8 @@ from typing import Any, Iterable, Mapping
 import channel_login
 import device_profiles
 import game_session
+import network_profiles
+import network_transport
 from private_accounts_workbook import (
     PRIVATE_ACCOUNT_HEADER,
     read_csv_rows,
@@ -38,6 +40,7 @@ PRIVATE_WORKBOOK = pathlib.Path(os.environ.get('XDDQ_PRIVATE_WORKBOOK_FILE') or 
 REGIONS_FILE = ROOT.parent / '复刻' / 'samples' / 'regions.json'
 CONTEXT_PATH = SECRETS_DIR / 'channel_sdk_context.local.json'
 DEVICE_PROFILES_PATH = SECRETS_DIR / 'device_profiles.private.json'
+NETWORK_PROFILES_PATH = SECRETS_DIR / 'network_profiles.private.json'
 OUTPUT_DIR = SECRETS_DIR / 'login_materials'
 JOBS_DIR = ROOT / 'outputs' / 'collection_jobs'
 SENSITIVE_KEYS = {'password', 'pwd', 'app_pst', 'token', 'openid', 'authorization', 'data'}
@@ -464,6 +467,7 @@ def player_login_once(
     sdk_context: Mapping[str, Any],
     output_dir: pathlib.Path,
     timeout: float = 15,
+    opener: Any | None = None,
 ) -> dict[str, Any]:
     client_id = clean_text(sdk_material.get('client_id')) or channel_login.context_value(sdk_context, 'client_id')
     android_id = channel_login.context_value(sdk_context, 'ue_androidid', 'android_id') or 'unknown'
@@ -476,7 +480,10 @@ def player_login_once(
         android_id=android_id,
         model=model,
     )
-    parsed_raw = game_session.post_player_login(server_id, payload, timeout=timeout)
+    if opener is None:
+        parsed_raw = game_session.post_player_login(server_id, payload, timeout=timeout)
+    else:
+        parsed_raw = game_session.post_player_login(server_id, payload, timeout=timeout, opener=opener)
     parsed = game_session.normalize_player_login_response(parsed_raw)
     if truthy(parsed.get('createPlayer')):
         raise RuntimeError(f'server {server_id} 没有现有角色（createPlayer=true）')
@@ -512,6 +519,7 @@ def player_login_probe(
     job: dict[str, Any] | None = None,
     job_id: str = '',
     jobs_dir: pathlib.Path = JOBS_DIR,
+    opener: Any | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = []
     total = len(server_ids)
@@ -527,6 +535,7 @@ def player_login_probe(
                 sdk_context=sdk_context,
                 output_dir=output_dir,
                 timeout=timeout,
+                opener=opener,
             )
         except Exception as exc:
             errors.append(f's{server_id}: {str(exc).replace(chr(10), " ")[:120]}')
@@ -601,6 +610,8 @@ def refresh_account_login_material(
     private_csv: pathlib.Path = PRIVATE_CSV,
     context_path: pathlib.Path = CONTEXT_PATH,
     device_profiles_path: pathlib.Path = DEVICE_PROFILES_PATH,
+    network_profiles_path: pathlib.Path = NETWORK_PROFILES_PATH,
+    network_profile_id: str = '',
     output_dir: pathlib.Path = OUTPUT_DIR,
     jobs_dir: pathlib.Path = JOBS_DIR,
     allow_mumu_context: bool = True,
@@ -652,6 +663,22 @@ def refresh_account_login_material(
         if device_profile_id:
             job['deviceProfileId'] = device_profile_id
 
+        profiles, bindings = network_profiles.load_network_profiles(pathlib.Path(network_profiles_path))
+        network_profile = network_profiles.profile_for_account(
+            account_id,
+            profiles,
+            bindings,
+            profile_id=network_profile_id,
+        )
+        transport = network_transport.build_transport(network_profile)
+        job.update({
+            'networkProfileId': network_profile.profile_id,
+            'proxyRegion': network_profile.region,
+            'network': transport.redacted_meta(),
+        })
+        write_job(job_id, job, jobs_dir)
+        login_opener = transport.opener if transport.uses_proxy else None
+
         set_progress(job, 3, '正在执行渠道 SDK 账号密码登录')
         write_job(job_id, job, jobs_dir)
         sdk_material = channel_login.channel_login(
@@ -659,6 +686,7 @@ def refresh_account_login_material(
             password=credential['password'],
             sdk_context=sdk_context,
             timeout=timeout,
+            opener=login_opener,
         )
 
         server_ids = candidate_server_ids(
@@ -678,6 +706,7 @@ def refresh_account_login_material(
             job=job,
             job_id=job_id,
             jobs_dir=jobs_dir,
+            opener=login_opener,
         )
 
         set_progress(job, 5, '写入登录 JSON 并更新账号状态')
@@ -730,6 +759,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--private-csv', default=str(PRIVATE_CSV))
     parser.add_argument('--context-json', default=str(CONTEXT_PATH))
     parser.add_argument('--device-profiles-json', default=str(DEVICE_PROFILES_PATH))
+    parser.add_argument('--network-profiles-json', default=str(NETWORK_PROFILES_PATH))
+    parser.add_argument('--network-profile-id', default='')
     parser.add_argument('--output-dir', default=str(OUTPUT_DIR))
     parser.add_argument('--jobs-dir', default=str(JOBS_DIR))
     parser.add_argument('--server-id', type=int, default=0)
@@ -750,6 +781,8 @@ def main() -> int:
         private_csv=pathlib.Path(args.private_csv),
         context_path=pathlib.Path(args.context_json),
         device_profiles_path=pathlib.Path(args.device_profiles_json),
+        network_profiles_path=pathlib.Path(args.network_profiles_json),
+        network_profile_id=args.network_profile_id,
         output_dir=pathlib.Path(args.output_dir),
         jobs_dir=pathlib.Path(args.jobs_dir),
         allow_mumu_context=not args.no_mumu_context,

@@ -30,7 +30,7 @@ import { formatDate, formatPower } from '../utils/format'
 import { filterAdminJiuyouCaptures, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
 
 const EMPTY_FORM = { account: '', password: '' }
-type CaptureMode = 'local_export' | 'local_import' | 'catalog' | 'credentials'
+type CaptureMode = 'local_export' | 'local_chained_export' | 'local_import' | 'catalog' | 'credentials'
 type AccountListMode = 'all' | 'recent' | 'used'
 type LocalAccountSource = 'catalog' | 'credentials'
 const MAX_LOCAL_IMPORT_BYTES = 60 * 1024
@@ -214,14 +214,24 @@ export function AdminJiuyouPanel() {
       const input = usesAccountCatalog
         ? { accountId: selectedAccountId }
         : { account: form.account.trim(), password: form.password }
-      const result = mode === 'local_export'
-        ? await startJiuyouLocalExport(input)
+      const isLocalExport = mode === 'local_export' || mode === 'local_chained_export'
+      const result = isLocalExport
+        ? await startJiuyouLocalExport({
+          ...input,
+          ...(mode === 'local_chained_export' ? { collectionMode: 'vpn_chained_socks5' as const } : {}),
+        })
         : await startJiuyouCapture(input)
       setForm(EMPTY_FORM)
       setSelectedAccountId('')
       setJob(null)
       setActiveJobId(result.jobId)
-      setMessage(mode === 'local_export' ? '本机九幽采集已启动，完成后可下载导入包' : '九幽分组采集已启动')
+      setMessage(
+        mode === 'local_chained_export'
+          ? '本机分段采集已启动，完成后可下载导入包'
+          : mode === 'local_export'
+            ? '本机九幽采集已启动，完成后可下载导入包'
+            : '九幽分组采集已启动',
+      )
     } catch (reason) {
       setForm((current) => ({ ...current, password: '' }))
       setError(reason instanceof Error ? reason.message : '启动九幽采集失败')
@@ -449,10 +459,11 @@ export function AdminJiuyouPanel() {
     () => filteredCaptures.filter(({ capture }) => capture.status === 'pending_review').length,
     [filteredCaptures],
   )
-  const usesAccountCatalog = mode === 'local_export'
+  const isLocalExportMode = mode === 'local_export' || mode === 'local_chained_export'
+  const usesAccountCatalog = isLocalExportMode
     ? localAccountSource === 'catalog'
     : mode === 'catalog'
-  const usesAccountCredentials = mode === 'local_export'
+  const usesAccountCredentials = isLocalExportMode
     ? localAccountSource === 'credentials'
     : mode === 'credentials'
 
@@ -515,12 +526,13 @@ export function AdminJiuyouPanel() {
           <span>分组来源</span>
           <select value={mode} onChange={(event) => setMode(event.target.value as CaptureMode)}>
             {isLocalJiuyouExportHost() && <option value="local_export">本机采集并下载包</option>}
+            {isLocalJiuyouExportHost() && <option value="local_chained_export">本机分段采集</option>}
             <option value="local_import">导入本地采集包</option>
             {!isLocalJiuyouExportHost() && <option value="catalog">选择账号库</option>}
             {!isLocalJiuyouExportHost() && <option value="credentials">账号密码</option>}
           </select>
         </label>
-        {mode === 'local_export' && (
+        {isLocalExportMode && (
           <div className="jiuyou-account-source" role="group" aria-label="本机采集账号来源">
             <button type="button" className={localAccountSource === 'catalog' ? 'is-active' : undefined} aria-pressed={localAccountSource === 'catalog'} onClick={() => setLocalAccountSource('catalog')}>账号库</button>
             <button type="button" className={localAccountSource === 'credentials' ? 'is-active' : undefined} aria-pressed={localAccountSource === 'credentials'} onClick={() => setLocalAccountSource('credentials')}>账号密码</button>
@@ -609,7 +621,7 @@ export function AdminJiuyouPanel() {
           disabled={Boolean(activeJobId || busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length))}
         >
           {mode === 'local_import' ? <FileUp size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
-          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
+          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : mode === 'local_chained_export' ? '开始分段采集' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
         </button>
       </form>
 

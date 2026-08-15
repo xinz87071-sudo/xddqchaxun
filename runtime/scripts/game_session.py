@@ -77,16 +77,21 @@ def normalize_player_login_response(response: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def post_player_login(server_id: int, payload: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
+def post_player_login(
+    server_id: int,
+    payload: dict[str, Any],
+    timeout: float = 15,
+    opener: Any | None = None,
+) -> dict[str, Any]:
     url = f'https://proxy-xddq.hdnd01.com/s{int(server_id)}_http/player/login'
     body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     request = urllib.request.Request(url, data=body, method='POST')
     request.add_header('Content-Type', 'application/json')
     request.add_header('Accept', '*/*')
     request.add_header('User-Agent', 'Mozilla/5.0 (Linux; Android 15; SM-A156E)')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    active_opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with active_opener.open(request, timeout=timeout) as response:
             text = response.read().decode('utf-8', 'ignore')
     except urllib.error.HTTPError as exc:
         text = exc.read().decode('utf-8', 'ignore')
@@ -152,6 +157,7 @@ def refresh_game_session(
     package_id: str = '35003001',
     output_dir: pathlib.Path = DEFAULT_OUTPUT_DIR,
     timeout: float = 15,
+    opener: Any | None = None,
 ) -> dict[str, Any]:
     missing = [
         name
@@ -176,7 +182,11 @@ def refresh_game_session(
         model=model,
         package_id=package_id,
     )
-    parsed = normalize_player_login_response(post_player_login(server_id, payload, timeout=timeout))
+    if opener is None:
+        parsed_raw = post_player_login(server_id, payload, timeout=timeout)
+    else:
+        parsed_raw = post_player_login(server_id, payload, timeout=timeout, opener=opener)
+    parsed = normalize_player_login_response(parsed_raw)
     artifact = build_login_artifact(
         region_id=region_id,
         server_id=server_id,

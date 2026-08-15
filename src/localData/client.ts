@@ -76,7 +76,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
       data && typeof data === 'object' && 'message' in data
         ? String((data as { message: unknown }).message)
         : `HTTP ${res.status}`
-    throw new Error(message)
+    throw Object.assign(new Error(message), { status: res.status })
   }
   return data as T
 }
@@ -542,8 +542,8 @@ export async function startJiuyouCapture(input:
 }
 
 export async function startJiuyouLocalExport(input:
-  | { accountId: string }
-  | { account: string; password: string }) {
+  | { accountId: string; collectionMode?: 'vpn_chained_socks5' }
+  | { account: string; password: string; collectionMode?: 'vpn_chained_socks5' }) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     '/local-admin/jiuyou/local-exports',
     { method: 'POST', body: JSON.stringify(input) },

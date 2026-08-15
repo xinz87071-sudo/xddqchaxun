@@ -71,6 +71,7 @@ export function GuildPage() {
   const [days, setDays] = useState(30)
   const [tab, setTab] = useState<Tab>('active')
   const [error, setError] = useState<string | null>(null)
+  const [errorStatus, setErrorStatus] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState<string | null>(null)
   const [premiumAccess, setPremiumAccess] = useState(user?.role === 'member' || user?.role === 'admin')
@@ -116,6 +117,7 @@ export function GuildPage() {
     ;(async () => {
       setLoading(true)
       setError(null)
+      setErrorStatus(null)
       if (!isLocalCrossGuild) {
         setOwnGuild(false)
         setCanConfigureRatingAccount(false)
@@ -178,8 +180,14 @@ export function GuildPage() {
         setChanges(c)
       } catch (e: unknown) {
         if (!dead) {
-          const status = (e as { response?: { status?: number } })?.response?.status
-          setError(status === 401 ? '需要登录后查看（或无权限）' : '加载妖盟失败')
+          const status = (e as { status?: number; response?: { status?: number } })?.status
+            ?? (e as { response?: { status?: number } })?.response?.status
+          setErrorStatus(status ?? null)
+          setError(status === 401
+            ? '需要登录后查看（或无权限）'
+            : status === 404
+              ? '该妖盟暂无本机采集详情'
+              : '加载妖盟失败')
         }
       } finally {
         if (!dead) setLoading(false)
@@ -292,9 +300,8 @@ export function GuildPage() {
     return (
       <div className="empty">
         <p className="error">{error || '未找到妖盟'}</p>
-        <p>
-          <Link to="/login">去登录</Link>
-        </p>
+        {errorStatus === 401 && <p><Link to="/login">去登录</Link></p>}
+        {errorStatus !== 401 && <p><Link to="/jiuyou">返回九幽</Link></p>}
       </div>
     )
   }

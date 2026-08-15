@@ -1106,13 +1106,25 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             pass
 
 
-def build_holy_args(account_id: str) -> argparse.Namespace:
+def build_holy_args(
+    account_id: str,
+    network_profiles_json: str = '',
+    network_profile_id: str = '',
+) -> argparse.Namespace:
     parser = holy.build_arg_parser()
-    return parser.parse_args([
+    args = [
         '--account-id', account_id,
         '--no-include-rank',
         '--no-include-members',
-    ])
+    ]
+    if network_profiles_json or network_profile_id:
+        if not network_profiles_json or not network_profile_id:
+            raise RuntimeError('分段采集缺少网络 profile 配置')
+        args.extend([
+            '--network-profiles-json', network_profiles_json,
+            '--network-profile-id', network_profile_id,
+        ])
+    return parser.parse_args(args)
 
 
 def safe_failure_details(error: BaseException) -> dict[str, str]:
@@ -1210,6 +1222,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--job-id')
     parser.add_argument('--settlement-capture-id')
     parser.add_argument('--export-file')
+    parser.add_argument('--network-profiles-json', default='')
+    parser.add_argument('--network-profile-id', default='')
     cli = parser.parse_args(argv)
     if not cli.job_id and not cli.export_file:
         parser.error('需要 --job-id 或 --export-file')
@@ -1227,7 +1241,10 @@ def main(argv: list[str] | None = None) -> int:
     update = progress_writer(job_id, created_at, job_type, cli.account_id)
     update(1, '九幽分组采集任务已启动')
     try:
-        capture = asyncio.run(collect_live(build_holy_args(cli.account_id), update))
+        capture = asyncio.run(collect_live(
+            build_holy_args(cli.account_id, cli.network_profiles_json, cli.network_profile_id),
+            update,
+        ))
         if cli.export_file:
             export_path = pathlib.Path(cli.export_file).expanduser().resolve()
             if export_path.suffix.lower() != '.json':

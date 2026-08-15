@@ -80,6 +80,35 @@ describe('local data client', () => {
     }])
   })
 
+  it('passes the fixed segmented refresh mode without exposing proxy configuration', async () => {
+    const requests: Array<{ url: string; method?: string; body?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? String(init.body) : undefined,
+      })
+      return new Response(JSON.stringify({ ok: true, jobId: 'segmented-export-job', status: 'queued' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await startJiuyouLocalExport({
+      accountId: 'cross-407-a',
+      collectionMode: 'vpn_chained_socks5',
+    })
+
+    expect(requests).toEqual([{
+      url: '/local-admin/jiuyou/local-exports',
+      method: 'POST',
+      body: JSON.stringify({
+        accountId: 'cross-407-a',
+        collectionMode: 'vpn_chained_socks5',
+      }),
+    }])
+  })
+
   it('downloads a completed local Jiuyou export package using the server-provided business filename', async () => {
     const requests: string[] = []
     const click = vi.fn()
@@ -410,6 +439,18 @@ describe('local data client', () => {
     await fetchOwnedCrossGuild(408, 4081)
 
     expect(requests).toEqual(['/local-data/cross/408/union/4081'])
+  })
+
+  it('preserves the HTTP status when a local alliance detail request is rejected', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      error: 'authentication_required',
+      message: '请登录后访问',
+    }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    })))
+
+    await expect(fetchOwnedCrossGuild(408, '4081')).rejects.toMatchObject({ status: 401 })
   })
 
   it('downloads an owned 64-region member workbook from its dedicated local endpoint', async () => {

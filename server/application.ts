@@ -108,6 +108,7 @@ import {
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
+import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
@@ -157,6 +158,10 @@ const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin',
 const LOCAL_JIUYOU_EXPORTS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'exports')
 const LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT = path.join(RUNTIME_ROOT, 'backups')
 const LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES = 64 * 1024
+const JIUYOU_CHAINED_NETWORK_PROFILE_ID = cleanText(process.env.XDDQ_JIUYOU_CHAINED_NETWORK_PROFILE_ID)
+  || 'zhizhu-vpn-socks5'
+const JIUYOU_CHAINED_NETWORK_PROFILES_FILE = process.env.XDDQ_JIUYOU_CHAINED_NETWORK_PROFILES_JSON
+  || path.join(LOCAL_SECRETS_ROOT, 'network_profiles.zhizhu_vpn_socks5.private.json')
 const COLLECTION_LOCK_FILE = process.env.XDDQ_COLLECTION_LOCK_FILE
   || path.join(RUNTIME_ROOT, 'locks', 'daily-collection.lock')
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON || 'python'
@@ -808,13 +813,6 @@ async function loadRegions() {
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
   ])
   return mergeFullUnionRegions(reference, stored)
-}
-
-function createJiuyouGuildPathResolver(regions: RegionRow[]) {
-  return (unionId: string) => {
-    const matched = findRegistrationServerForEntityId(regions, unionId)
-    return matched ? `/guild/cross/${matched.region.id}/${encodeURIComponent(unionId)}` : null
-  }
 }
 
 async function loadMountainCatalog() {
@@ -1906,6 +1904,23 @@ function reserveJiuyouStart() {
   jiuyouStartPending = true
 }
 
+async function assertJiuyouChainedNetworkAvailable() {
+  const requiredEnvironment = [
+    'XDDQ_ZHIZHU_SOCKS5_USERNAME',
+    'XDDQ_ZHIZHU_SOCKS5_PASSWORD',
+    'XDDQ_LOCAL_VPN_HTTP_PROXY_HOST',
+    'XDDQ_LOCAL_VPN_HTTP_PROXY_PORT',
+  ]
+  if (requiredEnvironment.some((name) => !cleanText(process.env[name]))) {
+    throw new Error('本机分段采集网络配置未就绪，请设置代理环境变量后重启本地服务')
+  }
+  try {
+    await fs.access(JIUYOU_CHAINED_NETWORK_PROFILES_FILE)
+  } catch {
+    throw new Error('本机分段采集网络配置未就绪，请检查本地 profile 文件')
+  }
+}
+
 async function startJiuyouCaptureJob(accountId: string) {
   const jobId = randomUUID()
   await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
@@ -1957,7 +1972,7 @@ async function startJiuyouCaptureJob(accountId: string) {
   return jobId
 }
 
-async function startJiuyouLocalExportJob(accountId: string) {
+async function startJiuyouLocalExportJob(accountId: string, collectionMode: 'direct' | 'vpn_chained_socks5' = 'direct') {
   const jobId = randomUUID()
   const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
   await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
@@ -1967,10 +1982,11 @@ async function startJiuyouLocalExportJob(accountId: string) {
     status: 'queued',
     createdAt: new Date().toISOString(),
     finishedAt: null,
-    message: '本机九幽采集任务等待启动',
+    message: collectionMode === 'vpn_chained_socks5' ? '本机分段采集任务等待启动' : '本机九幽采集任务等待启动',
     progress: 0,
+    collectionMode,
   })
-  const child = spawn(PYTHON_COMMAND, [
+  const args = [
     LOCAL_JIUYOU_CAPTURE_SCRIPT,
     '--account-id',
     accountId,
@@ -1978,7 +1994,16 @@ async function startJiuyouLocalExportJob(accountId: string) {
     jobId,
     '--export-file',
     exportPath,
-  ], {
+  ]
+  if (collectionMode === 'vpn_chained_socks5') {
+    args.push(
+      '--network-profiles-json',
+      JIUYOU_CHAINED_NETWORK_PROFILES_FILE,
+      '--network-profile-id',
+      JIUYOU_CHAINED_NETWORK_PROFILE_ID,
+    )
+  }
+  const child = spawn(PYTHON_COMMAND, args, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -2729,11 +2754,16 @@ function localDataMiddleware(): HttpMiddleware {
             if (weekIndexText && (weekIndex == null || weekIndex < 1 || weekIndex > 4)) {
               return sendJson(res, 400, { error: 'invalid_week_index', message: '九幽周次无效' })
             }
-            const [store, regions] = await Promise.all([
+            const [store, regions, snapshots] = await Promise.all([
               loadJiuyouCaptureStore(),
               loadRegions(),
+              loadCrossSnapshots(),
             ])
-            const guildPathResolver = createJiuyouGuildPathResolver(regions)
+            const guildPathResolver = createJiuyouGuildPathResolver(
+              regions,
+              snapshots,
+              siteAuth.excludedAllianceIds(),
+            )
             const periodFilter = {
               eventMonth: eventMonth || undefined,
               weekIndex: weekIndex ?? undefined,
@@ -3396,9 +3426,22 @@ function localDataMiddleware(): HttpMiddleware {
             try {
               reserveJiuyouStart()
               reserved = true
-              const accountId = await resolveJiuyouCaptureAccount(await readRequestJson(req))
-              const jobId = await startJiuyouLocalExportJob(accountId)
-              auditRequest(req, 'admin_jiuyou_local_export_started', true, { jobId }, authUser)
+              const input = await readRequestJson(req)
+              const collectionMode = cleanText(input.collectionMode)
+              if (collectionMode && collectionMode !== 'vpn_chained_socks5') {
+                throw new Error('本机采集模式无效')
+              }
+              if (collectionMode === 'vpn_chained_socks5') {
+                await assertJiuyouChainedNetworkAvailable()
+              }
+              const accountId = await resolveJiuyouCaptureAccount(input)
+              const jobId = collectionMode === 'vpn_chained_socks5'
+                ? await startJiuyouLocalExportJob(accountId, 'vpn_chained_socks5')
+                : await startJiuyouLocalExportJob(accountId)
+              auditRequest(req, 'admin_jiuyou_local_export_started', true, {
+                jobId,
+                collectionMode: collectionMode || 'direct',
+              }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {
               const rawMessage = error instanceof Error ? error.message : '本机九幽采集启动失败'

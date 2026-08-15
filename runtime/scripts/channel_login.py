@@ -296,15 +296,20 @@ def build_channel_login_form(
     return {key: clean_text(value) for key, value in form.items()}
 
 
-def post_channel_login(form: Mapping[str, str], timeout: float = 20, url: str = LOGIN_URL) -> dict[str, Any]:
+def post_channel_login(
+    form: Mapping[str, str],
+    timeout: float = 20,
+    url: str = LOGIN_URL,
+    opener: urllib.request.OpenerDirector | None = None,
+) -> dict[str, Any]:
     body = urllib.parse.urlencode(dict(form)).encode('utf-8')
     request = urllib.request.Request(url, data=body, method='POST')
     request.add_header('Content-Type', 'application/x-www-form-urlencoded')
     request.add_header('Accept', 'application/json, text/plain, */*')
     request.add_header('User-Agent', 'Mozilla/5.0 (Linux; Android 15; SM-A156E)')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    active_opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with active_opener.open(request, timeout=timeout) as response:
             text = response.read().decode('utf-8', 'ignore')
     except urllib.error.HTTPError as exc:
         text = exc.read().decode('utf-8', 'ignore')
@@ -402,10 +407,16 @@ def channel_login(
     img_code: str = '',
     timeout: float = 20,
     post: Callable[[Mapping[str, str], float], Mapping[str, Any]] | None = None,
+    opener: urllib.request.OpenerDirector | None = None,
 ) -> dict[str, Any]:
     ctx = normalize_sdk_context(sdk_context)
     form = build_channel_login_form(account=account, password=password, sdk_context=ctx, img_code=img_code)
-    response = post(form, timeout) if post else post_channel_login(form, timeout=timeout)
+    if post:
+        response = post(form, timeout)
+    elif opener is None:
+        response = post_channel_login(form, timeout=timeout)
+    else:
+        response = post_channel_login(form, timeout=timeout, opener=opener)
     return normalize_channel_login_response(response, client_id=context_value(ctx, 'client_id'), account=account)
 
 

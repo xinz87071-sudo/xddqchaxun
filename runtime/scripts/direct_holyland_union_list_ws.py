@@ -100,6 +100,13 @@ DEFAULT_LOGIN_OUTPUT_DIR = pathlib.Path(
 DEFAULT_LOGIN_JOBS_DIR = pathlib.Path(
     getattr(refresh_login_material_from_credentials, "JOBS_DIR", ROOT / "outputs" / "collection_jobs")
 )
+DEFAULT_NETWORK_PROFILES_JSON = pathlib.Path(
+    getattr(
+        refresh_login_material_from_credentials,
+        "NETWORK_PROFILES_PATH",
+        ROOT / "secrets" / "network_profiles.private.json",
+    )
+)
 
 _LOGIN_PATH_CACHE: Dict[Tuple[Any, ...], pathlib.Path] = {}
 _SENSITIVE_VALUE_RE = re.compile(
@@ -146,6 +153,8 @@ def _login_source_key(args: argparse.Namespace, account_id: str, login_json: str
         str(_path_from_arg(_arg(args, "device_profiles_json"), DEFAULT_DEVICE_PROFILES_JSON)),
         str(_path_from_arg(_arg(args, "output_dir"), DEFAULT_LOGIN_OUTPUT_DIR)),
         str(_path_from_arg(_arg(args, "jobs_dir"), DEFAULT_LOGIN_JOBS_DIR)),
+        str(_path_from_arg(_arg(args, "network_profiles_json"), DEFAULT_NETWORK_PROFILES_JSON)),
+        str(_arg(args, "network_profile_id", "") or "").strip(),
         _intval(_arg(args, "server_id"), 0),
         _intval(_arg(args, "max_probe"), 64),
         bool(_arg(args, "no_probe", False)),
@@ -191,6 +200,11 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
             ),
             output_dir=_path_from_arg(_arg(args, "output_dir"), DEFAULT_LOGIN_OUTPUT_DIR),
             jobs_dir=_path_from_arg(_arg(args, "jobs_dir"), DEFAULT_LOGIN_JOBS_DIR),
+            network_profiles_path=_path_from_arg(
+                _arg(args, "network_profiles_json"),
+                DEFAULT_NETWORK_PROFILES_JSON,
+            ),
+            network_profile_id=str(_arg(args, "network_profile_id", "") or "").strip(),
             allow_mumu_context=False,
             explicit_server_id=_intval(_arg(args, "server_id"), 0) or None,
             probe_range=not bool(_arg(args, "no_probe", False)),
@@ -255,6 +269,16 @@ def add_login_source_arguments(parser: argparse.ArgumentParser) -> argparse.Argu
     )
     add_option("--output-dir", default=str(DEFAULT_LOGIN_OUTPUT_DIR))
     add_option("--jobs-dir", default=str(DEFAULT_LOGIN_JOBS_DIR))
+    add_option(
+        "--network-profiles-json",
+        default=str(DEFAULT_NETWORK_PROFILES_JSON),
+        help="仅用于账号密码刷新；WSS 采集保持直连",
+    )
+    add_option(
+        "--network-profile-id",
+        default="",
+        help="仅用于账号密码刷新；WSS 采集保持直连",
+    )
     add_option("--server-id", type=int, default=0, help="优先尝试的具体区服 ID")
     add_option("--max-probe", type=int, default=64)
     add_option(
