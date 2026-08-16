@@ -1,7 +1,7 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from '../router'
 import { MountainRangeFilter } from '../components/MountainRangeFilter'
-import type { MountainRangeValue } from '../components/MountainRangeFilter'
+import type { MountainRangeValue } from '../components/mountainRange'
 import { PowerText } from '../components/PowerText'
 import { fetchOwnedCrossRegions } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'

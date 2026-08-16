@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   mountainLabel,
   updateMountainRange,
-} from './MountainRangeFilter'
+} from './mountainRange'
 
 const source = fs.readFileSync(
   fileURLToPath(new URL('./MountainRangeFilter.tsx', import.meta.url)),
