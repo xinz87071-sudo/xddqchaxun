@@ -2,9 +2,10 @@
 
 > 维护、上传、发布、回滚和故障排查请优先阅读 [维护与发布交接手册](./MAINTENANCE_HANDOFF.md)。本文保留业务架构与功能交接细节。
 
-> 文档版本：V2.0<br>
-> 更新时间：2026-08-05<br>
-> 功能基线提交：`cebc928 Use SDK credentials for Jiuyou queries`<br>
+> 文档版本：V2.1<br>
+> 更新时间：2026-08-17<br>
+> 历史发布基线提交：`cebc928 Use SDK credentials for Jiuyou queries`<br>
+> 本次状态：联盟标签批量选择已在代码源实现并完成本地验收，尚未部署生产<br>
 > 线上域名：`https://xddqone.xyz`<br>
 > 本文不记录账号、密码、Cookie、Token、`app_pst` 或登录材料。
 
@@ -15,7 +16,7 @@
 - 响应式首页、排行榜、搜索、跨服分布、妖盟详情和个人属性图表；
 - 游客、普通用户、妖盟会员、管理员四级有效权限；
 - 账号注册、登录、HttpOnly Cookie 会话、改密、禁用和强制下线；
-- 妖盟会员续期、联盟标签、妖盟收录/排除和评级账号配置；
+- 妖盟会员续期、联盟标签单个/批量维护、妖盟收录/排除和评级账号配置；
 - 全妖盟总战力、全成员、成员六维、成员进出记录、每日历史和月度评级采集；
 - 本盟、可用合区范围的 XLSX 导出；
 - Nginx/Caddy HTTPS、systemd、备份、审计、安全响应头和接口限流；
@@ -242,6 +243,21 @@ python runtime\scripts\collect_jiuyou_admin_groups.py --account-id '<账号池�
 - 安全、审计、备份和异常状态。
 
 管理员接口分别位于 `/api/admin/*` 和 `/local-admin/*`。每个处理函数必须检查服务端管理员身份，不得仅凭页面来源放行。
+
+### 7.1 联盟标签批量维护
+
+“联盟标签”面板现支持搜索词和山头范围共同筛选、原生复选框多选、全选完整筛选结果、取消个别妖盟、批量设置标签和批量清除标签：
+
+- `GET /api/admin/alliance-tags?q=&sid_min=&sid_max=` 最多返回 400 条显示行，但 `total` 和 `selectionDigest` 基于完整匹配集合；
+- 山头范围复用跨服页的双滑块、起止数字输入和山头名称，服务端使用闭区间交集判断；
+- 显式选择以 `regionId + unionId` 为稳定键，最多 400 个唯一目标；
+- “全选筛选结果”不会把全部 ID 展开到请求体，而是提交筛选快照、完整数量、身份摘要和少量排除项；
+- `POST /api/admin/alliance-tags/batch` 在服务端重新读取非 excluded 注册目录并复算目标；数量或身份摘要漂移时返回 `409 selection_changed`，不执行写入；
+- 批量设置和清除都在一个 SQLite `BEGIN IMMEDIATE` 事务内完成，任一写入失败会整体回滚；
+- 成功审计只记录操作、选择模式和 `matched/changed/unchanged` 汇总，设置操作另记规范化标签名和颜色，不记录完整妖盟 ID 列表；
+- 前端收到 409 会清空选择、按原筛选刷新并提示重新选择；其他失败保留选择和编辑内容供重试。
+
+2026-08-17 已使用隔离临时目录完成真实 HTTP 验收：山头分段筛选、显式批量设置、全筛选排除后清除和同数量错误摘要 409 均通过。Playwright 在 `1440 x 1100` 与 `390 x 844` 下验证无 console/page error、无横向溢出、无面板文本溢出，并验证全选后取消个别目标进入三态 checkbox 的 indeterminate 状态。隔离夹具已删除，未读取或修改既有 `runtime/data`、`runtime/outputs`、`runtime/secrets`。
 
 ## 8. 安全实现
 

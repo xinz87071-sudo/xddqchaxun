@@ -30,7 +30,7 @@ describe('admin alliance tag selection', () => {
   it('tracks exclusions without expanding a full filtered selection', () => {
     const filter = { query: '无极', minSid: 100, maxSid: 200 }
     const key = '408:3111907704'
-    const all = selectAllFiltered(filter, 600)
+    const all = selectAllFiltered(filter, 600, 'catalog-digest')
     const excluded = toggleAllianceSelection(all, key)
 
     expect(selectionCount(all)).toBe(600)
@@ -40,6 +40,7 @@ describe('admin alliance tag selection', () => {
       mode: 'all-filtered',
       filter,
       expectedTotal: 600,
+      expectedSelectionDigest: 'catalog-digest',
       excludedKeys: [{ regionId: 408, unionId: '3111907704' }],
     })
 

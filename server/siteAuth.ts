@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 
 export type SiteRole = 'admin' | 'member' | 'user'
 
+const MAX_ALLIANCE_TAG_BATCH = 5_000
+
 export interface SiteAllianceIdentity {
   allianceId: number
   allianceName: string
@@ -1682,12 +1684,7 @@ export class SiteAuthService {
     return this.managedAllianceMap().get(unionId) as ManagedAlliance
   }
 
-  setAllianceTag(
-    admin: SiteUser,
-    alliance: SiteAllianceIdentity,
-    input: { tagName: unknown; tagColor: unknown },
-  ) {
-    if (admin.role !== 'admin') throw new SiteAuthError('admin_required', 403, '需要管理员权限')
+  private normalizeAllianceTagInput(input: { tagName: unknown; tagColor: unknown }) {
     const tagName = cleanText(input.tagName)
     const tagColor = cleanText(input.tagColor).toLowerCase()
     if (!tagName || tagName.length > 32 || hasControlCharacter(tagName)) {
@@ -1696,8 +1693,59 @@ export class SiteAuthService {
     if (!/^#[0-9a-f]{6}$/.test(tagColor)) {
       throw new SiteAuthError('invalid_alliance_tag_color', 400, '联盟标签颜色格式无效')
     }
+    return { tagName, tagColor }
+  }
+
+  private normalizeAllianceTagBatch(alliances: SiteAllianceIdentity[]) {
+    if (!Array.isArray(alliances)) {
+      throw new SiteAuthError('invalid_selection', 400, '批量选择参数无效')
+    }
+    const unique = new Map<string, SiteAllianceIdentity>()
+    for (const alliance of alliances) {
+      const unionId = cleanText(alliance?.unionId)
+      const regionId = alliance?.regionId
+      if (!Number.isInteger(regionId) || regionId <= 0 || !/^\d{8,20}$/.test(unionId)) {
+        throw new SiteAuthError('invalid_alliance_identity', 400, '妖盟标识无效')
+      }
+      const key = `${regionId}:${unionId}`
+      if (!unique.has(key)) {
+        unique.set(key, {
+          allianceId: Number.isInteger(alliance.allianceId) ? alliance.allianceId : 0,
+          allianceName: cleanText(alliance.allianceName),
+          regionId,
+          regionName: cleanText(alliance.regionName),
+          unionId,
+        })
+      }
+      if (unique.size > MAX_ALLIANCE_TAG_BATCH) {
+        throw new SiteAuthError(
+          'too_many_targets',
+          400,
+          `一次最多处理 ${MAX_ALLIANCE_TAG_BATCH} 个妖盟`,
+        )
+      }
+    }
+    if (unique.size === 0) {
+      throw new SiteAuthError('empty_selection', 400, '请选择至少一个妖盟')
+    }
+    return [...unique.values()]
+  }
+
+  setAllianceTagsBatch(
+    admin: SiteUser,
+    alliances: SiteAllianceIdentity[],
+    input: { tagName: unknown; tagColor: unknown },
+  ) {
+    this.assertAdmin(admin)
+    const { tagName, tagColor } = this.normalizeAllianceTagInput(input)
+    const targets = this.normalizeAllianceTagBatch(alliances)
     const updatedAt = nowIso()
-    this.authDb.prepare(`
+    const existingStatement = this.authDb.prepare(`
+      select alliance_name, tag_name, tag_color
+      from site_alliance_tags
+      where region_id = ? and union_id = ?
+    `)
+    const upsertStatement = this.authDb.prepare(`
       insert into site_alliance_tags (
         region_id, union_id, alliance_name, tag_name, tag_color, updated_at, updated_by
       ) values (?, ?, ?, ?, ?, ?, ?)
@@ -1707,35 +1755,96 @@ export class SiteAuthService {
         tag_color = excluded.tag_color,
         updated_at = excluded.updated_at,
         updated_by = excluded.updated_by
-    `).run(
-      alliance.regionId,
-      alliance.unionId,
-      alliance.allianceName,
-      tagName,
-      tagColor,
-      updatedAt,
-      admin.id,
-    )
+    `)
+    let changed = 0
+    let unchanged = 0
+    this.authDb.exec('begin immediate')
+    try {
+      for (const alliance of targets) {
+        const existing = existingStatement.get(alliance.regionId, alliance.unionId) as
+          | { alliance_name: string; tag_name: string; tag_color: string }
+          | undefined
+        if (
+          existing?.alliance_name === alliance.allianceName
+          && existing.tag_name === tagName
+          && existing.tag_color === tagColor
+        ) {
+          unchanged += 1
+          continue
+        }
+        upsertStatement.run(
+          alliance.regionId,
+          alliance.unionId,
+          alliance.allianceName,
+          tagName,
+          tagColor,
+          updatedAt,
+          admin.id,
+        )
+        changed += 1
+      }
+      this.authDb.exec('commit')
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
     return {
-      regionId: alliance.regionId,
-      unionId: alliance.unionId,
-      allianceName: alliance.allianceName,
+      matched: targets.length,
+      changed,
+      unchanged,
       tagName,
       tagColor,
-      updatedAt,
-    } satisfies SiteAllianceTag
+    }
+  }
+
+  clearAllianceTagsBatch(admin: SiteUser, alliances: SiteAllianceIdentity[]) {
+    this.assertAdmin(admin)
+    const targets = this.normalizeAllianceTagBatch(alliances)
+    const deleteStatement = this.authDb.prepare(
+      'delete from site_alliance_tags where region_id = ? and union_id = ?',
+    )
+    let changed = 0
+    this.authDb.exec('begin immediate')
+    try {
+      for (const alliance of targets) {
+        const result = deleteStatement.run(alliance.regionId, alliance.unionId)
+        changed += Number(result.changes || 0)
+      }
+      this.authDb.exec('commit')
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+    return {
+      matched: targets.length,
+      changed,
+      unchanged: targets.length - changed,
+    }
+  }
+
+  setAllianceTag(
+    admin: SiteUser,
+    alliance: SiteAllianceIdentity,
+    input: { tagName: unknown; tagColor: unknown },
+  ) {
+    const result = this.setAllianceTagsBatch(admin, [alliance], input)
+    const stored = this.allianceTagMap().get(`${alliance.regionId}:${alliance.unionId}`)
+    if (!stored || result.matched !== 1) {
+      throw new SiteAuthError('alliance_tag_write_failed', 500, '联盟标签保存失败')
+    }
+    return stored
   }
 
   clearAllianceTag(admin: SiteUser, regionId: number, unionIdValue: unknown) {
-    if (admin.role !== 'admin') throw new SiteAuthError('admin_required', 403, '需要管理员权限')
     const unionId = cleanText(unionIdValue)
-    if (!Number.isInteger(regionId) || regionId <= 0 || !unionId) {
-      throw new SiteAuthError('invalid_alliance_identity', 400, '妖盟标识无效')
-    }
-    const result = this.authDb.prepare(
-      'delete from site_alliance_tags where region_id = ? and union_id = ?',
-    ).run(regionId, unionId)
-    return { removed: result.changes > 0 }
+    const result = this.clearAllianceTagsBatch(admin, [{
+      allianceId: 0,
+      allianceName: '',
+      regionId,
+      regionName: '',
+      unionId,
+    }])
+    return { removed: result.changed > 0 }
   }
 
   renewMembership(

@@ -7,6 +7,8 @@ import type {
   AllianceTopRow,
   AllianceMembershipRow,
   AllianceTagAdminResponse,
+  AllianceTagBatchRequest,
+  AllianceTagBatchResponse,
   DepartedMember,
   GuildDetail,
   LoginResponse,
@@ -169,10 +171,23 @@ export async function renewAllianceMembership(input: {
   return data
 }
 
-export async function fetchAllianceTags(query = '') {
+export async function fetchAllianceTags(input: {
+  query?: string
+  minSid?: number
+  maxSid?: number
+} = {}) {
   const { data } = await api.get<AllianceTagAdminResponse>('/admin/alliance-tags', {
-    params: query ? { q: query } : undefined,
+    params: {
+      ...(input.query ? { q: input.query } : {}),
+      ...(input.minSid != null ? { sid_min: input.minSid } : {}),
+      ...(input.maxSid != null ? { sid_max: input.maxSid } : {}),
+    },
   })
+  return data
+}
+
+export async function batchAllianceTags(input: AllianceTagBatchRequest) {
+  const { data } = await api.post<AllianceTagBatchResponse>('/admin/alliance-tags/batch', input)
   return data
 }
 

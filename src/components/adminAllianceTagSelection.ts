@@ -1,3 +1,5 @@
+import type { AllianceTagBatchSelection } from '../api/types'
+
 export interface AppliedAllianceTagFilter {
   query: string
   minSid: number
@@ -15,17 +17,11 @@ export type AllianceTagSelectionState =
       mode: 'all-filtered'
       filter: AppliedAllianceTagFilter
       matchedTotal: number
+      selectionDigest?: string
       excludedKeys: ReadonlySet<string>
     }
 
-export type AllianceTagBatchSelection =
-  | { mode: 'explicit'; keys: AllianceIdentityKey[] }
-  | {
-      mode: 'all-filtered'
-      filter: AppliedAllianceTagFilter
-      expectedTotal: number
-      excludedKeys: AllianceIdentityKey[]
-    }
+export type { AllianceTagBatchSelection } from '../api/types'
 
 export function allianceKey(identity: AllianceIdentityKey) {
   return `${identity.regionId}:${identity.unionId}`
@@ -48,6 +44,7 @@ export function emptyAllianceTagSelection(): AllianceTagSelectionState {
 export function selectAllFiltered(
   filter: AppliedAllianceTagFilter,
   matchedTotal: number,
+  selectionDigest?: string,
 ): AllianceTagSelectionState {
   return {
     mode: 'all-filtered',
@@ -57,6 +54,7 @@ export function selectAllFiltered(
       maxSid: Math.max(filter.minSid, filter.maxSid),
     },
     matchedTotal: Math.max(0, Math.trunc(matchedTotal)),
+    ...(selectionDigest ? { selectionDigest } : {}),
     excludedKeys: new Set<string>(),
   }
 }
@@ -111,6 +109,9 @@ export function toBatchSelection(
     mode: 'all-filtered',
     filter: selection.filter,
     expectedTotal: selection.matchedTotal,
+    ...(selection.selectionDigest
+      ? { expectedSelectionDigest: selection.selectionDigest }
+      : {}),
     excludedKeys: sortedIdentities(selection.excludedKeys),
   }
 }

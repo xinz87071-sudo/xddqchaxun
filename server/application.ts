@@ -55,6 +55,13 @@ import {
 import { TtlCache } from './ttlCache.ts'
 import { queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
 import {
+  allianceTagSelectionDigest,
+  filterAllianceTagRows,
+  normalizeAllianceTagFilter,
+  projectAllianceTagRows,
+  resolveAllianceTagBatchTargets,
+} from './allianceTagAdmin.ts'
+import {
   applyJiuyouClassification,
   applyJiuyouFactions,
   buildJiuyouAccountOptions,
@@ -936,6 +943,20 @@ async function findRegistrationAlliance(regionId: number, unionId: string) {
   return (await loadRegistrationAlliances()).find(
     (row) => row.regionId === regionId && row.unionId === unionId,
   ) || null
+}
+
+function buildAllianceTagCatalog(tags: Iterable<{ tagName: string; tagColor: string }>) {
+  const catalog = new Map<string, { name: string; color: string; count: number }>()
+  for (const tag of tags) {
+    const key = `${tag.tagName.toLocaleLowerCase()}\u001f${tag.tagColor.toLocaleLowerCase()}`
+    const current = catalog.get(key)
+    catalog.set(key, {
+      name: tag.tagName,
+      color: tag.tagColor,
+      count: (current?.count || 0) + 1,
+    })
+  }
+  return [...catalog.values()].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
 }
 
 async function loadStoredAccounts() {
@@ -4540,37 +4561,75 @@ function apiMiddleware(): HttpMiddleware {
             if (localUser?.role !== 'admin') {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
-            const query = cleanText(requestUrl.searchParams.get('q')).toLocaleLowerCase()
             const tagMap = siteAuth.allianceTagMap()
-            const matched = (await loadRegistrationAlliances())
-              .filter((row) => {
-                const tag = tagMap.get(`${row.regionId}:${row.unionId}`)
-                return !query || `${row.allianceName} ${row.unionId} ${row.regionName} ${tag?.tagName || ''}`
-                  .toLocaleLowerCase()
-                  .includes(query)
-              })
-            const catalog = new Map<string, { name: string; color: string; count: number }>()
-            for (const tag of tagMap.values()) {
-              const key = `${tag.tagName.toLocaleLowerCase()}\u001f${tag.tagColor.toLocaleLowerCase()}`
-              const current = catalog.get(key)
-              catalog.set(key, {
-                name: tag.tagName,
-                color: tag.tagColor,
-                count: (current?.count || 0) + 1,
-              })
-            }
+            const [alliances, regions, mountains] = await Promise.all([
+              loadRegistrationAlliances(),
+              loadRegions(),
+              loadMountainCatalog(),
+            ])
+            const filter = normalizeAllianceTagFilter({
+              query: requestUrl.searchParams.get('q'),
+              sidMin: requestUrl.searchParams.get('sid_min'),
+              sidMax: requestUrl.searchParams.get('sid_max'),
+            }, mountains)
+            const matched = filterAllianceTagRows(
+              projectAllianceTagRows(alliances, regions, tagMap),
+              filter,
+            )
             return sendJson(res, 200, {
-              rows: matched.slice(0, 400).map((row) => ({
-                ...row,
-                tag: tagMap.has(`${row.regionId}:${row.unionId}`)
-                  ? {
-                      name: tagMap.get(`${row.regionId}:${row.unionId}`)?.tagName,
-                      color: tagMap.get(`${row.regionId}:${row.unionId}`)?.tagColor,
-                    }
-                  : null,
-              })),
+              rows: matched.slice(0, 400),
               total: matched.length,
-              tags: [...catalog.values()].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
+              selectionDigest: allianceTagSelectionDigest(matched),
+              tags: buildAllianceTagCatalog(tagMap.values()),
+              mountains,
+            })
+          }
+
+          if (pathname === '/api/admin/alliance-tags/batch' && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = parseJsonBody(body)
+            const operation = cleanText(input.operation)
+            if (operation !== 'set' && operation !== 'clear') {
+              throw new SiteAuthError('invalid_operation', 400, '批量标签操作无效')
+            }
+            const tagMap = siteAuth.allianceTagMap()
+            const selectionMode = input.selection && typeof input.selection === 'object'
+              ? cleanText((input.selection as Record<string, unknown>).mode)
+              : ''
+            const [alliances, regions, mountains] = await Promise.all([
+              loadRegistrationAlliances(),
+              loadRegions(),
+              loadMountainCatalog(),
+            ])
+            const targets = resolveAllianceTagBatchTargets(
+              projectAllianceTagRows(alliances, regions, tagMap),
+              input.selection,
+              mountains,
+            )
+            const result = operation === 'clear'
+              ? siteAuth.clearAllianceTagsBatch(localUser, targets)
+              : siteAuth.setAllianceTagsBatch(localUser, targets, {
+                  tagName: input.tagName,
+                  tagColor: input.tagColor,
+                })
+            auditRequest(req, 'admin_alliance_tags_batch_changed', true, {
+              operation,
+              selectionMode,
+              matched: result.matched,
+              changed: result.changed,
+              unchanged: result.unchanged,
+              tagName: 'tagName' in result ? result.tagName : undefined,
+              tagColor: 'tagColor' in result ? result.tagColor : undefined,
+            }, localUser)
+            return sendJson(res, 200, {
+              ok: true,
+              operation,
+              matched: result.matched,
+              changed: result.changed,
+              unchanged: result.unchanged,
+              tags: buildAllianceTagCatalog(siteAuth.allianceTagMap().values()),
             })
           }
 

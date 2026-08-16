@@ -54,6 +54,14 @@ const alliance = {
   unionId: '3112702255',
 }
 
+const secondAlliance = {
+  allianceId: 1576,
+  allianceName: '云游',
+  regionId: 411,
+  regionName: '朝歌21-扶桑10',
+  unionId: '3112702256',
+}
+
 function registerTestUser(service: SiteAuthService, username: string, gameRoleId = '31127467764', gameRoleName = '道友') {
   return service.register({
     username,
@@ -378,6 +386,58 @@ describe('site auth service', () => {
 
     expect(service.clearAllianceTag(admin, 410, '3112702255')).toEqual({ removed: true })
     expect(service.allianceTagMap().has('410:3112702255')).toBe(false)
+  })
+
+  it('sets and clears alliance tags in batches with stable change counts', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, 'batch_member')
+    const admin = service.login('admin_test', 'Admin123456').user
+
+    expect(() => service.setAllianceTagsBatch(registered.user, [alliance], {
+      tagName: '九霄联盟',
+      tagColor: '#49a985',
+    })).toThrowError(SiteAuthError)
+    expect(service.setAllianceTagsBatch(admin, [alliance, secondAlliance], {
+      tagName: '九霄联盟',
+      tagColor: '#49A985',
+    })).toEqual({
+      matched: 2,
+      changed: 2,
+      unchanged: 0,
+      tagName: '九霄联盟',
+      tagColor: '#49a985',
+    })
+    expect(service.setAllianceTagsBatch(admin, [secondAlliance, alliance], {
+      tagName: '九霄联盟',
+      tagColor: '#49a985',
+    })).toMatchObject({ matched: 2, changed: 0, unchanged: 2 })
+    expect(service.clearAllianceTagsBatch(admin, [alliance, secondAlliance]))
+      .toEqual({ matched: 2, changed: 2, unchanged: 0 })
+    expect(service.clearAllianceTagsBatch(admin, [alliance, secondAlliance]))
+      .toEqual({ matched: 2, changed: 0, unchanged: 2 })
+  })
+
+  it('rolls back every alliance tag when one batch write fails', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const authPath = path.join(roots.at(-1)!, 'auth.sqlite3')
+    const db = new DatabaseSync(authPath)
+    db.exec(`
+      create trigger fail_second_tag
+      before insert on site_alliance_tags
+      when new.union_id = '${secondAlliance.unionId}'
+      begin
+        select raise(abort, 'forced failure');
+      end;
+    `)
+    db.close()
+
+    expect(() => service.setAllianceTagsBatch(admin, [alliance, secondAlliance], {
+      tagName: '九霄联盟',
+      tagColor: '#49a985',
+    })).toThrow(/forced failure/)
+    expect(service.allianceTagMap().has(`${alliance.regionId}:${alliance.unionId}`)).toBe(false)
+    expect(service.allianceTagMap().has(`${secondAlliance.regionId}:${secondAlliance.unionId}`)).toBe(false)
   })
 
   it('rejects invalid alliance tag names and colors', () => {

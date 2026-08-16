@@ -94,12 +94,55 @@ export interface AllianceTagCatalogItem extends AllianceTag {
 export interface AllianceTagAdminRow extends RegistrationAlliance {
   totalPower: string
   memberCount: number
+  minSid: number | null
+  maxSid: number | null
   tag: AllianceTag | null
 }
+
+export interface AllianceTagFilter {
+  query: string
+  minSid: number
+  maxSid: number
+}
+
+export type AllianceTagBatchSelection =
+  | {
+      mode: 'explicit'
+      keys: Array<{ regionId: number; unionId: string }>
+    }
+  | {
+      mode: 'all-filtered'
+      filter: AllianceTagFilter
+      expectedTotal: number
+      expectedSelectionDigest?: string
+      excludedKeys: Array<{ regionId: number; unionId: string }>
+    }
 
 export interface AllianceTagAdminResponse {
   rows: AllianceTagAdminRow[]
   total: number
+  selectionDigest: string
+  tags: AllianceTagCatalogItem[]
+  mountains: {
+    minSid: number
+    maxSid: number
+    names: string[]
+  }
+}
+
+export interface AllianceTagBatchRequest {
+  operation: 'set' | 'clear'
+  selection: AllianceTagBatchSelection
+  tagName?: string
+  tagColor?: string
+}
+
+export interface AllianceTagBatchResponse {
+  ok: true
+  operation: 'set' | 'clear'
+  matched: number
+  changed: number
+  unchanged: number
   tags: AllianceTagCatalogItem[]
 }
 
