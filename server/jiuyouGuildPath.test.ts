@@ -9,7 +9,7 @@ describe('Jiuyou guild paths', () => {
     eid: 311500,
   }]
 
-  it('links only alliances present in a local cross snapshot', () => {
+  it('uses the full cross detail only when the local snapshot contains the alliance', () => {
     const resolvePath = createJiuyouGuildPathResolver(regions, [{
       regionId: 10,
       output: {
@@ -18,13 +18,19 @@ describe('Jiuyou guild paths', () => {
     }])
 
     expect(resolvePath('3114326072')).toBe('/guild/cross/10/3114326072')
-    expect(resolvePath('3114999000')).toBeNull()
+    expect(resolvePath('3114999000')).toBe('/jiuyou/guild/3114999000')
   })
 
-  it('does not link a catalog match when its region has no local snapshot', () => {
+  it('uses a Jiuyou snapshot detail when the catalog region has no local snapshot', () => {
     const resolvePath = createJiuyouGuildPathResolver(regions, [])
 
-    expect(resolvePath('3114326072')).toBeNull()
+    expect(resolvePath('3114326072')).toBe('/jiuyou/guild/3114326072')
+  })
+
+  it('uses a Jiuyou snapshot detail even when the registration catalog has no match', () => {
+    const resolvePath = createJiuyouGuildPathResolver([], [])
+
+    expect(resolvePath('3114326072')).toBe('/jiuyou/guild/3114326072')
   })
 
   it('does not link an alliance excluded from local public data', () => {

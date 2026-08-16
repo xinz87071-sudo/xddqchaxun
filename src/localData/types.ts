@@ -690,6 +690,27 @@ export interface JiuyouPublicCapture {
   groups: JiuyouPublicGroup[]
 }
 
+/** Limited data returned only for a published Jiuyou activity snapshot. */
+export interface JiuyouGuildSnapshot {
+  source: 'jiuyou'
+  name: string
+  leaderName: string
+  power: string | null
+  eventMonth: string
+  weekIndex: number
+  publishedAt: string
+  capturedAt: string
+  zone: number
+  half: JiuyouHalf
+  groupLabel: string
+  tier: JiuyouTier
+  seedRank: number
+  score: number | null
+  overallRank: number | null
+  finalRank?: number
+  weeklyPoints?: number
+}
+
 export interface JiuyouPublicNavigation {
   eventMonth: string
   weekIndex: number

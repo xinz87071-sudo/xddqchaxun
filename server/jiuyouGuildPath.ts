@@ -13,9 +13,8 @@ function snapshotUnionIds(snapshot: LocalCrossSnapshot) {
 }
 
 /**
- * Build public Jiuyou links only for guilds that the local cross-detail route
- * can actually resolve. The registration catalog contains more regions than
- * the locally collected snapshots, so a prefix match alone is insufficient.
+ * Prefer the complete local cross-detail route where it exists. A published
+ * Jiuyou row can otherwise open its own limited activity-snapshot detail.
  */
 export function createJiuyouGuildPathResolver(
   regions: readonly RegionRow[],
@@ -34,7 +33,9 @@ export function createJiuyouGuildPathResolver(
     if (!unionId) return null
     if (excludedUnionIds.has(unionId)) return null
     const matched = findRegistrationServerForEntityId(regions, unionId)
-    if (!matched || !availableByRegion.get(matched.region.id)?.has(unionId)) return null
-    return `/guild/cross/${matched.region.id}/${encodeURIComponent(unionId)}`
+    if (matched && availableByRegion.get(matched.region.id)?.has(unionId)) {
+      return `/guild/cross/${matched.region.id}/${encodeURIComponent(unionId)}`
+    }
+    return `/jiuyou/guild/${encodeURIComponent(unionId)}`
   }
 }

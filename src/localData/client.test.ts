@@ -21,6 +21,7 @@ import {
   configureCrossRegionRatingAccount,
   downloadOwnedCrossExport,
   fetchJiuyouCaptureJob,
+  fetchJiuyouGuildSnapshot,
   fetchJiuyouCaptures,
   fetchLocalJiuyou,
   fetchLocalJiuyouPage,
@@ -886,6 +887,42 @@ describe('local data client', () => {
 
     await fetchLocalJiuyou()
     expect(requests).toEqual(['/local-data/jiuyou'])
+  })
+
+  it('loads a Jiuyou activity snapshot from its dedicated detail route', async () => {
+    const requests: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requests.push(typeof input === 'string' ? input : input.toString())
+        return new Response(JSON.stringify({
+          source: 'jiuyou',
+          name: '活动妖盟',
+          leaderName: '盟主',
+          power: '123456789',
+          eventMonth: '2026-08',
+          weekIndex: 2,
+          publishedAt: '2026-08-08T00:00:00Z',
+          capturedAt: '2026-08-08T00:00:00Z',
+          zone: 1,
+          half: 'upper',
+          groupLabel: '神威A',
+          tier: 'divine',
+          seedRank: 1,
+          score: null,
+          overallRank: null,
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await expect(fetchJiuyouGuildSnapshot('3114326072')).resolves.toMatchObject({
+      source: 'jiuyou',
+      name: '活动妖盟',
+    })
+    expect(requests).toEqual(['/local-data/jiuyou/guild/3114326072'])
   })
 
   it('requests an exact published Jiuyou month and week', async () => {

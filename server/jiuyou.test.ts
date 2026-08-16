@@ -5,6 +5,7 @@ import {
   applyJiuyouClassification,
   applyJiuyouFactions,
   buildJiuyouAccountOptions,
+  buildJiuyouGuildSnapshot,
   buildJiuyouPublicCapture,
   buildJiuyouGroupLabels,
   buildJiuyouPublicNavigation,
@@ -1054,6 +1055,87 @@ describe('jiuyou capture server range', () => {
       regionStart: 3105569,
       regionEnd: 3105600,
     })).toEqual({ start: 3105569, end: 3105600, source: 'configured' })
+  })
+})
+
+describe('Jiuyou guild snapshots', () => {
+  it('uses the latest confirmed published activity record without leaking its union id', () => {
+    const older = {
+      ...captureFixture(),
+      id: 'snapshot-old',
+      createdAt: '2026-08-01T00:00:00Z',
+      status: 'confirmed' as const,
+      publishedAt: '2026-08-01T01:00:00Z',
+      groups: [{
+        gameType: 2,
+        groupId: 100001,
+        groupLabel: '神威A',
+        tier: 'divine' as const,
+        alliances: [{
+          seedRank: 9,
+          unionId: '3114326072',
+          name: '旧妖盟名',
+          leaderName: '旧盟主',
+          power: '100',
+          score: 1,
+          overallRank: 9,
+        }],
+      }],
+    }
+    const unpublished = {
+      ...older,
+      id: 'snapshot-unpublished',
+      createdAt: '2026-08-09T00:00:00Z',
+      publishedAt: null,
+      groups: older.groups.map((group) => ({
+        ...group,
+        alliances: group.alliances.map((alliance) => ({ ...alliance, name: '未发布妖盟名' })),
+      })),
+    }
+    const latest = {
+      ...older,
+      id: 'snapshot-latest',
+      createdAt: '2026-08-08T00:00:00Z',
+      publishedAt: '2026-08-08T01:00:00Z',
+      zone: 2,
+      half: 'lower' as const,
+      groups: [{
+        gameType: 2,
+        groupId: 400001,
+        groupLabel: '神威B',
+        tier: 'divine' as const,
+        alliances: [{
+          seedRank: 1,
+          unionId: '3114326072',
+          name: '最新妖盟名',
+          leaderName: '最新盟主',
+          power: '999999999999',
+          score: 12,
+          overallRank: 1,
+        }],
+      }],
+    }
+
+    const snapshot = buildJiuyouGuildSnapshot([older, unpublished, latest], '#3114326072')
+
+    expect(snapshot).toEqual({
+      source: 'jiuyou',
+      name: '最新妖盟名',
+      leaderName: '最新盟主',
+      power: '999999999999',
+      eventMonth: '2026-08',
+      weekIndex: 2,
+      publishedAt: '2026-08-08T01:00:00Z',
+      capturedAt: '2026-08-08T00:00:00Z',
+      zone: 2,
+      half: 'lower',
+      groupLabel: '神威B',
+      tier: 'divine',
+      seedRank: 1,
+      score: 12,
+      overallRank: 1,
+    })
+    expect(JSON.stringify(snapshot)).not.toContain('unionId')
   })
 })
 

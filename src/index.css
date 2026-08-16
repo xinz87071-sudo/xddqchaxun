@@ -6212,8 +6212,9 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 
 .jiuyou-guild-link {
   color: var(--fg);
-  font-weight: 650;
-  text-decoration: none;
+  font-weight: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .jiuyou-guild-link:hover,
@@ -6221,6 +6222,41 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   color: var(--primary-hover);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.jiuyou-guild-snapshot {
+  display: grid;
+  gap: 1.25rem;
+  border: 1px solid var(--border);
+  padding: 1.25rem;
+}
+
+.jiuyou-guild-snapshot__notice {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.jiuyou-guild-snapshot__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 0;
+}
+
+.jiuyou-guild-snapshot__grid > div {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.jiuyou-guild-snapshot__grid dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.jiuyou-guild-snapshot__grid dd {
+  margin: 0;
+  font-weight: 650;
 }
 
 .jiuyou-weekly-points {
