@@ -109,7 +109,10 @@ import {
 } from '../src/localData/fullUnionPool.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
-import { resolveCrossGuildSource } from './crossGuildSource.ts'
+import {
+  findPublishedJiuyouCrossAlliance,
+  resolveCrossGuildSource,
+} from './crossGuildSource.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
@@ -669,12 +672,25 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
     loadCrossSnapshots(),
     findRegistrationAlliance(regionId, unionId),
   ])
-  const source = resolveCrossGuildSource(
+  const regionSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
+  let source = resolveCrossGuildSource(
     regionId,
     unionId,
-    snapshots.find((snapshot) => snapshot.regionId === regionId),
+    regionSnapshot,
     registrationAlliance,
   )
+  if (!source) {
+    const [store, regions] = await Promise.all([
+      loadJiuyouCaptureStore(),
+      loadRegions(),
+    ])
+    source = resolveCrossGuildSource(
+      regionId,
+      unionId,
+      regionSnapshot,
+      findPublishedJiuyouCrossAlliance(store.captures, regions, regionId, unionId),
+    )
+  }
   if (!source) return null
   const fullSnapshot = source.snapshot
   const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([

@@ -1094,6 +1094,7 @@ describe('jiuyou capture start guard', () => {
     expect(applicationSource).not.toContain('buildJiuyouGuildFallbackData')
     expect(applicationSource).toContain('resolveCrossGuildSource(')
     expect(applicationSource).toContain('findRegistrationAlliance(regionId, unionId)')
+    expect(applicationSource).toContain('findPublishedJiuyouCrossAlliance(')
     expect(applicationSource).toContain('snapshots,')
     expect(applicationSource).toContain('siteAuth.excludedAllianceIds()')
     expect(applicationSource).toContain("pathname === '/local-data/jiuyou/discussions'")

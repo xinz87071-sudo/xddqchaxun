@@ -1,5 +1,9 @@
-import type { LocalCrossSnapshot, LocalCrossTopUnion } from '../src/localData/types.ts'
-import { serverIdFromUnionId } from './registrationDiscovery.ts'
+import type { LocalCrossSnapshot, LocalCrossTopUnion, RegionRow } from '../src/localData/types.ts'
+import type { JiuyouCapture } from './jiuyou.ts'
+import {
+  findRegistrationServerForEntityId,
+  serverIdFromUnionId,
+} from './registrationDiscovery.ts'
 
 export interface CrossGuildCatalogAlliance {
   allianceName: string
@@ -17,6 +21,48 @@ export interface CrossGuildSource {
 
 function normalizeUnionId(value: unknown) {
   return String(value ?? '').trim()
+}
+
+export function findPublishedJiuyouCrossAlliance(
+  captures: readonly JiuyouCapture[],
+  regions: readonly RegionRow[],
+  regionId: number,
+  unionId: string,
+): CrossGuildCatalogAlliance | null {
+  const targetUnionId = normalizeUnionId(unionId)
+  const matchedServer = findRegistrationServerForEntityId(regions, targetUnionId)
+  if (!matchedServer || matchedServer.region.id !== regionId) return null
+
+  const published = captures
+    .filter((capture) => (
+      capture.status === 'confirmed'
+      && String(capture.publishedAt ?? '').trim().length > 0
+    ))
+    .sort((left, right) => (
+      right.eventMonth.localeCompare(left.eventMonth)
+      || right.weekIndex - left.weekIndex
+      || right.createdAt.localeCompare(left.createdAt)
+      || right.id.localeCompare(left.id)
+    ))
+
+  for (const capture of published) {
+    for (const group of capture.groups) {
+      const alliance = group.alliances.find(
+        (row) => normalizeUnionId(row.unionId) === targetUnionId,
+      )
+      if (!alliance) continue
+      const regionName = matchedServer.region.display_name || matchedServer.region.name
+      return {
+        allianceName: String(alliance.name || '').trim() || `妖盟 ${targetUnionId}`,
+        regionId,
+        regionName,
+        unionId: targetUnionId,
+        totalPower: String(alliance.power ?? '0').trim() || '0',
+        memberCount: 0,
+      }
+    }
+  }
+  return null
 }
 
 export function resolveCrossGuildSource(
