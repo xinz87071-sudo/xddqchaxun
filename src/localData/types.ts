@@ -60,7 +60,7 @@ export interface LocalGuildData {
     exportOptions: LocalExportOption[]
   }
   meta: {
-    source: 'local-outputs' | 'jiuyou-snapshot'
+    source: 'local-outputs'
     createdAt: string
     unionCreatedAt?: string
     attrsCreatedAt?: string

@@ -6,8 +6,8 @@ function normalizeUnionId(value: unknown) {
 }
 
 /**
- * All visible Jiuyou guilds open the existing cross-detail page. A zero region
- * is reserved for published activity rows absent from the registration catalog.
+ * A Jiuyou guild uses the exact same cross-detail route as the cross-server
+ * list. Unknown catalog ranges stay unlinked instead of inventing a new page.
  */
 export function createJiuyouGuildPathResolver(
   regions: readonly RegionRow[],
@@ -19,7 +19,8 @@ export function createJiuyouGuildPathResolver(
     if (!unionId) return null
     if (excludedUnionIds.has(unionId)) return null
     const matched = findRegistrationServerForEntityId(regions, unionId)
-    const regionId = matched?.region.id || 0
-    return `/guild/cross/${regionId}/${encodeURIComponent(unionId)}`
+    return matched
+      ? `/guild/cross/${matched.region.id}/${encodeURIComponent(unionId)}`
+      : null
   }
 }

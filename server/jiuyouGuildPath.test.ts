@@ -9,6 +9,17 @@ describe('Jiuyou guild paths', () => {
     eid: 311500,
   }]
 
+  it('maps 无极 directly to its existing cross 408 guild page', () => {
+    const resolvePath = createJiuyouGuildPathResolver([{
+      id: 408,
+      name: '金星5-泰威16',
+      bid: 311185,
+      eid: 311216,
+    }], [])
+
+    expect(resolvePath('3111907704')).toBe('/guild/cross/408/3111907704')
+  })
+
   it('uses the cross-detail route whether or not the local snapshot contains the alliance', () => {
     const resolvePath = createJiuyouGuildPathResolver(regions, [{
       regionId: 10,
@@ -27,10 +38,10 @@ describe('Jiuyou guild paths', () => {
     expect(resolvePath('3114326072')).toBe('/guild/cross/10/3114326072')
   })
 
-  it('uses the Jiuyou fallback region when the registration catalog has no match', () => {
+  it('does not invent a cross region when the registration catalog has no match', () => {
     const resolvePath = createJiuyouGuildPathResolver([], [])
 
-    expect(resolvePath('3114326072')).toBe('/guild/cross/0/3114326072')
+    expect(resolvePath('3114326072')).toBeNull()
   })
 
   it('does not link an alliance excluded from local public data', () => {

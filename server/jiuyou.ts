@@ -197,27 +197,6 @@ export interface JiuyouPublicCapture {
   groups: Array<JiuyouPublicGroup & { key: string }>
 }
 
-/** A limited, published activity record for Jiuyou-only alliance detail pages. */
-export interface JiuyouGuildSnapshot {
-  source: 'jiuyou'
-  name: string
-  leaderName: string
-  power: string | null
-  eventMonth: string
-  weekIndex: number
-  publishedAt: string
-  capturedAt: string
-  zone: number
-  half: JiuyouHalf
-  groupLabel: string
-  tier: JiuyouTier
-  seedRank: number
-  score: number | null
-  overallRank: number | null
-  finalRank?: number
-  weeklyPoints?: number
-}
-
 export interface JiuyouPublicProjectionOptions {
   /** 将内部 unionId 转换为站内妖盟详情路径；返回空值时该行不可跳转。 */
   guildPathResolver?: (unionId: string, alliance?: JiuyouAllianceRow) => string | null | undefined
@@ -1230,51 +1209,6 @@ export function buildJiuyouPublicCapture(
     half: row.half,
     groups: row.groups.map((group) => ({ ...group, key: group.label })),
   }
-}
-
-/**
- * Select the newest confirmed and published activity record for one alliance.
- * This deliberately projects no member, history, rating, export, or raw ID
- * data, because those belong to the locally collected cross-guild detail.
- */
-export function buildJiuyouGuildSnapshot(
-  captures: JiuyouCapture[],
-  value: unknown,
-): JiuyouGuildSnapshot | null {
-  const unionId = textValue(value).replace(/^#/, '')
-  if (!unionId) return null
-
-  let selected: { key: string; snapshot: JiuyouGuildSnapshot } | null = null
-  for (const capture of captures) {
-    const publishedAt = textValue(capture.publishedAt)
-    if (capture.status !== 'confirmed' || !publishedAt) continue
-    for (const group of capture.groups) {
-      const alliance = group.alliances.find((item) => textValue(item.unionId).replace(/^#/, '') === unionId)
-      if (!alliance) continue
-      const snapshot: JiuyouGuildSnapshot = {
-        source: 'jiuyou',
-        name: textValue(alliance.name),
-        leaderName: textValue(alliance.leaderName),
-        power: alliance.power,
-        eventMonth: capture.eventMonth,
-        weekIndex: capture.weekIndex,
-        publishedAt,
-        capturedAt: capture.createdAt,
-        zone: capture.zone,
-        half: capture.half,
-        groupLabel: textValue(group.groupLabel),
-        tier: group.tier,
-        seedRank: alliance.seedRank,
-        score: alliance.score,
-        overallRank: alliance.overallRank,
-        ...(alliance.finalRank != null ? { finalRank: alliance.finalRank } : {}),
-        ...(alliance.weeklyPoints != null ? { weeklyPoints: alliance.weeklyPoints } : {}),
-      }
-      const key = `${capture.createdAt}\u0000${capture.id}`
-      if (!selected || key > selected.key) selected = { key, snapshot }
-    }
-  }
-  return selected?.snapshot || null
 }
 
 export function buildJiuyouPublicNavigation(

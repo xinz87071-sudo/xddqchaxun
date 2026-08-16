@@ -58,7 +58,6 @@ import {
   applyJiuyouClassification,
   applyJiuyouFactions,
   buildJiuyouAccountOptions,
-  buildJiuyouGuildSnapshot,
   buildJiuyouMonthlyBoard,
   buildJiuyouPublicCapture,
   buildJiuyouPublicNavigation,
@@ -110,7 +109,6 @@ import {
 } from '../src/localData/fullUnionPool.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
-import { buildJiuyouGuildFallbackData } from './jiuyouGuildFallback.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
@@ -668,7 +666,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   if (siteAuth.excludedAllianceIds().has(unionId)) return null
   const snapshots = await loadCrossSnapshots()
   const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
-  if (!fullSnapshot) return loadJiuyouGuildFallback(regionId, unionId)
+  if (!fullSnapshot) return null
   const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([
     loadHistoryUnionMembers(regionId, unionId),
     runPythonJson([
@@ -717,7 +715,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
     region: fullSnapshot.region,
     output,
   }, unionId)
-  if (!guildData) return loadJiuyouGuildFallback(regionId, unionId)
+  if (!guildData) return null
   const ratingAccount = accounts.find((account) => (
     account.regionId === regionId && account.ratingAccount === true
   ))
@@ -753,19 +751,6 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
       left: localSearchNumber(memberChanges.left) || 0,
     },
   }
-}
-
-async function loadJiuyouGuildFallback(regionId: number, unionId: string): Promise<LocalGuildData | null> {
-  const [store, regions] = await Promise.all([
-    loadJiuyouCaptureStore(),
-    loadRegions(),
-  ])
-  const snapshot = buildJiuyouGuildSnapshot(store.captures, unionId)
-  if (!snapshot) return null
-  const matched = findRegistrationServerForEntityId(regions, unionId)
-  const expectedRegionId = matched?.region.id || 0
-  if (regionId !== expectedRegionId) return null
-  return buildJiuyouGuildFallbackData(snapshot, regionId, unionId, matched?.region)
 }
 
 async function loadHistoryUnionMembers(regionId: number, unionId: string) {
@@ -3170,13 +3155,12 @@ function localDataMiddleware(): HttpMiddleware {
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const data = protectGuildMemberIds(rawData)
-            const jiuyouFallback = data.meta.source === 'jiuyou-snapshot'
-            const ownGuild = !jiuyouFallback && isOwnGuild(authUser, regionId, unionId)
-            const canExportMembers = !jiuyouFallback && canExportGuildMembers(authUser, regionId, unionId)
+            const ownGuild = isOwnGuild(authUser, regionId, unionId)
+            const canExportMembers = canExportGuildMembers(authUser, regionId, unionId)
             const access = {
               premium: premiumAllowed,
               ownGuild,
-              canConfigureRatingAccount: !jiuyouFallback && canConfigureGuildRatingAccount(authUser, regionId, unionId),
+              canConfigureRatingAccount: canConfigureGuildRatingAccount(authUser, regionId, unionId),
               canExportMembers,
               exportOptions: canExportMembers ? buildExportOptions(regionId, regions) : [],
             }
