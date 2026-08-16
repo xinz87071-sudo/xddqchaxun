@@ -1,5 +1,7 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from '../router'
+import { MountainRangeFilter } from '../components/MountainRangeFilter'
+import type { MountainRangeValue } from '../components/MountainRangeFilter'
 import { PowerText } from '../components/PowerText'
 import { fetchOwnedCrossRegions } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
@@ -17,20 +19,11 @@ const FALLBACK_MOUNTAINS = { minSid: 1, maxSid: 1035, names: [] as string[] }
 const INITIAL_REGION_BATCH = 48
 const REGION_BATCH_SIZE = 80
 
-interface RangeValue {
-  minSid: number
-  maxSid: number
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value))
-}
-
 function readSavedFilters(): {
   query: string
-  range: RangeValue
+  range: MountainRangeValue
   allianceTag: string
-  catalogRange: RangeValue | null
+  catalogRange: MountainRangeValue | null
 } {
   try {
     const saved = JSON.parse(localStorage.getItem(FILTER_STORAGE_KEY) || '{}') as {
@@ -74,9 +67,9 @@ function readSid(value: string | null, fallback: number) {
 export function CrossServersPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [saved] = useState(readSavedFilters)
-  const savedCatalogRef = useRef<RangeValue | null>(saved.catalogRange)
+  const savedCatalogRef = useRef<MountainRangeValue | null>(saved.catalogRange)
   const [query, setQuery] = useState(() => searchParams.get('q') ?? saved.query)
-  const [range, setRange] = useState<RangeValue>(() => ({
+  const [range, setRange] = useState<MountainRangeValue>(() => ({
     minSid: readSid(searchParams.get('sid_min'), saved.range.minSid),
     maxSid: readSid(searchParams.get('sid_max'), saved.range.maxSid),
   }))
@@ -177,25 +170,6 @@ export function CrossServersPage() {
     : allianceTag === NO_ALLIANCE_TAG
       ? '无联盟'
       : allianceTagOptions.find((option) => option.key === allianceTag)?.name || '全部'
-  const startLabel = mountainLabel(range.minSid, mountains.names)
-  const endLabel = mountainLabel(range.maxSid, mountains.names)
-  const rangeSpan = Math.max(1, mountains.maxSid - mountains.minSid)
-  const leftPercent = ((range.minSid - mountains.minSid) / rangeSpan) * 100
-  const rightPercent = ((range.maxSid - mountains.minSid) / rangeSpan) * 100
-
-  function updateRange(next: Partial<RangeValue>, source: 'min' | 'max') {
-    setRange((current) => {
-      const candidate = clamp(
-        Number(source === 'min' ? next.minSid ?? current.minSid : next.maxSid ?? current.maxSid),
-        mountains.minSid,
-        mountains.maxSid,
-      )
-      return source === 'min'
-        ? { minSid: Math.min(candidate, current.maxSid), maxSid: current.maxSid }
-        : { minSid: current.minSid, maxSid: Math.max(candidate, current.minSid) }
-    })
-  }
-
   function resetFilters() {
     setQuery('')
     setAllianceTag(ALL_ALLIANCE_TAGS)
@@ -269,64 +243,12 @@ export function CrossServersPage() {
           </div>
         )}
 
-        <div className="distribution-range" aria-label="山头范围">
-          <div className="distribution-range-heading">
-            <span>山头范围</span>
-            <button type="button" onClick={resetFilters}>
-              全部
-            </button>
-          </div>
-          <div className="distribution-slider-wrap">
-            <div
-              className="distribution-slider-fill"
-              aria-hidden="true"
-              style={{ left: `${leftPercent}%`, right: `${100 - rightPercent}%` }}
-            />
-            <input
-              className="distribution-slider distribution-slider-min"
-              type="range"
-              min={mountains.minSid}
-              max={mountains.maxSid}
-              value={range.minSid}
-              onChange={(event) => updateRange({ minSid: Number(event.target.value) }, 'min')}
-              aria-label="起始山头"
-            />
-            <input
-              className="distribution-slider distribution-slider-max"
-              type="range"
-              min={mountains.minSid}
-              max={mountains.maxSid}
-              value={range.maxSid}
-              onChange={(event) => updateRange({ maxSid: Number(event.target.value) }, 'max')}
-              aria-label="结束山头"
-            />
-          </div>
-          <div className="distribution-range-inputs">
-            <label>
-              <input
-                type="number"
-                min={mountains.minSid}
-                max={mountains.maxSid}
-                value={range.minSid}
-                onChange={(event) => updateRange({ minSid: Number(event.target.value) }, 'min')}
-                onBlur={(event) => updateRange({ minSid: Number(event.target.value) }, 'min')}
-              />
-              <span>{startLabel}</span>
-            </label>
-            <span aria-hidden="true">—</span>
-            <label>
-              <input
-                type="number"
-                min={mountains.minSid}
-                max={mountains.maxSid}
-                value={range.maxSid}
-                onChange={(event) => updateRange({ maxSid: Number(event.target.value) }, 'max')}
-                onBlur={(event) => updateRange({ maxSid: Number(event.target.value) }, 'max')}
-              />
-              <span>{endLabel}</span>
-            </label>
-          </div>
-        </div>
+        <MountainRangeFilter
+          catalog={mountains}
+          value={range}
+          onChange={setRange}
+          onReset={resetFilters}
+        />
       </div>
 
       {error && (
@@ -440,8 +362,3 @@ const RegionCard = memo(function RegionCard({ region }: { region: OwnedCrossRegi
     </article>
   )
 })
-
-function mountainLabel(index: number, names: string[]) {
-  const name = names[index - 1]
-  return name ? (name.endsWith('山') ? name : `${name}山`) : `山头 ${index}`
-}
