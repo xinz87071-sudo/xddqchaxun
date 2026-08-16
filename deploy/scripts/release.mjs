@@ -10,6 +10,7 @@ const USAGE = `Usage: node deploy/scripts/release.mjs --host <host> --user <user
 Options:
   --app-dir <path>       Remote application root (default: /srv/wendingtai)
   --install-service      Install the versioned systemd unit before restart
+  --skip-backup          Explicitly skip the pre-switch SQLite backup
   --keep-releases <n>    Recorded retention target, from 2 to 20 (default: 5)
   --dry-run              Validate Git state and print the release plan only
 
@@ -62,6 +63,7 @@ function main() {
     upstream,
     archivePath,
     installService: options.installService,
+    skipBackup: options.skipBackup,
     keepReleases: options.keepReleases,
   }
 
@@ -82,6 +84,7 @@ function main() {
       target,
       'bash', '-s', '--', options.appDir, archivePath, commit,
       String(options.keepReleases), options.installService ? '1' : '0',
+      options.skipBackup ? '1' : '0',
     ], { input: REMOTE_RELEASE_SCRIPT })
     process.stdout.write(`${output}\n`)
   } finally {

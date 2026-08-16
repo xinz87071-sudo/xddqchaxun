@@ -7,6 +7,7 @@ export function parseReleaseArguments(argv, environment = process.env) {
     user: environment.WENDINGTAI_DEPLOY_USER || '',
     appDir: environment.WENDINGTAI_DEPLOY_APP_DIR || DEFAULT_APP_DIR,
     installService: false,
+    skipBackup: false,
     dryRun: false,
     keepReleases: DEFAULT_KEEP_RELEASES,
   }
@@ -20,6 +21,10 @@ export function parseReleaseArguments(argv, environment = process.env) {
     }
     if (argument === '--install-service') {
       options.installService = true
+      continue
+    }
+    if (argument === '--skip-backup') {
+      options.skipBackup = true
       continue
     }
     const value = argv[index + 1]
@@ -58,6 +63,7 @@ archive_path="$2"
 commit="$3"
 keep_releases="$4"
 install_service="$5"
+skip_backup="$6"
 releases_dir="$app_dir/releases"
 runtime_dir="$app_dir/runtime"
 release_id="release-$(date -u +%Y%m%dT%H%M%SZ)-$commit"
@@ -139,7 +145,9 @@ if [ "$install_service" = '1' ]; then
   sudo -n systemctl daemon-reload
 fi
 
-sudo -n systemctl start wendingtai-backup.service
+if [ "$skip_backup" != '1' ]; then
+  sudo -n systemctl start wendingtai-backup.service
+fi
 if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
 ln -s "$release_dir" "$next_link"
 mv -Tf "$next_link" "$app_dir/current"

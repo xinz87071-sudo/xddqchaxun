@@ -8,7 +8,11 @@ describe('release plan', () => {
       user: 'wendingtai',
       appDir: '/srv/wendingtai',
       installService: false,
+      skipBackup: false,
     })
+    expect(parseReleaseArguments([
+      '--host', 'deploy.example.test', '--user', 'wendingtai', '--skip-backup',
+    ])).toMatchObject({ skipBackup: true })
     expect(() => parseReleaseArguments(['--password', 'not-allowed'])).toThrow('Unknown release option')
   })
 
@@ -20,6 +24,7 @@ describe('release plan', () => {
   it('backs up before switching and rolls back on an unhealthy candidate', () => {
     expect(REMOTE_RELEASE_SCRIPT.indexOf('systemctl start wendingtai-backup.service'))
       .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('mv -Tf "$next_link" "$app_dir/current"'))
+    expect(REMOTE_RELEASE_SCRIPT).toContain('if [ "$skip_backup" != \'1\' ]; then')
     expect(REMOTE_RELEASE_SCRIPT).toContain('Health check failed. Previous release was restored.')
     expect(REMOTE_RELEASE_SCRIPT).toContain('ln -s "$runtime_dir" "$release_dir/runtime"')
     expect(REMOTE_RELEASE_SCRIPT).toContain("-name 'release-*'")
