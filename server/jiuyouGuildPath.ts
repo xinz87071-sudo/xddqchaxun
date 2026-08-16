@@ -1,4 +1,3 @@
-import { findRegistrationServerForEntityId } from './registrationDiscovery.ts'
 import type { LocalCrossSnapshot, RegionRow } from '../src/localData/types.ts'
 
 function normalizeUnionId(value: unknown) {
@@ -10,17 +9,22 @@ function normalizeUnionId(value: unknown) {
  * list. Unknown catalog ranges stay unlinked instead of inventing a new page.
  */
 export function createJiuyouGuildPathResolver(
-  regions: readonly RegionRow[],
-  _snapshots: readonly LocalCrossSnapshot[],
+  _regions: readonly RegionRow[],
+  snapshots: readonly LocalCrossSnapshot[],
   excludedUnionIds: ReadonlySet<string> = new Set(),
 ) {
   return (value: unknown) => {
     const unionId = normalizeUnionId(value)
     if (!unionId) return null
     if (excludedUnionIds.has(unionId)) return null
-    const matched = findRegistrationServerForEntityId(regions, unionId)
-    return matched
-      ? `/guild/cross/${matched.region.id}/${encodeURIComponent(unionId)}`
+    const matchedSnapshot = snapshots.find((snapshot) => (
+      Number.isFinite(snapshot.regionId)
+      && (snapshot.output.topUnions || []).some(
+        (union) => normalizeUnionId(union.unionId) === unionId,
+      )
+    ))
+    return matchedSnapshot?.regionId != null
+      ? `/guild/cross/${matchedSnapshot.regionId}/${encodeURIComponent(unionId)}`
       : null
   }
 }

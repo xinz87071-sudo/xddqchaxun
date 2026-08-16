@@ -15,38 +15,39 @@ describe('Jiuyou guild paths', () => {
       name: '金星5-泰威16',
       bid: 311185,
       eid: 311216,
-    }], [])
+    }], [{
+      regionId: 408,
+      output: { topUnions: [{ unionId: '3111907704' }] },
+    }])
 
     expect(resolvePath('3111907704')).toBe('/guild/cross/408/3111907704')
   })
 
-  it('uses the cross-detail route whether or not the local snapshot contains the alliance', () => {
-    const resolvePath = createJiuyouGuildPathResolver(regions, [{
-      regionId: 10,
+  it('uses the exact region from the cross-server list instead of guessing from server ranges', () => {
+    const resolvePath = createJiuyouGuildPathResolver([{
+      id: 1041,
+      name: '错误范围匹配',
+      bid: 311400,
+      eid: 311500,
+    }], [{
+      regionId: 415,
       output: {
         topUnions: [{ unionId: '3114326072' }],
       },
     }])
 
-    expect(resolvePath('3114326072')).toBe('/guild/cross/10/3114326072')
-    expect(resolvePath('3114999000')).toBe('/guild/cross/10/3114999000')
+    expect(resolvePath('3114326072')).toBe('/guild/cross/415/3114326072')
   })
 
-  it('uses the cross-detail route when the catalog region has no local snapshot', () => {
+  it('does not invent a detail link when the alliance is absent from the cross-server list', () => {
     const resolvePath = createJiuyouGuildPathResolver(regions, [])
-
-    expect(resolvePath('3114326072')).toBe('/guild/cross/10/3114326072')
-  })
-
-  it('does not invent a cross region when the registration catalog has no match', () => {
-    const resolvePath = createJiuyouGuildPathResolver([], [])
 
     expect(resolvePath('3114326072')).toBeNull()
   })
 
   it('does not link an alliance excluded from local public data', () => {
     const resolvePath = createJiuyouGuildPathResolver(regions, [{
-      regionId: 10,
+      regionId: 415,
       output: {
         topUnions: [{ unionId: '3114326072' }],
       },

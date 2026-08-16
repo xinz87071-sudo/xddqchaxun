@@ -109,10 +109,6 @@ import {
 } from '../src/localData/fullUnionPool.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
-import {
-  findPublishedJiuyouCrossAlliance,
-  resolveCrossGuildSource,
-} from './crossGuildSource.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
@@ -668,31 +664,12 @@ async function loadOwnedCrossRegions() {
 
 async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   if (siteAuth.excludedAllianceIds().has(unionId)) return null
-  const [snapshots, registrationAlliance] = await Promise.all([
-    loadCrossSnapshots(),
-    findRegistrationAlliance(regionId, unionId),
-  ])
-  const regionSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
-  let source = resolveCrossGuildSource(
-    regionId,
-    unionId,
-    regionSnapshot,
-    registrationAlliance,
-  )
-  if (!source) {
-    const [store, regions] = await Promise.all([
-      loadJiuyouCaptureStore(),
-      loadRegions(),
-    ])
-    source = resolveCrossGuildSource(
-      regionId,
-      unionId,
-      regionSnapshot,
-      findPublishedJiuyouCrossAlliance(store.captures, regions, regionId, unionId),
-    )
-  }
-  if (!source) return null
-  const fullSnapshot = source.snapshot
+  const snapshots = await loadCrossSnapshots()
+  const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
+  if (!fullSnapshot) return null
+  const union = (fullSnapshot.output.topUnions || [])
+    .find((row) => String(row.unionId || '') === unionId)
+  if (!union) return null
   const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([
     loadHistoryUnionMembers(regionId, unionId),
     runPythonJson([
@@ -721,7 +698,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   ])
   let unions: LocalCrossTopOutput['unions']
   if (currentMembers.rows?.length) {
-    const bundle = buildHistoryUnionBundle(source.union, currentMembers.rows)
+    const bundle = buildHistoryUnionBundle(union, currentMembers.rows)
     unions = bundle ? [bundle] : []
   } else {
     const detailOutput = await readJson<LocalCrossTopOutput>(
