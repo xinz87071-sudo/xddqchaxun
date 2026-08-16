@@ -13,7 +13,6 @@ import type {
   JiuyouDiscussionAdminEntry,
   JiuyouDiscussionPage,
   JiuyouDiscussionScope,
-  JiuyouGuildSnapshot,
   JiuyouHalf,
   JiuyouPredictionPage,
   JiuyouPublicCapture,
@@ -808,12 +807,6 @@ export async function fetchLocalJiuyou(
   init?: Pick<RequestInit, 'signal'>,
 ): Promise<JiuyouPublicCapture | null> {
   return (await fetchLocalJiuyouPage(options, init)).capture
-}
-
-export async function fetchJiuyouGuildSnapshot(unionId: string) {
-  return fetchJson<JiuyouGuildSnapshot>(
-    `/local-data/jiuyou/guild/${encodeURIComponent(unionId)}`,
-  )
 }
 
 export async function startFullUnionUpdate(options: BulkUpdateStartOptions = {}) {

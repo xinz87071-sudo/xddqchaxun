@@ -81,6 +81,7 @@ export function GuildPage() {
   const [exportOptions, setExportOptions] = useState<LocalExportOption[]>([])
   const [ratingConfigured, setRatingConfigured] = useState(false)
   const [ratingAccountReady, setRatingAccountReady] = useState(false)
+  const [jiuyouSnapshot, setJiuyouSnapshot] = useState(false)
   const [ratingDialogOpen, setRatingDialogOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const [comparison, setComparison] = useState<{ guild: GuildDetail; members: Member[] } | null>(null)
@@ -118,6 +119,7 @@ export function GuildPage() {
       setLoading(true)
       setError(null)
       setErrorStatus(null)
+      setJiuyouSnapshot(false)
       if (!isLocalCrossGuild) {
         setOwnGuild(false)
         setCanConfigureRatingAccount(false)
@@ -141,6 +143,8 @@ export function GuildPage() {
           setExportOptions(data.access?.exportOptions || [])
           setRatingConfigured(data.meta.ratingConfigured === true)
           setRatingAccountReady(data.meta.ratingAccountReady === true)
+          setJiuyouSnapshot(data.meta.source === 'jiuyou-snapshot')
+          if (data.meta.source === 'jiuyou-snapshot') setHistory(data.history)
           return
         }
         if (isLocalGuild) {
@@ -203,6 +207,7 @@ export function GuildPage() {
       setHistory([])
       return
     }
+    if (jiuyouSnapshot) return
     if (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId)) return
     if (!isLocalOutputsGuild && !Number.isFinite(guildId)) return
     let dead = false
@@ -221,7 +226,7 @@ export function GuildPage() {
     return () => {
       dead = true
     }
-  }, [guildId, days, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, premiumAccess, unionId])
+  }, [guildId, days, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, jiuyouSnapshot, localCrossRegionId, premiumAccess, unionId])
 
   useEffect(() => {
     if (!selected) {
@@ -368,7 +373,9 @@ export function GuildPage() {
               {guild.region_name}
               {guild.parent_alliance ? ` · ${guild.parent_alliance}` : ''}
               {guildView.isOwnGuild || guild.is_own_alliance ? ' · 我的妖盟' : ''}
-              {isLocalCrossGuild && !guildView.isOwnGuild ? ' · 跨区妖盟' : ''}
+              {isLocalCrossGuild && !guildView.isOwnGuild
+                ? jiuyouSnapshot ? ' · 九幽活动快照' : ' · 跨区妖盟'
+                : ''}
             </p>
           </div>
           <div className="guild-overview__actions">
@@ -397,7 +404,7 @@ export function GuildPage() {
           </div>
           <div className="guild-stat">
             <div className="card-title">在盟人数</div>
-            <div className="card-value">{premiumAccess ? members.length : '会员可见'}</div>
+            <div className="card-value">{jiuyouSnapshot ? '未采集' : premiumAccess ? members.length : '会员可见'}</div>
           </div>
           <div className="guild-stat">
             <div className="card-title">30 日进出</div>
@@ -504,7 +511,7 @@ export function GuildPage() {
         </div>
       </section>
 
-      {isLocalCrossGuild && (
+      {isLocalCrossGuild && !jiuyouSnapshot && (
         <Suspense fallback={<section className="section guild-section"><div className="card empty" aria-busy="true">加载对比图表中…</div></section>}>
           <GuildComparisonCharts
             primary={{ name: guild.name, members }}
