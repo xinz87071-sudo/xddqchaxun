@@ -109,6 +109,7 @@ import {
 } from '../src/localData/fullUnionPool.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
+import { resolveCrossGuildSource } from './crossGuildSource.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
@@ -664,9 +665,18 @@ async function loadOwnedCrossRegions() {
 
 async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   if (siteAuth.excludedAllianceIds().has(unionId)) return null
-  const snapshots = await loadCrossSnapshots()
-  const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
-  if (!fullSnapshot) return null
+  const [snapshots, registrationAlliance] = await Promise.all([
+    loadCrossSnapshots(),
+    findRegistrationAlliance(regionId, unionId),
+  ])
+  const source = resolveCrossGuildSource(
+    regionId,
+    unionId,
+    snapshots.find((snapshot) => snapshot.regionId === regionId),
+    registrationAlliance,
+  )
+  if (!source) return null
+  const fullSnapshot = source.snapshot
   const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([
     loadHistoryUnionMembers(regionId, unionId),
     runPythonJson([
@@ -695,9 +705,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   ])
   let unions: LocalCrossTopOutput['unions']
   if (currentMembers.rows?.length) {
-    const union = (fullSnapshot.output.topUnions || [])
-      .find((row) => String(row.unionId || '') === unionId)
-    const bundle = union ? buildHistoryUnionBundle(union, currentMembers.rows) : null
+    const bundle = buildHistoryUnionBundle(source.union, currentMembers.rows)
     unions = bundle ? [bundle] : []
   } else {
     const detailOutput = await readJson<LocalCrossTopOutput>(
