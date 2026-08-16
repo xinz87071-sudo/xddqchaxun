@@ -12,7 +12,6 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-# Expose persistent SQLite data in the strict mount namespace without write access.
-BindReadOnlyPaths=/srv/wendingtai/runtime/data
-ReadWritePaths=/srv/wendingtai/runtime/backups
+# SQLite read-only connections may still maintain WAL shared-memory files.
+ReadWritePaths=/srv/wendingtai/runtime/data /srv/wendingtai/runtime/backups
 UMask=0077
