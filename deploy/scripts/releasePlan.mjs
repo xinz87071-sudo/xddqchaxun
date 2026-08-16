@@ -65,7 +65,7 @@ release_dir="$releases_dir/$release_id"
 next_link="$app_dir/.current-next"
 
 wait_for_health() {
-  for attempt in $(seq 1 15); do
+  for attempt in $(seq 1 120); do
     if node "$release_dir/deploy/scripts/check_health.mjs" http://127.0.0.1:5199/healthz >/dev/null 2>&1; then
       return 0
     fi

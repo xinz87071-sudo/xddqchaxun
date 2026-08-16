@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { createWendingtaiApplication } from './application.ts'
+import { runStartupDataMigrations } from './startupDataMigrations.ts'
 
 function parsePort(value: string | undefined) {
   const port = Number(value || 5199)
@@ -19,6 +20,7 @@ function resolveHost(value: string | undefined) {
 
 const port = parsePort(process.env.WENDINGTAI_PORT)
 const host = resolveHost(process.env.WENDINGTAI_HOST)
+runStartupDataMigrations()
 const application = createWendingtaiApplication()
 const server = createServer(application.handler)
 let closing = false
