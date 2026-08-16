@@ -155,15 +155,38 @@ function loadSourceDayAttributes(db: DatabaseSync, sourceDay: string) {
   const result = new Map<string, AttributeRow>()
   if (tableExists(db, 'member_attr_history')) {
     const historyRows = db.prepare(`
+      with ranked as (
+        select history.player_id, history.server_id, history.region_id,
+               history.union_id, history.player_name, history.union_name,
+               history.damage_buff, history.damage_reduction,
+               history.strong_heal, history.weak_heal,
+               history.strong_spirit, history.weak_spirit,
+               history.recorded_at,
+               row_number() over (
+                 partition by history.player_id, history.region_id, history.union_id
+                 order by history.recorded_at desc
+               ) as source_rank
+        from member_attr_history as history
+        inner join member_daily_history as daily
+          on daily.player_id = history.player_id
+         and daily.region_id = history.region_id
+         and daily.union_id = history.union_id
+         and daily.recorded_day = ?
+        where substr(history.recorded_at, 1, 10) = ? and history.ok = 1
+          and coalesce(trim(history.damage_buff), '') <> ''
+          and coalesce(trim(history.damage_reduction), '') <> ''
+          and coalesce(trim(history.strong_heal), '') <> ''
+          and coalesce(trim(history.weak_heal), '') <> ''
+          and coalesce(trim(history.strong_spirit), '') <> ''
+          and coalesce(trim(history.weak_spirit), '') <> ''
+      )
       select player_id, server_id, region_id, union_id, player_name, union_name,
              damage_buff, damage_reduction, strong_heal, weak_heal,
              strong_spirit, weak_spirit, recorded_at
-      from member_attr_history
-      where substr(recorded_at, 1, 10) = ? and ok = 1
-      order by recorded_at desc
-    `).all(sourceDay) as unknown as Record<string, unknown>[]
+      from ranked
+      where source_rank = 1
+    `).iterate(sourceDay, sourceDay) as unknown as Iterable<Record<string, unknown>>
     for (const row of historyRows) {
-      if (!hasCompleteAttributes(row)) continue
       const normalized = normalizeAttributeRow(row, 'member-attr-history-source-day', 'recorded_at')
       const key = attributeKey(normalized.player_id, normalized.region_id, normalized.union_id)
       if (!result.has(key)) result.set(key, normalized)
@@ -174,9 +197,16 @@ function loadSourceDayAttributes(db: DatabaseSync, sourceDay: string) {
     select player_id, server_id, region_id, union_id, player_name, union_name,
            damage_buff, damage_reduction, strong_heal, weak_heal,
            strong_spirit, weak_spirit, updated_at
-    from member_latest_attributes
+    from member_latest_attributes as attrs
     where substr(updated_at, 1, 10) = ? and coalesce(last_error, '') = ''
-  `).all(sourceDay) as unknown as Record<string, unknown>[]
+      and exists (
+        select 1 from member_daily_history as daily
+        where daily.recorded_day = ?
+          and daily.player_id = attrs.player_id
+          and daily.region_id = attrs.region_id
+          and daily.union_id = attrs.union_id
+      )
+  `).iterate(sourceDay, sourceDay) as unknown as Iterable<Record<string, unknown>>
   for (const row of latestRows) {
     if (!hasCompleteAttributes(row)) continue
     const normalized = normalizeAttributeRow(row, 'member-latest-source-day', 'updated_at')
