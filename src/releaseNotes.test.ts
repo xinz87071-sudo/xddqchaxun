@@ -4,10 +4,10 @@ import { describe, expect, it } from 'vitest'
 import { CURRENT_APP_VERSION, RELEASE_NOTES } from './releaseNotes'
 
 describe('release notes', () => {
-  it('keeps the 0.0.1 baseline and the current 0.0.5 release in version order', () => {
-    expect(CURRENT_APP_VERSION).toBe('0.0.5')
-    expect(RELEASE_NOTES.map((item) => item.version)).toEqual(['0.0.5', '0.0.4', '0.0.3', '0.0.2', '0.0.1'])
-    expect(RELEASE_NOTES[0].changes).toContain('支持仅从当前已登录 MuMu 获取并校验登录 JSON，不会自动启动跨服数据采集。')
+  it('keeps the 0.0.1 baseline and the current 0.0.6 release in version order', () => {
+    expect(CURRENT_APP_VERSION).toBe('0.0.6')
+    expect(RELEASE_NOTES.map((item) => item.version)).toEqual(['0.0.6', '0.0.5', '0.0.4', '0.0.3', '0.0.2', '0.0.1'])
+    expect(RELEASE_NOTES[0].changes).toContain('九幽 WSS 连接被本机或游戏服务关闭时，明确显示为网络连接失败，不再笼统显示运行异常。')
   })
 
   it('matches the package version so the UI cannot drift from the release artifact', () => {

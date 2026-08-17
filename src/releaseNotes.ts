@@ -1,4 +1,4 @@
-export const CURRENT_APP_VERSION = '0.0.5'
+export const CURRENT_APP_VERSION = '0.0.6'
 
 export interface ReleaseNote {
   version: string
@@ -7,6 +7,14 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: '0.0.6',
+    date: '2026-08-18',
+    changes: [
+      '九幽 WSS 连接被本机或游戏服务关闭时，明确显示为网络连接失败，不再笼统显示运行异常。',
+      '当前 MuMu 登录 JSON 生成成功但 WSS 未响应时，保留停止重试策略，避免重复触发游戏会话。',
+    ],
+  },
   {
     version: '0.0.5',
     date: '2026-08-17',

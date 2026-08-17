@@ -414,6 +414,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             ('所有候选区服 player/login 均失败：s310558 没有现有角色（createPlayer=true）', 'account_role_not_found', None),
             ('所有候选区服 player/login 均失败', 'server_verification', 'player/login'),
             ('渠道登录网络错误：connection refused', 'network_error', 'connection refused'),
+            ('远程主机强迫关闭了一个现有的连接。', 'network_error', None),
             ('当前账号未返回可查询的九幽分组', 'jiuyou_data_unavailable', None),
             ('分组查询返回 ret=9', 'group_data_error', 'ret=9'),
             ('未找到跨区账号', 'account_configuration', None),

@@ -1218,7 +1218,8 @@ def safe_failure_details(error: BaseException) -> dict[str, str]:
         }
     if any(marker in lowered for marker in (
         '网络错误', 'connection', 'connect', 'timeout', 'timed out', '超时',
-        'websocket', 'wss', 'dns', 'ssl', 'http ',
+        'websocket', 'wss', 'dns', 'ssl', 'http ', '远程主机强迫关闭',
+        '远程主机关闭', '连接被强制关闭', '连接已关闭', '连接重置',
     )):
         return {
             'code': 'network_error',
