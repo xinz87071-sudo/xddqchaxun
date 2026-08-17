@@ -340,6 +340,18 @@ describe('site auth service', () => {
     expect(new Date(second.expiresAt).getTime()).toBeGreaterThan(new Date(first.expiresAt).getTime())
   })
 
+  it('extends an alliance membership by an administrator-selected number of days', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const before = Date.now()
+
+    const renewed = service.renewMembership(admin, alliance, { kind: 'custom-days', days: 45 })
+
+    const duration = new Date(renewed.expiresAt).getTime() - before
+    expect(duration).toBeGreaterThanOrEqual(44 * 24 * 60 * 60 * 1000)
+    expect(duration).toBeLessThanOrEqual(46 * 24 * 60 * 60 * 1000)
+  })
+
   it('keeps membership active and syncs the stored role name after a player rename', () => {
     const service = fixture()
     const registered = service.register({

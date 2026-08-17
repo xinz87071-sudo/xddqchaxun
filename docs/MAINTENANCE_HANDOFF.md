@@ -93,6 +93,14 @@ git status --short
 
 九幽标准链路为：账号池 `account_id` -> 渠道 SDK 登录 -> `player/login` -> WSS -> `209501/209502/209503`。命令行不接收明文账号、密码、Token 或 `app_pst`。验证码、防刷或 `110403` 等结果必须停止重复登录。
 
+### 3.4 跨服账号池与当前 MuMu 登录 JSON
+
+- 账号池统一保存普通跨服账号和评级账号；`ratingAccount=true` 只标识该账号用于游戏评级采集，不另建第二份账号数据。
+- 管理页只显示脱敏状态：登录 JSON 可用、风控拦截、登录 JSON 不可用或待获取；不得展示 Token、密码、登录 JSON 内容或完整材料路径。
+- `lastVerifiedAt` 是最后一次成功获取/验证登录 JSON 的时间，`lastCollectedAt` 是最后一次成功跨服数据采集时间，`lastError` 是最近一次脱敏失败原因。
+- “当前 MuMu 获取 JSON”只在本机 `127.0.0.1` 管理页可用。它复用 `collect_cross_region.py --capture-login-only`：读取当前已登录 MuMu、完成 `player/login` 校验、检查角色服段属于所选跨服后写入新的私密登录材料；不会继续抓取跨服榜或成员数据。
+- “重新获取 JSON”使用私密账号池中的既有凭据；出现 `110403`、验证码或风控时停止重复点击，等冷却或人工处理后再尝试。使用已有 JSON 采集跨服、以及评级账号的重新采集评级，均在账号池同一行启动并轮询任务状态。
+
 ## 4. 数据规则
 
 ### 4.1 数据库
@@ -148,6 +156,7 @@ Python 测试按文件执行，例如：
 python runtime\scripts\test_collect_jiuyou_admin_groups.py
 python runtime\scripts\test_direct_holyland_union_list_ws.py
 python runtime\scripts\test_collect_jiuyou_union_power.py
+python runtime\scripts\test_collect_cross_region.py
 ```
 
 浏览器至少验收 `1440x1100` 与 `390x844`，覆盖游客、普通用户、会员、管理员，以及加载、空态、错误、重试和会话过期状态。真实采集只做单账号窄范围验证。

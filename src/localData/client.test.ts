@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   collectExistingLoginCrossAccount,
+  captureMumuLoginMaterialCrossAccount,
   clearLocalDataRequestCache,
   fetchAdminDailyUpdateStatus,
   fetchAdminCrossRegionOptions,
@@ -423,6 +424,27 @@ describe('local data client', () => {
     expect(requests).toEqual([
       '/local-admin/cross-accounts/rating-408/rating-collection',
     ])
+  })
+
+  it('captures only the current MuMu login JSON for one account', async () => {
+    const requests: Array<{ url: string; method?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+      })
+      return new Response(JSON.stringify({ jobId: 'mumu-job', status: 'running' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await captureMumuLoginMaterialCrossAccount('cross-408')
+
+    expect(requests).toEqual([{
+      url: '/local-admin/cross-accounts/cross-408/mumu-login-material',
+      method: 'POST',
+    }])
   })
 
   it('requests all owned cross regions when the distribution page disables pagination', async () => {

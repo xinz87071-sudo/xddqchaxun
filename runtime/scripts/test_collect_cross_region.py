@@ -13,6 +13,7 @@ from collect_cross_region import (
     apply_capture_progress,
     build_cross_top_command,
     collect,
+    capture_login_material_only,
     collect_existing_login_material,
     decode_process_output,
     parse_capture_progress_line,
@@ -185,6 +186,43 @@ class CollectCrossRegionTests(unittest.TestCase):
             self.assertEqual(saved[-1]['tokenStatus'], 'error')
             self.assertEqual(saved[-1]['loginMaterialPath'], str(login_path))
             self.assertEqual(saved[-1]['token'], 'fresh-token')
+
+    def test_capture_login_material_only_saves_verified_mumu_json_without_starting_cross_top(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            login_path = root / 'current-mumu.secrets.json'
+            login_path.write_text(json.dumps({
+                'results': [{'parsed': {'ret': 0, 'token': 'fresh-token'}}],
+            }), encoding='utf-8')
+            account = {
+                'id': 'cross-408',
+                'regionId': 408,
+                'serverStart': 311185,
+                'serverEnd': 311216,
+                'createdAt': '2026-07-25T00:00:00Z',
+            }
+            saved = []
+            capture_stdout = json.dumps({
+                'ok': True,
+                'loginMaterialPath': str(login_path),
+                'playerId': 3111907704,
+            }, ensure_ascii=False).encode('utf-8')
+
+            with (
+                patch('collect_cross_region.load_accounts', return_value=[account]),
+                patch('collect_cross_region.save_account', side_effect=lambda updated: saved.append(dict(updated))),
+                patch('collect_cross_region.write_job'),
+                patch('collect_cross_region.run_capture_command', return_value=subprocess.CompletedProcess([], 0, stdout=capture_stdout, stderr=b'')),
+                patch('collect_cross_region.run_command') as cross_top,
+            ):
+                job = capture_login_material_only('cross-408', 'job-mumu-only')
+
+            cross_top.assert_not_called()
+            self.assertEqual(job['status'], 'success')
+            self.assertEqual(job['message'], '当前 MuMu 登录 JSON 已保存')
+            self.assertEqual(saved[-1]['tokenStatus'], 'valid')
+            self.assertEqual(saved[-1]['loginMaterialPath'], str(login_path))
+            self.assertIsNone(saved[-1].get('lastCollectedAt'))
 
     def test_collect_existing_login_material_skips_mumu_capture(self):
         with tempfile.TemporaryDirectory() as tmp:

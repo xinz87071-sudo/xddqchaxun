@@ -164,8 +164,9 @@ export async function fetchAllianceMemberships(query = '', regionId?: number) {
 export async function renewAllianceMembership(input: {
   regionId: number
   unionId: string
-  kind: 'week' | 'month' | 'custom'
+  kind: 'week' | 'month' | 'custom' | 'custom-days'
   months?: number
+  days?: number
 }) {
   const { data } = await api.post<{ ok: boolean; expiresAt: string }>('/admin/memberships/renew', input)
   return data

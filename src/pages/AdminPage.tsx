@@ -14,8 +14,6 @@ import { fetchAdminSiteStats } from '../api/endpoints'
 import type { AdminSiteStats } from '../api/types'
 import {
   fetchAdminDailyUpdateStatus,
-  fetchCollectionJob,
-  fetchCrossAccounts,
   fetchRatingUpdateJob,
   fetchFullMemberUpdateJob,
   fetchFullUnionUpdateJob,
@@ -23,7 +21,6 @@ import {
   startMonthlyRatingUpdate,
   startFullMemberUpdate,
   startFullUnionUpdate,
-  startRatingAccountCollection,
 } from '../localData/client'
 import { sortByCrossRegionId } from '../localData/sort'
 import type {
@@ -34,8 +31,6 @@ import type {
   FullUnionUpdateJob,
   RatingUpdateJob,
   RatingUpdateMode,
-  CollectionJob,
-  SafeCrossAccount,
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
 
@@ -43,16 +38,11 @@ export function AdminPage() {
   const { user, loading } = useAuth()
   const [activeSection, setActiveSection] = useState<AdminSectionId>('admin-overview')
   const [coverage, setCoverage] = useState<CrossCoverage | null>(null)
-  const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
   const [dailyUpdateStatus, setDailyUpdateStatus] = useState<AdminDailyUpdateStatus | null>(null)
   const [siteStats, setSiteStats] = useState<AdminSiteStats | null>(null)
   const [activeRatingJobId, setActiveRatingJobId] = useState<string | null>(null)
   const [activeRatingMode, setActiveRatingMode] = useState<RatingUpdateMode | null>(null)
   const [ratingJob, setRatingJob] = useState<RatingUpdateJob | null>(null)
-  const [activeRatingAccountId, setActiveRatingAccountId] = useState<string | null>(null)
-  const [ratingAccountJob, setRatingAccountJob] = useState<CollectionJob | null>(null)
-  const [ratingAccountQuery, setRatingAccountQuery] = useState('')
-  const [ratingAccountStatus, setRatingAccountStatus] = useState<'all' | 'pending' | 'ready' | 'review'>('all')
   const [activeFullUnionJobId, setActiveFullUnionJobId] = useState<string | null>(null)
   const [activeFullUnionMode, setActiveFullUnionMode] = useState<BulkUpdateMode | null>(null)
   const [fullUnionJob, setFullUnionJob] = useState<FullUnionUpdateJob | null>(null)
@@ -65,12 +55,7 @@ export function AdminPage() {
   const isAdmin = user?.role === 'admin'
 
   const refreshCollectionData = useCallback(async () => {
-    const [coverageData, accountRows] = await Promise.all([
-      fetchLocalCrossCoverage(),
-      fetchCrossAccounts(),
-    ])
-    setCoverage(coverageData)
-    setAccounts(accountRows)
+    setCoverage(await fetchLocalCrossCoverage())
   }, [])
 
   const refreshDailyUpdateStatus = useCallback(async () => {
@@ -137,38 +122,6 @@ export function AdminPage() {
       window.clearInterval(timer)
     }
   }, [activeRatingJobId, refreshCollectionData])
-
-  useEffect(() => {
-    if (!activeRatingAccountId || !ratingAccountJob) return
-    const jobId = ratingAccountJob.id
-    let cancelled = false
-    const poll = async () => {
-      try {
-        const job = await fetchCollectionJob(jobId)
-        if (cancelled) return
-        setRatingAccountJob(job)
-        if (job.status === 'running') return
-        setActiveRatingAccountId(null)
-        if (job.status === 'success') {
-          setOk('该跨服评级已更新。')
-        } else {
-          setError('本次评级更新未完成，请待风控结束后重新采集。')
-        }
-        await refreshCollectionData()
-      } catch (e) {
-        if (!cancelled) {
-          setActiveRatingAccountId(null)
-          setError(e instanceof Error ? e.message : '读取评级更新状态失败')
-        }
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => void poll(), 2000)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [activeRatingAccountId, ratingAccountJob, refreshCollectionData])
 
   useEffect(() => {
     if (!activeFullUnionJobId) return
@@ -253,31 +206,6 @@ export function AdminPage() {
     [ratingJob, regionOrderById],
   )
 
-  const ratingAccounts = useMemo(
-    () => sortByCrossRegionId(
-      accounts.filter((account) => account.ratingAccount === true),
-      (account) => Number(account.regionId || 0),
-      (account) => regionOrderById.get(Number(account.regionId || 0)),
-    ),
-    [accounts, regionOrderById],
-  )
-
-  const visibleRatingAccounts = useMemo(() => {
-    const normalized = ratingAccountQuery.trim().toLocaleLowerCase()
-    return ratingAccounts.filter((account) => {
-      const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
-      const status = account.tokenStatus === 'valid' ? 'ready' : failed ? 'review' : 'pending'
-      return (ratingAccountStatus === 'all' || ratingAccountStatus === status)
-        && (!normalized || [
-          account.id,
-          account.label,
-          account.crossServerName,
-          account.regionId,
-          account.serverRange,
-        ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized)))
-    })
-  }, [ratingAccountQuery, ratingAccountStatus, ratingAccounts])
-
   async function onRatingUpdate(mode: RatingUpdateMode) {
     setError(null)
     setOk(null)
@@ -303,27 +231,6 @@ export function AdminPage() {
     } catch (e) {
       setActiveRatingMode(null)
       setError(e instanceof Error ? e.message : '启动成员评级更新失败')
-    }
-  }
-
-  async function onRatingAccountCollection(account: SafeCrossAccount) {
-    setError(null)
-    setOk(null)
-    try {
-      const job = await startRatingAccountCollection(account.id)
-      setActiveRatingAccountId(account.id)
-      setRatingAccountJob({
-        id: job.jobId,
-        type: 'rating-account-update',
-        accountId: account.id,
-        regionId: Number(account.regionId || 0),
-        status: 'running',
-        createdAt: new Date().toISOString(),
-        finishedAt: null,
-        message: '正在更新评级数据',
-      })
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '启动评级更新失败')
     }
   }
 
@@ -485,83 +392,7 @@ export function AdminPage() {
           <AdminStat label="已知跨服" value={formatNumber(coverage?.summary.total ?? 0)} />
           <AdminStat label="已采集" value={formatNumber(coverage?.summary.covered ?? 0)} />
           <AdminStat label="缺失" value={formatNumber(coverage?.summary.missing ?? 0)} />
-          <AdminStat label="已录账号" value={formatNumber(accounts.length)} />
         </div>
-      </section>
-
-      <section className="section">
-        <div className="toolbar">
-          <div>
-            <h2 style={{ margin: 0 }}>评级账号状态</h2>
-            <span className="hint">待审核与待复核账号由管理员确认后处理</span>
-          </div>
-          <span className="hint">匹配 {visibleRatingAccounts.length} 个</span>
-        </div>
-        <div className="admin-list-filter admin-rating-account-filter" role="search" aria-label="评级账号筛选">
-          <input
-            type="search"
-            value={ratingAccountQuery}
-            onChange={(event) => setRatingAccountQuery(event.target.value)}
-            placeholder="跨服、编号或服段"
-          />
-          <select value={ratingAccountStatus} onChange={(event) => setRatingAccountStatus(event.target.value as typeof ratingAccountStatus)} aria-label="评级账号状态">
-            <option value="all">全部状态</option>
-            <option value="pending">待审核</option>
-            <option value="ready">可用</option>
-            <option value="review">待复核</option>
-          </select>
-        </div>
-        {visibleRatingAccounts.length ? (
-          <div className="table-wrap">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th className="num">regionId</th>
-                  <th>跨服</th>
-                  <th>状态</th>
-                  <th>审核说明</th>
-                  <th>最后采集</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleRatingAccounts.map((account) => {
-                  const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
-                  const collecting = activeRatingAccountId === account.id
-                  const status = collecting
-                    ? '更新中'
-                    : failed
-                      ? '待复核'
-                      : account.tokenStatus === 'valid'
-                        ? '可用'
-                        : '待审核'
-                  const actionLabel = failed ? '重新采集' : account.tokenStatus === 'valid' ? '更新评级' : '开始采集'
-                  return (
-                    <tr key={account.id}>
-                      <td className="num">{account.regionId || '—'}</td>
-                      <td>{account.crossServerName || account.label}</td>
-                      <td>{status}</td>
-                      <td className={failed ? 'error' : 'muted'}>{failed ? '上次更新未完成，可在风控结束后重新采集。' : '—'}</td>
-                      <td>{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '—'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          disabled={Boolean(activeRatingAccountId || activeRatingJobId || activeFullUnionJobId || activeFullMemberJobId)}
-                          onClick={() => void onRatingAccountCollection(account)}
-                        >
-                          {collecting ? '更新中…' : actionLabel}
-                        </button>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="empty">{ratingAccounts.length ? '没有匹配的评级账号' : '暂未配置评级账号'}</div>
-        )}
       </section>
 
       <section className="section">

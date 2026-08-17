@@ -97,6 +97,7 @@ def apply_job_result(
     token: str = '',
     error: str = '',
     expired: bool = False,
+    collected: bool = True,
 ) -> dict[str, Any]:
     updated = dict(account)
     updated['updatedAt'] = now_iso()
@@ -107,7 +108,8 @@ def apply_job_result(
         if token:
             updated['token'] = token
         updated['lastVerifiedAt'] = now_iso()
-        updated['lastCollectedAt'] = now_iso()
+        if collected:
+            updated['lastCollectedAt'] = now_iso()
         updated['lastError'] = None
     else:
         updated['tokenStatus'] = 'expired' if expired else 'error'
@@ -595,17 +597,87 @@ def collect(account_id: str, job_id: str = '') -> dict[str, Any]:
         return job
 
 
+def capture_login_material_only(account_id: str, job_id: str = '') -> dict[str, Any]:
+    account, region_id = find_account(account_id)
+    job_id = job_id or str(uuid.uuid4())
+    job = {
+        'id': job_id,
+        'type': 'mumu-login-material',
+        'accountId': account_id,
+        'regionId': region_id,
+        'status': 'running',
+        'createdAt': now_iso(),
+        'finishedAt': None,
+        'message': '正在从当前 MuMu 获取登录 JSON',
+    }
+    write_job(job_id, job)
+    latest_account = account
+    try:
+        capture = run_capture_command(
+            [sys.executable, str(CAPTURE_SCRIPT), '--region-id', str(region_id)],
+            job_id,
+            job,
+        )
+        capture_stdout = decode_process_output(capture.stdout)
+        capture_stderr = decode_process_output(capture.stderr)
+        if capture.returncode != 0:
+            raise RuntimeError(capture_stderr.strip() or capture_stdout.strip() or '登录材料采集失败')
+        capture_result = parse_capture_result(capture_stdout)
+        login_path = pathlib.Path(str(capture_result['loginMaterialPath']))
+        captured_player_id = int(capture_result['playerId'])
+        validate_player_id_for_region(captured_player_id, account)
+        token = load_login_token(login_path)
+        latest_account = apply_job_result(
+            account,
+            ok=True,
+            login_path=str(login_path),
+            player_id=captured_player_id,
+            token=token,
+            collected=False,
+        )
+        save_account(latest_account)
+        job.update({
+            'status': 'success',
+            'finishedAt': now_iso(),
+            'message': '当前 MuMu 登录 JSON 已保存',
+            'progress': {
+                'phase': 'capture-login-json',
+                'current': 8,
+                'total': 8,
+                'percent': 100,
+                'message': '登录 JSON 已验证并保存',
+            },
+        })
+        write_job(job_id, job)
+        return job
+    except Exception as exc:
+        message = str(exc).replace('\n', ' ')[:240]
+        save_account(apply_job_result(
+            latest_account,
+            ok=False,
+            error=message,
+            expired=is_expired_error(message),
+            collected=False,
+        ))
+        job.update({'status': 'failed', 'finishedAt': now_iso(), 'message': message})
+        write_job(job_id, job)
+        return job
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Collect one cross-region account')
     parser.add_argument('--account-id', required=True)
     parser.add_argument('--job-id', default='')
     parser.add_argument('--use-existing-login', action='store_true')
+    parser.add_argument('--capture-login-only', action='store_true')
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    if args.use_existing_login:
+    if args.capture_login_only:
+        job = capture_login_material_only(args.account_id, args.job_id)
+    elif args.use_existing_login:
         job = collect_existing_login_material(args.account_id, args.job_id)
     else:
         job = collect(args.account_id, args.job_id)

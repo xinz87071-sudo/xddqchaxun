@@ -2349,6 +2349,47 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
   return jobId
 }
 
+function startMumuLoginMaterialJob(accountId: string) {
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+  if (activeCollectionAccounts.has(accountId)) {
+    throw new Error('该账号已有采集任务正在执行')
+  }
+  const jobId = randomUUID()
+  const collector = path.join(LOCAL_SCRIPTS_ROOT, 'collect_cross_region.py')
+  const child = spawn(PYTHON_COMMAND, [
+    collector,
+    '--account-id',
+    accountId,
+    '--job-id',
+    jobId,
+    '--capture-login-only',
+  ], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+    },
+  })
+  activeCollectionAccounts.set(accountId, jobId)
+  child.once('exit', () => activeCollectionAccounts.delete(accountId))
+  child.once('error', async () => {
+    activeCollectionAccounts.delete(accountId)
+    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
+      id: jobId,
+      type: 'mumu-login-material',
+      accountId,
+      status: 'failed',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      message: '无法启动当前 MuMu 登录 JSON 采集器',
+    })
+  })
+  return jobId
+}
+
 function startLoginCollectJob(accountId: string) {
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
@@ -4335,6 +4376,25 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 202, { jobId, status: 'running' })
           }
 
+          const mumuLoginMaterialMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/mumu-login-material$/)
+          if (mumuLoginMaterialMatch && req.method === 'POST') {
+            if (!isLocalJiuyouExportRequest(req)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'local_mumu_only',
+                message: '当前 MuMu 登录 JSON 只能在本机管理页获取',
+              })
+            }
+            const accountId = decodeURIComponent(mumuLoginMaterialMatch[1])
+            const accounts = await loadStoredAccounts()
+            if (!accounts.some((account) => account.id === accountId)) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            const jobId = startMumuLoginMaterialJob(accountId)
+            auditRequest(req, 'admin_cross_account_mumu_login_material_started', true, { accountId, jobId }, authUser)
+            return sendJson(res, 202, { jobId, status: 'running' })
+          }
+
           const ratingCollectMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/rating-collection$/)
           if (ratingCollectMatch && req.method === 'POST') {
             const accountId = decodeURIComponent(ratingCollectMatch[1])
@@ -4846,13 +4906,14 @@ function apiMiddleware(): HttpMiddleware {
             const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
             if (!alliance) return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到所选妖盟' })
             const kind = cleanText(input.kind)
-            if (kind !== 'week' && kind !== 'month' && kind !== 'custom') {
+            if (kind !== 'week' && kind !== 'month' && kind !== 'custom' && kind !== 'custom-days') {
               return sendJson(res, 400, { error: 'invalid_membership_duration', message: '续费时长无效' })
             }
             try {
               const result = siteAuth.renewMembership(localUser, alliance, {
                 kind,
                 months: cleanNumber(input.months) ?? undefined,
+                days: cleanNumber(input.days) ?? undefined,
               })
               return sendJson(res, 200, { ok: true, ...result })
             } catch (error) {

@@ -1,4 +1,4 @@
-export const CURRENT_APP_VERSION = '0.0.4'
+export const CURRENT_APP_VERSION = '0.0.5'
 
 export interface ReleaseNote {
   version: string
@@ -7,6 +7,16 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: '0.0.5',
+    date: '2026-08-17',
+    changes: [
+      '跨服账号池统一显示评级账号、登录 JSON 状态和采集操作。',
+      '可筛选登录 JSON 可用、采集未成功和风控拦截账号，并查看采集时间与失败原因。',
+      '支持仅从当前已登录 MuMu 获取并校验登录 JSON，不会自动启动跨服数据采集。',
+      '会员管理的自定义续期改为按天设置。',
+    ],
+  },
   {
     version: '0.0.4',
     date: '2026-08-17',

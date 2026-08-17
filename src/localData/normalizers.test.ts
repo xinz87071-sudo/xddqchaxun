@@ -429,11 +429,15 @@ describe('local data normalizers', () => {
       serverId: 311169,
       playerId: 31116927267,
       token: 'secret-token',
+      tokenStatus: 'valid',
+      loginMaterialPath: 'D:\\private\\login.secrets.json',
       createdAt: '2026-07-25T00:00:00.000Z',
     })
 
     expect(account).not.toHaveProperty('token')
+    expect(account).not.toHaveProperty('loginMaterialPath')
     expect(account.hasToken).toBe(true)
+    expect(account.hasLoginMaterial).toBe(true)
     expect(account.serverId).toBe(311169)
   })
 })

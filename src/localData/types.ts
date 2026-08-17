@@ -475,8 +475,9 @@ export interface StoredCrossAccount {
   updatedAt?: string
 }
 
-export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token'> {
+export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token' | 'loginMaterialPath'> {
   hasToken: boolean
+  hasLoginMaterial: boolean
 }
 
 export interface PrivateCrossCredential {

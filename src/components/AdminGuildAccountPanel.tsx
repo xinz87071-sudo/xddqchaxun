@@ -7,18 +7,25 @@ import {
 } from '../api/endpoints'
 import type { ManagedAllianceAdminRow } from '../api/types'
 import {
+  captureMumuLoginMaterialCrossAccount,
+  collectExistingLoginCrossAccount,
   deleteCrossAccount,
   fetchAdminCrossRegionOptions,
+  fetchCollectionJob,
   fetchCrossAccounts,
+  refreshLoginMaterialCrossAccount,
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
+  startRatingAccountCollection,
 } from '../localData/client'
+import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
 import type { AdminCrossRegionOption, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
-type AccountPoolStatusFilter = 'all' | 'ready' | 'pending' | 'review' | 'rating'
+type AccountPoolStatusFilter = 'all' | 'available' | 'unavailable' | 'risk' | 'rating'
+type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data'
 
 const EMPTY_ACCOUNT_FORM = {
   regionId: '',
@@ -45,6 +52,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [selectedRegionId, setSelectedRegionId] = useState('')
   const [accountPoolQuery, setAccountPoolQuery] = useState('')
   const [accountPoolStatus, setAccountPoolStatus] = useState<AccountPoolStatusFilter>('all')
+  const [activeAccountJob, setActiveAccountJob] = useState<{
+    accountId: string
+    jobId: string
+    action: AccountJobAction
+  } | null>(null)
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -125,6 +137,41 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }, [discoveryJobId, load, query, status])
 
+  useEffect(() => {
+    if (!activeAccountJob) return
+    const { jobId, action } = activeAccountJob
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const job = await fetchCollectionJob(jobId)
+        if (cancelled || job.status === 'running') return
+        setActiveAccountJob(null)
+        await load(query, status)
+        if (job.status === 'success') {
+          const label = action === 'mumu-login'
+            ? '当前 MuMu 登录 JSON 已获取'
+            : action === 'refresh-login'
+              ? '登录 JSON 已重新获取'
+              : '账号数据采集已完成'
+          setMessage(label)
+        } else {
+          setError(job.message || '账号采集失败，请查看失败原因后重试')
+        }
+      } catch (reason) {
+        if (!cancelled) {
+          setActiveAccountJob(null)
+          setError(reason instanceof Error ? reason.message : '读取账号采集任务状态失败')
+        }
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeAccountJob, load, query, status])
+
   const sortedAccounts = useMemo(
     () => [...accounts].sort((left, right) => (
       Number(left.regionId || Number.MAX_SAFE_INTEGER) - Number(right.regionId || Number.MAX_SAFE_INTEGER)
@@ -136,10 +183,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const visibleAccounts = useMemo(() => {
     const normalized = accountPoolQuery.trim().toLocaleLowerCase()
     return sortedAccounts.filter((account) => {
-      const failed = account.tokenStatus === 'error' || account.tokenStatus === 'expired'
-      const accountStatus = account.tokenStatus === 'valid' ? 'ready' : failed ? 'review' : 'pending'
+      const loginState = classifyCrossAccountLoginState(account)
       return (accountPoolStatus === 'all'
-        || accountPoolStatus === accountStatus
+        || (accountPoolStatus === 'available' && loginState === 'available')
+        || (accountPoolStatus === 'unavailable' && loginState !== 'available')
+        || (accountPoolStatus === 'risk' && loginState === 'risk')
         || (accountPoolStatus === 'rating' && account.ratingAccount === true))
         && (!normalized || [
           account.id,
@@ -147,6 +195,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           account.crossServerName,
           account.regionId,
           account.serverRange,
+          account.lastError,
         ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized)))
     })
   }, [accountPoolQuery, accountPoolStatus, sortedAccounts])
@@ -264,6 +313,33 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       setMessage('账号已从运行账号池和私密账号表移除')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '移除账号失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction) {
+    setBusyKey(`collect:${account.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = action === 'mumu-login'
+        ? await captureMumuLoginMaterialCrossAccount(account.id)
+        : action === 'refresh-login'
+          ? await refreshLoginMaterialCrossAccount(account.id)
+          : account.ratingAccount
+            ? await startRatingAccountCollection(account.id)
+            : await collectExistingLoginCrossAccount(account.id)
+      setActiveAccountJob({ accountId: account.id, jobId: result.jobId, action })
+      setMessage(action === 'mumu-login'
+        ? '正在从当前 MuMu 获取登录 JSON…'
+        : action === 'refresh-login'
+          ? '正在重新获取登录 JSON…'
+          : account.ratingAccount
+            ? '正在重新采集游戏评级…'
+            : '正在使用现有登录 JSON 采集跨服…')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '启动账号采集失败')
     } finally {
       setBusyKey('')
     }
@@ -398,28 +474,48 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
             />
             <select value={accountPoolStatus} onChange={(event) => setAccountPoolStatus(event.target.value as AccountPoolStatusFilter)} aria-label="账号状态">
               <option value="all">全部状态</option>
-              <option value="pending">待审核</option>
-              <option value="ready">可用</option>
-              <option value="review">待复核</option>
-              <option value="rating">已配置评级</option>
+              <option value="available">采集成功（登录 JSON 可用）</option>
+              <option value="unavailable">采集未成功（登录 JSON 不可用）</option>
+              <option value="risk">风控拦截</option>
+              <option value="rating">评级账号</option>
             </select>
           </div>
 
           <div className="admin-managed-list admin-account-list">
-            {visibleAccounts.map((account) => (
-              <div className="admin-managed-row" key={account.id}>
-                <span>
-                  <strong>{account.crossServerName || account.label}</strong>
-                  <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
-                  <small>采集编号：<code>{account.id}</code></small>
-                </span>
-                <span className="admin-managed-actions">
-                  <em>{account.tokenStatus === 'valid' ? '可用' : account.tokenStatus === 'error' ? '待复核' : '待审核'}</em>
-                  <small>{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
-                  <button type="button" className="btn btn-danger btn-sm" disabled={busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
-                </span>
-              </div>
-            ))}
+            {visibleAccounts.map((account) => {
+              const loginState = classifyCrossAccountLoginState(account)
+              const collecting = activeAccountJob?.accountId === account.id
+              const canUseLoginMaterial = loginState === 'available'
+              return (
+                <div className={`admin-managed-row admin-account-row is-${loginState}`} key={account.id}>
+                  <span>
+                    <strong>{account.crossServerName || account.label}</strong>
+                    <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
+                    <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}</small>
+                    <small>登录 JSON 采集：{account.lastVerifiedAt ? formatDate(account.lastVerifiedAt, true) : '尚未获取'}</small>
+                    <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
+                    {account.lastError ? <small className="admin-account-error">最近采集失败原因：{account.lastError}</small> : null}
+                  </span>
+                  <span className="admin-managed-actions">
+                    <em className={`admin-cross-account-status is-${loginState}`}>{crossAccountLoginStateLabel(loginState)}</em>
+                    <div className="admin-account-actions">
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'mumu-login')}>
+                        {collecting && activeAccountJob?.action === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'refresh-login')}>
+                        {collecting && activeAccountJob?.action === 'refresh-login' ? '重取中…' : '重新获取 JSON'}
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || Boolean(activeAccountJob) || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
+                        {collecting && activeAccountJob?.action === 'collect-data'
+                          ? '采集中…'
+                          : account.ratingAccount ? '重新采集评级' : '使用 JSON 采集跨服'}
+                      </button>
+                      <button type="button" className="btn btn-danger btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
+                    </div>
+                  </span>
+                </div>
+              )
+            })}
             {!visibleAccounts.length && <div className="empty">没有匹配的跨服账号</div>}
           </div>
       </div>}

@@ -403,6 +403,14 @@ export async function refreshLoginMaterialCrossAccount(id: string) {
   )
 }
 
+/** 仅从当前已登录的 MuMu 获取并校验登录 JSON，不启动跨服数据采集。 */
+export async function captureMumuLoginMaterialCrossAccount(id: string) {
+  return fetchJson<{ jobId: string; status: 'running' }>(
+    `/local-admin/cross-accounts/${encodeURIComponent(id)}/mumu-login-material`,
+    { method: 'POST' },
+  )
+}
+
 export async function loginCollectCrossRegion(input: LoginCollectInput) {
   return fetchJson<{
     jobId: string

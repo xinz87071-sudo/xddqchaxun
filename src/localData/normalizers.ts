@@ -545,9 +545,10 @@ function normalizeCrossSnapshots(
 }
 
 export function sanitizeCrossAccount(account: StoredCrossAccount): SafeCrossAccount {
-  const { token, ...safe } = account
+  const { token, loginMaterialPath, ...safe } = account
   return {
     ...safe,
     hasToken: Boolean(token),
+    hasLoginMaterial: safe.tokenStatus === 'valid' && Boolean(loginMaterialPath),
   }
 }

@@ -19,4 +19,13 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('采集编号：')
     expect(source).toContain('{account.id}')
   })
+
+  it('keeps rating accounts and all login-material states in the shared account pool', () => {
+    expect(source).toContain('当前 MuMu 获取 JSON')
+    expect(source).toContain('登录 JSON 采集')
+    expect(source).toContain('最近采集失败原因')
+    expect(source).toContain('评级账号')
+    expect(source).toContain('登录 JSON 可用')
+    expect(source).toContain('登录 JSON 不可用')
+  })
 })

@@ -8,7 +8,7 @@ export function AdminMembershipPanel() {
   const [query, setQuery] = useState('')
   const [rows, setRows] = useState<AllianceMembershipRow[]>([])
   const [selected, setSelected] = useState<AllianceMembershipRow | null>(null)
-  const [months, setMonths] = useState(3)
+  const [days, setDays] = useState(30)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
@@ -33,7 +33,7 @@ export function AdminMembershipPanel() {
     await load()
   }
 
-  async function renew(kind: 'week' | 'month' | 'custom') {
+  async function renew(kind: 'week' | 'month' | 'custom-days') {
     if (!selected) return
     setBusy(true)
     setError(null)
@@ -43,7 +43,7 @@ export function AdminMembershipPanel() {
         regionId: selected.regionId,
         unionId: selected.unionId,
         kind,
-        ...(kind === 'custom' ? { months } : {}),
+        ...(kind === 'custom-days' ? { days } : {}),
       })
       const updated = { ...selected, active: true, expiresAt: result.expiresAt }
       setSelected(updated)
@@ -112,10 +112,10 @@ export function AdminMembershipPanel() {
                 <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => void renew('week')}>续一周</button>
                 <button className="btn" type="button" disabled={busy} onClick={() => void renew('month')}>续一个月</button>
                 <label>
-                  <span>自定义月数</span>
-                  <input type="number" min={1} max={120} value={months} onChange={(event) => setMonths(Number(event.target.value))} />
+                  <span>自定义天数</span>
+                  <input type="number" min={1} max={3650} value={days} onChange={(event) => setDays(Number(event.target.value))} />
                 </label>
-                <button className="btn" type="button" disabled={busy || months < 1 || months > 120} onClick={() => void renew('custom')}>按月续费</button>
+                <button className="btn" type="button" disabled={busy || days < 1 || days > 3650} onClick={() => void renew('custom-days')}>按天续费</button>
               </div>
             </>
           ) : <div className="empty">从左侧选择妖盟</div>}

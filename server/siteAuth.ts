@@ -1949,7 +1949,7 @@ export class SiteAuthService {
   renewMembership(
     admin: SiteUser,
     alliance: SiteAllianceIdentity,
-    duration: { kind: 'week' | 'month' | 'custom'; months?: number },
+    duration: { kind: 'week' | 'month' | 'custom' | 'custom-days'; months?: number; days?: number },
   ) {
     if (admin.role !== 'admin') throw new SiteAuthError('admin_required', 403, '需要管理员权限')
     const current = this.authDb.prepare(`
@@ -1959,6 +1959,12 @@ export class SiteAuthService {
     const base = currentDate.getTime() > Date.now() ? currentDate : new Date()
     if (duration.kind === 'week') {
       base.setUTCDate(base.getUTCDate() + 7)
+    } else if (duration.kind === 'custom-days') {
+      const days = Number(duration.days)
+      if (!Number.isInteger(days) || days < 1 || days > 3650) {
+        throw new SiteAuthError('invalid_membership_duration', 400, '自定义天数须为 1-3650 的整数')
+      }
+      base.setUTCDate(base.getUTCDate() + days)
     } else {
       const months = duration.kind === 'month' ? 1 : Number(duration.months)
       if (!Number.isInteger(months) || months < 1 || months > 120) {
