@@ -2,10 +2,12 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { normalizeManualGuildRating, type ManualGuildRating } from './guildManualRatings.ts'
 
 export type SiteRole = 'admin' | 'member' | 'user'
 
 const MAX_ALLIANCE_TAG_BATCH = 5_000
+const MAX_MANUAL_GUILD_RATING_BATCH = 100
 
 export interface SiteAllianceIdentity {
   allianceId: number
@@ -22,6 +24,11 @@ export interface SiteAllianceTag {
   tagName: string
   tagColor: string
   updatedAt: string
+}
+
+export interface ManualGuildRatingAssignment {
+  playerId: string
+  rating: ManualGuildRating
 }
 
 export type ManagedAllianceStatus = 'active' | 'excluded'
@@ -468,6 +475,15 @@ export class SiteAuthService {
         primary key (region_id, union_id)
       );
       create index if not exists idx_site_alliance_tags_name on site_alliance_tags(tag_name);
+      create table if not exists site_guild_manual_member_ratings (
+        region_id integer not null,
+        union_id text not null,
+        player_id text not null,
+        rating integer not null check (rating between 0 and 4),
+        updated_at text not null,
+        updated_by integer references site_users(id),
+        primary key (region_id, union_id, player_id)
+      );
       create table if not exists site_daily_metrics (
         day text primary key,
         page_views integer not null default 0,
@@ -1618,6 +1634,89 @@ export class SiteAuthService {
         updatedAt: row.updated_at,
       } satisfies SiteAllianceTag,
     ]))
+  }
+
+  guildManualRatingMap(regionId: number, unionIdValue: unknown) {
+    const unionId = this.normalizeManualGuildRatingScope(regionId, unionIdValue)
+    const rows = this.authDb.prepare(`
+      select player_id, rating
+      from site_guild_manual_member_ratings
+      where region_id = ? and union_id = ?
+      order by player_id
+    `).all(regionId, unionId) as Array<{ player_id: string; rating: number }>
+    return new Map(rows.map((row) => [row.player_id, row.rating as ManualGuildRating]))
+  }
+
+  setGuildManualRatings(
+    admin: SiteUser,
+    regionId: number,
+    unionIdValue: unknown,
+    assignments: Array<{ playerId: unknown; rating: unknown }>,
+  ) {
+    this.assertAdmin(admin)
+    const unionId = this.normalizeManualGuildRatingScope(regionId, unionIdValue)
+    if (!Array.isArray(assignments) || assignments.length === 0 || assignments.length > MAX_MANUAL_GUILD_RATING_BATCH) {
+      throw new SiteAuthError('invalid_manual_rating_batch', 400, '人工评级成员数量无效')
+    }
+    const targets = new Map<string, ManualGuildRating>()
+    for (const assignment of assignments) {
+      const playerId = cleanText(assignment?.playerId)
+      const rating = normalizeManualGuildRating(assignment?.rating)
+      if (!/^\d{1,20}$/.test(playerId) || rating == null) {
+        throw new SiteAuthError('invalid_manual_rating', 400, '人工评级参数无效')
+      }
+      targets.set(playerId, rating)
+    }
+    if (targets.size === 0) {
+      throw new SiteAuthError('invalid_manual_rating_batch', 400, '人工评级成员数量无效')
+    }
+
+    const existingStatement = this.authDb.prepare(`
+      select rating from site_guild_manual_member_ratings
+      where region_id = ? and union_id = ? and player_id = ?
+    `)
+    const upsertStatement = this.authDb.prepare(`
+      insert into site_guild_manual_member_ratings (
+        region_id, union_id, player_id, rating, updated_at, updated_by
+      ) values (?, ?, ?, ?, ?, ?)
+      on conflict(region_id, union_id, player_id) do update set
+        rating = excluded.rating,
+        updated_at = excluded.updated_at,
+        updated_by = excluded.updated_by
+    `)
+    const updatedAt = nowIso()
+    let changed = 0
+    let unchanged = 0
+    this.authDb.exec('begin immediate')
+    try {
+      for (const [playerId, rating] of targets) {
+        const existing = existingStatement.get(regionId, unionId, playerId) as { rating: number } | undefined
+        if (existing?.rating === rating) {
+          unchanged += 1
+          continue
+        }
+        upsertStatement.run(regionId, unionId, playerId, rating, updatedAt, admin.id)
+        changed += 1
+      }
+      this.authDb.exec('commit')
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+    return {
+      matched: targets.size,
+      changed,
+      unchanged,
+      assignments: this.guildManualRatingMap(regionId, unionId),
+    }
+  }
+
+  private normalizeManualGuildRatingScope(regionId: number, unionIdValue: unknown) {
+    const unionId = cleanText(unionIdValue)
+    if (!Number.isInteger(regionId) || regionId <= 0 || !/^\d{6,20}$/.test(unionId)) {
+      throw new SiteAuthError('invalid_alliance_identity', 400, '妖盟标识无效')
+    }
+    return unionId
   }
 
   managedAllianceMap() {

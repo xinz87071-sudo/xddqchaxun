@@ -73,6 +73,34 @@ function registerTestUser(service: SiteAuthService, username: string, gameRoleId
 }
 
 describe('site auth service', () => {
+  it('stores manual guild ratings in one batch without any quota validation', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const result = service.setGuildManualRatings(admin, 410, '3112702255', [
+      { playerId: '31127467764', rating: 4 },
+      { playerId: '31127467765', rating: 4 },
+    ])
+
+    expect(result).toMatchObject({ matched: 2, changed: 2, unchanged: 0 })
+    expect(service.guildManualRatingMap(410, '3112702255')).toEqual(new Map([
+      ['31127467764', 4],
+      ['31127467765', 4],
+    ]))
+  })
+
+  it('rejects non-admin and invalid manual guild ratings', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const member = registerTestUser(service, 'manual_rating_member').user
+
+    expect(() => service.setGuildManualRatings(member, 410, '3112702255', [
+      { playerId: '31127467764', rating: 2 },
+    ])).toThrowError(SiteAuthError)
+    expect(() => service.setGuildManualRatings(admin, 410, '3112702255', [
+      { playerId: '31127467764', rating: 5 },
+    ])).toThrowError(SiteAuthError)
+  })
+
   it('stores Jiuyou forum topics and replies in their published-group scope', () => {
     const service = fixture()
     const author = registerTestUser(service, 'discussion_author').user
