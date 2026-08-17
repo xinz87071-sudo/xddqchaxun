@@ -95,6 +95,30 @@ function countRate(members: Array<{ rate: number | string | null }>, rate: numbe
   return members.filter((m) => Number(m.rate ?? 0) === rate).length
 }
 
+interface GameGradeLimits {
+  supreme: number
+  peak: number
+  elite: number
+  carefree: number
+}
+
+function gameGradeLimits(union: LocalCrossTopUnion): GameGradeLimits | null {
+  const limits = new Map<number, number>()
+  for (const grade of union.gradeList || []) {
+    const rate = toNumber(grade.rate, 0)
+    const limit = toNullableNumber(grade.limit)
+    if (rate < 1 || rate > 4 || limit == null || limit < 0) continue
+    limits.set(rate, limit)
+  }
+  if (![1, 2, 3, 4].every((rate) => limits.has(rate))) return null
+  return {
+    supreme: limits.get(4) as number,
+    peak: limits.get(3) as number,
+    elite: limits.get(2) as number,
+    carefree: limits.get(1) as number,
+  }
+}
+
 export function buildLocalGuildData(
   unionOutput: LocalUnionMembersOutput,
   attrsOutput: LocalMemberAttrsOutput,
@@ -330,7 +354,13 @@ export function buildLocalCrossGuildData(
   const gradeA = ratingProjection ? ratingProjection.counts.peak : countRate(members, 3)
   const gradeB = ratingProjection ? ratingProjection.counts.elite : countRate(members, 2)
   const gradeC = ratingProjection ? ratingProjection.counts.carefree : countRate(members, 1)
-  const ratingHasQuota = options.ratingProjection?.gameRatingAvailable ?? true
+  const collectedGradeLimits = gameGradeLimits(union)
+  const usesGameRatings = options.ratingProjection?.gameRatingAvailable ?? true
+  const ratingHasQuota = usesGameRatings && collectedGradeLimits != null
+  const gradeSMax = collectedGradeLimits?.supreme ?? 0
+  const gradeAMax = collectedGradeLimits?.peak ?? 0
+  const gradeBMax = collectedGradeLimits?.elite ?? 0
+  const gradeCMax = collectedGradeLimits?.carefree ?? 0
   const serverId = toNullableNumber(union.serverId)
   const regionId = snapshot.regionId ?? 0
 
@@ -347,13 +377,13 @@ export function buildLocalCrossGuildData(
       flagship: false,
       last_update_at: latestAt,
       grade_s_num: gradeS,
-      grade_s_max: gradeS,
+      grade_s_max: gradeSMax,
       grade_a_num: gradeA,
-      grade_a_max: gradeA,
+      grade_a_max: gradeAMax,
       grade_b_num: gradeB,
-      grade_b_max: gradeB,
+      grade_b_max: gradeBMax,
       grade_c_num: gradeC,
-      grade_c_max: gradeC,
+      grade_c_max: gradeCMax,
       leaders: displayMembers.slice(0, 3).map((member, index) => ({
         player_name: member.role_name,
         power: member.latest_power,
@@ -362,10 +392,10 @@ export function buildLocalCrossGuildData(
       has_rating: displayMembers.some((member) => Number(member.rate ?? 0) > 0),
       rating_has_quota: ratingHasQuota,
       grades: {
-        S: { current: gradeS, max: gradeS },
-        A: { current: gradeA, max: gradeA },
-        B: { current: gradeB, max: gradeB },
-        C: { current: gradeC, max: gradeC },
+        S: { current: gradeS, max: gradeSMax },
+        A: { current: gradeA, max: gradeAMax },
+        B: { current: gradeB, max: gradeBMax },
+        C: { current: gradeC, max: gradeCMax },
       },
       is_own_alliance: false,
     },

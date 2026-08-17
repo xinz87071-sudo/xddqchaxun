@@ -477,6 +477,7 @@ async def query_union(session: Session, source: dict[str, Any], timeout: float) 
         "member_count": normalized.get("amount", ""),
         "leader_name": normalized.get("leaderName", ""),
         "cross": normalized.get("cross", ""),
+        "grade_list": normalized.get("gradeList") or [],
         "query_method": "union_list_exact",
         "source_alliance_id": source.get("alliance_id", ""),
         "source_alliance_name": source.get("alliance_name", ""),

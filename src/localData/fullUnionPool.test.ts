@@ -28,6 +28,32 @@ describe('full union pool adapter', () => {
     expect(snapshots[0].output.memberCount).toBe(32)
   })
 
+  it('preserves the game-collected grade limits in the full union snapshot', () => {
+    const snapshots = buildFullUnionSnapshots(index, {
+      completedAt: '2026-08-17T22:30:00+08:00',
+      results: [{
+        status: 'success',
+        union_id: '1',
+        source_region_id: 371,
+        alliance_name: '甲盟',
+        total_power_raw: '300',
+        grade_list: [
+          { rate: 4, current: 4, limit: 1 },
+          { rate: 3, current: 3, limit: 3 },
+          { rate: 2, current: 8, limit: 6 },
+          { rate: 1, current: 9, limit: 5 },
+        ],
+      }],
+    })
+
+    expect(snapshots[0].output.topUnions?.[0].gradeList).toEqual([
+      { rate: 4, current: 4, limit: 1 },
+      { rate: 3, current: 3, limit: 3 },
+      { rate: 2, current: 8, limit: 6 },
+      { rate: 1, current: 9, limit: 5 },
+    ])
+  })
+
   it('keeps stored server bounds while using reference mountain order', () => {
     const regions = mergeFullUnionRegions(index, [
       { id: 371, name: '旧名称', bid: 310001, eid: 310032, sort_order: 999 },

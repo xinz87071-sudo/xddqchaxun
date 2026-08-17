@@ -317,6 +317,80 @@ describe('local data normalizers', () => {
     })
   })
 
+  it('uses game-collected grade limits instead of current member counts', () => {
+    const detail = buildLocalCrossGuildData(
+      {
+        regionId: 408,
+        region: { id: 408, name: '金星5-泰威16' },
+        output: {
+          createdAt: '2026-08-17 22:30:00',
+          topUnions: [{
+            union_rank: 1,
+            union_name: '无极',
+            unionId: 4081,
+            union_fight_raw: '30',
+            amount: 4,
+            gradeList: [
+              { rate: 4, current: 4, limit: 1 },
+              { rate: 3, current: 3, limit: 3 },
+              { rate: 2, current: 8, limit: 6 },
+              { rate: 1, current: 9, limit: 5 },
+            ],
+          }],
+          unions: [{
+            union: { unionId: 4081, union_name: '无极' },
+            memberResults: [
+              { ok: true, member: { name: '甲', playerId: 1001, fight_raw: '58', realmsId: 123, rate: 4 } },
+              { ok: true, member: { name: '乙', playerId: 1002, fight_raw: '57', realmsId: 122, rate: 4 } },
+            ],
+          }],
+        },
+      },
+      4081,
+      {
+        ratingProjection: {
+          gameRatingAvailable: true,
+          manualRatings: new Map(),
+        },
+      },
+    )
+
+    expect(detail?.guild.grades).toEqual({
+      S: { current: 2, max: 1 },
+      A: { current: 0, max: 3 },
+      B: { current: 0, max: 6 },
+      C: { current: 0, max: 5 },
+    })
+    expect(detail?.guild.rating_has_quota).toBe(true)
+  })
+
+  it('does not fabricate grade limits from member counts when a legacy game snapshot lacks gradeList', () => {
+    const detail = buildLocalCrossGuildData(
+      {
+        regionId: 408,
+        region: { id: 408, name: '金星5-泰威16' },
+        output: {
+          createdAt: '2026-08-17 22:30:00',
+          topUnions: [{ union_rank: 1, union_name: '无极', unionId: 4081, union_fight_raw: '30', amount: 1 }],
+          unions: [{
+            union: { unionId: 4081, union_name: '无极' },
+            memberResults: [{ ok: true, member: { name: '甲', playerId: 1001, fight_raw: '58', realmsId: 123, rate: 4 } }],
+          }],
+        },
+      },
+      4081,
+      {
+        ratingProjection: {
+          gameRatingAvailable: true,
+          manualRatings: new Map(),
+        },
+      },
+    )
+
+    expect(detail?.guild.grades.S).toEqual({ current: 1, max: 0 })
+    expect(detail?.guild.rating_has_quota).toBe(false)
+  })
+
   it('projects manual ratings without introducing a quota when game ratings are unavailable', () => {
     const detail = buildLocalCrossGuildData(
       {

@@ -3,12 +3,33 @@ import asyncio
 
 from direct_cross_top_unions_ws import (
     collect_member_attrs_with_worker_pool,
+    decode_other_union,
+    decode_union_grade,
     member_attr_completion_error,
     request_member_attr_with_retries,
 )
 
 
 class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_decodes_game_grade_limit_record(self):
+        decoded = decode_union_grade(bytes([
+            0x08, 0x04,  # rate=4 (至尊)
+            0x10, 0x06,  # current=6
+            0x18, 0x01,  # limit=1
+        ]))
+
+        self.assertEqual(decoded, {'rate': 4, 'current': 6, 'limit': 1})
+
+    async def test_keeps_decoded_game_grade_limits_on_the_union_record(self):
+        decoded = decode_other_union(bytes([
+            0x2A, 0x06,  # OtherUnionData.gradeList, length=6
+            0x08, 0x04,  # rate=4
+            0x10, 0x06,  # current=6
+            0x18, 0x01,  # limit=1
+        ]))
+
+        self.assertEqual(decoded['gradeList'], [{'rate': 4, 'current': 6, 'limit': 1}])
+
     async def test_member_attr_completion_error_reports_partial_union_attrs(self):
         artifact = {
             'unions': [

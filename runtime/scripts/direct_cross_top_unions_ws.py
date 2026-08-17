@@ -122,6 +122,26 @@ def decode_union_base(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def decode_union_grade(buf: bytes) -> Dict[str, Any]:
+    """Decode one game-provided guild rating record.
+
+    `OtherUnionData.gradeList` is the authoritative game value for the rating
+    seat count.  The member list can exceed it after a member is promoted, so
+    it must never be reconstructed from the current member counts.
+    """
+    out: Dict[str, Any] = {}
+    for f in base.read_fields(buf):
+        if f.wire != 0:
+            continue
+        if f.no == 1:
+            out["rate"] = int(f.value)
+        elif f.no == 2:
+            out["current"] = int(f.value)
+        elif f.no == 3:
+            out["limit"] = int(f.value)
+    return out
+
+
 def decode_other_union(buf: bytes) -> Dict[str, Any]:
     out: Dict[str, Any] = {"gradeList": []}
     for f in base.read_fields(buf):
@@ -134,7 +154,7 @@ def decode_other_union(buf: bytes) -> Dict[str, Any]:
         elif f.no == 4 and f.wire == 2:
             out["fightValue"] = base.as_utf8(f.value)
         elif f.no == 5 and f.wire == 2:
-            out["gradeList"].append(len(f.value))
+            out["gradeList"].append(decode_union_grade(f.value))
         elif f.no == 6 and f.wire == 2:
             out["unionBuildDatas_raw_len"] = len(f.value)
         elif f.no == 7 and f.wire == 2:
@@ -177,6 +197,7 @@ def normalize_union_rank(item: Dict[str, Any], rank: int, server_map: Dict[int, 
         "amount": item.get("amount", b.get("memberNum", "")),
         "leaderName": item.get("leaderName", ""),
         "cross": b.get("cross", ""),
+        "gradeList": item.get("gradeList") or [],
         "baseData": b,
     }
 

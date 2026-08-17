@@ -1,4 +1,4 @@
-export const CURRENT_APP_VERSION = '0.0.3'
+export const CURRENT_APP_VERSION = '0.0.4'
 
 export interface ReleaseNote {
   version: string
@@ -7,6 +7,15 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: '0.0.4',
+    date: '2026-08-17',
+    changes: [
+      '游戏评级名额改为使用游戏采集的 gradeList 数据。',
+      '不再将妖盟当前评级人数误显示为游戏名额。',
+      '旧采集快照没有游戏名额时，仅展示当前人数。',
+    ],
+  },
   {
     version: '0.0.3',
     date: '2026-08-17',

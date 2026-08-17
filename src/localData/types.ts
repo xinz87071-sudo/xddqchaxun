@@ -113,6 +113,14 @@ export interface LocalCrossTopUnion {
   parent_color?: string
   queried_at?: string
   stale?: boolean
+  gradeList?: LocalGuildGrade[]
+}
+
+/** 游戏妖盟榜返回的一个评级档位，limit 是游戏系统下发的名额。 */
+export interface LocalGuildGrade {
+  rate?: number | string
+  current?: number | string
+  limit?: number | string
 }
 
 export interface FullUnionPoolResult {
@@ -132,6 +140,7 @@ export interface FullUnionPoolResult {
   parent_color?: string
   queried_at?: string
   stale?: boolean
+  grade_list?: LocalGuildGrade[]
   error?: string
 }
 

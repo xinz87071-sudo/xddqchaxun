@@ -124,6 +124,7 @@ function mapResult(result: FullUnionPoolResult, rank: number): LocalCrossTopUnio
     parent_color: asText(result.parent_color),
     queried_at: asText(result.queried_at),
     stale: result.stale === true,
+    gradeList: result.grade_list,
   }
 }
 
