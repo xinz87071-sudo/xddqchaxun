@@ -1,4 +1,4 @@
-export const CURRENT_APP_VERSION = '0.0.6'
+export const CURRENT_APP_VERSION = '0.0.7'
 
 export interface ReleaseNote {
   version: string
@@ -8,11 +8,19 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '0.0.7',
+    date: '2026-08-18',
+    changes: [
+      '账号库采集在读取九幽基础分组前失败时，明确提示登录材料或游戏 WSS 会话未完成。',
+      '本机采集并下载包与当前 MuMu 采集分别保留独立链路和失败提示。',
+    ],
+  },
+  {
     version: '0.0.6',
     date: '2026-08-18',
     changes: [
       '九幽 WSS 连接被本机或游戏服务关闭时，明确显示为网络连接失败，不再笼统显示运行异常。',
-      '当前 MuMu 登录 JSON 生成成功但 WSS 未响应时，保留停止重试策略，避免重复触发游戏会话。',
+      'WSS 登录未响应时，保留停止重试策略，避免重复触发游戏会话。',
     ],
   },
   {

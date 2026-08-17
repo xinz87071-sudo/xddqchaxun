@@ -458,6 +458,33 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(jobs[-1]['failureCode'], 'server_verification')
         self.assertNotIn('serverId', jobs[-1]['message'])
 
+    def test_failed_local_export_before_group_read_reports_account_session_failure(self):
+        jobs = []
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+
+        async def failing_collect_live(_args, _update):
+            raise RuntimeError('未预期的运行时异常')
+
+        collector.collect_live = failing_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        try:
+            exit_code = collector.main([
+                '--account-id', 'fixture-account-id',
+                '--job-id', 'fixture-account-session-job',
+                '--export-file', 'local-import.json',
+            ])
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(jobs[-1]['failureCode'], 'game_session_error')
+        self.assertEqual(
+            jobs[-1]['message'],
+            '账号库登录材料或游戏 WSS 会话未完成，采集已停止，请检查该账号和本机网络后稍后重试',
+        )
+
     def test_group_labels_are_scoped_to_each_game_type(self):
         labels = collector.build_group_labels([
             (2, 100002), (1, 100004), (2, 100001), (1, 100003),

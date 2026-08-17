@@ -1162,7 +1162,11 @@ def build_holy_args(
     return parser.parse_args(args)
 
 
-def safe_failure_details(error: BaseException) -> dict[str, str]:
+def safe_failure_details(
+    error: BaseException,
+    *,
+    before_group_read: bool = False,
+) -> dict[str, str]:
     text = holy._redact_error(error)
     lowered = text.lower()
     # asyncio/websocket connection timeouts commonly carry an empty message.
@@ -1242,6 +1246,11 @@ def safe_failure_details(error: BaseException) -> dict[str, str]:
             'code': 'local_export_write_error',
             'message': '九幽分组已读取，但本机采集包写入失败，请检查本机可用空间后重新采集',
         }
+    if before_group_read:
+        return {
+            'code': 'game_session_error',
+            'message': '账号库登录材料或游戏 WSS 会话未完成，采集已停止，请检查该账号和本机网络后稍后重试',
+        }
     return {
         'code': 'collection_runtime_error',
         'message': '九幽采集遇到运行异常，已停止继续尝试，请由管理员重新采集',
@@ -1282,7 +1291,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     created_at = now_iso()
     account_id = str(cli.account_id or '') or None
-    update = progress_writer(job_id, created_at, job_type, account_id)
+    write_progress = progress_writer(job_id, created_at, job_type, account_id)
+    group_read_started = False
+
+    def update(percent: int, message: str) -> None:
+        nonlocal group_read_started
+        if percent >= 15:
+            group_read_started = True
+        write_progress(percent, message)
+
     update(1, '九幽分组采集任务已启动')
     try:
         capture = asyncio.run(collect_live(
@@ -1385,7 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
         })
         return 0
     except Exception as error:
-        failure = safe_failure_details(error)
+        failure = safe_failure_details(error, before_group_read=not group_read_started)
         write_job(job_id, {
             'id': job_id,
             'accountId': account_id,
