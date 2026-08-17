@@ -1,4 +1,4 @@
-export const CURRENT_APP_VERSION = '0.0.2'
+export const CURRENT_APP_VERSION = '0.0.3'
 
 export interface ReleaseNote {
   version: string
@@ -7,6 +7,15 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: '0.0.3',
+    date: '2026-08-17',
+    changes: [
+      '管理员可单个或批量维护妖盟成员人工评级。',
+      '人工评级不设置人数上限，云游作为未分配状态。',
+      '游戏评级成功时优先展示，人工评级保留为备用配置。',
+    ],
+  },
   {
     version: '0.0.2',
     date: '2026-08-17',

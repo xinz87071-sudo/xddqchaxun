@@ -73,18 +73,20 @@ create table if not exists site_guild_manual_member_ratings (
 **Files:**
 - Create: `src/components/AdminGuildManualRatingControls.tsx`
 - Create: `src/components/AdminGuildManualRatingControls.test.tsx`
+- Create: `src/components/adminGuildManualRatingSelection.ts`
+- Create: `src/components/adminGuildManualRatingSelection.test.ts`
 - Modify: `src/components/MemberTable.tsx`
 - Modify: `src/components/MemberTable.test.tsx`
 - Modify: `src/pages/GuildPage.tsx`
 - Modify: `src/index.css`
 
-- [ ] 写入失败测试：筛选后选中两名成员，选择巅峰并点击“批量设置”，回调收到 `{ memberIds: ['member-a', 'member-b'], rating: 3 }`；页面没有“上限”“超额”或“当前使用”文案。
-- [ ] 运行 `npm exec vitest run src/components/AdminGuildManualRatingControls.test.tsx`，确认组件不存在而失败。
+- [ ] 写入两个失败测试：纯选择状态机在筛选后全选 `member-a/member-b` 并生成 `{ memberIds: ['member-a', 'member-b'], rating: 3 }`；静态渲染的控制组件含有“全选当前筛选结果”“批量人工评级”和“批量设置”，且不含“上限”“超额”或“当前使用”。
+- [ ] 运行 `npm exec vitest run src/components/adminGuildManualRatingSelection.test.ts src/components/AdminGuildManualRatingControls.test.tsx`，确认因模块尚不存在而失败。项目没有浏览器交互测试库，因此选择状态机必须作为独立纯函数测试。
 - [ ] 实现带复选框、当前筛选结果全选、取消选择、原生评级下拉框和批量设置按钮的控制组件。保存时设置 `aria-busy` 并锁定筛选、选择和提交控件。
 - [ ] 扩展成员表：管理员有单行人工评级下拉框，复选框点击不触发行点击详情；非管理员没有任何人工编辑控件。
 - [ ] 在 `GuildPage` 接口成功后更新人工映射并清空选择；游戏评级生效时保留游戏评级列和“当前/名额”，人工模式仅显示各档当前人数；两种模式均不显示来源提示。
 - [ ] 在 `760px` 以下让工具栏、下拉框和按钮单列排版，成员表维持可横向滚动。
-- [ ] 运行 `npm exec vitest run src/components/AdminGuildManualRatingControls.test.tsx src/components/MemberTable.test.tsx`，确认通过。
+- [ ] 运行 `npm exec vitest run src/components/adminGuildManualRatingSelection.test.ts src/components/AdminGuildManualRatingControls.test.tsx src/components/MemberTable.test.tsx`，确认通过。
 - [ ] 提交：`git commit -m "feat: add guild rating batch controls"`。
 
 ### Task 5: `0.0.3` 记录、同步和验收
