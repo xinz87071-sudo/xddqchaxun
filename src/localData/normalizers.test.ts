@@ -317,6 +317,37 @@ describe('local data normalizers', () => {
     })
   })
 
+  it('projects manual ratings without introducing a quota when game ratings are unavailable', () => {
+    const detail = buildLocalCrossGuildData(
+      {
+        regionId: 408,
+        region: { id: 408, name: '金星5-泰威16' },
+        output: {
+          createdAt: '2026-07-25 13:31:43',
+          topUnions: [{ union_rank: 1, union_name: '无极', unionId: 4081, union_fight_raw: '30', amount: 1 }],
+          unions: [{
+            union: { unionId: 4081, union_name: '无极' },
+            memberResults: [{
+              ok: true,
+              member: { name: '酒剑仙', playerId: 1001, fight_raw: '58', realmsId: 123, rate: 2 },
+            }],
+          }],
+        },
+      },
+      4081,
+      {
+        ratingProjection: {
+          gameRatingAvailable: false,
+          manualRatings: new Map([['1001', 4]]),
+        },
+      },
+    )
+
+    expect(detail?.members[0].rate).toBe(4)
+    expect(detail?.guild.grades).toMatchObject({ S: { current: 1 } })
+    expect(detail?.guild.rating_has_quota).toBe(false)
+  })
+
   it('hides tokens when returning stored cross-server accounts to the browser', () => {
     const account = sanitizeCrossAccount({
       id: 'a1',

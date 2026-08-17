@@ -226,6 +226,7 @@ export interface GuildDetail {
   grade_c_max: number
   leaders: Leader[]
   has_rating: boolean
+  rating_has_quota?: boolean
   grades: Record<string, GradeBucket>
   is_own_alliance: boolean
 }

@@ -15,6 +15,10 @@ import type {
   LocalCrossSnapshot,
   CrossCoverageUnionSummary,
 } from './types.ts'
+import {
+  projectGuildRatings,
+  type ManualGuildRating,
+} from '../../server/guildManualRatings.ts'
 
 function toNumber(value: unknown, fallback = 0): number {
   if (value == null || value === '') return fallback
@@ -279,6 +283,12 @@ function sumMemberRowsPower(members: Array<{ latest_power: string }>): string {
 export function buildLocalCrossGuildData(
   snapshot: LocalCrossSnapshot,
   unionId: number | string,
+  options: {
+    ratingProjection?: {
+      gameRatingAvailable: boolean
+      manualRatings: Map<string, ManualGuildRating>
+    }
+  } = {},
 ): LocalGuildData | null {
   const targetId = toStringValue(unionId)
   const bundle = (snapshot.output.unions || []).find((row) => toStringValue(row.union?.unionId) === targetId)
@@ -303,10 +313,24 @@ export function buildLocalCrossGuildData(
   const latestAt = normalizeDate(union.queried_at || snapshot.output.createdAt)
   const unionPowerText = unionPower(union)
   const totalPower = unionPowerText !== '0' || !members.length ? unionPowerText : sumMemberRowsPower(members)
-  const gradeS = countRate(members, 4)
-  const gradeA = countRate(members, 3)
-  const gradeB = countRate(members, 2)
-  const gradeC = countRate(members, 1)
+  const ratingProjection = options.ratingProjection
+    ? projectGuildRatings({
+      members: members.map((member) => ({ playerId: String(member.id), gameRate: member.rate })),
+      manualRatings: options.ratingProjection.manualRatings,
+      gameRatingAvailable: options.ratingProjection.gameRatingAvailable,
+    })
+    : null
+  const displayMembers = ratingProjection
+    ? members.map((member) => ({
+      ...member,
+      rate: ratingProjection.ratings.get(String(member.id)) ?? 0,
+    }))
+    : members
+  const gradeS = ratingProjection ? ratingProjection.counts.supreme : countRate(members, 4)
+  const gradeA = ratingProjection ? ratingProjection.counts.peak : countRate(members, 3)
+  const gradeB = ratingProjection ? ratingProjection.counts.elite : countRate(members, 2)
+  const gradeC = ratingProjection ? ratingProjection.counts.carefree : countRate(members, 1)
+  const ratingHasQuota = options.ratingProjection?.gameRatingAvailable ?? true
   const serverId = toNullableNumber(union.serverId)
   const regionId = snapshot.regionId ?? 0
 
@@ -330,12 +354,13 @@ export function buildLocalCrossGuildData(
       grade_b_max: gradeB,
       grade_c_num: gradeC,
       grade_c_max: gradeC,
-      leaders: members.slice(0, 3).map((member, index) => ({
+      leaders: displayMembers.slice(0, 3).map((member, index) => ({
         player_name: member.role_name,
         power: member.latest_power,
         player_rank: index + 1,
       })),
-      has_rating: members.some((member) => Number(member.rate ?? 0) > 0),
+      has_rating: displayMembers.some((member) => Number(member.rate ?? 0) > 0),
+      rating_has_quota: ratingHasQuota,
       grades: {
         S: { current: gradeS, max: gradeS },
         A: { current: gradeA, max: gradeA },
@@ -344,7 +369,7 @@ export function buildLocalCrossGuildData(
       },
       is_own_alliance: false,
     },
-    members,
+    members: displayMembers,
     departed: [],
     changes: { days: 0, joined: 0, left: 0 },
     history: [
