@@ -12,4 +12,11 @@ describe('responsive shell layout', () => {
     expect(css).toMatch(/\.topbar\s*\{\s*width: 100%;\s*max-width: 100%;\s*flex-wrap: wrap;/)
     expect(css).toMatch(/\.main-guild\s*\{\s*width: 100%;\s*max-width: 100%;\s*overflow-x: hidden;/)
   })
+
+  it('stacks manual guild rating controls on narrow screens without quota layout', () => {
+    expect(css).toContain('.admin-guild-rating-controls')
+    expect(css).toMatch(/\.admin-guild-rating-controls\s*\{[\s\S]*?flex-wrap: wrap;/)
+    expect(css).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.admin-guild-rating-controls\s*\{[\s\S]*?flex-direction: column;/)
+    expect(css).not.toContain('guild-rating-quota')
+  })
 })

@@ -18,7 +18,7 @@ import type {
   PowerHistoryRow,
 } from '../api/types'
 import type { ExportScope } from '../localData/exportScope'
-import type { LocalExportOption } from '../localData/types'
+import type { LocalExportOption, ManualGuildRating } from '../localData/types'
 import { MemberTable } from '../components/MemberTable'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
@@ -30,6 +30,7 @@ import {
   fetchLocalGuild,
   fetchLocalGuildMembers,
   fetchOwnedCrossGuild,
+  setCrossGuildManualRatings,
   fetchLocalCrossMemberHistory,
   fetchLocalCrossPowerHistory,
   downloadOwnedCrossExport,
@@ -80,7 +81,8 @@ export function GuildPage() {
   const [canExportMembers, setCanExportMembers] = useState(false)
   const [exportOptions, setExportOptions] = useState<LocalExportOption[]>([])
   const [ratingConfigured, setRatingConfigured] = useState(false)
-  const [ratingAccountReady, setRatingAccountReady] = useState(false)
+  const [manualRatingAssignments, setManualRatingAssignments] = useState<Record<string, ManualGuildRating>>({})
+  const [manualRatingSaving, setManualRatingSaving] = useState(false)
   const [ratingDialogOpen, setRatingDialogOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const [comparison, setComparison] = useState<{ guild: GuildDetail; members: Member[] } | null>(null)
@@ -124,7 +126,7 @@ export function GuildPage() {
         setCanExportMembers(false)
         setExportOptions([])
         setRatingConfigured(false)
-        setRatingAccountReady(false)
+        setManualRatingAssignments({})
       }
       try {
         if (isLocalCrossGuild) {
@@ -137,10 +139,10 @@ export function GuildPage() {
           setPremiumAccess(data.access?.premium !== false)
           setOwnGuild(data.access?.ownGuild === true)
           setCanConfigureRatingAccount(data.access?.canConfigureRatingAccount === true)
-          setCanExportMembers(data.access?.canExportMembers === true)
-          setExportOptions(data.access?.exportOptions || [])
-          setRatingConfigured(data.meta.ratingConfigured === true)
-          setRatingAccountReady(data.meta.ratingAccountReady === true)
+           setCanExportMembers(data.access?.canExportMembers === true)
+           setExportOptions(data.access?.exportOptions || [])
+           setRatingConfigured(data.meta.ratingConfigured === true)
+           setManualRatingAssignments(data.manualRatingManagement?.assignments || {})
           return
         }
         if (isLocalGuild) {
@@ -277,6 +279,23 @@ export function GuildPage() {
     }
   }
 
+  async function saveManualRatings(input: { memberIds: string[]; rating: ManualGuildRating }) {
+    if (!isLocalCrossGuild || !unionId || user?.role !== 'admin') return
+    setManualRatingSaving(true)
+    setError(null)
+    try {
+      const result = await setCrossGuildManualRatings(localCrossRegionId, unionId, input)
+      setManualRatingAssignments(result.assignments)
+      setReloadKey((value) => value + 1)
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : '保存人工评级失败'
+      setError(message)
+      throw reason instanceof Error ? reason : new Error(message)
+    } finally {
+      setManualRatingSaving(false)
+    }
+  }
+
   async function loadComparison(region: number, targetUnionId: string) {
     const requestId = comparisonRequestId.current + 1
     comparisonRequestId.current = requestId
@@ -307,6 +326,15 @@ export function GuildPage() {
   }
 
   const grades = guild.grades || {}
+  const ratingHasQuota = guild.rating_has_quota !== false
+  const canManageManualRatings = isLocalCrossGuild && user?.role === 'admin'
+  const manualRatingEditor = canManageManualRatings
+    ? {
+      assignments: manualRatingAssignments,
+      saving: manualRatingSaving,
+      onSave: saveManualRatings,
+    }
+    : undefined
   const guildView = resolveGuildViewCapabilities({
     isLocalCrossGuild,
     ownGuild,
@@ -406,19 +434,17 @@ export function GuildPage() {
             </div>
           </div>
         </div>
-        {ratingConfigured && (
+        {guild.has_rating && (
           <div className="guild-overview__rating">
-            <div className="card-title">成员评级 · 当前 / 名额</div>
+            <div className="card-title">{ratingHasQuota ? '成员评级 · 当前 / 名额' : '成员评级'}</div>
             <div className={`guild-grade-list ${premiumAccess ? '' : 'premium-redacted'}`}>
               {!premiumAccess ? (
                 <span>会员可见</span>
-              ) : !ratingAccountReady ? (
-                <span className="guild-rating-status">评级账号已提交，等待管理员审核</span>
               ) : <>
-                <span>至尊 <b>{grades.S?.current ?? guild.grade_s_num}/{grades.S?.max ?? guild.grade_s_max}</b></span>
-                <span>巅峰 <b>{grades.A?.current ?? guild.grade_a_num}/{grades.A?.max ?? guild.grade_a_max}</b></span>
-                <span>精锐 <b>{grades.B?.current ?? guild.grade_b_num}/{grades.B?.max ?? guild.grade_b_max}</b></span>
-                <span>逍遥 <b>{grades.C?.current ?? guild.grade_c_num}/{grades.C?.max ?? guild.grade_c_max}</b></span>
+                <span>至尊 <b>{grades.S?.current ?? guild.grade_s_num}{ratingHasQuota ? `/${grades.S?.max ?? guild.grade_s_max}` : ''}</b></span>
+                <span>巅峰 <b>{grades.A?.current ?? guild.grade_a_num}{ratingHasQuota ? `/${grades.A?.max ?? guild.grade_a_max}` : ''}</b></span>
+                <span>精锐 <b>{grades.B?.current ?? guild.grade_b_num}{ratingHasQuota ? `/${grades.B?.max ?? guild.grade_b_max}` : ''}</b></span>
+                <span>逍遥 <b>{grades.C?.current ?? guild.grade_c_num}{ratingHasQuota ? `/${grades.C?.max ?? guild.grade_c_max}` : ''}</b></span>
               </>}
             </div>
           </div>
@@ -541,7 +567,12 @@ export function GuildPage() {
         </div>
         <div className="guild-members-panel">
           {tab === 'active' ? (
-          <MemberTable members={members} onSelect={setSelected} showRating={ratingConfigured} />
+          <MemberTable
+            members={members}
+            onSelect={setSelected}
+            showRating={guild.has_rating}
+            manualRatingEditor={manualRatingEditor}
+          />
         ) : (
           <div className="table-wrap">
             <table className="data">
@@ -586,7 +617,7 @@ export function GuildPage() {
             history={memberHist}
             loading={memberHistLoading}
             days={memberHistoryDays}
-            showRating={ratingConfigured}
+            showRating={guild.has_rating}
             onDaysChange={setMemberHistoryDays}
             onClose={closeMemberDetails}
           />
@@ -599,10 +630,9 @@ export function GuildPage() {
           unionId={unionId || ''}
           regionName={guild.region_name}
           onClose={() => setRatingDialogOpen(false)}
-          onConfigured={(ready) => {
+          onConfigured={() => {
             setRatingConfigured(true)
-            setRatingAccountReady(ready)
-            if (ready) setReloadKey((value) => value + 1)
+            setReloadKey((value) => value + 1)
           }}
         />
       )}

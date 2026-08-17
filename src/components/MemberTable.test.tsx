@@ -34,4 +34,23 @@ describe('MemberTable', () => {
     expect(html).not.toContain('>评级<')
     expect(html).not.toContain('>S<')
   })
+
+  it('renders administrator-only manual rating controls without quota copy', () => {
+    const html = renderToStaticMarkup(
+      <MemberTable
+        members={[member]}
+        manualRatingEditor={{
+          assignments: { '1': 3 },
+          saving: false,
+          onSave: async () => undefined,
+        }}
+      />,
+    )
+
+    expect(html).toContain('人工评级')
+    expect(html).toContain('aria-label="选择测试道友"')
+    expect(html).not.toContain('上限')
+    expect(html).not.toContain('超额')
+    expect(html).not.toContain('当前使用')
+  })
 })
