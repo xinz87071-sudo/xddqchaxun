@@ -550,6 +550,46 @@ export async function startJiuyouLocalExport(input:
   )
 }
 
+export async function startJiuyouMumuLocalExport() {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
+    '/local-admin/jiuyou/mumu-exports',
+    { method: 'POST', body: '{}' },
+  )
+}
+
+export async function downloadJiuyouMatchTable(input: {
+  eventMonth: string
+  weekIndex: number
+  zone: number
+  scope: 'zone' | JiuyouHalf
+}) {
+  const res = await fetch('/local-admin/jiuyou/match-tables', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    const message = data && typeof data === 'object' && 'message' in data
+      ? String((data as { message: unknown }).message)
+      : `导出失败（HTTP ${res.status}）`
+    throw new Error(message)
+  }
+  const file = await res.blob()
+  const objectUrl = URL.createObjectURL(file)
+  const anchor = document.createElement('a')
+  anchor.href = objectUrl
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  anchor.download = encodedFilename ? decodeURIComponent(encodedFilename) : '九幽对阵表.xlsx'
+  try {
+    anchor.click()
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
 export async function downloadJiuyouLocalExport(jobId: string) {
   const res = await fetch(`/local-admin/jiuyou/local-exports/${encodeURIComponent(jobId)}`, {
     credentials: 'include',

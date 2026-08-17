@@ -188,6 +188,14 @@ git status --short
 git log -1 --oneline
 ```
 
+每次代码更新在本机验收前必须同步运行副本。该脚本只复制公开代码和 `runtime/scripts`，会先备份本地副本中将被替换的文件，且不会覆盖 `runtime/data`、`runtime/outputs`、`runtime/secrets`、`runtime/backups` 或 `runtime/logs`：
+
+```powershell
+cd 'D:\桌面\xddqchaxun'
+npm run sync:local -- --dry-run
+npm run sync:local
+```
+
 推荐显式列出 `git add` 文件，不要把运行数据、输出和私密文件加入提交。发布必须使用已推送且工作区干净的提交。
 
 ### 7.2 候选发布

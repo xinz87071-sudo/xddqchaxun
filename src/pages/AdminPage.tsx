@@ -7,6 +7,7 @@ import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
 import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
 import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
+import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
 import { AdminUserPanel } from '../components/AdminUserPanel'
 import { fetchAdminSiteStats } from '../api/endpoints'
@@ -473,6 +474,9 @@ export function AdminPage() {
 
       {activeSection === 'admin-jiuyou' && (
         <AdminJiuyouPanel />
+      )}
+      {activeSection === 'admin-release-notes' && (
+        <AdminReleaseNotesPanel />
       )}
 
       {activeSection === 'admin-collection' && <div className="admin-collection-page">

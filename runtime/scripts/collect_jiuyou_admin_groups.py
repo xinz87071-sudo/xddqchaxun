@@ -162,8 +162,31 @@ def read_json(path: pathlib.Path, fallback: Any) -> Any:
         return fallback
 
 
+SENSITIVE_JOB_KEYS = {
+    'loginmaterialpath', 'login_json', 'loginjson', 'token', 'app_pst',
+    'openid', 'password', 'uid', 'uname', 'wsaddress', 'adbserial',
+}
+
+
+def sanitize_job_payload(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep local job files useful without persisting login material metadata."""
+    def clean(item: Any) -> Any:
+        if isinstance(item, dict):
+            return {
+                str(key): clean(child)
+                for key, child in item.items()
+                if str(key).replace('_', '').lower() not in SENSITIVE_JOB_KEYS
+            }
+        if isinstance(item, list):
+            return [clean(child) for child in item]
+        return item
+
+    cleaned = clean(value)
+    return cleaned if isinstance(cleaned, dict) else {}
+
+
 def write_job(job_id: str, payload: dict[str, Any], jobs_dir: pathlib.Path = JOBS_DIR) -> None:
-    atomic_write_json(jobs_dir / f'{job_id}.json', payload)
+    atomic_write_json(jobs_dir / f'{job_id}.json', sanitize_job_payload(payload))
 
 
 def classify_game_type(game_type: int) -> dict[str, Any]:
@@ -1091,7 +1114,13 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             if not member_collection_stopped:
                 await asyncio.sleep(args.sleep)
         try:
-            capture = build_capture(base_info, groups, ranks, powers, account_id=args.account_id)
+            capture = build_capture(
+                base_info,
+                groups,
+                ranks,
+                powers,
+                account_id=str(getattr(args, 'account_id', '') or '') or None,
+            )
         except CaptureBuildError:
             raise
         except Exception as error:
@@ -1107,16 +1136,22 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
 
 
 def build_holy_args(
-    account_id: str,
+    account_id: str = '',
+    login_json: str = '',
     network_profiles_json: str = '',
     network_profile_id: str = '',
 ) -> argparse.Namespace:
     parser = holy.build_arg_parser()
+    if bool(account_id) == bool(login_json):
+        raise RuntimeError('必须且只能指定一个登录源：--account-id 或 --login-json')
     args = [
-        '--account-id', account_id,
         '--no-include-rank',
         '--no-include-members',
     ]
+    if account_id:
+        args.extend(['--account-id', account_id])
+    else:
+        args.extend(['--login-json', login_json])
     if network_profiles_json or network_profile_id:
         if not network_profiles_json or not network_profile_id:
             raise RuntimeError('分段采集缺少网络 profile 配置')
@@ -1216,9 +1251,11 @@ def safe_failure_message(error: BaseException) -> str:
     return safe_failure_details(error)['message']
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='管理员九幽分组采集')
-    parser.add_argument('--account-id', required=True)
+    login_source = parser.add_mutually_exclusive_group(required=True)
+    login_source.add_argument('--account-id', default='')
+    login_source.add_argument('--login-json', default='')
     parser.add_argument('--job-id')
     parser.add_argument('--settlement-capture-id')
     parser.add_argument('--export-file')
@@ -1229,6 +1266,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('需要 --job-id 或 --export-file')
     if cli.export_file and cli.settlement_capture_id:
         parser.error('--export-file 不能与 --settlement-capture-id 同时使用')
+    return cli
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli = parse_cli_args(argv)
     job_id = cli.job_id or str(uuid.uuid4())
     job_type = (
         'jiuyou-local-export'
@@ -1238,11 +1280,17 @@ def main(argv: list[str] | None = None) -> int:
         else 'jiuyou-group-capture'
     )
     created_at = now_iso()
-    update = progress_writer(job_id, created_at, job_type, cli.account_id)
+    account_id = str(cli.account_id or '') or None
+    update = progress_writer(job_id, created_at, job_type, account_id)
     update(1, '九幽分组采集任务已启动')
     try:
         capture = asyncio.run(collect_live(
-            build_holy_args(cli.account_id, cli.network_profiles_json, cli.network_profile_id),
+            build_holy_args(
+                str(cli.account_id or ''),
+                cli.login_json,
+                cli.network_profiles_json,
+                cli.network_profile_id,
+            ),
             update,
         ))
         if cli.export_file:
@@ -1256,7 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
             collection_summary = capture_collection_summary(capture)
             write_job(job_id, {
                 'id': job_id,
-                'accountId': cli.account_id,
+                'accountId': account_id,
                 'type': 'jiuyou-local-export',
                 'status': 'success',
                 'createdAt': created_at,
@@ -1282,7 +1330,7 @@ def main(argv: list[str] | None = None) -> int:
             suffix = f"；{'，'.join(details)}" if details else '；尚未满足完整结算条件，可稍后重试'
             write_job(job_id, {
                 'id': job_id,
-                'accountId': cli.account_id,
+                'accountId': account_id,
                 'type': 'jiuyou-settlement',
                 'status': 'success',
                 'createdAt': created_at,
@@ -1305,7 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
             suffix = f"；{'，'.join(details)}" if details else ''
             write_job(job_id, {
                 'id': job_id,
-                'accountId': cli.account_id,
+                'accountId': account_id,
                 'type': 'jiuyou-group-capture',
                 'status': 'duplicate',
                 'createdAt': created_at,
@@ -1320,7 +1368,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         write_job(job_id, {
             'id': job_id,
-            'accountId': cli.account_id,
+            'accountId': account_id,
             'type': 'jiuyou-group-capture',
             'status': 'success',
             'createdAt': created_at,
@@ -1339,7 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
         failure = safe_failure_details(error)
         write_job(job_id, {
             'id': job_id,
-            'accountId': cli.account_id,
+            'accountId': account_id,
             'type': job_type,
             'status': 'failed',
             'createdAt': created_at,

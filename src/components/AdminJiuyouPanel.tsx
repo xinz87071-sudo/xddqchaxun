@@ -4,6 +4,7 @@ import {
   confirmJiuyouCapture,
   deleteAdminJiuyouDiscussionEntry,
   downloadJiuyouLocalExport,
+  downloadJiuyouMatchTable,
   fetchAdminJiuyouDiscussionEntries,
   fetchJiuyouAccounts,
   fetchJiuyouCaptureJob,
@@ -14,6 +15,7 @@ import {
   settleJiuyouCapture,
   startJiuyouCapture,
   startJiuyouLocalExport,
+  startJiuyouMumuLocalExport,
   updateJiuyouCaptureClassification,
   updateJiuyouGroupFactions,
 } from '../localData/client'
@@ -30,7 +32,7 @@ import { formatDate, formatPower } from '../utils/format'
 import { filterAdminJiuyouCaptures, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
 
 const EMPTY_FORM = { account: '', password: '' }
-type CaptureMode = 'local_export' | 'local_chained_export' | 'local_import' | 'catalog' | 'credentials'
+type CaptureMode = 'local_export' | 'local_chained_export' | 'local_mumu_export' | 'local_import' | 'catalog' | 'credentials'
 type AccountListMode = 'all' | 'recent' | 'used'
 type LocalAccountSource = 'catalog' | 'credentials'
 const MAX_LOCAL_IMPORT_BYTES = 60 * 1024
@@ -80,6 +82,7 @@ export function AdminJiuyouPanel() {
   const [captureWeekIndex, setCaptureWeekIndex] = useState<number | null>(null)
   const [captureZone, setCaptureZone] = useState<number | null>(null)
   const [captureSettlement, setCaptureSettlement] = useState<JiuyouSettlementFilter>('all')
+  const [matchExportScope, setMatchExportScope] = useState<'zone' | JiuyouHalf>('zone')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [recentAccountIds, setRecentAccountIds] = useState<string[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
@@ -209,6 +212,13 @@ export function AdminJiuyouPanel() {
         if (localImportInputRef.current) localImportInputRef.current.value = ''
         setMessage(result.message)
         await load()
+        return
+      }
+      if (mode === 'local_mumu_export') {
+        const result = await startJiuyouMumuLocalExport()
+        setJob(null)
+        setActiveJobId(result.jobId)
+        setMessage('当前 MuMu 九幽采集已启动，完成后可下载导入包')
         return
       }
       const input = usesAccountCatalog
@@ -466,6 +476,37 @@ export function AdminJiuyouPanel() {
   const usesAccountCredentials = isLocalExportMode
     ? localAccountSource === 'credentials'
     : mode === 'credentials'
+  const matchExportHalves = useMemo(() => new Set(
+    captures
+      .filter((capture) => capture.eventMonth === selectedEventMonth
+        && capture.weekIndex === selectedWeekIndex
+        && capture.zone === captureZone)
+      .map((capture) => capture.half),
+  ), [captureZone, captures, selectedEventMonth, selectedWeekIndex])
+  const selectedMatchScopeReady = captureZone != null
+    && (matchExportScope === 'zone'
+      ? matchExportHalves.has('upper') && matchExportHalves.has('lower')
+      : matchExportHalves.has(matchExportScope))
+
+  async function exportMatchTable() {
+    if (captureZone == null) return
+    setBusyKey('match-table')
+    setError(null)
+    setMessage(null)
+    try {
+      await downloadJiuyouMatchTable({
+        eventMonth: selectedEventMonth,
+        weekIndex: selectedWeekIndex,
+        zone: captureZone,
+        scope: matchExportScope,
+      })
+      setMessage('九幽对阵表已下载')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '导出九幽对阵表失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
 
   return (
     <section className="section admin-jiuyou-panel">
@@ -527,6 +568,7 @@ export function AdminJiuyouPanel() {
           <select value={mode} onChange={(event) => setMode(event.target.value as CaptureMode)}>
             {isLocalJiuyouExportHost() && <option value="local_export">本机采集并下载包</option>}
             {isLocalJiuyouExportHost() && <option value="local_chained_export">本机分段采集</option>}
+            {isLocalJiuyouExportHost() && <option value="local_mumu_export">当前 MuMu 登录态</option>}
             <option value="local_import">导入本地采集包</option>
             {!isLocalJiuyouExportHost() && <option value="catalog">选择账号库</option>}
             {!isLocalJiuyouExportHost() && <option value="credentials">账号密码</option>}
@@ -550,6 +592,10 @@ export function AdminJiuyouPanel() {
             />
             <small>{localImportFile ? localImportFile.name : '请选择 JSON 文件'}</small>
           </label>
+        ) : mode === 'local_mumu_export' ? (
+          <p className="jiuyou-mumu-capture-note">
+            使用当前 MuMu 的登录态获取分组。请先在 MuMu 中切换到目标半区账号；页面不会读取或显示登录材料。
+          </p>
         ) : usesAccountCatalog ? (
           <>
             <label>
@@ -621,9 +667,45 @@ export function AdminJiuyouPanel() {
           disabled={Boolean(activeJobId || busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length))}
         >
           {mode === 'local_import' ? <FileUp size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
-          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : mode === 'local_chained_export' ? '开始分段采集' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
+          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : mode === 'local_mumu_export' ? '开始 MuMu 采集' : mode === 'local_chained_export' ? '开始分段采集' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
         </button>
       </form>
+
+      <section className="jiuyou-match-export" aria-labelledby="jiuyou-match-export-title">
+        <div>
+          <h3 id="jiuyou-match-export-title">导出对阵表</h3>
+          <p className="hint">
+            {captureZone == null
+              ? '先在上方筛选中选择战区'
+              : matchExportScope === 'zone'
+                ? matchExportHalves.has('upper') && matchExportHalves.has('lower')
+                  ? '将导出当前战区的上下半区'
+                  : '当前战区缺少一个半区，暂不能合并导出'
+                : matchExportHalves.has(matchExportScope)
+                  ? `将导出第 ${captureZone} 战区${halfLabel(matchExportScope)}`
+                  : `当前战区暂无${halfLabel(matchExportScope)}分组`}
+          </p>
+        </div>
+        <div className="jiuyou-match-export-actions">
+          <label>
+            <span>范围</span>
+            <select value={matchExportScope} onChange={(event) => setMatchExportScope(event.target.value as 'zone' | JiuyouHalf)}>
+              <option value="zone">整战区（上下半区）</option>
+              <option value="upper">上半区</option>
+              <option value="lower">下半区</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={!selectedMatchScopeReady || busyKey === 'match-table'}
+            onClick={() => void exportMatchTable()}
+          >
+            <Download size={15} aria-hidden="true" />
+            {busyKey === 'match-table' ? '导出中…' : '导出对阵表'}
+          </button>
+        </div>
+      </section>
 
       {accountsError && (
         <div className="jiuyou-account-error" role="alert">

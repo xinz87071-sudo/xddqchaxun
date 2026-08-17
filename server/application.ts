@@ -78,6 +78,16 @@ import {
   type JiuyouCaptureStore,
   type JiuyouHalf,
 } from './jiuyou.ts'
+import {
+  buildJiuyouMatchExportPayload,
+  jiuyouMatchExportFilename,
+  type JiuyouMatchExportRequest,
+  type JiuyouMatchExportScope,
+} from './jiuyouMatchExport.ts'
+import {
+  isLocalJiuyouMumuCaptureRequest,
+  resolveMumuLoginMaterialPath,
+} from './jiuyouMumuCapture.ts'
 import { resolveRankingAccess } from './rankingAccess.ts'
 import {
   findRegistrationServerForEntityId,
@@ -160,6 +170,8 @@ const LOCAL_REFERENCE_INDEX_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_refe
 const LOCAL_FULL_UNION_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
 const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
 const LOCAL_JIUYOU_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_jiuyou_admin_groups.py')
+const LOCAL_JIUYOU_MUMU_LOGIN_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'capture_mumu_login_material.py')
+const LOCAL_JIUYOU_MATCH_TABLE_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_jiuyou_match_table.py')
 const LOCAL_JIUYOU_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_jobs')
 const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'captures.json')
 const LOCAL_JIUYOU_EXPORTS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'exports')
@@ -377,9 +389,7 @@ async function readRequestJson(req: IncomingMessage) {
 }
 
 function isLocalJiuyouExportRequest(req: IncomingMessage) {
-  const host = String(req.headers.host || '').trim().toLowerCase()
-  return process.env.NODE_ENV !== 'production'
-    && /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/.test(host)
+  return isLocalJiuyouMumuCaptureRequest(String(req.headers.host || ''), process.env.NODE_ENV)
 }
 
 async function loadLocalGuildData() {
@@ -2058,6 +2068,132 @@ async function startJiuyouLocalExportJob(accountId: string, collectionMode: 'dir
   return jobId
 }
 
+async function startJiuyouMumuLocalExportJob() {
+  const jobId = randomUUID()
+  const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
+  const jobPath = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`)
+  const createdAt = new Date().toISOString()
+  await writeJsonAtomic(jobPath, {
+    id: jobId,
+    type: 'jiuyou-local-export',
+    source: 'mumu-current',
+    status: 'queued',
+    createdAt,
+    finishedAt: null,
+    message: '当前 MuMu 九幽采集任务等待启动',
+    progress: 0,
+  })
+  activeJiuyouJobId = jobId
+
+  const clear = () => {
+    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+  }
+  const fail = async () => {
+    clear()
+    await writeJsonAtomic(jobPath, {
+      id: jobId,
+      type: 'jiuyou-local-export',
+      source: 'mumu-current',
+      status: 'failed',
+      createdAt,
+      finishedAt: new Date().toISOString(),
+      message: '当前 MuMu 九幽采集未完成，请确认 MuMu 已登录后再试',
+      progress: 100,
+      requiresAdminAttention: true,
+    })
+  }
+
+  void (async () => {
+    try {
+      await writeJsonAtomic(jobPath, {
+        id: jobId,
+        type: 'jiuyou-local-export',
+        source: 'mumu-current',
+        status: 'running',
+        createdAt,
+        finishedAt: null,
+        message: '正在读取当前 MuMu 登录态',
+        progress: 5,
+      })
+      const result = await runPythonJson([
+        LOCAL_JIUYOU_MUMU_LOGIN_CAPTURE_SCRIPT,
+        '--region-id',
+        '0',
+      ])
+      const loginMaterialPath = resolveMumuLoginMaterialPath(result, LOCAL_SECRETS_ROOT)
+      await fs.access(loginMaterialPath)
+      await writeJsonAtomic(jobPath, {
+        id: jobId,
+        type: 'jiuyou-local-export',
+        source: 'mumu-current',
+        status: 'running',
+        createdAt,
+        finishedAt: null,
+        message: 'MuMu 登录态已就绪，正在读取九幽分组',
+        progress: 10,
+      })
+      const child = spawn(PYTHON_COMMAND, [
+        LOCAL_JIUYOU_CAPTURE_SCRIPT,
+        '--login-json',
+        loginMaterialPath,
+        '--job-id',
+        jobId,
+        '--export-file',
+        exportPath,
+      ], {
+        cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+        detached: false,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+        },
+      })
+      child.once('exit', clear)
+      child.once('error', () => { void fail() })
+    } catch {
+      await fail()
+    }
+  })()
+  return jobId
+}
+
+function parseJiuyouMatchExportRequest(input: Record<string, unknown>): JiuyouMatchExportRequest {
+  const eventMonth = cleanText(input.eventMonth)
+  const weekIndex = cleanInteger(input.weekIndex)
+  const zone = cleanInteger(input.zone)
+  const scope = cleanText(input.scope)
+  if (!/^\d{4}-\d{2}$/.test(eventMonth)
+    || weekIndex == null || weekIndex < 1 || weekIndex > 4
+    || zone == null || zone < 1
+    || (scope !== 'zone' && scope !== 'upper' && scope !== 'lower')) {
+    throw new Error('对阵表范围无效')
+  }
+  return { eventMonth, weekIndex, zone, scope: scope as JiuyouMatchExportScope }
+}
+
+async function buildJiuyouMatchExportFile(payload: unknown) {
+  const exportId = randomUUID()
+  const directory = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, '.match-table-tmp')
+  const inputPath = path.join(directory, `${exportId}.json`)
+  const outputPath = path.join(directory, `${exportId}.xlsx`)
+  try {
+    await writeJsonAtomic(inputPath, payload)
+    await runPythonCommand([
+      LOCAL_JIUYOU_MATCH_TABLE_EXPORT_SCRIPT,
+      '--input', inputPath,
+      '--output', outputPath,
+    ])
+    return await fs.readFile(outputPath)
+  } catch {
+    throw new Error('对阵表生成失败，请检查分组是否完整')
+  } finally {
+    await fs.unlink(inputPath).catch(() => undefined)
+    await fs.unlink(outputPath).catch(() => undefined)
+  }
+}
+
 async function readJiuyouLocalExportPackage(jobId: string) {
   const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
   const raw = await fs.readFile(exportPath)
@@ -3432,6 +3568,67 @@ function localDataMiddleware(): HttpMiddleware {
                 error: 'jiuyou_account_catalog_unavailable',
                 message: '九幽账号库暂不可用，请稍后重试',
               })
+            }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/mumu-exports') {
+            if (!isLocalJiuyouExportRequest(req)) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'local_export_only',
+                message: '当前 MuMu 登录态只能在本机管理页使用',
+              })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouLocalExport)) return
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              const jobId = await startJiuyouMumuLocalExportJob()
+              auditRequest(req, 'admin_jiuyou_mumu_export_started', true, { jobId }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const rawMessage = error instanceof Error ? error.message : '当前 MuMu 九幽采集启动失败'
+              const busy = rawMessage.includes('正在执行') || rawMessage.includes('稍后重试')
+              auditRequest(req, 'admin_jiuyou_mumu_export_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
+              return sendJson(res, busy ? 409 : 400, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'mumu_capture_unavailable',
+                message: busy ? rawMessage : '当前 MuMu 九幽采集暂不可用，请确认本机 MuMu 已登录后再试',
+              })
+            } finally {
+              if (reserved) jiuyouStartPending = false
+            }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/match-tables') {
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouMatchExport)) return
+            let request: JiuyouMatchExportRequest | null = null
+            try {
+              request = parseJiuyouMatchExportRequest(await readRequestJson(req))
+              const store = await loadJiuyouCaptureStore()
+              const payload = buildJiuyouMatchExportPayload(store.captures, request)
+              const body = await buildJiuyouMatchExportFile(payload)
+              auditRequest(req, 'admin_jiuyou_match_table_exported', true, {
+                eventMonth: request.eventMonth,
+                weekIndex: request.weekIndex,
+                zone: request.zone,
+                scope: request.scope,
+                halfCount: payload.halves.length,
+              }, authUser)
+              return sendXlsx(res, body, jiuyouMatchExportFilename(request))
+            } catch (error) {
+              const message = error instanceof Error && error.message.length <= 80
+                ? error.message
+                : '对阵表暂无法导出，请检查分组是否完整'
+              auditRequest(req, 'admin_jiuyou_match_table_exported', false, {
+                eventMonth: request?.eventMonth || '',
+                weekIndex: request?.weekIndex || 0,
+                zone: request?.zone || 0,
+                scope: request?.scope || '',
+                reason: 'invalid_scope_or_capture',
+              }, authUser)
+              return sendJson(res, 400, { ok: false, error: 'jiuyou_match_export_unavailable', message })
             }
           }
 

@@ -24,6 +24,38 @@ class RuntimeOutputPathTests(unittest.TestCase):
 
 
 class CollectJiuyouAdminGroupsTests(unittest.TestCase):
+    def test_login_source_requires_exactly_one_account_or_login_json(self):
+        with self.assertRaisesRegex(SystemExit, '2'):
+            collector.parse_cli_args(['--job-id', 'job-only'])
+
+        login_args = collector.parse_cli_args([
+            '--login-json', 'secrets/login_materials/current.secrets.json',
+            '--job-id', 'mumu-job',
+        ])
+        self.assertEqual(login_args.login_json, 'secrets/login_materials/current.secrets.json')
+        self.assertEqual(login_args.account_id, '')
+
+        with self.assertRaises(SystemExit):
+            collector.parse_cli_args([
+                '--account-id', 'account-a',
+                '--login-json', 'secrets/login_materials/current.secrets.json',
+                '--job-id', 'ambiguous-job',
+            ])
+
+    def test_mumu_job_summary_never_contains_login_material_path(self):
+        payload = collector.sanitize_job_payload({
+            'id': 'mumu-job',
+            'type': 'jiuyou-mumu-export',
+            'status': 'success',
+            'message': '本机 MuMu 采集完成',
+            'loginMaterialPath': 'D:/private/secrets/login_materials/current.secrets.json',
+            'progress': 100,
+        })
+        serialized = json.dumps(payload, ensure_ascii=False)
+        self.assertNotIn('loginMaterialPath', serialized)
+        self.assertNotIn('secrets/login_materials', serialized)
+        self.assertEqual(payload['status'], 'success')
+
     @staticmethod
     def _group(*, scores=None, game_type=2, group_id=100001, tier='divine', union_start=3100010001, label=None):
         values = list(scores if scores is not None else [0] * 12)
@@ -157,6 +189,36 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
 
         self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
         self.assertNotIn('accountId', json.dumps(package))
+
+    def test_cli_saves_a_normal_group_capture_after_collection(self):
+        jobs = []
+
+        async def fake_collect_live(_args, _update):
+            return self._capture(week=1, result_week=0)
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        original_save_capture = collector.save_capture
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        collector.save_capture = lambda _capture, detailed=False: (True, None, {
+            'scoreUpdateCount': 0,
+            'settledGroupCount': 0,
+            'updated': True,
+        })
+        try:
+            exit_code = collector.main([
+                '--account-id', 'normal-account',
+                '--job-id', 'normal-group-job',
+            ])
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+            collector.save_capture = original_save_capture
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(jobs[-1]['status'], 'success')
+        self.assertEqual(jobs[-1]['type'], 'jiuyou-group-capture')
 
     def test_partial_local_export_remains_downloadable_without_runtime_diagnostics(self):
         jobs = []

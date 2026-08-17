@@ -1,12 +1,13 @@
 {
   "name": "web",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && npm run build:server",
     "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/index.mjs",
+    "sync:local": "node deploy/scripts/syncLocalReplica.mjs",
     "lint": "oxlint",
     "test": "vitest",
     "preview": "vite preview",

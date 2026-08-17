@@ -2,6 +2,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleGauge,
+  ClipboardList,
   Crown,
   DatabaseZap,
   RefreshCw,
@@ -26,6 +27,7 @@ const items = [
   { id: 'admin-daily-updates', label: '更新概览', detail: '今日数据进度', icon: RefreshCw },
   { id: 'admin-collection', label: '采集任务', detail: '全量与评级更新', icon: DatabaseZap },
   { id: 'admin-jiuyou', label: '九幽管理', detail: '分组采集与审核', icon: Swords },
+  { id: 'admin-release-notes', label: '更新日志', detail: '版本与变更记录', icon: ClipboardList },
 ] as const
 
 export type AdminSectionId = typeof items[number]['id']
