@@ -34,6 +34,7 @@ import {
   fetchOwnedCrossRegions,
   saveCrossRegionCredential,
   saveCatalogCrossRegionCredential,
+  setCrossGuildManualRatings,
   startJiuyouLocalExport,
   startMonthlyRatingUpdate,
   startJiuyouCapture,
@@ -52,6 +53,35 @@ describe('local data client', () => {
   afterEach(() => {
     clearLocalDataRequestCache()
     vi.unstubAllGlobals()
+  })
+
+  it('batch-saves manual cross-guild ratings through the protected local route', async () => {
+    const requests: Array<{ url: string; method?: string; body?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? String(init.body) : undefined,
+      })
+      return new Response(JSON.stringify({
+        ok: true,
+        rating: 3,
+        matched: 2,
+        changed: 2,
+        unchanged: 0,
+        assignments: { 'member-a': 3, 'member-b': 3 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    await expect(setCrossGuildManualRatings(408, '3111907704', {
+      memberIds: ['member-a', 'member-b'],
+      rating: 3,
+    })).resolves.toMatchObject({ matched: 2, assignments: { 'member-a': 3 } })
+    expect(requests).toEqual([{
+      url: '/local-data/cross/408/union/3111907704/manual-ratings/batch',
+      method: 'POST',
+      body: JSON.stringify({ memberIds: ['member-a', 'member-b'], rating: 3 }),
+    }])
   })
 
   it('starts a local Jiuyou export using an existing account id', async () => {

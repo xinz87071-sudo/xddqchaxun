@@ -8,6 +8,8 @@ import type {
 } from '../api/types.ts'
 import type { RealmFilterKey } from '../utils/realm.ts'
 
+export type ManualGuildRating = 0 | 1 | 2 | 3 | 4
+
 export interface LocalRawMember {
   idx_in_response?: number
   name?: string
@@ -58,6 +60,9 @@ export interface LocalGuildData {
     canConfigureRatingAccount: boolean
     canExportMembers: boolean
     exportOptions: LocalExportOption[]
+  }
+  manualRatingManagement?: {
+    assignments: Record<string, ManualGuildRating>
   }
   meta: {
     source: 'local-outputs'

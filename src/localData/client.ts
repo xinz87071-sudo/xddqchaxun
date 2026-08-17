@@ -27,6 +27,7 @@ import type {
   LocalSearchScope,
   LocalStatus,
   LoginCollectInput,
+  ManualGuildRating,
   PrivateCrossCredential,
   RatingUpdateJob,
   RatingUpdateStartOptions,
@@ -267,6 +268,24 @@ export async function fetchOwnedCrossRegions(
 export async function fetchOwnedCrossGuild(regionId: number, unionId: number | string) {
   return fetchJson<LocalGuildData>(
     `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}`,
+  )
+}
+
+export async function setCrossGuildManualRatings(
+  regionId: number,
+  unionId: number | string,
+  input: { memberIds: string[]; rating: ManualGuildRating },
+) {
+  return fetchJson<{
+    ok: true
+    rating: ManualGuildRating
+    matched: number
+    changed: number
+    unchanged: number
+    assignments: Record<string, ManualGuildRating>
+  }>(
+    `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}/manual-ratings/batch`,
+    { method: 'POST', body: JSON.stringify(input) },
   )
 }
 

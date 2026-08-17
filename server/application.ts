@@ -88,6 +88,10 @@ import {
   isLocalJiuyouMumuCaptureRequest,
   resolveMumuLoginMaterialPath,
 } from './jiuyouMumuCapture.ts'
+import {
+  normalizeManualGuildRating,
+  type ManualGuildRating,
+} from './guildManualRatings.ts'
 import { resolveRankingAccess } from './rankingAccess.ts'
 import {
   findRegistrationServerForEntityId,
@@ -517,6 +521,20 @@ function protectGuildMemberIds(data: LocalGuildData): LocalGuildData {
   }
 }
 
+function manualGuildRatingAssignmentsForBrowser(
+  data: LocalGuildData,
+  assignments: Map<string, ManualGuildRating>,
+) {
+  const projected: Record<string, ManualGuildRating> = {}
+  for (const member of data.members) {
+    const rating = assignments.get(String(member.id))
+    if (rating != null) {
+      projected[publicMemberId(data.guild.region_id, data.guild.union_id, member.id)] = rating
+    }
+  }
+  return projected
+}
+
 async function resolveCrossMemberPlayerId(
   regionId: number,
   unionId: string,
@@ -728,15 +746,35 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
     ...fullSnapshot.output,
     unions,
   }
-  const guildData = buildLocalCrossGuildData({
+  const baseGuildData = buildLocalCrossGuildData({
     regionId,
     region: fullSnapshot.region,
     output,
   }, unionId)
-  if (!guildData) return null
+  if (!baseGuildData) return null
   const ratingAccount = accounts.find((account) => (
     account.regionId === regionId && account.ratingAccount === true
   ))
+  const ratingAccountReady = Boolean(
+    ratingAccount
+    && ratingAccount.ratingReviewStatus !== 'pending'
+    && (ratingAccount.token || ratingAccount.loginMaterialPath)
+    && ratingAccount.tokenStatus !== 'expired'
+    && ratingAccount.tokenStatus !== 'error'
+  )
+  const gameRatingAvailable = ratingAccountReady
+    && baseGuildData.members.some((member) => normalizeManualGuildRating(member.rate) != null)
+  const guildData = buildLocalCrossGuildData({
+    regionId,
+    region: fullSnapshot.region,
+    output,
+  }, unionId, {
+    ratingProjection: {
+      gameRatingAvailable,
+      manualRatings: siteAuth.guildManualRatingMap(regionId, unionId),
+    },
+  })
+  if (!guildData) return null
   const allianceTag = siteAuth.allianceTagMap().get(`${regionId}:${unionId}`)
   return {
     ...guildData,
@@ -748,13 +786,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
     meta: {
       ...guildData.meta,
       ratingConfigured: Boolean(ratingAccount),
-      ratingAccountReady: Boolean(
-        ratingAccount
-        && ratingAccount.ratingReviewStatus !== 'pending'
-        && (ratingAccount.token || ratingAccount.loginMaterialPath)
-        && ratingAccount.tokenStatus !== 'expired'
-        && ratingAccount.tokenStatus !== 'error'
-      ),
+      ratingAccountReady,
     },
     departed: (departedMembers.rows || []).map((row) => ({
       id: localSearchNumber(row.player_id) || 0,
@@ -3303,6 +3335,71 @@ function localDataMiddleware(): HttpMiddleware {
             return sendXlsx(res, body, `${currentGuild.name}-${scopeLabel}-成员战力-${day}.xlsx`)
           }
 
+          const manualRatingBatchMatch = pathname.match(
+            /^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/manual-ratings\/batch$/,
+          )
+          if (manualRatingBatchMatch && req.method === 'POST') {
+            const regionId = Number(manualRatingBatchMatch[1])
+            const unionId = decodeURIComponent(manualRatingBatchMatch[2])
+            if (authUser.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = await readRequestJson(req)
+            const rating = normalizeManualGuildRating(input.rating)
+            const requestedMemberIds = Array.isArray(input.memberIds) ? input.memberIds : []
+            if (rating == null || requestedMemberIds.length < 1 || requestedMemberIds.length > 100) {
+              return sendJson(res, 400, { error: 'invalid_manual_rating_batch', message: '人工评级参数无效' })
+            }
+            const rawData = await loadOwnedCrossGuild(regionId, unionId)
+            if (!rawData) {
+              return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
+            }
+            const currentMembers = new Map(rawData.members.map((member) => [
+              publicMemberId(regionId, unionId, member.id),
+              String(member.id),
+            ]))
+            const seenMemberIds = new Set<string>()
+            const assignments: Array<{ playerId: string; rating: ManualGuildRating }> = []
+            for (const value of requestedMemberIds) {
+              const memberId = typeof value === 'string' ? value : ''
+              if (!memberId || seenMemberIds.has(memberId)) {
+                return sendJson(res, 400, { error: 'invalid_manual_rating_batch', message: '人工评级成员无效' })
+              }
+              seenMemberIds.add(memberId)
+              const playerId = currentMembers.get(memberId)
+              if (!playerId) {
+                return sendJson(res, 404, { error: 'member_not_found', message: '成员不属于当前妖盟' })
+              }
+              assignments.push({ playerId, rating })
+            }
+            try {
+              const result = siteAuth.setGuildManualRatings(authUser, regionId, unionId, assignments)
+              auditRequest(req, 'admin_guild_manual_ratings_changed', true, {
+                regionId,
+                unionId,
+                rating,
+                matched: result.matched,
+                changed: result.changed,
+                unchanged: result.unchanged,
+              }, authUser)
+              return sendJson(res, 200, {
+                ok: true,
+                rating,
+                matched: result.matched,
+                changed: result.changed,
+                unchanged: result.unchanged,
+                assignments: manualGuildRatingAssignmentsForBrowser(rawData, result.assignments),
+              })
+            } catch (error) {
+              auditRequest(req, 'admin_guild_manual_ratings_changed', false, {
+                regionId,
+                unionId,
+                reason: 'write_failed',
+              }, authUser)
+              return sendAuthError(res, error)
+            }
+          }
+
           const ownedCrossGuildMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)$/)
           if (ownedCrossGuildMatch && req.method === 'GET') {
             const regionId = Number(ownedCrossGuildMatch[1])
@@ -3313,6 +3410,14 @@ function localDataMiddleware(): HttpMiddleware {
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const data = protectGuildMemberIds(rawData)
+            const manualRatingManagement = authUser.role === 'admin'
+              ? {
+                assignments: manualGuildRatingAssignmentsForBrowser(
+                  rawData,
+                  siteAuth.guildManualRatingMap(regionId, unionId),
+                ),
+              }
+              : undefined
             const ownGuild = isOwnGuild(authUser, regionId, unionId)
             const canExportMembers = canExportGuildMembers(authUser, regionId, unionId)
             const access = {
@@ -3349,6 +3454,7 @@ function localDataMiddleware(): HttpMiddleware {
               guild: { ...data.guild, is_own_alliance: ownGuild },
               supreme: ownGuild ? data.supreme : null,
               access,
+              ...(manualRatingManagement ? { manualRatingManagement } : {}),
             })
           }
 
