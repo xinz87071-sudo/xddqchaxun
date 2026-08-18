@@ -2816,10 +2816,12 @@ function localDataMiddleware(): HttpMiddleware {
 
         try {
           const cookieUser = requestSiteUser(req)
-          const miniBoundUser = pathname.startsWith('/local-data/')
-            ? siteAuth.authenticateMiniBoundUser(requestMiniBearerToken(req))
+          const miniToken = pathname.startsWith('/local-data/') ? requestMiniBearerToken(req) : null
+          const miniIdentity = miniToken ? siteAuth.authenticateMiniToken(miniToken) : null
+          const miniBoundUser = miniIdentity?.bound
+            ? siteAuth.authenticateMiniBoundUser(miniToken)
             : null
-          if (miniBoundUser && !isMiniReadOnlyLocalDataPath(pathname)) {
+          if (miniIdentity && !isMiniReadOnlyLocalDataPath(pathname)) {
             return sendJson(res, 403, {
               ok: false,
               error: 'mini_read_only',
@@ -2985,7 +2987,7 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          if (!authUser) {
+          if (!authUser && !miniIdentity) {
             return sendJson(res, 401, {
               ok: false,
               error: 'authentication_required',
