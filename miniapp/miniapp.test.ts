@@ -10,14 +10,29 @@ function read(relative: string) {
 }
 
 describe('miniapp project', () => {
-  it('declares the independent page entrypoints', () => {
-    const app = JSON.parse(read('app.json')) as { pages: string[] }
+  it('declares the independent page entrypoints and native bottom tab navigation', () => {
+    const app = JSON.parse(read('app.json')) as {
+      pages: string[]
+      tabBar?: { position?: string; list?: Array<{ pagePath: string; text: string }> }
+    }
     expect(app.pages).toEqual(expect.arrayContaining([
       'pages/index/index',
       'pages/rankings/rankings',
       'pages/binding/binding',
     ]))
     expect(fs.existsSync(path.join(root, 'project.config.json'))).toBe(true)
+    expect(app.tabBar).toMatchObject({ position: 'bottom' })
+    expect(app.tabBar?.list).toEqual([
+      { pagePath: 'pages/index/index', text: '首页' },
+      { pagePath: 'pages/rankings/rankings', text: '排行榜' },
+      { pagePath: 'pages/binding/binding', text: '绑定' },
+    ])
+  })
+
+  it('switches between tab pages through the native mini program navigation', () => {
+    const home = read('pages/index/index.js')
+    expect(home).toContain("wx.switchTab({ url: '/pages/rankings/rankings' })")
+    expect(home).toContain("wx.switchTab({ url: '/pages/binding/binding' })")
   })
 
   it('keeps secrets and browser credentials out of miniapp source', () => {
@@ -56,5 +71,6 @@ describe('miniapp project', () => {
     expect(styles).toContain('--accent: #f0b429')
     expect(styles).toContain('.surface')
     expect(styles).toContain('.button-primary')
+    expect(styles).toContain('padding: 28rpx 28rpx 48rpx')
   })
 })

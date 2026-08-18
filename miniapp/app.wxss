@@ -23,18 +23,18 @@ page {
 
 .page {
   min-height: 100vh;
-  padding: 32rpx;
+  padding: 28rpx 28rpx 48rpx;
   color: var(--fg);
-  background: linear-gradient(180deg, #101528 0%, var(--bg) 56%);
+  background: var(--bg);
 }
 
 .surface {
   margin-bottom: 24rpx;
   padding: 28rpx;
   border: 1rpx solid var(--border);
-  border-radius: 24rpx;
+  border-radius: 16rpx;
   background: var(--bg-s1);
-  box-shadow: 0 14rpx 40rpx rgba(0, 0, 0, .18);
+  box-shadow: 0 10rpx 26rpx rgba(0, 0, 0, .14);
 }
 
 .brand-name {
@@ -54,7 +54,7 @@ page {
 .title {
   margin: 0 0 12rpx;
   color: var(--fg);
-  font-size: 42rpx;
+  font-size: 40rpx;
   font-weight: 700;
   line-height: 1.2;
 }
@@ -71,7 +71,7 @@ page {
 .button-danger {
   min-height: 84rpx;
   margin-top: 20rpx;
-  border-radius: 16rpx;
+  border-radius: 12rpx;
   font-size: 28rpx;
   line-height: 84rpx;
 }

@@ -32,10 +32,10 @@ Page({
   },
 
   openRankings() {
-    wx.navigateTo({ url: '/pages/rankings/rankings' })
+    wx.switchTab({ url: '/pages/rankings/rankings' })
   },
 
   openBinding() {
-    wx.navigateTo({ url: '/pages/binding/binding' })
+    wx.switchTab({ url: '/pages/binding/binding' })
   },
 })

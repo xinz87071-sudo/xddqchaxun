@@ -11,6 +11,27 @@
     "backgroundColor": "#0c0e14",
     "backgroundTextStyle": "light"
   },
+  "tabBar": {
+    "position": "bottom",
+    "color": "#6b7490",
+    "selectedColor": "#6c8cff",
+    "backgroundColor": "#131722",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页"
+      },
+      {
+        "pagePath": "pages/rankings/rankings",
+        "text": "排行榜"
+      },
+      {
+        "pagePath": "pages/binding/binding",
+        "text": "绑定"
+      }
+    ]
+  },
   "sitemapLocation": "sitemap.json",
   "style": "v2",
   "lazyCodeLoading": "requiredComponents"
