@@ -1,0 +1,67 @@
+<view class="page profile-page">
+  <view class="page-header">
+    <view class="eyebrow">MY ACCOUNT</view>
+    <view class="title">个人中心</view>
+    <view class="subtitle">账户资料、绑定妖盟和会员状态与网站个人中心保持一致。</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="surface loading">正在读取个人信息…</view>
+  <view wx:elif="{{error}}" class="surface empty-state">
+    <view class="notice notice--error">{{error}}</view>
+    <button class="button-secondary" bindtap="load">重新读取</button>
+  </view>
+  <view wx:elif="{{user}}">
+    <view class="surface profile-panel">
+      <view class="profile-panel__heading">
+        <view>
+          <view class="profile-panel__title">账号信息</view>
+          <view class="muted">已绑定网站账号</view>
+        </view>
+        <view class="role-badge role-{{user.role}}">{{roleLabel}}</view>
+      </view>
+      <view class="profile-list">
+        <view class="profile-row"><text>用户名</text><text>{{user.username}}</text></view>
+        <view class="profile-row"><text>角色名</text><text>{{user.role_name || '—'}}</text></view>
+        <view class="profile-row"><text>角色 ID</text><text class="profile-mono">{{user.role_id || '—'}}</text></view>
+        <view class="profile-row"><text>权限</text><text>{{roleLabel}}</text></view>
+      </view>
+    </view>
+
+    <view class="surface profile-panel">
+      <view class="profile-panel__heading">
+        <view>
+          <view class="profile-panel__title">绑定妖盟</view>
+          <view class="muted">会员权限跟随网站账号同步</view>
+        </view>
+      </view>
+      <view class="profile-list">
+        <view class="profile-row"><text>山头</text><text>{{user.region_name || '—'}}</text></view>
+        <view class="profile-row"><text>妖盟</text><text>{{user.alliance_name || '—'}}</text></view>
+        <view class="profile-row"><text>会员状态</text><text class="{{user.flagship_active ? 'profile-good' : ''}}">{{user.flagship_active ? '有效' : '未开通'}}</text></view>
+        <view class="profile-row"><text>到期时间</text><text>{{expiresAtText}}</text></view>
+      </view>
+    </view>
+
+    <view class="surface profile-panel profile-mini-binding">
+      <view class="profile-panel__heading">
+        <view>
+          <view class="profile-panel__title">微信小程序</view>
+          <view class="muted">绑定关系统一在网站个人中心管理</view>
+        </view>
+        <view class="binding-state binding-state--bound">已绑定</view>
+      </view>
+      <view class="profile-list">
+        <view class="profile-row"><text>绑定时间</text><text>{{boundAtText}}</text></view>
+        <view class="profile-row"><text>换绑规则</text><text>网站解绑后冷却 7 天</text></view>
+      </view>
+      <view class="profile-tip">账号解绑、密码修改及会员管理请在网站个人中心完成。</view>
+    </view>
+  </view>
+  <view wx:else class="surface visitor-panel">
+    <view class="visitor-panel__mark">客</view>
+    <view class="visitor-panel__title">当前为微信游客</view>
+    <view class="muted">绑定网站账号后，这里会显示网页端的账号、妖盟和会员信息，并自动同步可用功能。</view>
+    <button class="button-primary visitor-panel__button" bindtap="openBinding">绑定网站账号</button>
+    <view wx:if="{{identity && identity.rebindAvailableAt}}" class="notice">当前处于换绑冷却期，可换绑时间：{{rebindAtText}}</view>
+  </view>
+</view>

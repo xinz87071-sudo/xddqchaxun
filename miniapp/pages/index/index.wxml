@@ -54,6 +54,30 @@
       </view>
       <view class="feature-arrow">→</view>
     </view>
+    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openCross" role="button">
+      <view class="feature-icon">跨</view>
+      <view class="feature-card__copy">
+        <view class="feature-title">跨服版图</view>
+        <view class="feature-desc">合区 · 妖盟 · 战力分布</view>
+      </view>
+      <view class="feature-arrow">→</view>
+    </view>
+    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openJiuyou" role="button">
+      <view class="feature-icon">幽</view>
+      <view class="feature-card__copy">
+        <view class="feature-title">九幽战场</view>
+        <view class="feature-desc">分组 · 妖力 · 晋级状态</view>
+      </view>
+      <view class="feature-arrow">→</view>
+    </view>
+    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openSearch" role="button">
+      <view class="feature-icon">搜</view>
+      <view class="feature-card__copy">
+        <view class="feature-title">全站搜索</view>
+        <view class="feature-desc">妖盟 · 道友 · 跨服瞬寻</view>
+      </view>
+      <view class="feature-arrow">→</view>
+    </view>
   </view>
 
   <view class="home-top">

@@ -66,7 +66,7 @@ git status --short
 - `src/components/`：布局、侧栏、表格、图表、管理面板、九幽讨论和筛选控件。
 - `src/localData/`：本地数据 API 客户端、类型、排序、导出和摘要转换。
 - `src/styles/`、`src/index.css`、`src/App.css`：主题、响应式布局和全局样式。
-- `miniapp/`：微信小程序独立工程，与网站共仓库但单独由微信开发者工具构建；包含游客登录、公开排行榜和网站绑定页。小程序不被 Vite 网站构建读取。
+- `miniapp/`：微信小程序独立工程，与网站共仓库但单独由微信开发者工具构建；包含游客登录、公开排行榜、跨服、九幽只读、搜索、个人中心和网站绑定页。小程序不被 Vite 网站构建读取。
 
 技术栈为 React 19、TypeScript、Vite、wouter、Axios、Recharts 和 lucide-react。前端构建产物为 `dist/`；生产环境不运行 Vite。
 
@@ -248,7 +248,7 @@ git status --short
 git log -1 --oneline
 ```
 
-小程序发布边界：提交 `miniapp/` 的源码、公开配置、测试和文档；不要提交 `miniapp/project.private.config.json`、真实 AppID 配置、AppSecret、服务器 Token 或微信开发者工具缓存。网站和小程序仍从同一提交发布，但网站由 Vite/Node 构建，小程序由微信开发者工具单独上传和审核。未完成微信后台合法域名和服务器环境变量配置前，不宣布小程序登录已上线。
+小程序发布边界：提交 `miniapp/` 的源码、公开配置、测试和文档；不要提交 `miniapp/project.private.config.json`、真实 AppID 配置、AppSecret、服务器 Token 或微信开发者工具缓存。网站和小程序仍从同一提交发布，但网站由 Vite/Node 构建，小程序由微信开发者工具单独上传和审核。未完成微信后台合法域名和服务器环境变量配置前，不宣布小程序登录已上线。小程序底栏固定为：首页、排行榜、跨服、九幽、我的；搜索和绑定是普通页面。
 
 每次代码更新在本机验收前必须同步运行副本。该脚本只复制公开代码和 `runtime/scripts`，会先备份本地副本中将被替换的文件，且不会覆盖 `runtime/data`、`runtime/outputs`、`runtime/secrets`、`runtime/backups` 或 `runtime/logs`：
 

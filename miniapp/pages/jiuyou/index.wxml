@@ -1,0 +1,79 @@
+<view class="page jiuyou-page">
+  <view class="page-header">
+    <view class="eyebrow">JIUYOU BATTLEFIELD</view>
+    <view class="title">九幽战场</view>
+    <view class="subtitle">对照网站九幽页，查看本周分组与月度积分排行。</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="surface loading">正在读取九幽分组…</view>
+  <view wx:elif="{{accessDenied}}" class="surface access-gate">
+    <view class="access-gate__mark">会</view>
+    <view class="access-gate__copy">
+      <view class="access-gate__title">九幽分组属于会员功能</view>
+      <view class="muted">绑定网站账号后，会员有效期内可同步使用网站九幽查看权限。</view>
+    </view>
+    <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
+  </view>
+  <view wx:elif="{{error}}" class="surface empty-state">
+    <view class="notice notice--error">{{error}}</view>
+    <button class="button-secondary" bindtap="load">重新读取</button>
+  </view>
+  <view wx:else>
+    <view class="surface jiuyou-overview">
+      <view wx:if="{{capture}}" class="jiuyou-overview__current">
+        <view class="jiuyou-overview__period">{{capture.eventMonth}} · 第 {{capture.weekIndex}} 周</view>
+        <view class="muted">第 {{capture.zone}} 战区 · {{capture.half === 'upper' ? '上半区' : '下半区'}} · {{capture.publishedAt}}</view>
+      </view>
+      <view wx:elif="{{navigation}}" class="muted">当前没有可展示的周分组，已保留 {{navigation.eventMonth}} 的月度积分榜。</view>
+      <view class="jiuyou-tabs">
+        <button data-view="groups" class="jiuyou-tab {{view === 'groups' ? 'jiuyou-tab--active' : ''}}" bindtap="changeView">本周分组</button>
+        <button data-view="monthly" class="jiuyou-tab {{view === 'monthly' ? 'jiuyou-tab--active' : ''}}" bindtap="changeView">月度积分榜</button>
+      </view>
+    </view>
+
+    <view wx:if="{{view === 'groups' && capture}}">
+      <view wx:for="{{capture.groups}}" wx:key="key" class="surface jiuyou-group">
+        <view class="jiuyou-group__heading">
+          <view>
+            <view class="jiuyou-group__title">{{item.label}}</view>
+            <view class="muted">{{item.tier === 'divine' ? '神威分组' : item.tier === 'peak' ? '巅峰分组' : '九幽分组'}}<text wx:if="{{item.settled}}"> · 已结算</text></view>
+          </view>
+          <view class="jiuyou-group__count">{{item.alliances.length}} 盟</view>
+        </view>
+        <view class="jiuyou-alliance-head"><text>初始</text><text>妖盟 / 盟主</text><text>妖力</text></view>
+        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="seedRank" class="jiuyou-alliance-row">
+          <view class="jiuyou-rank">{{alliance.seedRank || '—'}}</view>
+          <view class="jiuyou-alliance-main">
+            <view class="jiuyou-alliance-name">{{alliance.name}}</view>
+            <view class="muted">{{alliance.leaderName || '—'}}<text wx:if="{{alliance.factionLabel}}"> · {{alliance.factionLabel}}</text></view>
+          </view>
+          <view class="jiuyou-power">{{alliance.power || '—'}}</view>
+        </view>
+      </view>
+      <view wx:if="{{!capture.groups.length}}" class="surface empty">当前周次暂无分组数据</view>
+    </view>
+
+    <view wx:if="{{view === 'monthly'}}">
+      <view wx:for="{{monthly}}" wx:key="key" class="surface jiuyou-group">
+        <view class="jiuyou-group__heading">
+          <view>
+            <view class="jiuyou-group__title">第 {{item.zone}} 战区 · {{item.halfLabel}}</view>
+            <view class="muted">{{item.tierLabel}} · 月度积分</view>
+          </view>
+          <view class="jiuyou-group__count">{{item.alliances.length}} 盟</view>
+        </view>
+        <view class="jiuyou-alliance-head"><text>月榜</text><text>妖盟 / 盟主</text><text>积分</text></view>
+        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="monthlyRank" class="jiuyou-alliance-row">
+          <view class="jiuyou-rank">{{alliance.monthlyRank || '—'}}</view>
+          <view class="jiuyou-alliance-main">
+            <view class="jiuyou-alliance-name">{{alliance.name}}</view>
+            <view class="muted">{{alliance.leaderName || '—'}}<text wx:if="{{alliance.qualified}}"> · 已晋级</text></view>
+          </view>
+          <view class="jiuyou-points">{{alliance.monthlyPoints}} 分</view>
+        </view>
+      </view>
+      <view wx:if="{{!monthly.length}}" class="surface empty">当前月份暂无积分数据</view>
+    </view>
+  </view>
+  <view wx:if="{{refreshing}}" class="refreshing">正在更新结果…</view>
+</view>

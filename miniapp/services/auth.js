@@ -43,7 +43,7 @@ function refreshIdentity() {
       return result.identity
     })
     .catch((error) => {
-      if (error && error.response && (error.response.status === 401 || error.response.status === 403)) {
+      if (error && error.response && error.response.status === 401) {
         api.saveToken('')
         saveIdentity(null)
       }

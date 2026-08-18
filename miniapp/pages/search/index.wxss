@@ -1,0 +1,21 @@
+.page-header { margin: 12rpx 0 28rpx; }
+.search-form { padding: 22rpx; }
+.search-line { display: flex; gap: 14rpx; align-items: center; }
+.search-input { flex: 1; min-width: 0; height: 76rpx; padding: 0 20rpx; border: 1rpx solid var(--border-strong); border-radius: 10rpx; color: var(--fg); background: var(--bg-s1); font-size: 27rpx; }
+.search-button { flex: 0 0 124rpx; height: 76rpx; margin: 0; border-radius: 10rpx; color: #fff; background: var(--primary); font-size: 27rpx; line-height: 76rpx; }
+.scope-tabs { display: flex; gap: 12rpx; margin-top: 20rpx; overflow-x: auto; }
+.scope-tab { flex: 0 0 auto; min-width: 108rpx; height: 58rpx; margin: 0; padding: 0 18rpx; border: 1rpx solid var(--border); border-radius: 8rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 24rpx; line-height: 56rpx; }
+.scope-tab--active { border-color: var(--primary); color: #fff; background: var(--primary); }
+.search-count { margin: 0 4rpx 16rpx; color: var(--fg-tertiary); font-size: 24rpx; }
+.result-section { padding: 0 24rpx; }
+.result-heading { padding: 22rpx 0 12rpx; color: var(--fg); font-size: 29rpx; font-weight: 700; }
+.result-row { display: flex; align-items: center; gap: 14rpx; min-height: 112rpx; border-top: 1rpx solid var(--border); }
+.result-main { flex: 1; min-width: 0; }
+.result-title { overflow: hidden; color: var(--fg); font-size: 28rpx; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.result-main .muted { margin-top: 5rpx; font-size: 22rpx; line-height: 1.45; }
+.result-power { flex: 0 0 190rpx; overflow-wrap: anywhere; color: var(--gold); font-family: monospace; font-size: 22rpx; text-align: right; }
+.access-gate { display: flex; flex-direction: column; align-items: flex-start; gap: 18rpx; }
+.access-gate__mark { display: flex; align-items: center; justify-content: center; width: 60rpx; height: 60rpx; border-radius: 50%; color: #fff; background: var(--accent); font-size: 28rpx; font-weight: 700; }
+.access-gate__title { margin-bottom: 8rpx; color: var(--fg); font-size: 30rpx; font-weight: 700; }
+.access-gate__button { width: 100%; margin-top: 0; }
+.empty-state { padding-top: 8rpx; }

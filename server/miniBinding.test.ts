@@ -118,6 +118,27 @@ describe('mini binding domain', () => {
     )
   })
 
+  it('projects a bound mini token into the same website user permissions', () => {
+    const service = fixture()
+    const user = registerUser(service, 'linked_access_user')
+    const code = service.createMiniBindingCode(user)
+    service.claimMiniBindingCode(code.code, 'openid-linked-access')
+    const token = service.issueMiniToken('openid-linked-access').token
+
+    expect(service.authenticateMiniBoundUser(token)).toMatchObject({
+      id: user.id,
+      username: 'linked_access_user',
+      role: 'user',
+    })
+    expect(service.authenticateMiniToken(token)).toMatchObject({
+      bound: true,
+      siteUser: expect.objectContaining({ id: user.id }),
+    })
+
+    service.unbindMiniIdentity(user)
+    expect(service.authenticateMiniBoundUser(token)).toBeNull()
+  })
+
   it('rejects expired binding codes without changing identity state', () => {
     let current = new Date('2026-08-18T00:00:00.000Z')
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wendingtai-mini-expiry-'))

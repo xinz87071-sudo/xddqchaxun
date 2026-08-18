@@ -83,6 +83,7 @@ export interface MiniBindingStatus {
 export interface MiniIdentityProjection extends MiniBindingStatus {
   identityId: number
   expiresAt: string | null
+  siteUser: SiteUser | null
 }
 
 export type AdminUserBaseRole = 'admin' | 'user'
@@ -1037,7 +1038,10 @@ export class SiteAuthService {
   }
 
   private miniProjection(row: MiniIdentityRow): MiniIdentityProjection {
-    const siteUser = row.site_user_id ? this.userById(row.site_user_id) : undefined
+    const siteUserRow = row.site_user_id ? this.userById(row.site_user_id) : undefined
+    const siteUser = row.site_user_id && row.bound_at && siteUserRow && !siteUserRow.disabled
+      ? this.publicUser(siteUserRow)
+      : null
     return {
       identityId: row.id,
       bound: Boolean(row.site_user_id && row.bound_at),
@@ -1046,6 +1050,7 @@ export class SiteAuthService {
       rebindAvailableAt: row.rebind_available_at,
       siteUsername: siteUser?.username || null,
       expiresAt: row.session_expires_at,
+      siteUser,
     }
   }
 
@@ -1247,6 +1252,23 @@ export class SiteAuthService {
     `).get(hashToken(token), this.miniNowIso()) as MiniIdentityRow | undefined
     if (!identity) return null
     return this.miniProjection(identity)
+  }
+
+  authenticateMiniBoundUser(tokenValue: unknown): SiteUser | null {
+    const token = cleanText(tokenValue)
+    if (!token) return null
+    const identity = this.authDb.prepare(`
+      select * from mini_identities
+      where session_token_hash = ?
+        and session_expires_at > ?
+        and site_user_id is not null
+        and bound_at is not null
+      limit 1
+    `).get(hashToken(token), this.miniNowIso()) as MiniIdentityRow | undefined
+    if (!identity?.site_user_id) return null
+    const row = this.userById(identity.site_user_id)
+    if (!row || row.disabled) return null
+    return this.publicUser(row)
   }
 
   changePassword(tokenValue: unknown, currentValue: unknown, nextValue: unknown) {

@@ -72,4 +72,54 @@ describe('security Connect plugin', () => {
     expect(sendJson).toHaveBeenCalledWith(expect.anything(), 403, expect.objectContaining({ error: 'origin_required' }))
     expect(next).not.toHaveBeenCalled()
   })
+
+  it('allows read-only local data requests with a mini bearer token without browser Origin', () => {
+    const sendJson = vi.fn()
+    const middleware = createSecurityMiddleware({
+      config: loadSecurityConfig({ NODE_ENV: 'production', WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1' }),
+      sendJson,
+      requestSiteUser: () => null,
+      auditRequest: vi.fn(),
+      securityMonitor: { record: vi.fn() },
+    })
+    const next = vi.fn()
+    middleware(
+      {
+        method: 'GET',
+        url: '/local-data/search?q=钱来',
+        headers: { host: '127.0.0.1', authorization: 'Bearer mini-token' },
+        socket: {},
+      } as IncomingMessage,
+      { once: vi.fn(), setHeader: vi.fn() } as unknown as ServerResponse,
+      next,
+    )
+
+    expect(sendJson).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('keeps write local data requests behind the browser Origin check', () => {
+    const sendJson = vi.fn()
+    const middleware = createSecurityMiddleware({
+      config: loadSecurityConfig({ NODE_ENV: 'production', WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1' }),
+      sendJson,
+      requestSiteUser: () => null,
+      auditRequest: vi.fn(),
+      securityMonitor: { record: vi.fn() },
+    })
+    const next = vi.fn()
+    middleware(
+      {
+        method: 'POST',
+        url: '/local-data/jiuyou/discussions/topics',
+        headers: { host: '127.0.0.1', authorization: 'Bearer mini-token' },
+        socket: {},
+      } as IncomingMessage,
+      { once: vi.fn(), setHeader: vi.fn() } as unknown as ServerResponse,
+      next,
+    )
+
+    expect(sendJson).toHaveBeenCalledWith(expect.anything(), 403, expect.objectContaining({ error: 'origin_required' }))
+    expect(next).not.toHaveBeenCalled()
+  })
 })

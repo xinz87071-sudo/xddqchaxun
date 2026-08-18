@@ -70,6 +70,22 @@ Page({
   },
 
   openBinding() {
-    wx.switchTab({ url: '/pages/binding/binding' })
+    wx.navigateTo({ url: '/pages/binding/binding' })
+  },
+
+  openCross() {
+    wx.switchTab({ url: '/pages/cross/index' })
+  },
+
+  openJiuyou() {
+    wx.switchTab({ url: '/pages/jiuyou/index' })
+  },
+
+  openSearch() {
+    wx.navigateTo({ url: '/pages/search/index' })
+  },
+
+  openProfile() {
+    wx.switchTab({ url: '/pages/profile/index' })
   },
 })

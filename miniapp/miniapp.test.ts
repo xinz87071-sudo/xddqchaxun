@@ -18,6 +18,10 @@ describe('miniapp project', () => {
     expect(app.pages).toEqual(expect.arrayContaining([
       'pages/index/index',
       'pages/rankings/rankings',
+      'pages/cross/index',
+      'pages/jiuyou/index',
+      'pages/search/index',
+      'pages/profile/index',
       'pages/binding/binding',
     ]))
     expect(fs.existsSync(path.join(root, 'project.config.json'))).toBe(true)
@@ -25,14 +29,18 @@ describe('miniapp project', () => {
     expect(app.tabBar?.list).toEqual([
       { pagePath: 'pages/index/index', text: '首页' },
       { pagePath: 'pages/rankings/rankings', text: '排行榜' },
-      { pagePath: 'pages/binding/binding', text: '绑定' },
+      { pagePath: 'pages/cross/index', text: '跨服' },
+      { pagePath: 'pages/jiuyou/index', text: '九幽' },
+      { pagePath: 'pages/profile/index', text: '我的' },
     ])
   })
 
   it('switches between tab pages through the native mini program navigation', () => {
     const home = read('pages/index/index.js')
     expect(home).toContain("wx.switchTab({ url: '/pages/rankings/rankings' })")
-    expect(home).toContain("wx.switchTab({ url: '/pages/binding/binding' })")
+    expect(home).toContain("wx.switchTab({ url: '/pages/cross/index' })")
+    expect(home).toContain("wx.switchTab({ url: '/pages/jiuyou/index' })")
+    expect(home).toContain("wx.navigateTo({ url: '/pages/search/index' })")
   })
 
   it('adapts the website home structure instead of using a separate visitor-card layout', () => {
@@ -66,13 +74,14 @@ describe('miniapp project', () => {
     expect(source).not.toMatch(/(?:^|[^a-z])token\s*[:=]\s*['"][^'"]+['"]/i)
   })
 
-  it('uses the public alliance power board and clears expired bearer credentials', () => {
+  it('uses the public alliance power board and clears only expired bearer credentials', () => {
     const api = read('services/api.js')
     const home = read('pages/index/index.js')
     const rankings = read('pages/rankings/rankings.js')
     expect(home).toContain('board=alliance_power')
     expect(rankings).toContain('board=alliance_power')
-    expect(api).toContain("response.statusCode === 401 || response.statusCode === 403")
+    expect(api).toContain('response.statusCode === 401')
+    expect(api).not.toContain('response.statusCode === 401 || response.statusCode === 403')
     expect(api).toContain("wx.removeStorageSync('wendingtai_mini_identity')")
   })
 
@@ -85,5 +94,21 @@ describe('miniapp project', () => {
     expect(styles).toContain('.surface')
     expect(styles).toContain('.button-primary')
     expect(styles).toContain('padding: 28rpx 28rpx 52rpx')
+  })
+
+  it('connects member-only pages to the website local-data APIs and keeps profile read-only', () => {
+    const cross = read('pages/cross/index.js')
+    const jiuyou = read('pages/jiuyou/index.js')
+    const search = read('pages/search/index.js')
+    const profile = read('pages/profile/index.js')
+    expect(cross).toContain("/local-data/cross/regions?limit=100")
+    expect(jiuyou).toContain("api.get('/local-data/jiuyou')")
+    expect(search).toContain('/local-data/search?q=')
+    expect(cross).toContain('status === 403')
+    expect(jiuyou).toContain('status === 403')
+    expect(search).toContain('status === 403')
+    expect(profile).toContain('identity?.siteUser')
+    expect(profile).toContain("wx.navigateTo({ url: '/pages/binding/binding' })")
+    expect(profile).not.toContain('changePassword')
   })
 })

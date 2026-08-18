@@ -32,7 +32,12 @@ function isProtectedPath(pathname: string) {
     || pathname.startsWith('/local-admin/')
 }
 
-function isMiniBearerPath(pathname: string) {
+function isMiniBearerPath(req: IncomingMessage, pathname: string) {
+  if (pathname.startsWith('/local-data/') && req.method === 'GET') {
+    return /^Bearer\s+[A-Za-z0-9._~-]{1,512}$/i.test(
+      typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
+    )
+  }
   return pathname === '/api/mini/me'
     || pathname === '/api/mini/auth/login'
     || pathname === '/api/mini/binding/claim'
@@ -45,7 +50,7 @@ export function createSecurityMiddleware(options: SecurityPluginOptions) {
       assertAllowedHost(req, options.config)
       const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
       const protectedRequest = isProtectedPath(pathname)
-      const browserOriginProtected = protectedRequest && !isMiniBearerPath(pathname)
+      const browserOriginProtected = protectedRequest && !isMiniBearerPath(req, pathname)
       const allowedOrigin = browserOriginProtected ? validateOrigin(req, options.config) : null
       if (allowedOrigin) applySecurityHeaders(req, res, options.config, allowedOrigin)
       if (browserOriginProtected && handleCorsPreflight(req, res, allowedOrigin)) return

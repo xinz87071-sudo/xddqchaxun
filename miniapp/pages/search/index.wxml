@@ -1,0 +1,65 @@
+<view class="page search-page">
+  <view class="page-header">
+    <view class="eyebrow">LOCAL SEARCH</view>
+    <view class="title">搜索</view>
+    <view class="subtitle">搜索本机最新快照中的妖盟、道友与跨服数据。</view>
+  </view>
+
+  <view class="surface search-form">
+    <view class="search-line">
+      <input class="search-input" value="{{input}}" placeholder="妖盟、成员、服号或山头" confirm-type="search" bindinput="onInput" bindconfirm="search" />
+      <button class="search-button" bindtap="search">搜索</button>
+    </view>
+    <view class="scope-tabs">
+      <button wx:for="{{scopes}}" wx:key="value" data-scope="{{item.value}}" class="scope-tab {{scope === item.value ? 'scope-tab--active' : ''}}" bindtap="selectScope">{{item.label}}</button>
+    </view>
+  </view>
+
+  <view wx:if="{{loading}}" class="surface loading">正在搜索…</view>
+  <view wx:elif="{{accessDenied}}" class="surface access-gate">
+    <view class="access-gate__mark">会</view>
+    <view class="access-gate__copy">
+      <view class="access-gate__title">搜索属于会员功能</view>
+      <view class="muted">绑定网站账号后，会员有效期内可同步使用网站搜索权限。</view>
+    </view>
+    <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
+  </view>
+  <view wx:elif="{{error}}" class="surface empty-state">
+    <view class="notice notice--error">{{error}}</view>
+    <button class="button-secondary" bindtap="search">重试</button>
+  </view>
+  <view wx:elif="{{searched}}">
+    <view class="search-count">“{{query}}” 命中 {{resultCount}} 项</view>
+    <view wx:if="{{(scope === 'all' || scope === 'alliances') && alliances.length}}" class="surface result-section">
+      <view class="result-heading">妖盟 · {{alliances.length}}</view>
+      <view wx:for="{{alliances}}" wx:key="unionId" class="result-row">
+        <view class="result-main">
+          <view class="result-title">{{item.rank ? '#' + item.rank + ' ' : ''}}{{item.name}}</view>
+          <view class="muted">{{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.leaderName}}"> · 盟主 {{item.leaderName}}</text><text wx:if="{{item.memberCount}}"> · {{item.memberCount}} 人</text></view>
+        </view>
+        <view class="result-power">{{item.totalPower || '—'}}</view>
+      </view>
+    </view>
+    <view wx:if="{{(scope === 'all' || scope === 'members') && members.length}}" class="surface result-section">
+      <view class="result-heading">成员 · {{members.length}}</view>
+      <view wx:for="{{members}}" wx:key="playerId" class="result-row">
+        <view class="result-main">
+          <view class="result-title">{{item.name}}</view>
+          <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · Lv{{item.roleLevel}}</text></view>
+        </view>
+        <view class="result-power">{{item.power || '—'}}</view>
+      </view>
+    </view>
+    <view wx:if="{{(scope === 'all' || scope === 'regions') && regions.length}}" class="surface result-section">
+      <view class="result-heading">跨服 · {{regions.length}}</view>
+      <view wx:for="{{regions}}" wx:key="id" class="result-row">
+        <view class="result-main">
+          <view class="result-title">{{item.displayName}}</view>
+          <view class="muted"><text wx:if="{{item.bid != null && item.eid != null}}">{{item.bid}} - {{item.eid}} 山头</text><text wx:else>服段未记录</text></view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{!resultCount}}" class="surface empty">未找到匹配数据</view>
+  </view>
+  <view wx:else class="surface empty">输入关键词开始搜索</view>
+</view>

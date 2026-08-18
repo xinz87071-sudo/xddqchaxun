@@ -19,7 +19,7 @@ function request(path, options = {}) {
       timeout: options.timeout || 15000,
       success(response) {
         const body = response.data || {}
-        if (response.statusCode === 401 || response.statusCode === 403) {
+        if (response.statusCode === 401) {
           saveToken('')
           wx.removeStorageSync('wendingtai_mini_identity')
         }

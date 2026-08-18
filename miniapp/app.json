@@ -2,6 +2,10 @@
   "pages": [
     "pages/index/index",
     "pages/rankings/rankings",
+    "pages/cross/index",
+    "pages/jiuyou/index",
+    "pages/search/index",
+    "pages/profile/index",
     "pages/binding/binding"
   ],
   "window": {
@@ -27,8 +31,16 @@
         "text": "排行榜"
       },
       {
-        "pagePath": "pages/binding/binding",
-        "text": "绑定"
+        "pagePath": "pages/cross/index",
+        "text": "跨服"
+      },
+      {
+        "pagePath": "pages/jiuyou/index",
+        "text": "九幽"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "我的"
       }
     ]
   },

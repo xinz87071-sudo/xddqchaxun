@@ -2327,6 +2327,20 @@ function requestSiteUser(req: IncomingMessage) {
   return siteAuth.authenticate(requestSessionToken(req))
 }
 
+function requestMiniBearerToken(req: IncomingMessage) {
+  const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+  const match = header.match(/^Bearer\s+([A-Za-z0-9._~-]{1,512})$/i)
+  return match?.[1] || null
+}
+
+function isMiniReadOnlyLocalDataPath(pathname: string) {
+  return pathname === '/local-data/status'
+    || pathname === '/local-data/rankings'
+    || pathname === '/local-data/cross/regions'
+    || pathname === '/local-data/search'
+    || pathname === '/local-data/jiuyou'
+}
+
 async function readCollectionJob(jobId: string) {
   return readJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
 }
@@ -2801,7 +2815,20 @@ function localDataMiddleware(): HttpMiddleware {
         }
 
         try {
-          const authUser = requestSiteUser(req)
+          const cookieUser = requestSiteUser(req)
+          const miniBoundUser = pathname.startsWith('/local-data/')
+            ? siteAuth.authenticateMiniBoundUser(requestMiniBearerToken(req))
+            : null
+          if (miniBoundUser && !isMiniReadOnlyLocalDataPath(pathname)) {
+            return sendJson(res, 403, {
+              ok: false,
+              error: 'mini_read_only',
+              message: '小程序令牌仅可读取首页、排行榜、跨服、搜索和九幽数据',
+            })
+          }
+          const authUser = cookieUser || miniBoundUser
+          const authUserIsAdmin = Boolean(authUser && authUser.role === 'admin')
+          const browserAdmin = Boolean(cookieUser && authUserIsAdmin)
           const premiumAllowed = hasPremiumAccess(authUser?.role)
 
           if (req.method === 'GET' && pathname === '/local-data/rankings') {
@@ -2965,7 +2992,7 @@ function localDataMiddleware(): HttpMiddleware {
               message: '请登录后访问',
             })
           }
-          if (pathname.startsWith('/local-admin') && authUser.role !== 'admin') {
+          if (pathname.startsWith('/local-admin') && (!browserAdmin || authUser.role !== 'admin')) {
             return sendJson(res, 403, {
               ok: false,
               error: 'admin_required',
@@ -3190,7 +3217,7 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          if (pathname.startsWith('/local-data/guild/') && !canReadLegacyLocalGuild(authUser)) {
+          if (pathname.startsWith('/local-data/guild/') && !canReadLegacyLocalGuild(cookieUser)) {
             return sendJson(res, 403, {
               ok: false,
               error: 'admin_required',
@@ -3243,7 +3270,7 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-data/cross/top') {
-            if (authUser.role !== 'admin') {
+            if (!browserAdmin) {
               return sendJson(res, 403, { error: 'admin_required', message: '原始跨服数据仅管理员可读取' })
             }
             const crossTop = await loadCrossTop()
@@ -3395,7 +3422,7 @@ function localDataMiddleware(): HttpMiddleware {
           if (manualRatingBatchMatch && req.method === 'POST') {
             const regionId = Number(manualRatingBatchMatch[1])
             const unionId = decodeURIComponent(manualRatingBatchMatch[2])
-            if (authUser.role !== 'admin') {
+            if (!browserAdmin) {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
             const input = await readRequestJson(req)
@@ -3464,7 +3491,7 @@ function localDataMiddleware(): HttpMiddleware {
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const data = protectGuildMemberIds(rawData)
-            const manualRatingManagement = authUser.role === 'admin'
+            const manualRatingManagement = browserAdmin
               ? {
                 assignments: manualGuildRatingAssignmentsForBrowser(
                   rawData,
@@ -3583,7 +3610,7 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-data/cross/snapshots') {
-            if (authUser.role !== 'admin') {
+            if (!browserAdmin) {
               return sendJson(res, 403, { error: 'admin_required', message: '原始成员快照仅管理员可读取' })
             }
             const snapshots = await loadCrossSnapshots()

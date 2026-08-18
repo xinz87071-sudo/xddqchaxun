@@ -1,0 +1,57 @@
+<view class="page cross-page">
+  <view class="page-header">
+    <view class="eyebrow">CROSS SERVER</view>
+    <view class="title">跨服版图</view>
+    <view class="subtitle">对照网站跨服页，查看已采集合区及其妖盟分布。</view>
+  </view>
+
+  <view class="surface cross-controls">
+    <view class="search-line">
+      <input class="search-input" value="{{query}}" placeholder="搜索妖盟、跨服或编号" confirm-type="search" bindinput="onQueryInput" bindconfirm="submitSearch" />
+      <button class="search-button" bindtap="submitSearch">搜索</button>
+    </view>
+    <view wx:if="{{query}}" class="search-summary">
+      <text>“{{query}}” 的匹配结果</text>
+      <button class="text-button" bindtap="clearSearch">清除</button>
+    </view>
+    <view wx:if="{{mountains}}" class="muted cross-range">当前已收录山头 {{mountains.minSid}} - {{mountains.maxSid}}</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="surface loading">正在读取跨服数据…</view>
+  <view wx:elif="{{accessDenied}}" class="surface access-gate">
+    <view class="access-gate__mark">会</view>
+    <view class="access-gate__copy">
+      <view class="access-gate__title">跨服数据属于会员功能</view>
+      <view class="muted">绑定网站账号后，会员有效期内可同步使用网站跨服权限。</view>
+    </view>
+    <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
+  </view>
+  <view wx:elif="{{error}}" class="surface empty-state">
+    <view class="notice notice--error">{{error}}</view>
+    <button class="button-secondary" bindtap="load">重新读取</button>
+  </view>
+  <view wx:else>
+    <view class="cross-count">共 {{total}} 个跨服区域</view>
+    <view wx:for="{{rows}}" wx:key="id" class="surface cross-region">
+      <view class="cross-region__heading">
+        <view>
+          <view class="cross-region__title">{{item.label}}</view>
+          <view class="muted">{{item.minSid}} - {{item.maxSid}} 山头</view>
+        </view>
+        <view class="cross-region__band">{{item.bandLabel}}</view>
+      </view>
+      <view class="cross-alliance-list">
+        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="id" class="cross-alliance-row">
+          <view class="cross-alliance-rank">{{alliance.rank || '—'}}</view>
+          <view class="cross-alliance-main">
+            <view class="cross-alliance-name">{{alliance.name}}</view>
+            <view class="muted">#{{alliance.unionId}} · {{alliance.memberCount || 0}} 人</view>
+          </view>
+          <view class="cross-alliance-power">{{alliance.totalPower || '—'}}</view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{!rows.length}}" class="surface empty">当前筛选暂无已采集的跨服数据</view>
+  </view>
+  <view wx:if="{{refreshing}}" class="refreshing">正在更新结果…</view>
+</view>
