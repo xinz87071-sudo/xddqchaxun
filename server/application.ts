@@ -2994,6 +2994,13 @@ function localDataMiddleware(): HttpMiddleware {
               message: '请登录后访问',
             })
           }
+          if (!authUser) {
+            return sendJson(res, 403, {
+              ok: false,
+              error: 'membership_required',
+              message: '绑定网站账号并开通会员后访问',
+            })
+          }
           if (pathname.startsWith('/local-admin') && (!browserAdmin || authUser.role !== 'admin')) {
             return sendJson(res, 403, {
               ok: false,
