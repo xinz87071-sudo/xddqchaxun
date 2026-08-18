@@ -6,17 +6,17 @@
   ],
   "window": {
     "navigationBarTitleText": "问鼎台",
-    "navigationBarBackgroundColor": "#131722",
-    "navigationBarTextStyle": "white",
-    "backgroundColor": "#0c0e14",
-    "backgroundTextStyle": "light"
+    "navigationBarBackgroundColor": "#f8faf9",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f3f6f7",
+    "backgroundTextStyle": "dark"
   },
   "tabBar": {
     "position": "bottom",
-    "color": "#6b7490",
-    "selectedColor": "#6c8cff",
-    "backgroundColor": "#131722",
-    "borderStyle": "black",
+    "color": "#708187",
+    "selectedColor": "#246b63",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
     "list": [
       {
         "pagePath": "pages/index/index",

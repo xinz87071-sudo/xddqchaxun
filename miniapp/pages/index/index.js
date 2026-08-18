@@ -1,10 +1,29 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
 
+function formatNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? number.toLocaleString('zh-CN') : '0'
+}
+
+function formatDate(value) {
+  if (!value) return '暂未更新'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (number) => String(number).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function rankLabel(index) {
+  return ['冠', '亚', '季'][index] || String(index + 1)
+}
+
 Page({
   data: {
     loading: true,
+    summaryLoading: true,
     identity: null,
+    catalog: null,
     ranking: [],
     error: '',
   },
@@ -14,20 +33,35 @@ Page({
   },
 
   async load() {
-    this.setData({ loading: true, error: '' })
+    this.setData({ loading: true, summaryLoading: true, error: '' })
     try {
       const identity = await auth.ensureLogin()
-      const [current, rankings] = await Promise.all([
+      const [current, rankings, status] = await Promise.all([
         auth.refreshIdentity().catch(() => identity),
         api.get('/local-data/rankings?board=alliance_power'),
+        api.get('/local-data/status'),
       ])
       this.setData({
         loading: false,
+        summaryLoading: false,
         identity: current,
-        ranking: (rankings.rows || []).slice(0, 3),
+        catalog: status.catalog ? {
+          allianceCount: formatNumber(status.catalog.allianceCount),
+          memberCount: formatNumber(status.catalog.memberCount),
+          updatedAt: formatDate(status.catalog.lastUpdated),
+        } : null,
+        ranking: (rankings.rows || []).slice(0, 10).map((row, index) => ({
+          ...row,
+          key: `${row.regionId}-${row.unionId}`,
+          rankLabel: rankLabel(index),
+        })),
       })
     } catch (error) {
-      this.setData({ loading: false, error: error?.response?.data?.message || error?.message || '暂时无法读取数据' })
+      this.setData({
+        loading: false,
+        summaryLoading: false,
+        error: error?.response?.data?.message || error?.message || '暂时无法读取数据',
+      })
     }
   },
 

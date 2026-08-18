@@ -35,6 +35,19 @@ describe('miniapp project', () => {
     expect(home).toContain("wx.switchTab({ url: '/pages/binding/binding' })")
   })
 
+  it('adapts the website home structure instead of using a separate visitor-card layout', () => {
+    const home = read('pages/index/index.wxml')
+    const script = read('pages/index/index.js')
+    expect(home).toContain('仙途漫漫 · 战力问鼎')
+    expect(home).toContain('三千山河入眼底，一缕金光问谁雄')
+    expect(home).toContain('home-data-summary')
+    expect(home).toContain('feature-grid')
+    expect(home).toContain('妖盟战力 · 十强')
+    expect(script).toContain("api.get('/local-data/status')")
+    expect(home).toContain('src="/assets/hero-poster-mobile.webp"')
+    expect(fs.existsSync(path.join(root, 'assets', 'hero-poster-mobile.webp'))).toBe(true)
+  })
+
   it('keeps secrets and browser credentials out of miniapp source', () => {
     const files = [] as string[]
     const visit = (directory: string) => {
@@ -63,14 +76,14 @@ describe('miniapp project', () => {
     expect(api).toContain("wx.removeStorageSync('wendingtai_mini_identity')")
   })
 
-  it('maps website colors into the unified miniapp theme', () => {
+  it('maps the website light theme into the miniapp home shell', () => {
     const styles = read('app.wxss')
-    expect(styles).toContain('--bg: #0c0e14')
-    expect(styles).toContain('--bg-s1: #131722')
-    expect(styles).toContain('--primary: #6c8cff')
-    expect(styles).toContain('--accent: #f0b429')
+    expect(styles).toContain('--bg: #f3f6f7')
+    expect(styles).toContain('--bg-s1: #ffffff')
+    expect(styles).toContain('--primary: #246b63')
+    expect(styles).toContain('--accent: #a9680d')
     expect(styles).toContain('.surface')
     expect(styles).toContain('.button-primary')
-    expect(styles).toContain('padding: 28rpx 28rpx 48rpx')
+    expect(styles).toContain('padding: 28rpx 28rpx 52rpx')
   })
 })
