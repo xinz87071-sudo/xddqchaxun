@@ -44,6 +44,10 @@ runtime/scripts/test_*_debug.py
 *.sqlite-*
 *.sqlite3
 *.sqlite3-*
+miniapp/project.private.config.json
+miniapp/.wechat/
+miniapp/node_modules/
+miniapp/**/*.log
 *.private.csv
 *.private.xlsx
 *.secrets.json

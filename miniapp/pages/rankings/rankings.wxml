@@ -1,0 +1,26 @@
+<view class="page rankings-page">
+  <view class="page-header">
+    <view class="eyebrow">PUBLIC SNAPSHOT</view>
+    <view class="title">妖盟战力排行榜</view>
+    <view class="subtitle">游客可查看公开榜单前十，数据来自问鼎台当前快照。</view>
+  </view>
+  <view class="surface ranking-list">
+    <view wx:if="{{loading}}" class="loading">正在读取排行榜…</view>
+    <view wx:elif="{{error}}" class="empty-state">
+      <view class="notice notice--error">{{error}}</view>
+      <button class="button-secondary" bindtap="retry">重新读取</button>
+    </view>
+    <view wx:elif="{{rows.length}}">
+      <view wx:for="{{rows}}" wx:key="unionId" class="ranking-row">
+        <view class="ranking-row__rank">{{index + 1}}</view>
+        <view class="ranking-row__content">
+          <view class="ranking-row__name">{{item.allianceName}}</view>
+          <view class="muted">{{item.regionName}}</view>
+          <view class="muted">{{item.memberCount}} 人 · {{item.recordedAt}}</view>
+        </view>
+        <view class="ranking-row__power">{{item.totalPower}}</view>
+      </view>
+    </view>
+    <view wx:else class="empty">暂无排行榜数据</view>
+  </view>
+</view>

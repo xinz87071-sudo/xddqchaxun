@@ -1,7 +1,14 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Copy, Link2, Unlink2 } from 'lucide-react'
 import { Link } from '../router'
-import { changePassword } from '../api/endpoints'
+import {
+  changePassword,
+  createMiniBindingCode,
+  fetchMiniBindingStatus,
+  unbindMiniIdentity,
+} from '../api/endpoints'
 import { useAuth } from '../auth/AuthContext'
+import type { MiniBindingStatus } from '../api/types'
 import { formatDate } from '../utils/format'
 
 export function AccountPage() {
@@ -10,6 +17,38 @@ export function AccountPage() {
   const [newPassword, setNewPassword] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [miniStatus, setMiniStatus] = useState<MiniBindingStatus | null>(null)
+  const [miniLoading, setMiniLoading] = useState(true)
+  const [miniActionLoading, setMiniActionLoading] = useState(false)
+  const [miniCode, setMiniCode] = useState<string | null>(null)
+  const [miniCodeExpiresAt, setMiniCodeExpiresAt] = useState<string | null>(null)
+  const [miniMessage, setMiniMessage] = useState<string | null>(null)
+  const [miniError, setMiniError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!user) {
+      setMiniLoading(false)
+      return
+    }
+    let active = true
+    setMiniLoading(true)
+    fetchMiniBindingStatus()
+      .then((status) => {
+        if (active) setMiniStatus(status)
+      })
+      .catch((reason) => {
+        if (!active) return
+        const data = (reason as { response?: { data?: { message?: string } } })?.response?.data
+        setMiniError(data?.message || '小程序绑定状态暂不可用')
+      })
+      .finally(() => {
+        if (active) setMiniLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [user])
+
   if (!user) return null
 
   const guildPath = user.region_id && user.union_id
@@ -30,6 +69,62 @@ export function AccountPage() {
       setError(data?.message || '修改密码失败')
     }
   }
+
+  async function generateMiniCode() {
+    setMiniActionLoading(true)
+    setMiniMessage(null)
+    setMiniError(null)
+    setMiniCode(null)
+    setMiniCodeExpiresAt(null)
+    try {
+      const result = await createMiniBindingCode()
+      setMiniCode(result.code)
+      setMiniCodeExpiresAt(result.expiresAt)
+      setMiniMessage('绑定码已生成，请在小程序中输入')
+      const status = await fetchMiniBindingStatus()
+      setMiniStatus(status)
+    } catch (reason) {
+      const data = (reason as { response?: { data?: { message?: string } } })?.response?.data
+      setMiniError(data?.message || '生成绑定码失败')
+    } finally {
+      setMiniActionLoading(false)
+    }
+  }
+
+  async function unbindMini() {
+    if (!window.confirm('确定解绑小程序吗？解绑后 7 天内不能换绑。')) return
+    setMiniActionLoading(true)
+    setMiniMessage(null)
+    setMiniError(null)
+    try {
+      const result = await unbindMiniIdentity()
+      setMiniCode(null)
+      setMiniCodeExpiresAt(null)
+      setMiniStatus({
+        bound: false,
+        miniBoundAt: null,
+        unboundAt: new Date().toISOString(),
+        rebindAvailableAt: result.rebindAvailableAt,
+        siteUsername: null,
+      })
+      setMiniMessage('小程序已解绑，7 天后可换绑')
+    } catch (reason) {
+      const data = (reason as { response?: { data?: { message?: string } } })?.response?.data
+      setMiniError(data?.message || '解绑小程序失败')
+    } finally {
+      setMiniActionLoading(false)
+    }
+  }
+
+  async function copyMiniCode() {
+    if (!miniCode || !navigator.clipboard) return
+    await navigator.clipboard.writeText(miniCode)
+    setMiniMessage('绑定码已复制')
+  }
+
+  const miniCooldownActive = Boolean(
+    miniStatus?.rebindAvailableAt && new Date(miniStatus.rebindAvailableAt).getTime() > Date.now(),
+  )
 
   return (
     <section className="account-page">
@@ -54,6 +149,50 @@ export function AccountPage() {
           </dl>
         </article>
       </div>
+      <article className="card account-panel account-mini-binding">
+        <div className="account-mini-binding__heading">
+          <div>
+            <h2>微信小程序</h2>
+            <p className="account-mini-binding__summary">微信登录后默认游客访问，绑定后可在网站统一管理此小程序。</p>
+          </div>
+          <Link2 aria-hidden="true" size={20} strokeWidth={1.8} />
+        </div>
+        {miniLoading ? (
+          <p className="hint" aria-busy="true">正在读取小程序绑定状态…</p>
+        ) : miniStatus?.bound ? (
+          <div className="account-mini-binding__state account-mini-binding__state--bound">
+            <p><span className="status-dot status-dot--success" />当前已绑定一个小程序</p>
+            <button className="btn btn-danger" type="button" disabled={miniActionLoading} onClick={() => void unbindMini()}>
+              <Unlink2 aria-hidden="true" size={16} />
+              {miniActionLoading ? '处理中…' : '解绑小程序'}
+            </button>
+          </div>
+        ) : miniCooldownActive ? (
+          <div className="account-mini-binding__state">
+            <p className="hint">本次解绑后的冷却期至 {formatDate(miniStatus?.rebindAvailableAt || '', true)}，期间不能换绑。</p>
+          </div>
+        ) : (
+          <div className="account-mini-binding__state">
+            <p className="hint">当前未绑定小程序，可以生成一次性绑定码。</p>
+            <button className="btn" type="button" disabled={miniActionLoading} onClick={() => void generateMiniCode()}>
+              <Link2 aria-hidden="true" size={16} />
+              {miniActionLoading ? '生成中…' : '生成绑定码'}
+            </button>
+          </div>
+        )}
+        {miniCode && (
+          <div className="account-mini-binding__code-wrap">
+            <div className="account-mini-binding__code" aria-label="小程序绑定码">{miniCode}</div>
+            <button className="btn btn-compact" type="button" onClick={() => void copyMiniCode()} title="复制绑定码">
+              <Copy aria-hidden="true" size={15} />
+              复制
+            </button>
+            <p className="hint">绑定码只显示一次，绑定码有效期：{miniCodeExpiresAt ? formatDate(miniCodeExpiresAt, true) : '请尽快使用'}。</p>
+          </div>
+        )}
+        {miniMessage && <p className="hint">{miniMessage}</p>}
+        {miniError && <p className="error">{miniError}</p>}
+      </article>
       <article className="card account-password">
         <h2>修改密码</h2>
         <form className="form form-inline" onSubmit={submit}>

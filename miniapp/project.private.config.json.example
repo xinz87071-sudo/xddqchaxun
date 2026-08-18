@@ -1,0 +1,7 @@
+{
+  "projectname": "wendingtai-miniapp-local",
+  "appid": "替换为微信小程序 AppID",
+  "setting": {
+    "urlCheck": true
+  }
+}

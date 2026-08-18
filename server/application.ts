@@ -28,6 +28,8 @@ import {
 import { createSecurityMiddleware } from './http/securityPlugin.ts'
 import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.ts'
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
+import { createMiniRouteHandler } from './miniRoutes.ts'
+import { exchangeMiniCode } from './miniWechat.ts'
 import {
   enforceRequestRateLimit,
   REQUEST_RATE_LIMITS,
@@ -286,6 +288,7 @@ const siteAuth = new SiteAuthService({
   historyDbPath: LOCAL_HISTORY_DB,
   adminSeedPath: LOCAL_SITE_ADMIN_SEED,
   sessionDays: SESSION_DAYS,
+  miniIdentitySecret: process.env.WENDINGTAI_MINI_IDENTITY_SECRET,
 })
 
 async function fileVersion(file: string) {
@@ -357,6 +360,16 @@ function enforceRateLimit(
     record: SECURITY_MONITOR.record.bind(SECURITY_MONITOR),
   })
 }
+
+const miniRouteHandler = createMiniRouteHandler({
+  siteAuth,
+  exchangeWechatCode: (code) => exchangeMiniCode(code),
+  sendJson,
+  sendAuthError,
+  enforceRateLimit,
+  loginRateLimit: REQUEST_RATE_LIMITS.miniLogin,
+  bindingRateLimit: REQUEST_RATE_LIMITS.miniBinding,
+})
 
 function auditRequest(
   req: IncomingMessage,
@@ -4561,6 +4574,14 @@ function apiMiddleware(): HttpMiddleware {
           const pathname = requestUrl.pathname
           const sessionToken = requestSessionToken(req)
           const localUser = siteAuth.authenticate(sessionToken)
+
+          if (await miniRouteHandler({
+            req,
+            res,
+            pathname,
+            body,
+            localUser,
+          })) return
 
           if (pathname === '/api/metrics/activity' && req.method === 'POST') {
             const input = parseJsonBody(body)

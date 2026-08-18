@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -70,6 +70,19 @@ export interface AdminSiteStats {
   memberUsers: number
   activeSessions: number
   generatedAt: string
+}
+
+export interface MiniBindingStatus {
+  bound: boolean
+  miniBoundAt: string | null
+  unboundAt: string | null
+  rebindAvailableAt: string | null
+  siteUsername: string | null
+}
+
+export interface MiniIdentityProjection extends MiniBindingStatus {
+  identityId: number
+  expiresAt: string | null
 }
 
 export type AdminUserBaseRole = 'admin' | 'user'
@@ -226,6 +239,29 @@ interface CurrentAllianceMemberRow {
   player_name: string | null
 }
 
+interface MiniIdentityRow {
+  id: number
+  openid_hash: string
+  session_token_hash: string | null
+  session_expires_at: string | null
+  site_user_id: number | null
+  last_site_user_id: number | null
+  bound_at: string | null
+  unbound_at: string | null
+  rebind_available_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+interface MiniBindingCodeRow {
+  id: number
+  site_user_id: number
+  code_hash: string
+  expires_at: string
+  consumed_at: string | null
+  created_at: string
+}
+
 interface AllianceTagRow {
   region_id: number
   union_id: string
@@ -269,6 +305,8 @@ export interface SiteAuthConfig {
   historyDbPath: string
   adminSeedPath?: string
   sessionDays?: number
+  miniIdentitySecret?: string
+  now?: () => Date
 }
 
 function nowIso() {
@@ -311,6 +349,29 @@ function passwordMatches(password: string, stored: string) {
 
 function cleanText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+const MINI_BINDING_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+function normalizeMiniOpenid(value: unknown) {
+  const openid = cleanText(value)
+  if (!openid || openid.length > 256 || hasControlCharacter(openid)) {
+    throw new SiteAuthError('invalid_mini_identity', 400, '小程序身份无效')
+  }
+  return openid
+}
+
+function normalizeMiniBindingCode(value: unknown) {
+  const code = cleanText(value).toUpperCase()
+  if (!/^[A-Z2-9]{8}$/.test(code)) {
+    throw new SiteAuthError('binding_code_invalid', 400, '绑定码无效')
+  }
+  return code
+}
+
+function generateMiniBindingCode() {
+  const bytes = randomBytes(8)
+  return [...bytes].map((byte) => MINI_BINDING_CODE_ALPHABET[byte % MINI_BINDING_CODE_ALPHABET.length]).join('')
 }
 
 function hasControlCharacter(value: string) {
@@ -409,6 +470,8 @@ export class SiteAuthService {
   private readonly authDb: DatabaseSync
   private readonly historyDb: DatabaseSync | null
   private readonly sessionDays: number
+  private readonly miniIdentitySecret: string
+  private readonly clock: () => Date
 
   constructor(config: SiteAuthConfig) {
     this.config = config
@@ -419,6 +482,10 @@ export class SiteAuthService {
       ? new DatabaseSync(config.historyDbPath, { readOnly: true })
       : null
     this.sessionDays = Math.max(1, config.sessionDays ?? 30)
+    this.miniIdentitySecret = config.miniIdentitySecret
+      || process.env.WENDINGTAI_MINI_IDENTITY_SECRET
+      || randomBytes(32).toString('hex')
+    this.clock = config.now || (() => new Date())
     this.initSchema()
     this.seedAdmin()
   }
@@ -454,6 +521,37 @@ export class SiteAuthService {
         expires_at text not null
       );
       create index if not exists idx_site_sessions_user on site_sessions(user_id);
+      create table if not exists mini_identities (
+        id integer primary key autoincrement,
+        provider text not null default 'wechat',
+        openid_hash text not null unique,
+        session_token_hash text,
+        session_expires_at text,
+        site_user_id integer references site_users(id) on delete set null,
+        last_site_user_id integer references site_users(id) on delete set null,
+        bound_at text,
+        unbound_at text,
+        rebind_available_at text,
+        created_at text not null,
+        updated_at text not null
+      );
+      create index if not exists idx_mini_identities_site_user
+        on mini_identities(site_user_id);
+      create index if not exists idx_mini_identities_last_site_user
+        on mini_identities(last_site_user_id);
+      create unique index if not exists idx_mini_identities_bound_user
+        on mini_identities(site_user_id)
+        where site_user_id is not null;
+      create table if not exists mini_binding_codes (
+        id integer primary key autoincrement,
+        site_user_id integer not null references site_users(id) on delete cascade,
+        code_hash text not null unique,
+        expires_at text not null,
+        consumed_at text,
+        created_at text not null
+      );
+      create index if not exists idx_mini_binding_codes_user
+        on mini_binding_codes(site_user_id, created_at desc);
       create table if not exists site_alliance_memberships (
         region_id integer not null,
         union_id text not null,
@@ -557,6 +655,16 @@ export class SiteAuthService {
       );
       create index if not exists idx_jiuyou_match_predictions_scope
         on jiuyou_match_predictions(event_month, week_index, zone, half, group_label, faction_label);
+    `)
+    const miniIdentityColumns = this.authDb.prepare('pragma table_info(mini_identities)').all() as Array<{ name: string }>
+    if (miniIdentityColumns.length && !miniIdentityColumns.some((column) => column.name === 'last_site_user_id')) {
+      this.authDb.exec('alter table mini_identities add column last_site_user_id integer references site_users(id) on delete set null')
+      this.authDb.exec('create index if not exists idx_mini_identities_last_site_user on mini_identities(last_site_user_id)')
+    }
+    this.authDb.exec(`
+      create unique index if not exists idx_mini_identities_bound_user
+        on mini_identities(site_user_id)
+        where site_user_id is not null;
     `)
     const replyColumns = this.authDb.prepare('pragma table_info(jiuyou_discussion_replies)').all() as Array<{ name: string }>
     if (!replyColumns.some((column) => column.name === 'parent_reply_id')) {
@@ -897,6 +1005,248 @@ export class SiteAuthService {
   logout(tokenValue: unknown) {
     const token = cleanText(tokenValue)
     if (token) this.authDb.prepare('delete from site_sessions where token_hash = ?').run(hashToken(token))
+  }
+
+  private miniNow() {
+    return this.clock()
+  }
+
+  private miniNowIso() {
+    return this.miniNow().toISOString()
+  }
+
+  private miniIdentityHash(openid: string) {
+    return createHmac('sha256', this.miniIdentitySecret).update(openid).digest('hex')
+  }
+
+  private assertMiniSiteUser(user: SiteUser) {
+    const row = this.userById(user?.id)
+    if (!row || row.disabled) {
+      throw new SiteAuthError('authentication_required', 401, '请先登录')
+    }
+    return row
+  }
+
+  private miniIdentityForUser(userId: number) {
+    return this.authDb.prepare(`
+      select * from mini_identities
+      where site_user_id = ? or last_site_user_id = ?
+      order by updated_at desc
+      limit 1
+    `).get(userId, userId) as MiniIdentityRow | undefined
+  }
+
+  private miniProjection(row: MiniIdentityRow): MiniIdentityProjection {
+    const siteUser = row.site_user_id ? this.userById(row.site_user_id) : undefined
+    return {
+      identityId: row.id,
+      bound: Boolean(row.site_user_id && row.bound_at),
+      miniBoundAt: row.bound_at,
+      unboundAt: row.unbound_at,
+      rebindAvailableAt: row.rebind_available_at,
+      siteUsername: siteUser?.username || null,
+      expiresAt: row.session_expires_at,
+    }
+  }
+
+  createMiniBindingCode(user: SiteUser) {
+    const row = this.assertMiniSiteUser(user)
+    const now = this.miniNow()
+    const nowIsoValue = now.toISOString()
+    const current = this.miniIdentityForUser(row.id)
+    if (current?.site_user_id && current.bound_at) {
+      throw new SiteAuthError('site_user_already_bound', 409, '当前网站账号已经绑定小程序')
+    }
+    if (current?.rebind_available_at && new Date(current.rebind_available_at).getTime() > now.getTime()) {
+      throw new SiteAuthError('binding_cooldown', 409, '解绑后 7 天内不能换绑小程序')
+    }
+
+    const code = generateMiniBindingCode()
+    const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString()
+    this.authDb.exec('begin immediate')
+    try {
+      this.authDb.prepare(`
+        delete from mini_binding_codes
+        where site_user_id = ? and consumed_at is null
+      `).run(row.id)
+      this.authDb.prepare(`
+        insert into mini_binding_codes (site_user_id, code_hash, expires_at, created_at)
+        values (?, ?, ?, ?)
+      `).run(row.id, hashToken(code), expiresAt, nowIsoValue)
+      this.authDb.exec('commit')
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+    return { code, expiresAt }
+  }
+
+  claimMiniBindingCode(codeValue: unknown, openidValue: unknown) {
+    const openid = normalizeMiniOpenid(openidValue)
+    return this.claimMiniBindingCodeHash(codeValue, this.miniIdentityHash(openid))
+  }
+
+  claimMiniBindingCodeForToken(codeValue: unknown, tokenValue: unknown) {
+    const token = cleanText(tokenValue)
+    if (!token) throw new SiteAuthError('mini_auth_required', 401, '小程序登录已失效')
+    const identity = this.authDb.prepare(`
+      select openid_hash from mini_identities
+      where session_token_hash = ? and session_expires_at > ?
+      limit 1
+    `).get(hashToken(token), this.miniNowIso()) as { openid_hash: string } | undefined
+    if (!identity) throw new SiteAuthError('mini_token_expired', 401, '小程序登录已失效')
+    return this.claimMiniBindingCodeHash(codeValue, identity.openid_hash)
+  }
+
+  private claimMiniBindingCodeHash(codeValue: unknown, identityHash: string) {
+    const code = normalizeMiniBindingCode(codeValue)
+    const now = this.miniNow()
+    const nowIsoValue = now.toISOString()
+    const codeHash = hashToken(code)
+
+    this.authDb.exec('begin immediate')
+    try {
+      const binding = this.authDb.prepare(`
+        select * from mini_binding_codes where code_hash = ? limit 1
+      `).get(codeHash) as MiniBindingCodeRow | undefined
+      if (!binding) throw new SiteAuthError('binding_code_invalid', 400, '绑定码无效')
+      if (binding.consumed_at) throw new SiteAuthError('binding_code_used', 409, '绑定码已经使用')
+      if (new Date(binding.expires_at).getTime() <= now.getTime()) {
+        throw new SiteAuthError('binding_code_expired', 410, '绑定码已过期，请重新生成')
+      }
+
+      const siteUser = this.userById(binding.site_user_id)
+      if (!siteUser || siteUser.disabled) {
+        throw new SiteAuthError('authentication_required', 401, '网站账号不可用')
+      }
+      const existingUserBinding = this.miniIdentityForUser(siteUser.id)
+      if (existingUserBinding?.site_user_id && existingUserBinding.bound_at) {
+        throw new SiteAuthError('site_user_already_bound', 409, '当前网站账号已经绑定小程序')
+      }
+      if (existingUserBinding?.rebind_available_at
+        && new Date(existingUserBinding.rebind_available_at).getTime() > now.getTime()) {
+        throw new SiteAuthError('binding_cooldown', 409, '解绑后 7 天内不能换绑小程序')
+      }
+
+      const existingIdentity = this.authDb.prepare(`
+        select * from mini_identities where openid_hash = ? limit 1
+      `).get(identityHash) as MiniIdentityRow | undefined
+      if (existingIdentity?.site_user_id && existingIdentity.bound_at) {
+        throw new SiteAuthError('mini_identity_bound', 409, '该小程序已经绑定其他网站账号')
+      }
+      if (existingIdentity?.rebind_available_at
+        && new Date(existingIdentity.rebind_available_at).getTime() > now.getTime()) {
+        throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
+      }
+
+      if (existingIdentity) {
+        this.authDb.prepare(`
+          update mini_identities
+          set site_user_id = ?, last_site_user_id = ?, bound_at = ?,
+              unbound_at = null, rebind_available_at = null, updated_at = ?
+          where id = ?
+        `).run(siteUser.id, siteUser.id, nowIsoValue, nowIsoValue, existingIdentity.id)
+      } else {
+        this.authDb.prepare(`
+          insert into mini_identities (
+            provider, openid_hash, site_user_id, last_site_user_id,
+            bound_at, created_at, updated_at
+          ) values ('wechat', ?, ?, ?, ?, ?, ?)
+        `).run(identityHash, siteUser.id, siteUser.id, nowIsoValue, nowIsoValue, nowIsoValue)
+      }
+      this.authDb.prepare(`
+        update mini_binding_codes set consumed_at = ? where id = ?
+      `).run(nowIsoValue, binding.id)
+      this.authDb.exec('commit')
+      return { bound: true as const, boundAt: nowIsoValue }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+  }
+
+  getMiniBindingStatus(user: SiteUser): MiniBindingStatus {
+    const row = this.assertMiniSiteUser(user)
+    const identity = this.miniIdentityForUser(row.id)
+    if (!identity) {
+      return {
+        bound: false,
+        miniBoundAt: null,
+        unboundAt: null,
+        rebindAvailableAt: null,
+        siteUsername: null,
+      }
+    }
+    const projection = this.miniProjection(identity)
+    return {
+      bound: projection.bound,
+      miniBoundAt: projection.miniBoundAt,
+      unboundAt: projection.unboundAt,
+      rebindAvailableAt: projection.rebindAvailableAt,
+      siteUsername: projection.siteUsername,
+    }
+  }
+
+  unbindMiniIdentity(user: SiteUser) {
+    const row = this.assertMiniSiteUser(user)
+    const identity = this.authDb.prepare(`
+      select * from mini_identities
+      where site_user_id = ? and bound_at is not null
+      limit 1
+    `).get(row.id) as MiniIdentityRow | undefined
+    if (!identity) throw new SiteAuthError('mini_not_bound', 409, '当前网站账号没有绑定小程序')
+
+    const unboundAt = this.miniNow()
+    const unboundAtIso = unboundAt.toISOString()
+    const rebindAvailableAt = new Date(unboundAt.getTime() + 7 * 86_400_000).toISOString()
+    this.authDb.prepare(`
+      update mini_identities
+      set site_user_id = null, last_site_user_id = ?, bound_at = null,
+          unbound_at = ?, rebind_available_at = ?,
+          session_token_hash = null, session_expires_at = null, updated_at = ?
+      where id = ? and site_user_id = ?
+    `).run(row.id, unboundAtIso, rebindAvailableAt, unboundAtIso, identity.id, row.id)
+    return { rebindAvailableAt }
+  }
+
+  issueMiniToken(openidValue: unknown) {
+    const openid = normalizeMiniOpenid(openidValue)
+    const identityHash = this.miniIdentityHash(openid)
+    const now = this.miniNow()
+    const nowIsoValue = now.toISOString()
+    const token = randomBytes(32).toString('base64url')
+    const expiresAt = new Date(now.getTime() + this.sessionDays * 86_400_000).toISOString()
+    let identity = this.authDb.prepare(
+      'select * from mini_identities where openid_hash = ? limit 1',
+    ).get(identityHash) as MiniIdentityRow | undefined
+    if (!identity) {
+      const result = this.authDb.prepare(`
+        insert into mini_identities (provider, openid_hash, created_at, updated_at)
+        values ('wechat', ?, ?, ?)
+      `).run(identityHash, nowIsoValue, nowIsoValue)
+      identity = this.authDb.prepare('select * from mini_identities where id = ?').get(
+        Number(result.lastInsertRowid),
+      ) as unknown as MiniIdentityRow
+    }
+    this.authDb.prepare(`
+      update mini_identities
+      set session_token_hash = ?, session_expires_at = ?, updated_at = ?
+      where id = ?
+    `).run(hashToken(token), expiresAt, nowIsoValue, identity.id)
+    const updated = this.authDb.prepare('select * from mini_identities where id = ?').get(identity.id) as unknown as MiniIdentityRow
+    return { token, expiresAt, identity: this.miniProjection(updated) }
+  }
+
+  authenticateMiniToken(tokenValue: unknown): MiniIdentityProjection | null {
+    const token = cleanText(tokenValue)
+    if (!token) return null
+    const identity = this.authDb.prepare(`
+      select * from mini_identities
+      where session_token_hash = ? and session_expires_at > ?
+      limit 1
+    `).get(hashToken(token), this.miniNowIso()) as MiniIdentityRow | undefined
+    if (!identity) return null
+    return this.miniProjection(identity)
   }
 
   changePassword(tokenValue: unknown, currentValue: unknown, nextValue: unknown) {

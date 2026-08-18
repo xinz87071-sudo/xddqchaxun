@@ -1,0 +1,145 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { parseJsonBody } from './security.ts'
+import { SiteAuthError, type SiteAuthService, type SiteUser } from './siteAuth.ts'
+import type { RequestRateLimitPolicy } from './http/rateLimit.ts'
+
+export interface MiniRequest {
+  req: IncomingMessage
+  res: ServerResponse
+  pathname: string
+  body?: Buffer
+  localUser?: SiteUser | null
+}
+
+export interface MiniRouteDependencies {
+  siteAuth: Pick<
+    SiteAuthService,
+    | 'issueMiniToken'
+    | 'authenticateMiniToken'
+    | 'claimMiniBindingCodeForToken'
+    | 'createMiniBindingCode'
+    | 'getMiniBindingStatus'
+    | 'unbindMiniIdentity'
+  >
+  exchangeWechatCode: (code: string) => Promise<{ openid: string }>
+  sendJson: (res: ServerResponse, status: number, value: unknown) => void
+  sendAuthError: (res: ServerResponse, error: unknown) => void
+  enforceRateLimit: (request: IncomingMessage, response: ServerResponse, policy: RequestRateLimitPolicy) => boolean
+  loginRateLimit: RequestRateLimitPolicy
+  bindingRateLimit: RequestRateLimitPolicy
+}
+
+function bearerToken(req: IncomingMessage) {
+  const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+  const match = header.match(/^Bearer\s+([A-Za-z0-9._~-]{1,512})$/i)
+  return match?.[1] || null
+}
+
+function requireMiniIdentity(
+  deps: MiniRouteDependencies,
+  request: MiniRequest,
+) {
+  const token = bearerToken(request.req)
+  if (!token) {
+    deps.sendJson(request.res, 401, {
+      ok: false,
+      error: 'mini_auth_required',
+      message: '请先在小程序中登录',
+    })
+    return null
+  }
+  const identity = deps.siteAuth.authenticateMiniToken(token)
+  if (!identity) {
+    deps.sendJson(request.res, 401, {
+      ok: false,
+      error: 'mini_token_expired',
+      message: '小程序登录已失效，请重新登录',
+    })
+    return null
+  }
+  return { identity, token }
+}
+
+function requireSiteUser(deps: MiniRouteDependencies, request: MiniRequest) {
+  if (request.localUser) return request.localUser
+  deps.sendJson(request.res, 401, {
+    ok: false,
+    error: 'authentication_required',
+    message: '请先登录网站账号',
+  })
+  return null
+}
+
+export function createMiniRouteHandler(deps: MiniRouteDependencies) {
+  return async function handleMiniRoute(request: MiniRequest) {
+    if (!request.pathname.startsWith('/api/mini/')) return false
+
+    try {
+      if (request.pathname === '/api/mini/auth/login' && request.req.method === 'POST') {
+        if (!deps.enforceRateLimit(request.req, request.res, deps.loginRateLimit)) return true
+        const input = parseJsonBody(request.body)
+        const code = typeof input.code === 'string' ? input.code.trim() : ''
+        if (!code) throw new SiteAuthError('invalid_wechat_code', 401, '微信登录凭证无效')
+        const wechat = await deps.exchangeWechatCode(code)
+        const result = deps.siteAuth.issueMiniToken(wechat.openid)
+        deps.sendJson(request.res, 200, {
+          ok: true,
+          token: result.token,
+          expiresAt: result.expiresAt,
+          identity: result.identity,
+        })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/me' && request.req.method === 'GET') {
+        const current = requireMiniIdentity(deps, request)
+        if (!current) return true
+        deps.sendJson(request.res, 200, { ok: true, identity: current.identity })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/binding/claim' && request.req.method === 'POST') {
+        const current = requireMiniIdentity(deps, request)
+        if (!current) return true
+        const input = parseJsonBody(request.body)
+        const result = deps.siteAuth.claimMiniBindingCodeForToken(input.code, current.token)
+        deps.sendJson(request.res, 200, { ok: true, ...result })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/binding/code' && request.req.method === 'POST') {
+        if (!deps.enforceRateLimit(request.req, request.res, deps.bindingRateLimit)) return true
+        const user = requireSiteUser(deps, request)
+        if (!user) return true
+        const result = deps.siteAuth.createMiniBindingCode(user)
+        deps.sendJson(request.res, 200, { ok: true, ...result })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/binding/status' && request.req.method === 'GET') {
+        const user = requireSiteUser(deps, request)
+        if (!user) return true
+        deps.sendJson(request.res, 200, { ok: true, ...deps.siteAuth.getMiniBindingStatus(user) })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/binding/unbind' && request.req.method === 'POST') {
+        if (!deps.enforceRateLimit(request.req, request.res, deps.bindingRateLimit)) return true
+        const user = requireSiteUser(deps, request)
+        if (!user) return true
+        const result = deps.siteAuth.unbindMiniIdentity(user)
+        deps.sendJson(request.res, 200, { ok: true, ...result })
+        return true
+      }
+
+      deps.sendJson(request.res, 404, { ok: false, error: 'mini_endpoint_not_found' })
+      return true
+    } catch (error) {
+      if (error instanceof SiteAuthError) {
+        deps.sendAuthError(request.res, error)
+        return true
+      }
+      throw error
+    }
+  }
+}

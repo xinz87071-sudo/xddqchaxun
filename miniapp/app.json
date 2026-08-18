@@ -1,0 +1,17 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/rankings/rankings",
+    "pages/binding/binding"
+  ],
+  "window": {
+    "navigationBarTitleText": "问鼎台",
+    "navigationBarBackgroundColor": "#131722",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0c0e14",
+    "backgroundTextStyle": "light"
+  },
+  "sitemapLocation": "sitemap.json",
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents"
+}

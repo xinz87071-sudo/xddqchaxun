@@ -12,6 +12,8 @@ import type {
   DepartedMember,
   GuildDetail,
   LoginResponse,
+  MiniBindingCode,
+  MiniBindingStatus,
   MeUser,
   Member,
   MemberChanges,
@@ -227,6 +229,21 @@ export async function logout() {
 export async function fetchMe() {
   const { data } = await api.get<{ user: MeUser }>('/user/me')
   return data.user
+}
+
+export async function fetchMiniBindingStatus() {
+  const { data } = await api.get<{ ok: boolean } & MiniBindingStatus>('/mini/binding/status')
+  return data
+}
+
+export async function createMiniBindingCode() {
+  const { data } = await api.post<{ ok: boolean } & MiniBindingCode>('/mini/binding/code')
+  return data
+}
+
+export async function unbindMiniIdentity() {
+  const { data } = await api.post<{ ok: boolean; rebindAvailableAt: string }>('/mini/binding/unbind')
+  return data
 }
 
 export async function fetchGuild(id: number) {

@@ -1,0 +1,48 @@
+<view class="page home-page">
+  <view class="hero surface">
+    <view class="eyebrow">仙盟数据与战力观察</view>
+    <view class="brand-name">问鼎台</view>
+    <view class="title">先看全局，再看自己的妖盟</view>
+    <view class="subtitle">微信登录默认游客访问。绑定网站账号后，可在网站统一管理此小程序。</view>
+    <view wx:if="{{identity}}" class="status-line home-status">
+      <view class="status-dot {{identity.bound ? 'status-dot--success' : 'status-dot--warning'}}"></view>
+      {{identity.bound ? '已绑定网站账号' : '游客访问'}}
+    </view>
+    <button class="button-primary" bindtap="openRankings">查看排行榜</button>
+  </view>
+
+  <view class="surface">
+    <view class="section-heading">
+      <view>
+        <view class="eyebrow">ACCOUNT LINK</view>
+        <view class="section-title">网站账号绑定</view>
+      </view>
+      <view class="muted">一人一端</view>
+    </view>
+    <view class="muted">从网站个人中心生成绑定码，在这里输入即可同步网站账号身份。</view>
+    <button class="button-secondary" bindtap="openBinding">进入绑定</button>
+  </view>
+
+  <view class="surface">
+    <view class="section-heading">
+      <view>
+        <view class="eyebrow">TOP 3</view>
+        <view class="section-title">妖盟战力</view>
+      </view>
+      <view class="muted">实时快照</view>
+    </view>
+    <view wx:if="{{loading}}" class="loading">正在读取数据…</view>
+    <view wx:elif="{{error}}" class="notice notice--error">{{error}}</view>
+    <view wx:elif="{{ranking.length}}" class="ranking-preview">
+      <view wx:for="{{ranking}}" wx:key="unionId" class="ranking-preview__row">
+        <view class="ranking-preview__rank">{{index + 1}}</view>
+        <view class="ranking-preview__main">
+          <view class="ranking-preview__name">{{item.allianceName}}</view>
+          <view class="muted">{{item.regionName}} · {{item.memberCount}} 人</view>
+        </view>
+        <view class="ranking-preview__power">{{item.totalPower}}</view>
+      </view>
+    </view>
+    <view wx:else class="empty">暂无公开排行榜数据</view>
+  </view>
+</view>

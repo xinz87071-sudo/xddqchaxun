@@ -32,6 +32,12 @@ function isProtectedPath(pathname: string) {
     || pathname.startsWith('/local-admin/')
 }
 
+function isMiniBearerPath(pathname: string) {
+  return pathname === '/api/mini/me'
+    || pathname === '/api/mini/auth/login'
+    || pathname === '/api/mini/binding/claim'
+}
+
 export function createSecurityMiddleware(options: SecurityPluginOptions) {
   return (req: IncomingMessage, res: ServerResponse, next: (error?: Error) => void) => {
     try {
@@ -39,9 +45,10 @@ export function createSecurityMiddleware(options: SecurityPluginOptions) {
       assertAllowedHost(req, options.config)
       const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
       const protectedRequest = isProtectedPath(pathname)
-      const allowedOrigin = protectedRequest ? validateOrigin(req, options.config) : null
+      const browserOriginProtected = protectedRequest && !isMiniBearerPath(pathname)
+      const allowedOrigin = browserOriginProtected ? validateOrigin(req, options.config) : null
       if (allowedOrigin) applySecurityHeaders(req, res, options.config, allowedOrigin)
-      if (protectedRequest && handleCorsPreflight(req, res, allowedOrigin)) return
+      if (browserOriginProtected && handleCorsPreflight(req, res, allowedOrigin)) return
       if (protectedRequest) {
         res.once('finish', () => {
           if ((req.method || 'GET') !== 'GET' || res.statusCode >= 400) {

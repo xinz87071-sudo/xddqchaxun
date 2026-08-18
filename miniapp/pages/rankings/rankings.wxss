@@ -1,0 +1,8 @@
+.page-header { margin: 12rpx 0 28rpx; }
+.ranking-row { display: flex; align-items: center; gap: 18rpx; min-height: 132rpx; padding: 20rpx 0; border-bottom: 1rpx solid var(--border); }
+.ranking-row:last-child { border-bottom: 0; }
+.ranking-row__rank { width: 48rpx; color: var(--accent); font-size: 30rpx; font-weight: 750; text-align: center; }
+.ranking-row__content { flex: 1; min-width: 0; }
+.ranking-row__name { overflow: hidden; color: var(--fg); font-size: 29rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.ranking-row__power { width: 220rpx; color: var(--gold); font-family: monospace; font-size: 24rpx; line-height: 1.35; text-align: right; overflow-wrap: anywhere; }
+.empty-state { padding: 12rpx 0 6rpx; }

@@ -29,6 +29,19 @@ export interface MeUser {
   flagship_expires_at: string | null
 }
 
+export interface MiniBindingStatus {
+  bound: boolean
+  miniBoundAt: string | null
+  unboundAt: string | null
+  rebindAvailableAt: string | null
+  siteUsername: string | null
+}
+
+export interface MiniBindingCode {
+  code: string
+  expiresAt: string
+}
+
 export interface RegistrationRegion {
   id: number
   name: string

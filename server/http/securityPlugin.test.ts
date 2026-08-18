@@ -26,4 +26,50 @@ describe('security Connect plugin', () => {
     }))
     expect(next).not.toHaveBeenCalled()
   })
+
+  it('lets the bearer-token mini route reach downstream without browser Origin', () => {
+    const sendJson = vi.fn()
+    const middleware = createSecurityMiddleware({
+      config: loadSecurityConfig({
+        NODE_ENV: 'production',
+        WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1',
+      }),
+      sendJson,
+      requestSiteUser: () => null,
+      auditRequest: vi.fn(),
+      securityMonitor: { record: vi.fn() },
+    })
+    const next = vi.fn()
+    middleware(
+      { method: 'POST', url: '/api/mini/auth/login', headers: { host: '127.0.0.1' }, socket: {} } as IncomingMessage,
+      { once: vi.fn(), setHeader: vi.fn() } as unknown as ServerResponse,
+      next,
+    )
+
+    expect(sendJson).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('keeps website Cookie binding actions behind the browser Origin check', () => {
+    const sendJson = vi.fn()
+    const middleware = createSecurityMiddleware({
+      config: loadSecurityConfig({
+        NODE_ENV: 'production',
+        WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1',
+      }),
+      sendJson,
+      requestSiteUser: () => null,
+      auditRequest: vi.fn(),
+      securityMonitor: { record: vi.fn() },
+    })
+    const next = vi.fn()
+    middleware(
+      { method: 'POST', url: '/api/mini/binding/unbind', headers: { host: '127.0.0.1' }, socket: {} } as IncomingMessage,
+      { once: vi.fn(), setHeader: vi.fn() } as unknown as ServerResponse,
+      next,
+    )
+
+    expect(sendJson).toHaveBeenCalledWith(expect.anything(), 403, expect.objectContaining({ error: 'origin_required' }))
+    expect(next).not.toHaveBeenCalled()
+  })
 })

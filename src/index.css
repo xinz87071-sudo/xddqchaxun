@@ -5265,6 +5265,20 @@ html[data-theme='light'] .home-top .top-card {
 .account-panel dl { display: grid; grid-template-columns: 6rem 1fr; gap: 0.8rem; margin: 0; }
 .account-panel dt { color: var(--fg-tertiary); }
 .account-panel dd { margin: 0; overflow-wrap: anywhere; }
+.account-mini-binding { display: grid; gap: 1rem; margin-top: 1rem; }
+.account-mini-binding__heading,
+.account-mini-binding__state { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.account-mini-binding__heading h2 { margin-bottom: 0.35rem; }
+.account-mini-binding__heading > svg { color: var(--primary); flex: 0 0 auto; }
+.account-mini-binding__summary { margin: 0; color: var(--fg-secondary); font-size: 0.9rem; }
+.account-mini-binding__state p { margin: 0; color: var(--fg-secondary); }
+.account-mini-binding__state--bound p { color: var(--success); display: inline-flex; align-items: center; gap: 0.45rem; }
+.status-dot { width: 0.55rem; height: 0.55rem; display: inline-block; border-radius: 50%; background: var(--fg-tertiary); }
+.status-dot--success { background: var(--success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 16%, transparent); }
+.account-mini-binding__code-wrap { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.7rem; padding: 0.9rem; border: 1px dashed color-mix(in srgb, var(--primary) 55%, var(--border)); border-radius: var(--radius-control); background: color-mix(in srgb, var(--primary) 7%, var(--bg-s2)); }
+.account-mini-binding__code { min-height: 2.75rem; display: flex; align-items: center; color: var(--accent); font-family: var(--mono); font-size: 1.55rem; font-weight: 750; letter-spacing: 0.16em; overflow-wrap: anywhere; }
+.account-mini-binding__code-wrap .hint { grid-column: 1 / -1; margin: 0; }
+.btn-compact { min-height: 2.2rem; padding: 0.35rem 0.65rem; display: inline-flex; align-items: center; gap: 0.35rem; }
 .account-password { margin: 1rem 0; padding: 1.25rem; }
 .form-inline { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 0.9rem; }
 .btn-danger { color: #fff; border-color: #bd4338; background: #b43c31; }
@@ -5963,6 +5977,9 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .admin-membership-layout,
   .admin-resource-grid,
   .form-inline { grid-template-columns: 1fr; }
+  .account-mini-binding__heading,
+  .account-mini-binding__state { align-items: flex-start; flex-direction: column; }
+  .account-mini-binding__code { font-size: 1.25rem; letter-spacing: 0.12em; }
   .admin-membership .toolbar { align-items: stretch; }
   .admin-membership-search { grid-template-columns: 1fr auto; width: 100%; }
   .admin-alliance-filter { grid-template-columns: 1fr; }

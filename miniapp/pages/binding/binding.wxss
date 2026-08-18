@@ -1,0 +1,6 @@
+.page-header { margin: 12rpx 0 28rpx; }
+.field-label { margin-bottom: 14rpx; color: var(--fg-secondary); font-size: 25rpx; }
+.code-input { width: auto; height: 92rpx; padding: 0 22rpx; border: 1rpx solid var(--border-strong); border-radius: 16rpx; color: var(--fg); background: var(--bg-s2); font-family: monospace; font-size: 34rpx; letter-spacing: 8rpx; text-align: center; }
+.binding-tip { margin-top: 20rpx; }
+.binding-success,
+.binding-cooldown { min-height: 180rpx; display: flex; flex-direction: column; justify-content: center; }

@@ -1,0 +1,29 @@
+{
+  "description": "问鼎台微信小程序",
+  "packOptions": {
+    "ignore": [
+      {
+        "type": "folder",
+        "value": "node_modules"
+      },
+      {
+        "type": "file",
+        "value": "project.private.config.json"
+      }
+    ]
+  },
+  "setting": {
+    "compileType": "miniprogram",
+    "urlCheck": true,
+    "es6": true,
+    "postcss": true,
+    "minified": true,
+    "enhance": true,
+    "useCompilerPlugins": ["typescript"]
+  },
+  "compileType": "miniprogram",
+  "libVersion": "3.7.3",
+  "appid": "touristappid",
+  "projectname": "wendingtai-miniapp",
+  "miniprogramRoot": "./"
+}

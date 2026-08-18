@@ -66,6 +66,7 @@ git status --short
 - `src/components/`：布局、侧栏、表格、图表、管理面板、九幽讨论和筛选控件。
 - `src/localData/`：本地数据 API 客户端、类型、排序、导出和摘要转换。
 - `src/styles/`、`src/index.css`、`src/App.css`：主题、响应式布局和全局样式。
+- `miniapp/`：微信小程序独立工程，与网站共仓库但单独由微信开发者工具构建；包含游客登录、公开排行榜和网站绑定页。小程序不被 Vite 网站构建读取。
 
 技术栈为 React 19、TypeScript、Vite、wouter、Axios、Recharts 和 lucide-react。前端构建产物为 `dist/`；生产环境不运行 Vite。
 
@@ -83,6 +84,7 @@ git status --short
 
 ```text
 /api/*          站内账号、登录和公开受控接口
+/api/mini/*     微信小程序游客登录、身份查询和绑定操作
 /local-data/*   本地排行榜、跨服、妖盟、九幽客户数据
 /local-admin/*  管理员采集、审核、发布、结算和审计接口
 /healthz        服务健康检查
@@ -129,6 +131,12 @@ git status --short
 
 数据库修改必须遵循：备份 -> 迁移 -> 验证 -> 保留回滚方案。代码发布不能覆盖线上数据库。
 
+小程序相关表也位于 `site_auth.sqlite3`：
+
+- `mini_identities`：只保存 HMAC 后的微信 `openid`、短期小程序 Token 哈希、绑定关系和解绑冷却时间；不保存原始 `openid` 或 `session_key`；
+- `mini_binding_codes`：网站账号生成的一次性绑定码哈希、有效期和消费时间；明文绑定码只在生成响应中返回一次；
+- 生产环境必须固定配置 `WENDINGTAI_MINI_IDENTITY_SECRET`。缺少该变量时开发环境会临时生成密钥，但服务重启会使已有小程序 Token 失效，不能作为生产配置。
+
 ### 4.2 保存语义
 
 - 战力始终使用十进制字符串保存和传输；前端排序和计算使用 `BigInt`。
@@ -168,6 +176,16 @@ npm run lint
 npm run build
 git diff --check
 ```
+
+小程序工程检查：
+
+```powershell
+cd 'D:\桌面\xddqchaxun'
+node -e "for (const f of ['miniapp/app.json','miniapp/project.config.json','miniapp/sitemap.json']) JSON.parse(require('fs').readFileSync(f)); console.log('miniapp JSON ok')"
+npm test -- --run miniapp/miniapp.test.ts
+```
+
+微信开发者工具打开 `miniapp/` 后，使用未提交的 `project.private.config.json` 填写真实 AppID；微信后台的 request 合法域名必须包含 `https://xddqone.xyz`。真实微信登录依赖服务器配置 `WENDINGTAI_MINI_APP_ID`、`WENDINGTAI_MINI_APP_SECRET` 和固定的 `WENDINGTAI_MINI_IDENTITY_SECRET`。小程序只调用 HTTPS API，不复用网站 Cookie。
 
 Python 测试按文件执行，例如：
 
@@ -229,6 +247,8 @@ git push origin main
 git status --short
 git log -1 --oneline
 ```
+
+小程序发布边界：提交 `miniapp/` 的源码、公开配置、测试和文档；不要提交 `miniapp/project.private.config.json`、真实 AppID 配置、AppSecret、服务器 Token 或微信开发者工具缓存。网站和小程序仍从同一提交发布，但网站由 Vite/Node 构建，小程序由微信开发者工具单独上传和审核。未完成微信后台合法域名和服务器环境变量配置前，不宣布小程序登录已上线。
 
 每次代码更新在本机验收前必须同步运行副本。该脚本只复制公开代码和 `runtime/scripts`，会先备份本地副本中将被替换的文件，且不会覆盖 `runtime/data`、`runtime/outputs`、`runtime/secrets`、`runtime/backups` 或 `runtime/logs`：
 
