@@ -46,7 +46,20 @@ Page({
   async load() {
     this.setData({ loading: true, error: '' })
     try {
-      const existing = await auth.ensureLogin()
+      const existing = await auth.ensureLogin().catch(() => null)
+      if (!existing) {
+        this.setData({
+          loading: false,
+          error: '',
+          identity: null,
+          user: null,
+          roleLabel: '',
+          boundAtText: '',
+          expiresAtText: '',
+          rebindAtText: '',
+        })
+        return
+      }
       const identity = await auth.refreshIdentity().catch(() => existing)
       const user = normalizeUser(identity?.siteUser || null)
       this.setData({

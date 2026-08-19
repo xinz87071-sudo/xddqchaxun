@@ -38,12 +38,12 @@ Page({
   async load() {
     this.setData({ loading: true, summaryLoading: true, error: '' })
     try {
-      const identity = await auth.ensureLogin()
-      const [current, rankings, status] = await Promise.all([
-        auth.refreshIdentity().catch(() => identity),
+      const identity = await auth.ensureLogin().catch(() => null)
+      const [rankings, status] = await Promise.all([
         api.get('/api/mini/data/rankings?board=alliance_power'),
         api.get('/api/mini/data/status'),
       ])
+      const current = identity ? await auth.refreshIdentity().catch(() => identity) : null
       this.setData({
         loading: false,
         summaryLoading: false,

@@ -135,6 +135,8 @@ describe('miniapp project', () => {
     expect(api).toContain('response.statusCode === 401')
     expect(api).not.toContain('response.statusCode === 401 || response.statusCode === 403')
     expect(api).toContain("wx.removeStorageSync('wendingtai_mini_identity')")
+    expect(home).toContain("auth.ensureLogin().catch(() => null)")
+    expect(rankings).toContain("auth.ensureLogin().catch(() => null)")
   })
 
   it('maps the website light theme into the miniapp home shell', () => {
@@ -162,6 +164,7 @@ describe('miniapp project', () => {
     expect(jiuyou).toContain('status === 403')
     expect(search).toContain('status === 403')
     expect(profile).toContain('identity?.siteUser')
+    expect(profile).toContain("auth.ensureLogin().catch(() => null)")
     expect(profile).toContain("wx.navigateTo({ url: '/pages/binding/binding' })")
     expect(profile).not.toContain('changePassword')
   })
