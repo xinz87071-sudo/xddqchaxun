@@ -1,8 +1,7 @@
-<view class="page cross-page">
+<view class="page theme-{{theme}} cross-page">
   <view class="page-header">
-    <view class="eyebrow">CROSS SERVER</view>
     <view class="title">跨服版图</view>
-    <view class="subtitle">对照网站跨服页，查看已采集合区及其妖盟分布。</view>
+    <view class="subtitle">查看不同区服的妖盟分布。</view>
   </view>
 
   <view class="surface cross-controls">
@@ -17,7 +16,7 @@
     <view wx:if="{{mountains}}" class="muted cross-range">当前已收录山头 {{mountains.minSid}} - {{mountains.maxSid}}</view>
   </view>
 
-  <view wx:if="{{loading}}" class="surface loading">正在读取跨服数据…</view>
+  <view wx:if="{{loading}}" class="surface loading">加载中…</view>
   <view wx:elif="{{accessDenied}}" class="surface access-gate">
     <view class="access-gate__mark">会</view>
     <view class="access-gate__copy">
@@ -27,8 +26,8 @@
     <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
   </view>
   <view wx:elif="{{error}}" class="surface empty-state">
-    <view class="notice notice--error">{{error}}</view>
-    <button class="button-secondary" bindtap="load">重新读取</button>
+    <view class="notice">{{error}}</view>
+    <button class="button-secondary" bindtap="load">刷新内容</button>
   </view>
   <view wx:else>
     <view class="cross-count">共 {{total}} 个跨服区域</view>
@@ -51,7 +50,7 @@
         </view>
       </view>
     </view>
-    <view wx:if="{{!rows.length}}" class="surface empty">当前筛选暂无已采集的跨服数据</view>
+    <view wx:if="{{!rows.length}}" class="surface empty">暂无匹配结果</view>
   </view>
   <view wx:if="{{refreshing}}" class="refreshing">正在更新结果…</view>
 </view>

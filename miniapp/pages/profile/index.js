@@ -1,4 +1,5 @@
 const auth = require('../../services/auth')
+const theme = require('../../services/theme')
 
 function displayDate(value) {
   if (!value) return '—'
@@ -14,6 +15,15 @@ function roleLabel(role) {
   return '普通用户'
 }
 
+function normalizeUser(user) {
+  if (!user) return null
+  return {
+    ...user,
+    flagship_active: Boolean(user.flagship_active),
+    flagship_expires_at: user.flagship_expires_at || '',
+  }
+}
+
 Page({
   data: {
     loading: true,
@@ -24,9 +34,12 @@ Page({
     boundAtText: '',
     expiresAtText: '',
     rebindAtText: '',
+    theme: 'light',
+    membershipOpen: false,
   },
 
   onShow() {
+    theme.syncPage(this)
     this.load()
   },
 
@@ -35,7 +48,7 @@ Page({
     try {
       const existing = await auth.ensureLogin()
       const identity = await auth.refreshIdentity().catch(() => existing)
-      const user = identity?.siteUser || null
+      const user = normalizeUser(identity?.siteUser || null)
       this.setData({
         loading: false,
         identity,
@@ -48,12 +61,24 @@ Page({
     } catch (error) {
       this.setData({
         loading: false,
-        error: error?.response?.data?.message || error?.message || '个人信息暂时无法读取',
+        error: '暂无可展示内容',
       })
     }
   },
 
   openBinding() {
     wx.navigateTo({ url: '/pages/binding/binding' })
+  },
+
+  toggleTheme() {
+    theme.toggleTheme()
+  },
+
+  openMembership() {
+    this.setData({ membershipOpen: true })
+  },
+
+  closeMembership() {
+    this.setData({ membershipOpen: false })
   },
 })

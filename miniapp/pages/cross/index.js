@@ -1,9 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
-
-function messageFor(error, fallback) {
-  return error?.response?.data?.message || error?.message || fallback
-}
+const theme = require('../../services/theme')
 
 function encodeQuery(value) {
   return encodeURIComponent(String(value || '').trim())
@@ -19,9 +16,11 @@ Page({
     mountains: null,
     error: '',
     accessDenied: false,
+    theme: 'light',
   },
 
   onLoad() {
+    theme.syncPage(this)
     this.load()
   },
 
@@ -31,7 +30,7 @@ Page({
     try {
       await auth.ensureLogin()
       const suffix = query ? `&q=${encodeQuery(query)}` : ''
-      const result = await api.get(`/local-data/cross/regions?limit=100${suffix}`)
+      const result = await api.get(`/api/mini/data/cross/regions?limit=100${suffix}`)
       this.setData({
         loading: false,
         refreshing: false,
@@ -47,7 +46,7 @@ Page({
         rows: [],
         total: 0,
         accessDenied: status === 403,
-        error: messageFor(error, '跨服数据暂时无法读取'),
+        error: '暂无可展示内容',
       })
     }
   },

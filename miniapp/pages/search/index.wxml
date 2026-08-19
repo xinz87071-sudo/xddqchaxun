@@ -1,8 +1,7 @@
-<view class="page search-page">
+<view class="page theme-{{theme}} search-page">
   <view class="page-header">
-    <view class="eyebrow">LOCAL SEARCH</view>
     <view class="title">搜索</view>
-    <view class="subtitle">搜索本机最新快照中的妖盟、道友与跨服数据。</view>
+    <view class="subtitle">搜索妖盟、道友与跨服数据。</view>
   </view>
 
   <view class="surface search-form">
@@ -25,8 +24,8 @@
     <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
   </view>
   <view wx:elif="{{error}}" class="surface empty-state">
-    <view class="notice notice--error">{{error}}</view>
-    <button class="button-secondary" bindtap="search">重试</button>
+    <view class="notice">{{error}}</view>
+    <button class="button-secondary" bindtap="search">刷新内容</button>
   </view>
   <view wx:elif="{{searched}}">
     <view class="search-count">“{{query}}” 命中 {{resultCount}} 项</view>
@@ -45,7 +44,7 @@
       <view wx:for="{{members}}" wx:key="playerId" class="result-row">
         <view class="result-main">
           <view class="result-title">{{item.name}}</view>
-          <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · Lv{{item.roleLevel}}</text></view>
+          <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · 等级 {{item.roleLevel}}</text></view>
         </view>
         <view class="result-power">{{item.power || '—'}}</view>
       </view>
@@ -55,7 +54,7 @@
       <view wx:for="{{regions}}" wx:key="id" class="result-row">
         <view class="result-main">
           <view class="result-title">{{item.displayName}}</view>
-          <view class="muted"><text wx:if="{{item.bid != null && item.eid != null}}">{{item.bid}} - {{item.eid}} 山头</text><text wx:else>服段未记录</text></view>
+          <view class="muted"><text wx:if="{{item.bid != null && item.eid != null}}">{{item.bid}} - {{item.eid}} 山头</text><text wx:else>暂无服段信息</text></view>
         </view>
       </view>
     </view>

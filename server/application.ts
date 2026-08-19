@@ -91,6 +91,10 @@ import {
   resolveMumuLoginMaterialPath,
 } from './jiuyouMumuCapture.ts'
 import {
+  loadJiuyouDatabaseStore,
+  saveJiuyouDatabaseStoreAtPath,
+} from './jiuyouDatabase.ts'
+import {
   normalizeManualGuildRating,
   type ManualGuildRating,
 } from './guildManualRatings.ts'
@@ -180,6 +184,7 @@ const LOCAL_JIUYOU_MUMU_LOGIN_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'ca
 const LOCAL_JIUYOU_MATCH_TABLE_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_jiuyou_match_table.py')
 const LOCAL_JIUYOU_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_jobs')
 const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'captures.json')
+const LOCAL_JIUYOU_DATABASE = process.env.XDDQ_JIUYOU_DB || path.join(RUNTIME_ROOT, 'data', 'jiuyou.sqlite3')
 const LOCAL_JIUYOU_EXPORTS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'exports')
 const LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT = path.join(RUNTIME_ROOT, 'backups')
 const LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES = 64 * 1024
@@ -1864,7 +1869,12 @@ async function resolveJiuyouCaptureAccount(input: Record<string, unknown>) {
 }
 
 async function loadJiuyouCaptureStore(): Promise<JiuyouCaptureStore> {
-  return normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
+  const legacyStore = normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
+  return loadJiuyouDatabaseStore(LOCAL_JIUYOU_DATABASE, legacyStore)
+}
+
+async function saveJiuyouCaptureStore(store: JiuyouCaptureStore) {
+  saveJiuyouDatabaseStoreAtPath(LOCAL_JIUYOU_DATABASE, store)
 }
 
 async function loadJiuyouLocalExportUsage(): Promise<Array<Record<string, unknown>>> {
@@ -1899,10 +1909,11 @@ function usedJiuyouAccountIds(options: Array<{ accountId: string; captureCount: 
 }
 
 async function backupJiuyouCaptureStoreForSettlement() {
+  await loadJiuyouCaptureStore()
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const backupDirectory = path.join(LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT, `pre-jiuyou-settlement-${stamp}-${randomUUID().slice(0, 8)}`)
   await fs.mkdir(backupDirectory, { recursive: true })
-  await fs.copyFile(LOCAL_JIUYOU_CAPTURES_FILE, path.join(backupDirectory, 'captures.json'))
+  await fs.copyFile(LOCAL_JIUYOU_DATABASE, path.join(backupDirectory, 'jiuyou.sqlite3'))
 }
 
 function parseJiuyouDiscussionScope(input: Record<string, unknown>): JiuyouDiscussionScope {
@@ -1961,7 +1972,7 @@ async function updateJiuyouCapture(
   const index = store.captures.findIndex((capture) => capture.id === captureId)
   if (index < 0) return null
   store.captures[index] = updater(store.captures[index])
-  await writeJsonAtomic(LOCAL_JIUYOU_CAPTURES_FILE, store)
+  await saveJiuyouCaptureStore(store)
   return store.captures[index]
 }
 
@@ -2339,6 +2350,17 @@ function isMiniReadOnlyLocalDataPath(pathname: string) {
     || pathname === '/local-data/cross/regions'
     || pathname === '/local-data/search'
     || pathname === '/local-data/jiuyou'
+}
+
+function miniDatabaseDataPath(pathname: string) {
+  const paths: Record<string, string> = {
+    '/api/mini/data/status': '/local-data/status',
+    '/api/mini/data/rankings': '/local-data/rankings',
+    '/api/mini/data/cross/regions': '/local-data/cross/regions',
+    '/api/mini/data/search': '/local-data/search',
+    '/api/mini/data/jiuyou': '/local-data/jiuyou',
+  }
+  return paths[pathname] || null
 }
 
 async function readCollectionJob(jobId: string) {
@@ -2810,18 +2832,22 @@ function localDataMiddleware(): HttpMiddleware {
   return async (req, res, next) => {
         const url = new URL(req.url || '/', 'http://127.0.0.1')
         const pathname = decodeURIComponent(url.pathname)
-        if (!pathname.startsWith('/local-data') && !pathname.startsWith('/local-admin')) {
+        const localDataPath = miniDatabaseDataPath(pathname)
+        if (!pathname.startsWith('/local-data') && !pathname.startsWith('/local-admin') && !localDataPath) {
           return next()
         }
 
         try {
           const cookieUser = requestSiteUser(req)
-          const miniToken = pathname.startsWith('/local-data/') ? requestMiniBearerToken(req) : null
+          const miniToken = (pathname.startsWith('/local-data/') || localDataPath)
+            ? requestMiniBearerToken(req)
+            : null
           const miniIdentity = miniToken ? siteAuth.authenticateMiniToken(miniToken) : null
           const miniBoundUser = miniIdentity?.bound
             ? siteAuth.authenticateMiniBoundUser(miniToken)
             : null
-          if (miniIdentity && !isMiniReadOnlyLocalDataPath(pathname)) {
+          const resolvedLocalDataPath = localDataPath || pathname
+          if (miniIdentity && !isMiniReadOnlyLocalDataPath(resolvedLocalDataPath)) {
             return sendJson(res, 403, {
               ok: false,
               error: 'mini_read_only',
@@ -2833,7 +2859,7 @@ function localDataMiddleware(): HttpMiddleware {
           const browserAdmin = Boolean(cookieUser && authUserIsAdmin)
           const premiumAllowed = hasPremiumAccess(authUser?.role)
 
-          if (req.method === 'GET' && pathname === '/local-data/rankings') {
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
             const board = parseLocalRankingBoard(url.searchParams.get('board'))
             const sort = parseLocalRankingSort(url.searchParams.get('sort'))
             const trim = Math.max(0, Math.min(20, cleanNumber(url.searchParams.get('trim')) ?? 0))
@@ -2966,7 +2992,7 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          if (req.method === 'GET' && pathname === '/local-data/status') {
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/status') {
             const statusBase = await loadLocalStatusBase()
             const accountCount = authUser?.role === 'admin'
               ? (await loadStoredAccounts()).length
@@ -3009,7 +3035,7 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          if (req.method === 'GET' && pathname === '/local-data/jiuyou') {
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/jiuyou') {
             if (!premiumAllowed) {
               return sendJson(res, 403, {
                 error: 'membership_required',
@@ -3286,7 +3312,7 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 200, crossTop)
           }
 
-          if (req.method === 'GET' && pathname === '/local-data/search') {
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/search') {
             if (!premiumAllowed) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可使用搜索功能' })
             }
@@ -3300,7 +3326,7 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 200, result)
           }
 
-          if (req.method === 'GET' && pathname === '/local-data/cross/regions') {
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/cross/regions') {
             if (!premiumAllowed) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可查看跨服数据' })
             }
@@ -3910,7 +3936,7 @@ function localDataMiddleware(): HttpMiddleware {
                 { id: randomUUID() },
               )
               if (result.status !== 'duplicate') {
-                await writeJsonAtomic(LOCAL_JIUYOU_CAPTURES_FILE, result.store)
+                await saveJiuyouCaptureStore(result.store)
               }
               const message = result.status === 'created'
                 ? '本地分组已导入，等待管理员审核'

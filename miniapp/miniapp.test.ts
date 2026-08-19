@@ -35,6 +35,58 @@ describe('miniapp project', () => {
     ])
   })
 
+  it('keeps an explicit page config beside every declared page entrypoint', () => {
+    const app = JSON.parse(read('app.json')) as { pages: string[] }
+    for (const page of app.pages) {
+      const configPath = path.join(root, `${page}.json`)
+      expect(fs.existsSync(configPath), `${page}.json should exist`).toBe(true)
+      expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual(expect.any(Object))
+    }
+  })
+
+  it('uses user-facing Chinese copy without internal snapshot or error wording', () => {
+    const app = JSON.parse(read('app.json')) as { window?: { navigationBarTitleText?: string } }
+    expect(app.window?.navigationBarTitleText).toBe('云数推演')
+
+    const pageFiles = [
+      'pages/index/index.wxml',
+      'pages/rankings/rankings.wxml',
+      'pages/cross/index.wxml',
+      'pages/jiuyou/index.wxml',
+      'pages/search/index.wxml',
+      'pages/profile/index.wxml',
+      'pages/binding/binding.wxml',
+    ]
+    const source = pageFiles.map(read).join('\n')
+    expect(source).not.toMatch(/PUBLIC SNAPSHOT|LOCAL SEARCH|CROSS SERVER|JIUYOU BATTLEFIELD|MY ACCOUNT|ACCOUNT LINK/)
+    expect(source).not.toContain('数据来自问鼎台当前快照')
+    expect(source).not.toContain('本机最新快照')
+    expect(source).not.toContain('Lv{{item.roleLevel}}')
+    expect(source).not.toContain('角色 ID')
+    expect(source).not.toContain('已采集')
+    expect(source).not.toContain('未记录')
+    expect(source).not.toContain('正在读取')
+    expect(source).not.toContain('重新读取')
+    expect(read('README.md')).not.toContain('快照')
+    expect(read('README.md')).toContain('/api/mini/data/*')
+  })
+
+  it('does not expose backend error details in miniapp page state', () => {
+    const scripts = [
+      'pages/index/index.js',
+      'pages/rankings/rankings.js',
+      'pages/cross/index.js',
+      'pages/jiuyou/index.js',
+      'pages/search/index.js',
+      'pages/profile/index.js',
+      'pages/binding/binding.js',
+    ]
+    const source = scripts.map(read).join('\n')
+    expect(source).not.toMatch(/error\?\.response\?\.data\?\.message/)
+    expect(source).not.toMatch(/error\?\.message\s*\|\|/)
+    expect(source).toContain('暂无可展示内容')
+  })
+
   it('switches between tab pages through the native mini program navigation', () => {
     const home = read('pages/index/index.js')
     expect(home).toContain("wx.switchTab({ url: '/pages/rankings/rankings' })")
@@ -51,7 +103,7 @@ describe('miniapp project', () => {
     expect(home).toContain('home-data-summary')
     expect(home).toContain('feature-grid')
     expect(home).toContain('妖盟战力 · 十强')
-    expect(script).toContain("api.get('/local-data/status')")
+    expect(script).toContain("api.get('/api/mini/data/status')")
     expect(home).toContain('src="/assets/hero-poster-mobile.webp"')
     expect(fs.existsSync(path.join(root, 'assets', 'hero-poster-mobile.webp'))).toBe(true)
   })
@@ -87,6 +139,7 @@ describe('miniapp project', () => {
 
   it('maps the website light theme into the miniapp home shell', () => {
     const styles = read('app.wxss')
+    const home = read('pages/index/index.wxml')
     expect(styles).toContain('--bg: #f3f6f7')
     expect(styles).toContain('--bg-s1: #ffffff')
     expect(styles).toContain('--primary: #246b63')
@@ -94,6 +147,7 @@ describe('miniapp project', () => {
     expect(styles).toContain('.surface')
     expect(styles).toContain('.button-primary')
     expect(styles).toContain('padding: 28rpx 28rpx 52rpx')
+    expect(home).toContain('class="hero-lead__line"')
   })
 
   it('connects member-only pages to the website local-data APIs and keeps profile read-only', () => {
@@ -101,14 +155,38 @@ describe('miniapp project', () => {
     const jiuyou = read('pages/jiuyou/index.js')
     const search = read('pages/search/index.js')
     const profile = read('pages/profile/index.js')
-    expect(cross).toContain("/local-data/cross/regions?limit=100")
-    expect(jiuyou).toContain("api.get('/local-data/jiuyou')")
-    expect(search).toContain('/local-data/search?q=')
+    expect(cross).toContain("/api/mini/data/cross/regions?limit=100")
+    expect(jiuyou).toContain("api.get('/api/mini/data/jiuyou')")
+    expect(search).toContain('/api/mini/data/search?q=')
     expect(cross).toContain('status === 403')
     expect(jiuyou).toContain('status === 403')
     expect(search).toContain('status === 403')
     expect(profile).toContain('identity?.siteUser')
     expect(profile).toContain("wx.navigateTo({ url: '/pages/binding/binding' })")
     expect(profile).not.toContain('changePassword')
+  })
+
+  it('replicates profile membership controls and theme switching', () => {
+    const profile = read('pages/profile/index.wxml')
+    const script = read('pages/profile/index.js')
+    const theme = read('services/theme.js')
+    const component = read('components/membership-dialog/membership-dialog.wxml')
+    const componentConfig = JSON.parse(read('components/membership-dialog/membership-dialog.json')) as { component?: boolean }
+    expect(profile).toContain('账号信息')
+    expect(profile).toContain('绑定妖盟')
+    expect(profile).toContain('会员状态')
+    expect(profile).toContain('到期时间')
+    expect(profile).toContain('查看会员权益')
+    expect(profile).toContain('theme ===')
+    expect(script).toContain('flagship_active')
+    expect(script).toContain('toggleTheme')
+    expect(theme).toContain('wendingtai_mini_theme')
+    expect(theme).toContain('wx.setTabBarStyle')
+    expect(componentConfig.component).toBe(true)
+    expect(component).toContain('妖盟会员')
+    expect(component).toContain('解锁全盟完整功能')
+    expect(component).toContain('7 日会员')
+    expect(component).toContain('复制微信号')
+    expect(component).toContain('a19308005193')
   })
 })

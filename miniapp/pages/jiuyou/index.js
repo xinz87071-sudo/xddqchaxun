@@ -1,21 +1,42 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
-
-function messageFor(error, fallback) {
-  return error?.response?.data?.message || error?.message || fallback
-}
+const theme = require('../../services/theme')
 
 function halfLabel(value) {
   return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : '—'
 }
 
 function tierLabel(value) {
-  return value === 'divine' ? '神威' : value === 'peak' ? '巅峰' : value || '分组'
+  return value === 'divine' ? '神威' : value === 'elite' ? '精英' : value || '分组'
+}
+
+function normalizeGroup(group) {
+  const alliances = Array.isArray(group?.alliances) ? group.alliances : []
+  return {
+    ...group,
+    alliances,
+    allianceCount: alliances.length,
+    hasAlliances: alliances.length > 0,
+    tierLabel: tierLabel(group?.tier),
+  }
+}
+
+function normalizeCapture(capture) {
+  if (!capture) return null
+  const groups = Array.isArray(capture.groups) ? capture.groups.map(normalizeGroup) : []
+  return {
+    ...capture,
+    groups,
+    halfLabel: halfLabel(capture.half),
+    hasGroups: groups.length > 0,
+  }
 }
 
 function flattenMonthly(monthly) {
   return (monthly?.rows || []).map((row) => ({
     ...row,
+    alliances: Array.isArray(row.alliances) ? row.alliances : [],
+    allianceCount: Array.isArray(row.alliances) ? row.alliances.length : 0,
     key: `${row.zone}-${row.half}-${row.tier}`,
     halfLabel: halfLabel(row.half),
     tierLabel: tierLabel(row.tier),
@@ -29,12 +50,18 @@ Page({
     error: '',
     accessDenied: false,
     view: 'groups',
+    groupsVisible: false,
+    monthlyVisible: false,
+    groupsTabClass: 'jiuyou-tab jiuyou-tab--active',
+    monthlyTabClass: 'jiuyou-tab',
+    theme: 'light',
     capture: null,
     navigation: null,
     monthly: [],
   },
 
   onLoad() {
+    theme.syncPage(this)
     this.load()
   },
 
@@ -42,13 +69,17 @@ Page({
     this.setData({ loading: !this.data.capture, refreshing: Boolean(this.data.capture), error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const result = await api.get('/local-data/jiuyou')
+      const result = await api.get('/api/mini/data/jiuyou')
       this.setData({
         loading: false,
         refreshing: false,
-        capture: result.capture || null,
+        capture: normalizeCapture(result.capture),
         navigation: result.navigation || null,
         monthly: flattenMonthly(result.monthly),
+        groupsVisible: Boolean(result.capture),
+        monthlyVisible: false,
+        groupsTabClass: 'jiuyou-tab jiuyou-tab--active',
+        monthlyTabClass: 'jiuyou-tab',
       })
     } catch (error) {
       this.setData({
@@ -57,13 +88,20 @@ Page({
         capture: null,
         monthly: [],
         accessDenied: error?.response?.status === 403,
-        error: messageFor(error, '九幽数据暂时无法读取'),
+        error: '暂无可展示内容',
       })
     }
   },
 
   changeView(event) {
-    this.setData({ view: event.currentTarget.dataset.view || 'groups' })
+    const view = event.currentTarget.dataset.view || 'groups'
+    this.setData({
+      view,
+      groupsVisible: view === 'groups' && Boolean(this.data.capture),
+      monthlyVisible: view === 'monthly',
+      groupsTabClass: view === 'groups' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+      monthlyTabClass: view === 'monthly' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+    })
   },
 
   goProfile() {

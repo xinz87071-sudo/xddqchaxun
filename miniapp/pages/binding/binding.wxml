@@ -1,12 +1,11 @@
-<view class="page binding-page">
+<view class="page theme-{{theme}} binding-page">
   <view class="page-header">
-    <view class="eyebrow">ACCOUNT LINK</view>
     <view class="title">绑定网站账号</view>
-    <view class="subtitle">在网站个人中心生成绑定码，再在这里输入。绑定后小程序仍为游客，网站可统一管理绑定关系。</view>
+    <view class="subtitle">输入账号中心生成的绑定码，完成小程序与网站账号关联。</view>
   </view>
 
   <view class="surface">
-    <view wx:if="{{loading}}" class="loading">正在读取绑定状态…</view>
+    <view wx:if="{{loading}}" class="loading">加载中…</view>
     <view wx:elif="{{identity && identity.bound}}" class="binding-success">
       <view class="status-line"><view class="status-dot status-dot--success"></view>当前小程序已绑定网站账号</view>
       <view class="notice notice--success">绑定关系需要在网站个人中心解除。解除后 7 天内不能换绑。</view>
@@ -22,7 +21,7 @@
       <view class="muted binding-tip">绑定码只在网站生成后显示一次，并且 10 分钟内有效。</view>
     </view>
     <view wx:if="{{message}}" class="notice notice--success">{{message}}</view>
-    <view wx:if="{{error}}" class="notice notice--error">{{error}}</view>
-    <button wx:if="{{error && !loading}}" class="button-secondary" bindtap="retry">重新读取状态</button>
+    <view wx:if="{{error}}" class="notice">{{error}}</view>
+    <button wx:if="{{error && !loading}}" class="button-secondary" bindtap="retry">刷新内容</button>
   </view>
 </view>

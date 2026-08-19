@@ -19,4 +19,7 @@
 .visitor-panel__mark { display: flex; align-items: center; justify-content: center; width: 72rpx; height: 72rpx; border-radius: 50%; color: #fff; background: var(--primary); font-size: 33rpx; font-weight: 700; }
 .visitor-panel__title { margin: 20rpx 0 10rpx; color: var(--fg); font-size: 32rpx; font-weight: 700; }
 .visitor-panel__button { width: 100%; margin-top: 26rpx; }
+.profile-actions { padding-bottom: 24rpx; }
+.membership-button { width: 100%; margin-top: 18rpx; }
+.visitor-theme-switch { margin-top: 24rpx; }
 .empty-state { padding-top: 8rpx; }

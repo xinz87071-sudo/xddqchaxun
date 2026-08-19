@@ -1,14 +1,13 @@
-<view class="page rankings-page">
+<view class="page theme-{{theme}} rankings-page">
   <view class="page-header">
-    <view class="eyebrow">PUBLIC SNAPSHOT</view>
     <view class="title">妖盟战力排行榜</view>
-    <view class="subtitle">游客可查看公开榜单前十，数据来自问鼎台当前快照。</view>
+    <view class="subtitle">游客可查看公开榜单前十。</view>
   </view>
   <view class="surface ranking-list">
-    <view wx:if="{{loading}}" class="loading">正在读取排行榜…</view>
+    <view wx:if="{{loading}}" class="loading">加载中…</view>
     <view wx:elif="{{error}}" class="empty-state">
-      <view class="notice notice--error">{{error}}</view>
-      <button class="button-secondary" bindtap="retry">重新读取</button>
+      <view class="notice">{{error}}</view>
+      <button class="button-secondary" bindtap="retry">刷新内容</button>
     </view>
     <view wx:elif="{{rows.length}}">
       <view wx:for="{{rows}}" wx:key="unionId" class="ranking-row">

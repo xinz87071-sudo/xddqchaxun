@@ -38,6 +38,11 @@ function isMiniBearerPath(req: IncomingMessage, pathname: string) {
       typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
     )
   }
+  if (pathname.startsWith('/api/mini/data/') && req.method === 'GET') {
+    return /^Bearer\s+[A-Za-z0-9._~-]{1,512}$/i.test(
+      typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
+    )
+  }
   return pathname === '/api/mini/me'
     || pathname === '/api/mini/auth/login'
     || pathname === '/api/mini/binding/claim'

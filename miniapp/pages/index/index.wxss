@@ -28,6 +28,7 @@
 .hero-title-gold { color: #a9680d; font-size: 66rpx; font-weight: 800; letter-spacing: 14rpx; line-height: 1.08; }
 .hero-title-sub { color: #2f4247; font-size: 28rpx; letter-spacing: 4rpx; line-height: 1.45; }
 .hero-lead { max-width: 520rpx; margin-bottom: 28rpx; color: #40575c; font-size: 27rpx; line-height: 1.7; }
+.hero-lead__line { display: block; }
 .hero-cta { display: flex; flex-wrap: wrap; gap: 16rpx; }
 .hero-cta__primary,
 .hero-cta__secondary { min-width: 170rpx; min-height: 76rpx; margin: 0; padding: 0 28rpx; border-radius: 14rpx; font-size: 27rpx; font-weight: 700; line-height: 76rpx; }

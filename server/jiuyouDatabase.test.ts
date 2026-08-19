@@ -1,0 +1,63 @@
+import { DatabaseSync } from 'node:sqlite'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { loadJiuyouDatabaseStore, saveJiuyouDatabaseStoreAtPath } from './jiuyouDatabase.ts'
+import { normalizeJiuyouCaptureStore } from './jiuyou.ts'
+
+const temporaryFiles: string[] = []
+
+afterEach(() => {
+  for (const file of temporaryFiles.splice(0)) fs.rmSync(file, { force: true })
+})
+
+function databasePath() {
+  const file = path.join(os.tmpdir(), `jiuyou-${Date.now()}-${Math.random().toString(16).slice(2)}.sqlite3`)
+  temporaryFiles.push(file)
+  return file
+}
+
+function capture(id: string) {
+  return normalizeJiuyouCaptureStore({
+    version: 1,
+    captures: [{
+      id,
+      eventMonth: '2026-08',
+      weekIndex: 1,
+      resultWeekIndex: 1,
+      createdAt: '2026-08-19T00:00:00.000Z',
+      reviewedAt: '2026-08-19T00:00:00.000Z',
+      publishedAt: '2026-08-19T00:00:00.000Z',
+      status: 'confirmed',
+      zone: 1,
+      half: 'upper',
+      detectedZone: 1,
+      detectedHalf: 'upper',
+      primaryGameType: 1,
+      primaryGroupId: 1,
+      hasSettledScores: false,
+      groups: [],
+    }],
+  }).captures[0]
+}
+
+describe('Jiuyou SQLite store', () => {
+  it('migrates the legacy store once and reads it back from SQLite', () => {
+    const file = databasePath()
+    const legacy = { version: 1 as const, captures: [capture('legacy')] }
+    expect(loadJiuyouDatabaseStore(file, legacy).captures.map((item) => item.id)).toEqual(['legacy'])
+
+    const db = new DatabaseSync(file)
+    expect((db.prepare('SELECT COUNT(*) AS count FROM jiuyou_captures').get() as { count: number }).count).toBe(1)
+    db.close()
+    expect(loadJiuyouDatabaseStore(file, { version: 1, captures: [] }).captures[0].id).toBe('legacy')
+  })
+
+  it('keeps later writes authoritative over the legacy JSON input', () => {
+    const file = databasePath()
+    loadJiuyouDatabaseStore(file, { version: 1, captures: [capture('legacy')] })
+    saveJiuyouDatabaseStoreAtPath(file, { version: 1, captures: [capture('database')] })
+    expect(loadJiuyouDatabaseStore(file, { version: 1, captures: [capture('stale')] }).captures.map((item) => item.id)).toEqual(['database'])
+  })
+})

@@ -1,4 +1,4 @@
-<view class="page home-page">
+<view class="page theme-{{theme}} home-page">
   <view class="hero hero-xian">
     <image class="hero-poster" src="/assets/hero-poster-mobile.webp" mode="aspectFill" />
     <view class="hero-veil"></view>
@@ -9,13 +9,13 @@
         <text>仙途漫漫 · 战力问鼎</text>
       </view>
       <view class="hero-title">
-        <view class="hero-title-gold">问鼎台</view>
+        <view class="hero-title-gold">云数推演</view>
         <view class="hero-title-sub">三千山河入眼底，一缕金光问谁雄</view>
       </view>
       <view class="hero-lead">
-        观合区版图，察妖盟消长，推至尊一线。
-        <text wx:if="{{identity && identity.bound}}">当前已绑定网站账号。</text>
-        <text wx:else>微信登录默认游客访问。</text>
+        <text class="hero-lead__line">观合区版图，察妖盟消长，推至尊一线。</text>
+        <text wx:if="{{identity && identity.bound}}">当前已完成账号绑定。</text>
+        <text wx:else class="hero-lead__line">微信登录后即可浏览公开内容。</text>
       </view>
       <view class="hero-cta">
         <button class="hero-cta__primary" bindtap="openRankings">仙盟榜</button>
@@ -24,12 +24,12 @@
     </view>
   </view>
 
-  <view wx:if="{{error}}" class="notice notice--error home-error">{{error}}</view>
+  <view wx:if="{{error}}" class="notice home-error">{{error}}</view>
 
   <view wx:if="{{catalog}}" class="home-data-summary">
     <view>已收录 <text class="summary-strong">{{catalog.allianceCount}}</text> 妖盟</view>
     <view>成员 <text class="summary-strong">{{catalog.memberCount}}</text></view>
-    <view class="home-data-summary__updated">数据更新于 <text class="summary-strong">{{catalog.updatedAt}}</text></view>
+    <view class="home-data-summary__updated">最近更新 <text class="summary-strong">{{catalog.updatedAt}}</text></view>
   </view>
   <view wx:elif="{{summaryLoading}}" class="home-data-summary home-data-summary--loading">
     <view class="summary-skeleton summary-skeleton--catalog"></view>
@@ -86,7 +86,7 @@
       <button class="ranking-link" bindtap="openRankings">完整榜单 →</button>
     </view>
     <view class="top-card">
-      <view wx:if="{{loading}}" class="loading">正在读取数据…</view>
+      <view wx:if="{{loading}}" class="loading">加载中…</view>
       <view wx:elif="{{ranking.length}}" class="ranking-preview">
         <view wx:for="{{ranking}}" wx:key="key" class="ranking-preview__row">
           <view class="ranking-preview__rank {{index < 3 ? 'ranking-preview__rank--top' : ''}}">{{item.rankLabel}}</view>
@@ -101,5 +101,5 @@
     </view>
   </view>
 
-  <view class="home-foot">问鼎台 · 仙途漫漫 · 战力问鼎</view>
+  <view class="home-foot">云数推演 · 仙途漫漫 · 战力问鼎</view>
 </view>

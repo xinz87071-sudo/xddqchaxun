@@ -1,5 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const theme = require('../../services/theme')
 
 function formatNumber(value) {
   const number = Number(value)
@@ -26,9 +27,11 @@ Page({
     catalog: null,
     ranking: [],
     error: '',
+    theme: 'light',
   },
 
   onShow() {
+    theme.syncPage(this)
     this.load()
   },
 
@@ -38,8 +41,8 @@ Page({
       const identity = await auth.ensureLogin()
       const [current, rankings, status] = await Promise.all([
         auth.refreshIdentity().catch(() => identity),
-        api.get('/local-data/rankings?board=alliance_power'),
-        api.get('/local-data/status'),
+        api.get('/api/mini/data/rankings?board=alliance_power'),
+        api.get('/api/mini/data/status'),
       ])
       this.setData({
         loading: false,
@@ -60,7 +63,7 @@ Page({
       this.setData({
         loading: false,
         summaryLoading: false,
-        error: error?.response?.data?.message || error?.message || '暂时无法读取数据',
+        error: '暂无可展示内容',
       })
     }
   },

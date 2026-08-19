@@ -1,0 +1,32 @@
+<view class="membership-dialog-backdrop" catchtap="close">
+  <view class="membership-dialog" catchtap="noop">
+    <view class="membership-dialog__header">
+      <view class="membership-dialog__mark">冠</view>
+      <view class="membership-dialog__heading">
+        <view class="membership-dialog__eyebrow">妖盟会员</view>
+        <view class="membership-dialog__title">解锁全盟完整功能</view>
+      </view>
+      <button class="membership-dialog__close" aria-label="关闭会员说明" bindtap="close">×</button>
+    </view>
+    <view class="membership-dialog__body">
+      <view class="membership-dialog__lead">妖盟开通会员功能后，全盟已验证成员账号均可解锁全部功能。</view>
+      <view class="membership-dialog__benefits">
+        <view><text class="membership-dialog__check">✓</text>完整排行榜与联盟筛选</view>
+        <view><text class="membership-dialog__check">✓</text>跨服分布与全站搜索</view>
+        <view><text class="membership-dialog__check">✓</text>成员六维、历史变化与数据导出</view>
+      </view>
+      <view class="membership-dialog__status {{active ? 'membership-dialog__status--active' : ''}}">
+        <text class="membership-dialog__status-icon">✦</text>
+        <text>{{active ? '当前账号所在妖盟已开通会员' : '当前账号所在妖盟暂未开通会员'}}</text>
+      </view>
+      <view class="membership-dialog__bonus"><text class="membership-dialog__bonus-icon">礼</text><text>首次添加客服，赠送 <text class="membership-dialog__strong">7 日会员</text></text></view>
+      <view class="membership-dialog__contact">
+        <view>
+          <view class="membership-dialog__contact-label">开通会员请联系微信</view>
+          <view class="membership-dialog__wechat">a19308005193</view>
+        </view>
+        <button class="membership-dialog__copy" bindtap="copyWechat">复制微信号</button>
+      </view>
+    </view>
+  </view>
+</view>

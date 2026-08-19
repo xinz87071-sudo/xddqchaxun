@@ -1,14 +1,17 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const theme = require('../../services/theme')
 
 Page({
   data: {
     loading: true,
     rows: [],
     error: '',
+    theme: 'light',
   },
 
   onLoad() {
+    theme.syncPage(this)
     this.load()
   },
 
@@ -16,10 +19,10 @@ Page({
     this.setData({ loading: true, error: '' })
     try {
       await auth.ensureLogin()
-      const result = await api.get('/local-data/rankings?board=alliance_power')
+      const result = await api.get('/api/mini/data/rankings?board=alliance_power')
       this.setData({ loading: false, rows: result.rows || [] })
     } catch (error) {
-      this.setData({ loading: false, error: error?.response?.data?.message || error?.message || '排行榜暂时无法读取' })
+      this.setData({ loading: false, error: '暂无可展示内容' })
     }
   },
 

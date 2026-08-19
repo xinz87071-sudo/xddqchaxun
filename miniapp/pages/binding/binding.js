@@ -1,5 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const theme = require('../../services/theme')
 
 function displayDate(value) {
   if (!value) return ''
@@ -18,9 +19,11 @@ Page({
     message: '',
     error: '',
     rebindAtText: '',
+    theme: 'light',
   },
 
   onLoad() {
+    theme.syncPage(this)
     this.load()
   },
 
@@ -35,7 +38,7 @@ Page({
         rebindAtText: displayDate(identity.rebindAvailableAt),
       })
     } catch (error) {
-      this.setData({ loading: false, error: error?.response?.data?.message || error?.message || '绑定状态暂时无法读取' })
+      this.setData({ loading: false, error: '暂无可展示内容' })
     }
   },
 
@@ -61,7 +64,7 @@ Page({
         rebindAtText: displayDate(identity.rebindAvailableAt),
       })
     } catch (error) {
-      this.setData({ submitting: false, error: error?.response?.data?.message || error?.message || '绑定失败，请检查绑定码' })
+      this.setData({ submitting: false, error: '绑定未完成，请核对绑定码后重试' })
     }
   },
 
