@@ -72,7 +72,9 @@ function normalizeRow(row, index) {
     ...row,
     rowKey: `${row.board || 'ranking'}-${row.regionId}-${row.unionId}-${row.playerId || index}`,
     rankLabel: index + 1,
+    rankClass: index < 3 ? 'ranking-row__rank--top' : '',
     isMemberBoard,
+    nameClass: isMemberBoard ? 'ranking-row__name--member' : 'ranking-row__name--guild',
     displayName: isMemberBoard ? row.playerName : row.allianceName,
     subline: isMemberBoard
       ? `${row.allianceName || '—'} · ${row.regionName || '—'}${row.roleLevel ? ` · Lv.${row.roleLevel}` : ''}`
@@ -117,7 +119,6 @@ Page({
     visibleBoards: [BOARDS[0]],
     memberAccess: false,
     limited: true,
-    subtitleText: '游客可查看妖盟战力榜前十。',
     allianceTags: [],
     selectedAlliance: 'all',
     selectedAllianceLabel: '全部',
@@ -161,7 +162,6 @@ Page({
         rows: (result.rows || []).map(normalizeRow),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
-        subtitleText: result.limited === false ? '完整榜单、联盟标签和成员筛选。' : '游客可查看妖盟战力榜前十。',
         allianceTags: tags.map((tag) => ({ ...tag, tagStyle: tagStyle(tag), optionClass: selectedTag === tag.key ? 'ranking-filter-option ranking-filter-option--active' : 'ranking-filter-option', summary: tag.minSid != null && tag.maxSid != null ? `${tag.minSid}-${tag.maxSid}山头 · ${tag.count}盟` : `${tag.count}盟` })),
         selectedAlliance: selectedTag,
         selectedAllianceLabel: selectedAllianceName,
@@ -189,6 +189,10 @@ Page({
     const board = event.currentTarget.dataset.board || 'alliance_power'
     if (!this.data.memberAccess && board !== 'alliance_power') return
     this.setData({ board, boardLabel: boardLabel(board), selectedRealm: 'all', selectedRealmLabel: '全部', allianceFilterOpen: false, realmFilterOpen: false }, () => this.load())
+  },
+
+  openLogin() {
+    wx.switchTab({ url: '/pages/profile/index' })
   },
 
   toggleAllianceFilter() {
