@@ -1,6 +1,8 @@
+.rankings-page { font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
 .page-header { margin: 12rpx 0 28rpx; }
+.rankings-page .page-header .title { font-size: 52rpx; font-weight: 700; letter-spacing: 0; }
 .ranking-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14rpx; margin-bottom: 20rpx; }
-.ranking-tab { min-height: 78rpx; margin: 0; padding: 0 16rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg); background: var(--bg-s1); font-size: 25rpx; font-weight: 700; line-height: 1.35; }
+.ranking-tab { min-height: 78rpx; margin: 0; padding: 0 16rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg); background: var(--bg-s1); font-size: 28rpx; font-weight: 600; line-height: 1.35; }
 .ranking-tab--active { color: #fff; border-color: var(--primary); background: var(--primary); }
 .ranking-tab--locked { color: var(--fg-tertiary); opacity: .65; }
 .ranking-tab:last-child { grid-column: 1 / -1; }
@@ -18,25 +20,23 @@
 .ranking-option-group { display: flex; flex-wrap: wrap; gap: 10rpx; }
 .ranking-option { min-height: 58rpx; margin: 0; padding: 0 16rpx; border: 1rpx solid var(--border); border-radius: 10rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 22rpx; line-height: 56rpx; }
 .ranking-option--active { color: var(--primary); border-color: var(--primary); background: rgba(36, 107, 99, .12); }
-.ranking-updated { margin: 0 0 16rpx; color: var(--fg-tertiary); font-size: 22rpx; text-align: right; }
 .ranking-list { overflow: hidden; padding: 0 24rpx; }
-.ranking-row { display: flex; align-items: flex-start; gap: 16rpx; min-height: 142rpx; padding: 22rpx 0; border-bottom: 1rpx solid var(--border); }
+.ranking-row { display: grid; grid-template-columns: 42rpx minmax(0, 1fr) max-content; align-items: center; gap: 16rpx; min-height: 136rpx; padding: 18rpx 0; border-bottom: 1rpx solid var(--border); }
 .ranking-row:last-child { border-bottom: 0; }
 .ranking-row__rank { flex: 0 0 42rpx; padding-top: 4rpx; color: var(--accent); font-size: 30rpx; font-weight: 800; text-align: center; }
 .ranking-row__content { flex: 1; min-width: 0; }
 .ranking-row__name-line { display: flex; align-items: center; gap: 10rpx; min-width: 0; }
-.ranking-row__name { overflow: hidden; color: var(--fg); font-size: 29rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.ranking-row__name { overflow: hidden; color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 30rpx; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .ranking-row__tag { flex: 0 0 auto; max-width: 180rpx; padding: 4rpx 9rpx; overflow: hidden; border: 1rpx solid; border-radius: 8rpx; font-size: 20rpx; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
-.ranking-row__meta { margin-top: 6rpx; color: var(--fg-tertiary); font-size: 20rpx; line-height: 1.4; }
 .ranking-row__metrics { display: flex; flex-wrap: wrap; gap: 12rpx; margin-top: 8rpx; color: var(--fg-secondary); font-size: 21rpx; }
 .metric-buff { color: #198754; }
 .metric-reduction { color: #b34b55; }
-.ranking-row__power { flex: 0 0 190rpx; padding-top: 4rpx; color: var(--gold); font-family: monospace; font-size: 25rpx; font-weight: 800; line-height: 1.35; text-align: right; overflow-wrap: anywhere; }
+.ranking-row__power { min-width: 190rpx; padding-top: 2rpx; color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 30rpx; font-weight: 650; line-height: 1.35; text-align: right; overflow-wrap: anywhere; }
 .empty-state { padding: 24rpx 0; }
 .empty { padding: 46rpx 0; color: var(--fg-tertiary); text-align: center; }
 page.theme-dark .metric-buff { color: #66d9a3; }
 page.theme-dark .metric-reduction { color: #f28a91; }
 @media (max-width: 620rpx) {
-  .ranking-row__power { flex-basis: 160rpx; font-size: 23rpx; }
+  .ranking-row__power { min-width: 168rpx; font-size: 29rpx; }
   .ranking-row__metrics { font-size: 20rpx; }
 }

@@ -26,6 +26,9 @@ const REALMS = [
   { key: 'immortal-lord', label: '仙君', min: 1201, max: 1500 },
   { key: 'immortal-king', label: '仙王', min: 1501, max: 1800 },
   { key: 'immortal-emperor', label: '仙帝', min: 1801, max: 2099 },
+  { key: 'immortal-venerable', label: '仙尊', min: 2100, max: 2550 },
+  { key: 'demigod', label: '半神', min: 2551, max: 3000 },
+  { key: 'divine-lord', label: '神君', min: 3001, max: 3500 },
 ]
 
 function formatPower(value) {
@@ -56,12 +59,6 @@ function formatPercent(value) {
   return `${(number / 10).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`
 }
 
-function formatDate(value) {
-  if (!value) return '—'
-  const text = String(value).replace('T', ' ')
-  return text.length >= 16 ? text.slice(0, 16) : text
-}
-
 function tagStyle(tag) {
   if (!tag || !tag.color) return ''
   const color = String(tag.color)
@@ -80,7 +77,6 @@ function normalizeRow(row, index) {
     subline: isMemberBoard
       ? `${row.allianceName || '—'} · ${row.regionName || '—'}${row.roleLevel ? ` · Lv.${row.roleLevel}` : ''}`
       : `${row.regionName || '—'} · ${row.memberCount || 0} 人`,
-    recordedAtText: formatDate(row.recordedAt),
     powerText: formatPower(row.totalPower || row.power),
     tagName: tag?.name || '',
     tagStyle: tagStyle(tag),
@@ -122,8 +118,6 @@ Page({
     memberAccess: false,
     limited: true,
     subtitleText: '游客可查看妖盟战力榜前十。',
-    hasRecordedAt: false,
-    recordedAtText: '',
     allianceTags: [],
     selectedAlliance: 'all',
     selectedAllianceLabel: '全部',
@@ -183,8 +177,6 @@ Page({
         sorts: SORTS.map((item) => ({ ...item, optionClass: sort === item.key ? 'ranking-option ranking-option--active' : 'ranking-option' })),
         trims: TRIMS.map((value) => ({ value, label: value === 0 ? '完整' : `去±${value}`, optionClass: trim === value ? 'ranking-option ranking-option--active' : 'ranking-option' })),
         boardLabel: boardLabel(result.board || board),
-        recordedAtText: formatDate(result.rows?.[0]?.recordedAt),
-        hasRecordedAt: Boolean(result.rows?.[0]?.recordedAt),
         boards: BOARDS.map((item) => ({ ...item, tabClass: `${item.key === board ? 'ranking-tab ranking-tab--active' : 'ranking-tab'}${!hasMemberAccess && item.key !== 'alliance_power' ? ' ranking-tab--locked' : ''}` })),
         visibleBoards: (hasMemberAccess ? BOARDS : [BOARDS[0]]).map((item) => ({ ...item, tabClass: item.key === board ? 'ranking-tab ranking-tab--active' : 'ranking-tab' })),
       })
