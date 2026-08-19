@@ -1,8 +1,49 @@
 <view class="page theme-{{theme}} rankings-page">
   <view class="page-header">
-    <view class="title">妖盟战力排行榜</view>
-    <view class="subtitle">游客可查看公开榜单前十。</view>
+    <view class="title">排行榜</view>
+    <view class="subtitle">{{subtitleText}}</view>
   </view>
+
+  <view class="ranking-tabs">
+    <button wx:for="{{visibleBoards}}" wx:key="key" data-board="{{item.key}}" class="{{item.tabClass}}" bindtap="selectBoard">{{item.label}}</button>
+  </view>
+
+  <view wx:if="{{memberAccess}}" class="ranking-controls">
+    <button class="ranking-filter-trigger" bindtap="toggleAllianceFilter"><text>⌄</text><text>按联盟筛选</text><text class="ranking-filter-trigger__value">{{selectedAllianceLabel}}</text></button>
+    <view wx:if="{{allianceFilterOpen}}" class="surface ranking-filter-panel">
+      <view class="ranking-filter-title">联盟标签</view>
+      <view class="ranking-filter-options">
+        <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>
+        <button data-alliance="none" class="{{noneAllianceClass}}" bindtap="selectAlliance">无联盟</button>
+        <button wx:for="{{allianceTags}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectAlliance">{{item.name}}<text class="ranking-filter-option__summary">{{item.summary}}</text></button>
+      </view>
+    </view>
+
+    <button wx:if="{{showRealmFilter}}" class="ranking-filter-trigger" bindtap="toggleRealmFilter"><text>⌄</text><text>按境界筛选</text><text class="ranking-filter-trigger__value">{{selectedRealmLabel}}</text></button>
+    <view wx:if="{{realmFilterOpen}}" class="surface ranking-filter-panel">
+      <view class="ranking-filter-title">成员境界</view>
+      <view class="ranking-filter-options">
+        <button data-realm="all" class="{{allRealmClass}}" bindtap="selectRealm">全部境界</button>
+        <button wx:for="{{realms}}" wx:key="key" data-realm="{{item.key}}" class="{{item.optionClass}}" bindtap="selectRealm">{{item.label}}<text class="ranking-filter-option__summary">Lv.{{item.min}}-{{item.max}}</text></button>
+      </view>
+    </view>
+
+    <view wx:if="{{showBonusSort}}" class="ranking-control-row">
+      <text class="ranking-control-label">排序依据</text>
+      <view class="ranking-option-group">
+        <button wx:for="{{sorts}}" wx:key="key" data-sort="{{item.key}}" class="{{item.optionClass}}" bindtap="selectSort">{{item.label}}</button>
+      </view>
+    </view>
+    <view wx:if="{{showTrimControls}}" class="ranking-control-row">
+      <text class="ranking-control-label">去极值</text>
+      <view class="ranking-option-group">
+        <button wx:for="{{trims}}" wx:key="value" data-trim="{{item.value}}" class="{{item.optionClass}}" bindtap="selectTrim">{{item.label}}</button>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{hasRecordedAt}}" class="ranking-updated">更新时间：{{recordedAtText}}</view>
+
   <view class="surface ranking-list">
     <view wx:if="{{loading}}" class="loading">加载中…</view>
     <view wx:elif="{{error}}" class="empty-state">
@@ -10,14 +51,17 @@
       <button class="button-secondary" bindtap="retry">刷新内容</button>
     </view>
     <view wx:elif="{{rows.length}}">
-      <view wx:for="{{rows}}" wx:key="unionId" class="ranking-row">
-        <view class="ranking-row__rank">{{index + 1}}</view>
+      <view wx:for="{{rows}}" wx:key="rowKey" class="ranking-row">
+        <view class="ranking-row__rank">{{item.rankLabel}}</view>
         <view class="ranking-row__content">
-          <view class="ranking-row__name">{{item.allianceName}}</view>
-          <view class="muted">{{item.regionName}}</view>
-          <view class="muted">{{item.memberCount}} 人 · {{item.recordedAt}}</view>
+          <view class="ranking-row__name-line"><text class="ranking-row__name">{{item.displayName}}</text><text wx:if="{{item.hasTag}}" class="ranking-row__tag" style="{{item.tagStyle}}">{{item.tagName}}</text></view>
+          <view class="muted">{{item.subline}}</view>
+          <view class="ranking-row__meta">更新时间 {{item.recordedAtText}}</view>
+          <view wx:if="{{item.showAvgBonus}}" class="ranking-row__metrics"><text>增减和 {{item.avgBonusSumText}}</text><text class="metric-buff">均增 {{item.avgDamageBuffText}}</text><text class="metric-reduction">均减 {{item.avgDamageReductionText}}</text></view>
+          <view wx:if="{{item.showAvgLevel}}" class="ranking-row__metrics"><text>平均 Lv.{{item.avgLevelText}}</text><text>最高 Lv.{{item.maxLevelText}}</text></view>
+          <view wx:if="{{item.showLeaderBonus}}" class="ranking-row__metrics"><text class="metric-buff">增 {{item.damageBuffText}}</text><text class="metric-reduction">减 {{item.damageReductionText}}</text><text>合计 {{item.bonusSumText}}</text></view>
         </view>
-        <view class="ranking-row__power">{{item.totalPower}}</view>
+        <view class="ranking-row__power">{{item.primaryMetric}}</view>
       </view>
     </view>
     <view wx:else class="empty">暂无排行榜数据</view>
