@@ -199,7 +199,10 @@ describe('miniapp project', () => {
     expect(styles).toContain('.ranking-row__tag')
     expect(styles).toContain('.ranking-filter-panel')
     expect(styles).toContain('.ranking-access-note')
+    expect(styles).toContain('white-space: nowrap')
     expect(styles).toContain('.ranking-row__value')
+    expect(styles).toContain('width: 100%')
+    expect(styles).toContain('justify-content: center')
   })
 
   it('replicates profile membership controls and theme switching', () => {
