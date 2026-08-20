@@ -171,7 +171,14 @@ Page({
     this.setData({ loading: !this.data.allRows.length, refreshing: Boolean(this.data.allRows.length), error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const result = await api.get('/api/mini/data/cross/regions?all=1')
+      const params = ['limit=100']
+      const query = String(this.data.query || '').trim()
+      if (query) params.push(`q=${encodeURIComponent(query)}`)
+      if (this.data.mountains) {
+        params.push(`sid_min=${encodeURIComponent(this.data.rangeMin)}`)
+        params.push(`sid_max=${encodeURIComponent(this.data.rangeMax)}`)
+      }
+      const result = await api.get(`/api/mini/data/cross/regions?${params.join('&')}`)
       const mountains = normalizeMountains(result.mountains)
       const previousMountains = this.data.mountains
       const previousRange = { minSid: this.data.rangeMin, maxSid: this.data.rangeMax }
@@ -218,11 +225,11 @@ Page({
   },
 
   submitSearch() {
-    this.applyFilters()
+    this.load()
   },
 
   clearSearch() {
-    this.setData({ query: '' }, () => this.applyFilters())
+    this.setData({ query: '' }, () => this.load())
   },
 
   toggleAllianceFilter() {
@@ -242,7 +249,7 @@ Page({
       selectedAlliance: ALL_ALLIANCE_TAGS,
       allianceFilterOpen: false,
       ...buildRangePresentation({ minSid: mountains.minSid, maxSid: mountains.maxSid }, mountains),
-    }, () => this.applyFilters())
+    }, () => this.load())
   },
 
   onRangeSliderTouch(event) {
@@ -265,14 +272,14 @@ Page({
   },
 
   onRangeSliderChanged(event) {
-    this.setRange(this._rangeHandle || 'min', event.detail.value)
+    this.setRange(this._rangeHandle || 'min', event.detail.value, true)
   },
 
   onRangeInputBlur(event) {
-    this.setRange(event.currentTarget.dataset.rangeHandle || 'min', event.detail.value)
+    this.setRange(event.currentTarget.dataset.rangeHandle || 'min', event.detail.value, true)
   },
 
-  setRange(source, value) {
+  setRange(source, value, reload = false) {
     const mountains = this.data.mountains
     if (!mountains) return
     const range = updateMountainRange(
@@ -281,8 +288,14 @@ Page({
       source,
       value,
     )
-    if (range.minSid === this.data.rangeMin && range.maxSid === this.data.rangeMax) return
-    this.setData(buildRangePresentation(range, mountains), () => this.applyFilters())
+    if (range.minSid === this.data.rangeMin && range.maxSid === this.data.rangeMax) {
+      if (reload) this.load()
+      return
+    }
+    this.setData(buildRangePresentation(range, mountains), () => {
+      if (reload) this.load()
+      else this.applyFilters()
+    })
   },
 
   measureRangeTrack() {
