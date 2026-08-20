@@ -5,7 +5,30 @@
 .search-button { display: flex; flex: 0 0 124rpx; align-items: center; justify-content: center; height: 76rpx; box-sizing: border-box; margin: 0; padding: 0; border-radius: 10rpx; color: #fff; background: var(--primary); font-size: 27rpx; line-height: 1.3; text-align: center; white-space: nowrap; }
 .search-summary { display: flex; justify-content: space-between; align-items: center; margin-top: 18rpx; color: var(--fg-secondary); font-size: 25rpx; }
 .text-button { min-width: 0; margin: 0; padding: 0 4rpx; color: var(--primary); background: transparent; font-size: 25rpx; line-height: 1.4; }
-.cross-range { margin-top: 14rpx; font-size: 23rpx; }
+.cross-filter-block { margin-top: 18rpx; }
+.cross-filter-trigger { display: flex; align-items: center; gap: 12rpx; width: 100%; min-height: 74rpx; box-sizing: border-box; margin: 0; padding: 0 22rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 25rpx; text-align: left; }
+.cross-filter-trigger__value { margin-left: auto; color: var(--fg); font-weight: 700; }
+.cross-filter-panel { max-height: 580rpx; margin: 10rpx 0 0; padding: 20rpx; overflow-y: auto; }
+.cross-filter-options { display: flex; flex-wrap: wrap; width: 100%; gap: 12rpx; }
+.cross-filter-option { display: flex; flex: 0 0 calc((100% - 12rpx) / 2); align-items: center; justify-content: center; min-width: 0; min-height: 70rpx; box-sizing: border-box; margin: 0; padding: 8rpx 10rpx; border: 1rpx solid var(--border); border-radius: 10rpx; color: var(--fg); background: var(--bg-s2); font-size: 26rpx; font-weight: 700; line-height: 1.3; text-align: center; white-space: nowrap; }
+.cross-filter-option--active { color: var(--primary); border-color: var(--primary); background: rgba(36, 107, 99, .12); }
+.cross-filter-option--wide { flex-basis: 100%; width: 100%; }
+.cross-filter-option__summary { display: inline; margin-left: 8rpx; color: var(--fg-secondary); font-size: 21rpx; font-weight: 600; }
+.cross-filter-trigger::after, .cross-filter-option::after, .cross-range__reset::after { border: 0; }
+.cross-range { margin-top: 24rpx; }
+.cross-range__heading { display: flex; align-items: center; gap: 14rpx; color: var(--fg-secondary); font-size: 25rpx; }
+.cross-range__reset { min-width: 0; margin: 0; padding: 0; color: var(--primary); background: transparent; font-size: 25rpx; line-height: 1.4; }
+.cross-range-track { position: relative; height: 64rpx; margin: 8rpx 0 14rpx; }
+.cross-range-track__base, .cross-range-track__fill { position: absolute; top: 29rpx; height: 10rpx; border-radius: 999rpx; }
+.cross-range-track__base { right: 0; left: 0; background: #dde5e7; }
+.cross-range-track__fill { background: var(--accent); }
+.cross-range-thumb { position: absolute; top: 16rpx; z-index: 2; width: 32rpx; height: 32rpx; box-sizing: border-box; border: 4rpx solid #fff; border-radius: 50%; background: var(--accent); box-shadow: 0 3rpx 10rpx rgba(24, 35, 38, .24); transform: translateX(-50%); }
+.cross-range-slider { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 3; opacity: 0; }
+.cross-range-inputs { display: grid; grid-template-columns: minmax(0, 1fr) 28rpx minmax(0, 1fr); align-items: center; gap: 12rpx; color: var(--fg-secondary); font-size: 24rpx; }
+.cross-range-input-group { display: flex; align-items: center; min-width: 0; gap: 12rpx; white-space: nowrap; }
+.cross-range-input { flex: 0 0 104rpx; width: 104rpx; height: 66rpx; box-sizing: border-box; padding: 0 12rpx; border: 1rpx solid var(--border-strong); border-radius: 10rpx; color: var(--fg); background: var(--bg-s1); font-size: 26rpx; text-align: center; }
+.cross-range-input-group > text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cross-range-divider { color: var(--fg-tertiary); text-align: center; }
 .cross-count { margin: 0 4rpx 16rpx; color: var(--fg-tertiary); font-size: 24rpx; }
 .cross-region { padding: 24rpx; }
 .cross-region__heading { display: flex; justify-content: space-between; gap: 16rpx; padding-bottom: 18rpx; border-bottom: 1rpx solid var(--border); }

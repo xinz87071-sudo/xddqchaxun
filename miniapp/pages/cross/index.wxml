@@ -13,6 +13,31 @@
       <text>“{{query}}” 的匹配结果</text>
       <button class="text-button" bindtap="clearSearch">清除</button>
     </view>
+    <view class="cross-filter-block">
+      <button class="cross-filter-trigger" bindtap="toggleAllianceFilter"><text>⌄</text><text>按联盟筛选</text><text class="cross-filter-trigger__value">{{selectedAllianceLabel}}</text></button>
+      <view wx:if="{{allianceFilterOpen}}" class="surface cross-filter-panel">
+        <view class="cross-filter-options">
+          <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>
+          <button data-alliance="none" class="{{noneAllianceClass}}" bindtap="selectAlliance">无联盟</button>
+          <button wx:for="{{allianceTags}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectAlliance">{{item.name}}<text class="cross-filter-option__summary">{{item.summary}}</text></button>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{mountains}}" class="cross-range">
+      <view class="cross-range__heading"><text>山头范围</text><button class="cross-range__reset" bindtap="resetFilters">全部</button></view>
+      <view class="cross-range-track">
+        <view class="cross-range-track__base"></view>
+        <view class="cross-range-track__fill" style="{{rangeFillStyle}}"></view>
+        <view class="cross-range-thumb" style="{{rangeMinThumbStyle}}"></view>
+        <view class="cross-range-thumb" style="{{rangeMaxThumbStyle}}"></view>
+        <slider class="cross-range-slider" min="{{mountains.minSid}}" max="{{mountains.maxSid}}" value="{{rangeMin}}" block-size="40" bindtouchstart="onRangeSliderTouch" bindchanging="onRangeSliderChanging" bindchange="onRangeSliderChanged" />
+      </view>
+      <view class="cross-range-inputs">
+        <view class="cross-range-input-group"><input class="cross-range-input" type="number" value="{{rangeMin}}" data-range-handle="min" bindblur="onRangeInputBlur" /><text>{{rangeMinName}}</text></view>
+        <text class="cross-range-divider">—</text>
+        <view class="cross-range-input-group"><input class="cross-range-input" type="number" value="{{rangeMax}}" data-range-handle="max" bindblur="onRangeInputBlur" /><text>{{rangeMaxName}}</text></view>
+      </view>
+    </view>
   </view>
 
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>
