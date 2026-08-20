@@ -108,6 +108,22 @@ function boardLabel(key) {
   return BOARDS.find((board) => board.key === key)?.label || BOARDS[0].label
 }
 
+function optionClass(active, wide) {
+  return `ranking-option${active ? ' ranking-option--active' : ''}${wide ? ' ranking-option--wide' : ''}`
+}
+
+function filterOptionClass(active, wide) {
+  return `ranking-filter-option${active ? ' ranking-filter-option--active' : ''}${wide ? ' ranking-filter-option--wide' : ''}`
+}
+
+function visibleBoardTabs(hasMemberAccess, selectedBoard) {
+  const boards = hasMemberAccess ? BOARDS : [BOARDS[0]]
+  return boards.map((item, index) => ({
+    ...item,
+    tabClass: `ranking-tab${item.key === selectedBoard ? ' ranking-tab--active' : ''}${boards.length % 2 === 1 && index === boards.length - 1 ? ' ranking-tab--wide' : ''}`,
+  }))
+}
+
 Page({
   data: {
     loading: true,
@@ -116,7 +132,7 @@ Page({
     board: 'alliance_power',
     boardLabel: boardLabel('alliance_power'),
     boards: BOARDS,
-    visibleBoards: [BOARDS[0]],
+    visibleBoards: visibleBoardTabs(false, 'alliance_power'),
     memberAccess: false,
     limited: true,
     allianceTags: [],
@@ -152,6 +168,8 @@ Page({
       const selectedTag = result.selectedAllianceTag || selectedAlliance || 'all'
       const selectedRealmKey = result.selectedRealm || selectedRealm || 'all'
       const hasMemberAccess = result.limited === false
+      const allianceOptionCount = tags.length + 2
+      const realmOptionCount = REALMS.length + 1
       const selectedAllianceName = selectedTag === 'all'
         ? '全部'
         : selectedTag === 'none'
@@ -162,23 +180,44 @@ Page({
         rows: (result.rows || []).map(normalizeRow),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
-        allianceTags: tags.map((tag) => ({ ...tag, tagStyle: tagStyle(tag), optionClass: selectedTag === tag.key ? 'ranking-filter-option ranking-filter-option--active' : 'ranking-filter-option', summary: tag.minSid != null && tag.maxSid != null ? `${tag.minSid}-${tag.maxSid}山头 · ${tag.count}盟` : `${tag.count}盟` })),
+        allianceTags: tags.map((tag, index) => ({
+          ...tag,
+          tagStyle: tagStyle(tag),
+          optionClass: filterOptionClass(
+            selectedTag === tag.key,
+            allianceOptionCount % 2 === 1 && index === tags.length - 1,
+          ),
+          summary: tag.minSid != null && tag.maxSid != null ? `${tag.minSid}-${tag.maxSid}山头 · ${tag.count}盟` : `${tag.count}盟`,
+        })),
         selectedAlliance: selectedTag,
         selectedAllianceLabel: selectedAllianceName,
-        allAllianceClass: selectedTag === 'all' ? 'ranking-filter-option ranking-filter-option--active' : 'ranking-filter-option',
-        noneAllianceClass: selectedTag === 'none' ? 'ranking-filter-option ranking-filter-option--active' : 'ranking-filter-option',
+        allAllianceClass: filterOptionClass(selectedTag === 'all', false),
+        noneAllianceClass: filterOptionClass(selectedTag === 'none', false),
         selectedRealm: selectedRealmKey,
         selectedRealmLabel: selectedRealmKey === 'all' ? '全部' : REALMS.find((realm) => realm.key === selectedRealmKey)?.label || '全部',
-        realms: REALMS.map((realm) => ({ ...realm, optionClass: selectedRealmKey === realm.key ? 'ranking-filter-option ranking-filter-option--active' : 'ranking-filter-option' })),
-        allRealmClass: selectedRealmKey === 'all' ? 'ranking-filter-option ranking-filter-option--active' : 'ranking-filter-option',
+        realms: REALMS.map((realm, index) => ({
+          ...realm,
+          optionClass: filterOptionClass(
+            selectedRealmKey === realm.key,
+            realmOptionCount % 2 === 1 && index === REALMS.length - 1,
+          ),
+        })),
+        allRealmClass: filterOptionClass(selectedRealmKey === 'all', false),
         showRealmFilter: hasMemberAccess && (board === 'leader_power' || board === 'leader_bonus'),
         showBonusSort: hasMemberAccess && board === 'alliance_avg_bonus',
         showTrimControls: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'alliance_avg_level'),
-        sorts: SORTS.map((item) => ({ ...item, optionClass: sort === item.key ? 'ranking-option ranking-option--active' : 'ranking-option' })),
-        trims: TRIMS.map((value) => ({ value, label: value === 0 ? '完整' : `去±${value}`, optionClass: trim === value ? 'ranking-option ranking-option--active' : 'ranking-option' })),
+        sorts: SORTS.map((item, index) => ({
+          ...item,
+          optionClass: optionClass(sort === item.key, SORTS.length % 2 === 1 && index === SORTS.length - 1),
+        })),
+        trims: TRIMS.map((value, index) => ({
+          value,
+          label: value === 0 ? '完整' : `去±${value}`,
+          optionClass: optionClass(trim === value, TRIMS.length % 2 === 1 && index === TRIMS.length - 1),
+        })),
         boardLabel: boardLabel(result.board || board),
         boards: BOARDS.map((item) => ({ ...item, tabClass: `${item.key === board ? 'ranking-tab ranking-tab--active' : 'ranking-tab'}${!hasMemberAccess && item.key !== 'alliance_power' ? ' ranking-tab--locked' : ''}` })),
-        visibleBoards: (hasMemberAccess ? BOARDS : [BOARDS[0]]).map((item) => ({ ...item, tabClass: item.key === board ? 'ranking-tab ranking-tab--active' : 'ranking-tab' })),
+        visibleBoards: visibleBoardTabs(hasMemberAccess, board),
       })
     } catch (error) {
       this.setData({ loading: false, error: '暂无可展示内容', rows: [] })
