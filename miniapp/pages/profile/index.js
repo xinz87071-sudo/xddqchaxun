@@ -126,10 +126,6 @@ Page({
     }
   },
 
-  toggleTheme() {
-    theme.toggleTheme()
-  },
-
   openMembership() {
     this.setData({ membershipOpen: true })
   },

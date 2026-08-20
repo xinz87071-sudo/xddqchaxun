@@ -21,5 +21,4 @@
 .visitor-panel__button { width: 100%; margin-top: 26rpx; }
 .profile-actions { padding-bottom: 24rpx; }
 .membership-button { width: 100%; margin-top: 18rpx; }
-.visitor-theme-switch { margin-top: 24rpx; }
 .empty-state { padding-top: 8rpx; }

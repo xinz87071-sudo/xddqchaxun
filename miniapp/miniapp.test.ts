@@ -488,7 +488,7 @@ describe('miniapp project', () => {
     expect(rankings).toContain('`--tag-color:${color};')
   })
 
-  it('replicates profile membership controls and theme switching', () => {
+  it('replicates profile membership controls with a fixed light theme', () => {
     const profile = read('pages/profile/index.wxml')
     const script = read('pages/profile/index.js')
     const theme = read('services/theme.js')
@@ -499,10 +499,12 @@ describe('miniapp project', () => {
     expect(profile).toContain('会员状态')
     expect(profile).toContain('到期时间')
     expect(profile).toContain('查看会员权益')
-    expect(profile).toContain('theme ===')
+    expect(profile).not.toContain('theme-switch')
     expect(script).toContain('flagship_active')
-    expect(script).toContain('toggleTheme')
-    expect(theme).toContain('wendingtai_mini_theme')
+    expect(script).not.toContain('toggleTheme')
+    expect(theme).toContain("return 'light'")
+    expect(theme).not.toContain("['light', 'dark']")
+    expect(theme).not.toContain('toggleTheme')
     expect(theme).toContain('wx.setTabBarStyle')
     expect(componentConfig.component).toBe(true)
     expect(component).toContain('妖盟会员')

@@ -49,8 +49,6 @@
 .ranking-row__power { min-width: 190rpx; padding-top: 2rpx; color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 30rpx; font-weight: 650; line-height: 1.35; text-align: right; overflow-wrap: anywhere; }
 .empty-state { padding: 24rpx 0; }
 .empty { padding: 46rpx 0; color: var(--fg-tertiary); text-align: center; }
-page.theme-dark .metric-buff { color: #f07178; }
-page.theme-dark .metric-reduction { color: #5cc8ff; }
 @media (max-width: 620rpx) {
   .ranking-row__power, .ranking-row__value { min-width: 168rpx; }
   .ranking-metrics, .ranking-level { font-size: 20rpx; }

@@ -1,52 +1,30 @@
-const STORAGE_KEY = 'wendingtai_mini_theme'
-const THEMES = ['light', 'dark']
-
-function normalizeTheme(value) {
-  return THEMES.includes(value) ? value : 'light'
+function normalizeTheme() {
+  return 'light'
 }
 
 function readTheme() {
-  return normalizeTheme(wx.getStorageSync(STORAGE_KEY))
+  return 'light'
 }
 
-function applyTheme(theme) {
-  const next = normalizeTheme(theme)
+function applyTheme() {
+  const next = 'light'
   const app = getApp()
   if (app && app.globalData) app.globalData.theme = next
   try {
     wx.setNavigationBarColor({
-      frontColor: next === 'dark' ? '#f1f4f8' : '#182326',
-      backgroundColor: next === 'dark' ? '#11161f' : '#f8faf9',
+      frontColor: '#182326',
+      backgroundColor: '#f8faf9',
     })
     wx.setTabBarStyle({
-      color: next === 'dark' ? '#8994a8' : '#708187',
-      selectedColor: next === 'dark' ? '#8aa4ff' : '#246b63',
-      backgroundColor: next === 'dark' ? '#11161f' : '#ffffff',
-      borderStyle: next === 'dark' ? 'black' : 'white',
+      color: '#708187',
+      selectedColor: '#246b63',
+      backgroundColor: '#ffffff',
+      borderStyle: 'white',
     })
   } catch {
     // Navigation and tab bar APIs are unavailable in some unit-test runtimes.
   }
   return next
-}
-
-function updatePages(theme) {
-  const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : []
-  pages.forEach((page) => {
-    if (page && typeof page.setData === 'function') page.setData({ theme })
-  })
-}
-
-function saveTheme(theme) {
-  const next = normalizeTheme(theme)
-  wx.setStorageSync(STORAGE_KEY, next)
-  applyTheme(next)
-  updatePages(next)
-  return next
-}
-
-function toggleTheme() {
-  return saveTheme(readTheme() === 'dark' ? 'light' : 'dark')
 }
 
 function syncPage(page) {
@@ -55,4 +33,4 @@ function syncPage(page) {
   return theme
 }
 
-module.exports = { STORAGE_KEY, applyTheme, normalizeTheme, readTheme, saveTheme, syncPage, toggleTheme }
+module.exports = { applyTheme, normalizeTheme, readTheme, syncPage }
