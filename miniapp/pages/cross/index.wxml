@@ -14,7 +14,7 @@
       <button class="text-button" bindtap="clearSearch">清除</button>
     </view>
     <view class="cross-filter-block">
-      <button class="cross-filter-trigger" bindtap="toggleAllianceFilter"><text class="cross-filter-trigger__arrow">⌄</text><text>按联盟筛选</text></button>
+      <button class="cross-filter-trigger" bindtap="toggleAllianceFilter"><view class="cross-filter-trigger__arrow">⌄</view><text>按联盟筛选</text></button>
       <view wx:if="{{allianceFilterOpen}}" class="surface cross-filter-panel">
         <view class="cross-filter-options">
           <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>

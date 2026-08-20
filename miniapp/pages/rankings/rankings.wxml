@@ -15,7 +15,7 @@
   <view wx:if="{{memberAccess}}" class="ranking-controls">
     <view class="ranking-primary-filters">
       <view class="ranking-filter-block">
-        <button class="ranking-filter-trigger" bindtap="toggleAllianceFilter"><text>⌄</text><text>按联盟筛选</text><text class="ranking-filter-trigger__value">{{selectedAllianceLabel}}</text></button>
+        <button class="ranking-filter-trigger" bindtap="toggleAllianceFilter"><view class="ranking-filter-trigger__arrow">⌄</view><text>按联盟筛选</text><text class="ranking-filter-trigger__value">{{selectedAllianceLabel}}</text></button>
         <view wx:if="{{allianceFilterOpen}}" class="surface ranking-filter-panel">
           <view class="ranking-filter-options">
             <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>
@@ -26,7 +26,7 @@
       </view>
 
       <view wx:if="{{showRealmFilter}}" class="ranking-filter-block">
-        <button class="ranking-filter-trigger" bindtap="toggleRealmFilter"><text>⌄</text><text>按境界筛选</text><text class="ranking-filter-trigger__value">{{selectedRealmLabel}}</text></button>
+        <button class="ranking-filter-trigger" bindtap="toggleRealmFilter"><view class="ranking-filter-trigger__arrow">⌄</view><text>按境界筛选</text><text class="ranking-filter-trigger__value">{{selectedRealmLabel}}</text></button>
         <view wx:if="{{realmFilterOpen}}" class="surface ranking-filter-panel">
           <view class="ranking-filter-options">
             <button data-realm="all" class="{{allRealmClass}}" bindtap="selectRealm">全部境界</button>
