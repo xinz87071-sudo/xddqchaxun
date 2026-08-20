@@ -4,6 +4,57 @@
     <view class="subtitle">查看本周分组与月度积分排行。</view>
   </view>
 
+  <view wx:if="{{!loading && !accessDenied && !error}}" class="surface jiuyou-filters">
+    <view class="jiuyou-filter-field jiuyou-filter-field--primary">
+      <text class="jiuyou-filter-label">月份</text>
+      <picker mode="selector" range="{{periodOptions}}" range-key="label" value="{{selectedMonthIndex}}" bindchange="selectMonth">
+        <view class="jiuyou-filter-select"><text>{{selectedMonthLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+      </picker>
+    </view>
+
+    <block wx:if="{{view === 'groups'}}">
+      <view class="jiuyou-filter-field">
+        <text class="jiuyou-filter-label">周次</text>
+        <picker mode="selector" range="{{weekOptions}}" range-key="label" value="{{selectedWeekIndex}}" bindchange="selectWeek">
+          <view class="jiuyou-filter-select"><text>{{selectedWeekLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+        </picker>
+      </view>
+      <view class="jiuyou-filter-field">
+        <text class="jiuyou-filter-label">战区</text>
+        <picker mode="selector" range="{{zoneOptions}}" range-key="label" value="{{selectedZoneIndex}}" bindchange="selectZone">
+          <view class="jiuyou-filter-select"><text>{{selectedZoneLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+        </picker>
+      </view>
+      <view class="jiuyou-filter-field">
+        <text class="jiuyou-filter-label">半区</text>
+        <picker mode="selector" range="{{halfOptions}}" range-key="label" value="{{selectedHalfIndex}}" bindchange="selectHalf">
+          <view class="jiuyou-filter-select"><text>{{selectedHalfLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+        </picker>
+      </view>
+      <view class="jiuyou-filter-field">
+        <text class="jiuyou-filter-label">分组</text>
+        <picker mode="selector" range="{{groupOptions}}" range-key="label" value="{{selectedGroupIndex}}" bindchange="selectGroup">
+          <view class="jiuyou-filter-select"><text>{{selectedGroupLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+        </picker>
+      </view>
+    </block>
+
+    <block wx:else>
+      <view class="jiuyou-filter-field">
+        <text class="jiuyou-filter-label">战区</text>
+        <picker mode="selector" range="{{zoneOptions}}" range-key="label" value="{{selectedZoneIndex}}" bindchange="selectZone">
+          <view class="jiuyou-filter-select"><text>{{selectedZoneLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+        </picker>
+      </view>
+      <view class="jiuyou-filter-field">
+        <text class="jiuyou-filter-label">榜单</text>
+        <picker mode="selector" range="{{monthlyTierOptions}}" range-key="label" value="{{selectedMonthlyTierIndex}}" bindchange="selectMonthlyTier">
+          <view class="jiuyou-filter-select"><text>{{selectedMonthlyTierLabel}}</text><text class="jiuyou-filter-select__arrow">⌄</text></view>
+        </picker>
+      </view>
+    </block>
+  </view>
+
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>
   <view wx:elif="{{accessDenied}}" class="surface access-gate">
     <view class="access-gate__mark">会</view>
@@ -31,7 +82,7 @@
     </view>
 
     <view wx:if="{{groupsVisible}}">
-      <view wx:for="{{capture.groups}}" wx:key="key" class="surface jiuyou-group">
+      <view wx:for="{{visibleGroups}}" wx:key="key" class="surface jiuyou-group">
         <view class="jiuyou-group__heading">
           <view>
             <view class="jiuyou-group__title">{{item.label}}</view>
@@ -49,11 +100,11 @@
           <view class="jiuyou-power">{{alliance.powerText}}</view>
         </view>
       </view>
-      <view wx:if="{{!capture.hasGroups}}" class="surface empty">当前周次暂无分组数据</view>
+      <view wx:if="{{!visibleGroups.length}}" class="surface empty">当前筛选暂无分组</view>
     </view>
 
     <view wx:if="{{monthlyVisible}}">
-      <view wx:for="{{monthly}}" wx:key="key" class="surface jiuyou-group">
+      <view wx:for="{{monthlyRows}}" wx:key="key" class="surface jiuyou-group">
         <view class="jiuyou-group__heading">
           <view>
             <view class="jiuyou-group__title">第 {{item.zone}} 战区 · {{item.halfLabel}}</view>
@@ -71,7 +122,7 @@
           <view class="jiuyou-points">{{alliance.monthlyPointsText}} 分</view>
         </view>
       </view>
-      <view wx:if="{{!monthly.length}}" class="surface empty">当前月份暂无积分数据</view>
+      <view wx:if="{{!monthlyRows.length}}" class="surface empty">当前筛选暂无积分数据</view>
     </view>
   </view>
   <view wx:if="{{refreshing}}" class="refreshing">正在更新结果…</view>

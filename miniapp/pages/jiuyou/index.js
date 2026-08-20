@@ -3,12 +3,17 @@ const auth = require('../../services/auth')
 const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 
+const MONTHLY_TIERS = [
+  { value: 'divine', label: '神威' },
+  { value: 'elite', label: '精锐' },
+]
+
 function halfLabel(value) {
   return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : '—'
 }
 
 function tierLabel(value) {
-  return value === 'divine' ? '神威' : value === 'elite' ? '精英' : value || '分组'
+  return value === 'divine' ? '神威' : value === 'elite' ? '精锐' : value || '分组'
 }
 
 function normalizeAlliance(alliance) {
@@ -54,6 +59,86 @@ function flattenMonthly(monthly) {
   }))
 }
 
+function optionIndex(options, value) {
+  const index = options.findIndex((option) => String(option.value) === String(value))
+  return index >= 0 ? index : 0
+}
+
+function selectedOption(options, value, fallbackValue) {
+  return options.find((option) => String(option.value) === String(value))
+    || options.find((option) => String(option.value) === String(fallbackValue))
+    || options[0]
+    || null
+}
+
+function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth, weekIndex, zone, half, groupLabel, monthlyTier }) {
+  const periods = Array.isArray(navigation?.periods) ? navigation.periods : []
+  const rows = Array.isArray(navigation?.rows) ? navigation.rows : []
+  const periodOptions = periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
+  const month = selectedOption(periodOptions, eventMonth, navigation?.eventMonth)?.value || ''
+  const period = periods.find((item) => item.eventMonth === month)
+  const weeks = Array.isArray(period?.weeks) ? period.weeks : []
+  const weekOptions = weeks.map((value) => ({ value: String(value), label: `第 ${value} 周` }))
+  const week = Number(selectedOption(weekOptions, weekIndex, navigation?.weekIndex)?.value || 0)
+  const sourceRows = view === 'monthly' && monthly.length ? monthly : rows
+  const zoneOptions = [...new Set(sourceRows.map((row) => Number(row.zone)).filter((value) => value > 0))]
+    .sort((left, right) => left - right)
+    .map((value) => ({ value: String(value), label: `第 ${value} 战区` }))
+  const selectedZone = Number(selectedOption(zoneOptions, zone, capture?.zone)?.value || 0)
+  const halfOptions = ['upper', 'lower']
+    .filter((value) => rows.some((row) => Number(row.zone) === selectedZone && row.half === value))
+    .map((value) => ({ value, label: halfLabel(value) }))
+  const selectedHalf = selectedOption(halfOptions, half, capture?.half)?.value || ''
+  const groups = Array.isArray(capture?.groups) ? capture.groups : []
+  const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
+  const selectedGroup = selectedOption(groupOptions, groupLabel, groups[0]?.label)?.value || ''
+  const selectedTier = selectedOption(MONTHLY_TIERS, monthlyTier, 'divine')?.value || 'divine'
+
+  return {
+    eventMonth: month,
+    weekIndex: week,
+    zone: selectedZone,
+    half: selectedHalf,
+    groupLabel: selectedGroup,
+    monthlyTier: selectedTier,
+    periodOptions,
+    weekOptions,
+    zoneOptions,
+    halfOptions,
+    groupOptions,
+    monthlyTierOptions: MONTHLY_TIERS,
+    selectedMonthIndex: optionIndex(periodOptions, month),
+    selectedWeekIndex: optionIndex(weekOptions, week),
+    selectedZoneIndex: optionIndex(zoneOptions, selectedZone),
+    selectedHalfIndex: optionIndex(halfOptions, selectedHalf),
+    selectedGroupIndex: optionIndex(groupOptions, selectedGroup),
+    selectedMonthlyTierIndex: optionIndex(MONTHLY_TIERS, selectedTier),
+    selectedMonthLabel: selectedOption(periodOptions, month)?.label || '暂无月份',
+    selectedWeekLabel: selectedOption(weekOptions, week)?.label || '暂无周次',
+    selectedZoneLabel: selectedOption(zoneOptions, selectedZone)?.label || '暂无战区',
+    selectedHalfLabel: selectedOption(halfOptions, selectedHalf)?.label || '暂无半区',
+    selectedGroupLabel: selectedOption(groupOptions, selectedGroup)?.label || '暂无分组',
+    selectedMonthlyTierLabel: selectedOption(MONTHLY_TIERS, selectedTier)?.label || '暂无榜单',
+    visibleGroups: selectedGroup ? groups.filter((group) => group.label === selectedGroup) : groups,
+    monthlyRows: monthly.filter((row) => row.zone === selectedZone && row.tier === selectedTier),
+  }
+}
+
+function buildJiuyouRequestPath({ eventMonth, weekIndex, zone, half, view }) {
+  const params = []
+  if (eventMonth) params.push(`eventMonth=${encodeURIComponent(eventMonth)}`)
+  if (view === 'groups') {
+    if (Number(weekIndex) > 0) params.push(`weekIndex=${encodeURIComponent(weekIndex)}`)
+    if (Number(zone) > 0) params.push(`zone=${encodeURIComponent(zone)}`)
+    if (half === 'upper' || half === 'lower') params.push(`half=${encodeURIComponent(half)}`)
+  }
+  return `/api/mini/data/jiuyou${params.length ? `?${params.join('&')}` : ''}`
+}
+
+function pickerOption(options, event) {
+  return options[Number(event.detail.value)] || null
+}
+
 Page({
   data: {
     loading: true,
@@ -69,50 +154,155 @@ Page({
     capture: null,
     navigation: null,
     monthly: [],
+    visibleGroups: [],
+    monthlyRows: [],
+    eventMonth: '',
+    weekIndex: 0,
+    zone: 0,
+    half: '',
+    groupLabel: '',
+    monthlyTier: 'divine',
+    periodOptions: [],
+    weekOptions: [],
+    zoneOptions: [],
+    halfOptions: [],
+    groupOptions: [],
+    monthlyTierOptions: MONTHLY_TIERS,
+    selectedMonthIndex: 0,
+    selectedWeekIndex: 0,
+    selectedZoneIndex: 0,
+    selectedHalfIndex: 0,
+    selectedGroupIndex: 0,
+    selectedMonthlyTierIndex: 0,
+    selectedMonthLabel: '暂无月份',
+    selectedWeekLabel: '暂无周次',
+    selectedZoneLabel: '暂无战区',
+    selectedHalfLabel: '暂无半区',
+    selectedGroupLabel: '暂无分组',
+    selectedMonthlyTierLabel: '神威',
   },
 
   onLoad() {
+    this._loadId = 0
     theme.syncPage(this)
     this.load()
   },
 
   async load() {
+    const loadId = (this._loadId || 0) + 1
+    this._loadId = loadId
+    const request = {
+      eventMonth: this.data.eventMonth,
+      weekIndex: this.data.weekIndex,
+      zone: this.data.zone,
+      half: this.data.half,
+      view: this.data.view,
+    }
     this.setData({ loading: !this.data.capture, refreshing: Boolean(this.data.capture), error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const result = await api.get('/api/mini/data/jiuyou')
+      const result = await api.get(buildJiuyouRequestPath(request))
+      if (loadId !== this._loadId) return
       this.setData({
         loading: false,
         refreshing: false,
         capture: normalizeCapture(result.capture),
         navigation: result.navigation || null,
         monthly: flattenMonthly(result.monthly),
-        groupsVisible: Boolean(result.capture),
-        monthlyVisible: false,
-        groupsTabClass: 'jiuyou-tab jiuyou-tab--active',
-        monthlyTabClass: 'jiuyou-tab',
-      })
+      }, () => this.applyFilterState())
     } catch (error) {
+      if (loadId !== this._loadId) return
       this.setData({
         loading: false,
         refreshing: false,
         capture: null,
+        navigation: null,
         monthly: [],
+        visibleGroups: [],
+        monthlyRows: [],
         accessDenied: error?.response?.status === 403,
         error: '暂无可展示内容',
       })
     }
   },
 
+  applyFilterState() {
+    const state = buildNavigationOptions({
+      navigation: this.data.navigation,
+      capture: this.data.capture,
+      monthly: this.data.monthly,
+      view: this.data.view,
+      eventMonth: this.data.eventMonth,
+      weekIndex: this.data.weekIndex,
+      zone: this.data.zone,
+      half: this.data.half,
+      groupLabel: this.data.groupLabel,
+      monthlyTier: this.data.monthlyTier,
+    })
+    this.setData({
+      ...state,
+      groupsVisible: this.data.view === 'groups' && Boolean(this.data.capture),
+      monthlyVisible: this.data.view === 'monthly',
+      groupsTabClass: this.data.view === 'groups' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+      monthlyTabClass: this.data.view === 'monthly' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+    })
+  },
+
   changeView(event) {
     const view = event.currentTarget.dataset.view || 'groups'
-    this.setData({
-      view,
-      groupsVisible: view === 'groups' && Boolean(this.data.capture),
-      monthlyVisible: view === 'monthly',
-      groupsTabClass: view === 'groups' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
-      monthlyTabClass: view === 'monthly' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+    if (view === this.data.view) return
+    this.setData({ view, groupLabel: '', half: view === 'monthly' ? '' : this.data.half }, () => {
+      if (view === 'groups') this.load()
+      else this.applyFilterState()
     })
+  },
+
+  selectMonth(event) {
+    const selected = pickerOption(this.data.periodOptions, event)
+    if (!selected) return
+    const period = (this.data.navigation?.periods || []).find((item) => item.eventMonth === selected.value)
+    const weeks = Array.isArray(period?.weeks) ? period.weeks : []
+    this.setData({
+      eventMonth: selected.value,
+      weekIndex: Number(weeks[weeks.length - 1] || 0),
+      zone: 0,
+      half: '',
+      groupLabel: '',
+    }, () => this.load())
+  },
+
+  selectWeek(event) {
+    const selected = pickerOption(this.data.weekOptions, event)
+    if (!selected) return
+    this.setData({ weekIndex: Number(selected.value), zone: 0, half: '', groupLabel: '' }, () => this.load())
+  },
+
+  selectZone(event) {
+    const selected = pickerOption(this.data.zoneOptions, event)
+    if (!selected) return
+    if (this.data.view === 'monthly') {
+      this.setData({ zone: Number(selected.value) }, () => this.applyFilterState())
+      return
+    }
+    this.setData({ zone: Number(selected.value), half: '', groupLabel: '' }, () => this.load())
+  },
+
+  selectHalf(event) {
+    const selected = pickerOption(this.data.halfOptions, event)
+    if (!selected) return
+    this.setData({ half: selected.value, groupLabel: '' }, () => this.load())
+  },
+
+  selectGroup(event) {
+    const selected = pickerOption(this.data.groupOptions, event)
+    if (!selected) return
+    this.setData({ groupLabel: selected.value }, () => this.applyFilterState())
+  },
+
+  selectMonthlyTier(event) {
+    const selected = pickerOption(this.data.monthlyTierOptions, event)
+    if (!selected) return
+    this.setData({ monthlyTier: selected.value }, () => this.applyFilterState())
   },
 
   goProfile() {

@@ -19,6 +19,19 @@ function miniFormatters() {
   return (context.module as { exports: Record<string, (value: unknown) => string> }).exports
 }
 
+function miniPage(relative: string, dependencies: Record<string, unknown> = {}) {
+  let definition: Record<string, unknown> | null = null
+  const context: Record<string, unknown> = {
+    Page: (page: Record<string, unknown>) => { definition = page },
+    module: { exports: {} },
+    exports: {},
+    require: (request: string) => dependencies[request] || {},
+  }
+  vm.runInNewContext(read(relative), context)
+  if (!definition) throw new Error(`Page was not registered for ${relative}`)
+  return definition
+}
+
 describe('miniapp project', () => {
   it('declares the independent page entrypoints and native bottom tab navigation', () => {
     const app = JSON.parse(read('app.json')) as {
@@ -236,11 +249,32 @@ describe('miniapp project', () => {
     expect(crossStyles).toContain('.cross-range-track')
     expect(crossStyles).toContain('.cross-range-thumb')
     expect(crossStyles).toContain('.cross-filter-trigger__arrow')
-    expect(crossStyles).toContain('.cross-filter-block { display: block; width: 100%; min-width: 100%; }')
+    expect(crossStyles).toContain('.cross-filter-block { display: block; width: 100%; min-width: 100%;')
     expect(crossStyles).toContain('width: 100% !important')
     expect(crossStyles).toContain('.cross-range__heading { position: relative; display: flex; align-items: center; justify-content: space-between; width: 100% !important;')
     expect(crossStyles).toContain('.cross-range__reset { position: absolute; right: 0;')
-    expect(jiuyou).toContain("api.get('/api/mini/data/jiuyou')")
+    expect(jiuyou).toContain('api.get(buildJiuyouRequestPath(request))')
+    expect(jiuyou).toContain('/api/mini/data/jiuyou')
+    expect(jiuyou).toContain('buildJiuyouRequestPath')
+    expect(jiuyou).toContain('buildNavigationOptions')
+    expect(jiuyou).toContain('selectMonth')
+    expect(jiuyou).toContain('selectWeek')
+    expect(jiuyou).toContain('selectZone')
+    expect(jiuyou).toContain('selectHalf')
+    expect(jiuyou).toContain('selectGroup')
+    expect(jiuyou).toContain('selectMonthlyTier')
+    expect(jiuyou).toContain("if (view === 'groups') this.load()")
+    const jiuyouView = read('pages/jiuyou/index.wxml')
+    const jiuyouStyles = read('pages/jiuyou/index.wxss')
+    expect(jiuyouView).toContain('>月份</text>')
+    expect(jiuyouView).toContain('>周次</text>')
+    expect(jiuyouView).toContain('>战区</text>')
+    expect(jiuyouView).toContain('>半区</text>')
+    expect(jiuyouView).toContain('>分组</text>')
+    expect(jiuyouView).toContain('>榜单</text>')
+    expect(jiuyouView).toContain('class="jiuyou-filter-select"')
+    expect(jiuyouStyles).toContain('.jiuyou-filters')
+    expect(jiuyouStyles).toContain('.jiuyou-filter-select')
     expect(search).toContain('/api/mini/data/search?q=')
     expect(cross).toContain('status === 403')
     expect(jiuyou).toContain('status === 403')
@@ -249,6 +283,87 @@ describe('miniapp project', () => {
     expect(profile).toContain("auth.ensureLogin().catch(() => null)")
     expect(profile).toContain("wx.navigateTo({ url: '/pages/binding/binding' })")
     expect(profile).not.toContain('changePassword')
+  })
+
+  it('requests the selected Jiuyou period, zone and half while filtering groups and monthly boards', async () => {
+    const requests: string[] = []
+    const page = miniPage('pages/jiuyou/index.js', {
+      '../../services/api': {
+        get: async (url: string) => {
+          requests.push(url)
+          return {
+            navigation: {
+              eventMonth: '2026-08',
+              weekIndex: 3,
+              periods: [{ eventMonth: '2026-08', weeks: [1, 2, 3] }],
+              rows: [
+                { zone: 2, half: 'upper' },
+                { zone: 2, half: 'lower' },
+              ],
+            },
+            capture: {
+              eventMonth: '2026-08',
+              weekIndex: 3,
+              zone: 2,
+              half: 'lower',
+              groups: [
+                { label: '神威A', tier: 'divine', alliances: [] },
+                { label: '神威B', tier: 'divine', alliances: [] },
+              ],
+            },
+            monthly: {
+              rows: [
+                { zone: 2, half: 'upper', tier: 'divine', alliances: [] },
+                { zone: 2, half: 'lower', tier: 'elite', alliances: [] },
+              ],
+            },
+          }
+        },
+      },
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/format': { formatNumber: (value: unknown) => String(value), formatPower: (value: unknown) => String(value) },
+      '../../services/theme': { syncPage: () => undefined },
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      _loadId: 0,
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        eventMonth: '2026-08',
+        weekIndex: 3,
+        zone: 2,
+        half: 'lower',
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      _loadId: number
+      load: () => Promise<void>
+      selectGroup: (event: { detail: { value: number } }) => void
+      changeView: (event: { currentTarget: { dataset: { view: string } } }) => void
+      selectMonthlyTier: (event: { detail: { value: number } }) => void
+    }
+
+    await instance.load()
+
+    expect(requests).toEqual(['/api/mini/data/jiuyou?eventMonth=2026-08&weekIndex=3&zone=2&half=lower'])
+    expect(instance.data.selectedHalfLabel).toBe('下半区')
+    expect(instance.data.visibleGroups).toHaveLength(1)
+    expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
+
+    instance.selectGroup({ detail: { value: 1 } })
+    expect(requests).toHaveLength(1)
+    expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威B')
+
+    instance.changeView({ currentTarget: { dataset: { view: 'monthly' } } })
+    expect(instance.data.monthlyRows).toHaveLength(1)
+    expect((instance.data.monthlyRows as Array<{ tier: string }>)[0]?.tier).toBe('divine')
+
+    instance.selectMonthlyTier({ detail: { value: 1 } })
+    expect((instance.data.monthlyRows as Array<{ tier: string }>)[0]?.tier).toBe('elite')
   })
 
   it('replicates the website ranking boards, metadata and filters', () => {
