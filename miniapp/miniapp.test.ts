@@ -253,6 +253,7 @@ describe('miniapp project', () => {
     expect(styles).toContain('width: 100%')
     expect(styles).toContain('justify-content: center')
     expect(styles).toContain('.ranking-filter-option { min-height: 70rpx; padding: 8rpx 10rpx; background: var(--bg-s2); font-size: 26rpx;')
+    expect(styles).toMatch(/\.ranking-filter-option\s*\{[^}]*color: var\(--fg\);/)
     expect(rankings).toContain('`--tag-color:${color};')
   })
 
