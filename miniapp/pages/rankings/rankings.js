@@ -35,7 +35,7 @@ const REALMS = [
 function tagStyle(tag) {
   if (!tag || !tag.color) return ''
   const color = String(tag.color)
-  return `color:${color};border-color:${color};background-color:${color}1c;`
+  return `--tag-color:${color};border-color:${color};background-color:${color}1c;`
 }
 
 function normalizeRow(row, index) {

@@ -241,6 +241,9 @@ describe('miniapp project', () => {
     expect(styles).toContain('.ranking-row__tag')
     expect(styles).toContain('.ranking-filter-panel')
     expect(styles).toContain('.ranking-filter-options, .ranking-option-group { display: flex;')
+    expect(styles).toContain('.ranking-primary-filters { display: flex; flex-direction: column; width: 100%; gap: 14rpx; }')
+    expect(styles).toContain('min-width: 100%')
+    expect(styles).toContain('width: 100% !important')
     expect(styles).toContain('.ranking-tab--wide')
     expect(styles).toContain('.ranking-option--wide')
     expect(styles).toContain('flex-basis: 100%')
@@ -249,6 +252,8 @@ describe('miniapp project', () => {
     expect(styles).toContain('.ranking-row__value')
     expect(styles).toContain('width: 100%')
     expect(styles).toContain('justify-content: center')
+    expect(styles).toContain('.ranking-filter-option { min-height: 70rpx; padding: 8rpx 10rpx; background: var(--bg-s2); font-size: 26rpx;')
+    expect(rankings).toContain('`--tag-color:${color};')
   })
 
   it('replicates profile membership controls and theme switching', () => {
