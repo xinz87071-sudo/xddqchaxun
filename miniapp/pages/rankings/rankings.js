@@ -1,5 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const { formatAttrPercent, formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 
 const BOARDS = [
@@ -31,34 +32,6 @@ const REALMS = [
   { key: 'divine-lord', label: '神君', min: 3001, max: 3500 },
 ]
 
-function formatPower(value) {
-  if (value == null || value === '') return '—'
-  const original = String(value)
-  const numeric = original.replace(/,/g, '')
-  if (!/^\d+$/.test(numeric)) return original.replace(/兆/g, '万亿')
-  try {
-    const number = BigInt(numeric)
-    const units = [[10000000000000000n, '京'], [1000000000000n, '万亿'], [100000000n, '亿'], [10000n, '万']]
-    for (const [divisor, unit] of units) {
-      if (number >= divisor) {
-        const whole = number / divisor
-        const fraction = Number((number % divisor) * 100n / divisor)
-        const fractionText = String(fraction).padStart(2, '0').replace(/0+$/, '')
-        return `${whole}${fractionText ? `.${fractionText}` : ''}${unit}`
-      }
-    }
-    return String(number)
-  } catch {
-    return original.replace(/兆/g, '万亿')
-  }
-}
-
-function formatPercent(value) {
-  const number = Number(value)
-  if (!Number.isFinite(number)) return '—'
-  return `${(number / 10).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`
-}
-
 function tagStyle(tag) {
   if (!tag || !tag.color) return ''
   const color = String(tag.color)
@@ -78,29 +51,29 @@ function normalizeRow(row, index) {
     displayName: isMemberBoard ? row.playerName : row.allianceName,
     subline: isMemberBoard
       ? `${row.allianceName || '—'} · ${row.regionName || '—'}${row.roleLevel ? ` · Lv.${row.roleLevel}` : ''}`
-      : `${row.regionName || '—'} · ${row.memberCount || 0} 人`,
+      : `${row.regionName || '—'} · ${formatNumber(row.memberCount || 0)} 人`,
     powerText: formatPower(row.totalPower || row.power),
     tagName: tag?.name || '',
     tagStyle: tagStyle(tag),
     hasTag: Boolean(tag?.name),
-    avgBonusSumText: formatPercent(row.avgBonusSum),
-    avgDamageBuffText: formatPercent(row.avgDamageBuff),
-    avgDamageReductionText: formatPercent(row.avgDamageReduction),
+    avgBonusSumText: formatAttrPercent(row.avgBonusSum),
+    avgDamageBuffText: formatAttrPercent(row.avgDamageBuff),
+    avgDamageReductionText: formatAttrPercent(row.avgDamageReduction),
     avgLevelText: Number.isFinite(Number(row.avgLevel)) ? Number(row.avgLevel).toFixed(1) : '—',
     maxLevelText: Number.isFinite(Number(row.maxLevel)) ? String(Math.round(Number(row.maxLevel))) : '—',
-    damageBuffText: formatPercent(row.damageBuff),
-    damageReductionText: formatPercent(row.damageReduction),
-    bonusSumText: formatPercent(row.bonusSum),
+    damageBuffText: formatAttrPercent(row.damageBuff),
+    damageReductionText: formatAttrPercent(row.damageReduction),
+    bonusSumText: formatAttrPercent(row.bonusSum),
     showAvgBonus: row.board === 'alliance_avg_bonus',
     showAvgLevel: row.board === 'alliance_avg_level',
     showLeaderBonus: row.board === 'leader_bonus',
     primaryMetric: row.board === 'alliance_power' || row.board === 'leader_power'
       ? formatPower(row.totalPower || row.power)
       : row.board === 'alliance_avg_bonus'
-        ? formatPercent(row.avgBonusSum)
+        ? formatAttrPercent(row.avgBonusSum)
         : row.board === 'alliance_avg_level'
           ? `Lv.${Number(row.avgLevel).toFixed(1)}`
-          : formatPercent(row.bonusSum),
+          : formatAttrPercent(row.bonusSum),
   }
 }
 

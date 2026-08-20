@@ -29,9 +29,9 @@
 .hero-title-sub { color: #2f4247; font-size: 28rpx; letter-spacing: 4rpx; line-height: 1.45; }
 .hero-lead { max-width: 520rpx; margin-bottom: 28rpx; color: #40575c; font-size: 27rpx; line-height: 1.7; }
 .hero-lead__line { display: block; }
-.hero-cta { display: flex; flex-wrap: wrap; gap: 16rpx; }
+.hero-cta { display: flex; flex-direction: column; gap: 16rpx; }
 .hero-cta__primary,
-.hero-cta__secondary { min-width: 170rpx; min-height: 76rpx; margin: 0; padding: 0 28rpx; border-radius: 14rpx; font-size: 27rpx; font-weight: 700; line-height: 76rpx; }
+.hero-cta__secondary { width: 100%; min-height: 76rpx; box-sizing: border-box; margin: 0; padding: 0 28rpx; border-radius: 14rpx; font-size: 27rpx; font-weight: 700; line-height: 76rpx; }
 .hero-cta__primary { color: #fff; background: linear-gradient(135deg, #2d776f, #18564f); }
 .hero-cta__secondary { color: #344a4f; border: 1rpx solid #9eb1b5; background: rgba(255, 255, 255, .62); }
 .hero-cta__primary::after,
@@ -70,5 +70,5 @@
 .ranking-preview__main { flex: 1; min-width: 0; }
 .ranking-preview__name { overflow: hidden; color: var(--fg); font-size: 30rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .ranking-preview__region { overflow: hidden; margin-top: 5rpx; color: var(--fg-tertiary); font-size: 25rpx; text-overflow: ellipsis; white-space: nowrap; }
-.ranking-preview__power { max-width: 216rpx; color: var(--gold); font-family: monospace; font-size: 25rpx; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
+.ranking-preview__power { max-width: 216rpx; color: var(--gold); font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 25rpx; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 .home-foot { margin-top: 54rpx; padding-top: 26rpx; border-top: 1rpx solid var(--border); color: var(--fg-tertiary); font-size: 22rpx; letter-spacing: 2rpx; text-align: center; }

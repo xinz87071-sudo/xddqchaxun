@@ -1,5 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 
 function halfLabel(value) {
@@ -10,12 +11,21 @@ function tierLabel(value) {
   return value === 'divine' ? '神威' : value === 'elite' ? '精英' : value || '分组'
 }
 
+function normalizeAlliance(alliance) {
+  return {
+    ...alliance,
+    powerText: formatPower(alliance.power),
+    monthlyPointsText: formatNumber(alliance.monthlyPoints),
+  }
+}
+
 function normalizeGroup(group) {
-  const alliances = Array.isArray(group?.alliances) ? group.alliances : []
+  const alliances = Array.isArray(group?.alliances) ? group.alliances.map(normalizeAlliance) : []
   return {
     ...group,
     alliances,
     allianceCount: alliances.length,
+    allianceCountText: formatNumber(alliances.length),
     hasAlliances: alliances.length > 0,
     tierLabel: tierLabel(group?.tier),
   }
@@ -35,8 +45,9 @@ function normalizeCapture(capture) {
 function flattenMonthly(monthly) {
   return (monthly?.rows || []).map((row) => ({
     ...row,
-    alliances: Array.isArray(row.alliances) ? row.alliances : [],
+    alliances: Array.isArray(row.alliances) ? row.alliances.map(normalizeAlliance) : [],
     allianceCount: Array.isArray(row.alliances) ? row.alliances.length : 0,
+    allianceCountText: formatNumber(Array.isArray(row.alliances) ? row.alliances.length : 0),
     key: `${row.zone}-${row.half}-${row.tier}`,
     halfLabel: halfLabel(row.half),
     tierLabel: tierLabel(row.tier),

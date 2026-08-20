@@ -1,9 +1,21 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 
 function encodeQuery(value) {
   return encodeURIComponent(String(value || '').trim())
+}
+
+function normalizeRegion(row) {
+  return {
+    ...row,
+    alliances: (row.alliances || []).map((alliance) => ({
+      ...alliance,
+      memberCountText: formatNumber(alliance.memberCount || 0),
+      powerText: formatPower(alliance.totalPower),
+    })),
+  }
 }
 
 Page({
@@ -34,8 +46,8 @@ Page({
       this.setData({
         loading: false,
         refreshing: false,
-        rows: result.rows || [],
-        total: result.total || 0,
+        rows: (result.rows || []).map(normalizeRegion),
+        total: formatNumber(result.total || 0),
         mountains: result.mountains || null,
       })
     } catch (error) {

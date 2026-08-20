@@ -44,9 +44,9 @@
           <view class="cross-alliance-rank">{{alliance.rank || '—'}}</view>
           <view class="cross-alliance-main">
             <view class="cross-alliance-name">{{alliance.name}}</view>
-            <view class="muted">#{{alliance.unionId}} · {{alliance.memberCount || 0}} 人</view>
+            <view class="muted">#{{alliance.unionId}} · {{alliance.memberCountText}} 人</view>
           </view>
-          <view class="cross-alliance-power">{{alliance.totalPower || '—'}}</view>
+          <view class="cross-alliance-power">{{alliance.powerText}}</view>
         </view>
       </view>
     </view>

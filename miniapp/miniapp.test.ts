@@ -1,12 +1,22 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 
 function read(relative: string) {
   return fs.readFileSync(path.join(root, relative), 'utf8')
+}
+
+function miniFormatters() {
+  const context: Record<string, unknown> = {
+    module: { exports: {} },
+    exports: {},
+  }
+  vm.runInNewContext(read('services/format.js'), context)
+  return (context.module as { exports: Record<string, (value: unknown) => string> }).exports
 }
 
 describe('miniapp project', () => {
@@ -103,9 +113,39 @@ describe('miniapp project', () => {
     expect(home).toContain('home-data-summary')
     expect(home).toContain('feature-grid')
     expect(home).toContain('妖盟战力 · 十强')
+    expect(home).toContain('wx:if="{{identity && identity.bound}}"')
+    expect(home).toContain('bindtap="openSearch">搜索</button>')
     expect(script).toContain("api.get('/api/mini/data/status')")
+    expect(read('pages/index/index.wxss')).toContain('.hero-cta { display: flex; flex-direction: column;')
     expect(home).toContain('src="/assets/hero-poster-mobile.webp"')
     expect(fs.existsSync(path.join(root, 'assets', 'hero-poster-mobile.webp'))).toBe(true)
+  })
+
+  it('formats home ranking power as trillion units with exactly two decimals', () => {
+    const { formatPower, formatTrillionPower, formatAttrPercent, formatNumber } = miniFormatters()
+    const home = read('pages/index/index.wxml')
+    expect(formatPower('354350944229645')).toBe('354.35万亿')
+    expect(formatTrillionPower('354350944229645')).toBe('354.35万亿')
+    expect(formatTrillionPower('1000000000000')).toBe('1.00万亿')
+    expect(formatTrillionPower('')).toBe('—')
+    expect(formatAttrPercent('11265')).toBe('1,126.5%')
+    expect(formatNumber(123456)).toBe('123,456')
+    expect(home).toContain('{{item.powerText}}')
+    expect(home).not.toContain('{{item.totalPower}}')
+  })
+
+  it('formats raw numeric API fields before rendering public miniapp data', () => {
+    const home = read('pages/index/index.js')
+    const cross = read('pages/cross/index.js')
+    const search = read('pages/search/index.js')
+    const jiuyou = read('pages/jiuyou/index.js')
+    const rankings = read('pages/rankings/rankings.js')
+    expect(home).toContain("require('../../services/format')")
+    expect(cross).toContain('formatPower(alliance.totalPower)')
+    expect(search).toContain('formatPower(row.totalPower)')
+    expect(search).toContain('formatPower(row.power)')
+    expect(jiuyou).toContain('formatPower(alliance.power)')
+    expect(rankings).toContain("require('../../services/format')")
   })
 
   it('keeps secrets and browser credentials out of miniapp source', () => {

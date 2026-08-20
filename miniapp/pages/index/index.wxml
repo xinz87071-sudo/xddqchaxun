@@ -19,7 +19,8 @@
       </view>
       <view class="hero-cta">
         <button class="hero-cta__primary" bindtap="openRankings">仙盟榜</button>
-        <button class="hero-cta__secondary" bindtap="openBinding">账号绑定</button>
+        <button wx:if="{{identity && identity.bound}}" class="hero-cta__secondary" bindtap="openSearch">搜索</button>
+        <button wx:else class="hero-cta__secondary" bindtap="openBinding">账号绑定</button>
       </view>
     </view>
   </view>
@@ -94,7 +95,7 @@
             <view class="ranking-preview__name">{{item.allianceName}}</view>
             <view class="ranking-preview__region">{{item.regionName}}</view>
           </view>
-          <view class="ranking-preview__power">{{item.totalPower}}</view>
+          <view class="ranking-preview__power">{{item.powerText}}</view>
         </view>
       </view>
       <view wx:else class="empty">暂无妖盟数据</view>

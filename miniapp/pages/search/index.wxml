@@ -28,15 +28,15 @@
     <button class="button-secondary" bindtap="search">刷新内容</button>
   </view>
   <view wx:elif="{{searched}}">
-    <view class="search-count">“{{query}}” 命中 {{resultCount}} 项</view>
+    <view class="search-count">“{{query}}” 命中 {{resultCountText}} 项</view>
     <view wx:if="{{(scope === 'all' || scope === 'alliances') && alliances.length}}" class="surface result-section">
       <view class="result-heading">妖盟 · {{alliances.length}}</view>
       <view wx:for="{{alliances}}" wx:key="unionId" class="result-row">
         <view class="result-main">
           <view class="result-title">{{item.rank ? '#' + item.rank + ' ' : ''}}{{item.name}}</view>
-          <view class="muted">{{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.leaderName}}"> · 盟主 {{item.leaderName}}</text><text wx:if="{{item.memberCount}}"> · {{item.memberCount}} 人</text></view>
+          <view class="muted">{{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.leaderName}}"> · 盟主 {{item.leaderName}}</text><text wx:if="{{item.memberCount}}"> · {{item.memberCountText}} 人</text></view>
         </view>
-        <view class="result-power">{{item.totalPower || '—'}}</view>
+        <view class="result-power">{{item.powerText}}</view>
       </view>
     </view>
     <view wx:if="{{(scope === 'all' || scope === 'members') && members.length}}" class="surface result-section">
@@ -44,9 +44,9 @@
       <view wx:for="{{members}}" wx:key="playerId" class="result-row">
         <view class="result-main">
           <view class="result-title">{{item.name}}</view>
-          <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · 等级 {{item.roleLevel}}</text></view>
+          <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
         </view>
-        <view class="result-power">{{item.power || '—'}}</view>
+        <view class="result-power">{{item.powerText}}</view>
       </view>
     </view>
     <view wx:if="{{(scope === 'all' || scope === 'regions') && regions.length}}" class="surface result-section">

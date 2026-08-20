@@ -1,5 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 
 const SCOPES = [
@@ -8,6 +9,22 @@ const SCOPES = [
   { value: 'members', label: '成员' },
   { value: 'regions', label: '跨服' },
 ]
+
+function normalizeAlliance(row) {
+  return {
+    ...row,
+    memberCountText: formatNumber(row.memberCount),
+    powerText: formatPower(row.totalPower),
+  }
+}
+
+function normalizeMember(row) {
+  return {
+    ...row,
+    powerText: formatPower(row.power),
+    roleLevelText: formatNumber(row.roleLevel),
+  }
+}
 
 Page({
   data: {
@@ -23,6 +40,7 @@ Page({
     members: [],
     regions: [],
     resultCount: 0,
+    resultCountText: '0',
     theme: 'light',
   },
 
@@ -44,22 +62,24 @@ Page({
   async search() {
     const query = String(this.data.input || '').trim()
     if (!query) {
-      this.setData({ query: '', searched: false, error: '', alliances: [], members: [], regions: [], resultCount: 0 })
+      this.setData({ query: '', searched: false, error: '', alliances: [], members: [], regions: [], resultCount: 0, resultCountText: '0' })
       return
     }
     this.setData({ loading: true, searched: true, query, error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
       const result = await api.get(`/api/mini/data/search?q=${encodeURIComponent(query)}&scope=${this.data.scope}&limit=50`)
-      const alliances = result.alliances || []
-      const members = result.members || []
+      const alliances = (result.alliances || []).map(normalizeAlliance)
+      const members = (result.members || []).map(normalizeMember)
       const regions = result.regions || []
+      const resultCount = alliances.length + members.length + regions.length
       this.setData({
         loading: false,
         alliances,
         members,
         regions,
-        resultCount: alliances.length + members.length + regions.length,
+        resultCount,
+        resultCountText: formatNumber(resultCount),
       })
     } catch (error) {
       this.setData({
@@ -68,6 +88,7 @@ Page({
         members: [],
         regions: [],
         resultCount: 0,
+        resultCountText: '0',
         accessDenied: error?.response?.status === 403,
         error: '暂无可展示内容',
       })

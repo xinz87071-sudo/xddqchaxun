@@ -1,11 +1,7 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
+const { formatNumber, formatTrillionPower } = require('../../services/format')
 const theme = require('../../services/theme')
-
-function formatNumber(value) {
-  const number = Number(value)
-  return Number.isFinite(number) ? number.toLocaleString('zh-CN') : '0'
-}
 
 function formatDate(value) {
   if (!value) return '暂未更新'
@@ -56,6 +52,7 @@ Page({
         ranking: (rankings.rows || []).slice(0, 10).map((row, index) => ({
           ...row,
           key: `${row.regionId}-${row.unionId}`,
+          powerText: formatTrillionPower(row.totalPower),
           rankLabel: rankLabel(index),
         })),
       })
