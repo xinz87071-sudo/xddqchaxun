@@ -257,6 +257,9 @@ describe('miniapp project', () => {
     expect(jiuyou).toContain('/api/mini/data/jiuyou')
     expect(jiuyou).toContain('buildJiuyouRequestPath')
     expect(jiuyou).toContain('buildNavigationOptions')
+    expect(jiuyou).toContain('compareGroups')
+    expect(jiuyou).toContain('zone: 1')
+    expect(jiuyou).toContain("half: 'upper'")
     expect(jiuyou).toContain('selectMonth')
     expect(jiuyou).toContain('selectWeek')
     expect(jiuyou).toContain('selectZone')
@@ -314,6 +317,8 @@ describe('miniapp project', () => {
               zone: 2,
               half: 'lower',
               groups: [
+                { label: '精锐A', tier: 'elite', alliances: [] },
+                { label: '神威B', tier: 'divine', alliances: [] },
                 {
                   label: '神威A',
                   tier: 'divine',
@@ -343,7 +348,6 @@ describe('miniapp project', () => {
                     },
                   ],
                 },
-                { label: '神威B', tier: 'divine', alliances: [] },
               ],
             },
             monthly: {
@@ -389,6 +393,7 @@ describe('miniapp project', () => {
     expect(instance.data.selectedHalfLabel).toBe('下半区')
     expect(instance.data.visibleGroups).toHaveLength(1)
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
+    expect((instance.data.groupOptions as Array<{ label: string }>).map((option) => option.label)).toEqual(['神威A', '神威B', '精锐A'])
 
     instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
     expect(instance.data.resultView).toBe('settled')

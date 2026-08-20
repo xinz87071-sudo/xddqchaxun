@@ -16,6 +16,13 @@ function tierLabel(value) {
   return value === 'divine' ? '神威' : value === 'elite' ? '精锐' : value || '分组'
 }
 
+function compareGroups(left, right) {
+  const leftTier = left?.tier === 'divine' ? 0 : 1
+  const rightTier = right?.tier === 'divine' ? 0 : 1
+  if (leftTier !== rightTier) return leftTier - rightTier
+  return String(left?.label || '').localeCompare(String(right?.label || ''), 'zh-CN')
+}
+
 function normalizeAlliance(alliance) {
   return {
     ...alliance,
@@ -39,7 +46,7 @@ function normalizeGroup(group) {
 
 function normalizeCapture(capture) {
   if (!capture) return null
-  const groups = Array.isArray(capture.groups) ? capture.groups.map(normalizeGroup) : []
+  const groups = Array.isArray(capture.groups) ? capture.groups.map(normalizeGroup).sort(compareGroups) : []
   return {
     ...capture,
     groups,
@@ -188,8 +195,8 @@ Page({
     monthlyRows: [],
     eventMonth: '',
     weekIndex: 0,
-    zone: 0,
-    half: '',
+    zone: 1,
+    half: 'upper',
     groupLabel: '',
     monthlyTier: 'divine',
     resultView: 'seed',
