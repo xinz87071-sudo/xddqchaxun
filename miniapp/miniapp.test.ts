@@ -313,6 +313,8 @@ describe('miniapp project', () => {
     expect(profileView).toContain('class="visitor-panel__identity"')
     expect(profileView).toContain('visitor-panel__button--bind')
     expect(profileView).toContain('visitor-panel__button--membership')
+    expect(read('pages/profile/index.wxss')).toContain('flex: 0 0 100%; align-self: stretch;')
+    expect(read('pages/profile/index.wxss')).toContain('width: 100% !important')
     expect(binding).toContain("/api/mini/binding/unbind-self")
     expect(bindingView).toContain('解除小程序绑定')
     expect(binding).toContain('codeSlots')
