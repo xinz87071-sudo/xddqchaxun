@@ -194,10 +194,17 @@ describe('miniapp project', () => {
 
   it('connects member-only pages to the website local-data APIs and keeps profile read-only', () => {
     const cross = read('pages/cross/index.js')
+    const crossView = read('pages/cross/index.wxml')
+    const crossStyles = read('pages/cross/index.wxss')
     const jiuyou = read('pages/jiuyou/index.js')
     const search = read('pages/search/index.js')
     const profile = read('pages/profile/index.js')
     expect(cross).toContain("/api/mini/data/cross/regions?limit=100")
+    expect(crossView).toContain('class="cross-alliance-metrics"')
+    expect(crossView).toContain('class="cross-alliance-members">{{alliance.memberCountText}} 人</view>')
+    expect(crossView).not.toContain('#{{alliance.unionId}} · {{alliance.memberCountText}} 人')
+    expect(crossStyles).toContain('.cross-alliance-metrics { display: flex; flex: 0 0 200rpx;')
+    expect(crossStyles).toContain('.cross-alliance-members')
     expect(jiuyou).toContain("api.get('/api/mini/data/jiuyou')")
     expect(search).toContain('/api/mini/data/search?q=')
     expect(cross).toContain('status === 403')
