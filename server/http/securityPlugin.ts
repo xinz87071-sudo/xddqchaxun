@@ -46,6 +46,7 @@ function isMiniBearerPath(req: IncomingMessage, pathname: string) {
   return pathname === '/api/mini/me'
     || pathname === '/api/mini/auth/login'
     || pathname === '/api/mini/binding/claim'
+    || pathname === '/api/mini/binding/unbind-self'
 }
 
 export function createSecurityMiddleware(options: SecurityPluginOptions) {

@@ -192,6 +192,10 @@ export interface AdminUserListItem {
   membershipExpiresAt: string | null
   activeSessionCount: number
   lastSessionAt: string | null
+  miniBound: boolean
+  miniBoundAt: string | null
+  miniUnboundAt: string | null
+  miniRebindAvailableAt: string | null
 }
 
 export interface AdminUserListResponse {

@@ -153,7 +153,7 @@ export function AccountPage() {
         <div className="account-mini-binding__heading">
           <div>
             <h2>微信小程序</h2>
-            <p className="account-mini-binding__summary">微信登录后默认游客访问，绑定后可在网站统一管理此小程序。</p>
+            <p className="account-mini-binding__summary">微信登录后默认游客访问，网站或小程序均可解除绑定。</p>
           </div>
           <Link2 aria-hidden="true" size={20} strokeWidth={1.8} />
         </div>

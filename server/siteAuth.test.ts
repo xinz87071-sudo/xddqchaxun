@@ -589,6 +589,24 @@ describe('site auth service', () => {
     }
   })
 
+  it('lets administrators clear a user mini binding cooldown without changing the binding relation', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, 'cooldown_admin_user')
+    const code = service.createMiniBindingCode(registered.user)
+    service.claimMiniBindingCode(code.code, 'openid-admin-clear')
+    service.unbindMiniIdentity(registered.user)
+    const admin = service.login('admin_test', 'Admin123456').user
+
+    expect(service.listAdminUsers(admin, { search: 'cooldown_admin_user' }).rows[0]).toMatchObject({
+      miniBound: false,
+      miniRebindAvailableAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    })
+    const result = service.clearAdminMiniBindingCooldown(admin, registered.user.id)
+    expect(result.cleared).toBe(true)
+    expect(result.user).toMatchObject({ miniBound: false, miniRebindAvailableAt: null })
+    expect(service.createMiniBindingCode(registered.user).code).toMatch(/^[A-Z2-9]{8}$/)
+  })
+
   it('disables accounts and invalidates sessions until an administrator re-enables them', () => {
     const service = fixture()
     const registered = registerTestUser(service, 'toggle_user')

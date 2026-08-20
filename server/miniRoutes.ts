@@ -20,6 +20,7 @@ export interface MiniRouteDependencies {
     | 'createMiniBindingCode'
     | 'getMiniBindingStatus'
     | 'unbindMiniIdentity'
+    | 'unbindMiniIdentityForToken'
   >
   exchangeWechatCode: (code: string) => Promise<{ openid: string }>
   sendJson: (res: ServerResponse, status: number, value: unknown) => void
@@ -128,6 +129,15 @@ export function createMiniRouteHandler(deps: MiniRouteDependencies) {
         const user = requireSiteUser(deps, request)
         if (!user) return true
         const result = deps.siteAuth.unbindMiniIdentity(user)
+        deps.sendJson(request.res, 200, { ok: true, ...result })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/binding/unbind-self' && request.req.method === 'POST') {
+        if (!deps.enforceRateLimit(request.req, request.res, deps.bindingRateLimit)) return true
+        const current = requireMiniIdentity(deps, request)
+        if (!current) return true
+        const result = deps.siteAuth.unbindMiniIdentityForToken(current.token)
         deps.sendJson(request.res, 200, { ok: true, ...result })
         return true
       }

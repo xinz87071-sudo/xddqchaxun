@@ -67,19 +67,22 @@
         <view class="profile-row"><text>绑定时间</text><text>{{boundAtText}}</text></view>
         <view class="profile-row"><text>换绑规则</text><text>网站解绑后冷却 7 天</text></view>
       </view>
+      <button class="button-secondary profile-mini-binding__unbind" loading="{{unbinding}}" disabled="{{unbinding}}" bindtap="unbindMini">解除小程序绑定</button>
     </view>
   </view>
   <view wx:else class="surface visitor-panel">
     <view class="visitor-panel__mark">客</view>
     <view class="visitor-panel__title">当前为微信游客</view>
     <view class="muted">绑定账号后，这里会显示账号、妖盟和会员信息，并同步可用功能。</view>
-    <button class="button-primary visitor-panel__button" bindtap="openBinding">绑定网站账号</button>
+    <button wx:if="{{(!identity || !identity.bound) && !(identity && identity.rebindAvailableAt)}}" class="button-primary visitor-panel__button" bindtap="openBinding">绑定网站账号</button>
+    <button wx:if="{{identity && identity.bound}}" class="button-secondary visitor-panel__button" loading="{{unbinding}}" disabled="{{unbinding}}" bindtap="unbindMini">解除小程序绑定</button>
     <button class="theme-switch visitor-theme-switch" bindtap="toggleTheme">
       <view class="theme-switch__label"><text class="theme-switch__icon">{{theme === 'dark' ? '☀' : '☾'}}</text><text>{{theme === 'dark' ? '深色模式' : '浅色模式'}}</text></view>
       <text class="theme-switch__value">点击切换</text>
     </button>
     <button class="button-secondary membership-button" bindtap="openMembership">查看会员权益</button>
     <view wx:if="{{identity && identity.rebindAvailableAt}}" class="notice">当前处于换绑冷却期，可换绑时间：{{rebindAtText}}</view>
+    <view wx:if="{{message}}" class="notice notice--success">{{message}}</view>
   </view>
   <membership-dialog wx:if="{{membershipOpen}}" active="{{user && user.flagship_active}}" bind:close="closeMembership" />
 </view>

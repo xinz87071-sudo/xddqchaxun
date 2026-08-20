@@ -14,6 +14,7 @@ describe('AccountPage mini binding panel', () => {
     expect(source).toContain('生成绑定码')
     expect(source).toContain('绑定码有效期')
     expect(source).toContain('绑定码只显示一次')
+    expect(source).toContain('网站或小程序均可解除绑定')
   })
 
   it('requires explicit confirmation before unbinding and explains the cooldown', () => {

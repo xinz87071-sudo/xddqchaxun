@@ -1,3 +1,4 @@
+const api = require('../../services/api')
 const auth = require('../../services/auth')
 const theme = require('../../services/theme')
 
@@ -34,6 +35,8 @@ Page({
     boundAtText: '',
     expiresAtText: '',
     rebindAtText: '',
+    unbinding: false,
+    message: '',
     theme: 'light',
     membershipOpen: false,
   },
@@ -44,7 +47,7 @@ Page({
   },
 
   async load() {
-    this.setData({ loading: true, error: '' })
+    this.setData({ loading: true, error: '', message: '' })
     try {
       const existing = await auth.ensureLogin().catch(() => null)
       if (!existing) {
@@ -57,6 +60,7 @@ Page({
           boundAtText: '',
           expiresAtText: '',
           rebindAtText: '',
+          message: '',
         })
         return
       }
@@ -81,6 +85,45 @@ Page({
 
   openBinding() {
     wx.navigateTo({ url: '/pages/binding/binding' })
+  },
+
+  async unbindMini() {
+    const confirmed = await new Promise((resolve) => {
+      wx.showModal({
+        title: '解除小程序绑定',
+        content: '解除后将立即退出网站关联，并进入 7 天换绑冷却期，确定继续吗？',
+        confirmText: '确认解除',
+        cancelText: '暂不解除',
+        success: (result) => resolve(Boolean(result.confirm)),
+        fail: () => resolve(false),
+      })
+    })
+    if (!confirmed) return
+    this.setData({ unbinding: true, error: '', message: '' })
+    try {
+      const result = await api.post('/api/mini/binding/unbind-self')
+      await auth.refreshIdentity().catch(() => null)
+      const identity = {
+        bound: false,
+        miniBoundAt: null,
+        unboundAt: new Date().toISOString(),
+        rebindAvailableAt: result.rebindAvailableAt || null,
+        siteUsername: null,
+        siteUser: null,
+      }
+      auth.saveIdentity(identity)
+      this.setData({
+        unbinding: false,
+        identity,
+        user: null,
+        roleLabel: '',
+        boundAtText: '',
+        rebindAtText: displayDate(identity.rebindAvailableAt),
+        message: '已解除绑定，7 天后可以重新绑定网站账号',
+      })
+    } catch (error) {
+      this.setData({ unbinding: false, error: '解除绑定未完成，请稍后重试' })
+    }
   },
 
   toggleTheme() {

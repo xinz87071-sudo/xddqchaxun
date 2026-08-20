@@ -1,6 +1,6 @@
-import { Ban, CheckCircle2, LogOut, RefreshCw, Search, ShieldCheck, UserRound } from 'lucide-react'
+import { Ban, CheckCircle2, LogOut, RefreshCw, Search, ShieldCheck, Unlink, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { fetchAdminUsers, forceLogoutAdminUser, setAdminUserDisabled } from '../api/endpoints'
+import { clearAdminMiniBindingCooldown, fetchAdminUsers, forceLogoutAdminUser, setAdminUserDisabled } from '../api/endpoints'
 import type { AdminUserListItem, AdminUserListResponse, AdminUserStatusFilter, UserRole } from '../api/types'
 import { formatDate, formatNumber } from '../utils/format'
 
@@ -110,6 +110,27 @@ export function AdminUserPanel() {
       setMessage(`账号 ${user.username} 已强制下线，结束 ${response.revokedSessions} 个会话。`)
     } catch (reason) {
       setError(requestMessage(reason, '强制下线失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function clearMiniCooldown(user: AdminUserListItem) {
+    if (!window.confirm(`确定解除账号“${user.username}”的小程序换绑冷却吗？`)) return
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await clearAdminMiniBindingCooldown(user.id)
+      setResult((current) => ({
+        ...current,
+        rows: current.rows.map((row) => row.id === user.id ? response.user : row),
+      }))
+      setMessage(response.cleared
+        ? `账号 ${user.username} 的小程序换绑冷却已解除。`
+        : `账号 ${user.username} 当前没有生效的小程序换绑冷却。`)
+    } catch (reason) {
+      setError(requestMessage(reason, '解除小程序换绑冷却失败'))
     } finally {
       setBusy(false)
     }
@@ -233,7 +254,19 @@ export function AdminUserPanel() {
                 <div><dt>最近登录</dt><dd>{selected.lastSessionAt ? formatDate(selected.lastSessionAt, true) : '—'}</dd></div>
                 <div><dt>注册时间</dt><dd>{formatDate(selected.createdAt, true)}</dd></div>
                 <div><dt>资料更新</dt><dd>{formatDate(selected.updatedAt, true)}</dd></div>
+                <div><dt>小程序绑定</dt><dd>{selected.miniBound ? `已绑定${selected.miniBoundAt ? ` · ${formatDate(selected.miniBoundAt, true)}` : ''}` : '未绑定'}</dd></div>
+                <div><dt>换绑冷却</dt><dd>{selected.miniRebindAvailableAt ? `至 ${formatDate(selected.miniRebindAvailableAt, true)}` : '无'}</dd></div>
               </dl>
+              {selected.miniRebindAvailableAt && (
+                <button
+                  type="button"
+                  className="btn btn-ghost admin-user-actions__cooldown"
+                  disabled={busy}
+                  onClick={() => void clearMiniCooldown(selected)}
+                >
+                  <Unlink size={16} aria-hidden="true" />解除换绑冷却
+                </button>
+              )}
               {selected.baseRole === 'admin' ? (
                 <p className="admin-user-protected"><ShieldCheck size={16} aria-hidden="true" />管理员账号受保护</p>
               ) : (

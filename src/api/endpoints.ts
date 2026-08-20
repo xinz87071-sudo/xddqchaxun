@@ -61,6 +61,15 @@ export async function forceLogoutAdminUser(userId: number) {
   return data
 }
 
+export async function clearAdminMiniBindingCooldown(userId: number) {
+  const { data } = await api.post<{
+    ok: boolean
+    cleared: boolean
+    user: AdminUserListResponse['rows'][number]
+  }>(`/admin/users/${userId}/mini-binding-cooldown`)
+  return data
+}
+
 export async function login(username: string, password: string) {
   const { data } = await api.post<LoginResponse>('/user/login', { username, password })
   return data

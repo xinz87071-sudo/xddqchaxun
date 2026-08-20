@@ -58,6 +58,7 @@ function dependencies(overrides: Partial<MiniRouteDependencies> = {}) {
         siteUsername: null,
       })),
       unbindMiniIdentity: vi.fn(() => ({ rebindAvailableAt: '2026-08-25T00:00:00.000Z' })),
+      unbindMiniIdentityForToken: vi.fn(() => ({ rebindAvailableAt: '2026-08-25T00:00:00.000Z' })),
     },
     exchangeWechatCode: vi.fn(async () => ({ openid: 'openid-a' })),
     sendJson: vi.fn(),
@@ -126,6 +127,10 @@ describe('mini route handler', () => {
     const unbind = request('/api/mini/binding/unbind', 'POST')
     await handle({ ...unbind, localUser: user })
     expect(deps.siteAuth.unbindMiniIdentity).toHaveBeenCalledWith(user)
+
+    const miniUnbind = request('/api/mini/binding/unbind-self', 'POST', { authorization: 'Bearer mini-token' })
+    await handle(miniUnbind)
+    expect(deps.siteAuth.unbindMiniIdentityForToken).toHaveBeenCalledWith('mini-token')
   })
 
   it('maps domain errors through the shared auth error sender', async () => {

@@ -4750,6 +4750,24 @@ function apiMiddleware(): HttpMiddleware {
             }
           }
 
+          const adminUserMiniCooldownMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/mini-binding-cooldown$/)
+          if (adminUserMiniCooldownMatch && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              const targetUserId = Number(adminUserMiniCooldownMatch[1])
+              const result = siteAuth.clearAdminMiniBindingCooldown(localUser, targetUserId)
+              auditRequest(req, 'admin_mini_binding_cooldown_cleared', true, {
+                targetUserId,
+                cleared: result.cleared,
+              }, localUser)
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
           if (pathname === '/api/user/logout' && req.method === 'POST') {
             siteAuth.logout(sessionToken)
             res.setHeader('Set-Cookie', expiredSessionCookie(SECURITY_CONFIG.secureCookies))

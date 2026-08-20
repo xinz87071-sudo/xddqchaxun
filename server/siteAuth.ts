@@ -116,6 +116,10 @@ export interface AdminUserListItem {
   latestSessionAt: string | null
   activeSessionCount: number
   lastSessionAt: string | null
+  miniBound: boolean
+  miniBoundAt: string | null
+  miniUnboundAt: string | null
+  miniRebindAvailableAt: string | null
 }
 
 export interface AdminUserListSummary {
@@ -841,6 +845,12 @@ export class SiteAuthService {
       from site_sessions
       where user_id = ?
     `).get(nowIso(), row.id) as { count: number | null; last_created_at: string | null }
+    const miniIdentity = this.miniIdentityForUser(syncedRow.id)
+    const miniBound = Boolean(miniIdentity?.site_user_id === syncedRow.id && miniIdentity.bound_at)
+    const miniRebindAvailableAt = miniIdentity?.rebind_available_at
+      && new Date(miniIdentity.rebind_available_at).getTime() > this.miniNow().getTime()
+      ? miniIdentity.rebind_available_at
+      : null
     return {
       id: syncedRow.id,
       username: syncedRow.username,
@@ -864,6 +874,10 @@ export class SiteAuthService {
       latestSessionAt: sessionSummary.last_created_at || null,
       activeSessionCount: Number(sessionSummary.count || 0),
       lastSessionAt: sessionSummary.last_created_at || null,
+      miniBound,
+      miniBoundAt: miniBound ? miniIdentity?.bound_at || null : null,
+      miniUnboundAt: miniIdentity?.unbound_at || null,
+      miniRebindAvailableAt,
     }
   }
 
@@ -1192,15 +1206,10 @@ export class SiteAuthService {
     }
   }
 
-  unbindMiniIdentity(user: SiteUser) {
-    const row = this.assertMiniSiteUser(user)
-    const identity = this.authDb.prepare(`
-      select * from mini_identities
-      where site_user_id = ? and bound_at is not null
-      limit 1
-    `).get(row.id) as MiniIdentityRow | undefined
-    if (!identity) throw new SiteAuthError('mini_not_bound', 409, '当前网站账号没有绑定小程序')
-
+  private unbindMiniIdentityRow(identity: MiniIdentityRow) {
+    if (!identity.site_user_id || !identity.bound_at) {
+      throw new SiteAuthError('mini_not_bound', 409, '当前没有绑定小程序')
+    }
     const unboundAt = this.miniNow()
     const unboundAtIso = unboundAt.toISOString()
     const rebindAvailableAt = new Date(unboundAt.getTime() + 7 * 86_400_000).toISOString()
@@ -1210,8 +1219,51 @@ export class SiteAuthService {
           unbound_at = ?, rebind_available_at = ?,
           session_token_hash = null, session_expires_at = null, updated_at = ?
       where id = ? and site_user_id = ?
-    `).run(row.id, unboundAtIso, rebindAvailableAt, unboundAtIso, identity.id, row.id)
+    `).run(identity.site_user_id, unboundAtIso, rebindAvailableAt, unboundAtIso, identity.id, identity.site_user_id)
     return { rebindAvailableAt }
+  }
+
+  unbindMiniIdentity(user: SiteUser) {
+    const row = this.assertMiniSiteUser(user)
+    const identity = this.authDb.prepare(`
+      select * from mini_identities
+      where site_user_id = ? and bound_at is not null
+      limit 1
+    `).get(row.id) as MiniIdentityRow | undefined
+    if (!identity) throw new SiteAuthError('mini_not_bound', 409, '当前网站账号没有绑定小程序')
+    return this.unbindMiniIdentityRow(identity)
+  }
+
+  unbindMiniIdentityForToken(tokenValue: unknown) {
+    const token = cleanText(tokenValue)
+    if (!token) throw new SiteAuthError('mini_auth_required', 401, '小程序登录已失效')
+    const identity = this.authDb.prepare(`
+      select * from mini_identities
+      where session_token_hash = ? and session_expires_at > ?
+      limit 1
+    `).get(hashToken(token), this.miniNowIso()) as MiniIdentityRow | undefined
+    if (!identity) throw new SiteAuthError('mini_token_expired', 401, '小程序登录已失效')
+    return this.unbindMiniIdentityRow(identity)
+  }
+
+  clearAdminMiniBindingCooldown(admin: SiteUser, userIdValue: unknown) {
+    this.assertAdmin(admin)
+    const userId = this.parseAdminUserId(userIdValue)
+    const target = this.userById(userId)
+    if (!target) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+    const identity = this.miniIdentityForUser(userId)
+    let cleared = false
+    if (identity?.rebind_available_at) {
+      const result = this.authDb.prepare(`
+        update mini_identities
+        set rebind_available_at = null, updated_at = ?
+        where id = ? and rebind_available_at is not null
+      `).run(this.miniNowIso(), identity.id)
+      cleared = Number(result.changes || 0) > 0
+    }
+    const updated = this.userById(userId)
+    if (!updated) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+    return { user: this.adminUserListItem(updated), cleared }
   }
 
   issueMiniToken(openidValue: unknown) {

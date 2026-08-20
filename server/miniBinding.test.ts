@@ -118,6 +118,21 @@ describe('mini binding domain', () => {
     )
   })
 
+  it('allows the bound mini token to initiate the same seven-day unbind flow', () => {
+    const service = fixture()
+    const user = registerUser(service, 'mini_unbind_user')
+    const code = service.createMiniBindingCode(user)
+    service.claimMiniBindingCode(code.code, 'openid-mini-unbind')
+    const token = service.issueMiniToken('openid-mini-unbind').token
+
+    const result = service.unbindMiniIdentityForToken(token)
+    expect(result.rebindAvailableAt).toBe('2026-08-25T00:00:00.000Z')
+    expect(service.authenticateMiniToken(token)).toBeNull()
+    expect(() => service.createMiniBindingCode(user)).toThrowError(
+      expect.objectContaining({ code: 'binding_cooldown', status: 409 }),
+    )
+  })
+
   it('projects a bound mini token into the same website user permissions', () => {
     const service = fixture()
     const user = registerUser(service, 'linked_access_user')
