@@ -139,10 +139,11 @@ export function Layout({ children }: { children: ReactNode }) {
                 to="/me"
                 className="account-link"
                 title={user.username}
+                aria-label="个人中心"
                 onMouseEnter={() => preloadRoute('/me')}
                 onFocus={() => preloadRoute('/me')}
               >
-                <span>{user.role_name}</span>
+                <span>个人中心</span>
                 <span className={`role-badge role-${user.role || 'user'}`}>
                   {user.role === 'admin' ? '管理' : user.role === 'member' ? '会员' : '用户'}
                 </span>
