@@ -1,11 +1,12 @@
 .membership-dialog-backdrop { position: fixed; z-index: 100; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 28rpx; background: rgba(24, 35, 38, .42); }
 .membership-dialog { width: 100%; max-width: 650rpx; overflow: hidden; border: 1rpx solid #d7c89e; border-radius: 30rpx; background: var(--bg-s1); box-shadow: 0 26rpx 70rpx rgba(38, 49, 52, .24); }
 .membership-dialog__header { display: flex; align-items: center; gap: 18rpx; padding: 24rpx; border-bottom: 1rpx solid var(--border); }
-.membership-dialog__mark { display: flex; align-items: center; justify-content: center; width: 70rpx; height: 70rpx; border-radius: 16rpx; color: #3e2b06; background: linear-gradient(145deg, #f1c14f, #d89a1b); font-size: 32rpx; font-weight: 800; }
-.membership-dialog__heading { flex: 1; min-width: 0; }
+.membership-dialog__mark { display: flex; flex: 0 0 70rpx; align-items: center; justify-content: center; width: 70rpx; height: 70rpx; border-radius: 16rpx; color: #3e2b06; background: linear-gradient(145deg, #f1c14f, #d89a1b); font-size: 32rpx; font-weight: 800; }
+.membership-dialog__heading { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
 .membership-dialog__eyebrow { color: var(--accent); font-size: 22rpx; font-weight: 700; }
-.membership-dialog__title { margin-top: 5rpx; color: var(--fg); font-size: 32rpx; font-weight: 750; }
-.membership-dialog__close { flex: 0 0 auto; width: 56rpx; height: 56rpx; margin: 0; padding: 0; color: var(--fg-secondary); background: transparent; font-size: 44rpx; line-height: 52rpx; }
+.membership-dialog__title { margin-top: 5rpx; overflow: visible; color: var(--fg); font-size: 28rpx; font-weight: 750; line-height: 1.2; white-space: nowrap; }
+.membership-dialog__close { display: flex; flex: 0 0 56rpx; align-items: center; justify-content: center; width: 56rpx !important; min-width: 56rpx; max-width: 56rpx; height: 56rpx; margin: 0; padding: 0; box-sizing: border-box; color: var(--fg-secondary); background: transparent; font-size: 44rpx; line-height: 1; text-align: center; }
+.membership-dialog__close::after { border: 0; }
 .membership-dialog__body { padding: 26rpx 24rpx 28rpx; }
 .membership-dialog__lead { color: var(--fg-secondary); font-size: 26rpx; line-height: 1.65; }
 .membership-dialog__benefits { margin-top: 22rpx; color: var(--fg); font-size: 25rpx; line-height: 2.15; }
@@ -16,7 +17,8 @@
 .membership-dialog__bonus { color: var(--fg); background: var(--bg-s2); }
 .membership-dialog__bonus-icon { color: var(--accent); font-weight: 800; }
 .membership-dialog__strong { font-weight: 800; }
-.membership-dialog__contact { display: flex; align-items: flex-end; justify-content: space-between; gap: 18rpx; margin-top: 22rpx; padding-top: 22rpx; border-top: 1rpx solid var(--border); }
+.membership-dialog__contact { display: flex; align-items: center; justify-content: space-between; gap: 18rpx; margin-top: 22rpx; padding-top: 22rpx; border-top: 1rpx solid var(--border); }
 .membership-dialog__contact-label { color: var(--fg-tertiary); font-size: 23rpx; }
 .membership-dialog__wechat { margin-top: 8rpx; color: var(--accent); font-family: monospace; font-size: 28rpx; font-weight: 800; }
-.membership-dialog__copy { flex: 0 0 auto; min-width: 220rpx; height: 70rpx; margin: 0; border: 1rpx solid rgba(169, 104, 13, .55); border-radius: 12rpx; color: var(--accent); background: transparent; font-size: 25rpx; line-height: 68rpx; }
+.membership-dialog__copy { display: flex; flex: 0 0 220rpx; align-items: center; justify-content: center; width: 220rpx !important; min-width: 220rpx; max-width: 220rpx; height: 70rpx; box-sizing: border-box; margin: 0; padding: 0; border: 1rpx solid rgba(169, 104, 13, .55); border-radius: 12rpx; color: var(--accent); background: transparent; font-size: 25rpx; line-height: 1; text-align: center; }
+.membership-dialog__copy::after { border: 0; }
