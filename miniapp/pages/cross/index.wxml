@@ -13,7 +13,6 @@
       <text>“{{query}}” 的匹配结果</text>
       <button class="text-button" bindtap="clearSearch">清除</button>
     </view>
-    <view wx:if="{{mountains}}" class="muted cross-range">当前已收录山头 {{mountains.minSid}} - {{mountains.maxSid}}</view>
   </view>
 
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>

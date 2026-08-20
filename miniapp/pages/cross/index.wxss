@@ -2,7 +2,7 @@
 .cross-controls { padding: 22rpx; }
 .search-line { display: flex; gap: 14rpx; align-items: center; }
 .search-input { flex: 1; min-width: 0; height: 76rpx; padding: 0 20rpx; border: 1rpx solid var(--border-strong); border-radius: 10rpx; color: var(--fg); background: var(--bg-s1); font-size: 27rpx; }
-.search-button { flex: 0 0 124rpx; height: 76rpx; margin: 0; border-radius: 10rpx; color: #fff; background: var(--primary); font-size: 27rpx; line-height: 76rpx; }
+.search-button { display: flex; flex: 0 0 124rpx; align-items: center; justify-content: center; height: 76rpx; box-sizing: border-box; margin: 0; padding: 0; border-radius: 10rpx; color: #fff; background: var(--primary); font-size: 27rpx; line-height: 1.3; text-align: center; white-space: nowrap; }
 .search-summary { display: flex; justify-content: space-between; align-items: center; margin-top: 18rpx; color: var(--fg-secondary); font-size: 25rpx; }
 .text-button { min-width: 0; margin: 0; padding: 0 4rpx; color: var(--primary); background: transparent; font-size: 25rpx; line-height: 1.4; }
 .cross-range { margin-top: 14rpx; font-size: 23rpx; }
