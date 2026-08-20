@@ -263,9 +263,14 @@ describe('miniapp project', () => {
     expect(jiuyou).toContain('selectHalf')
     expect(jiuyou).toContain('selectGroup')
     expect(jiuyou).toContain('selectMonthlyTier')
+    expect(jiuyou).toContain('selectResult')
     expect(jiuyou).toContain("if (view === 'groups') this.load()")
     const jiuyouView = read('pages/jiuyou/index.wxml')
     const jiuyouStyles = read('pages/jiuyou/index.wxss')
+    expect(jiuyouView).toContain('class="jiuyou-page-actions"')
+    expect(jiuyouView).toContain('>初始状态</button>')
+    expect(jiuyouView).toContain('>结算状态</button>')
+    expect(jiuyouView.indexOf('class="jiuyou-page-actions"')).toBeLessThan(jiuyouView.indexOf('class="surface jiuyou-filters"'))
     expect(jiuyouView).toContain('>月份</text>')
     expect(jiuyouView).toContain('>周次</text>')
     expect(jiuyouView).toContain('>战区</text>')
@@ -275,6 +280,8 @@ describe('miniapp project', () => {
     expect(jiuyouView).toContain('class="jiuyou-filter-select"')
     expect(jiuyouStyles).toContain('.jiuyou-filters')
     expect(jiuyouStyles).toContain('.jiuyou-filter-select')
+    expect(jiuyouStyles).toContain('.jiuyou-page-actions')
+    expect(jiuyouStyles).toContain('.jiuyou-result-tab')
     expect(search).toContain('/api/mini/data/search?q=')
     expect(cross).toContain('status === 403')
     expect(jiuyou).toContain('status === 403')
@@ -307,7 +314,35 @@ describe('miniapp project', () => {
               zone: 2,
               half: 'lower',
               groups: [
-                { label: '神威A', tier: 'divine', alliances: [] },
+                {
+                  label: '神威A',
+                  tier: 'divine',
+                  settled: true,
+                  alliances: [
+                    {
+                      seedRank: 1,
+                      name: '初始第一',
+                      leaderName: '盟主甲',
+                      power: '1000000000000',
+                      finalRank: 2,
+                      weeklyPoints: 11,
+                      monthlyPoints: 32,
+                      monthlyRank: 2,
+                      qualified: true,
+                    },
+                    {
+                      seedRank: 2,
+                      name: '初始第二',
+                      leaderName: '盟主乙',
+                      power: '900000000000',
+                      finalRank: 1,
+                      weeklyPoints: 12,
+                      monthlyPoints: 34,
+                      monthlyRank: 1,
+                      qualificationZone: true,
+                    },
+                  ],
+                },
                 { label: '神威B', tier: 'divine', alliances: [] },
               ],
             },
@@ -345,6 +380,7 @@ describe('miniapp project', () => {
       selectGroup: (event: { detail: { value: number } }) => void
       changeView: (event: { currentTarget: { dataset: { view: string } } }) => void
       selectMonthlyTier: (event: { detail: { value: number } }) => void
+      selectResult: (event: { currentTarget: { dataset: { view: string; settled: boolean } } }) => void
     }
 
     await instance.load()
@@ -354,9 +390,17 @@ describe('miniapp project', () => {
     expect(instance.data.visibleGroups).toHaveLength(1)
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
 
+    instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
+    expect(instance.data.resultView).toBe('settled')
+    expect((instance.data.visibleGroups as Array<{ alliances: Array<{ finalRank: number; settlementStatusText: string }> }>)[0]?.alliances[0]).toMatchObject({
+      finalRank: 1,
+      settlementStatusText: '当前前 6',
+    })
+
     instance.selectGroup({ detail: { value: 1 } })
     expect(requests).toHaveLength(1)
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威B')
+    expect(instance.data.resultView).toBe('seed')
 
     instance.changeView({ currentTarget: { dataset: { view: 'monthly' } } })
     expect(instance.data.monthlyRows).toHaveLength(1)

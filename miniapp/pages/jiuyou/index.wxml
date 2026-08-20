@@ -4,6 +4,14 @@
     <view class="subtitle">查看本周分组与月度积分排行。</view>
   </view>
 
+  <view wx:if="{{!accessDenied}}" class="jiuyou-page-actions">
+    <view class="jiuyou-tabs">
+      <button data-view="groups" class="{{groupsTabClass}}" bindtap="changeView">本周分组</button>
+      <button data-view="monthly" class="{{monthlyTabClass}}" bindtap="changeView">月度积分榜</button>
+    </view>
+    <button class="jiuyou-refresh" bindtap="load" loading="{{refreshing}}" disabled="{{loading}}">刷新</button>
+  </view>
+
   <view wx:if="{{!loading && !accessDenied && !error}}" class="surface jiuyou-filters">
     <view class="jiuyou-filter-field jiuyou-filter-field--primary">
       <text class="jiuyou-filter-label">月份</text>
@@ -69,36 +77,44 @@
     <button class="button-secondary" bindtap="load">刷新内容</button>
   </view>
   <view wx:else>
-    <view class="surface jiuyou-overview">
-      <view wx:if="{{capture}}" class="jiuyou-overview__current">
-        <view class="jiuyou-overview__period">{{capture.eventMonth}} · 第 {{capture.weekIndex}} 周</view>
-        <view class="muted">第 {{capture.zone}} 战区 · {{capture.halfLabel}} · {{capture.publishedAt}}</view>
-      </view>
-      <view wx:elif="{{navigation}}" class="muted">当前没有可展示的周分组，已保留 {{navigation.eventMonth}} 的月度积分榜。</view>
-      <view class="jiuyou-tabs">
-        <button data-view="groups" class="{{groupsTabClass}}" bindtap="changeView">本周分组</button>
-        <button data-view="monthly" class="{{monthlyTabClass}}" bindtap="changeView">月度积分榜</button>
-      </view>
-    </view>
-
     <view wx:if="{{groupsVisible}}">
       <view wx:for="{{visibleGroups}}" wx:key="key" class="surface jiuyou-group">
         <view class="jiuyou-group__heading">
           <view>
-            <view class="jiuyou-group__title">{{item.label}}</view>
-            <view class="muted">{{item.tierLabel}}<text wx:if="{{item.settled}}"> · 已结算</text></view>
+            <view class="jiuyou-group__period">{{capture.eventMonth}} · 第 {{capture.weekIndex}} 周</view>
+            <view class="jiuyou-group__title">第 {{capture.zone}} 战区 · {{capture.halfLabel}} · {{item.label}}</view>
           </view>
           <view class="jiuyou-group__count">{{item.allianceCountText}} 盟</view>
         </view>
-        <view class="jiuyou-alliance-head"><text>初始</text><text>妖盟 / 盟主</text><text>妖力</text></view>
-        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="seedRank" class="jiuyou-alliance-row">
-          <view class="jiuyou-rank">{{alliance.seedRank || '—'}}</view>
-          <view class="jiuyou-alliance-main">
-            <view class="jiuyou-alliance-name">{{alliance.name}}</view>
-            <view class="muted">{{alliance.leaderName || '—'}}<text wx:if="{{alliance.factionLabel}}"> · {{alliance.factionLabel}}</text></view>
+        <view class="jiuyou-group__controls">
+          <view class="jiuyou-tier-badge">{{item.tierLabel}}</view>
+          <view class="jiuyou-result-tabs">
+            <button data-view="seed" data-settled="{{item.settled}}" class="{{initialResultTabClass}}" bindtap="selectResult">初始状态</button>
+            <button data-view="settled" data-settled="{{item.settled}}" class="{{settledResultTabClass}}" bindtap="selectResult" disabled="{{!item.settled}}">结算状态</button>
           </view>
-          <view class="jiuyou-power">{{alliance.powerText}}</view>
         </view>
+        <block wx:if="{{resultView === 'settled'}}">
+          <view class="jiuyou-alliance-head"><text>结束</text><text>妖盟 / 状态</text><text>{{item.settlementPointsLabel}}</text></view>
+          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="finalRank" class="jiuyou-alliance-row">
+            <view class="jiuyou-rank">{{alliance.finalRank || '—'}}</view>
+            <view class="jiuyou-alliance-main">
+              <view class="jiuyou-alliance-name">{{alliance.name}}</view>
+              <view class="muted">{{alliance.weeklyPointsText}} · {{item.settlementRankLabel}} {{alliance.monthlyRank || '—'}} · {{alliance.settlementStatusText}}</view>
+            </view>
+            <view class="jiuyou-points">{{alliance.monthlyPointsText}} 分</view>
+          </view>
+        </block>
+        <block wx:else>
+          <view class="jiuyou-alliance-head"><text>初始</text><text>妖盟 / 盟主</text><text>妖力</text></view>
+          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="seedRank" class="jiuyou-alliance-row">
+            <view class="jiuyou-rank">{{alliance.seedRank || '—'}}</view>
+            <view class="jiuyou-alliance-main">
+              <view class="jiuyou-alliance-name">{{alliance.name}}</view>
+              <view class="muted">{{alliance.leaderName || '—'}}<text wx:if="{{alliance.factionLabel}}"> · {{alliance.factionLabel}}</text></view>
+            </view>
+            <view class="jiuyou-power">{{alliance.powerText}}</view>
+          </view>
+        </block>
       </view>
       <view wx:if="{{!visibleGroups.length}}" class="surface empty">当前筛选暂无分组</view>
     </view>
@@ -108,7 +124,7 @@
         <view class="jiuyou-group__heading">
           <view>
             <view class="jiuyou-group__title">第 {{item.zone}} 战区 · {{item.halfLabel}}</view>
-            <view class="muted">{{item.tierLabel}} · 月度积分</view>
+            <view class="muted">{{item.tierLabel}} · {{item.boardLabel}}</view>
           </view>
           <view class="jiuyou-group__count">{{item.allianceCountText}} 盟</view>
         </view>
