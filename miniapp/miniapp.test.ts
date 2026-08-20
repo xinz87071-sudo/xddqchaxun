@@ -279,5 +279,6 @@ describe('miniapp project', () => {
     expect(component).toContain('7 日会员')
     expect(component).toContain('复制微信号')
     expect(component).toContain('a19308005193')
+    expect(profile).not.toContain('账号解绑、密码修改及会员管理请在账号中心完成。')
   })
 })

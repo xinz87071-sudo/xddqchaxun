@@ -67,7 +67,6 @@
         <view class="profile-row"><text>绑定时间</text><text>{{boundAtText}}</text></view>
         <view class="profile-row"><text>换绑规则</text><text>网站解绑后冷却 7 天</text></view>
       </view>
-      <view class="profile-tip">账号解绑、密码修改及会员管理请在账号中心完成。</view>
     </view>
   </view>
   <view wx:else class="surface visitor-panel">
