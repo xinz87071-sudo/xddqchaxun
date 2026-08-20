@@ -131,13 +131,24 @@ function buildFilterOptions(rows, selectedAlliance) {
   }
 }
 
+function buildCrossRequestPath(input, offset = 0) {
+  const params = ['limit=100']
+  const query = String(input.query || '').trim()
+  if (query) params.push(`q=${encodeURIComponent(query)}`)
+  if (input.mountains) {
+    params.push(`sid_min=${encodeURIComponent(input.rangeMin)}`)
+    params.push(`sid_max=${encodeURIComponent(input.rangeMax)}`)
+  }
+  if (offset > 0) params.push(`offset=${encodeURIComponent(offset)}`)
+  return `/api/mini/data/cross/regions?${params.join('&')}`
+}
+
 Page({
   data: {
     loading: true,
     refreshing: false,
     query: '',
     rows: [],
-    allRows: [],
     total: 0,
     mountains: null,
     rangeMin: 1,
@@ -159,6 +170,8 @@ Page({
   },
 
   onLoad() {
+    this._allRows = []
+    this._loadId = 0
     theme.syncPage(this)
     this.load()
   },
@@ -168,17 +181,20 @@ Page({
   },
 
   async load() {
-    this.setData({ loading: !this.data.allRows.length, refreshing: Boolean(this.data.allRows.length), error: '', accessDenied: false })
+    const loadId = (this._loadId || 0) + 1
+    this._loadId = loadId
+    this._allRows = []
+    const request = {
+      query: this.data.query,
+      mountains: this.data.mountains,
+      rangeMin: this.data.rangeMin,
+      rangeMax: this.data.rangeMax,
+    }
+    this.setData({ loading: true, refreshing: false, rows: [], total: 0, error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const params = ['limit=100']
-      const query = String(this.data.query || '').trim()
-      if (query) params.push(`q=${encodeURIComponent(query)}`)
-      if (this.data.mountains) {
-        params.push(`sid_min=${encodeURIComponent(this.data.rangeMin)}`)
-        params.push(`sid_max=${encodeURIComponent(this.data.rangeMax)}`)
-      }
-      const result = await api.get(`/api/mini/data/cross/regions?${params.join('&')}`)
+      const result = await api.get(buildCrossRequestPath(request))
+      if (loadId !== this._loadId) return
       const mountains = normalizeMountains(result.mountains)
       const previousMountains = this.data.mountains
       const previousRange = { minSid: this.data.rangeMin, maxSid: this.data.rangeMax }
@@ -196,28 +212,54 @@ Page({
           'max',
           previousRange.maxSid,
         )
+      this._allRows = (result.rows || []).map(normalizeRegion)
+      const total = Math.max(0, Number(result.total) || 0)
+      const nextRequest = {
+        query: request.query,
+        mountains,
+        rangeMin: range.minSid,
+        rangeMax: range.maxSid,
+      }
       this.setData({
         loading: false,
-        refreshing: false,
-        allRows: (result.rows || []).map(normalizeRegion),
+        refreshing: this._allRows.length < total,
         mountains,
         ...buildRangePresentation(range, mountains),
       }, () => {
         this.applyFilters()
         this.measureRangeTrack()
+        if (this._allRows.length < total) void this.prefetchRemaining(loadId, nextRequest, this._allRows.length, total)
       })
     } catch (error) {
+      if (loadId !== this._loadId) return
       const status = error?.response?.status
       this.setData({
         loading: false,
         refreshing: false,
         rows: [],
-        allRows: [],
         total: 0,
         accessDenied: status === 403,
         error: '暂无可展示内容',
       })
     }
+  },
+
+  async prefetchRemaining(loadId, request, offset, total) {
+    let nextOffset = offset
+    while (loadId === this._loadId && nextOffset < total) {
+      try {
+        const result = await api.get(buildCrossRequestPath(request, nextOffset))
+        if (loadId !== this._loadId) return
+        const pageRows = (result.rows || []).map(normalizeRegion)
+        if (!pageRows.length) break
+        this._allRows.push(...pageRows)
+        nextOffset += pageRows.length
+        this.setData({ refreshing: nextOffset < total }, () => this.applyFilters())
+      } catch {
+        break
+      }
+    }
+    if (loadId === this._loadId) this.setData({ refreshing: false })
   },
 
   onQueryInput(event) {
@@ -306,7 +348,8 @@ Page({
   },
 
   applyFilters() {
-    const rows = filterCrossRegions(this.data.allRows, {
+    const allRows = this._allRows || []
+    const rows = filterCrossRegions(allRows, {
       query: this.data.query,
       minSid: this.data.rangeMin,
       maxSid: this.data.rangeMax,
@@ -315,7 +358,7 @@ Page({
     this.setData({
       rows,
       total: formatNumber(rows.length),
-      ...buildFilterOptions(this.data.allRows, this.data.selectedAlliance),
+      ...buildFilterOptions(allRows, this.data.selectedAlliance),
     })
   },
 
