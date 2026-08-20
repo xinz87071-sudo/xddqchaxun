@@ -1,6 +1,22 @@
-.page-header { margin: 12rpx 0 28rpx; }
-.field-label { margin-bottom: 14rpx; color: var(--fg-secondary); font-size: 25rpx; }
-.code-input { width: auto; height: 92rpx; padding: 0 22rpx; border: 1rpx solid var(--border-strong); border-radius: 16rpx; color: var(--fg); background: var(--bg-s2); font-family: monospace; font-size: 34rpx; letter-spacing: 8rpx; text-align: center; }
-.binding-tip { margin-top: 20rpx; }
+.binding-page { padding-bottom: 190rpx; }
+.page-header { margin: 12rpx 0 38rpx; }
+.binding-card { padding: 38rpx 32rpx 34rpx; border-radius: 24rpx; }
+.binding-form__heading { display: flex; align-items: center; gap: 24rpx; margin-bottom: 36rpx; }
+.binding-form__icon { display: flex; flex: 0 0 84rpx; align-items: center; justify-content: center; width: 84rpx; height: 84rpx; border-radius: 50%; color: var(--primary); background: rgba(36, 107, 99, .09); font-size: 52rpx; line-height: 1; }
+.binding-form__title { color: var(--fg); font-size: 33rpx; font-weight: 700; }
+.binding-form__subtitle { margin-top: 10rpx; color: var(--fg-secondary); font-size: 25rpx; line-height: 1.45; }
+.binding-code-field { position: relative; width: 100%; height: 116rpx; }
+.binding-code-slots { display: flex; justify-content: space-between; width: 100%; height: 100%; gap: 10rpx; }
+.binding-code-slot { display: flex; flex: 1; align-items: center; justify-content: center; min-width: 0; box-sizing: border-box; border: 1rpx solid #e4eaec; border-radius: 12rpx; color: var(--fg-tertiary); background: #fbfcfc; font-family: monospace; font-size: 34rpx; font-weight: 650; line-height: 1; }
+.binding-code-input { position: absolute; top: 0; left: 0; z-index: 2; width: 100%; height: 100%; opacity: .01; }
+.binding-submit { width: 100%; min-height: 96rpx; margin-top: 44rpx; border-radius: 18rpx; font-size: 32rpx; font-weight: 700; line-height: 96rpx; }
+.binding-tip-bar { display: flex; align-items: center; gap: 18rpx; min-height: 86rpx; box-sizing: border-box; margin-top: 42rpx; padding: 0 22rpx; border-radius: 18rpx; color: var(--fg-secondary); background: rgba(36, 107, 99, .1); font-size: 24rpx; line-height: 1.45; }
+.binding-tip-bar__icon { display: flex; flex: 0 0 42rpx; align-items: center; justify-content: center; width: 42rpx; height: 42rpx; border-radius: 50%; color: #fff; background: var(--success); font-size: 26rpx; font-weight: 700; }
 .binding-success,
 .binding-cooldown { min-height: 180rpx; display: flex; flex-direction: column; justify-content: center; }
+.binding-tabbar { position: fixed; right: 0; bottom: 0; left: 0; z-index: 20; display: flex; align-items: stretch; justify-content: space-around; padding: 14rpx 18rpx calc(14rpx + env(safe-area-inset-bottom)); border-top: 1rpx solid var(--border); border-radius: 28rpx 28rpx 0 0; background: rgba(255, 255, 255, .98); box-shadow: 0 -8rpx 24rpx rgba(42, 64, 70, .08); }
+.binding-tabbar button { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; min-height: 82rpx; margin: 0; padding: 0; border: 0; color: var(--fg-tertiary); background: transparent; font-size: 20rpx; line-height: 1.2; }
+.binding-tabbar button::after { border: 0; }
+.binding-tabbar__icon { display: block; height: 42rpx; color: #8a9aa0; font-size: 36rpx; line-height: 42rpx; }
+.binding-tabbar__item--active { color: var(--primary) !important; font-weight: 700; }
+.binding-tabbar__item--active .binding-tabbar__icon { color: var(--primary); }

@@ -15,10 +15,19 @@
 .profile-row text:last-child { overflow-wrap: anywhere; text-align: right; }
 .profile-mono { font-family: monospace; font-size: 23rpx; }
 .profile-good { color: var(--success); font-weight: 650; }
-.visitor-panel { display: flex; flex-direction: column; align-items: flex-start; padding: 30rpx; }
-.visitor-panel__mark { display: flex; align-items: center; justify-content: center; width: 72rpx; height: 72rpx; border-radius: 50%; color: #fff; background: var(--primary); font-size: 33rpx; font-weight: 700; }
-.visitor-panel__title { margin: 20rpx 0 10rpx; color: var(--fg); font-size: 32rpx; font-weight: 700; }
-.visitor-panel__button { width: 100%; margin-top: 26rpx; }
+.visitor-panel { display: flex; flex-direction: column; align-items: stretch; padding: 40rpx; border-radius: 24rpx; }
+.visitor-panel__identity { display: flex; align-items: center; gap: 24rpx; }
+.visitor-panel__mark { display: flex; flex: 0 0 84rpx; align-items: center; justify-content: center; width: 84rpx; height: 84rpx; border-radius: 50%; color: #fff; background: var(--primary); font-size: 38rpx; font-weight: 700; }
+.visitor-panel__title { color: var(--fg); font-size: 34rpx; font-weight: 700; }
+.visitor-panel__copy { margin: 28rpx 0 8rpx; color: var(--fg-secondary); font-size: 27rpx; line-height: 1.7; }
+.visitor-panel__copy text { display: block; }
+.visitor-panel__button { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 92rpx; box-sizing: border-box; margin-top: 24rpx; padding: 0 28rpx; border-radius: 18rpx; font-size: 29rpx; font-weight: 650; line-height: 1.2; }
+.visitor-panel__button--bind { justify-content: flex-start; background: #287b72; }
+.visitor-panel__button--bind .visitor-panel__button-icon { color: #fff; }
+.visitor-panel__button--membership { justify-content: flex-start; color: var(--fg); border: 1rpx solid var(--border-strong); background: var(--bg-s1); }
+.visitor-panel__button-icon { flex: 0 0 48rpx; margin-right: 18rpx; color: var(--fg-tertiary); font-size: 40rpx; line-height: 1; text-align: center; }
+.visitor-panel__button-arrow { margin-left: auto; color: var(--fg-tertiary); font-size: 48rpx; font-weight: 300; line-height: .8; }
+.visitor-panel__button--membership::after { border: 0; }
 .profile-actions { padding-bottom: 24rpx; }
 .membership-button { width: 100%; margin-top: 18rpx; }
 .empty-state { padding-top: 8rpx; }

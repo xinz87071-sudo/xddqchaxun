@@ -10,6 +10,11 @@ function displayDate(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function codeSlots(value) {
+  const code = String(value || '').slice(0, 8)
+  return Array.from({ length: 8 }, (_, index) => code[index] || '')
+}
+
 Page({
   data: {
     loading: true,
@@ -17,6 +22,8 @@ Page({
     unbinding: false,
     identity: null,
     code: '',
+    codeSlots: codeSlots(''),
+    codeFocus: false,
     message: '',
     error: '',
     rebindAtText: '',
@@ -44,7 +51,12 @@ Page({
   },
 
   onCodeInput(event) {
-    this.setData({ code: String(event.detail.value || '').toUpperCase().replace(/[^A-Z2-9]/g, '').slice(0, 8), error: '' })
+    const code = String(event.detail.value || '').toUpperCase().replace(/[^A-Z2-9]/g, '').slice(0, 8)
+    this.setData({ code, codeSlots: codeSlots(code), error: '' })
+  },
+
+  focusCodeInput() {
+    this.setData({ codeFocus: true })
   },
 
   async claim() {
@@ -61,6 +73,8 @@ Page({
         submitting: false,
         identity,
         code: '',
+        codeSlots: codeSlots(''),
+        codeFocus: false,
         message: '绑定成功，已建立网站账号关联',
         rebindAtText: displayDate(identity.rebindAvailableAt),
       })
@@ -107,5 +121,10 @@ Page({
 
   retry() {
     this.load()
+  },
+
+  goTab(event) {
+    const url = event.currentTarget.dataset.url
+    if (url) wx.switchTab({ url })
   },
 })

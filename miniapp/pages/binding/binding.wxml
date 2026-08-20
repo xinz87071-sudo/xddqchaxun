@@ -4,7 +4,7 @@
     <view class="subtitle">输入账号中心生成的绑定码，完成小程序与网站账号关联。</view>
   </view>
 
-  <view class="surface">
+  <view class="surface binding-card">
     <view wx:if="{{loading}}" class="loading">加载中…</view>
     <view wx:elif="{{identity && identity.bound}}" class="binding-success">
       <view class="status-line"><view class="status-dot status-dot--success"></view>当前小程序已绑定网站账号</view>
@@ -15,14 +15,32 @@
       <view class="status-line"><view class="status-dot status-dot--warning"></view>当前处于换绑冷却期</view>
       <view class="notice">可换绑时间：{{rebindAtText}}</view>
     </view>
-    <view wx:else>
-      <view class="field-label">一次性绑定码</view>
-      <input class="code-input" maxlength="8" placeholder="请输入 8 位绑定码" value="{{code}}" bindinput="onCodeInput" confirm-type="done" />
-      <button class="button-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="claim">确认绑定</button>
-      <view class="muted binding-tip">绑定码只在网站生成后显示一次，并且 10 分钟内有效。</view>
+    <view wx:else class="binding-form">
+      <view class="binding-form__heading">
+        <view class="binding-form__icon">↗</view>
+        <view>
+          <view class="binding-form__title">一次性绑定码</view>
+          <view class="binding-form__subtitle">请输入账号中心生成的 8 位绑定码</view>
+        </view>
+      </view>
+      <view class="binding-code-field" bindtap="focusCodeInput">
+        <view class="binding-code-slots">
+          <view wx:for="{{codeSlots}}" wx:key="index" class="binding-code-slot">{{item || '−'}}</view>
+        </view>
+        <input class="binding-code-input" maxlength="8" value="{{code}}" focus="{{codeFocus}}" bindinput="onCodeInput" confirm-type="done" />
+      </view>
+      <button class="button-primary binding-submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="claim">确认绑定</button>
+      <view class="binding-tip-bar"><view class="binding-tip-bar__icon">✓</view><text>绑定码只在网站生成后显示一次，并且 10 分钟内有效。</text></view>
     </view>
     <view wx:if="{{message}}" class="notice notice--success">{{message}}</view>
     <view wx:if="{{error}}" class="notice">{{error}}</view>
     <button wx:if="{{error && !loading}}" class="button-secondary" bindtap="retry">刷新内容</button>
+  </view>
+  <view class="binding-tabbar">
+    <button data-url="/pages/index/index" bindtap="goTab"><text class="binding-tabbar__icon">⌂</text><text>首页</text></button>
+    <button data-url="/pages/rankings/rankings" bindtap="goTab"><text class="binding-tabbar__icon">▥</text><text>排行榜</text></button>
+    <button data-url="/pages/cross/index" bindtap="goTab"><text class="binding-tabbar__icon">◉</text><text>跨服</text></button>
+    <button data-url="/pages/jiuyou/index" bindtap="goTab"><text class="binding-tabbar__icon">♢</text><text>九幽</text></button>
+    <button class="binding-tabbar__item--active" data-url="/pages/profile/index" bindtap="goTab"><text class="binding-tabbar__icon">●</text><text>我的</text></button>
   </view>
 </view>
