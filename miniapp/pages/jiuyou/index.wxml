@@ -1,7 +1,10 @@
 <view class="page theme-{{theme}} jiuyou-page {{accessDenied ? 'jiuyou-page--guest' : ''}}">
-  <view class="page-header">
-    <view class="title">九幽战场</view>
-    <view class="subtitle">查看本周分组与月度积分排行。</view>
+  <view class="page-header page-header--with-share">
+    <view class="page-header__copy">
+      <view class="title">九幽战场</view>
+      <view class="subtitle">查看本周分组与月度积分排行。</view>
+    </view>
+    <share-entry />
   </view>
 
   <view wx:if="{{!accessDenied}}" class="jiuyou-page-actions">

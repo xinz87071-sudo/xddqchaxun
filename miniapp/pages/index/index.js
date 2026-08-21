@@ -2,6 +2,7 @@ const api = require('../../services/api')
 const auth = require('../../services/auth')
 const { formatNumber, formatTrillionPower } = require('../../services/format')
 const theme = require('../../services/theme')
+const share = require('../../services/share')
 
 function formatDate(value) {
   if (!value) return '暂未更新'
@@ -24,6 +25,10 @@ Page({
     ranking: [],
     error: '',
     theme: 'light',
+  },
+
+  onShareAppMessage() {
+    return share.createShareMessage()
   },
 
   onShow() {

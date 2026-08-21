@@ -4,9 +4,12 @@
     <view class="hero-veil"></view>
     <view class="hero-grid"></view>
     <view class="hero-inner">
-      <view class="hero-badge">
-        <image class="hero-badge__logo" src="/assets/wendingtai-avatar-128.webp" mode="aspectFill" />
-        <text>仙途漫漫 · 战力问鼎</text>
+      <view class="hero-topline">
+        <view class="hero-badge">
+          <image class="hero-badge__logo" src="/assets/wendingtai-avatar-128.webp" mode="aspectFill" />
+          <text>仙途漫漫 · 战力问鼎</text>
+        </view>
+        <share-entry />
       </view>
       <view class="hero-title">
         <view class="hero-title-gold">云数推演</view>

@@ -2,6 +2,7 @@ const api = require('../../services/api')
 const auth = require('../../services/auth')
 const { formatAttrPercent, formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
+const share = require('../../services/share')
 
 const BOARDS = [
   { key: 'alliance_power', label: '妖盟战力榜' },
@@ -121,6 +122,10 @@ Page({
     trim: 0,
     trims: TRIMS,
     theme: 'light',
+  },
+
+  onShareAppMessage() {
+    return share.createShareMessage()
   },
 
   onShow() {

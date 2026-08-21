@@ -1,7 +1,10 @@
 <view class="page theme-{{theme}} search-page">
-  <view class="page-header">
-    <view class="title">搜索</view>
-    <view class="subtitle">搜索妖盟、道友与跨服数据。</view>
+  <view class="page-header page-header--with-share">
+    <view class="page-header__copy">
+      <view class="title">搜索</view>
+      <view class="subtitle">搜索妖盟、道友与跨服数据。</view>
+    </view>
+    <share-entry />
   </view>
 
   <view class="surface search-form">

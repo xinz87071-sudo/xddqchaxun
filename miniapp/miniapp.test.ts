@@ -19,6 +19,15 @@ function miniFormatters() {
   return (context.module as { exports: Record<string, (value: unknown) => string> }).exports
 }
 
+function miniShare() {
+  const context: Record<string, unknown> = {
+    module: { exports: {} },
+    exports: {},
+  }
+  vm.runInNewContext(read('services/share.js'), context)
+  return (context.module as { exports: { createShareMessage: () => Record<string, string> } }).exports
+}
+
 function miniPage(relative: string, dependencies: Record<string, unknown> = {}) {
   let definition: Record<string, unknown> | null = null
   const context: Record<string, unknown> = {
@@ -37,6 +46,7 @@ describe('miniapp project', () => {
     const app = JSON.parse(read('app.json')) as {
       pages: string[]
       tabBar?: { position?: string; list?: Array<{ pagePath: string; text: string }> }
+      usingComponents?: Record<string, string>
     }
     expect(app.pages).toEqual(expect.arrayContaining([
       'pages/index/index',
@@ -57,6 +67,7 @@ describe('miniapp project', () => {
       { pagePath: 'pages/jiuyou/index', text: '九幽' },
       { pagePath: 'pages/profile/index', text: '我的' },
     ])
+    expect(app.usingComponents?.['share-entry']).toBe('/components/share-entry/share-entry')
   })
 
   it('keeps an explicit page config beside every declared page entrypoint', () => {
@@ -117,6 +128,67 @@ describe('miniapp project', () => {
     expect(home).toContain("wx.switchTab({ url: '/pages/cross/index' })")
     expect(home).toContain("wx.switchTab({ url: '/pages/jiuyou/index' })")
     expect(home).toContain("wx.navigateTo({ url: '/pages/search/index' })")
+  })
+
+  it('uses one public homepage share payload from every miniapp page', () => {
+    const share = read('services/share.js')
+    const shareApi = miniShare()
+    const expectedPayload = {
+      title: '一键查询·洞悉妖盟战力风云',
+      path: '/pages/index/index',
+      imageUrl: '/assets/share-card.jpg',
+    }
+    const component = read('components/share-entry/share-entry.wxml')
+    const pageScripts = [
+      'pages/index/index.js',
+      'pages/rankings/rankings.js',
+      'pages/cross/index.js',
+      'pages/jiuyou/index.js',
+      'pages/search/index.js',
+      'pages/profile/index.js',
+      'pages/binding/binding.js',
+      'pages/website/index.js',
+    ].map(read)
+    const pageViews = [
+      'pages/index/index.wxml',
+      'pages/rankings/rankings.wxml',
+      'pages/cross/index.wxml',
+      'pages/jiuyou/index.wxml',
+      'pages/search/index.wxml',
+      'pages/profile/index.wxml',
+      'pages/binding/binding.wxml',
+    ].map(read)
+
+    expect(share).toContain("const SHARE_TITLE = '一键查询·洞悉妖盟战力风云'")
+    expect(share).toContain("const SHARE_PATH = '/pages/index/index'")
+    expect(share).toContain("const SHARE_IMAGE_URL = '/assets/share-card.jpg'")
+    expect(share).toContain('title: SHARE_TITLE')
+    expect(share).toContain('path: SHARE_PATH')
+    expect(share).toContain('imageUrl: SHARE_IMAGE_URL')
+    expect(shareApi.createShareMessage()).toEqual(expectedPayload)
+    expect(component).toContain('open-type="share"')
+    expect(component).toContain('分享')
+    expect(pageScripts).toHaveLength(8)
+    for (const script of pageScripts) {
+      expect(script).toContain("require('../../services/share')")
+      expect(script).toContain('onShareAppMessage()')
+      expect(script).toContain('return share.createShareMessage()')
+    }
+    for (const relative of [
+      'pages/index/index.js',
+      'pages/rankings/rankings.js',
+      'pages/cross/index.js',
+      'pages/jiuyou/index.js',
+      'pages/search/index.js',
+      'pages/profile/index.js',
+      'pages/binding/binding.js',
+      'pages/website/index.js',
+    ]) {
+      const page = miniPage(relative, { '../../services/share': shareApi })
+      expect((page.onShareAppMessage as () => Record<string, string>)()).toEqual(expectedPayload)
+    }
+    for (const view of pageViews) expect(view).toContain('<share-entry />')
+    expect(fs.existsSync(path.join(root, 'assets', 'share-card.jpg'))).toBe(true)
   })
 
   it('adapts the website home structure instead of using a separate visitor-card layout', () => {

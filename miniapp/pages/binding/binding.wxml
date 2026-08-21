@@ -1,7 +1,10 @@
 <view class="page theme-{{theme}} binding-page">
-  <view class="page-header">
-    <view class="title">绑定网站账号</view>
-    <view class="subtitle">注册或登录网站账号后，在个人中心生成绑定码并返回填写。</view>
+  <view class="page-header page-header--with-share">
+    <view class="page-header__copy">
+      <view class="title">绑定网站账号</view>
+      <view class="subtitle">注册或登录网站账号后，在个人中心生成绑定码并返回填写。</view>
+    </view>
+    <share-entry />
   </view>
 
   <view wx:if="{{!loading && identity && !identity.bound && !identity.rebindAvailableAt}}" class="binding-guide">

@@ -2,6 +2,7 @@ const api = require('../../services/api')
 const auth = require('../../services/auth')
 const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
+const share = require('../../services/share')
 
 const SCOPES = [
   { value: 'all', label: '全部' },
@@ -42,6 +43,10 @@ Page({
     resultCount: 0,
     resultCountText: '0',
     theme: 'light',
+  },
+
+  onShareAppMessage() {
+    return share.createShareMessage()
   },
 
   onShow() {

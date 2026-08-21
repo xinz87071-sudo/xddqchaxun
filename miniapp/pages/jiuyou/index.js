@@ -2,6 +2,7 @@ const api = require('../../services/api')
 const auth = require('../../services/auth')
 const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
+const share = require('../../services/share')
 
 const MONTHLY_TIERS = [
   { value: 'divine', label: '神威' },
@@ -220,6 +221,10 @@ Page({
     selectedMonthlyTierLabel: '神威',
     initialResultTabClass: 'jiuyou-result-tab jiuyou-result-tab--active',
     settledResultTabClass: 'jiuyou-result-tab',
+  },
+
+  onShareAppMessage() {
+    return share.createShareMessage()
   },
 
   onLoad() {

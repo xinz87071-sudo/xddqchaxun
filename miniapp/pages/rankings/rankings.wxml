@@ -1,6 +1,7 @@
 <view class="page theme-{{theme}} rankings-page">
-  <view class="page-header">
-    <view class="title">排行榜</view>
+  <view class="page-header page-header--with-share">
+    <view class="page-header__copy"><view class="title">排行榜</view></view>
+    <share-entry />
   </view>
 
   <view wx:if="{{!memberAccess}}" class="ranking-access-note">

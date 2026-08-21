@@ -1,0 +1,4 @@
+<button class="share-entry" open-type="share" hover-class="share-entry--pressed" aria-label="分享">
+  <text class="share-entry__icon">↗</text>
+  <text class="share-entry__label">分享</text>
+</button>

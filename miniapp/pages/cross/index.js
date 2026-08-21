@@ -2,6 +2,7 @@ const api = require('../../services/api')
 const auth = require('../../services/auth')
 const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
+const share = require('../../services/share')
 
 const ALL_ALLIANCE_TAGS = 'all'
 const NO_ALLIANCE_TAG = 'none'
@@ -167,6 +168,10 @@ Page({
     error: '',
     accessDenied: false,
     theme: 'light',
+  },
+
+  onShareAppMessage() {
+    return share.createShareMessage()
   },
 
   onLoad() {

@@ -45,6 +45,9 @@
       }
     ]
   },
+  "usingComponents": {
+    "share-entry": "/components/share-entry/share-entry"
+  },
   "sitemapLocation": "sitemap.json",
   "style": "v2",
   "lazyCodeLoading": "requiredComponents"

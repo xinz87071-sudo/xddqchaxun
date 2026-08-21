@@ -1,7 +1,10 @@
 <view class="page theme-{{theme}} profile-page">
-  <view class="page-header">
-    <view class="title">个人中心</view>
-    <view class="subtitle">查看账号资料、绑定妖盟和会员状态。</view>
+  <view class="page-header page-header--with-share">
+    <view class="page-header__copy">
+      <view class="title">个人中心</view>
+      <view class="subtitle">查看账号资料、绑定妖盟和会员状态。</view>
+    </view>
+    <share-entry />
   </view>
 
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>

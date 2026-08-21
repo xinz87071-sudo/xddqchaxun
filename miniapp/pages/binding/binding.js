@@ -1,6 +1,7 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
 const theme = require('../../services/theme')
+const share = require('../../services/share')
 
 function displayDate(value) {
   if (!value) return ''
@@ -28,6 +29,10 @@ Page({
     error: '',
     rebindAtText: '',
     theme: 'light',
+  },
+
+  onShareAppMessage() {
+    return share.createShareMessage()
   },
 
   onLoad() {
