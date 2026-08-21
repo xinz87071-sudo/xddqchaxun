@@ -431,6 +431,7 @@ describe('miniapp project', () => {
       '../../services/api': {
         get: async (url: string) => {
           requests.push(url)
+          const thirdZone = url.includes('zone=3&half=lower')
           return {
             navigation: {
               eventMonth: '2026-08',
@@ -439,12 +440,13 @@ describe('miniapp project', () => {
               rows: [
                 { zone: 2, half: 'upper' },
                 { zone: 2, half: 'lower' },
+                { zone: 3, half: 'lower' },
               ],
             },
             capture: {
               eventMonth: '2026-08',
               weekIndex: 3,
-              zone: 2,
+              zone: thirdZone ? 3 : 2,
               half: 'lower',
               groups: [
                 { label: '精锐A', tier: 'elite', alliances: [] },
@@ -511,6 +513,7 @@ describe('miniapp project', () => {
       data: Record<string, unknown>
       _loadId: number
       load: () => Promise<void>
+      selectZone: (event: { detail: { value: number } }) => void
       selectGroup: (event: { detail: { value: number } }) => void
       changeView: (event: { currentTarget: { dataset: { view: string } } }) => void
       selectMonthlyTier: (event: { detail: { value: number } }) => void
@@ -525,6 +528,13 @@ describe('miniapp project', () => {
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
     expect((instance.data.groupOptions as Array<{ label: string }>).map((option) => option.label)).toEqual(['神威A', '神威B', '精锐A'])
 
+    instance.selectZone({ detail: { value: 1 } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(requests.at(-1)).toBe('/api/mini/data/jiuyou?eventMonth=2026-08&weekIndex=3&zone=3&half=lower')
+    expect(instance.data.capture).toMatchObject({ zone: 3, half: 'lower' })
+    expect(instance.data.selectedHalfLabel).toBe('下半区')
+    expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
+
     instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
     expect(instance.data.resultView).toBe('settled')
     expect((instance.data.visibleGroups as Array<{ alliances: Array<{ finalRank: number; settlementStatusText: string }> }>)[0]?.alliances[0]).toMatchObject({
@@ -533,7 +543,7 @@ describe('miniapp project', () => {
     })
 
     instance.selectGroup({ detail: { value: 1 } })
-    expect(requests).toHaveLength(1)
+    expect(requests).toHaveLength(2)
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威B')
     expect(instance.data.resultView).toBe('seed')
 

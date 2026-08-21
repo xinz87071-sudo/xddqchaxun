@@ -177,6 +177,13 @@ function pickerOption(options, event) {
   return options[Number(event.detail.value)] || null
 }
 
+function firstAvailableHalf(rows, zone) {
+  const match = (Array.isArray(rows) ? rows : []).find((row) => (
+    Number(row?.zone) === Number(zone) && (row?.half === 'upper' || row?.half === 'lower')
+  ))
+  return match?.half || ''
+}
+
 Page({
   data: {
     loading: true,
@@ -331,7 +338,9 @@ Page({
       this.setData({ zone: Number(selected.value) }, () => this.applyFilterState())
       return
     }
-    this.setData({ zone: Number(selected.value), half: '', groupLabel: '', resultView: 'seed' }, () => this.load())
+    const zone = Number(selected.value)
+    const half = firstAvailableHalf(this.data.navigation?.rows, zone)
+    this.setData({ zone, half, groupLabel: '', resultView: 'seed' }, () => this.load())
   },
 
   selectHalf(event) {

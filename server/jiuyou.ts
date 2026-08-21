@@ -686,6 +686,7 @@ function settleImportedGroup(
   targetGroup: JiuyouGroupCapture,
   currentScores: Map<string, { score: number | null; overallRank: number | null }>,
   overrides: Map<string, number | null>,
+  allowDirectRankSettlement: boolean,
 ): { settled: boolean; scoreUpdateCount: number } {
   if (targetGroup.alliances.length !== 12) return { settled: false, scoreUpdateCount: 0 }
   const unionIds = new Set(targetGroup.alliances.map((row) => row.unionId))
@@ -706,6 +707,30 @@ function settleImportedGroup(
       row.overallRank = current.overallRank
       changedIds.add(row.unionId)
     }
+  }
+
+  // The rank endpoint is requested for this exact game type and group.  When
+  // all twelve current group ranks form an unambiguous 1..12 permutation, it
+  // is sufficient evidence to settle an imported post-match group directly.
+  const directRanks = targetGroup.alliances.map((row) => currentScores.get(row.unionId)?.overallRank)
+  if (
+    allowDirectRankSettlement
+    &&
+    directRanks.every((rank) => rank != null && rank >= 1 && rank <= 12)
+    && new Set(directRanks).size === 12
+  ) {
+    let settled = false
+    for (let index = 0; index < targetGroup.alliances.length; index += 1) {
+      const row = targetGroup.alliances[index]
+      const finalRank = directRanks[index] as number
+      const weeklyPoints = 13 - finalRank
+      if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
+        row.weeklyPoints = weeklyPoints
+        row.finalRank = finalRank
+        settled = true
+      }
+    }
+    return { settled, scoreUpdateCount: changedIds.size }
   }
 
   if (baseline.size !== 12) return { settled: false, scoreUpdateCount: changedIds.size }
@@ -739,6 +764,7 @@ function autoSettleImportedCapture(
   incoming: JiuyouCapture,
   targetId?: string,
   baselineOverrides = new Map<string, number | null>(),
+  allowIncomingDirectRankSettlement = false,
 ): { settledGroupCount: number; scoreUpdateCount: number } {
   if (!incoming.hasSettledScores || incoming.resultWeekIndex < 1) {
     return { settledGroupCount: 0, scoreUpdateCount: 0 }
@@ -763,7 +789,16 @@ function autoSettleImportedCapture(
       ? new Map(target.groups.flatMap((group) => group.alliances.map((row) => [`${groupIdentity(group)}:${row.unionId}`, 0] as const)))
       : baselineOverrides
     for (const group of target.groups) {
-      const result = settleImportedGroup(captures, target, group, currentScores, overrides)
+      const result = settleImportedGroup(
+        captures,
+        target,
+        group,
+        currentScores,
+        overrides,
+        allowIncomingDirectRankSettlement
+          && target.id === incoming.id
+          && target.weekIndex === incoming.resultWeekIndex,
+      )
       if (result.settled) settledGroupCount += 1
       scoreUpdateCount += result.scoreUpdateCount
     }
@@ -882,7 +917,7 @@ export function importJiuyouLocalPackage(
   if (matches.length > 1) throw new Error('导入分组与多份已有记录冲突，未写入')
   if (!matches.length) {
     next.captures.push(incoming)
-    const settlement = autoSettleImportedCapture(next.captures, incoming)
+    const settlement = autoSettleImportedCapture(next.captures, incoming, undefined, new Map(), true)
     return {
       store: next,
       capture: incoming,

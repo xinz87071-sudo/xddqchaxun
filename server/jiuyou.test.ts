@@ -44,18 +44,25 @@ function captureFixture(): JiuyouCapture {
   }
 }
 
-function localImportFixture(options: { scores?: number[]; resultWeekIndex?: number } = {}) {
+function localImportFixture(options: {
+  scores?: number[]
+  resultWeekIndex?: number
+  weekIndex?: number
+  createdAt?: string
+} = {}) {
   const scores = options.scores || Array.from({ length: 12 }, () => 0)
   const resultWeekIndex = options.resultWeekIndex ?? 0
+  const weekIndex = options.weekIndex ?? 1
+  const createdAt = options.createdAt ?? '2026-08-01T04:30:00Z'
   return {
     format: 'wendingtai-jiuyou-import',
     version: 1,
-    exportedAt: '2026-08-01T04:30:00Z',
+    exportedAt: createdAt,
     capture: {
       eventMonth: '2026-08',
-      weekIndex: 1,
+      weekIndex,
       resultWeekIndex,
-      createdAt: '2026-08-01T04:30:00Z',
+      createdAt,
       zone: 1,
       half: 'upper',
       detectedZone: 1,
@@ -260,6 +267,85 @@ describe('local Jiuyou import packages', () => {
 
     expect(imported.status).toBe('created')
     expect(imported.capture.groups[0].alliances).toHaveLength(11)
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+  })
+
+  it('directly settles a completed imported group from its verified group rank list', () => {
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture({
+        weekIndex: 2,
+        resultWeekIndex: 2,
+        createdAt: '2026-08-08T04:30:00Z',
+        scores: Array.from({ length: 12 }, (_, index) => 100 + index),
+      }),
+      { id: 'local-import-settled-directly' },
+    )
+
+    expect(imported.status).toBe('created')
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances[0]).toMatchObject({
+      overallRank: 1,
+      weeklyPoints: 12,
+      finalRank: 1,
+    })
+    expect(imported.capture.groups[0].alliances[11]).toMatchObject({
+      overallRank: 12,
+      weeklyPoints: 1,
+      finalRank: 12,
+    })
+  })
+
+  it('keeps a completed import unsettled when its group ranks are incomplete', () => {
+    const input = localImportFixture({
+      weekIndex: 2,
+      resultWeekIndex: 2,
+      createdAt: '2026-08-08T04:30:00Z',
+      scores: Array.from({ length: 12 }, (_, index) => 100 + index),
+    }) as { capture: { groups: Array<{ alliances: Array<{ overallRank: number }> }> } }
+    input.capture.groups[0].alliances[11].overallRank = 11
+
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      input,
+      { id: 'local-import-incomplete-ranks' },
+    )
+
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+  })
+
+  it('does not use direct rank settlement when an existing capture ID is reused', () => {
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture(),
+      { id: 'reused-capture-id' },
+    )
+    const imported = importJiuyouLocalPackage(
+      first.store,
+      localImportFixture({ scores: Array.from({ length: 12 }, (_, index) => 100 + index), resultWeekIndex: 1 }),
+      { id: 'reused-capture-id' },
+    )
+
+    expect(imported.status).toBe('updated')
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+  })
+
+  it('does not apply a prior week rank list directly to a later newly imported grouping', () => {
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture({
+        weekIndex: 2,
+        resultWeekIndex: 1,
+        createdAt: '2026-08-08T04:30:00Z',
+        scores: Array.from({ length: 12 }, (_, index) => 100 + index),
+      }),
+      { id: 'later-week-with-prior-results' },
+    )
+
+    expect(imported.status).toBe('created')
     expect(imported.settledGroupCount).toBe(0)
     expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
   })
