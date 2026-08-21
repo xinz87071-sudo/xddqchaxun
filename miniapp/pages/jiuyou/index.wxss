@@ -1,5 +1,5 @@
 .page-header { margin: 12rpx 0 28rpx; }
-.jiuyou-page--guest .page-header { margin-top: 132rpx; margin-bottom: 44rpx; }
+.jiuyou-page--guest .page-header { margin-top: 42rpx; margin-bottom: 36rpx; }
 .jiuyou-page-actions { display: flex; align-items: stretch; gap: 14rpx; margin: -4rpx 0 24rpx; }
 .jiuyou-tabs { display: flex; flex: 1; min-width: 0; gap: 12rpx; }
 .jiuyou-tab { display: flex !important; flex: 1; align-items: center; justify-content: center; width: 100%; min-height: 72rpx; margin: 0; padding: 0 !important; box-sizing: border-box; border: 1rpx solid var(--border); border-radius: 8rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 25rpx; line-height: 1.2; text-align: center; }
@@ -46,7 +46,7 @@
 .jiuyou-access-gate__description { margin-top: 18rpx; color: var(--fg-secondary); font-size: 24rpx; line-height: 1.65; }
 .jiuyou-access-gate__description text { display: block; }
 .jiuyou-access-gate__divider { height: 1rpx; margin: 30rpx 0 28rpx; background: var(--border); }
-.jiuyou-access-gate__button { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 94rpx; box-sizing: border-box; margin: 0; padding: 0 28rpx; border-radius: 18rpx; color: #fff; background: #287b72; font-size: 30rpx; font-weight: 700; line-height: 1.2; }
+.jiuyou-access-gate__button { position: relative; display: flex !important; flex: 0 0 100%; align-items: center; justify-content: center; width: 100% !important; min-width: 100%; min-height: 94rpx; box-sizing: border-box; margin: 0; padding: 0 28rpx; border-radius: 18rpx; color: #fff; background: #287b72; font-size: 30rpx; font-weight: 700; line-height: 1.2; }
 .jiuyou-access-gate__button::after { border: 0; }
 .jiuyou-access-gate__button-arrow { position: absolute; right: 30rpx; font-size: 52rpx; font-weight: 300; line-height: .8; }
 .empty-state { padding-top: 8rpx; }
