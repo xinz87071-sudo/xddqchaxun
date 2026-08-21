@@ -569,6 +569,29 @@ describe('jiuyou result projection', () => {
     expect(store.captures[0].groups[0].alliances[11]).toMatchObject({ weeklyPoints: 12, finalRank: 1 })
   })
 
+  it('backfills a historical same-week settlement from a complete imported group rank list', () => {
+    const group = divineGroup()
+    group.alliances = group.alliances.map((alliance, index) => ({
+      ...alliance,
+      overallRank: index + 1,
+      score: 100 + index,
+    }))
+    const store = normalizeJiuyouCaptureStore({
+      version: 1,
+      captures: [{
+        ...captureFixture(),
+        weekIndex: 3,
+        resultWeekIndex: 3,
+        createdAt: '2026-08-15T04:30:00Z',
+        hasSettledScores: true,
+        groups: [group],
+      }],
+    })
+
+    expect(store.captures[0].groups[0].alliances[0]).toMatchObject({ weeklyPoints: 12, finalRank: 1 })
+    expect(store.captures[0].groups[0].alliances[11]).toMatchObject({ weeklyPoints: 1, finalRank: 12 })
+  })
+
   it('ranks both tiers by latest cumulative score, breaking ties by decimal power', () => {
     const makeCapture = (id: string, weekIndex: number, half: 'upper' | 'lower'): JiuyouCapture => {
       const makeGroup = (tier: 'divine' | 'elite') => ({

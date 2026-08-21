@@ -490,6 +490,9 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const weekIndex = scheduledJiuyouWeekIndex(eventMonth, createdAt, finiteInteger(value.weekIndex) ?? 0)
   const resultWeekIndex = finiteInteger(value.resultWeekIndex) ?? 0
   if (weekIndex === 1 && resultWeekIndex >= 1) groups = groups.map(inferFirstWeekGroupSettlement)
+  if (value.hasSettledScores === true && resultWeekIndex >= 1 && weekIndex === resultWeekIndex) {
+    groups = groups.map(inferImportedGroupSettlement)
+  }
   return {
     id: textValue(value.id),
     accountId: textValue(value.accountId || value.account_id) || undefined,
@@ -719,7 +722,6 @@ function settleImportedGroup(
     directRanks.every((rank) => rank != null && rank >= 1 && rank <= 12)
     && new Set(directRanks).size === 12
   ) {
-    let settled = false
     for (let index = 0; index < targetGroup.alliances.length; index += 1) {
       const row = targetGroup.alliances[index]
       const finalRank = directRanks[index] as number
@@ -727,10 +729,9 @@ function settleImportedGroup(
       if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
         row.weeklyPoints = weeklyPoints
         row.finalRank = finalRank
-        settled = true
       }
     }
-    return { settled, scoreUpdateCount: changedIds.size }
+    return { settled: true, scoreUpdateCount: changedIds.size }
   }
 
   if (baseline.size !== 12) return { settled: false, scoreUpdateCount: changedIds.size }
@@ -965,6 +966,32 @@ function inferFirstWeekGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCa
     alliances: group.alliances.map((alliance) => {
       const weeklyPoints = finiteInteger(alliance.score) as number
       return { ...alliance, weeklyPoints, finalRank: 13 - weeklyPoints }
+    }),
+  }
+}
+
+/**
+ * Backfill historical imports that already contain the exact post-match group
+ * ranking but were stored before direct rank settlement was introduced.
+ */
+function inferImportedGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCapture {
+  if (isJiuyouGroupSettled(group) || group.alliances.length !== 12) return group
+  const unionIds = new Set<string>()
+  const ranks = new Set<number>()
+  for (const alliance of group.alliances) {
+    const unionId = textValue(alliance.unionId)
+    const rank = normalizeRankForSettlement(alliance.overallRank)
+    if (!unionId || unionIds.has(unionId) || rank == null || ranks.has(rank)) return group
+    if (alliance.finalRank != null && alliance.finalRank !== rank) return group
+    unionIds.add(unionId)
+    ranks.add(rank)
+  }
+  if (ranks.size !== 12 || ![...ranks].every((rank) => rank >= 1 && rank <= 12)) return group
+  return {
+    ...group,
+    alliances: group.alliances.map((alliance) => {
+      const finalRank = normalizeRankForSettlement(alliance.overallRank) as number
+      return { ...alliance, finalRank, weeklyPoints: 13 - finalRank }
     }),
   }
 }
