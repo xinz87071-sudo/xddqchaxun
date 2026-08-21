@@ -13,7 +13,7 @@
 .ranking-primary-filters { display: flex; flex-direction: column; width: 100%; gap: 14rpx; }
 .ranking-filter-block { display: block; width: 100%; min-width: 100%; }
 .ranking-filter-trigger { display: flex; flex: 0 0 100%; align-items: center; gap: 12rpx; width: 100% !important; min-width: 100%; min-height: 74rpx; box-sizing: border-box; margin: 0; padding: 0 22rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 25rpx; text-align: left; }
-.ranking-filter-trigger__arrow { display: flex; flex: 0 0 32rpx; align-items: center; justify-content: center; align-self: stretch; height: 100%; margin: 0; padding: 0; box-sizing: border-box; color: var(--fg); font-size: 30rpx; line-height: 1; text-align: center; transform: translateY(7rpx); }
+.ranking-filter-trigger__arrow { display: flex; flex: 0 0 32rpx; align-items: center; justify-content: center; align-self: stretch; height: 100%; margin: 0; padding: 0; box-sizing: border-box; color: var(--fg); font-size: 30rpx; line-height: 1; text-align: center; transform: translateY(8rpx); }
 .ranking-filter-trigger__value { margin-left: auto; color: var(--fg); font-weight: 700; }
 .ranking-filter-panel { max-height: 580rpx; margin: 10rpx 0 0; padding: 20rpx; overflow-y: auto; }
 .ranking-filter-options, .ranking-option-group { display: flex; flex-wrap: wrap; width: 100%; gap: 12rpx; }
