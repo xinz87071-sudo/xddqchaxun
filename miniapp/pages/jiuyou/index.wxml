@@ -1,4 +1,4 @@
-<view class="page theme-{{theme}} jiuyou-page">
+<view class="page theme-{{theme}} jiuyou-page {{accessDenied ? 'jiuyou-page--guest' : ''}}">
   <view class="page-header">
     <view class="title">九幽战场</view>
     <view class="subtitle">查看本周分组与月度积分排行。</view>
@@ -64,13 +64,19 @@
   </view>
 
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>
-  <view wx:elif="{{accessDenied}}" class="surface access-gate">
-    <view class="access-gate__mark">会</view>
-    <view class="access-gate__copy">
-      <view class="access-gate__title">九幽分组属于会员功能</view>
-      <view class="muted">绑定网站账号后，会员有效期内可使用九幽查看权限。</view>
+  <view wx:elif="{{accessDenied}}" class="surface jiuyou-access-gate">
+    <view class="jiuyou-access-gate__overview">
+      <view class="jiuyou-access-gate__badge-wrap">
+        <view class="jiuyou-access-gate__crown">♕</view>
+        <view class="jiuyou-access-gate__badge-ring"><view class="jiuyou-access-gate__badge">会</view></view>
+      </view>
+      <view class="jiuyou-access-gate__copy">
+        <view class="jiuyou-access-gate__title">九幽分组属于会员功能</view>
+        <view class="jiuyou-access-gate__description">绑定网站账号后，会员在有效期内<text>可使用九幽查看权限。</text></view>
+      </view>
     </view>
-    <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
+    <view class="jiuyou-access-gate__divider"></view>
+    <button class="jiuyou-access-gate__button" bindtap="goProfile"><text>查看我的账号</text><text class="jiuyou-access-gate__button-arrow">›</text></button>
   </view>
   <view wx:elif="{{error}}" class="surface empty-state">
     <view class="notice">{{error}}</view>
