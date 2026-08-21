@@ -123,6 +123,10 @@ Page({
     this.load()
   },
 
+  openWebsite() {
+    wx.navigateTo({ url: '/pages/website/index' })
+  },
+
   goTab(event) {
     const url = event.currentTarget.dataset.url
     if (url) wx.switchTab({ url })

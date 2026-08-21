@@ -6,7 +6,8 @@
     "pages/jiuyou/index",
     "pages/search/index",
     "pages/profile/index",
-    "pages/binding/binding"
+    "pages/binding/binding",
+    "pages/website/index"
   ],
   "window": {
     "navigationBarTitleText": "云数推演",

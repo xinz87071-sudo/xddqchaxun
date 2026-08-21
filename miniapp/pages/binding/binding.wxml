@@ -1,7 +1,13 @@
 <view class="page theme-{{theme}} binding-page">
   <view class="page-header">
     <view class="title">绑定网站账号</view>
-    <view class="subtitle">输入账号中心生成的绑定码，完成小程序与网站账号关联。</view>
+    <view class="subtitle">注册或登录网站账号后，在个人中心生成绑定码并返回填写。</view>
+  </view>
+
+  <view wx:if="{{!loading && identity && !identity.bound && !identity.rebindAvailableAt}}" class="binding-guide">
+    <view class="binding-guide__title">没有网站账号也可绑定</view>
+    <view class="binding-guide__description">先注册或登录，进入个人中心生成 8 位绑定码，再回到这里填写。</view>
+    <button class="binding-guide__button" bindtap="openWebsite"><text>打开网站注册或登录</text><text class="binding-guide__button-arrow">›</text></button>
   </view>
 
   <view class="surface binding-card">
