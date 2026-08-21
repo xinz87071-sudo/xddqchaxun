@@ -4,7 +4,7 @@
     <view class="subtitle">查看不同区服的妖盟分布。</view>
   </view>
 
-  <view class="surface cross-controls">
+  <view wx:if="{{!accessDenied}}" class="surface cross-controls">
     <view class="search-line">
       <input class="search-input" value="{{query}}" placeholder="搜索妖盟、跨服或编号" confirm-type="search" bindinput="onQueryInput" bindconfirm="submitSearch" />
       <button class="search-button" bindtap="submitSearch">搜索</button>

@@ -31,7 +31,7 @@
 .hero-lead__line { display: block; }
 .hero-cta { display: flex; flex-direction: column; gap: 16rpx; }
 .hero-cta__primary,
-.hero-cta__secondary { width: 100%; min-height: 76rpx; box-sizing: border-box; margin: 0; padding: 0 28rpx; border-radius: 14rpx; font-size: 27rpx; font-weight: 700; line-height: 76rpx; }
+.hero-cta__secondary { display: flex !important; flex: 0 0 100%; align-self: stretch; align-items: center; justify-content: center; width: 100% !important; min-width: 100%; min-height: 76rpx; box-sizing: border-box; margin: 0; padding: 0 28rpx; border-radius: 14rpx; font-size: 27rpx; font-weight: 700; line-height: 1.2; text-align: center; }
 .hero-cta__primary { color: #fff; background: linear-gradient(135deg, #2d776f, #18564f); }
 .hero-cta__secondary { color: #344a4f; border: 1rpx solid #9eb1b5; background: rgba(255, 255, 255, .62); }
 .hero-cta__primary::after,
