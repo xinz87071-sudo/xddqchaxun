@@ -41,15 +41,7 @@
       </view>
     </view>
 
-    <view class="surface profile-panel profile-actions">
-      <view class="profile-panel__heading">
-        <view>
-          <view class="profile-panel__title">功能</view>
-          <view class="muted">查看当前可用的会员功能</view>
-        </view>
-      </view>
-      <button class="button-secondary membership-button" bindtap="openMembership">查看会员权益</button>
-    </view>
+    <button class="profile-membership-button" bindtap="openMembership"><text>查看会员权益</text><text class="profile-membership-button__arrow">›</text></button>
 
     <view class="surface profile-panel profile-mini-binding">
       <view class="profile-panel__heading">
