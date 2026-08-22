@@ -726,6 +726,7 @@ describe('miniapp project', () => {
     expect(member).toContain("{ label: '增伤'")
     expect(member).toContain("{ label: '弱疗'")
     expect(memberView).toContain('class="member-history-tab-scroll"')
+    expect(memberStyles).toContain('.detail-section > .detail-section__title { display: block; margin-bottom: 14rpx;')
     expect(memberStyles).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
     expect(memberStyles).toContain('.member-attribute { display: flex; flex-direction: column; gap: 6rpx; min-height: 0; margin: 0; padding: 16rpx 18rpx;')
     expect(memberStyles).toContain('.member-history-tab { display: flex !important; flex: 0 0 calc((100% - 40rpx) / 5);')
