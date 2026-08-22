@@ -127,7 +127,13 @@ function normalizeDeparted(member) {
 }
 
 function normalizeHistory(rows) {
-  const values = Array.isArray(rows) ? [...rows].sort((left, right) => String(left.recorded_at || '').localeCompare(String(right.recorded_at || ''))) : []
+  const daily = new Map()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const day = String(row.recorded_at || '').slice(0, 10) || String(row.recorded_at || '')
+    const previous = daily.get(day)
+    if (!previous || String(row.recorded_at || '') > String(previous.recorded_at || '')) daily.set(day, row)
+  }
+  const values = [...daily.values()].sort((left, right) => String(left.recorded_at || '').localeCompare(String(right.recorded_at || '')))
   const maxPower = Math.max(1, ...values.map((row) => numeric(row.total_power)))
   return values.map((row, index) => ({
     ...row,
@@ -200,19 +206,26 @@ function buildPowerAxisDomain(points) {
   return [Number(lower.toFixed(precision)), Number(upper.toFixed(precision))]
 }
 
-function withCanvas(selector, draw) {
+function withCanvas(selector, draw, onTargets) {
   if (typeof wx === 'undefined' || !wx.createSelectorQuery) return
-  wx.createSelectorQuery().select(selector).fields({ node: true, size: true }).exec((result) => {
+  wx.createSelectorQuery().select(selector).fields({ node: true, size: true, rect: true }).exec((result) => {
     const target = result && result[0]
     const canvas = target?.node
-    if (!canvas || !target.width || !target.height) return
+    if (!canvas || !target.width || !target.height) {
+      onTargets?.([])
+      return
+    }
     const dpr = wx.getWindowInfo ? wx.getWindowInfo().pixelRatio : 1
     canvas.width = target.width * dpr
     canvas.height = target.height * dpr
     const context = canvas.getContext('2d')
     context.scale(dpr, dpr)
     context.clearRect(0, 0, target.width, target.height)
-    draw(context, target.width, target.height)
+    const hitTargets = draw(context, target.width, target.height, {
+      left: Number(target.left) || 0,
+      top: Number(target.top) || 0,
+    })
+    onTargets?.(Array.isArray(hitTargets) ? hitTargets : [])
   })
 }
 
@@ -277,9 +290,12 @@ function traceSmoothLine(context, coordinates) {
   context.lineTo(last.x, last.y)
 }
 
-function drawGuildPowerHistory(points) {
-  if (!Array.isArray(points) || points.length < 2) return
-  withCanvas('#guildHistoryCanvas', (context, canvasWidth, canvasHeight) => {
+function drawGuildPowerHistory(points, onTargets) {
+  if (!Array.isArray(points) || points.length < 2) {
+    onTargets?.([])
+    return
+  }
+  withCanvas('#guildHistoryCanvas', (context, canvasWidth, canvasHeight, rect) => {
     const [minimum, maximum] = buildPowerAxisDomain(points)
     const left = 70
     const top = 18
@@ -309,20 +325,30 @@ function drawGuildPowerHistory(points) {
     context.strokeStyle = '#6c8cff'
     context.lineWidth = 2
     context.stroke()
-  })
+    return coordinates.map((coordinate, index) => ({
+      chart: 'history',
+      x: coordinate.x,
+      y: coordinate.y,
+      width: canvasWidth,
+      height: canvasHeight,
+      left: rect.left,
+      top: rect.top,
+      row: points[index],
+    }))
+  }, onTargets)
 }
 
-function buildPowerDistributionSeries(members) {
+function buildPowerDistributionSeries(members, guildName) {
   return [...(members || [])]
     .filter((member) => numeric(member.latest_power) > 0)
     .sort((left, right) => -comparePowerValues(left.latest_power, right.latest_power))
-    .map((member, index) => ({ ...member, x: index + 1, y: numeric(member.latest_power) / 1000000000000 }))
+    .map((member, index) => ({ ...member, member, guildName, x: index + 1, y: numeric(member.latest_power) / 1000000000000 }))
 }
 
-function buildBonusDistributionSeries(members) {
+function buildBonusDistributionSeries(members, guildName) {
   return (members || [])
     .filter((member) => numeric(member.damage_buff) > 0 && numeric(member.damage_reduction) > 0)
-    .map((member, index) => ({ ...member, x: numeric(member.damage_buff), y: numeric(member.damage_reduction), rank: index + 1 }))
+    .map((member, index) => ({ ...member, member, guildName, x: numeric(member.damage_buff), y: numeric(member.damage_reduction), rank: index + 1 }))
 }
 
 function buildScatterAxisDomain(values) {
@@ -353,11 +379,14 @@ function drawScatterAxes(context, left, top, width, height, xDomain, yDomain, fo
   }
 }
 
-function canvasDrawDistribution(selector, members, compareMembers, mode) {
-  const primary = mode === 'bonus' ? buildBonusDistributionSeries(members) : buildPowerDistributionSeries(members)
-  const comparison = mode === 'bonus' ? buildBonusDistributionSeries(compareMembers) : buildPowerDistributionSeries(compareMembers)
-  if (!primary.length && !comparison.length) return
-  withCanvas(selector, (context, canvasWidth, canvasHeight) => {
+function canvasDrawDistribution(selector, members, compareMembers, primaryGuildName, comparisonGuildName, mode, onTargets) {
+  const primary = mode === 'bonus' ? buildBonusDistributionSeries(members, primaryGuildName) : buildPowerDistributionSeries(members, primaryGuildName)
+  const comparison = mode === 'bonus' ? buildBonusDistributionSeries(compareMembers, comparisonGuildName) : buildPowerDistributionSeries(compareMembers, comparisonGuildName)
+  if (!primary.length && !comparison.length) {
+    onTargets?.([])
+    return
+  }
+  withCanvas(selector, (context, canvasWidth, canvasHeight, rect) => {
     const rows = [...primary, ...comparison]
     const left = 68
     const top = 18
@@ -377,6 +406,7 @@ function canvasDrawDistribution(selector, members, compareMembers, mode) {
       : (value) => formatTrillionPower(String(Math.round(value * 1000000000000)))
     drawChartGrid(context, left, top, width, height)
     drawScatterAxes(context, left, top, width, height, xDomain, yDomain, formatX, formatY)
+    const hitTargets = []
     const drawSeries = (series, fill, stroke) => series.forEach((point) => {
       const x = left + (point.x - xDomain[0]) / xSpread * width
       const y = top + height - (point.y - yDomain[0]) / ySpread * height
@@ -387,18 +417,74 @@ function canvasDrawDistribution(selector, members, compareMembers, mode) {
       context.strokeStyle = stroke
       context.lineWidth = 1
       context.stroke()
+      hitTargets.push({
+        chart: mode,
+        x,
+        y,
+        width: canvasWidth,
+        height: canvasHeight,
+        left: rect.left,
+        top: rect.top,
+        member: point.member,
+        guildName: point.guildName,
+        rank: point.rank,
+        damageBuff: point.damage_buff,
+        damageReduction: point.damage_reduction,
+      })
     })
     drawSeries(primary, '#43b992', '#176a56')
     drawSeries(comparison, '#e1a11a', '#8a5a00')
-  })
+    return hitTargets
+  }, onTargets)
 }
 
-function drawMemberPowerDistribution(members, compareMembers) {
-  canvasDrawDistribution('#memberPowerDistributionCanvas', members, compareMembers, 'power')
+function drawMemberPowerDistribution(members, compareMembers, primaryGuildName, comparisonGuildName, onTargets) {
+  canvasDrawDistribution('#memberPowerDistributionCanvas', members, compareMembers, primaryGuildName, comparisonGuildName, 'power', onTargets)
 }
 
-function drawMemberBonusDistribution(members, compareMembers) {
-  canvasDrawDistribution('#memberBonusDistributionCanvas', members, compareMembers, 'bonus')
+function drawMemberBonusDistribution(members, compareMembers, primaryGuildName, comparisonGuildName, onTargets) {
+  canvasDrawDistribution('#memberBonusDistributionCanvas', members, compareMembers, primaryGuildName, comparisonGuildName, 'bonus', onTargets)
+}
+
+function chartTooltipStyle(target, width = 250, height = 150) {
+  const canvasWidth = Number(target?.width) || 320
+  const canvasHeight = Number(target?.height) || 330
+  const left = Math.max(8, Math.min(canvasWidth - width - 8, Number(target?.x || 0) + 12))
+  const top = Math.max(8, Math.min(canvasHeight - height - 8, Number(target?.y || 0) - height - 12))
+  return `left:${left}px;top:${top}px;`
+}
+
+function historyChartDetail(target) {
+  const row = target?.row || {}
+  return {
+    chart: 'history',
+    title: row.chartLabel || displayDate(row.recorded_at).slice(0, 10),
+    primaryLabel: '总战力',
+    primaryValue: row.powerText || formatPower(row.total_power),
+    secondaryLabel: '在盟人数',
+    secondaryValue: `${row.memberCountText || formatNumber(row.member_count)} 人`,
+    style: chartTooltipStyle(target, 230, 136),
+  }
+}
+
+function memberChartDetail(target, chart) {
+  const member = target?.member || {}
+  const selectedChart = chart || target?.chart
+  const isBonus = selectedChart === 'bonus'
+  return {
+    chart: selectedChart,
+    name: member.role_name || '未知成员',
+    guildName: target?.guildName || '—',
+    rank: target?.rank,
+    powerText: member.powerText || formatPower(member.latest_power),
+    levelText: member.levelText || formatNumber(member.role_level),
+    rateText: member.rateText || rateLabel(member.rate),
+    damageBuffText: formatAttrPercent(member.damage_buff),
+    damageReductionText: formatAttrPercent(member.damage_reduction),
+    showRank: !isBonus,
+    showDamage: isBonus,
+    style: chartTooltipStyle(target, 260, isBonus ? 190 : 166),
+  }
 }
 
 Page({
@@ -440,6 +526,7 @@ Page({
     ratingAccount: '',
     ratingPassword: '',
     ratingSubmitting: false,
+    chartDetail: null,
     theme: 'light',
   },
 
@@ -706,9 +793,55 @@ Page({
 
   drawCharts() {
     const comparisonMembers = this.data.comparison?.members || []
-    drawGuildPowerHistory(this.data.history)
-    drawMemberPowerDistribution(this.data.members, comparisonMembers)
-    drawMemberBonusDistribution(this.data.members, comparisonMembers)
+    this._chartHitTargets = { history: [], power: [], bonus: [] }
+    this._chartRects = { history: null, power: null, bonus: null }
+    this.setData({ chartDetail: null })
+    const primaryGuildName = this.data.guild?.name || '当前妖盟'
+    const comparisonGuildName = this.data.comparison?.guild?.name || '对比妖盟'
+    drawGuildPowerHistory(this.data.history, (targets) => {
+      this._chartHitTargets.history = targets
+      this._chartRects.history = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
+    })
+    drawMemberPowerDistribution(this.data.members, comparisonMembers, primaryGuildName, comparisonGuildName, (targets) => {
+      this._chartHitTargets.power = targets
+      this._chartRects.power = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
+    })
+    drawMemberBonusDistribution(this.data.members, comparisonMembers, primaryGuildName, comparisonGuildName, (targets) => {
+      this._chartHitTargets.bonus = targets
+      this._chartRects.bonus = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
+    })
+  },
+
+  onChartTouch(event) {
+    const chart = String(event?.currentTarget?.dataset?.chart || '')
+    if (!['history', 'power', 'bonus'].includes(chart)) return
+    const touch = event?.touches?.[0] || event?.changedTouches?.[0]
+    if (!touch) return
+    const xValue = Number(touch.x)
+    const yValue = Number(touch.y)
+    const rect = this._chartRects?.[chart]
+    const x = Number.isFinite(xValue) ? xValue : Number(touch.clientX ?? touch.pageX) - Number(rect?.left || 0)
+    const y = Number.isFinite(yValue) ? yValue : Number(touch.clientY ?? touch.pageY) - Number(rect?.top || 0)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const targets = this._chartHitTargets?.[chart] || []
+    if (!targets.length) {
+      this.setData({ chartDetail: null })
+      return
+    }
+    let nearest = targets[0]
+    let distance = chart === 'history' ? Math.abs(x - nearest.x) : Math.hypot(x - nearest.x, y - nearest.y)
+    for (const target of targets.slice(1)) {
+      const nextDistance = chart === 'history' ? Math.abs(x - target.x) : Math.hypot(x - target.x, y - target.y)
+      if (nextDistance < distance) {
+        nearest = target
+        distance = nextDistance
+      }
+    }
+    if (chart !== 'history' && distance > 24) {
+      this.setData({ chartDetail: null })
+      return
+    }
+    this.setData({ chartDetail: chart === 'history' ? historyChartDetail(nearest) : memberChartDetail(nearest, chart) })
   },
 
   noop() {},

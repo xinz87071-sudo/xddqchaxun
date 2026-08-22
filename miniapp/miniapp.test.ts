@@ -723,6 +723,9 @@ describe('miniapp project', () => {
     expect(guild).toContain('buildComparisonAllianceOptions')
     expect(guild).toContain('applyComparisonFilters')
     expect(guild).toContain('comparePowerValues')
+    expect(guild).toContain('onChartTouch')
+    expect(guild).toContain('chartDetail')
+    expect(guild).toContain('_chartHitTargets')
     expect(guildStyles).toContain('.history-range-tabs { display: flex;')
     expect(guildStyles).toContain('.history-range-tab { display: flex !important; flex: 1 1 0;')
     expect(guildStyles).toContain('.history-range-tab::after { border: 0; }')
@@ -733,6 +736,12 @@ describe('miniapp project', () => {
     expect(guildView).toContain('成员增减伤分布')
     expect(guildView).toContain('memberPowerDistributionCanvas')
     expect(guildView).toContain('memberBonusDistributionCanvas')
+    expect(guildView).toContain('bindtouchstart="onChartTouch"')
+    expect(guildView).toContain('bindtouchmove="onChartTouch"')
+    expect(guildView).toContain('data-chart="history"')
+    expect(guildView).toContain('data-chart="power"')
+    expect(guildView).toContain('data-chart="bonus"')
+    expect(guildView).toContain('chart-tooltip')
     expect(guildView).toContain('按联盟筛选')
     expect(guildView).toContain('comparisonAllianceOptions')
     expect(guildStyles).toContain('.member-table { width: 1644rpx; min-width: 1644rpx; }')
@@ -842,6 +851,72 @@ describe('miniapp project', () => {
 
     instance.selectComparisonAlliance({ currentTarget: { dataset: { alliance: '青\u001f#43b992' } } })
     expect((instance.data.comparisonVisible as Array<{ unionId: string }>).map((row) => row.unionId)).toEqual(['c-3', 'c-1'])
+  })
+
+  it('selects the nearest guild chart point and exposes its database-backed details', () => {
+    const formatters = miniFormatters()
+    const page = miniPage('pages/guild-detail/index.js', {
+      '../../services/api': {},
+      '../../services/auth': {},
+      '../../services/format': formatters,
+      '../../services/theme': {},
+      '../../services/share': {},
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        guild: { name: '云海盟' },
+      },
+      _chartHitTargets: {
+        history: [
+          { x: 18, y: 122, row: { recorded_at: '2026-08-20T00:00:00.000Z', chartLabel: '2026-08-20', total_power: '352110000000000', member_count: 63 } },
+          { x: 168, y: 70, row: { recorded_at: '2026-08-21T00:00:00.000Z', chartLabel: '2026-08-21', total_power: '355440000000000', member_count: 65 } },
+        ],
+        power: [{
+          x: 104,
+          y: 92,
+          guildName: '云海盟',
+          rank: 2,
+          member: { role_name: '云天', latest_power: '80880000000000', powerText: '80.88万亿', levelText: '1019', rateText: '巅峰' },
+        }],
+        bonus: [],
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      onChartTouch: (event: Record<string, unknown>) => void
+    }
+
+    instance.onChartTouch({
+      currentTarget: { dataset: { chart: 'history' } },
+      touches: [{ x: 163, y: 74 }],
+    })
+    expect(instance.data.chartDetail).toMatchObject({
+      chart: 'history',
+      title: '2026-08-21',
+      primaryLabel: '总战力',
+      primaryValue: '355.44万亿',
+      secondaryLabel: '在盟人数',
+      secondaryValue: '65 人',
+    })
+
+    instance.onChartTouch({
+      currentTarget: { dataset: { chart: 'power' } },
+      touches: [{ x: 106, y: 94 }],
+    })
+    expect(instance.data.chartDetail).toMatchObject({
+      chart: 'power',
+      name: '云天',
+      guildName: '云海盟',
+      rank: 2,
+      powerText: '80.88万亿',
+      levelText: '1019',
+      rateText: '巅峰',
+    })
   })
 
   it('opens guild and member details from every existing miniapp discovery list', () => {

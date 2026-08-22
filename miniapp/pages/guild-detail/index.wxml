@@ -59,7 +59,12 @@
           </view>
         </view>
         <view class="surface detail-chart-card">
-          <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart"></canvas>
+          <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart" data-chart="history" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
+          <view wx:if="{{chartDetail && chartDetail.chart === 'history'}}" class="chart-tooltip" style="{{chartDetail.style}}">
+            <text class="chart-tooltip__title">{{chartDetail.title}}</text>
+            <text>{{chartDetail.primaryLabel}}：{{chartDetail.primaryValue}}</text>
+            <text>{{chartDetail.secondaryLabel}}：{{chartDetail.secondaryValue}}</text>
+          </view>
           <view wx:if="{{history.length === 0 || history.length === 1}}" class="detail-chart-empty">历史样本不足</view>
         </view>
       </view>
@@ -71,13 +76,28 @@
         <button class="detail-outline-action comparison-trigger" loading="{{comparisonLoading}}" bindtap="openComparison">与其他妖盟对比</button>
         <view class="surface detail-distribution-card">
           <view class="detail-distribution-card__title">成员战力分布</view>
-          <canvas type="2d" id="memberPowerDistributionCanvas" class="detail-distribution-chart"></canvas>
+          <canvas type="2d" id="memberPowerDistributionCanvas" class="detail-distribution-chart" data-chart="power" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
+          <view wx:if="{{chartDetail && chartDetail.chart === 'power'}}" class="chart-tooltip" style="{{chartDetail.style}}">
+            <text class="chart-tooltip__title">{{chartDetail.name}}</text>
+            <text>{{chartDetail.guildName}}</text>
+            <text wx:if="{{chartDetail.showRank}}">排名 #{{chartDetail.rank}}</text>
+            <text>战力：{{chartDetail.powerText}}</text>
+            <text>等级 {{chartDetail.levelText}} · {{chartDetail.rateText}}</text>
+          </view>
           <view wx:if="{{!members.length}}" class="detail-chart-empty">暂无成员战力数据</view>
           <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
         </view>
         <view class="surface detail-distribution-card">
           <view class="detail-distribution-card__title">成员增减伤分布</view>
-          <canvas type="2d" id="memberBonusDistributionCanvas" class="detail-distribution-chart"></canvas>
+          <canvas type="2d" id="memberBonusDistributionCanvas" class="detail-distribution-chart" data-chart="bonus" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
+          <view wx:if="{{chartDetail && chartDetail.chart === 'bonus'}}" class="chart-tooltip" style="{{chartDetail.style}}">
+            <text class="chart-tooltip__title">{{chartDetail.name}}</text>
+            <text>{{chartDetail.guildName}}</text>
+            <text>战力：{{chartDetail.powerText}}</text>
+            <text>等级 {{chartDetail.levelText}} · {{chartDetail.rateText}}</text>
+            <text>增伤：{{chartDetail.damageBuffText}}</text>
+            <text>减伤：{{chartDetail.damageReductionText}}</text>
+          </view>
           <view wx:if="{{!members.length}}" class="detail-chart-empty">暂无完整增减伤数据</view>
           <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
         </view>
