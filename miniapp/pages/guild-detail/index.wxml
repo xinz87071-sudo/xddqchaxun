@@ -1,10 +1,4 @@
 <view class="page theme-{{theme}} guild-detail-page">
-  <view class="detail-topbar">
-    <button class="detail-back" bindtap="goBack">‹</button>
-    <view class="detail-topbar__title">妖盟详情</view>
-    <share-entry />
-  </view>
-
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>
   <view wx:elif="{{accessDenied}}" class="surface detail-access-gate">
     <view class="detail-access-gate__mark">会</view>

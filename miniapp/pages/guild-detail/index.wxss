@@ -1,8 +1,4 @@
-.guild-detail-page { padding-top: 16rpx; }
-.detail-topbar { display: flex; align-items: center; min-height: 74rpx; margin: 0 0 22rpx; }
-.detail-back { display: flex; flex: 0 0 64rpx; align-items: center; justify-content: flex-start; width: 64rpx; margin: 0; padding: 0; border: 0; color: var(--primary); background: transparent; font-size: 56rpx; line-height: 1; }
-.detail-back::after, .comparison-sheet__close::after { border: 0; }
-.detail-topbar__title { flex: 1; padding-left: 6rpx; color: var(--fg); font-size: 32rpx; font-weight: 700; }
+.comparison-sheet__close::after { border: 0; }
 .guild-hero { padding: 0; overflow: hidden; }
 .guild-hero__identity { display: flex; align-items: center; gap: 16rpx; padding: 30rpx 28rpx 12rpx; }
 .guild-hero__dot { flex: 0 0 14rpx; width: 14rpx; height: 14rpx; border-radius: 50%; background: #8be6df; }

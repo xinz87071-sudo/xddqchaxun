@@ -150,6 +150,8 @@ describe('miniapp project', () => {
       'pages/profile/index.js',
       'pages/binding/binding.js',
       'pages/website/index.js',
+      'pages/guild-detail/index.js',
+      'pages/member-detail/index.js',
     ].map(read)
     const pageViews = [
       'pages/index/index.wxml',
@@ -170,7 +172,7 @@ describe('miniapp project', () => {
     expect(shareApi.createShareMessage()).toEqual(expectedPayload)
     expect(component).toContain('open-type="share"')
     expect(component).toContain('分享')
-    expect(pageScripts).toHaveLength(8)
+    expect(pageScripts).toHaveLength(10)
     for (const script of pageScripts) {
       expect(script).toContain("require('../../services/share')")
       expect(script).toContain('onShareAppMessage()')
@@ -185,11 +187,17 @@ describe('miniapp project', () => {
       'pages/profile/index.js',
       'pages/binding/binding.js',
       'pages/website/index.js',
+      'pages/guild-detail/index.js',
+      'pages/member-detail/index.js',
     ]) {
       const page = miniPage(relative, { '../../services/share': shareApi })
       expect((page.onShareAppMessage as () => Record<string, string>)()).toEqual(expectedPayload)
     }
     for (const view of pageViews) expect(view).toContain('<share-entry />')
+    for (const view of [
+      read('pages/guild-detail/index.wxml'),
+      read('pages/member-detail/index.wxml'),
+    ]) expect(view).not.toContain('<share-entry />')
     expect(fs.existsSync(path.join(root, 'assets', 'share-card.jpg'))).toBe(true)
   })
 
@@ -706,6 +714,9 @@ describe('miniapp project', () => {
     expect(guildView).not.toContain('<picker class="member-sort"')
     expect(guildView).toContain('visibleMembers')
     expect(guildView).toContain('更换评级账号')
+    expect(guildView).not.toContain('detail-topbar')
+    expect(guildView).not.toContain('detail-back')
+    expect(guild).not.toContain('goBack()')
     expect(guild).toContain('drawGuildPowerXAxis')
     expect(guild).toContain('drawGuildPowerYAxis')
     expect(guild).toContain('formatPower(maxValue)')
@@ -723,6 +734,9 @@ describe('miniapp project', () => {
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
     expect(memberView).toContain('六维属性')
     expect(memberView).toContain('战力与等级变化')
+    expect(memberView).not.toContain('detail-topbar')
+    expect(memberView).not.toContain('detail-back')
+    expect(member).not.toContain('goBack()')
     expect(member).toContain("{ label: '增伤'")
     expect(member).toContain("{ label: '弱疗'")
     expect(memberView).toContain('class="member-history-tab-scroll"')

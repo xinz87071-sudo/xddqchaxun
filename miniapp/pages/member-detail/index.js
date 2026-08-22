@@ -207,10 +207,6 @@ Page({
     this.loadHistory(days)
   },
 
-  goBack() {
-    wx.navigateBack({ delta: 1 })
-  },
-
   goProfile() {
     wx.switchTab({ url: '/pages/profile/index' })
   },

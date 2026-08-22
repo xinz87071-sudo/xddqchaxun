@@ -1,6 +1,3 @@
 {
-  "navigationBarTitleText": "妖盟详情",
-  "usingComponents": {
-    "share-entry": "/components/share-entry/share-entry"
-  }
+  "navigationBarTitleText": "妖盟详情"
 }

@@ -512,10 +512,6 @@ Page({
 
   noop() {},
 
-  goBack() {
-    wx.navigateBack({ delta: 1 })
-  },
-
   goProfile() {
     wx.switchTab({ url: '/pages/profile/index' })
   },
