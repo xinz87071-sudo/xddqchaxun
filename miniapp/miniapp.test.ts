@@ -672,6 +672,7 @@ describe('miniapp project', () => {
     const guildStyles = read('pages/guild-detail/index.wxss')
     const member = read('pages/member-detail/index.js')
     const memberView = read('pages/member-detail/index.wxml')
+    const memberStyles = read('pages/member-detail/index.wxss')
 
     expect(guild).toContain('/api/mini/data/cross/${regionId}/union/${unionId}')
     expect(guild).toContain('/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}')
@@ -724,6 +725,10 @@ describe('miniapp project', () => {
     expect(memberView).toContain('战力与等级变化')
     expect(member).toContain("{ label: '增伤'")
     expect(member).toContain("{ label: '弱疗'")
+    expect(memberView).toContain('class="member-history-tab-scroll"')
+    expect(memberStyles).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
+    expect(memberStyles).toContain('.member-history-tab { display: flex !important; flex: 0 0 calc((100% - 40rpx) / 5);')
+    expect(memberStyles).toContain('.member-history-tab::after { border: 0; }')
   })
 
   it('filters and orders the database-backed member list on the guild detail page', () => {
