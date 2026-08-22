@@ -683,10 +683,11 @@ describe('miniapp project', () => {
     expect(guild).toContain('/rating-account')
     expect(guild).toContain('/export?scope=${encodeURIComponent(scope)}')
     expect(guild).toContain('memberQuery')
-    expect(guild).toContain('memberSort')
+    expect(guild).toContain('memberSortField')
+    expect(guild).toContain('memberSortDirection')
     expect(guild).toContain('visibleMembers')
     expect(guild).toContain('onMemberQuery')
-    expect(guild).toContain('selectMemberSort')
+    expect(guild).toContain('toggleMemberSort')
     expect(guild).toContain('ratingConfigured')
     expect(guild).toContain("'我的妖盟'")
     expect(guild).toContain("'跨区妖盟'")
@@ -699,7 +700,9 @@ describe('miniapp project', () => {
     expect(guildView).toContain('配置评级账号')
     expect(guildView).toContain('wx:if="{{premiumAccess}}"')
     expect(guildView).toContain('检索成员')
-    expect(guildView).toContain('成员排序')
+    expect(guildView).toContain('data-sort-key="latest_power"')
+    expect(guildView).toContain('bindtap="toggleMemberSort"')
+    expect(guildView).not.toContain('<picker class="member-sort"')
     expect(guildView).toContain('visibleMembers')
     expect(guildView).toContain('更换评级账号')
     expect(guild).toContain('drawGuildPowerXAxis')
@@ -744,7 +747,8 @@ describe('miniapp project', () => {
       data: {
         ...(page.data as Record<string, unknown>),
         memberQuery: '云',
-        memberSortIndex: 0,
+        memberSortField: 'latest_power',
+        memberSortDirection: 'desc',
         members: [
           { id: 'm-1', role_name: '云甲', latest_power: '120', role_level: 10, rate: 2 },
           { id: 'm-2', role_name: '山乙', latest_power: '260', role_level: 20, rate: 3 },
@@ -754,15 +758,18 @@ describe('miniapp project', () => {
     }) as Record<string, unknown> & {
       data: Record<string, unknown>
       applyMemberFilters: () => void
+      toggleMemberSort: (event: { currentTarget: { dataset: { sortKey: string } } }) => void
     }
 
     instance.applyMemberFilters()
     expect((instance.data.visibleMembers as Array<{ id: string }>).map((member) => member.id)).toEqual(['m-1', 'm-3'])
 
     instance.data.memberQuery = ''
-    instance.data.memberSortIndex = 6
-    instance.applyMemberFilters()
+    instance.toggleMemberSort({ currentTarget: { dataset: { sortKey: 'role_level' } } })
     expect((instance.data.visibleMembers as Array<{ id: string }>).map((member) => member.id)).toEqual(['m-3', 'm-2', 'm-1'])
+
+    instance.toggleMemberSort({ currentTarget: { dataset: { sortKey: 'role_level' } } })
+    expect((instance.data.visibleMembers as Array<{ id: string }>).map((member) => member.id)).toEqual(['m-1', 'm-2', 'm-3'])
   })
 
   it('opens guild and member details from every existing miniapp discovery list', () => {

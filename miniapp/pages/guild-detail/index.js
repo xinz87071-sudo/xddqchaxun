@@ -5,23 +5,19 @@ const theme = require('../../services/theme')
 const share = require('../../services/share')
 
 const GUILD_HISTORY_RANGES = [7, 15, 30, 60, 90]
-const MEMBER_SORT_OPTIONS = [
-  { field: 'latest_power', direction: 'desc', label: '战力：高到低' },
-  { field: 'latest_power', direction: 'asc', label: '战力：低到高' },
-  { field: 'role_name', direction: 'asc', label: '角色名：A-Z' },
-  { field: 'role_name', direction: 'desc', label: '角色名：Z-A' },
-  { field: 'rate', direction: 'desc', label: '评级：高到低' },
-  { field: 'rate', direction: 'asc', label: '评级：低到高' },
-  { field: 'role_level', direction: 'desc', label: '等级：高到低' },
-  { field: 'role_level', direction: 'asc', label: '等级：低到高' },
-  { field: 'damage_buff', direction: 'desc', label: '增伤：高到低' },
-  { field: 'damage_reduction', direction: 'desc', label: '减伤：高到低' },
-  { field: 'bonus_sum', direction: 'desc', label: '增减和：高到低' },
-  { field: 'strong_spirit', direction: 'desc', label: '强灵：高到低' },
-  { field: 'weak_spirit', direction: 'desc', label: '弱灵：高到低' },
-  { field: 'strong_heal', direction: 'desc', label: '强疗：高到低' },
-  { field: 'weak_heal', direction: 'desc', label: '弱疗：高到低' },
-]
+const MEMBER_SORT_FIELDS = new Set([
+  'role_name',
+  'rate',
+  'role_level',
+  'latest_power',
+  'damage_buff',
+  'damage_reduction',
+  'bonus_sum',
+  'strong_spirit',
+  'weak_spirit',
+  'strong_heal',
+  'weak_heal',
+])
 
 function displayDate(value) {
   if (!value) return '—'
@@ -273,9 +269,8 @@ Page({
     members: [],
     visibleMembers: [],
     memberQuery: '',
-    memberSortIndex: 0,
-    memberSortOptions: MEMBER_SORT_OPTIONS,
-    memberSortLabel: MEMBER_SORT_OPTIONS[0].label,
+    memberSortField: 'latest_power',
+    memberSortDirection: 'desc',
     departed: [],
     changes: { days: 30, joined: 0, left: 0 },
     history: [],
@@ -328,13 +323,13 @@ Page({
       await auth.ensureLogin()
       const result = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`)
       const view = normalizeGuildPayload(result)
-       this.setData({
-         loading: false,
-         ...view,
-         memberQuery: '',
-         memberSortIndex: 0,
-         memberSortLabel: MEMBER_SORT_OPTIONS[0].label,
-       }, () => {
+      this.setData({
+        loading: false,
+        ...view,
+        memberQuery: '',
+        memberSortField: 'latest_power',
+        memberSortDirection: 'desc',
+      }, () => {
          this.applyMemberFilters()
          this.drawCharts()
          if (view.premiumAccess) this.loadHistory(this.data.historyDays)
@@ -375,29 +370,33 @@ Page({
 
   applyMemberFilters() {
     const query = String(this.data.memberQuery || '').trim().toLowerCase()
-    const option = MEMBER_SORT_OPTIONS[Number(this.data.memberSortIndex)] || MEMBER_SORT_OPTIONS[0]
-    const multiplier = option.direction === 'asc' ? 1 : -1
+    const sortField = MEMBER_SORT_FIELDS.has(this.data.memberSortField)
+      ? this.data.memberSortField
+      : 'latest_power'
+    const sortDirection = this.data.memberSortDirection === 'asc' ? 'asc' : 'desc'
+    const multiplier = sortDirection === 'asc' ? 1 : -1
     const visibleMembers = [...(this.data.members || [])]
       .filter((member) => !query || String(member.role_name || '').toLowerCase().includes(query))
       .sort((left, right) => {
-        if (option.field === 'role_name') {
-          return String(left.role_name || '').localeCompare(String(right.role_name || ''), 'zh-Hans-CN') * multiplier
+        if (sortField === 'role_name') {
+          return String(left.role_name || '').localeCompare(String(right.role_name || ''), 'zh') * multiplier
         }
-        const difference = numeric(left[option.field]) - numeric(right[option.field])
-        if (difference) return difference * multiplier
-        return String(left.role_name || '').localeCompare(String(right.role_name || ''), 'zh-Hans-CN')
+        return (numeric(left[sortField]) - numeric(right[sortField])) * multiplier
       })
-    this.setData({ visibleMembers, memberSortLabel: option.label })
+    this.setData({ visibleMembers })
   },
 
   onMemberQuery(event) {
     this.setData({ memberQuery: String(event.detail.value || '') }, () => this.applyMemberFilters())
   },
 
-  selectMemberSort(event) {
-    const memberSortIndex = Number(event.detail.value)
-    if (!Number.isInteger(memberSortIndex) || !MEMBER_SORT_OPTIONS[memberSortIndex]) return
-    this.setData({ memberSortIndex }, () => this.applyMemberFilters())
+  toggleMemberSort(event) {
+    const sortField = String(event.currentTarget.dataset.sortKey || '')
+    if (!MEMBER_SORT_FIELDS.has(sortField)) return
+    const memberSortDirection = this.data.memberSortField === sortField
+      ? (this.data.memberSortDirection === 'asc' ? 'desc' : 'asc')
+      : (sortField === 'role_name' ? 'asc' : 'desc')
+    this.setData({ memberSortField: sortField, memberSortDirection }, () => this.applyMemberFilters())
   },
 
   openMember(event) {
