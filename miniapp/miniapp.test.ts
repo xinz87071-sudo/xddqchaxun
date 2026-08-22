@@ -91,6 +91,8 @@ describe('miniapp project', () => {
       'pages/search/index.wxml',
       'pages/profile/index.wxml',
       'pages/binding/binding.wxml',
+      'pages/guild-detail/index.wxml',
+      'pages/member-detail/index.wxml',
     ]
     const source = pageFiles.map(read).join('\n')
     expect(source).not.toMatch(/PUBLIC SNAPSHOT|LOCAL SEARCH|CROSS SERVER|JIUYOU BATTLEFIELD|MY ACCOUNT|ACCOUNT LINK/)
@@ -642,5 +644,138 @@ describe('miniapp project', () => {
     expect(read('components/membership-dialog/membership-dialog.wxss')).toContain('justify-content: center')
     expect(read('components/membership-dialog/membership-dialog.wxss')).toContain('width: 220rpx !important')
     expect(profile).not.toContain('账号解绑、密码修改及会员管理请在账号中心完成。')
+  })
+
+  it('registers database-backed guild and member detail entrypoints', () => {
+    const app = JSON.parse(read('app.json')) as { pages: string[] }
+    expect(app.pages).toEqual(expect.arrayContaining([
+      'pages/guild-detail/index',
+      'pages/member-detail/index',
+    ]))
+    for (const relative of [
+      'pages/guild-detail/index.js',
+      'pages/guild-detail/index.wxml',
+      'pages/guild-detail/index.wxss',
+      'pages/guild-detail/index.json',
+      'pages/member-detail/index.js',
+      'pages/member-detail/index.wxml',
+      'pages/member-detail/index.wxss',
+      'pages/member-detail/index.json',
+    ]) {
+      expect(fs.existsSync(path.join(root, relative)), `${relative} should exist`).toBe(true)
+    }
+  })
+
+  it('uses safe cross-detail aliases and public member identifiers in the mini detail pages', () => {
+    const guild = read('pages/guild-detail/index.js')
+    const guildView = read('pages/guild-detail/index.wxml')
+    const member = read('pages/member-detail/index.js')
+    const memberView = read('pages/member-detail/index.wxml')
+
+    expect(guild).toContain('/api/mini/data/cross/${regionId}/union/${unionId}')
+    expect(guild).toContain('/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}')
+    expect(guild).toContain("wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}` })")
+    expect(guild).toContain('[7, 15, 30, 60, 90]')
+    expect(guild).toContain('openComparison')
+    expect(guild).toContain('downloadMembers')
+    expect(guild).toContain('openRatingAccount')
+    expect(guild).toContain('/rating-account')
+    expect(guild).toContain('/export?scope=${encodeURIComponent(scope)}')
+    expect(guild).toContain('memberQuery')
+    expect(guild).toContain('memberSort')
+    expect(guild).toContain('visibleMembers')
+    expect(guild).toContain('onMemberQuery')
+    expect(guild).toContain('selectMemberSort')
+    expect(guild).toContain('ratingConfigured')
+    expect(guild).toContain("'我的妖盟'")
+    expect(guild).toContain("'跨区妖盟'")
+    expect(guildView).toContain('战力历史')
+    expect(guildView).toContain('成员分布')
+    expect(guildView).toContain('在盟成员')
+    expect(guildView).toContain('退盟成员')
+    expect(guildView).toContain('与其他妖盟对比')
+    expect(guildView).toContain('导出成员')
+    expect(guildView).toContain('配置评级账号')
+    expect(guildView).toContain('wx:if="{{premiumAccess}}"')
+    expect(guildView).toContain('检索成员')
+    expect(guildView).toContain('成员排序')
+    expect(guildView).toContain('visibleMembers')
+    expect(guildView).toContain('更换评级账号')
+
+    expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
+    expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
+    expect(memberView).toContain('六维属性')
+    expect(memberView).toContain('战力与等级变化')
+    expect(member).toContain("{ label: '增伤'")
+    expect(member).toContain("{ label: '弱疗'")
+  })
+
+  it('filters and orders the database-backed member list on the guild detail page', () => {
+    const page = miniPage('pages/guild-detail/index.js', {
+      '../../services/api': {},
+      '../../services/auth': {},
+      '../../services/format': {
+        formatAttrPercent: (value: unknown) => String(value),
+        formatNumber: (value: unknown) => String(value),
+        formatPower: (value: unknown) => String(value),
+      },
+      '../../services/theme': {},
+      '../../services/share': {},
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        memberQuery: '云',
+        memberSortIndex: 0,
+        members: [
+          { id: 'm-1', role_name: '云甲', latest_power: '120', role_level: 10, rate: 2 },
+          { id: 'm-2', role_name: '山乙', latest_power: '260', role_level: 20, rate: 3 },
+          { id: 'm-3', role_name: '云丙', latest_power: '80', role_level: 30, rate: 1 },
+        ],
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      applyMemberFilters: () => void
+    }
+
+    instance.applyMemberFilters()
+    expect((instance.data.visibleMembers as Array<{ id: string }>).map((member) => member.id)).toEqual(['m-1', 'm-3'])
+
+    instance.data.memberQuery = ''
+    instance.data.memberSortIndex = 6
+    instance.applyMemberFilters()
+    expect((instance.data.visibleMembers as Array<{ id: string }>).map((member) => member.id)).toEqual(['m-3', 'm-2', 'm-1'])
+  })
+
+  it('opens guild and member details from every existing miniapp discovery list', () => {
+    const home = read('pages/index/index.js')
+    const homeView = read('pages/index/index.wxml')
+    const rankings = read('pages/rankings/rankings.js')
+    const rankingView = read('pages/rankings/rankings.wxml')
+    const cross = read('pages/cross/index.js')
+    const crossView = read('pages/cross/index.wxml')
+    const search = read('pages/search/index.js')
+    const searchView = read('pages/search/index.wxml')
+    const jiuyou = read('pages/jiuyou/index.js')
+    const jiuyouView = read('pages/jiuyou/index.wxml')
+
+    expect(home).toContain('openGuild')
+    expect(homeView).toContain('bindtap="openGuild"')
+    expect(rankings).toContain('openDetail')
+    expect(rankingView).toContain('bindtap="openDetail"')
+    expect(cross).toContain('openGuild')
+    expect(crossView).toContain('bindtap="openGuild"')
+    expect(search).toContain('openGuild')
+    expect(search).toContain('openMember')
+    expect(searchView).toContain('bindtap="openGuild"')
+    expect(searchView).toContain('bindtap="openMember"')
+    expect(read('services/api.js')).toContain('function download(path)')
+    expect(jiuyou).toContain('openGuild')
+    expect(jiuyouView).toContain('bindtap="openGuild"')
   })
 })

@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "个人属性",
+  "usingComponents": {
+    "share-entry": "/components/share-entry/share-entry"
+  }
+}

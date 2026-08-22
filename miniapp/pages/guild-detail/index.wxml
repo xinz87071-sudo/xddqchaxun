@@ -1,0 +1,144 @@
+<view class="page theme-{{theme}} guild-detail-page">
+  <view class="detail-topbar">
+    <button class="detail-back" bindtap="goBack">‹</button>
+    <view class="detail-topbar__title">妖盟详情</view>
+    <share-entry />
+  </view>
+
+  <view wx:if="{{loading}}" class="surface loading">加载中…</view>
+  <view wx:elif="{{accessDenied}}" class="surface detail-access-gate">
+    <view class="detail-access-gate__mark">会</view>
+    <view class="detail-access-gate__title">绑定网站账号后可查看妖盟详情</view>
+    <view class="muted">网站账号的会员权限会自动同步到小程序。</view>
+    <button class="button-primary" bindtap="goProfile">查看我的账号</button>
+  </view>
+  <view wx:elif="{{error}}" class="surface empty-state">
+    <view class="notice">{{error}}</view>
+    <button class="button-secondary" bindtap="load">刷新内容</button>
+  </view>
+  <view wx:elif="{{guild}}">
+    <view class="surface guild-hero">
+      <view class="guild-hero__identity">
+        <view class="guild-hero__dot"></view>
+        <view>
+          <view class="guild-hero__name"><text wx:if="{{guild.flagship}}" class="guild-hero__flag">♛</text>{{guild.name}}</view>
+          <view class="guild-hero__region">{{guild.regionText}}</view>
+        </view>
+      </view>
+      <view class="guild-updated">数据更新 <text>{{guild.updatedAtText}}</text></view>
+      <button wx:if="{{canConfigureRatingAccount}}" class="guild-rating-action" bindtap="openRatingAccount">{{ratingConfigured ? '更换评级账号' : '配置评级账号'}}</button>
+
+      <view wx:if="{{premiumAccess && guild.has_rating}}" class="guild-rating-grid">
+        <view wx:for="{{guild.gradeRows}}" wx:key="label" class="guild-rating-cell"><text>{{item.label}}</text><strong>{{item.value}}</strong></view>
+      </view>
+
+      <view class="guild-stat-grid">
+        <view class="guild-stat-cell"><text>总战力</text><strong>{{guild.powerText}}</strong></view>
+        <view class="guild-stat-cell"><text>在盟人数</text><strong>{{premiumAccess ? members.length : '会员可见'}}</strong></view>
+        <view class="guild-stat-cell guild-stat-cell--wide"><text>30 日进出</text><strong>{{premiumAccess ? '+' + changes.joined + ' / -' + changes.left : '会员可见'}}</strong></view>
+      </view>
+    </view>
+
+    <view wx:if="{{!premiumAccess}}" class="surface membership-callout">
+      <view class="membership-callout__head"><text>普通用户</text><strong>成员详情属于妖盟会员功能</strong></view>
+      <view class="muted">开通网站会员后，可查看成员、六维属性、历史变化、车头和退盟记录。</view>
+      <button class="button-secondary" bindtap="goProfile">查看账号状态</button>
+    </view>
+
+    <block wx:if="{{premiumAccess}}">
+      <view wx:if="{{guild.leaders.length}}" class="detail-section">
+        <view class="detail-section__title">车头</view>
+        <view class="leader-grid">
+          <view wx:for="{{guild.leaders}}" wx:key="player_rank" class="surface leader-card">
+            <text class="leader-card__rank">#{{item.player_rank}}</text>
+            <strong>{{item.player_name}}</strong>
+            <text>{{item.powerText}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="detail-section">
+        <view class="detail-section__heading">
+          <view class="detail-section__title">战力历史</view>
+          <view class="history-range-tabs">
+            <button wx:for="{{historyRanges}}" wx:key="*this" data-days="{{item}}" class="history-range-tab {{historyDays === item ? 'history-range-tab--active' : ''}}" bindtap="selectHistoryRange">{{item}} 天</button>
+          </view>
+        </view>
+        <view class="surface detail-chart-card">
+          <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart"></canvas>
+          <view wx:if="{{!history.length}}" class="detail-chart-empty">暂无历史数据</view>
+          <view wx:else class="history-summary">
+            <view wx:for="{{history}}" wx:key="recorded_at" class="history-summary__item"><text>{{item.label}}</text><strong>{{item.powerText}}</strong></view>
+          </view>
+        </view>
+      </view>
+
+      <view class="detail-section">
+        <view class="detail-section__heading">
+          <view class="detail-section__title">成员分布</view>
+          <button class="detail-outline-action" loading="{{comparisonLoading}}" bindtap="openComparison">与其他妖盟对比</button>
+        </view>
+        <view class="surface detail-chart-card">
+          <canvas type="2d" id="memberDistributionCanvas" class="detail-line-chart"></canvas>
+          <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
+        </view>
+      </view>
+
+      <view class="detail-section">
+        <view class="detail-section__heading">
+          <view class="detail-section__title">成员</view>
+          <view class="member-tabs">
+            <button data-tab="active" class="member-tab {{activeTab === 'active' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">在盟成员 {{members.length}}</button>
+            <button data-tab="departed" class="member-tab {{activeTab === 'departed' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">退盟成员 {{departed.length}}</button>
+          </view>
+        </view>
+        <view wx:if="{{activeTab === 'active'}}" class="surface member-list">
+          <view class="member-list-controls">
+            <input class="member-search" value="{{memberQuery}}" placeholder="检索成员" bindinput="onMemberQuery" />
+            <picker class="member-sort" range="{{memberSortOptions}}" range-key="label" value="{{memberSortIndex}}" bindchange="selectMemberSort">
+              <view class="member-sort__content"><text>成员排序</text><strong>{{memberSortLabel}}</strong><text class="member-sort__arrow">⌄</text></view>
+            </picker>
+          </view>
+          <button wx:for="{{visibleMembers}}" wx:key="id" data-member="{{item}}" class="member-row" bindtap="openMember">
+            <view class="member-row__main"><view class="member-row__identity"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}}</text></view><view wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</view><view class="member-row__power">{{item.powerText}}</view><text class="member-row__arrow">›</text></view>
+            <view class="member-row__attributes"><text wx:for="{{item.attributes}}" wx:key="label">{{item.label}} {{item.value}}</text></view>
+          </button>
+          <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
+        </view>
+        <view wx:else class="surface member-list">
+          <view wx:for="{{departed}}" wx:key="id" class="member-row member-row--departed">
+            <view class="member-row__identity"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}} · {{item.departedAtText}}</text></view>
+            <view class="member-row__power">{{item.powerText}}</view>
+          </view>
+          <view wx:if="{{!departed.length}}" class="empty">暂无退盟记录</view>
+        </view>
+      </view>
+
+      <view wx:if="{{canExportMembers && exportOptions.length}}" class="detail-section">
+        <view class="detail-section__title">成员数据</view>
+        <view class="export-actions">
+          <button wx:for="{{exportOptions}}" wx:key="scope" data-scope="{{item.scope}}" class="detail-outline-action" loading="{{exporting === item.scope}}" disabled="{{!!exporting}}" bindtap="downloadMembers">导出成员 · {{item.label}}</button>
+        </view>
+      </view>
+    </block>
+  </view>
+
+  <view wx:if="{{comparisonOpen}}" class="comparison-mask" bindtap="closeComparison">
+    <view class="comparison-sheet" catchtap="noop">
+      <view class="comparison-sheet__heading"><strong>选择对比妖盟</strong><button class="comparison-sheet__close" bindtap="closeComparison">×</button></view>
+      <input class="comparison-search" value="{{comparisonQuery}}" placeholder="搜索妖盟、跨服或编号" bindinput="onComparisonInput" />
+      <view wx:if="{{comparisonLoading}}" class="empty">加载中…</view>
+      <button wx:for="{{comparisonVisible}}" wx:key="unionId" data-candidate="{{item}}" class="comparison-row" bindtap="selectComparison"><view><strong>{{item.name}}</strong><text>{{item.regionName}}</text></view><text>{{item.powerText}}</text></button>
+      <view wx:if="{{!comparisonLoading && !comparisonVisible.length}}" class="empty">暂无可对比妖盟</view>
+    </view>
+  </view>
+  <view wx:if="{{ratingDialogOpen}}" class="comparison-mask" bindtap="closeRatingAccount">
+    <view class="rating-sheet" catchtap="noop">
+      <view class="comparison-sheet__heading"><strong>配置评级账号</strong><button class="comparison-sheet__close" bindtap="closeRatingAccount">×</button></view>
+      <view class="rating-sheet__help">仅在评级数据缺失或不完整时提交。账号加入当前跨服账号池后由管理员审核，不会在小程序再次显示。</view>
+      <input class="comparison-search" value="{{ratingAccount}}" placeholder="游戏账号" bindinput="onRatingAccountInput" />
+      <input class="comparison-search" password value="{{ratingPassword}}" placeholder="游戏密码" bindinput="onRatingPasswordInput" />
+      <button class="button-primary" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="submitRatingAccount">提交审核</button>
+    </view>
+  </view>
+</view>

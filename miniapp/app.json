@@ -5,6 +5,8 @@
     "pages/cross/index",
     "pages/jiuyou/index",
     "pages/search/index",
+    "pages/guild-detail/index",
+    "pages/member-detail/index",
     "pages/profile/index",
     "pages/binding/binding",
     "pages/website/index"

@@ -1,0 +1,67 @@
+const EXACT_MINI_DATA_PATHS: Record<string, string> = {
+  '/api/mini/data/status': '/local-data/status',
+  '/api/mini/data/rankings': '/local-data/rankings',
+  '/api/mini/data/cross/regions': '/local-data/cross/regions',
+  '/api/mini/data/search': '/local-data/search',
+  '/api/mini/data/jiuyou': '/local-data/jiuyou',
+}
+
+const MINI_CROSS_GUILD_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/union\/([^/]+)(\/export)?$/
+const MINI_CROSS_POWER_HISTORY_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/([^/]+)\/power-history$/
+const MINI_CROSS_MEMBER_HISTORY_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/
+const MINI_CROSS_RATING_ACCOUNT_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/union\/([^/]+)\/rating-account$/
+
+const LOCAL_CROSS_GUILD_PATH = /^\/local-data\/cross\/\d+\/union\/[^/]+(?:\/export)?$/
+const LOCAL_CROSS_POWER_HISTORY_PATH = /^\/local-data\/cross\/\d+\/[^/]+\/power-history$/
+const LOCAL_CROSS_MEMBER_HISTORY_PATH = /^\/local-data\/cross\/\d+\/[^/]+\/member\/[^/]+\/history$/
+const LOCAL_CROSS_RATING_ACCOUNT_PATH = /^\/local-data\/cross\/\d+\/union\/[^/]+\/rating-account$/
+
+/**
+ * Normalizes the narrow mini-program aliases into the existing website data
+ * routes so both clients use the same authorization and persistent data path.
+ */
+export function miniDatabaseDataPath(pathname: string) {
+  if (EXACT_MINI_DATA_PATHS[pathname]) return EXACT_MINI_DATA_PATHS[pathname]
+
+  const guild = pathname.match(MINI_CROSS_GUILD_PATH)
+  if (guild) {
+    const [, regionId, unionId, exportSuffix = ''] = guild
+    return `/local-data/cross/${regionId}/union/${unionId}${exportSuffix}`
+  }
+
+  const powerHistory = pathname.match(MINI_CROSS_POWER_HISTORY_PATH)
+  if (powerHistory) {
+    const [, regionId, unionId] = powerHistory
+    return `/local-data/cross/${regionId}/${unionId}/power-history`
+  }
+
+  const memberHistory = pathname.match(MINI_CROSS_MEMBER_HISTORY_PATH)
+  if (memberHistory) {
+    const [, regionId, unionId, memberId] = memberHistory
+    return `/local-data/cross/${regionId}/${unionId}/member/${memberId}/history`
+  }
+
+  const ratingAccount = pathname.match(MINI_CROSS_RATING_ACCOUNT_PATH)
+  if (ratingAccount) {
+    const [, regionId, unionId] = ratingAccount
+    return `/local-data/cross/${regionId}/union/${unionId}/rating-account`
+  }
+
+  return null
+}
+
+export function isMiniReadOnlyLocalDataPath(pathname: string) {
+  return pathname === '/local-data/status'
+    || pathname === '/local-data/rankings'
+    || pathname === '/local-data/cross/regions'
+    || pathname === '/local-data/search'
+    || pathname === '/local-data/jiuyou'
+    || LOCAL_CROSS_GUILD_PATH.test(pathname)
+    || LOCAL_CROSS_POWER_HISTORY_PATH.test(pathname)
+    || LOCAL_CROSS_MEMBER_HISTORY_PATH.test(pathname)
+}
+
+export function isMiniAllowedLocalDataPath(pathname: string, method: string | undefined) {
+  if (method === 'GET') return isMiniReadOnlyLocalDataPath(pathname)
+  return method === 'POST' && LOCAL_CROSS_RATING_ACCOUNT_PATH.test(pathname)
+}

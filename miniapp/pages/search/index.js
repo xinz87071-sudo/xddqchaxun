@@ -100,6 +100,23 @@ Page({
     }
   },
 
+  openGuild(event) {
+    const row = event.currentTarget.dataset.row || {}
+    const regionId = Number(row.regionId)
+    const unionId = String(row.unionId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
+    wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
+  },
+
+  openMember(event) {
+    const row = event.currentTarget.dataset.row || {}
+    const regionId = Number(row.regionId)
+    const unionId = String(row.unionId || '')
+    const memberId = String(row.playerId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !unionId || !memberId) return
+    wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(memberId)}` })
+  },
+
   goProfile() {
     wx.switchTab({ url: '/pages/profile/index' })
   },

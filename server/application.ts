@@ -29,6 +29,7 @@ import { createSecurityMiddleware } from './http/securityPlugin.ts'
 import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.ts'
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
+import { isMiniAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
 import {
   enforceRequestRateLimit,
@@ -2344,25 +2345,6 @@ function requestMiniBearerToken(req: IncomingMessage) {
   return match?.[1] || null
 }
 
-function isMiniReadOnlyLocalDataPath(pathname: string) {
-  return pathname === '/local-data/status'
-    || pathname === '/local-data/rankings'
-    || pathname === '/local-data/cross/regions'
-    || pathname === '/local-data/search'
-    || pathname === '/local-data/jiuyou'
-}
-
-function miniDatabaseDataPath(pathname: string) {
-  const paths: Record<string, string> = {
-    '/api/mini/data/status': '/local-data/status',
-    '/api/mini/data/rankings': '/local-data/rankings',
-    '/api/mini/data/cross/regions': '/local-data/cross/regions',
-    '/api/mini/data/search': '/local-data/search',
-    '/api/mini/data/jiuyou': '/local-data/jiuyou',
-  }
-  return paths[pathname] || null
-}
-
 async function readCollectionJob(jobId: string) {
   return readJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
 }
@@ -2847,7 +2829,7 @@ function localDataMiddleware(): HttpMiddleware {
             ? siteAuth.authenticateMiniBoundUser(miniToken)
             : null
           const resolvedLocalDataPath = localDataPath || pathname
-          if (miniIdentity && !isMiniReadOnlyLocalDataPath(resolvedLocalDataPath)) {
+          if (miniIdentity && !isMiniAllowedLocalDataPath(resolvedLocalDataPath, req.method)) {
             return sendJson(res, 403, {
               ok: false,
               error: 'mini_read_only',
@@ -3364,7 +3346,7 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          const ownedCrossExportMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/export$/)
+          const ownedCrossExportMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/export$/)
           if (ownedCrossExportMatch && req.method === 'GET') {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可导出成员数据' })
             const regionId = Number(ownedCrossExportMatch[1])
@@ -3516,7 +3498,7 @@ function localDataMiddleware(): HttpMiddleware {
             }
           }
 
-          const ownedCrossGuildMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)$/)
+          const ownedCrossGuildMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)$/)
           if (ownedCrossGuildMatch && req.method === 'GET') {
             const regionId = Number(ownedCrossGuildMatch[1])
             const unionId = decodeURIComponent(ownedCrossGuildMatch[2])
@@ -3574,7 +3556,7 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          const memberRatingAccountMatch = pathname.match(
+          const memberRatingAccountMatch = resolvedLocalDataPath.match(
             /^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/rating-account$/,
           )
           if (memberRatingAccountMatch && req.method === 'POST') {
@@ -3652,7 +3634,7 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 200, { rows: snapshots })
           }
 
-          const crossPowerHistoryMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/power-history$/)
+          const crossPowerHistoryMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/power-history$/)
           if (crossPowerHistoryMatch && req.method === 'GET') {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
             const regionId = Number(crossPowerHistoryMatch[1])
@@ -3673,7 +3655,7 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 200, result)
           }
 
-          const crossMemberHistoryMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/)
+          const crossMemberHistoryMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/)
           if (crossMemberHistoryMatch && req.method === 'GET') {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员历史' })
             const regionId = Number(crossMemberHistoryMatch[1])

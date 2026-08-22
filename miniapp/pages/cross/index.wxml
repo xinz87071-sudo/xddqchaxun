@@ -73,7 +73,7 @@
         <view class="cross-region__band">{{item.bandLabel}}</view>
       </view>
       <view class="cross-alliance-list">
-        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="id" class="cross-alliance-row">
+        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="id" data-alliance="{{alliance}}" class="cross-alliance-row" bindtap="openGuild">
           <view class="cross-alliance-rank">{{alliance.rank || '—'}}</view>
           <view class="cross-alliance-main">
             <view class="cross-alliance-name">{{alliance.name}}</view>

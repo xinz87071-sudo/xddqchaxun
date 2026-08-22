@@ -34,7 +34,7 @@
     <view class="search-count">“{{query}}” 命中 {{resultCountText}} 项</view>
     <view wx:if="{{(scope === 'all' || scope === 'alliances') && alliances.length}}" class="surface result-section">
       <view class="result-heading">妖盟 · {{alliances.length}}</view>
-      <view wx:for="{{alliances}}" wx:key="unionId" class="result-row">
+      <view wx:for="{{alliances}}" wx:key="unionId" data-row="{{item}}" class="result-row" bindtap="openGuild">
         <view class="result-main">
           <view class="result-title">{{item.rank ? '#' + item.rank + ' ' : ''}}{{item.name}}</view>
           <view class="muted">{{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.leaderName}}"> · 盟主 {{item.leaderName}}</text><text wx:if="{{item.memberCount}}"> · {{item.memberCountText}} 人</text></view>
@@ -44,7 +44,7 @@
     </view>
     <view wx:if="{{(scope === 'all' || scope === 'members') && members.length}}" class="surface result-section">
       <view class="result-heading">成员 · {{members.length}}</view>
-      <view wx:for="{{members}}" wx:key="playerId" class="result-row">
+      <view wx:for="{{members}}" wx:key="playerId" data-row="{{item}}" class="result-row" bindtap="openMember">
         <view class="result-main">
           <view class="result-title">{{item.name}}</view>
           <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>

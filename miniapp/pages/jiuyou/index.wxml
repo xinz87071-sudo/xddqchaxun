@@ -104,7 +104,7 @@
         </view>
         <block wx:if="{{resultView === 'settled'}}">
           <view class="jiuyou-alliance-head"><text>结束</text><text>妖盟 / 状态</text><text>{{item.settlementPointsLabel}}</text></view>
-          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="finalRank" class="jiuyou-alliance-row">
+          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="finalRank" data-guild-path="{{alliance.guildPath}}" class="jiuyou-alliance-row" bindtap="openGuild">
             <view class="jiuyou-rank">{{alliance.finalRank || '—'}}</view>
             <view class="jiuyou-alliance-main">
               <view class="jiuyou-alliance-name">{{alliance.name}}</view>
@@ -115,7 +115,7 @@
         </block>
         <block wx:else>
           <view class="jiuyou-alliance-head"><text>初始</text><text>妖盟 / 盟主</text><text>妖力</text></view>
-          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="seedRank" class="jiuyou-alliance-row">
+          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="seedRank" data-guild-path="{{alliance.guildPath}}" class="jiuyou-alliance-row" bindtap="openGuild">
             <view class="jiuyou-rank">{{alliance.seedRank || '—'}}</view>
             <view class="jiuyou-alliance-main">
               <view class="jiuyou-alliance-name">{{alliance.name}}</view>
@@ -138,7 +138,7 @@
           <view class="jiuyou-group__count">{{item.allianceCountText}} 盟</view>
         </view>
         <view class="jiuyou-alliance-head"><text>月榜</text><text>妖盟 / 盟主</text><text>积分</text></view>
-        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="monthlyRank" class="jiuyou-alliance-row">
+        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="monthlyRank" data-guild-path="{{alliance.guildPath}}" class="jiuyou-alliance-row" bindtap="openGuild">
           <view class="jiuyou-rank">{{alliance.monthlyRank || '—'}}</view>
           <view class="jiuyou-alliance-main">
             <view class="jiuyou-alliance-name">{{alliance.name}}</view>

@@ -74,6 +74,14 @@ Page({
     wx.switchTab({ url: '/pages/rankings/rankings' })
   },
 
+  openGuild(event) {
+    const row = event.currentTarget.dataset.row || {}
+    const regionId = Number(row.regionId)
+    const unionId = String(row.unionId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
+    wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
+  },
+
   openBinding() {
     wx.navigateTo({ url: '/pages/binding/binding' })
   },

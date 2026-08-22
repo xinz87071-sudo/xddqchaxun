@@ -59,7 +59,7 @@
       <button class="button-secondary" bindtap="retry">刷新内容</button>
     </view>
     <view wx:elif="{{rows.length}}">
-      <view wx:for="{{rows}}" wx:key="rowKey" class="ranking-row">
+      <view wx:for="{{rows}}" wx:key="rowKey" data-row="{{item}}" class="ranking-row" bindtap="openDetail">
         <view class="ranking-row__rank {{item.rankClass}}">{{item.rankLabel}}</view>
         <view class="ranking-row__content">
           <view class="ranking-row__name-line"><text class="ranking-row__name {{item.nameClass}}">{{item.displayName}}</text><text wx:if="{{item.hasTag}}" class="ranking-row__tag" style="{{item.tagStyle}}">{{item.tagName}}</text></view>

@@ -12,6 +12,7 @@ function normalizeRegion(row) {
     ...row,
     alliances: (row.alliances || []).map((alliance) => ({
       ...alliance,
+      regionId: row.id,
       memberCountText: formatNumber(alliance.memberCount || 0),
       powerText: formatPower(alliance.totalPower),
     })),
@@ -365,6 +366,14 @@ Page({
       total: formatNumber(rows.length),
       ...buildFilterOptions(allRows, this.data.selectedAlliance),
     })
+  },
+
+  openGuild(event) {
+    const alliance = event.currentTarget.dataset.alliance || {}
+    const regionId = Number(alliance.regionId)
+    const unionId = String(alliance.unionId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
+    wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
   },
 
   goProfile() {

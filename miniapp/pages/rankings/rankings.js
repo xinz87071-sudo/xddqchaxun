@@ -212,6 +212,18 @@ Page({
     wx.switchTab({ url: '/pages/profile/index' })
   },
 
+  openDetail(event) {
+    const row = event.currentTarget.dataset.row || {}
+    const regionId = Number(row.regionId)
+    const unionId = String(row.unionId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
+    if (row.isMemberBoard && row.playerId) {
+      wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(row.playerId)}` })
+      return
+    }
+    wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
+  },
+
   toggleAllianceFilter() {
     if (!this.data.memberAccess) return
     this.setData({ allianceFilterOpen: !this.data.allianceFilterOpen, realmFilterOpen: false })

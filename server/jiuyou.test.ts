@@ -1175,7 +1175,7 @@ describe('jiuyou capture start guard', () => {
   })
 
   it('exposes premium public data and an accountId-only admin start path', () => {
-    expect(applicationSource).toContain("pathname === '/local-data/jiuyou'")
+    expect(applicationSource).toContain("resolvedLocalDataPath === '/local-data/jiuyou'")
     expect(applicationSource).toContain('if (!premiumAllowed)')
     expect(applicationSource).toContain('const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)')
     expect(applicationSource).toContain("url.searchParams.get('eventMonth')")

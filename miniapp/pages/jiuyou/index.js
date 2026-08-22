@@ -184,6 +184,11 @@ function firstAvailableHalf(rows, zone) {
   return match?.half || ''
 }
 
+function guildRouteFromPath(value) {
+  const match = String(value || '').match(/^\/guild\/cross\/(\d+)\/([^/?#]+)$/)
+  return match ? { regionId: Number(match[1]), unionId: match[2] } : null
+}
+
 Page({
   data: {
     loading: true,
@@ -366,6 +371,12 @@ Page({
     const settled = event.currentTarget.dataset.settled === true || event.currentTarget.dataset.settled === 'true'
     if ((view !== 'seed' && view !== 'settled') || (view === 'settled' && !settled) || view === this.data.resultView) return
     this.setData({ resultView: view }, () => this.applyFilterState())
+  },
+
+  openGuild(event) {
+    const target = guildRouteFromPath(event.currentTarget.dataset.guildPath)
+    if (!target || !Number.isInteger(target.regionId) || target.regionId < 1 || !target.unionId) return
+    wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(target.regionId)}&unionId=${encodeURIComponent(target.unionId)}` })
   },
 
   goProfile() {

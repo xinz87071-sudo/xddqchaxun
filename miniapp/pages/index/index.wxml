@@ -92,7 +92,7 @@
     <view class="top-card">
       <view wx:if="{{loading}}" class="loading">加载中…</view>
       <view wx:elif="{{ranking.length}}" class="ranking-preview">
-        <view wx:for="{{ranking}}" wx:key="key" class="ranking-preview__row">
+        <view wx:for="{{ranking}}" wx:key="key" data-row="{{item}}" class="ranking-preview__row" bindtap="openGuild">
           <view class="ranking-preview__rank {{index < 3 ? 'ranking-preview__rank--top' : ''}}">{{item.rankLabel}}</view>
           <view class="ranking-preview__main">
             <view class="ranking-preview__name">{{item.allianceName}}</view>
