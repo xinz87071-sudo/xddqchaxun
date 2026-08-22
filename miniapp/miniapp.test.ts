@@ -669,6 +669,7 @@ describe('miniapp project', () => {
   it('uses safe cross-detail aliases and public member identifiers in the mini detail pages', () => {
     const guild = read('pages/guild-detail/index.js')
     const guildView = read('pages/guild-detail/index.wxml')
+    const guildStyles = read('pages/guild-detail/index.wxss')
     const member = read('pages/member-detail/index.js')
     const memberView = read('pages/member-detail/index.wxml')
 
@@ -701,6 +702,15 @@ describe('miniapp project', () => {
     expect(guildView).toContain('成员排序')
     expect(guildView).toContain('visibleMembers')
     expect(guildView).toContain('更换评级账号')
+    expect(guild).toContain('drawGuildPowerXAxis')
+    expect(guild).toContain('drawGuildPowerYAxis')
+    expect(guild).toContain('formatPower(maxValue)')
+    expect(guildStyles).toContain('grid-template-columns: repeat(5, minmax(0, 1fr))')
+    expect(guildStyles).toContain('overflow-x: visible')
+    expect(guildView).toContain('class="member-table-scroll"')
+    expect(guildView).toContain('class="member-table__header"')
+    expect(guildView).not.toContain('member-row__attributes')
+    expect(guildStyles).toContain('.member-table { min-width: 1600rpx; }')
 
     expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')

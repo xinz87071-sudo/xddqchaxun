@@ -128,6 +128,34 @@ function validRouteId(value) {
   return /^[A-Za-z0-9._~-]{1,128}$/.test(String(value || ''))
 }
 
+function drawGuildPowerXAxis(context, points, left, bottom, width) {
+  const visibleStep = Math.max(1, Math.ceil((points.length - 1) / 5))
+  const labels = new Set([0, points.length - 1])
+  for (let index = visibleStep; index < points.length - 1; index += visibleStep) labels.add(index)
+  context.fillStyle = '#839498'
+  context.font = '10px sans-serif'
+  context.textAlign = 'center'
+  context.textBaseline = 'top'
+  for (const index of labels) {
+    const x = left + width * index / Math.max(1, points.length - 1)
+    context.fillText(points[index].label || '', x, bottom + 10)
+  }
+}
+
+function drawGuildPowerYAxis(context, left, top, width, height, minValue, maxValue) {
+  const tickCount = 4
+  context.fillStyle = '#839498'
+  context.font = '10px sans-serif'
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  for (let index = 0; index < tickCount; index += 1) {
+    const ratio = index / (tickCount - 1)
+    const y = top + height * ratio
+    const value = maxValue - (maxValue - minValue) * ratio
+    context.fillText(index === 0 ? formatPower(maxValue) : formatPower(value), left + width + 8, y)
+  }
+}
+
 function canvasDrawLine(selector, points, field, color, fillColor) {
   if (!Array.isArray(points) || points.length < 2 || !wx.createSelectorQuery) return
   wx.createSelectorQuery().select(selector).fields({ node: true, size: true }).exec((result) => {
@@ -140,13 +168,18 @@ function canvasDrawLine(selector, points, field, color, fillColor) {
     const context = canvas.getContext('2d')
     context.scale(dpr, dpr)
     const values = points.map((point) => numeric(point[field]))
-    const low = Math.min(...values)
-    const high = Math.max(...values)
+    const sourceLow = Math.min(...values)
+    const sourceHigh = Math.max(...values)
+    const padding = Math.max(Math.abs(sourceHigh) * 0.025, 1)
+    const low = sourceLow === sourceHigh ? Math.max(0, sourceLow - padding) : sourceLow - padding
+    const high = sourceLow === sourceHigh ? sourceHigh + padding : sourceHigh + padding
     const spread = Math.max(1, high - low)
     const left = 24
     const top = 18
-    const width = Math.max(1, target.width - 40)
-    const height = Math.max(1, target.height - 38)
+    const rightAxisWidth = 86
+    const width = Math.max(1, target.width - left - rightAxisWidth)
+    const height = Math.max(1, target.height - top - 46)
+    const bottom = top + height
     context.clearRect(0, 0, target.width, target.height)
     context.strokeStyle = '#d3dde0'
     context.lineWidth = 1
@@ -159,6 +192,8 @@ function canvasDrawLine(selector, points, field, color, fillColor) {
       context.stroke()
     }
     context.setLineDash([])
+    drawGuildPowerYAxis(context, left, top, width, height, low, high)
+    drawGuildPowerXAxis(context, points, left, bottom, width)
     context.beginPath()
     points.forEach((point, index) => {
       const x = left + width * index / Math.max(1, points.length - 1)
@@ -166,8 +201,8 @@ function canvasDrawLine(selector, points, field, color, fillColor) {
       if (index === 0) context.moveTo(x, y)
       else context.lineTo(x, y)
     })
-    context.lineTo(left + width, top + height)
-    context.lineTo(left, top + height)
+    context.lineTo(left + width, bottom)
+    context.lineTo(left, bottom)
     context.closePath()
     context.fillStyle = fillColor
     context.fill()

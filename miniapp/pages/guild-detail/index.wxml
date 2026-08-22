@@ -66,10 +66,7 @@
         </view>
         <view class="surface detail-chart-card">
           <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart"></canvas>
-          <view wx:if="{{!history.length}}" class="detail-chart-empty">暂无历史数据</view>
-          <view wx:else class="history-summary">
-            <view wx:for="{{history}}" wx:key="recorded_at" class="history-summary__item"><text>{{item.label}}</text><strong>{{item.powerText}}</strong></view>
-          </view>
+          <view wx:if="{{history.length === 0 || history.length === 1}}" class="detail-chart-empty">历史样本不足</view>
         </view>
       </view>
 
@@ -99,11 +96,20 @@
               <view class="member-sort__content"><text>成员排序</text><strong>{{memberSortLabel}}</strong><text class="member-sort__arrow">⌄</text></view>
             </picker>
           </view>
-          <button wx:for="{{visibleMembers}}" wx:key="id" data-member="{{item}}" class="member-row" bindtap="openMember">
-            <view class="member-row__main"><view class="member-row__identity"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}}</text></view><view wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</view><view class="member-row__power">{{item.powerText}}</view><text class="member-row__arrow">›</text></view>
-            <view class="member-row__attributes"><text wx:for="{{item.attributes}}" wx:key="label">{{item.label}} {{item.value}}</text></view>
-          </button>
-          <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
+          <scroll-view scroll-x enable-flex class="member-table-scroll">
+            <view class="member-table">
+              <view class="member-table__header">
+                <text class="member-table__cell member-table__cell--name">角色</text><text class="member-table__cell">评级</text><text class="member-table__cell">等级</text><text class="member-table__cell">战力</text><text class="member-table__cell">增伤</text><text class="member-table__cell">减伤</text><text class="member-table__cell">增减和</text><text class="member-table__cell">强灵</text><text class="member-table__cell">弱灵</text><text class="member-table__cell">强疗</text><text class="member-table__cell">弱疗</text>
+              </view>
+              <button wx:for="{{visibleMembers}}" wx:key="id" data-member="{{item}}" class="member-table__row" bindtap="openMember">
+                <view class="member-table__cell member-table__cell--name"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}}</text></view>
+                <view class="member-table__cell"><text wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</text><text wx:else>云游</text></view>
+                <text class="member-table__cell">{{item.levelText}}</text><text class="member-table__cell member-table__cell--power">{{item.powerText}}</text>
+                <text wx:for="{{item.attributes}}" wx:key="label" class="member-table__cell">{{item.value}}</text>
+              </button>
+              <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
+            </view>
+          </scroll-view>
         </view>
         <view wx:else class="surface member-list">
           <view wx:for="{{departed}}" wx:key="id" class="member-row member-row--departed">
