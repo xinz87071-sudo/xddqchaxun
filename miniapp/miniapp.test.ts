@@ -717,15 +717,24 @@ describe('miniapp project', () => {
     expect(guildView).not.toContain('detail-topbar')
     expect(guildView).not.toContain('detail-back')
     expect(guild).not.toContain('goBack()')
-    expect(guild).toContain('drawGuildPowerXAxis')
-    expect(guild).toContain('drawGuildPowerYAxis')
-    expect(guild).toContain('formatPower(maxValue)')
+    expect(guild).toContain('drawGuildPowerHistory')
+    expect(guild).toContain('drawMemberPowerDistribution')
+    expect(guild).toContain('drawMemberBonusDistribution')
+    expect(guild).toContain('buildComparisonAllianceOptions')
+    expect(guild).toContain('applyComparisonFilters')
+    expect(guild).toContain('comparePowerValues')
     expect(guildStyles).toContain('.history-range-tabs { display: flex;')
     expect(guildStyles).toContain('.history-range-tab { display: flex !important; flex: 1 1 0;')
     expect(guildStyles).toContain('.history-range-tab::after { border: 0; }')
     expect(guildView).toContain('class="member-table-scroll"')
     expect(guildView).toContain('class="member-table__header"')
     expect(guildView).not.toContain('member-row__attributes')
+    expect(guildView).toContain('成员战力分布')
+    expect(guildView).toContain('成员增减伤分布')
+    expect(guildView).toContain('memberPowerDistributionCanvas')
+    expect(guildView).toContain('memberBonusDistributionCanvas')
+    expect(guildView).toContain('按联盟筛选')
+    expect(guildView).toContain('comparisonAllianceOptions')
     expect(guildStyles).toContain('.member-table { width: 1644rpx; min-width: 1644rpx; }')
     expect(guildStyles).toContain('.member-table__header, .member-table__row { display: flex !important; flex-wrap: nowrap;')
     expect(guildStyles).toContain('.member-table__cell--attribute { flex: 0 0 140rpx; }')
@@ -791,6 +800,48 @@ describe('miniapp project', () => {
 
     instance.toggleMemberSort({ currentTarget: { dataset: { sortKey: 'role_level' } } })
     expect((instance.data.visibleMembers as Array<{ id: string }>).map((member) => member.id)).toEqual(['m-1', 'm-2', 'm-3'])
+  })
+
+  it('filters comparison guilds by alliance while preserving total-power order', () => {
+    const page = miniPage('pages/guild-detail/index.js', {
+      '../../services/api': {},
+      '../../services/auth': {},
+      '../../services/format': {
+        formatAttrPercent: (value: unknown) => String(value),
+        formatNumber: (value: unknown) => String(value),
+        formatPower: (value: unknown) => String(value),
+        formatTrillionPower: (value: unknown) => String(value),
+      },
+      '../../services/theme': {},
+      '../../services/share': {},
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        comparisonQuery: '',
+        comparisonAlliance: 'all',
+        comparisonCandidates: [
+          { unionId: 'c-1', name: '青盟低', totalPower: '900', searchText: '青盟低', allianceKey: '青\u001f#43b992' },
+          { unionId: 'c-2', name: '无盟最高', totalPower: '2000', searchText: '无盟最高', allianceKey: 'none' },
+          { unionId: 'c-3', name: '青盟高', totalPower: '1500', searchText: '青盟高', allianceKey: '青\u001f#43b992' },
+        ],
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      applyComparisonFilters: () => void
+      selectComparisonAlliance: (event: { currentTarget: { dataset: { alliance: string } } }) => void
+    }
+
+    instance.applyComparisonFilters()
+    expect((instance.data.comparisonVisible as Array<{ unionId: string }>).map((row) => row.unionId)).toEqual(['c-2', 'c-3', 'c-1'])
+
+    instance.selectComparisonAlliance({ currentTarget: { dataset: { alliance: '青\u001f#43b992' } } })
+    expect((instance.data.comparisonVisible as Array<{ unionId: string }>).map((row) => row.unionId)).toEqual(['c-3', 'c-1'])
   })
 
   it('opens guild and member details from every existing miniapp discovery list', () => {

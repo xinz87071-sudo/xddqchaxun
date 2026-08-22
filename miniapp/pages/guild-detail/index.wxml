@@ -67,10 +67,18 @@
       <view class="detail-section">
         <view class="detail-section__heading">
           <view class="detail-section__title">成员分布</view>
-          <button class="detail-outline-action" loading="{{comparisonLoading}}" bindtap="openComparison">与其他妖盟对比</button>
         </view>
-        <view class="surface detail-chart-card">
-          <canvas type="2d" id="memberDistributionCanvas" class="detail-line-chart"></canvas>
+        <button class="detail-outline-action comparison-trigger" loading="{{comparisonLoading}}" bindtap="openComparison">与其他妖盟对比</button>
+        <view class="surface detail-distribution-card">
+          <view class="detail-distribution-card__title">成员战力分布</view>
+          <canvas type="2d" id="memberPowerDistributionCanvas" class="detail-distribution-chart"></canvas>
+          <view wx:if="{{!members.length}}" class="detail-chart-empty">暂无成员战力数据</view>
+          <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
+        </view>
+        <view class="surface detail-distribution-card">
+          <view class="detail-distribution-card__title">成员增减伤分布</view>
+          <canvas type="2d" id="memberBonusDistributionCanvas" class="detail-distribution-chart"></canvas>
+          <view wx:if="{{!members.length}}" class="detail-chart-empty">暂无完整增减伤数据</view>
           <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
         </view>
       </view>
@@ -132,11 +140,19 @@
 
   <view wx:if="{{comparisonOpen}}" class="comparison-mask" bindtap="closeComparison">
     <view class="comparison-sheet" catchtap="noop">
-      <view class="comparison-sheet__heading"><strong>选择对比妖盟</strong><button class="comparison-sheet__close" bindtap="closeComparison">×</button></view>
+      <view class="comparison-sheet__heading"><view><strong>选择对比妖盟</strong><text>按当前总战力从高到低排列</text></view><button class="comparison-sheet__close" bindtap="closeComparison">×</button></view>
       <input class="comparison-search" value="{{comparisonQuery}}" placeholder="搜索妖盟、跨服或编号" bindinput="onComparisonInput" />
+      <view class="comparison-filter-label">按联盟筛选</view>
+      <view class="comparison-filter-options">
+        <button data-alliance="all" class="{{comparisonAllAllianceClass}}" bindtap="selectComparisonAlliance">全部</button>
+        <button data-alliance="none" class="{{comparisonNoneAllianceClass}}" bindtap="selectComparisonAlliance">无联盟</button>
+        <button wx:for="{{comparisonAllianceOptions}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectComparisonAlliance">{{item.name}}<text>{{item.summary}}</text></button>
+      </view>
+      <view wx:if="{{!comparisonLoading}}" class="comparison-summary">共 {{comparisonTotal}} 个可对比妖盟</view>
       <view wx:if="{{comparisonLoading}}" class="empty">加载中…</view>
-      <button wx:for="{{comparisonVisible}}" wx:key="unionId" data-candidate="{{item}}" class="comparison-row" bindtap="selectComparison"><view><strong>{{item.name}}</strong><text>{{item.regionName}}</text></view><text>{{item.powerText}}</text></button>
+      <button wx:for="{{comparisonVisible}}" wx:for-index="comparisonIndex" wx:key="unionId" data-candidate="{{item}}" class="comparison-row" bindtap="selectComparison"><text class="comparison-row__rank">#{{comparisonIndex + 1}}</text><view><strong>{{item.name}}</strong><text>{{item.regionName}}</text></view><text wx:if="{{item.allianceTag}}" style="{{item.tagStyle}}" class="comparison-row__tag">{{item.allianceTag.name}}</text><text class="comparison-row__power">{{item.powerText}}</text></button>
       <view wx:if="{{!comparisonLoading && !comparisonVisible.length}}" class="empty">暂无可对比妖盟</view>
+      <button wx:if="{{comparisonVisible.length < comparisonTotal}}" class="comparison-load-more" bindtap="showMoreComparisons">显示更多（剩余 {{comparisonTotal - comparisonVisible.length}}）</button>
     </view>
   </view>
   <view wx:if="{{ratingDialogOpen}}" class="comparison-mask" bindtap="closeRatingAccount">
