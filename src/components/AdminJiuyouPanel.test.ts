@@ -64,6 +64,7 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('整战区（上下半区）')
     expect(source).toContain('九幽决赛（不分半区）')
     expect(source).toContain('<option value="final">九幽决赛</option>')
+    expect(source).toContain('（九幽决赛不分半区）')
     expect(source).toContain('captureCount')
     expect(source).toContain('发布本周分组')
     expect(source).toContain('撤回发布')

@@ -845,7 +845,11 @@ export function AdminJiuyouPanel() {
 
               <p className="jiuyou-detection-note">
                 自动识别：第 {capture.detectedZone} 战区 · {halfLabel(capture.detectedHalf)}
-                {capture.detectedZone !== capture.zone || capture.detectedHalf !== capture.half ? '（当前已手动调整）' : '（与当前划分一致）'}
+                {capture.half === 'final'
+                  ? '（九幽决赛不分半区）'
+                  : capture.detectedZone !== capture.zone || capture.detectedHalf !== capture.half
+                    ? '（当前已手动调整）'
+                    : '（与当前划分一致）'}
               </p>
 
               <div className="jiuyou-group-toolbar">
