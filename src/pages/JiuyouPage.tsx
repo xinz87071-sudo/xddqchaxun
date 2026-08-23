@@ -1298,22 +1298,22 @@ export function JiuyouPage() {
               onChange={(value) => setZone(Number(value))}
             />
             {pageView === 'weekly' && !isFinalScope && (
-              <>
-                <SidebarSelect
-                  label="半区"
-                  value={half}
-                  options={halfOptions}
-                  placeholder="暂无半区"
-                  onChange={(value) => setHalf(value as JiuyouHalf)}
-                />
-                <SidebarSelect
-                  label="分组"
-                  value={selectedGroupLabel}
-                  options={groupOptions}
-                  placeholder="暂无分组"
-                  onChange={setGroupLabel}
-                />
-              </>
+              <SidebarSelect
+                label="半区"
+                value={half}
+                options={halfOptions}
+                placeholder="暂无半区"
+                onChange={(value) => setHalf(value as JiuyouHalf)}
+              />
+            )}
+            {pageView === 'weekly' && (
+              <SidebarSelect
+                label="分组"
+                value={selectedGroupLabel}
+                options={groupOptions}
+                placeholder="暂无分组"
+                onChange={setGroupLabel}
+              />
             )}
             {pageView === 'monthly' && (
               <SidebarSelect
