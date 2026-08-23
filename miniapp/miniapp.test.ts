@@ -761,6 +761,7 @@ describe('miniapp project', () => {
     expect(guildStyles).toContain('.member-table__cell--attribute { flex: 0 0 140rpx; }')
     expect(guildStyles).toContain('.comparison-filter-trigger { display: flex; flex: 0 0 100%;')
     expect(guildStyles).toContain('.comparison-filter-panel { max-height: 580rpx;')
+    expect(guildStyles).toContain('.comparison-trigger { display: flex !important; flex: 0 0 100% !important; align-self: stretch; width: 100% !important; min-width: 100%;')
     expect(guildStyles).toContain('.comparison-list { overflow: hidden; padding: 0 24rpx; }')
     expect(guildStyles).toContain('.comparison-row { display: grid; grid-template-columns: 42rpx minmax(0, 1fr) 80rpx 190rpx;')
     expect(guildStyles).toContain('.comparison-sheet__close { position: absolute; top: 0; right: 0;')

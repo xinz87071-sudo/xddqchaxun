@@ -42,7 +42,7 @@
 .chart-tooltip__title { color: var(--fg); font-size: 25rpx; font-weight: 750; }
 .detail-chart-empty { position: absolute; inset: 18rpx; display: flex; align-items: center; justify-content: center; color: var(--fg-tertiary); font-size: 25rpx; }
 .detail-outline-action { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; min-height: 58rpx; margin: 0; padding: 0 18rpx; border: 1rpx solid var(--border-strong); border-radius: 12rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 24rpx; line-height: 1.2; }
-.comparison-trigger { width: 100%; margin-bottom: 16rpx; }
+.comparison-trigger { display: flex !important; flex: 0 0 100% !important; align-self: stretch; width: 100% !important; min-width: 100%; max-width: none !important; box-sizing: border-box; margin: 0 0 16rpx; }
 .detail-distribution-card { position: relative; padding: 18rpx; }
 .detail-distribution-card + .detail-distribution-card { margin-top: 18rpx; }
 .detail-distribution-card__title { margin: 0 0 10rpx; color: var(--fg); font-size: 27rpx; font-weight: 700; }
