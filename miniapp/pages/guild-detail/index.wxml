@@ -59,7 +59,7 @@
           </view>
         </view>
         <view class="surface detail-chart-card">
-          <block wx:if="{{!comparisonOpen}}">
+          <block wx:if="{{!comparisonOpen && !ratingDialogOpen}}">
             <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart" data-chart="history" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
             <view wx:if="{{chartDetail && chartDetail.chart === 'history'}}" class="chart-tooltip" style="{{chartDetail.style}}">
               <text class="chart-tooltip__title">{{chartDetail.title}}</text>
@@ -78,7 +78,7 @@
         <button class="detail-outline-action comparison-trigger" loading="{{comparisonLoading}}" bindtap="openComparison">与其他妖盟对比</button>
         <view class="surface detail-distribution-card">
           <view class="detail-distribution-card__title">成员战力分布</view>
-          <block wx:if="{{!comparisonOpen}}">
+          <block wx:if="{{!comparisonOpen && !ratingDialogOpen}}">
             <canvas type="2d" id="memberPowerDistributionCanvas" class="detail-distribution-chart" data-chart="power" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
             <view wx:if="{{chartDetail && chartDetail.chart === 'power'}}" class="chart-tooltip" style="{{chartDetail.style}}">
               <text class="chart-tooltip__title">{{chartDetail.name}}</text>
@@ -93,7 +93,7 @@
         </view>
         <view class="surface detail-distribution-card">
           <view class="detail-distribution-card__title">成员增减伤分布</view>
-          <block wx:if="{{!comparisonOpen}}">
+          <block wx:if="{{!comparisonOpen && !ratingDialogOpen}}">
             <canvas type="2d" id="memberBonusDistributionCanvas" class="detail-distribution-chart" data-chart="bonus" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
             <view wx:if="{{chartDetail && chartDetail.chart === 'bonus'}}" class="chart-tooltip" style="{{chartDetail.style}}">
               <text class="chart-tooltip__title">{{chartDetail.name}}</text>
@@ -195,7 +195,7 @@
   <view wx:if="{{ratingDialogOpen}}" class="comparison-mask" bindtap="closeRatingAccount">
     <view class="rating-sheet" catchtap="noop">
       <view class="comparison-sheet__heading"><strong>配置评级账号</strong><button class="comparison-sheet__close" bindtap="closeRatingAccount">×</button></view>
-      <view class="rating-sheet__help">仅在评级数据缺失或不完整时提交。账号加入当前跨服账号池后由管理员审核，不会在小程序再次显示。</view>
+      <view class="rating-sheet__help">提交后将进入审核。审核通过后会用于补充当前妖盟的评级数据，账号不会在网页或小程序公开显示。审核进度和评级结果会在成员页面更新。</view>
       <input class="comparison-search" value="{{ratingAccount}}" placeholder="游戏账号" bindinput="onRatingAccountInput" />
       <input class="comparison-search" password value="{{ratingPassword}}" placeholder="游戏密码" bindinput="onRatingPasswordInput" />
       <button class="button-primary" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="submitRatingAccount">提交审核</button>

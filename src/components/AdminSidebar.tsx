@@ -23,7 +23,7 @@ const items = [
   { id: 'admin-memberships', label: '会员管理', detail: '妖盟会员续费', icon: Crown },
   { id: 'admin-alliance-tags', label: '联盟标签', detail: '联盟归属维护', icon: Tags },
   { id: 'admin-alliances', label: '妖盟管理', detail: '采集清单维护', icon: Waypoints },
-  { id: 'admin-cross-accounts', label: '跨服账号池', detail: '采集账号配置', icon: KeyRound },
+  { id: 'admin-cross-accounts', label: '跨服采集账号', detail: '采集账号配置', icon: KeyRound },
   { id: 'admin-daily-updates', label: '更新概览', detail: '今日数据进度', icon: RefreshCw },
   { id: 'admin-collection', label: '采集任务', detail: '全量与评级更新', icon: DatabaseZap },
   { id: 'admin-jiuyou', label: '九幽管理', detail: '分组采集与审核', icon: Swords },

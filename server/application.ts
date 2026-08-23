@@ -1750,11 +1750,11 @@ async function saveJiuyouCredential(input: {
   const privateRows = await readPrivateAccountRows()
   const accountMatches = privateRows.filter((row) => cleanText(row.account) === input.account)
   if (accountMatches.length > 1) {
-    throw new Error('私密账号池中存在重复账号配置，请先清理后重试')
+    throw new Error('私密账号配置中存在重复账号，请先清理后重试')
   }
   const matched = accountMatches[0]
   if (!matched) {
-    throw new Error('该账号尚未录入私密账号池，请先在“妖盟与账号”中保存')
+    throw new Error('该账号尚未录入私密账号配置，请先在“妖盟与账号”中保存')
   }
 
   const playerIdText = cleanText(matched.player_id)
@@ -1764,7 +1764,7 @@ async function saveJiuyouCredential(input: {
   const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
   if (!Number.isSafeInteger(regionId) || regionId <= 0) {
-    throw new Error('私密账号池中的账号缺少跨服归属')
+    throw new Error('私密账号配置中的账号缺少跨服归属')
   }
   const region = regions.find((item) => item.id === regionId) || inferredRegion
   const regionStart = cleanNumber(region?.bid)
@@ -1776,7 +1776,7 @@ async function saveJiuyouCredential(input: {
     regionEnd,
   })
   if (!serverRange) {
-    throw new Error('私密账号池中的账号缺少可用服段或角色记录')
+    throw new Error('私密账号配置中的账号缺少可用服段或角色记录')
   }
   return saveCrossRegionCredential({
     accountId: cleanText(matched.account_id) || undefined,
@@ -1802,7 +1802,7 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   const privateRows = await readPrivateAccountRows()
   const matches = privateRows.filter((row) => cleanText(row.account_id) === accountId)
   if (matches.length > 1) {
-    throw new Error('私密账号池中存在重复账号配置，请先清理后重试')
+    throw new Error('私密账号配置中存在重复账号，请先清理后重试')
   }
   const matched = matches[0]
   if (!matched) {
@@ -2563,7 +2563,7 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
     body: {
       ok: true,
       status: 'pending_review',
-      message: '评级账号已加入当前跨服账号池，等待管理员审核',
+      message: '评级账号已提交审核，等待管理员处理',
       account: sanitizeCrossAccount(account),
       rows: rows.map(sanitizeCrossAccount),
     },

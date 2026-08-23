@@ -310,7 +310,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     try {
       const result = await deleteCrossAccount(account.id)
       setAccounts(result.rows)
-      setMessage('账号已从运行账号池和私密账号表移除')
+      setMessage('账号已从采集账号配置中移除')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '移除账号失败')
     } finally {
@@ -349,7 +349,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     <section className="section admin-resource-management">
       <div className="toolbar admin-resource-management__heading">
         <div>
-          <h2>{view === 'alliances' ? '妖盟管理' : '跨服账号池管理'}</h2>
+          <h2>{view === 'alliances' ? '妖盟管理' : '跨服采集账号管理'}</h2>
           <p className="hint">{view === 'alliances'
             ? `采集中 ${summary.active} 个，已停用 ${summary.excluded} 个。`
             : `已配置 ${accounts.length} 个跨服采集账号。`}</p>
@@ -427,7 +427,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       </div>}
 
       {view === 'accounts' && <div className="admin-resource-pane">
-          <h3>跨服账号池</h3>
+          <h3>跨服采集账号</h3>
           <div className="admin-account-mode" role="group" aria-label="账号导入方式">
             <button type="button" className={accountImportMode === 'catalog' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'catalog'} onClick={() => setAccountImportMode('catalog')}>选择已有跨服</button>
             <button type="button" className={accountImportMode === 'manual' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'manual'} onClick={() => setAccountImportMode('manual')}>手动录入</button>
@@ -465,7 +465,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
             <button className="btn admin-account-submit" type="submit" disabled={busyKey === 'add-account'}>{busyKey === 'add-account' ? '导入中…' : '导入账号'}</button>
           </form>
 
-          <div className="admin-list-filter admin-account-pool-filter" role="search" aria-label="跨服账号池筛选">
+          <div className="admin-list-filter admin-account-pool-filter" role="search" aria-label="跨服采集账号筛选">
             <input
               type="search"
               value={accountPoolQuery}

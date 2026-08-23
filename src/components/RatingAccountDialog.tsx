@@ -75,12 +75,12 @@ export function RatingAccountDialog({
           <section className="rating-dialog-help" aria-labelledby="rating-dialog-help-title">
             <h3 id="rating-dialog-help-title">什么时候需要配置？</h3>
             <p>
-              仅当未获取到评级数据，或评级数据不完整时需要提交配置。账号使用同一跨服内任意小号即可，
+              仅当未获取到评级数据，或评级数据不完整时需要提交配置。账号使用同一数据范围内可登录的游戏小号即可，
               不要求是本盟成员；提交后等待管理员审核，当前评级显示正常时可以不配置。
             </p>
           </section>
           <p className="rating-dialog-security">
-            提交后会加入当前跨服账号池，仅用于审核与评级更新，网页不会再次显示。审核进度和评级结果会在
+            提交后将进入审核。审核通过后会用于补充评级数据，账号不会在网页或小程序公开显示。审核进度和评级结果会在
             <strong>{regionId} · {regionName}</strong> 的成员页面更新。
           </p>
           <label>

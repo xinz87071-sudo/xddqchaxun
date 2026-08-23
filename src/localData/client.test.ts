@@ -373,7 +373,7 @@ describe('local data client', () => {
         return new Response(JSON.stringify({
           ok: true,
           status: 'pending_review',
-          message: '评级账号已加入当前跨服账号池，等待管理员审核',
+          message: '评级账号已提交审核，等待管理员处理',
           account: { id: 'rating-408', hasToken: false },
         }), {
           status: 201,

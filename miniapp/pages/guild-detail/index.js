@@ -670,12 +670,12 @@ Page({
 
   openRatingAccount() {
     if (!this.data.canConfigureRatingAccount) return
-    this.setData({ ratingDialogOpen: true, ratingAccount: '', ratingPassword: '' })
+    this.setData({ ratingDialogOpen: true, ratingAccount: '', ratingPassword: '', chartDetail: null })
   },
 
   closeRatingAccount() {
     if (this.data.ratingSubmitting) return
-    this.setData({ ratingDialogOpen: false, ratingAccount: '', ratingPassword: '' })
+    this.setData({ ratingDialogOpen: false, ratingAccount: '', ratingPassword: '', chartDetail: null }, () => this.drawCharts())
   },
 
   onRatingAccountInput(event) {
@@ -693,7 +693,7 @@ Page({
     this.setData({ ratingSubmitting: true })
     try {
       const result = await api.post(`/api/mini/data/cross/${this._regionId}/union/${this._unionId}/rating-account`, { account, password })
-      this.setData({ ratingDialogOpen: false, ratingAccount: '', ratingPassword: '', ratingSubmitting: false })
+      this.setData({ ratingDialogOpen: false, ratingAccount: '', ratingPassword: '', ratingSubmitting: false, chartDetail: null }, () => this.drawCharts())
       wx.showToast({ title: result.message || '已提交审核', icon: 'none' })
       this.load()
     } catch {
