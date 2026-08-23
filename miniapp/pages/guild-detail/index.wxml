@@ -59,12 +59,14 @@
           </view>
         </view>
         <view class="surface detail-chart-card">
-          <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart" data-chart="history" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
-          <view wx:if="{{chartDetail && chartDetail.chart === 'history'}}" class="chart-tooltip" style="{{chartDetail.style}}">
-            <text class="chart-tooltip__title">{{chartDetail.title}}</text>
-            <text>{{chartDetail.primaryLabel}}：{{chartDetail.primaryValue}}</text>
-            <text>{{chartDetail.secondaryLabel}}：{{chartDetail.secondaryValue}}</text>
-          </view>
+          <block wx:if="{{!comparisonOpen}}">
+            <canvas type="2d" id="guildHistoryCanvas" class="detail-line-chart" data-chart="history" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
+            <view wx:if="{{chartDetail && chartDetail.chart === 'history'}}" class="chart-tooltip" style="{{chartDetail.style}}">
+              <text class="chart-tooltip__title">{{chartDetail.title}}</text>
+              <text>{{chartDetail.primaryLabel}}：{{chartDetail.primaryValue}}</text>
+              <text>{{chartDetail.secondaryLabel}}：{{chartDetail.secondaryValue}}</text>
+            </view>
+          </block>
           <view wx:if="{{history.length === 0 || history.length === 1}}" class="detail-chart-empty">历史样本不足</view>
         </view>
       </view>
@@ -76,28 +78,32 @@
         <button class="detail-outline-action comparison-trigger" loading="{{comparisonLoading}}" bindtap="openComparison">与其他妖盟对比</button>
         <view class="surface detail-distribution-card">
           <view class="detail-distribution-card__title">成员战力分布</view>
-          <canvas type="2d" id="memberPowerDistributionCanvas" class="detail-distribution-chart" data-chart="power" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
-          <view wx:if="{{chartDetail && chartDetail.chart === 'power'}}" class="chart-tooltip" style="{{chartDetail.style}}">
-            <text class="chart-tooltip__title">{{chartDetail.name}}</text>
-            <text>{{chartDetail.guildName}}</text>
-            <text wx:if="{{chartDetail.showRank}}">排名 #{{chartDetail.rank}}</text>
-            <text>战力：{{chartDetail.powerText}}</text>
-            <text>等级 {{chartDetail.levelText}} · {{chartDetail.rateText}}</text>
-          </view>
+          <block wx:if="{{!comparisonOpen}}">
+            <canvas type="2d" id="memberPowerDistributionCanvas" class="detail-distribution-chart" data-chart="power" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
+            <view wx:if="{{chartDetail && chartDetail.chart === 'power'}}" class="chart-tooltip" style="{{chartDetail.style}}">
+              <text class="chart-tooltip__title">{{chartDetail.name}}</text>
+              <text>{{chartDetail.guildName}}</text>
+              <text wx:if="{{chartDetail.showRank}}">排名 #{{chartDetail.rank}}</text>
+              <text>战力：{{chartDetail.powerText}}</text>
+              <text>等级 {{chartDetail.levelText}} · {{chartDetail.rateText}}</text>
+            </view>
+          </block>
           <view wx:if="{{!members.length}}" class="detail-chart-empty">暂无成员战力数据</view>
           <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
         </view>
         <view class="surface detail-distribution-card">
           <view class="detail-distribution-card__title">成员增减伤分布</view>
-          <canvas type="2d" id="memberBonusDistributionCanvas" class="detail-distribution-chart" data-chart="bonus" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
-          <view wx:if="{{chartDetail && chartDetail.chart === 'bonus'}}" class="chart-tooltip" style="{{chartDetail.style}}">
-            <text class="chart-tooltip__title">{{chartDetail.name}}</text>
-            <text>{{chartDetail.guildName}}</text>
-            <text>战力：{{chartDetail.powerText}}</text>
-            <text>等级 {{chartDetail.levelText}} · {{chartDetail.rateText}}</text>
-            <text>增伤：{{chartDetail.damageBuffText}}</text>
-            <text>减伤：{{chartDetail.damageReductionText}}</text>
-          </view>
+          <block wx:if="{{!comparisonOpen}}">
+            <canvas type="2d" id="memberBonusDistributionCanvas" class="detail-distribution-chart" data-chart="bonus" bindtouchstart="onChartTouch" bindtouchmove="onChartTouch" bindtouchend="onChartTouch"></canvas>
+            <view wx:if="{{chartDetail && chartDetail.chart === 'bonus'}}" class="chart-tooltip" style="{{chartDetail.style}}">
+              <text class="chart-tooltip__title">{{chartDetail.name}}</text>
+              <text>{{chartDetail.guildName}}</text>
+              <text>战力：{{chartDetail.powerText}}</text>
+              <text>等级 {{chartDetail.levelText}} · {{chartDetail.rateText}}</text>
+              <text>增伤：{{chartDetail.damageBuffText}}</text>
+              <text>减伤：{{chartDetail.damageReductionText}}</text>
+            </view>
+          </block>
           <view wx:if="{{!members.length}}" class="detail-chart-empty">暂无完整增减伤数据</view>
           <view class="distribution-legend"><text><i class="distribution-legend__dot"></i>{{guild.name}}</text><text wx:if="{{comparison}}"><i class="distribution-legend__dot distribution-legend__dot--compare"></i>{{comparison.guild.name}}</text></view>
         </view>
@@ -162,15 +168,25 @@
     <view class="comparison-sheet" catchtap="noop">
       <view class="comparison-sheet__heading"><view><strong>选择对比妖盟</strong><text>按当前总战力从高到低排列</text></view><button class="comparison-sheet__close" bindtap="closeComparison">×</button></view>
       <input class="comparison-search" value="{{comparisonQuery}}" placeholder="搜索妖盟、跨服或编号" bindinput="onComparisonInput" />
-      <view class="comparison-filter-label">按联盟筛选</view>
-      <view class="comparison-filter-options">
-        <button data-alliance="all" class="{{comparisonAllAllianceClass}}" bindtap="selectComparisonAlliance">全部</button>
-        <button data-alliance="none" class="{{comparisonNoneAllianceClass}}" bindtap="selectComparisonAlliance">无联盟</button>
-        <button wx:for="{{comparisonAllianceOptions}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectComparisonAlliance">{{item.name}}<text>{{item.summary}}</text></button>
+      <view class="comparison-filter-block">
+        <button class="comparison-filter-trigger" bindtap="toggleComparisonAllianceFilter"><text>按联盟筛选</text><text class="comparison-filter-trigger__value">{{comparisonAllianceLabel}}</text><view class="comparison-filter-trigger__arrow">⌄</view></button>
+        <view wx:if="{{comparisonAllianceFilterOpen}}" class="surface comparison-filter-panel">
+          <view class="comparison-filter-options">
+            <button data-alliance="all" class="{{comparisonAllAllianceClass}}" bindtap="selectComparisonAlliance">全部</button>
+            <button data-alliance="none" class="{{comparisonNoneAllianceClass}}" bindtap="selectComparisonAlliance">无联盟</button>
+            <button wx:for="{{comparisonAllianceOptions}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectComparisonAlliance">{{item.name}}<text class="comparison-filter-option__summary">{{item.summary}}</text></button>
+          </view>
+        </view>
       </view>
       <view wx:if="{{!comparisonLoading}}" class="comparison-summary">共 {{comparisonTotal}} 个可对比妖盟</view>
       <view wx:if="{{comparisonLoading}}" class="empty">加载中…</view>
-      <button wx:for="{{comparisonVisible}}" wx:for-index="comparisonIndex" wx:key="unionId" data-candidate="{{item}}" class="comparison-row" bindtap="selectComparison"><text class="comparison-row__rank">#{{comparisonIndex + 1}}</text><view><strong>{{item.name}}</strong><text>{{item.regionName}}</text></view><text wx:if="{{item.allianceTag}}" style="{{item.tagStyle}}" class="comparison-row__tag">{{item.allianceTag.name}}</text><text class="comparison-row__power">{{item.powerText}}</text></button>
+      <view class="comparison-list">
+        <button wx:for="{{comparisonVisible}}" wx:key="unionId" data-candidate="{{item}}" class="comparison-row" bindtap="selectComparison">
+          <text class="comparison-row__rank {{item.rankClass}}">{{item.rankLabel}}</text>
+          <view class="comparison-row__content"><view class="comparison-row__name-line"><text class="comparison-row__name">{{item.name}}</text><text wx:if="{{item.allianceTag}}" style="{{item.tagStyle}}" class="comparison-row__tag">{{item.allianceTag.name}}</text></view><text class="comparison-row__subline">{{item.subline}}</text></view>
+          <text class="comparison-row__power">{{item.powerText}}</text>
+        </button>
+      </view>
       <view wx:if="{{!comparisonLoading && !comparisonVisible.length}}" class="empty">暂无可对比妖盟</view>
       <button wx:if="{{comparisonVisible.length < comparisonTotal}}" class="comparison-load-more" bindtap="showMoreComparisons">显示更多（剩余 {{comparisonTotal - comparisonVisible.length}}）</button>
     </view>

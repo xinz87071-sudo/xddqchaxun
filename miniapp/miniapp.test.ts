@@ -723,6 +723,9 @@ describe('miniapp project', () => {
     expect(guild).toContain('buildComparisonAllianceOptions')
     expect(guild).toContain('applyComparisonFilters')
     expect(guild).toContain('comparePowerValues')
+    expect(guild).toContain('toggleComparisonAllianceFilter')
+    expect(guild).toContain('comparisonAllianceFilterOpen')
+    expect(guild).toContain('comparisonAllianceLabel')
     expect(guild).toContain('onChartTouch')
     expect(guild).toContain('chartDetail')
     expect(guild).toContain('_chartHitTargets')
@@ -744,9 +747,18 @@ describe('miniapp project', () => {
     expect(guildView).toContain('chart-tooltip')
     expect(guildView).toContain('按联盟筛选')
     expect(guildView).toContain('comparisonAllianceOptions')
+    expect(guildView).toContain('comparison-filter-trigger')
+    expect(guildView).toContain('comparison-filter-panel')
+    expect(guildView).toContain('comparison-row__content')
+    expect(guildView).toContain('comparison-row__name-line')
+    expect(guildView).toContain('comparison-row__subline')
+    expect(guildView).toContain('wx:if="{{!comparisonOpen}}"')
     expect(guildStyles).toContain('.member-table { width: 1644rpx; min-width: 1644rpx; }')
     expect(guildStyles).toContain('.member-table__header, .member-table__row { display: flex !important; flex-wrap: nowrap;')
     expect(guildStyles).toContain('.member-table__cell--attribute { flex: 0 0 140rpx; }')
+    expect(guildStyles).toContain('.comparison-filter-trigger { display: flex; flex: 0 0 100%;')
+    expect(guildStyles).toContain('.comparison-filter-panel { max-height: 580rpx;')
+    expect(guildStyles).toContain('.comparison-row { display: grid; grid-template-columns: 42rpx minmax(0, 1fr) max-content;')
 
     expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
@@ -848,9 +860,14 @@ describe('miniapp project', () => {
 
     instance.applyComparisonFilters()
     expect((instance.data.comparisonVisible as Array<{ unionId: string }>).map((row) => row.unionId)).toEqual(['c-2', 'c-3', 'c-1'])
+    expect((instance.data.comparisonVisible as Array<{ rankLabel: number; subline: string }>)[0]).toMatchObject({
+      rankLabel: 1,
+      subline: '— · 0 人',
+    })
 
     instance.selectComparisonAlliance({ currentTarget: { dataset: { alliance: '青\u001f#43b992' } } })
     expect((instance.data.comparisonVisible as Array<{ unionId: string }>).map((row) => row.unionId)).toEqual(['c-3', 'c-1'])
+    expect(instance.data.comparisonAllianceFilterOpen).toBe(false)
   })
 
   it('selects the nearest guild chart point and exposes its database-backed details', () => {

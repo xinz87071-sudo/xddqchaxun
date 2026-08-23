@@ -57,6 +57,12 @@ function allianceTagStyle(tag) {
   return `--tag-color:${color};border-color:${color};background-color:${color}1c;`
 }
 
+function comparisonAllianceLabel(rows, selectedAlliance) {
+  if (selectedAlliance === ALL_COMPARISON_ALLIANCES) return '全部'
+  if (selectedAlliance === NO_COMPARISON_ALLIANCE) return '无联盟'
+  return (rows || []).find((row) => row.allianceKey === selectedAlliance)?.allianceTag?.name || '全部'
+}
+
 function buildComparisonAllianceOptions(rows, selectedAlliance) {
   const options = new Map()
   for (const row of rows || []) {
@@ -73,13 +79,15 @@ function buildComparisonAllianceOptions(rows, selectedAlliance) {
     })
   }
   const sorted = [...options.values()].sort((left, right) => left.minSid - right.minSid || left.name.localeCompare(right.name, 'zh-CN'))
+  const optionCount = sorted.length + 2
   return {
-    comparisonAllianceOptions: sorted.map((option) => ({
+    comparisonAllianceOptions: sorted.map((option, index) => ({
       ...option,
       tagStyle: allianceTagStyle(option),
-      summary: `${option.minSid}-${option.maxSid}山头`,
-      optionClass: `comparison-filter-option${selectedAlliance === option.key ? ' comparison-filter-option--active' : ''}`,
+      summary: `${option.minSid}-${option.maxSid}山头 · ${option.count}盟`,
+      optionClass: `comparison-filter-option${selectedAlliance === option.key ? ' comparison-filter-option--active' : ''}${optionCount % 2 === 1 && index === sorted.length - 1 ? ' comparison-filter-option--wide' : ''}`,
     })),
+    comparisonAllianceLabel: comparisonAllianceLabel(rows, selectedAlliance),
     comparisonAllAllianceClass: `comparison-filter-option${selectedAlliance === ALL_COMPARISON_ALLIANCES ? ' comparison-filter-option--active' : ''}`,
     comparisonNoneAllianceClass: `comparison-filter-option${selectedAlliance === NO_COMPARISON_ALLIANCE ? ' comparison-filter-option--active' : ''}`,
   }
@@ -515,6 +523,8 @@ Page({
     comparisonLoading: false,
     comparisonQuery: '',
     comparisonAlliance: ALL_COMPARISON_ALLIANCES,
+    comparisonAllianceLabel: '全部',
+    comparisonAllianceFilterOpen: false,
     comparisonAllianceOptions: [],
     comparisonAllAllianceClass: 'comparison-filter-option comparison-filter-option--active',
     comparisonNoneAllianceClass: 'comparison-filter-option',
@@ -699,6 +709,8 @@ Page({
       comparisonLoading: true,
       comparisonQuery: '',
       comparisonAlliance: ALL_COMPARISON_ALLIANCES,
+      comparisonAllianceLabel: '全部',
+      comparisonAllianceFilterOpen: false,
       comparisonCandidates: [],
       comparisonVisible: [],
       comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT,
@@ -717,6 +729,7 @@ Page({
           name: alliance.name,
           totalPower: String(alliance.totalPower || '0'),
           powerText: formatPower(alliance.totalPower),
+          memberCount: Number(alliance.memberCount || 0),
           allianceTag: alliance.allianceTag || null,
           allianceKey: allianceTagKey(alliance.allianceTag),
           tagStyle: allianceTagStyle(alliance.allianceTag),
@@ -734,7 +747,11 @@ Page({
   },
 
   closeComparison() {
-    this.setData({ comparisonOpen: false })
+    this.setData({ comparisonOpen: false, comparisonAllianceFilterOpen: false, chartDetail: null }, () => this.drawCharts())
+  },
+
+  toggleComparisonAllianceFilter() {
+    this.setData({ comparisonAllianceFilterOpen: !this.data.comparisonAllianceFilterOpen })
   },
 
   onComparisonInput(event) {
@@ -749,6 +766,7 @@ Page({
     if (!validAlliance) return
     this.setData({
       comparisonAlliance,
+      comparisonAllianceFilterOpen: false,
       comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT,
       ...buildComparisonAllianceOptions(this.data.comparisonCandidates, comparisonAlliance),
     }, () => this.applyComparisonFilters())
@@ -766,8 +784,14 @@ Page({
       })
       .sort((left, right) => -comparePowerValues(left.totalPower, right.totalPower) || String(left.name || '').localeCompare(String(right.name || ''), 'zh-CN'))
     const comparisonVisibleLimit = Math.max(COMPARISON_VISIBLE_LIMIT, Number(this.data.comparisonVisibleLimit) || COMPARISON_VISIBLE_LIMIT)
+    const comparisonVisible = rows.slice(0, comparisonVisibleLimit).map((row, index) => ({
+      ...row,
+      rankLabel: index + 1,
+      rankClass: index < 3 ? 'comparison-row__rank--top' : '',
+      subline: `${row.regionName || '—'} · ${formatNumber(row.memberCount || 0)} 人`,
+    }))
     this.setData({
-      comparisonVisible: rows.slice(0, comparisonVisibleLimit),
+      comparisonVisible,
       comparisonTotal: rows.length,
       comparisonVisibleLimit,
     })
@@ -780,13 +804,13 @@ Page({
   async selectComparison(event) {
     const candidate = event.currentTarget.dataset.candidate || {}
     if (!Number.isInteger(Number(candidate.regionId)) || !validRouteId(candidate.unionId)) return
-    this.setData({ comparisonOpen: false, comparisonLoading: true })
+    this.setData({ comparisonOpen: false, comparisonAllianceFilterOpen: false, comparisonLoading: true, chartDetail: null }, () => this.drawCharts())
     try {
       const result = await api.get(`/api/mini/data/cross/${candidate.regionId}/union/${candidate.unionId}`)
       const comparison = normalizeGuildPayload(result)
       this.setData({ comparison, comparisonLoading: false }, () => this.drawCharts())
     } catch {
-      this.setData({ comparisonLoading: false })
+      this.setData({ comparisonLoading: false }, () => this.drawCharts())
       wx.showToast({ title: '对比妖盟暂不可用', icon: 'none' })
     }
   },
