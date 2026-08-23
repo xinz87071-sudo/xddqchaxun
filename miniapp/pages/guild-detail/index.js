@@ -183,8 +183,6 @@ function normalizeGuildPayload(payload) {
     ownGuild,
     ratingConfigured: payload?.meta?.ratingConfigured === true,
     canConfigureRatingAccount: payload?.access?.canConfigureRatingAccount === true,
-    canExportMembers: payload?.access?.canExportMembers === true,
-    exportOptions: payload?.access?.exportOptions || [],
     history: normalizeHistory(payload?.history || []),
   }
 }
@@ -515,9 +513,6 @@ Page({
     activeTab: 'active',
     ownGuild: false,
     canConfigureRatingAccount: false,
-    canExportMembers: false,
-    exportOptions: [],
-    exporting: '',
     comparison: null,
     comparisonOpen: false,
     comparisonLoading: false,
@@ -651,21 +646,6 @@ Page({
     const unionId = this._unionId
     if (!regionId || !unionId || !validRouteId(member.id)) return
     wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}` })
-  },
-
-  async downloadMembers(event) {
-    const scope = String(event.currentTarget.dataset.scope || '')
-    if (!this.data.canExportMembers || !scope) return
-    this.setData({ exporting: scope })
-    try {
-      const path = `/api/mini/data/cross/${this._regionId}/union/${this._unionId}/export?scope=${encodeURIComponent(scope)}`
-      const filePath = await api.download(path)
-      wx.openDocument({ filePath, showMenu: true })
-    } catch {
-      wx.showToast({ title: '导出未完成', icon: 'none' })
-    } finally {
-      this.setData({ exporting: '' })
-    }
   },
 
   openRatingAccount() {

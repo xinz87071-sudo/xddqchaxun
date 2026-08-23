@@ -233,7 +233,7 @@ function drawMemberHistory(page, points, activeIndex = -1) {
     context.textAlign = 'center'
     context.textBaseline = 'top'
     points.forEach((point, index) => {
-      if (index % labelStep !== 0 && index !== points.length - 1) return
+      if (index % labelStep !== 0) return
       context.fillText(point.label, powerAt(index).x, top + height + 9)
     })
 

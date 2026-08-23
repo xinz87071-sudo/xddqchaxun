@@ -83,8 +83,6 @@
 .member-rate { flex: 0 0 auto; margin-left: 12rpx; padding: 6rpx 9rpx; border-radius: 8rpx; font-size: 20rpx; }
 .member-rate--4 { color: #8f6011; background: #fff0c7; }.member-rate--3 { color: #a95515; background: #ffe1cb; }.member-rate--2 { color: #1d7568; background: #d5f2ea; }.member-rate--1 { color: #406d99; background: #e1edf9; }
 .member-row--departed { opacity: .86; }
-.export-actions { display: flex; flex-direction: column; gap: 14rpx; margin-top: 16rpx; }
-.export-actions .detail-outline-action { width: 100%; }
 .comparison-mask { position: fixed; z-index: 30; inset: 0; display: flex; align-items: flex-end; background: rgba(22, 35, 38, .38); }
 .comparison-sheet { width: 100%; max-height: 78vh; overflow-y: auto; padding: 24rpx 28rpx calc(28rpx + env(safe-area-inset-bottom)); border-radius: 28rpx 28rpx 0 0; background: var(--bg-s1); }
 .rating-sheet { position: relative; z-index: 31; width: 100%; max-height: 90vh; overflow-y: auto; padding: 24rpx 28rpx calc(28rpx + env(safe-area-inset-bottom)); border-radius: 28rpx 28rpx 0 0; box-sizing: border-box; background: #fff; }.rating-sheet__help { margin: 18rpx 0 8rpx; color: var(--fg-secondary); font-size: 24rpx; line-height: 1.65; }.rating-sheet .button-primary { width: 100%; margin-top: 6rpx; }

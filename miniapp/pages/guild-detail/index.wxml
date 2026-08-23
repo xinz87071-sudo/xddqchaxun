@@ -155,12 +155,6 @@
         </view>
       </view>
 
-      <view wx:if="{{canExportMembers && exportOptions.length}}" class="detail-section">
-        <view class="detail-section__title">成员数据</view>
-        <view class="export-actions">
-          <button wx:for="{{exportOptions}}" wx:key="scope" data-scope="{{item.scope}}" class="detail-outline-action" loading="{{exporting === item.scope}}" disabled="{{!!exporting}}" bindtap="downloadMembers">导出成员 · {{item.label}}</button>
-        </view>
-      </view>
     </block>
   </view>
 

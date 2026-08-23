@@ -14,7 +14,7 @@
     </view>
     <view class="detail-section"><view class="detail-section__title">六维属性</view><view class="member-attribute-grid"><view wx:for="{{member.attributes}}" wx:key="label" class="surface member-attribute member-attribute--{{item.tone}}"><text>{{item.label}}</text><strong>{{item.value}}</strong></view></view></view>
     <view class="detail-section member-history-section">
-      <view class="detail-section__heading"><view class="detail-section__title member-history-title">战力 &amp; 等级变化</view></view>
+      <view class="detail-section__heading"><view class="detail-section__title member-history-title">战力与等级变化</view></view>
       <view class="member-history-tabs"><button wx:for="{{historyRanges}}" wx:key="*this" data-days="{{item}}" class="member-history-tab {{historyDays === item ? 'member-history-tab--active' : ''}}" bindtap="selectHistoryRange">{{item}}天</button></view>
       <view class="surface member-history-card">
         <view class="member-history-legend"><text><i class="member-history-legend__power"></i>战力（万亿）</text><text><i class="member-history-legend__level"></i>等级</text></view>
