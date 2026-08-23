@@ -88,10 +88,10 @@
 .comparison-mask { position: fixed; z-index: 30; inset: 0; display: flex; align-items: flex-end; background: rgba(22, 35, 38, .38); }
 .comparison-sheet { width: 100%; max-height: 78vh; overflow-y: auto; padding: 24rpx 28rpx calc(28rpx + env(safe-area-inset-bottom)); border-radius: 28rpx 28rpx 0 0; background: var(--bg-s1); }
 .rating-sheet { width: 100%; padding: 24rpx 28rpx calc(28rpx + env(safe-area-inset-bottom)); border-radius: 28rpx 28rpx 0 0; background: var(--bg-s1); }.rating-sheet__help { margin: 18rpx 0 8rpx; color: var(--fg-secondary); font-size: 24rpx; line-height: 1.65; }.rating-sheet .button-primary { width: 100%; margin-top: 6rpx; }
-.comparison-sheet__heading { display: flex; align-items: flex-start; justify-content: space-between; color: var(--fg); font-size: 31rpx; }
-.comparison-sheet__heading view { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 8rpx; }
+.comparison-sheet__heading { position: relative; display: flex; align-items: flex-start; min-height: 64rpx; padding-right: 76rpx; box-sizing: border-box; color: var(--fg); font-size: 31rpx; }
+.comparison-sheet__heading > view { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 8rpx; }
 .comparison-sheet__heading text { color: var(--fg-tertiary); font-size: 22rpx; font-weight: 400; }
-.comparison-sheet__close { width: 64rpx; height: 64rpx; margin: 0; padding: 0; border: 0; color: var(--fg-secondary); background: transparent; font-size: 44rpx; line-height: 1; }
+.comparison-sheet__close { position: absolute; top: 0; right: 0; display: flex !important; align-items: center; justify-content: center; width: 64rpx !important; min-width: 64rpx; height: 64rpx; margin: 0; padding: 0; border: 0; box-sizing: border-box; color: var(--fg-secondary); background: transparent; font-size: 44rpx; line-height: 1; }
 .comparison-search { height: 76rpx; margin: 18rpx 0; padding: 0 20rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg); background: var(--bg); font-size: 26rpx; }
 .comparison-filter-block { display: block; width: 100%; min-width: 100%; }
 .comparison-filter-trigger { display: flex; flex: 0 0 100%; align-items: center; gap: 12rpx; width: 100% !important; min-width: 100%; min-height: 74rpx; box-sizing: border-box; margin: 4rpx 0 0; padding: 0 22rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 25rpx; text-align: left; }

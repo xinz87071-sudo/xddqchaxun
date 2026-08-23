@@ -759,6 +759,7 @@ describe('miniapp project', () => {
     expect(guildStyles).toContain('.comparison-filter-trigger { display: flex; flex: 0 0 100%;')
     expect(guildStyles).toContain('.comparison-filter-panel { max-height: 580rpx;')
     expect(guildStyles).toContain('.comparison-row { display: grid; grid-template-columns: 42rpx minmax(0, 1fr) max-content;')
+    expect(guildStyles).toContain('.comparison-sheet__close { position: absolute; top: 0; right: 0;')
 
     expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
