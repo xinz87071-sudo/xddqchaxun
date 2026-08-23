@@ -468,11 +468,15 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const eventMonth = textValue(value.eventMonth)
   const createdAt = textValue(value.createdAt)
   const weekIndex = scheduledJiuyouWeekIndex(eventMonth, createdAt, finiteInteger(value.weekIndex) ?? 0)
-  const finalScope = storedHalf === 'final' || isJiuyouFinalSchedule(eventMonth, createdAt)
   const rawGroups = Array.isArray(value.groups) ? value.groups : []
   let groups = rawGroups
     .filter((group) => Boolean(group) && typeof group === 'object')
     .map(normalizeJiuyouGroup)
+  // gameType 3/4 are the two final brackets. Their groupId may still encode a
+  // legacy half, but the final itself has no user-facing upper/lower split.
+  const finalScope = storedHalf === 'final'
+    || isJiuyouFinalSchedule(eventMonth, createdAt)
+    || (groups.length > 0 && groups.every((group) => group.gameType === 3 || group.gameType === 4))
   const primaryGameType = finiteInteger(rowValue(value, 'primaryGameType', 'primary_game_type')) ?? 0
   const primaryGroupId = finiteInteger(rowValue(value, 'primaryGroupId', 'primary_group_id')) ?? 0
   const primaryLocation = classifyJiuyouGroupId(primaryGroupId)
@@ -1183,15 +1187,22 @@ export function buildJiuyouPublicView(
   const selectedWeek = requestedWeek != null && requestedWeek > 0
     ? requestedWeek
     : monthCaptures.reduce((latest, capture) => Math.max(latest, capture.weekIndex), 0)
-  const currentPeriod = monthCaptures.filter((capture) => capture.weekIndex === selectedWeek)
+  const currentPeriod = monthCaptures
+    .filter((capture) => capture.weekIndex === selectedWeek)
+    .sort((left, right) => (
+      `${left.createdAt}`.localeCompare(`${right.createdAt}`)
+      || left.id.localeCompare(right.id)
+    ))
   const latestByZoneHalf = new Map<string, JiuyouCapture>()
+  const latestGroupsByZoneHalf = new Map<string, Map<string, JiuyouGroupCapture>>()
   for (const capture of currentPeriod) {
     const key = `${capture.zone}:${capture.half}`
-    const existing = latestByZoneHalf.get(key)
-    if (!existing || `${capture.createdAt}`.localeCompare(`${existing.createdAt}`) > 0
-      || (`${capture.createdAt}` === `${existing.createdAt}` && capture.id > existing.id)) {
-      latestByZoneHalf.set(key, capture)
+    latestByZoneHalf.set(key, capture)
+    const groups = latestGroupsByZoneHalf.get(key) || new Map<string, JiuyouGroupCapture>()
+    for (const group of capture.groups) {
+      groups.set(groupIdentity(group), group)
     }
+    latestGroupsByZoneHalf.set(key, groups)
   }
 
   const selectedZone = finiteInteger(filter.zone)
@@ -1202,7 +1213,8 @@ export function buildJiuyouPublicView(
     .filter((capture) => !selectedHalf || capture.half === selectedHalf)
     .sort((left, right) => left.zone - right.zone || jiuyouHalfSortOrder(left.half) - jiuyouHalfSortOrder(right.half))
     .map((capture) => {
-      const groups = capture.groups
+      const scopeKey = `${capture.zone}:${capture.half}`
+      const groups = [...(latestGroupsByZoneHalf.get(scopeKey)?.values() || capture.groups)]
         .filter((group) => !selectedGroup || group.groupLabel === selectedGroup)
         .map((group): JiuyouPublicGroup => {
           const tier: JiuyouTier = group.tier === 'divine' ? 'divine' : 'elite'

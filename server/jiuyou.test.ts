@@ -953,6 +953,79 @@ describe('jiuyou public projection', () => {
     })
   })
 
+  it('normalizes a group-type final outside the Sunday capture window without changing its detected half', () => {
+    const finalCapture = captureFixture()
+    finalCapture.createdAt = '2026-08-22T03:00:00Z'
+    finalCapture.weekIndex = 4
+    finalCapture.half = 'lower'
+    finalCapture.detectedHalf = 'lower'
+    finalCapture.primaryGameType = 3
+    finalCapture.primaryGroupId = 200001
+    finalCapture.groups = [{
+      gameType: 3,
+      groupId: 200001,
+      groupLabel: '群英对决A',
+      tier: 'elite',
+      alliances: [],
+    }]
+
+    expect(normalizeJiuyouCaptureStore({ version: 1, captures: [finalCapture] }).captures[0]).toMatchObject({
+      half: 'final',
+      detectedHalf: 'lower',
+    })
+  })
+
+  it('keeps every final group when the same final scope is imported in separate captures', () => {
+    const elite = captureFixture()
+    elite.id = 'final-elite'
+    elite.createdAt = '2026-08-23T01:00:00Z'
+    elite.status = 'confirmed'
+    elite.publishedAt = '2026-08-23T01:05:00Z'
+    elite.weekIndex = 4
+    elite.half = 'final'
+    elite.groups = [{
+      gameType: 3,
+      groupId: 100001,
+      groupLabel: '群英对决A',
+      tier: 'elite',
+      alliances: [],
+    }]
+
+    const divine = {
+      ...elite,
+      id: 'final-divine',
+      createdAt: '2026-08-23T02:00:00Z',
+      publishedAt: '2026-08-23T02:05:00Z',
+      primaryGameType: 4,
+      groups: [{
+        gameType: 4,
+        groupId: 100001,
+        groupLabel: '巅峰对决',
+        tier: 'divine' as const,
+        alliances: [],
+      }],
+    }
+
+    const navigation = buildJiuyouPublicNavigation([elite, divine], {
+      eventMonth: '2026-08',
+      weekIndex: 4,
+    })
+    expect(navigation.rows).toEqual([{
+      zone: 1,
+      half: 'final',
+      groups: [
+        { key: '巅峰对决', label: '巅峰对决', tier: 'divine' },
+        { key: '群英对决A', label: '群英对决A', tier: 'elite' },
+      ],
+    }])
+    expect(buildJiuyouPublicCapture([elite, divine], {
+      eventMonth: '2026-08',
+      weekIndex: 4,
+      zone: 1,
+      half: 'final',
+    })?.groups.map((group) => group.label)).toEqual(['巅峰对决', '群英对决A'])
+  })
+
   it('lists published months and weeks while selecting an exact public period', () => {
     const augustWeekOne = captureFixture()
     augustWeekOne.id = 'august-week-one'
