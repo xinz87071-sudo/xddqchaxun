@@ -83,4 +83,13 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('defaultPeriod')
     expect(source).toContain('filterAdminJiuyouCaptures')
   })
+
+  it('shows a safe failed collection stage without exposing raw exception details', () => {
+    expect(source).toContain('displayJiuyouFailureStage')
+    expect(source).toContain('失败阶段：')
+    expect(source).toContain("job.status === 'failed'")
+    expect(source).toContain('job.failureStage')
+    expect(source).toContain('妖盟战力汇总')
+    expect(source).not.toContain('failureType')
+  })
 })

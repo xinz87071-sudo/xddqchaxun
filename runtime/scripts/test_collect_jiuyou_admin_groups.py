@@ -485,6 +485,35 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             '账号库登录材料或游戏 WSS 会话未完成，采集已停止，请检查该账号和本机网络后稍后重试',
         )
 
+    def test_failed_local_export_records_a_safe_last_stage_and_exception_type(self):
+        jobs = []
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+
+        async def failing_collect_live(_args, update):
+            update(54, '已读取妖盟战力 1/1')
+            raise RuntimeError('private runtime detail')
+
+        collector.collect_live = failing_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        try:
+            exit_code = collector.main([
+                '--account-id', 'private-account-id',
+                '--job-id', 'safe-stage-job',
+                '--export-file', 'local-import.json',
+            ])
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(jobs[-1]['failureCode'], 'collection_runtime_error')
+        self.assertEqual(jobs[-1]['failureStage'], 'member_power')
+        self.assertEqual(jobs[-1]['failureType'], 'RuntimeError')
+        self.assertEqual(jobs[-1]['progress'], 54)
+        serialized = json.dumps(jobs[-1], ensure_ascii=False)
+        self.assertNotIn('private runtime detail', serialized)
+
     def test_group_labels_are_scoped_to_each_game_type(self):
         labels = collector.build_group_labels([
             (2, 100002), (1, 100004), (2, 100001), (1, 100003),

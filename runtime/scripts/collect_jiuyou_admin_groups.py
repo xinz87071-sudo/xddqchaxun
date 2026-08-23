@@ -1257,6 +1257,34 @@ def safe_failure_details(
     }
 
 
+def safe_failure_stage(progress: int) -> str:
+    if progress < 15:
+        return 'session'
+    if progress < 40:
+        return 'group'
+    if progress < 50:
+        return 'rank_snapshot'
+    if progress < 96:
+        return 'member_power'
+    return 'finalize'
+
+
+def safe_failure_type(error: BaseException) -> str:
+    if isinstance(error, TimeoutError):
+        return 'TimeoutError'
+    if isinstance(error, LocalExportWriteError):
+        return 'LocalExportWriteError'
+    if isinstance(error, CaptureBuildError):
+        return 'CaptureBuildError'
+    if isinstance(error, OSError):
+        return 'OSError'
+    if isinstance(error, ValueError):
+        return 'ValueError'
+    if isinstance(error, RuntimeError):
+        return 'RuntimeError'
+    return 'Exception'
+
+
 def safe_failure_message(error: BaseException) -> str:
     return safe_failure_details(error)['message']
 
@@ -1293,11 +1321,13 @@ def main(argv: list[str] | None = None) -> int:
     account_id = str(cli.account_id or '') or None
     write_progress = progress_writer(job_id, created_at, job_type, account_id)
     group_read_started = False
+    last_progress = 1
 
     def update(percent: int, message: str) -> None:
-        nonlocal group_read_started
+        nonlocal group_read_started, last_progress
         if percent >= 15:
             group_read_started = True
+        last_progress = max(0, min(100, clean_int(percent)))
         write_progress(percent, message)
 
     update(1, '九幽分组采集任务已启动')
@@ -1412,7 +1442,9 @@ def main(argv: list[str] | None = None) -> int:
             'finishedAt': now_iso(),
             'message': failure['message'],
             'failureCode': failure['code'],
-            'progress': 100,
+            'failureStage': safe_failure_stage(last_progress),
+            'failureType': safe_failure_type(error),
+            'progress': last_progress,
             'requiresAdminAttention': True,
         })
         return 1

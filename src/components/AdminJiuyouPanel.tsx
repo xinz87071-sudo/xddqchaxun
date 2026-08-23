@@ -75,6 +75,17 @@ function displayJiuyouJobFailure(message: string) {
   return message
 }
 
+function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage']) {
+  switch (stage) {
+    case 'session': return '登录会话'
+    case 'group': return '分组读取'
+    case 'rank_snapshot': return '积分读取'
+    case 'member_power': return '妖盟战力汇总'
+    case 'finalize': return '结果整理'
+    default: return null
+  }
+}
+
 export function AdminJiuyouPanel() {
   const [captures, setCaptures] = useState<JiuyouCapture[]>([])
   const [defaultPeriod, setDefaultPeriod] = useState<{ eventMonth: string; weekIndex: number } | null>(null)
@@ -487,6 +498,7 @@ export function AdminJiuyouPanel() {
     && (matchExportScope === 'zone'
       ? matchExportHalves.has('upper') && matchExportHalves.has('lower')
       : matchExportHalves.has(matchExportScope))
+  const failureStage = job?.status === 'failed' ? displayJiuyouFailureStage(job.failureStage) : null
 
   async function exportMatchTable() {
     if (captureZone == null) return
@@ -725,8 +737,9 @@ export function AdminJiuyouPanel() {
               {job.missingPowerCount ? `妖盟战力 ${job.missingPowerCount} 项` : ''}
             </small>
           )}
-          <strong>{job.progress}%</strong>
-          <progress max={100} value={job.progress} />
+          {failureStage && <small>失败阶段：{failureStage}</small>}
+          {job.status === 'failed' ? <strong>已停止</strong> : <strong>{job.progress}%</strong>}
+          {job.status !== 'failed' && <progress max={100} value={job.progress} />}
           {job.type === 'jiuyou-local-export' && job.status === 'success' && (
             <button type="button" className="btn btn-ghost btn-sm" disabled={busyKey === `local-export:${job.id}`} onClick={() => void downloadLocalExport()}>
               <Download size={15} aria-hidden="true" />

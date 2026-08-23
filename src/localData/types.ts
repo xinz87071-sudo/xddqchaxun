@@ -796,6 +796,8 @@ export interface JiuyouCaptureJob {
   type: 'jiuyou-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
   failureCode?: string
+  failureStage?: 'session' | 'group' | 'rank_snapshot' | 'member_power' | 'finalize'
+  failureType?: string
   createdAt: string
   finishedAt: string | null
   message: string
