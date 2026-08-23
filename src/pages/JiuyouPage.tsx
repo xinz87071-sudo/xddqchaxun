@@ -1025,6 +1025,7 @@ export function JiuyouPage() {
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
+  const defaultedFinalScopeRef = useRef<string | null>(null)
 
   const toggleSidebar = () => {
     setSidebarCollapsed((current) => {
@@ -1195,10 +1196,17 @@ export function JiuyouPage() {
   }, [resultView, selectedGroup?.settled])
 
   useEffect(() => {
-    if (capture?.half === 'final' && selectedGroup?.settled && resultView !== 'settled') {
-      setResultView('settled')
+    const scope = capture?.half === 'final' && selectedGroup?.settled
+      ? [capture.eventMonth, capture.weekIndex, capture.zone, selectedGroup.label].join(':')
+      : null
+    if (!scope) {
+      defaultedFinalScopeRef.current = null
+      return
     }
-  }, [capture?.half, resultView, selectedGroup?.settled])
+    if (defaultedFinalScopeRef.current === scope) return
+    defaultedFinalScopeRef.current = scope
+    setResultView('settled')
+  }, [capture?.eventMonth, capture?.half, capture?.weekIndex, capture?.zone, selectedGroup?.label, selectedGroup?.settled])
 
   const selectedGroupLabel = selectedGroup?.label || groupLabel
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
@@ -1435,6 +1443,7 @@ export function JiuyouPage() {
                         <tr>
                           <th className="num">结束排名</th>
                           <th>妖盟</th>
+                          <th className="num">妖力</th>
                         </tr>
                       ) : resultView === 'settled' ? (
                         <tr>
@@ -1469,6 +1478,7 @@ export function JiuyouPage() {
                               )}
                             </div>
                           </td>
+                          <td className="num" data-label="妖力">{formatPower(alliance.power)}</td>
                         </tr>
                       ) : resultView === 'settled' ? (
                         <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>

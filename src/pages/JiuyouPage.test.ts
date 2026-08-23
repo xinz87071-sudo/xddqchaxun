@@ -140,15 +140,19 @@ describe('JiuyouPage', () => {
     expect(finalSettlementHeader).toBeDefined()
     expect(finalSettlementHeader).toContain('<th className="num">结束排名</th>')
     expect(finalSettlementHeader).toContain('<th>妖盟</th>')
+    expect(finalSettlementHeader).toContain('<th className="num">妖力</th>')
     expect(finalSettlementHeader).not.toContain('本周加分')
     expect(finalSettlementHeader).not.toContain('积分')
+    const finalSettlementRow = source.match(/\{visibleAlliances\.map\(\(alliance\) => isFinalSettlement \? \([\s\S]*?\) : resultView === 'settled'/)?.[0]
+    expect(finalSettlementRow).toContain('data-label="妖力"')
+    expect(finalSettlementRow).toContain('formatPower(alliance.power)')
     expect(styles).toContain('.jiuyou-final-champion')
     expect(styles).toContain('.jiuyou-public-table.is-final-settlement')
   })
 
-  it('opens a selected Jiuyou final directly on its settled rankings', () => {
+  it('opens a selected Jiuyou final on settled rankings without locking its initial state', () => {
     expect(source).toContain("setResultView(nextFinal ? 'settled' : 'seed')")
-    expect(source).toContain("capture?.half === 'final' && selectedGroup?.settled && resultView !== 'settled'")
+    expect(source).not.toContain("capture?.half === 'final' && selectedGroup?.settled && resultView !== 'settled'")
   })
 
   it('persists the selected Jiuyou view and scope in a shareable URL', () => {

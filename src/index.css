@@ -6480,9 +6480,10 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 .jiuyou-public-table.is-seed th:nth-child(2) { width: 36%; }
 .jiuyou-public-table.is-seed th:nth-child(3) { width: 13rem; }
 .jiuyou-public-table.is-seed th:nth-child(4) { width: auto; }
-.jiuyou-public-table.is-final-settlement table { min-width: 460px; }
+.jiuyou-public-table.is-final-settlement table { min-width: 620px; }
 .jiuyou-public-table.is-final-settlement th:nth-child(1) { width: 7.5rem; }
-.jiuyou-public-table.is-final-settlement th:nth-child(2) { width: auto; }
+.jiuyou-public-table.is-final-settlement th:nth-child(2) { width: 52%; }
+.jiuyou-public-table.is-final-settlement th:nth-child(3) { width: auto; }
 .jiuyou-public-table.is-settled th:nth-child(1) { width: 6.5rem; }
 .jiuyou-public-table.is-settled th:nth-child(2) { width: 27%; }
 .jiuyou-public-table.is-settled th:nth-child(3),

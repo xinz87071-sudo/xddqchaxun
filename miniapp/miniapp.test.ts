@@ -757,6 +757,13 @@ describe('miniapp project', () => {
       { name: '冠军妖盟', finalRank: 1, isJiuyouChampion: true },
       { name: '亚军妖盟', finalRank: 2, isJiuyouChampion: false },
     ])
+
+    instance.selectResult({ currentTarget: { dataset: { view: 'seed', settled: true } } })
+    expect(instance.data.resultView).toBe('seed')
+
+    const view = read('pages/jiuyou/index.wxml')
+    expect(view).toContain('<text>妖力</text>')
+    expect(view).toContain('{{alliance.powerText}}</view>')
   })
 
   it('keeps every Jiuyou selector as a full-width native picker hit target', () => {

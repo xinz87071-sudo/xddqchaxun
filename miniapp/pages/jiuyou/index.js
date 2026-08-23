@@ -135,7 +135,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
   const selectedGroup = selectedOption(groupOptions, groupLabel, groups[0]?.label)?.value || ''
   const selectedGroupData = groups.find((group) => group.label === selectedGroup) || null
-  const selectedResultView = selectedGroupData?.settled && (resultView === 'settled' || inferredFinalPhase) ? 'settled' : 'seed'
+  const selectedResultView = selectedGroupData?.settled && resultView === 'settled' ? 'settled' : 'seed'
   const selectedTier = selectedOption(MONTHLY_TIERS, monthlyTier, 'divine')?.value || 'divine'
 
   return {
@@ -252,6 +252,7 @@ Page({
 
   onLoad() {
     this._loadId = 0
+    this._defaultedFinalScope = ''
     theme.syncPage(this)
     this.load()
   },
@@ -271,12 +272,20 @@ Page({
       await auth.ensureLogin()
       const result = await api.get(buildJiuyouRequestPath(request))
       if (loadId !== this._loadId) return
+      const capture = normalizeCapture(result.capture)
+      const selectedGroup = capture?.groups.find((group) => group.label === this.data.groupLabel) || capture?.groups[0]
+      const finalScope = capture?.half === 'final' && selectedGroup?.settled
+        ? [capture.eventMonth, capture.weekIndex, capture.zone, selectedGroup.label].join(':')
+        : ''
+      const shouldDefaultFinalSettlement = Boolean(finalScope && finalScope !== this._defaultedFinalScope)
+      this._defaultedFinalScope = finalScope
       this.setData({
         loading: false,
         refreshing: false,
-        capture: normalizeCapture(result.capture),
+        capture,
         navigation: result.navigation || null,
         monthly: flattenMonthly(result.monthly),
+        resultView: shouldDefaultFinalSettlement ? 'settled' : this.data.resultView,
       }, () => this.applyFilterState())
     } catch (error) {
       if (loadId !== this._loadId) return
@@ -342,7 +351,7 @@ Page({
       half: finalPhase ? 'final' : '',
       finalPhase,
       groupLabel: '',
-      resultView: 'seed',
+      resultView: finalPhase ? 'settled' : 'seed',
     }, () => this.load())
   },
 
@@ -353,7 +362,7 @@ Page({
     const period = (this.data.navigation?.periods || []).find((item) => item.eventMonth === this.data.eventMonth)
     const finalWeeks = Array.isArray(period?.finalWeeks) ? period.finalWeeks : []
     const weekIndex = finalPhase ? Number(finalWeeks[finalWeeks.length - 1] || 0) : Number(selected.value)
-    this.setData({ weekIndex, zone: 0, half: finalPhase ? 'final' : '', finalPhase, groupLabel: '', resultView: 'seed' }, () => this.load())
+    this.setData({ weekIndex, zone: 0, half: finalPhase ? 'final' : '', finalPhase, groupLabel: '', resultView: finalPhase ? 'settled' : 'seed' }, () => this.load())
   },
 
   selectZone(event) {
@@ -365,7 +374,7 @@ Page({
     }
     const zone = Number(selected.value)
     const half = this.data.finalPhase ? 'final' : firstAvailableHalf(this.data.navigation?.rows, zone)
-    this.setData({ zone, half, groupLabel: '', resultView: 'seed' }, () => this.load())
+    this.setData({ zone, half, groupLabel: '', resultView: this.data.finalPhase ? 'settled' : 'seed' }, () => this.load())
   },
 
   selectHalf(event) {
@@ -377,7 +386,7 @@ Page({
   selectGroup(event) {
     const selected = pickerOption(this.data.groupOptions, event)
     if (!selected) return
-    this.setData({ groupLabel: selected.value, resultView: 'seed' }, () => this.applyFilterState())
+    this.setData({ groupLabel: selected.value, resultView: this.data.finalPhase ? 'settled' : 'seed' }, () => this.applyFilterState())
   },
 
   selectMonthlyTier(event) {
