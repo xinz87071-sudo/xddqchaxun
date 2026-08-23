@@ -1,4 +1,4 @@
-export type JiuyouHalf = 'upper' | 'lower'
+export type JiuyouHalf = 'upper' | 'lower' | 'final'
 export type JiuyouTier = 'elite' | 'divine'
 export type JiuyouReviewStatus = 'pending_review' | 'confirmed'
 
@@ -465,6 +465,10 @@ function normalizeJiuyouFactions(value: unknown, allowedUnionIds: Set<string>): 
 function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const storedZone = finiteInteger(rowValue(value, 'zone')) ?? 0
   const storedHalf = isJiuyouHalf(rowValue(value, 'half')) ? rowValue(value, 'half') as JiuyouHalf : 'upper'
+  const eventMonth = textValue(value.eventMonth)
+  const createdAt = textValue(value.createdAt)
+  const weekIndex = scheduledJiuyouWeekIndex(eventMonth, createdAt, finiteInteger(value.weekIndex) ?? 0)
+  const finalScope = storedHalf === 'final' || isJiuyouFinalWeek(weekIndex)
   const rawGroups = Array.isArray(value.groups) ? value.groups : []
   let groups = rawGroups
     .filter((group) => Boolean(group) && typeof group === 'object')
@@ -474,20 +478,19 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const primaryLocation = classifyJiuyouGroupId(primaryGroupId)
     || groups.map((group) => classifyJiuyouGroupId(group.groupId)).find(Boolean)
   const persistedDetectedZone = finiteInteger(rowValue(value, 'detectedZone', 'detected_zone'))
-  const persistedDetectedHalf = isJiuyouHalf(rowValue(value, 'detectedHalf', 'detected_half'))
+  const persistedDetectedHalf = isJiuyouSplitHalf(rowValue(value, 'detectedHalf', 'detected_half'))
     ? rowValue(value, 'detectedHalf', 'detected_half') as JiuyouHalf
     : null
   const legacyLocation = legacyJiuyouGameTypeLocation(primaryGameType)
   const oldAutoZone = persistedDetectedZone ?? legacyLocation?.zone ?? storedZone
   const oldAutoHalf = persistedDetectedHalf ?? legacyLocation?.half ?? storedHalf
-  const followsAutomaticClassification = storedZone === oldAutoZone && storedHalf === oldAutoHalf
+  const followsAutomaticClassification = !finalScope && storedZone === oldAutoZone && storedHalf === oldAutoHalf
   const zone = followsAutomaticClassification && primaryLocation ? primaryLocation.zone : storedZone
-  const half = followsAutomaticClassification && primaryLocation ? primaryLocation.half : storedHalf
+  const half: JiuyouHalf = finalScope
+    ? 'final'
+    : followsAutomaticClassification && primaryLocation ? primaryLocation.half : storedHalf
   const detectedZone = primaryLocation?.zone ?? persistedDetectedZone ?? zone
   const detectedHalf = primaryLocation?.half ?? persistedDetectedHalf ?? half
-  const eventMonth = textValue(value.eventMonth)
-  const createdAt = textValue(value.createdAt)
-  const weekIndex = scheduledJiuyouWeekIndex(eventMonth, createdAt, finiteInteger(value.weekIndex) ?? 0)
   const resultWeekIndex = finiteInteger(value.resultWeekIndex) ?? 0
   if (weekIndex === 1 && resultWeekIndex >= 1) groups = groups.map(inferFirstWeekGroupSettlement)
   if (value.hasSettledScores === true && resultWeekIndex >= 1 && weekIndex === resultWeekIndex) {
@@ -824,7 +827,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
   const half = rawCapture.half
   const detectedZone = assertImportInteger(rawCapture.detectedZone, '识别战区', 1, 99)
   const detectedHalf = rawCapture.detectedHalf
-  if (!isJiuyouHalf(half) || !isJiuyouHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
+  if (!isJiuyouSplitHalf(half) || !isJiuyouSplitHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
     throw new Error('采集数据格式无效')
   }
   const primaryGameType = assertImportInteger(rawCapture.primaryGameType, '分组类型', 1, 4)
@@ -887,7 +890,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     publishedAt: null,
     status: 'pending_review',
     zone,
-    half,
+    half: isJiuyouFinalWeek(weekIndex) ? 'final' : half,
     detectedZone,
     detectedHalf,
     primaryGameType,
@@ -1057,7 +1060,20 @@ function compareJiuyouPeriod(left: JiuyouCapture, right: JiuyouCapture): number 
 }
 
 function isJiuyouHalf(value: unknown): value is JiuyouHalf {
+  return value === 'upper' || value === 'lower' || value === 'final'
+}
+
+function isJiuyouSplitHalf(value: unknown): value is Extract<JiuyouHalf, 'upper' | 'lower'> {
   return value === 'upper' || value === 'lower'
+}
+
+/** The fourth scheduled Jiuyou round is the monthly final and is not split into halves. */
+function isJiuyouFinalWeek(weekIndex: number): boolean {
+  return weekIndex === 4
+}
+
+function jiuyouHalfSortOrder(value: JiuyouHalf): number {
+  return value === 'upper' ? 0 : value === 'lower' ? 1 : 2
 }
 
 function normalizeRankForSettlement(value: unknown): number | null {
@@ -1173,7 +1189,7 @@ export function buildJiuyouPublicView(
   const rows: JiuyouPublicRow[] = [...latestByZoneHalf.values()]
     .filter((capture) => selectedZone == null || capture.zone === selectedZone)
     .filter((capture) => !selectedHalf || capture.half === selectedHalf)
-    .sort((left, right) => left.zone - right.zone || (left.half === 'upper' ? -1 : 1) - (right.half === 'upper' ? -1 : 1))
+    .sort((left, right) => left.zone - right.zone || jiuyouHalfSortOrder(left.half) - jiuyouHalfSortOrder(right.half))
     .map((capture) => {
       const groups = capture.groups
         .filter((group) => !selectedGroup || group.groupLabel === selectedGroup)
@@ -1245,18 +1261,21 @@ export function buildJiuyouPublicCapture(
     capture.status === 'confirmed' && Boolean(textValue(capture.publishedAt))
   ))
   if (!published.length) return null
-  const zone = finiteInteger(filter.zone) ?? 1
-  const half = isJiuyouHalf(filter.half) ? filter.half : 'upper'
+  const requestedZone = finiteInteger(filter.zone)
+  const requestedHalf = isJiuyouHalf(filter.half) ? filter.half : undefined
   const monthly = buildJiuyouMonthlyProjection(published, filter.eventMonth, options)
-  const view = buildJiuyouPublicView(published, { ...filter, zone, half }, options, monthly.index)
+  let view = buildJiuyouPublicView(published, { ...filter, zone: requestedZone ?? undefined, half: requestedHalf }, options, monthly.index)
+  if (!view.rows.length && requestedHalf) {
+    view = buildJiuyouPublicView(published, { ...filter, zone: requestedZone ?? undefined }, options, monthly.index)
+  }
   const row = view.rows[0]
   if (!row) return null
   const source = published
     .filter((capture) => (
       capture.eventMonth === view.eventMonth
       && capture.weekIndex === view.weekIndex
-      && capture.zone === zone
-      && capture.half === half
+      && capture.zone === row.zone
+      && capture.half === row.half
     ))
     .sort((left, right) => (
       `${right.createdAt}`.localeCompare(`${left.createdAt}`)
@@ -1280,18 +1299,20 @@ export function buildJiuyouPublicNavigation(
   const published = captures.filter((capture) => (
     capture.status === 'confirmed' && Boolean(textValue(capture.publishedAt))
   ))
-  const periodsByMonth = new Map<string, Set<number>>()
+  const periodsByMonth = new Map<string, { weeks: Set<number>; finalWeeks: Set<number> }>()
   for (const capture of published) {
     if (!/^\d{4}-\d{2}$/.test(capture.eventMonth) || capture.weekIndex < 1) continue
-    const weeks = periodsByMonth.get(capture.eventMonth) || new Set<number>()
-    weeks.add(capture.weekIndex)
-    periodsByMonth.set(capture.eventMonth, weeks)
+    const period = periodsByMonth.get(capture.eventMonth) || { weeks: new Set<number>(), finalWeeks: new Set<number>() }
+    period.weeks.add(capture.weekIndex)
+    if (capture.half === 'final') period.finalWeeks.add(capture.weekIndex)
+    periodsByMonth.set(capture.eventMonth, period)
   }
   const periods = [...periodsByMonth.entries()]
     .sort(([left], [right]) => right.localeCompare(left))
-    .map(([eventMonth, weeks]) => ({
+    .map(([eventMonth, period]) => ({
       eventMonth,
-      weeks: [...weeks].sort((left, right) => left - right),
+      weeks: [...period.weeks].sort((left, right) => left - right),
+      ...(period.finalWeeks.size ? { finalWeeks: [...period.finalWeeks].sort((left, right) => left - right) } : {}),
     }))
   const view = buildJiuyouPublicView(published, filter)
   return {
@@ -1370,7 +1391,7 @@ function buildJiuyouMonthlyProjection(
   }
   const periodCaptures = [...latestByScope.values()]
     .sort((left, right) => left.zone - right.zone
-      || (left.half === 'upper' ? -1 : 1) - (right.half === 'upper' ? -1 : 1))
+      || jiuyouHalfSortOrder(left.half) - jiuyouHalfSortOrder(right.half))
   const aggregates = new Map<string, {
     zone: number
     half: JiuyouHalf
@@ -1478,7 +1499,7 @@ function buildJiuyouMonthlyProjection(
     })
   }
   rows.sort((left, right) => left.zone - right.zone
-    || (left.half === 'upper' ? -1 : 1) - (right.half === 'upper' ? -1 : 1)
+    || jiuyouHalfSortOrder(left.half) - jiuyouHalfSortOrder(right.half)
     || (left.tier === 'divine' ? -1 : 1) - (right.tier === 'divine' ? -1 : 1))
   return { board: { eventMonth: selectedMonth, rows }, index }
 }
@@ -1632,8 +1653,8 @@ export function applyJiuyouClassification(
   if (!Number.isInteger(input.zone) || input.zone < 1 || input.zone > 99) {
     throw new Error('战区编号必须为 1-99 的整数')
   }
-  if (input.half !== 'upper' && input.half !== 'lower') {
-    throw new Error('半区必须为上半区或下半区')
+  if (!isJiuyouHalf(input.half)) {
+    throw new Error('分组范围必须为上半区、下半区或九幽决赛')
   }
   return {
     ...capture,

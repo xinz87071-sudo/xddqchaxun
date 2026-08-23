@@ -10,7 +10,7 @@ const MONTHLY_TIERS = [
 ]
 
 function halfLabel(value) {
-  return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : '—'
+  return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : value === 'final' ? '九幽决赛' : '—'
 }
 
 function tierLabel(value) {
@@ -111,14 +111,15 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
   const month = selectedOption(periodOptions, eventMonth, navigation?.eventMonth)?.value || ''
   const period = periods.find((item) => item.eventMonth === month)
   const weeks = Array.isArray(period?.weeks) ? period.weeks : []
-  const weekOptions = weeks.map((value) => ({ value: String(value), label: `第 ${value} 周` }))
+  const finalWeeks = new Set(Array.isArray(period?.finalWeeks) ? period.finalWeeks : [])
+  const weekOptions = weeks.map((value) => ({ value: String(value), label: finalWeeks.has(value) ? '九幽决赛' : `第 ${value} 周` }))
   const week = Number(selectedOption(weekOptions, weekIndex, navigation?.weekIndex)?.value || 0)
   const sourceRows = view === 'monthly' && monthly.length ? monthly : rows
   const zoneOptions = [...new Set(sourceRows.map((row) => Number(row.zone)).filter((value) => value > 0))]
     .sort((left, right) => left - right)
     .map((value) => ({ value: String(value), label: `第 ${value} 战区` }))
   const selectedZone = Number(selectedOption(zoneOptions, zone, capture?.zone)?.value || 0)
-  const halfOptions = ['upper', 'lower']
+  const halfOptions = ['upper', 'lower', 'final']
     .filter((value) => rows.some((row) => Number(row.zone) === selectedZone && row.half === value))
     .map((value) => ({ value, label: halfLabel(value) }))
   const selectedHalf = selectedOption(halfOptions, half, capture?.half)?.value || ''
@@ -155,6 +156,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
     selectedHalfLabel: selectedOption(halfOptions, selectedHalf)?.label || '暂无半区',
     selectedGroupLabel: selectedOption(groupOptions, selectedGroup)?.label || '暂无分组',
     selectedMonthlyTierLabel: selectedOption(MONTHLY_TIERS, selectedTier)?.label || '暂无榜单',
+    finalScope: selectedHalf === 'final',
     visibleGroups: selectedGroupData ? [presentGroup(selectedGroupData, selectedResultView)] : [],
     monthlyRows: monthly.filter((row) => row.zone === selectedZone && row.tier === selectedTier),
     initialResultTabClass: selectedResultView === 'seed' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',
@@ -168,7 +170,7 @@ function buildJiuyouRequestPath({ eventMonth, weekIndex, zone, half, view }) {
   if (view === 'groups') {
     if (Number(weekIndex) > 0) params.push(`weekIndex=${encodeURIComponent(weekIndex)}`)
     if (Number(zone) > 0) params.push(`zone=${encodeURIComponent(zone)}`)
-    if (half === 'upper' || half === 'lower') params.push(`half=${encodeURIComponent(half)}`)
+    if (half === 'upper' || half === 'lower' || half === 'final') params.push(`half=${encodeURIComponent(half)}`)
   }
   return `/api/mini/data/jiuyou${params.length ? `?${params.join('&')}` : ''}`
 }
@@ -179,7 +181,7 @@ function pickerOption(options, event) {
 
 function firstAvailableHalf(rows, zone) {
   const match = (Array.isArray(rows) ? rows : []).find((row) => (
-    Number(row?.zone) === Number(zone) && (row?.half === 'upper' || row?.half === 'lower')
+    Number(row?.zone) === Number(zone) && (row?.half === 'upper' || row?.half === 'lower' || row?.half === 'final')
   ))
   return match?.half || ''
 }
@@ -231,6 +233,7 @@ Page({
     selectedHalfLabel: '暂无半区',
     selectedGroupLabel: '暂无分组',
     selectedMonthlyTierLabel: '神威',
+    finalScope: false,
     initialResultTabClass: 'jiuyou-result-tab jiuyou-result-tab--active',
     settledResultTabClass: 'jiuyou-result-tab',
   },
@@ -320,11 +323,13 @@ Page({
     if (!selected) return
     const period = (this.data.navigation?.periods || []).find((item) => item.eventMonth === selected.value)
     const weeks = Array.isArray(period?.weeks) ? period.weeks : []
+    const weekIndex = Number(weeks[weeks.length - 1] || 0)
+    const finalWeeks = Array.isArray(period?.finalWeeks) ? period.finalWeeks : []
     this.setData({
       eventMonth: selected.value,
-      weekIndex: Number(weeks[weeks.length - 1] || 0),
+      weekIndex,
       zone: 0,
-      half: '',
+      half: finalWeeks.includes(weekIndex) ? 'final' : '',
       groupLabel: '',
       resultView: 'seed',
     }, () => this.load())
@@ -333,7 +338,10 @@ Page({
   selectWeek(event) {
     const selected = pickerOption(this.data.weekOptions, event)
     if (!selected) return
-    this.setData({ weekIndex: Number(selected.value), zone: 0, half: '', groupLabel: '', resultView: 'seed' }, () => this.load())
+    const weekIndex = Number(selected.value)
+    const period = (this.data.navigation?.periods || []).find((item) => item.eventMonth === this.data.eventMonth)
+    const finalWeeks = Array.isArray(period?.finalWeeks) ? period.finalWeeks : []
+    this.setData({ weekIndex, zone: 0, half: finalWeeks.includes(weekIndex) ? 'final' : '', groupLabel: '', resultView: 'seed' }, () => this.load())
   },
 
   selectZone(event) {

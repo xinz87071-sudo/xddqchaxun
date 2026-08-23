@@ -30,7 +30,7 @@ export interface JiuyouMatchExportPayload {
 
 function requestedHalves(scope: JiuyouMatchExportScope): JiuyouHalf[] {
   if (scope === 'zone') return ['upper', 'lower']
-  if (scope === 'upper' || scope === 'lower') return [scope]
+  if (scope === 'upper' || scope === 'lower' || scope === 'final') return [scope]
   throw new Error('导出范围无效')
 }
 
@@ -67,7 +67,7 @@ export function buildJiuyouMatchExportPayload(
   const selected = latestCapturesByHalf(scoped)
   const halves = wantedHalves.map((half) => {
     const capture = selected.get(half)
-    if (!capture) throw new Error(`缺少${half === 'upper' ? '上半区' : '下半区'}分组记录`)
+    if (!capture) throw new Error(`缺少${half === 'upper' ? '上半区' : half === 'lower' ? '下半区' : '九幽决赛'}分组记录`)
     return {
       half,
       groups: capture.groups.map((group) => ({
@@ -105,6 +105,8 @@ export function jiuyouMatchExportFilename(request: JiuyouMatchExportRequest) {
     ? '整战区'
     : request.scope === 'upper'
       ? '上半区'
-      : '下半区'
+      : request.scope === 'lower'
+        ? '下半区'
+        : '九幽决赛'
   return `九幽对阵表-${request.eventMonth}-第${request.weekIndex}周-第${request.zone}战区-${scope}.xlsx`
 }

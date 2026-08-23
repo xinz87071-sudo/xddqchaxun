@@ -2224,7 +2224,7 @@ function parseJiuyouMatchExportRequest(input: Record<string, unknown>): JiuyouMa
   if (!/^\d{4}-\d{2}$/.test(eventMonth)
     || weekIndex == null || weekIndex < 1 || weekIndex > 4
     || zone == null || zone < 1
-    || (scope !== 'zone' && scope !== 'upper' && scope !== 'lower')) {
+    || (scope !== 'zone' && scope !== 'upper' && scope !== 'lower' && scope !== 'final')) {
     throw new Error('对阵表范围无效')
   }
   return { eventMonth, weekIndex, zone, scope: scope as JiuyouMatchExportScope }
@@ -3033,8 +3033,8 @@ function localDataMiddleware(): HttpMiddleware {
             if (zoneText && (zone == null || zone < 1 || zone > 99)) {
               return sendJson(res, 400, { error: 'invalid_zone', message: '战区编号无效' })
             }
-            if (halfText && halfText !== 'upper' && halfText !== 'lower') {
-              return sendJson(res, 400, { error: 'invalid_half', message: '半区无效' })
+            if (halfText && halfText !== 'upper' && halfText !== 'lower' && halfText !== 'final') {
+              return sendJson(res, 400, { error: 'invalid_half', message: '分组范围无效' })
             }
             if (eventMonth && !/^\d{4}-\d{2}$/.test(eventMonth)) {
               return sendJson(res, 400, { error: 'invalid_event_month', message: '九幽月份无效' })
@@ -3061,7 +3061,7 @@ function localDataMiddleware(): HttpMiddleware {
               capture: buildJiuyouPublicCapture(store.captures, {
                 ...periodFilter,
                 zone: zone ?? undefined,
-                half: halfText === 'upper' || halfText === 'lower' ? halfText : undefined,
+                half: halfText === 'upper' || halfText === 'lower' || halfText === 'final' ? halfText : undefined,
                 group: cleanText(url.searchParams.get('group'))
                   || cleanText(url.searchParams.get('groupLabel'))
                   || undefined,

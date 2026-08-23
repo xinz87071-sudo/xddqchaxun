@@ -409,6 +409,10 @@ describe('miniapp project', () => {
     expect(jiuyouView).toContain('>周次</text>')
     expect(jiuyouView).toContain('>战区</text>')
     expect(jiuyouView).toContain('>半区</text>')
+    expect(jiuyouView).toContain('wx:if="{{!finalScope}}"')
+    expect(jiuyou).toContain("half === 'final'")
+    expect(jiuyou).toContain('finalWeeks')
+    expect(jiuyou).toContain("value === 'final' ? '九幽决赛'")
     expect(jiuyouView).toContain('>分组</text>')
     expect(jiuyouView).toContain('>榜单</text>')
     expect(jiuyouView).toContain('jiuyou-access-gate__badge')
@@ -588,6 +592,59 @@ describe('miniapp project', () => {
 
     instance.selectMonthlyTier({ detail: { value: 1 } })
     expect((instance.data.monthlyRows as Array<{ tier: string }>)[0]?.tier).toBe('elite')
+  })
+
+  it('switches the fourth Jiuyou round to the no-half final scope', async () => {
+    const requests: string[] = []
+    const page = miniPage('pages/jiuyou/index.js', {
+      '../../services/api': {
+        get: async (url: string) => {
+          requests.push(url)
+          return {
+            navigation: {
+              eventMonth: '2026-08',
+              weekIndex: 4,
+              periods: [{ eventMonth: '2026-08', weeks: [1, 2, 4], finalWeeks: [4] }],
+              rows: [{ zone: 2, half: 'final' }],
+            },
+            capture: {
+              eventMonth: '2026-08', weekIndex: 4, zone: 2, half: 'final',
+              groups: [{ label: '巅峰对决', tier: 'divine', alliances: [] }],
+            },
+            monthly: { rows: [] },
+          }
+        },
+      },
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/format': { formatNumber: (value: unknown) => String(value), formatPower: (value: unknown) => String(value) },
+      '../../services/theme': { syncPage: () => undefined },
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      _loadId: 0,
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        eventMonth: '2026-08',
+        weekIndex: 4,
+        zone: 2,
+        half: 'upper',
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      _loadId: number
+      load: () => Promise<void>
+    }
+
+    await instance.load()
+    expect(instance.data.weekOptions).toMatchObject([{ label: '第 1 周' }, { label: '第 2 周' }, { label: '九幽决赛' }])
+    expect(instance.data).toMatchObject({ half: 'final', finalScope: true, selectedHalfLabel: '九幽决赛' })
+
+    await instance.load()
+    expect(requests.at(-1)).toBe('/api/mini/data/jiuyou?eventMonth=2026-08&weekIndex=4&zone=2&half=final')
   })
 
   it('replicates the website ranking boards, metadata and filters', () => {

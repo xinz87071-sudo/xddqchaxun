@@ -43,7 +43,7 @@ function isLocalJiuyouExportHost() {
 }
 
 function halfLabel(value: JiuyouHalf) {
-  return value === 'upper' ? '上半区' : '下半区'
+  return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : '九幽决赛'
 }
 
 function groupKey(group: JiuyouGroupCapture) {
@@ -681,7 +681,7 @@ export function AdminJiuyouPanel() {
                 ? matchExportHalves.has('upper') && matchExportHalves.has('lower')
                   ? '将导出当前战区的上下半区'
                   : '当前战区缺少一个半区，暂不能合并导出'
-                : matchExportHalves.has(matchExportScope)
+              : matchExportHalves.has(matchExportScope)
                   ? `将导出第 ${captureZone} 战区${halfLabel(matchExportScope)}`
                   : `当前战区暂无${halfLabel(matchExportScope)}分组`}
           </p>
@@ -693,6 +693,7 @@ export function AdminJiuyouPanel() {
               <option value="zone">整战区（上下半区）</option>
               <option value="upper">上半区</option>
               <option value="lower">下半区</option>
+              <option value="final">九幽决赛</option>
             </select>
           </label>
           <button
@@ -819,6 +820,7 @@ export function AdminJiuyouPanel() {
                   >
                     <option value="upper">上半区</option>
                     <option value="lower">下半区</option>
+                    <option value="final">九幽决赛（不分半区）</option>
                   </select>
                 </label>
                 <button

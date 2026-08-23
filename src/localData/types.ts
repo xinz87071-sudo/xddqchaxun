@@ -567,7 +567,7 @@ export interface RatingUpdateJob {
   results: RatingUpdateResultRow[]
 }
 
-export type JiuyouHalf = 'upper' | 'lower'
+export type JiuyouHalf = 'upper' | 'lower' | 'final'
 export type JiuyouTier = 'elite' | 'divine'
 
 export interface JiuyouAllianceRow {
@@ -711,6 +711,7 @@ export interface JiuyouPublicNavigation {
   periods: Array<{
     eventMonth: string
     weeks: number[]
+    finalWeeks?: number[]
   }>
   rows: Array<{
     zone: number

@@ -56,7 +56,7 @@ function readPositiveInteger(value: string | null, fallback: number) {
 }
 
 function readHalf(value: string | null): JiuyouHalf {
-  return value === 'lower' ? 'lower' : DEFAULT_HALF
+  return value === 'lower' || value === 'final' ? value : DEFAULT_HALF
 }
 
 function readPageView(value: string | null): JiuyouPageView {
@@ -90,7 +90,7 @@ function writeSidebarCollapsed(value: boolean) {
 }
 
 function halfLabel(value: JiuyouHalf) {
-  return value === 'upper' ? '上半区' : '下半区'
+  return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : '九幽决赛'
 }
 
 function tierLabel(value: JiuyouPublicGroup['tier']) {
@@ -1042,7 +1042,8 @@ export function JiuyouPage() {
       if (pageView === 'weekly') {
         if (weekIndex > 0) params.set('week', String(weekIndex))
         else params.delete('week')
-        params.set('half', half)
+        if (half === 'final') params.delete('half')
+        else params.set('half', half)
         params.set('group', groupLabel)
         if (resultView === 'settled') params.set('result', resultView)
         else params.delete('result')
@@ -1111,7 +1112,8 @@ export function JiuyouPage() {
       : selectedEventMonth === navigation.eventMonth && navigation.weekIndex > 0
         ? [navigation.weekIndex]
         : []
-    return weeks.map((value) => ({ value: String(value), label: `第 ${value} 周` }))
+    const finalWeeks = new Set(selectedPeriod?.finalWeeks || [])
+    return weeks.map((value) => ({ value: String(value), label: finalWeeks.has(value) ? '九幽决赛' : `第 ${value} 周` }))
   }, [navigation.eventMonth, navigation.weekIndex, selectedEventMonth, selectedPeriod])
 
   useEffect(() => {
@@ -1120,7 +1122,9 @@ export function JiuyouPage() {
       const next = periodOptions[0].value
       const period = navigation.periods.find((item) => item.eventMonth === next)
       setEventMonth(next)
-      setWeekIndex(period?.weeks.at(-1) || navigation.weekIndex || 1)
+      const nextWeek = period?.weeks.at(-1) || navigation.weekIndex || 1
+      setWeekIndex(nextWeek)
+      setHalf(period?.finalWeeks?.includes(nextWeek) ? 'final' : DEFAULT_HALF)
     }
   }, [navigation.periods, navigation.weekIndex, periodOptions, selectedEventMonth])
 
@@ -1141,10 +1145,11 @@ export function JiuyouPage() {
     const values = new Set(
       navigation.rows.filter((row) => row.zone === zone).map((row) => row.half),
     )
-    return (['upper', 'lower'] as const)
+    return (['upper', 'lower', 'final'] as const)
       .filter((value) => values.has(value))
       .map((value) => ({ value, label: halfLabel(value) }))
   }, [navigation.rows, zone])
+  const isFinalScope = halfOptions.some((option) => option.value === 'final')
 
   useEffect(() => {
     if (!zoneOptions.length || zoneOptions.some((option) => Number(option.value) === zone)) return
@@ -1185,8 +1190,12 @@ export function JiuyouPage() {
     () => monthly.rows.filter((row) => row.zone === zone && row.tier === monthlyTier),
     [monthly.rows, monthlyTier, zone],
   )
+  const monthlyHalves = useMemo(() => {
+    const order: Record<JiuyouHalf, number> = { upper: 0, lower: 1, final: 2 }
+    return [...new Set(monthlyRows.map((row) => row.half))].sort((left, right) => order[left] - order[right])
+  }, [monthlyRows])
   const discussionScope = useMemo<JiuyouDiscussionScope | null>(() => {
-    if (!capture || !selectedGroup) return null
+    if (!capture || !selectedGroup || capture.half === 'final') return null
     return {
       eventMonth: capture.eventMonth,
       weekIndex: capture.weekIndex,
@@ -1238,8 +1247,10 @@ export function JiuyouPage() {
               emphasis
               onChange={(value) => {
                 const period = navigation.periods.find((item) => item.eventMonth === value)
+                const nextWeek = period?.weeks.at(-1) || 1
                 setEventMonth(value)
-                setWeekIndex(period?.weeks.at(-1) || 1)
+                setWeekIndex(nextWeek)
+                setHalf(period?.finalWeeks?.includes(nextWeek) ? 'final' : DEFAULT_HALF)
                 setResultView('seed')
               }}
             />
@@ -1251,7 +1262,9 @@ export function JiuyouPage() {
                 placeholder="暂无周次"
                 disabled={!periodOptions.length}
                 onChange={(value) => {
-                  setWeekIndex(Number(value))
+                  const nextWeek = Number(value)
+                  setWeekIndex(nextWeek)
+                  setHalf(selectedPeriod?.finalWeeks?.includes(nextWeek) ? 'final' : DEFAULT_HALF)
                   setResultView('seed')
                 }}
               />
@@ -1263,7 +1276,7 @@ export function JiuyouPage() {
               placeholder="暂无战区"
               onChange={(value) => setZone(Number(value))}
             />
-            {pageView === 'weekly' && (
+            {pageView === 'weekly' && !isFinalScope && (
               <>
                 <SidebarSelect
                   label="半区"
@@ -1347,7 +1360,7 @@ export function JiuyouPage() {
                     <span className="jiuyou-tier-badge">{tierLabel(monthlyTier)}</span>
                   </header>
                   <div className="jiuyou-monthly-halves">
-                    {(['upper', 'lower'] as const).map((value) => {
+                    {monthlyHalves.map((value) => {
                       const row = monthlyRows.find((item) => item.half === value)
                       return (
                         <section className="jiuyou-monthly-half" aria-labelledby={`jiuyou-monthly-${value}`} key={value}>
@@ -1373,7 +1386,7 @@ export function JiuyouPage() {
               <section className="jiuyou-group-panel" aria-labelledby="jiuyou-group-title">
                 <header className="jiuyou-group-heading">
                   <div>
-                    <p className="eyebrow">{capture.eventMonth} · 第 {capture.weekIndex} 周</p>
+                    <p className="eyebrow">{capture.eventMonth} · {capture.half === 'final' ? '九幽决赛' : `第 ${capture.weekIndex} 周`}</p>
                     <h2 id="jiuyou-group-title">
                       第 {capture.zone} 战区 · {halfLabel(capture.half)} · {selectedGroup.label}
                     </h2>

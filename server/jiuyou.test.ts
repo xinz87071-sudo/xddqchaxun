@@ -123,6 +123,22 @@ describe('jiuyou game type mapping', () => {
     expect(labels.get('4:100001')).toBe('巅峰对决')
     expect(labels.get('2:300001')).toBe('神威A')
   })
+
+  it('normalizes the fourth scheduled round as the no-half final while retaining detection evidence', () => {
+    const stored = captureFixture()
+    stored.weekIndex = 4
+    stored.createdAt = '2026-08-22T04:00:00Z'
+    stored.half = 'lower'
+    stored.detectedHalf = 'lower'
+    stored.primaryGroupId = 200001
+
+    const normalized = normalizeJiuyouCaptureStore({ captures: [stored] }).captures[0]
+    expect(normalized).toMatchObject({
+      weekIndex: 4,
+      half: 'final',
+      detectedHalf: 'lower',
+    })
+  })
 })
 
 describe('Jiuyou current period', () => {
@@ -887,6 +903,55 @@ describe('jiuyou public projection', () => {
         { zone: 1, half: 'upper', groups: [{ key: '神威A', label: '神威A', tier: 'divine' }] },
         { zone: 3, half: 'lower', groups: [{ key: '精锐A', label: '精锐A', tier: 'elite' }] },
       ],
+    })
+  })
+
+  it('keeps a manually classified final as one no-half public period', () => {
+    const finalCapture = captureFixture()
+    finalCapture.id = 'final-capture'
+    finalCapture.status = 'confirmed'
+    finalCapture.publishedAt = '2026-08-22T03:00:00Z'
+    finalCapture.weekIndex = 4
+    finalCapture.groups = [{
+      gameType: 4,
+      groupId: 200001,
+      groupLabel: '巅峰对决',
+      tier: 'divine',
+      alliances: [],
+    }]
+
+    const classified = applyJiuyouClassification(finalCapture, { zone: 1, half: 'final' as never })
+    expect(classified).toMatchObject({
+      zone: 1,
+      half: 'final',
+      detectedZone: 1,
+      detectedHalf: 'upper',
+    })
+
+    const published = publishJiuyouCapture(
+      confirmJiuyouCapture(classified, '2026-08-22T03:05:00Z'),
+      '2026-08-22T03:10:00Z',
+    )
+    expect(buildJiuyouPublicNavigation([published], { eventMonth: '2026-08', weekIndex: 4 })).toEqual({
+      eventMonth: '2026-08',
+      weekIndex: 4,
+      periods: [{ eventMonth: '2026-08', weeks: [4], finalWeeks: [4] }],
+      rows: [{
+        zone: 1,
+        half: 'final',
+        groups: [{ key: '巅峰对决', label: '巅峰对决', tier: 'divine' }],
+      }],
+    })
+    expect(buildJiuyouPublicCapture([published], {
+      eventMonth: '2026-08',
+      weekIndex: 4,
+      zone: 1,
+      half: 'final' as never,
+    })).toMatchObject({
+      eventMonth: '2026-08',
+      weekIndex: 4,
+      zone: 1,
+      half: 'final',
     })
   })
 

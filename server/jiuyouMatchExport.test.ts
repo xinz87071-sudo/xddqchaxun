@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildJiuyouMatchExportPayload } from './jiuyouMatchExport.ts'
 
-const capture = (half: 'upper' | 'lower', zone = 1) => ({
+const capture = (half: 'upper' | 'lower' | 'final', zone = 1) => ({
   id: `${half}-capture`,
   eventMonth: '2026-08',
   weekIndex: 2,
@@ -14,11 +14,11 @@ const capture = (half: 'upper' | 'lower', zone = 1) => ({
   half,
   detectedZone: zone,
   detectedHalf: half,
-  primaryGameType: 2,
+  primaryGameType: half === 'final' ? 4 : 2,
   primaryGroupId: half === 'upper' ? 100001 : 200001,
   hasSettledScores: false,
   groups: [{
-    gameType: 2,
+    gameType: half === 'final' ? 4 : 2,
     groupId: half === 'upper' ? 100001 : 200001,
     groupLabel: '神威A',
     tier: 'divine' as const,
@@ -56,5 +56,13 @@ describe('buildJiuyouMatchExportPayload', () => {
     expect(() => buildJiuyouMatchExportPayload([capture('upper'), capture('lower', 2)], {
       eventMonth: '2026-08', weekIndex: 2, zone: 1, scope: 'zone',
     })).toThrow('缺少下半区')
+  })
+
+  it('exports a final without requiring either half', () => {
+    const payload = buildJiuyouMatchExportPayload([capture('final')], {
+      eventMonth: '2026-08', weekIndex: 2, zone: 1, scope: 'final',
+    })
+    expect(payload.halves).toHaveLength(1)
+    expect(payload.halves[0]?.half).toBe('final')
   })
 })
