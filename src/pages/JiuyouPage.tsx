@@ -1194,6 +1194,12 @@ export function JiuyouPage() {
     if (!selectedGroup?.settled && resultView === 'settled') setResultView('seed')
   }, [resultView, selectedGroup?.settled])
 
+  useEffect(() => {
+    if (capture?.half === 'final' && selectedGroup?.settled && resultView !== 'settled') {
+      setResultView('settled')
+    }
+  }, [capture?.half, resultView, selectedGroup?.settled])
+
   const selectedGroupLabel = selectedGroup?.label || groupLabel
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
   const hasPredictableFactions = (selectedGroup?.factions || []).filter((faction) => !faction.neutral).length >= 2
@@ -1203,6 +1209,7 @@ export function JiuyouPage() {
       ? alliances.sort((left, right) => (left.finalRank ?? 99) - (right.finalRank ?? 99))
       : alliances
   }, [resultView, selectedGroup])
+  const isFinalSettlement = capture?.half === 'final' && resultView === 'settled'
   const monthlyRows = useMemo(
     () => monthly.rows.filter((row) => row.zone === zone && row.tier === monthlyTier),
     [monthly.rows, monthlyTier, zone],
@@ -1270,7 +1277,7 @@ export function JiuyouPage() {
                 setWeekIndex(nextWeek)
                 setFinalPhase(nextFinal)
                 setHalf(nextFinal ? 'final' : DEFAULT_HALF)
-                setResultView('seed')
+                setResultView(nextFinal ? 'settled' : 'seed')
               }}
             />
             {pageView === 'weekly' && (
@@ -1286,7 +1293,7 @@ export function JiuyouPage() {
                   setWeekIndex(nextWeek)
                   setFinalPhase(nextFinal)
                   setHalf(nextFinal ? 'final' : DEFAULT_HALF)
-                  setResultView('seed')
+                  setResultView(nextFinal ? 'settled' : 'seed')
                 }}
               />
             )}
@@ -1421,10 +1428,15 @@ export function JiuyouPage() {
                     <span className="jiuyou-tier-badge">{tierLabel(selectedGroup.tier)}</span>
                   </div>
                 </header>
-                <div className={`table-wrap jiuyou-public-table is-${resultView}`}>
+                <div className={`table-wrap jiuyou-public-table is-${resultView}${isFinalSettlement ? ' is-final-settlement' : ''}`}>
                   <table className="data">
                     <thead>
-                      {resultView === 'settled' ? (
+                      {isFinalSettlement ? (
+                        <tr>
+                          <th className="num">结束排名</th>
+                          <th>妖盟</th>
+                        </tr>
+                      ) : resultView === 'settled' ? (
                         <tr>
                           <th className="num">结束排名</th>
                           <th>妖盟</th>
@@ -1443,7 +1455,22 @@ export function JiuyouPage() {
                       )}
                     </thead>
                     <tbody>
-                      {visibleAlliances.map((alliance) => resultView === 'settled' ? (
+                      {visibleAlliances.map((alliance) => isFinalSettlement ? (
+                        <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
+                          <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
+                          <td data-label="妖盟">
+                            <div className="jiuyou-alliance-with-faction">
+                              <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                              {alliance.finalRank === 1 && (
+                                <span className="jiuyou-final-champion">
+                                  <Trophy size={14} aria-hidden="true" />
+                                  九幽冠军
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ) : resultView === 'settled' ? (
                         <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
                           <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
                           <td data-label="妖盟">

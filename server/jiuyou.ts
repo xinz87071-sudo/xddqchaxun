@@ -496,8 +496,11 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const detectedZone = primaryLocation?.zone ?? persistedDetectedZone ?? zone
   const detectedHalf = primaryLocation?.half ?? persistedDetectedHalf ?? half
   const resultWeekIndex = finiteInteger(value.resultWeekIndex) ?? 0
-  if (weekIndex === 1 && resultWeekIndex >= 1) groups = groups.map(inferFirstWeekGroupSettlement)
-  if (value.hasSettledScores === true && resultWeekIndex >= 1 && weekIndex === resultWeekIndex) {
+  if (half === 'final') {
+    groups = groups.map(inferFinalGroupSettlement)
+  } else if (weekIndex === 1 && resultWeekIndex >= 1) {
+    groups = groups.map(inferFirstWeekGroupSettlement)
+  } else if (value.hasSettledScores === true && resultWeekIndex >= 1 && weekIndex === resultWeekIndex) {
     groups = groups.map(inferImportedGroupSettlement)
   }
   return {
@@ -732,7 +735,7 @@ function settleImportedGroup(
     for (let index = 0; index < targetGroup.alliances.length; index += 1) {
       const row = targetGroup.alliances[index]
       const finalRank = directRanks[index] as number
-      const weeklyPoints = 13 - finalRank
+      const weeklyPoints = target.half === 'final' ? null : 13 - finalRank
       if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
         row.weeklyPoints = weeklyPoints
         row.finalRank = finalRank
@@ -740,6 +743,10 @@ function settleImportedGroup(
     }
     return { settled: true, scoreUpdateCount: changedIds.size }
   }
+
+  // Final brackets are decided by their ending ranks. They have no weekly
+  // point delta to infer from cumulative scores.
+  if (target.half === 'final') return { settled: false, scoreUpdateCount: changedIds.size }
 
   if (baseline.size !== 12) return { settled: false, scoreUpdateCount: changedIds.size }
   const deltas = new Map<string, number>()
@@ -774,7 +781,8 @@ function autoSettleImportedCapture(
   baselineOverrides = new Map<string, number | null>(),
   allowIncomingDirectRankSettlement = false,
 ): { settledGroupCount: number; scoreUpdateCount: number } {
-  if (!incoming.hasSettledScores || incoming.resultWeekIndex < 1) {
+  const isFinal = incoming.half === 'final'
+  if (!isFinal && (!incoming.hasSettledScores || incoming.resultWeekIndex < 1)) {
     return { settledGroupCount: 0, scoreUpdateCount: 0 }
   }
   const currentScores = importScoreSnapshot(incoming, true)
@@ -782,12 +790,13 @@ function autoSettleImportedCapture(
   let candidates = captures.filter((capture) => (
     (!targetId || capture.id === targetId) && sameJiuyouScope(capture, incoming)
   ))
-  const exact = candidates.filter((capture) => capture.weekIndex === incoming.resultWeekIndex)
+  const targetWeekIndex = isFinal ? incoming.weekIndex : incoming.resultWeekIndex
+  const exact = candidates.filter((capture) => capture.weekIndex === targetWeekIndex)
   if (exact.length) {
     candidates = exact
   } else {
     candidates = candidates.filter((capture) => (
-      capture.resultWeekIndex === incoming.resultWeekIndex && capture.weekIndex <= incoming.weekIndex
+      capture.resultWeekIndex === targetWeekIndex && capture.weekIndex <= incoming.weekIndex
     ))
   }
   let settledGroupCount = 0
@@ -803,9 +812,12 @@ function autoSettleImportedCapture(
         group,
         currentScores,
         overrides,
-        allowIncomingDirectRankSettlement
+        (isFinal
+          && target.half === 'final'
+          && target.weekIndex === incoming.weekIndex)
+        || (allowIncomingDirectRankSettlement
           && target.id === incoming.id
-          && target.weekIndex === incoming.resultWeekIndex,
+          && target.weekIndex === incoming.resultWeekIndex),
       )
       if (result.settled) settledGroupCount += 1
       scoreUpdateCount += result.scoreUpdateCount
@@ -974,6 +986,35 @@ function inferFirstWeekGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCa
       const weeklyPoints = finiteInteger(alliance.score) as number
       return { ...alliance, weeklyPoints, finalRank: 13 - weeklyPoints }
     }),
+  }
+}
+
+/**
+ * The Jiuyou final is not a scored weekly round. Its unique group end rank is
+ * authoritative, including for captures imported before final settlement was
+ * handled separately from normal weekly score deltas.
+ */
+function inferFinalGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCapture {
+  const ranks = new Set<number>()
+  const unionIds = new Set<string>()
+  const valid = group.alliances.length === 12 && group.alliances.every((alliance) => {
+    const unionId = textValue(alliance.unionId)
+    const rank = normalizeRankForSettlement(alliance.overallRank) ?? normalizeRankForSettlement(alliance.finalRank)
+    if (!unionId || unionIds.has(unionId) || rank == null || ranks.has(rank)) return false
+    unionIds.add(unionId)
+    ranks.add(rank)
+    return true
+  }) && ranks.size === 12
+
+  return {
+    ...group,
+    alliances: group.alliances.map((alliance) => ({
+      ...alliance,
+      ...(valid
+        ? { finalRank: normalizeRankForSettlement(alliance.overallRank) ?? normalizeRankForSettlement(alliance.finalRank) }
+        : {}),
+      weeklyPoints: null,
+    })),
   }
 }
 

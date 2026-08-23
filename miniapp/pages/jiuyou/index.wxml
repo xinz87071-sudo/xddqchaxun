@@ -102,7 +102,18 @@
             <button data-view="settled" data-settled="{{item.settled}}" class="{{settledResultTabClass}}" bindtap="selectResult" disabled="{{!item.settled}}">结算状态</button>
           </view>
         </view>
-        <block wx:if="{{resultView === 'settled'}}">
+        <block wx:if="{{finalPhase && resultView === 'settled'}}">
+          <view class="jiuyou-alliance-head jiuyou-alliance-head--final"><text>排名</text><text>妖盟 / 盟主</text><text>荣誉</text></view>
+          <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="finalRank" data-guild-path="{{alliance.guildPath}}" class="jiuyou-alliance-row jiuyou-alliance-row--final" bindtap="openGuild">
+            <view class="jiuyou-rank">{{alliance.finalRank || '—'}}</view>
+            <view class="jiuyou-alliance-main">
+              <view class="jiuyou-alliance-name">{{alliance.name}}</view>
+              <view class="muted">{{alliance.leaderName || '—'}}</view>
+            </view>
+            <view class="jiuyou-final-honor"><text wx:if="{{alliance.isJiuyouChampion}}" class="jiuyou-champion-badge">九幽冠军</text></view>
+          </view>
+        </block>
+        <block wx:elif="{{resultView === 'settled'}}">
           <view class="jiuyou-alliance-head"><text>结束</text><text>妖盟 / 状态</text><text>{{item.settlementPointsLabel}}</text></view>
           <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="finalRank" data-guild-path="{{alliance.guildPath}}" class="jiuyou-alliance-row" bindtap="openGuild">
             <view class="jiuyou-rank">{{alliance.finalRank || '—'}}</view>

@@ -129,6 +129,28 @@ describe('JiuyouPage', () => {
     expect(source).toContain("capture.half === 'final'")
   })
 
+  it('renders a settled Jiuyou final as final rankings without weekly score fields', () => {
+    expect(source).toContain("const isFinalSettlement = capture?.half === 'final' && resultView === 'settled'")
+    expect(source).toContain("is-final-settlement")
+    expect(source).toContain('className="jiuyou-final-champion"')
+    expect(source).toContain('九幽冠军')
+    expect(source).toContain('alliance.finalRank === 1')
+
+    const finalSettlementHeader = source.match(/\{isFinalSettlement \? \(\s*(<tr>[\s\S]*?<\/tr>)\s*\) : resultView === 'settled'/)?.[1]
+    expect(finalSettlementHeader).toBeDefined()
+    expect(finalSettlementHeader).toContain('<th className="num">结束排名</th>')
+    expect(finalSettlementHeader).toContain('<th>妖盟</th>')
+    expect(finalSettlementHeader).not.toContain('本周加分')
+    expect(finalSettlementHeader).not.toContain('积分')
+    expect(styles).toContain('.jiuyou-final-champion')
+    expect(styles).toContain('.jiuyou-public-table.is-final-settlement')
+  })
+
+  it('opens a selected Jiuyou final directly on its settled rankings', () => {
+    expect(source).toContain("setResultView(nextFinal ? 'settled' : 'seed')")
+    expect(source).toContain("capture?.half === 'final' && selectedGroup?.settled && resultView !== 'settled'")
+  })
+
   it('persists the selected Jiuyou view and scope in a shareable URL', () => {
     expect(source).toContain('useSearchParams')
     expect(source).toContain("searchParams.get('month')")

@@ -696,6 +696,69 @@ describe('miniapp project', () => {
     expect(instance.data).toMatchObject({ half: 'final', finalPhase: true, selectedHalfLabel: '九幽决赛' })
   })
 
+  it('opens a settled Jiuyou final as a ranked result board with a champion', async () => {
+    const page = miniPage('pages/jiuyou/index.js', {
+      '../../services/api': {
+        get: async () => ({
+          navigation: {
+            eventMonth: '2026-08',
+            weekIndex: 4,
+            periods: [{ eventMonth: '2026-08', weeks: [1, 2, 3, 4], finalWeeks: [4] }],
+            rows: [{ zone: 2, half: 'final' }],
+          },
+          capture: {
+            eventMonth: '2026-08',
+            weekIndex: 4,
+            zone: 2,
+            half: 'final',
+            groups: [{
+              label: '巅峰对决',
+              tier: 'divine',
+              settled: true,
+              alliances: [
+                { name: '亚军妖盟', power: '900000000000', finalRank: 2, weeklyPoints: 40, monthlyPoints: 100 },
+                { name: '冠军妖盟', power: '1000000000000', finalRank: 1, weeklyPoints: 50, monthlyPoints: 120 },
+              ],
+            }],
+          },
+          monthly: { rows: [] },
+        }),
+      },
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/format': { formatNumber: (value: unknown) => String(value), formatPower: (value: unknown) => String(value) },
+      '../../services/theme': { syncPage: () => undefined },
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      _loadId: 0,
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        eventMonth: '2026-08',
+        weekIndex: 4,
+        zone: 2,
+        half: 'final',
+        finalPhase: true,
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      _loadId: number
+      load: () => Promise<void>
+    }
+
+    await instance.load()
+
+    const finalAlliances = (instance.data.visibleGroups as Array<{ alliances: Array<{ name: string; finalRank: number; isJiuyouChampion: boolean }> }>)[0]?.alliances
+    expect(instance.data.resultView).toBe('settled')
+    expect(finalAlliances).toMatchObject([
+      { name: '冠军妖盟', finalRank: 1, isJiuyouChampion: true },
+      { name: '亚军妖盟', finalRank: 2, isJiuyouChampion: false },
+    ])
+  })
+
   it('keeps every Jiuyou selector as a full-width native picker hit target', () => {
     const view = read('pages/jiuyou/index.wxml')
     const styles = read('pages/jiuyou/index.wxss')

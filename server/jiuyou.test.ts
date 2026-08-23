@@ -311,6 +311,56 @@ describe('local Jiuyou import packages', () => {
     })
   })
 
+  it('settles a final from its unique end ranks without requiring weekly points', () => {
+    const finalImport = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 0,
+      createdAt: '2026-08-23T04:30:00Z',
+    }) as {
+      capture: {
+        primaryGameType: number
+        hasSettledScores: boolean
+        groups: Array<{
+          gameType: number
+          alliances: Array<{ score: number | null }>
+        }>
+      }
+    }
+    finalImport.capture.primaryGameType = 4
+    finalImport.capture.hasSettledScores = false
+    finalImport.capture.groups[0].gameType = 4
+    finalImport.capture.groups[0].alliances.forEach((alliance) => {
+      alliance.score = null
+    })
+
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      finalImport,
+      { id: 'local-import-final-result' },
+    )
+    const published = publishJiuyouCapture(
+      confirmJiuyouCapture(imported.capture, '2026-08-23T04:35:00Z'),
+      '2026-08-23T04:40:00Z',
+    )
+    const result = buildJiuyouPublicCapture([published], {
+      eventMonth: '2026-08',
+      weekIndex: 4,
+      zone: 1,
+      half: 'final',
+    })
+
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture).toMatchObject({ half: 'final' })
+    expect(imported.capture.groups[0].alliances[0]).toMatchObject({
+      score: null,
+      finalRank: 1,
+      weeklyPoints: null,
+    })
+    expect(result?.groups[0]).toMatchObject({ label: '巅峰对决', settled: true })
+    expect(result?.groups[0]?.alliances[0]).toMatchObject({ finalRank: 1 })
+    expect(result?.groups[0]?.alliances[0]).not.toHaveProperty('weeklyPoints')
+  })
+
   it('keeps a completed import unsettled when its group ranks are incomplete', () => {
     const input = localImportFixture({
       weekIndex: 2,

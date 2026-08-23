@@ -756,6 +756,7 @@ export function AdminJiuyouPanel() {
           const selected = groups.find((group) => groupKey(group) === selectedKey) || preferred
           const draft = classification[capture.id] || { zone: String(capture.zone), half: capture.half }
           const selectedSettled = selected ? isAdminJiuyouGroupSettled(selected) : false
+          const isFinalCapture = capture.half === 'final'
           const canPublish = capture.status === 'confirmed' && !capture.publishedAt
           const selectedFactions = selected ? factionsFor(capture, selected) : []
           return (
@@ -779,7 +780,9 @@ export function AdminJiuyouPanel() {
                       <RefreshCw size={15} aria-hidden="true" />
                       {busyKey === `settlement:${capture.id}`
                         ? '结算启动中…'
-                        : selectedSettled ? '重新获取结束分数' : '结算并获取结束分数'}
+                        : isFinalCapture
+                          ? selectedSettled ? '重新读取结束排名' : '读取结束排名'
+                          : selectedSettled ? '重新获取结束分数' : '结算并获取结束分数'}
                     </button>
                   ) : <span className="muted">请在本机结算后导入采集包</span>}
                   {canPublish && (
@@ -879,12 +882,16 @@ export function AdminJiuyouPanel() {
                     ))}
                   </select>
                 </label>
-                <span className={capture.hasSettledScores ? 'jiuyou-score-ready' : 'muted'}>
-                  {selectedSettled
-                    ? `已按第 ${capture.resultWeekIndex} 周结束累计积分结算`
-                    : capture.hasSettledScores
-                    ? `已读取第 ${capture.resultWeekIndex} 周累计积分，等待结算校验`
-                    : '游戏累计积分暂未返回'}
+                <span className={selectedSettled ? 'jiuyou-score-ready' : 'muted'}>
+                  {isFinalCapture
+                    ? selectedSettled
+                      ? '已读取九幽决赛结束排名，结算状态已解锁'
+                      : '等待完整的九幽决赛结束排名'
+                    : selectedSettled
+                      ? `已按第 ${capture.resultWeekIndex} 周结束累计积分结算`
+                      : capture.hasSettledScores
+                        ? `已读取第 ${capture.resultWeekIndex} 周累计积分，等待结算校验`
+                        : '游戏累计积分暂未返回'}
                 </span>
               </div>
 
@@ -983,24 +990,24 @@ export function AdminJiuyouPanel() {
                         <th>妖盟</th>
                         <th className="num">战力</th>
                         <th>盟主</th>
-                        <th className="num">{selectedSettled ? '结束累计积分' : '当前累计积分'}</th>
-                        <th className="num">总榜</th>
+                        {!isFinalCapture && <th className="num">{selectedSettled ? '结束累计积分' : '当前累计积分'}</th>}
+                        {!isFinalCapture && <th className="num">总榜</th>}
                         <th>阵营</th>
                         <th className="num">gameType</th>
                         <th className="num">groupId</th>
                         {selectedSettled && <th className="num">结束排名</th>}
-                        {selectedSettled && <th className="num">本周加分</th>}
+                        {selectedSettled && !isFinalCapture && <th className="num">本周加分</th>}
                       </tr>
                     </thead>
                     <tbody>
                       {selected.alliances.map((alliance) => (
                         <tr key={alliance.unionId}>
                           <td className="num">{alliance.seedRank || '—'}</td>
-                          <td>{alliance.name || '未命名妖盟'}</td>
-                          <td className="num">{alliance.power ? formatPower(alliance.power) : '—'}</td>
-                          <td>{alliance.leaderName || '—'}</td>
-                          <td className="num">{alliance.score == null ? '—' : `${alliance.score} 分`}</td>
-                          <td className="num">{alliance.overallRank || '—'}</td>
+                        <td>{alliance.name || '未命名妖盟'}</td>
+                        <td className="num">{alliance.power ? formatPower(alliance.power) : '—'}</td>
+                        <td>{alliance.leaderName || '—'}</td>
+                          {!isFinalCapture && <td className="num">{alliance.score == null ? '—' : `${alliance.score} 分`}</td>}
+                          {!isFinalCapture && <td className="num">{alliance.overallRank || '—'}</td>}
                           <td className="jiuyou-faction-assignment">
                             <select
                               aria-label={`${alliance.name || '妖盟'}阵营`}
@@ -1025,8 +1032,11 @@ export function AdminJiuyouPanel() {
                           </td>
                           <td className="num">{selected.gameType}</td>
                           <td className="num">{selected.groupId}</td>
-                          {selectedSettled && <td className="num">{alliance.finalRank}</td>}
-                          {selectedSettled && (
+                          {selectedSettled && <td className="num">
+                            {alliance.finalRank}
+                            {isFinalCapture && alliance.finalRank === 1 && <span className="jiuyou-final-champion">九幽冠军</span>}
+                          </td>}
+                          {selectedSettled && !isFinalCapture && (
                             <td className="num jiuyou-weekly-points">+{alliance.weeklyPoints}</td>
                           )}
                         </tr>

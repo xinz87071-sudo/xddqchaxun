@@ -81,10 +81,11 @@ function selectedOption(options, value, fallbackValue) {
     || null
 }
 
-function presentGroup(group, resultView) {
+function presentGroup(group, resultView, finalPhase) {
   const alliances = [...group.alliances]
     .map((alliance) => ({
       ...alliance,
+      isJiuyouChampion: Boolean(finalPhase && Number(alliance.finalRank) === 1),
       settlementStatusText: alliance.qualified
         ? group.tier === 'divine' ? '晋级巅峰对决' : '晋级神威'
         : alliance.qualificationZone
@@ -134,7 +135,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
   const selectedGroup = selectedOption(groupOptions, groupLabel, groups[0]?.label)?.value || ''
   const selectedGroupData = groups.find((group) => group.label === selectedGroup) || null
-  const selectedResultView = selectedGroupData?.settled && resultView === 'settled' ? 'settled' : 'seed'
+  const selectedResultView = selectedGroupData?.settled && (resultView === 'settled' || inferredFinalPhase) ? 'settled' : 'seed'
   const selectedTier = selectedOption(MONTHLY_TIERS, monthlyTier, 'divine')?.value || 'divine'
 
   return {
@@ -164,7 +165,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
     selectedHalfLabel: inferredFinalPhase ? '九幽决赛' : selectedOption(halfOptions, selectedHalf)?.label || '暂无半区',
     selectedGroupLabel: selectedOption(groupOptions, selectedGroup)?.label || '暂无分组',
     selectedMonthlyTierLabel: selectedOption(MONTHLY_TIERS, selectedTier)?.label || '暂无榜单',
-    visibleGroups: selectedGroupData ? [presentGroup(selectedGroupData, selectedResultView)] : [],
+    visibleGroups: selectedGroupData ? [presentGroup(selectedGroupData, selectedResultView, inferredFinalPhase)] : [],
     monthlyRows: monthly.filter((row) => row.zone === selectedZone && row.tier === selectedTier),
     initialResultTabClass: selectedResultView === 'seed' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',
     settledResultTabClass: selectedResultView === 'settled' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',

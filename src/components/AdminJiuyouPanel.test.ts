@@ -92,4 +92,12 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('妖盟战力汇总')
     expect(source).not.toContain('failureType')
   })
+
+  it('renders a Jiuyou final as ending ranks without weekly score columns', () => {
+    expect(source).toContain("const isFinalCapture = capture.half === 'final'")
+    expect(source).toContain('已读取九幽决赛结束排名，结算状态已解锁')
+    expect(source).toContain("!isFinalCapture && <th className=\"num\">{selectedSettled ? '结束累计积分' : '当前累计积分'}</th>")
+    expect(source).toContain('selectedSettled && !isFinalCapture && <th className="num">本周加分</th>')
+    expect(source).toContain("alliance.finalRank === 1 && <span className=\"jiuyou-final-champion\">九幽冠军</span>")
+  })
 })
