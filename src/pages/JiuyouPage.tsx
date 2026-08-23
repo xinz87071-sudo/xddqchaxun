@@ -1444,6 +1444,7 @@ export function JiuyouPage() {
                           <th className="num">结束排名</th>
                           <th>妖盟</th>
                           <th className="num">妖力</th>
+                          <th>盟主</th>
                         </tr>
                       ) : resultView === 'settled' ? (
                         <tr>
@@ -1479,6 +1480,7 @@ export function JiuyouPage() {
                             </div>
                           </td>
                           <td className="num" data-label="妖力">{formatPower(alliance.power)}</td>
+                          <td data-label="盟主">{alliance.leaderName || '—'}</td>
                         </tr>
                       ) : resultView === 'settled' ? (
                         <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>

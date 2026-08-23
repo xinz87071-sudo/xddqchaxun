@@ -762,8 +762,12 @@ describe('miniapp project', () => {
     expect(instance.data.resultView).toBe('seed')
 
     const view = read('pages/jiuyou/index.wxml')
+    const styles = read('pages/jiuyou/index.wxss')
     expect(view).toContain('<text>妖力</text>')
     expect(view).toContain('{{alliance.powerText}}</view>')
+    expect(view).not.toContain('<text>荣誉</text>')
+    expect(view).toContain('{{alliance.name}}<text wx:if="{{alliance.isJiuyouChampion}}"')
+    expect(styles).not.toContain('.jiuyou-alliance-head--final, .jiuyou-alliance-row--final')
   })
 
   it('keeps every Jiuyou selector as a full-width native picker hit target', () => {

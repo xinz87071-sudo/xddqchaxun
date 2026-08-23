@@ -36,9 +36,7 @@
 .jiuyou-alliance-name { overflow: hidden; color: var(--fg); font-size: 27rpx; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .jiuyou-alliance-main .muted { margin-top: 4rpx; font-size: 21rpx; }
 .jiuyou-power, .jiuyou-points { overflow-wrap: anywhere; color: var(--gold); font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 24rpx; font-weight: 650; text-align: right; }
-.jiuyou-alliance-head--final, .jiuyou-alliance-row--final { grid-template-columns: 68rpx minmax(0, 1fr) 136rpx 150rpx; }
-.jiuyou-final-honor { display: flex; align-items: center; justify-content: flex-end; min-height: 42rpx; }
-.jiuyou-champion-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 40rpx; padding: 0 12rpx; border: 1rpx solid rgba(169, 104, 13, .48); border-radius: 999rpx; color: #fff; background: #b87614; font-size: 21rpx; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.jiuyou-champion-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 40rpx; margin-left: 10rpx; padding: 0 12rpx; border: 1rpx solid rgba(169, 104, 13, .48); border-radius: 999rpx; color: #fff; background: #b87614; font-size: 21rpx; font-weight: 700; line-height: 1.2; vertical-align: middle; white-space: nowrap; }
 .jiuyou-access-gate { padding: 40rpx 32rpx 34rpx; border-radius: 24rpx; }
 .jiuyou-access-gate__overview { display: flex; align-items: center; gap: 28rpx; }
 .jiuyou-access-gate__badge-wrap { position: relative; display: flex; flex: 0 0 144rpx; align-items: center; justify-content: center; width: 144rpx; height: 144rpx; }
