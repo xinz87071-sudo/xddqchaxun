@@ -8,6 +8,7 @@
 .jiuyou-refresh[disabled] { color: var(--fg-tertiary); background: var(--bg-s2); }
 .jiuyou-filters { display: grid; gap: 18rpx; padding: 24rpx; }
 .jiuyou-filter-field { display: grid; gap: 10rpx; min-width: 0; }
+.jiuyou-filter-picker { display: block; width: 100%; min-height: 78rpx; }
 .jiuyou-filter-label { color: var(--fg-secondary); font-size: 24rpx; line-height: 1.3; }
 .jiuyou-filter-field--primary .jiuyou-filter-label { color: var(--accent); font-weight: 700; }
 .jiuyou-filter-select { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 78rpx; box-sizing: border-box; padding: 0 20rpx; border: 1rpx solid var(--border-strong); border-radius: 12rpx; color: var(--fg); background: var(--bg-s2); font-size: 28rpx; line-height: 1.35; }

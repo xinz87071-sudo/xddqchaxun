@@ -18,7 +18,7 @@
   <view wx:if="{{!loading && !accessDenied && !error}}" class="surface jiuyou-filters">
     <view class="jiuyou-filter-field jiuyou-filter-field--primary">
       <text class="jiuyou-filter-label">月份</text>
-      <picker mode="selector" range="{{periodOptions}}" range-key="label" value="{{selectedMonthIndex}}" bindchange="selectMonth">
+      <picker class="jiuyou-filter-picker" mode="selector" range="{{periodOptions}}" range-key="label" value="{{selectedMonthIndex}}" bindchange="selectMonth">
         <view class="jiuyou-filter-select"><text>{{selectedMonthLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
       </picker>
     </view>
@@ -26,25 +26,25 @@
     <block wx:if="{{view === 'groups'}}">
       <view class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">周次</text>
-        <picker mode="selector" range="{{weekOptions}}" range-key="label" value="{{selectedWeekIndex}}" bindchange="selectWeek">
+        <picker class="jiuyou-filter-picker" mode="selector" range="{{weekOptions}}" range-key="label" value="{{selectedWeekIndex}}" bindchange="selectWeek">
           <view class="jiuyou-filter-select"><text>{{selectedWeekLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
       <view class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">战区</text>
-        <picker mode="selector" range="{{zoneOptions}}" range-key="label" value="{{selectedZoneIndex}}" bindchange="selectZone">
+        <picker class="jiuyou-filter-picker" mode="selector" range="{{zoneOptions}}" range-key="label" value="{{selectedZoneIndex}}" bindchange="selectZone">
           <view class="jiuyou-filter-select"><text>{{selectedZoneLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
       <view wx:if="{{!finalPhase}}" class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">半区</text>
-        <picker mode="selector" range="{{halfOptions}}" range-key="label" value="{{selectedHalfIndex}}" bindchange="selectHalf">
+        <picker class="jiuyou-filter-picker" mode="selector" range="{{halfOptions}}" range-key="label" value="{{selectedHalfIndex}}" bindchange="selectHalf">
           <view class="jiuyou-filter-select"><text>{{selectedHalfLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
       <view class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">分组</text>
-        <picker mode="selector" range="{{groupOptions}}" range-key="label" value="{{selectedGroupIndex}}" bindchange="selectGroup">
+        <picker class="jiuyou-filter-picker" mode="selector" range="{{groupOptions}}" range-key="label" value="{{selectedGroupIndex}}" bindchange="selectGroup">
           <view class="jiuyou-filter-select"><text>{{selectedGroupLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
@@ -53,13 +53,13 @@
     <block wx:else>
       <view class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">战区</text>
-        <picker mode="selector" range="{{zoneOptions}}" range-key="label" value="{{selectedZoneIndex}}" bindchange="selectZone">
+        <picker class="jiuyou-filter-picker" mode="selector" range="{{zoneOptions}}" range-key="label" value="{{selectedZoneIndex}}" bindchange="selectZone">
           <view class="jiuyou-filter-select"><text>{{selectedZoneLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
       <view class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">榜单</text>
-        <picker mode="selector" range="{{monthlyTierOptions}}" range-key="label" value="{{selectedMonthlyTierIndex}}" bindchange="selectMonthlyTier">
+        <picker class="jiuyou-filter-picker" mode="selector" range="{{monthlyTierOptions}}" range-key="label" value="{{selectedMonthlyTierIndex}}" bindchange="selectMonthlyTier">
           <view class="jiuyou-filter-select"><text>{{selectedMonthlyTierLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>

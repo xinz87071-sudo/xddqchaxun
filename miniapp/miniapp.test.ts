@@ -696,6 +696,13 @@ describe('miniapp project', () => {
     expect(instance.data).toMatchObject({ half: 'final', finalPhase: true, selectedHalfLabel: '九幽决赛' })
   })
 
+  it('keeps every Jiuyou selector as a full-width native picker hit target', () => {
+    const view = read('pages/jiuyou/index.wxml')
+    const styles = read('pages/jiuyou/index.wxss')
+    expect(view.match(/class="jiuyou-filter-picker"/g)).toHaveLength(7)
+    expect(styles).toContain('.jiuyou-filter-picker { display: block; width: 100%; min-height: 78rpx; }')
+  })
+
   it('replicates the website ranking boards, metadata and filters', () => {
     const rankings = read('pages/rankings/rankings.js')
     const view = read('pages/rankings/rankings.wxml')
