@@ -28,6 +28,18 @@ function miniShare() {
   return (context.module as { exports: { createShareMessage: () => Record<string, string> } }).exports
 }
 
+function miniAuth(dependencies: Record<string, unknown> = {}) {
+  const context: Record<string, unknown> = {
+    wx: dependencies.__wx || {},
+    getApp: dependencies.getApp || (() => ({ globalData: {} })),
+    module: { exports: {} },
+    exports: {},
+    require: (request: string) => dependencies[request] || {},
+  }
+  vm.runInNewContext(read('services/auth.js'), context)
+  return (context.module as { exports: Record<string, (...args: never[]) => unknown> }).exports
+}
+
 function miniPage(relative: string, dependencies: Record<string, unknown> = {}) {
   let definition: Record<string, unknown> | null = null
   const context: Record<string, unknown> = {
@@ -300,6 +312,37 @@ describe('miniapp project', () => {
     expect(api).toContain("wx.removeStorageSync('wendingtai_mini_identity')")
     expect(home).toContain("auth.ensureLogin().catch(() => null)")
     expect(rankings).toContain("auth.ensureLogin().catch(() => null)")
+  })
+
+  it('re-authenticates once when a stored mini token has expired', async () => {
+    const savedTokens: string[] = []
+    let loginCalls = 0
+    const identity = { bound: false, siteUser: null }
+    const auth = miniAuth({
+      './api': {
+        token: () => 'expired-mini-token',
+        get: async () => { throw { response: { status: 401 } } },
+        post: async (path: string, body: unknown) => {
+          expect(path).toBe('/api/mini/auth/login')
+          expect(body).toEqual({ code: 'fresh-wechat-code' })
+          return { token: 'fresh-mini-token', identity }
+        },
+        saveToken: (value: string) => { savedTokens.push(value) },
+      },
+      __wx: {
+        getStorageSync: () => null,
+        setStorageSync: () => undefined,
+        removeStorageSync: () => undefined,
+        login: (options: { success: (result: { code: string }) => void }) => {
+          loginCalls += 1
+          options.success({ code: 'fresh-wechat-code' })
+        },
+      },
+    })
+
+    await expect(auth.ensureLogin()).resolves.toEqual(identity)
+    expect(loginCalls).toBe(1)
+    expect(savedTokens).toEqual(['', 'fresh-mini-token'])
   })
 
   it('maps the website light theme into the miniapp home shell', () => {

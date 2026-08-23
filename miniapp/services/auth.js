@@ -32,8 +32,11 @@ function login() {
 }
 
 function ensureLogin() {
-  if (api.token()) return Promise.resolve(readStoredIdentity())
-  return login()
+  if (!api.token()) return login()
+  return refreshIdentity().catch((error) => {
+    if (error && error.response && error.response.status === 401) return login()
+    throw error
+  })
 }
 
 function refreshIdentity() {
