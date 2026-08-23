@@ -58,6 +58,7 @@
 .feature-card__copy { flex: 1; min-width: 0; }
 .feature-title { color: var(--fg); font-size: 31rpx; font-weight: 700; }
 .feature-desc { margin-top: 6rpx; color: var(--fg-tertiary); font-size: 25rpx; line-height: 1.45; }
+.feature-card--my-guild .feature-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feature-arrow { color: var(--fg-tertiary); font-size: 36rpx; }
 
 .section-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin-bottom: 20rpx; }

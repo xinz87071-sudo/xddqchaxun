@@ -32,6 +32,7 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
   let definition: Record<string, unknown> | null = null
   const context: Record<string, unknown> = {
     Page: (page: Record<string, unknown>) => { definition = page },
+    wx: dependencies.__wx || {},
     module: { exports: {} },
     exports: {},
     require: (request: string) => dependencies[request] || {},
@@ -230,6 +231,30 @@ describe('miniapp project', () => {
     expect(formatNumber(123456)).toBe('123,456')
     expect(home).toContain('{{item.powerText}}')
     expect(home).not.toContain('{{item.totalPower}}')
+  })
+
+  it('opens the bound account guild directly from the miniapp home entry', () => {
+    let targetUrl = ''
+    const page = miniPage('pages/index/index.js', {
+      '../../services/api': {},
+      '../../services/auth': {},
+      '../../services/format': {},
+      '../../services/theme': {},
+      '../../services/share': {},
+      __wx: {
+        navigateTo: ({ url }: { url: string }) => { targetUrl = url },
+      },
+    }) as Record<string, unknown>
+    const instance = Object.assign({}, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        myGuild: { regionId: 408, unionId: '3112702255', allianceName: '云海盟' },
+      },
+    }) as Record<string, unknown> & { openMyGuild: () => void }
+
+    instance.openMyGuild()
+
+    expect(targetUrl).toBe('/pages/guild-detail/index?regionId=408&unionId=3112702255')
   })
 
   it('formats raw numeric API fields before rendering public miniapp data', () => {
@@ -1011,6 +1036,9 @@ describe('miniapp project', () => {
 
     expect(home).toContain('openGuild')
     expect(homeView).toContain('bindtap="openGuild"')
+    expect(home).toContain('openMyGuild')
+    expect(homeView).toContain('bindtap="openMyGuild"')
+    expect(homeView).toContain('我的妖盟')
     expect(rankings).toContain('openDetail')
     expect(rankingView).toContain('bindtap="openDetail"')
     expect(cross).toContain('openGuild')

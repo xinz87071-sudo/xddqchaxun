@@ -16,11 +16,25 @@ function rankLabel(index) {
   return ['冠', '亚', '季'][index] || String(index + 1)
 }
 
+function ownGuildFromIdentity(identity) {
+  const user = identity?.bound === true ? identity.siteUser : null
+  const regionId = Number(user?.region_id)
+  const unionId = String(user?.union_id || '')
+  if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return null
+  return {
+    regionId,
+    unionId,
+    allianceName: String(user.alliance_name || '我的妖盟'),
+    regionName: String(user.region_name || `跨服 ${regionId}`),
+  }
+}
+
 Page({
   data: {
     loading: true,
     summaryLoading: true,
     identity: null,
+    myGuild: null,
     catalog: null,
     ranking: [],
     error: '',
@@ -49,6 +63,7 @@ Page({
         loading: false,
         summaryLoading: false,
         identity: current,
+        myGuild: ownGuildFromIdentity(current),
         catalog: status.catalog ? {
           allianceCount: formatNumber(status.catalog.allianceCount),
           memberCount: formatNumber(status.catalog.memberCount),
@@ -78,6 +93,14 @@ Page({
     const row = event.currentTarget.dataset.row || {}
     const regionId = Number(row.regionId)
     const unionId = String(row.unionId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
+    wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
+  },
+
+  openMyGuild() {
+    const guild = this.data.myGuild || {}
+    const regionId = Number(guild.regionId)
+    const unionId = String(guild.unionId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
     wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
   },

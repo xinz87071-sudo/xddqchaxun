@@ -58,6 +58,14 @@
       </view>
       <view class="feature-arrow">→</view>
     </view>
+    <view wx:if="{{myGuild}}" class="feature-card feature-card--my-guild" hover-class="feature-card--pressed" bindtap="openMyGuild" role="button">
+      <view class="feature-icon">盟</view>
+      <view class="feature-card__copy">
+        <view class="feature-title">我的妖盟</view>
+        <view class="feature-desc">{{myGuild.allianceName}} · {{myGuild.regionName}}</view>
+      </view>
+      <view class="feature-arrow">→</view>
+    </view>
     <view class="feature-card" hover-class="feature-card--pressed" bindtap="openCross" role="button">
       <view class="feature-icon">跨</view>
       <view class="feature-card__copy">
