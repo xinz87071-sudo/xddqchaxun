@@ -774,18 +774,64 @@ describe('miniapp project', () => {
     expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
     expect(memberView).toContain('六维属性')
-    expect(memberView).toContain('战力与等级变化')
+    expect(memberView).toContain('战力 &amp; 等级变化')
+    expect(memberView).toContain('bindtouchstart="onHistoryChartTouch"')
+    expect(memberView).toContain('data-chart="member-history"')
+    expect(memberView).not.toContain('member-history-summary')
     expect(memberView).not.toContain('detail-topbar')
     expect(memberView).not.toContain('detail-back')
     expect(member).not.toContain('goBack()')
     expect(member).toContain("{ label: '增伤'")
     expect(member).toContain("{ label: '弱疗'")
-    expect(memberView).toContain('class="member-history-tab-scroll"')
+    expect(member).toContain('buildPowerAxisDomain')
+    expect(member).toContain('onHistoryChartTouch')
     expect(memberStyles).toContain('.detail-section > .detail-section__title { display: block; margin-bottom: 14rpx;')
     expect(memberStyles).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
     expect(memberStyles).toContain('.member-attribute { display: flex; flex-direction: column; gap: 6rpx; min-height: 0; margin: 0; padding: 16rpx 18rpx;')
-    expect(memberStyles).toContain('.member-history-tab { display: flex !important; flex: 0 0 calc((100% - 40rpx) / 5);')
+    expect(memberStyles).toContain('.member-history-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));')
+    expect(memberStyles).toContain('.member-history-tab { display: flex !important; align-items: center; justify-content: center;')
     expect(memberStyles).toContain('.member-history-tab::after { border: 0; }')
+  })
+
+  it('selects the touched database-backed day in the member power and level chart', () => {
+    const page = miniPage('pages/member-detail/index.js', {
+      '../../services/api': {},
+      '../../services/auth': {},
+      '../../services/format': miniFormatters(),
+      '../../services/theme': {},
+      '../../services/share': {},
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        history: [
+          { recorded_at: '2026-08-17T02:34:00.000Z', power: '60000000000000', role_level: 3410 },
+          { recorded_at: '2026-08-18T02:34:00.000Z', power: '61090000000000', role_level: 3441 },
+          { recorded_at: '2026-08-19T02:34:00.000Z', power: '62000000000000', role_level: 3470 },
+        ],
+      },
+      _memberHistoryChartGeometry: { left: 36, width: 240, count: 3 },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      onHistoryChartTouch: (event: Record<string, unknown>) => void
+    }
+
+    instance.onHistoryChartTouch({
+      currentTarget: { dataset: { chart: 'member-history' } },
+      touches: [{ x: 156, y: 120 }],
+    })
+
+    expect(instance.data.historyDetail).toMatchObject({
+      index: 1,
+      recordedAtText: '2026-08-18 02:34',
+      levelText: '3,441',
+      powerText: '61.09万亿',
+    })
   })
 
   it('filters and orders the database-backed member list on the guild detail page', () => {

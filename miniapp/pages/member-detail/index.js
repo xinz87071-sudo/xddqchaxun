@@ -18,10 +18,23 @@ function numeric(value) {
 }
 
 function dateLabel(value) {
+  const raw = String(value || '').trim().replace('T', ' ')
+  const matched = raw.match(/^(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/)
+  if (matched) return matched[1].slice(5)
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value || '')
   const pad = (number) => String(number).padStart(2, '0')
   return `${date.getMonth() + 1}-${pad(date.getDate())}`
+}
+
+function dateTimeLabel(value) {
+  const raw = String(value || '').trim().replace('T', ' ')
+  const matched = raw.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/)
+  if (matched) return `${matched[1]} ${matched[2]}`
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return raw
+  const pad = (number) => String(number).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 function realmForLevel(value) {
@@ -64,19 +77,74 @@ function normalizeMember(member) {
 }
 
 function normalizeHistory(rows) {
-  const values = Array.isArray(rows) ? rows : []
-  const maximum = Math.max(1, ...values.map((row) => numeric(row.power)))
-  return values.map((row) => ({
+  const latestByDate = new Map()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const day = dateLabel(row.recorded_at)
+    const previous = latestByDate.get(day)
+    if (!previous || String(previous.recorded_at || '').localeCompare(String(row.recorded_at || '')) < 0) {
+      latestByDate.set(day, row)
+    }
+  }
+  return [...latestByDate.values()]
+    .sort((left, right) => String(left.recorded_at || '').localeCompare(String(right.recorded_at || '')))
+    .map((row) => ({
     ...row,
     label: dateLabel(row.recorded_at),
+    recordedAtText: dateTimeLabel(row.recorded_at),
     powerText: formatPower(row.power),
     levelText: formatNumber(row.role_level),
-    powerRatio: Math.max(4, Math.round(numeric(row.power) / maximum * 100)),
+    chartPower: numeric(row.power) / 1_000_000_000_000,
   }))
 }
 
-function drawMemberHistory(points) {
-  if (!Array.isArray(points) || points.length < 2 || !wx.createSelectorQuery) return
+function nicePowerStep(value) {
+  if (!Number.isFinite(value) || value <= 0) return 0.01
+  const exponent = 10 ** Math.floor(Math.log10(value))
+  const fraction = value / exponent
+  const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10
+  return niceFraction * exponent
+}
+
+function buildPowerAxisDomain(points) {
+  const values = points.map((point) => numeric(point.chartPower)).filter(Number.isFinite)
+  if (!values.length) return [0, 1]
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const minimumStep = max >= 100 ? 1 : max >= 10 ? 0.2 : max >= 1 ? 0.05 : 0.01
+  const step = nicePowerStep(Math.max((max - min) / 3, minimumStep))
+  const lower = Math.max(0, Math.floor(min / step) * step - step)
+  const upper = Math.ceil(max / step) * step + step
+  const precision = Math.max(0, Math.ceil(-Math.log10(step)) + 1)
+  return [Number(lower.toFixed(precision)), Number(upper.toFixed(precision))]
+}
+
+function buildLevelAxisDomain(points) {
+  const values = points.map((point) => numeric(point.role_level)).filter(Number.isFinite)
+  if (!values.length) return [0, 1]
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const spread = Math.max(4, max - min)
+  const padding = Math.max(2, Math.ceil(spread * 0.12))
+  return [Math.max(0, min - padding), max + padding]
+}
+
+function chartValueLabel(value, maximumFractionDigits) {
+  return Number(value).toLocaleString('zh-CN', { maximumFractionDigits, minimumFractionDigits: 0 })
+}
+
+function drawRoundedBar(context, x, y, width, height) {
+  const radius = Math.min(5, width / 2, height)
+  if (radius <= 0 || typeof context.roundRect !== 'function') {
+    context.fillRect(x, y, width, height)
+    return
+  }
+  context.beginPath()
+  context.roundRect(x, y, width, height, radius)
+  context.fill()
+}
+
+function drawMemberHistory(page, points, activeIndex = -1) {
+  if (!Array.isArray(points) || typeof wx === 'undefined' || !wx.createSelectorQuery) return
   wx.createSelectorQuery().select('#memberHistoryCanvas').fields({ node: true, size: true }).exec((result) => {
     const target = result && result[0]
     const canvas = target?.node
@@ -86,49 +154,127 @@ function drawMemberHistory(points) {
     canvas.height = target.height * dpr
     const context = canvas.getContext('2d')
     context.scale(dpr, dpr)
-    const left = 24
-    const top = 18
-    const width = Math.max(1, target.width - 42)
-    const height = Math.max(1, target.height - 38)
-    const powers = points.map((point) => numeric(point.power))
-    const levels = points.map((point) => numeric(point.role_level))
-    const lowPower = Math.min(...powers)
-    const powerSpan = Math.max(1, Math.max(...powers) - lowPower)
-    const lowLevel = Math.min(...levels)
-    const levelSpan = Math.max(1, Math.max(...levels) - lowLevel)
     context.clearRect(0, 0, target.width, target.height)
-    context.strokeStyle = '#d3dde0'
-    context.setLineDash([4, 4])
-    for (let index = 0; index < 4; index += 1) {
-      const y = top + height / 3 * index
-      context.beginPath()
-      context.moveTo(left, y)
-      context.lineTo(left + width, y)
-      context.stroke()
+    if (!points.length) {
+      page._memberHistoryChartGeometry = null
+      return
     }
-    context.setLineDash([])
+    const left = 38
+    const right = 52
+    const top = 18
+    const bottom = 36
+    const width = Math.max(1, target.width - left - right)
+    const height = Math.max(1, target.height - top - bottom)
+    const [powerLow, powerHigh] = buildPowerAxisDomain(points)
+    const [levelLow, levelHigh] = buildLevelAxisDomain(points)
+    const powerSpan = Math.max(Number.EPSILON, powerHigh - powerLow)
+    const levelSpan = Math.max(Number.EPSILON, levelHigh - levelLow)
     const pointAt = (index, value, low, span) => ({
       x: left + width * index / Math.max(1, points.length - 1),
       y: top + height - (value - low) / span * height,
     })
+    const powerAt = (index) => pointAt(index, numeric(points[index].chartPower), powerLow, powerSpan)
+    const levelAt = (index) => pointAt(index, numeric(points[index].role_level), levelLow, levelSpan)
+    page._memberHistoryChartGeometry = { left, width, count: points.length }
+    context.font = '11px sans-serif'
+    context.setLineDash([4, 5])
+    for (let index = 0; index < 4; index += 1) {
+      const y = top + height / 3 * index
+      const ratio = index / 3
+      const powerValue = powerHigh - powerSpan * ratio
+      const levelValue = levelHigh - levelSpan * ratio
+      context.beginPath()
+      context.moveTo(left, y)
+      context.lineTo(left + width, y)
+      context.strokeStyle = '#d9e3e3'
+      context.lineWidth = 1
+      context.stroke()
+      context.fillStyle = '#58727a'
+      context.textAlign = 'right'
+      context.textBaseline = 'middle'
+      context.fillText(chartValueLabel(powerValue, 2), left - 9, y)
+      context.fillStyle = '#bc8422'
+      context.textAlign = 'left'
+      context.fillText(chartValueLabel(levelValue, 0), left + width + 9, y)
+    }
+    context.setLineDash([])
+
+    const spacing = width / Math.max(1, points.length)
+    const barWidth = Math.max(6, Math.min(22, spacing * 0.68))
+    context.fillStyle = '#76a99d'
+    points.forEach((point, index) => {
+      const current = powerAt(index)
+      drawRoundedBar(context, current.x - barWidth / 2, current.y, barWidth, top + height - current.y)
+    })
+
     context.beginPath()
     points.forEach((point, index) => {
-      const current = pointAt(index, numeric(point.power), lowPower, powerSpan)
+      const current = levelAt(index)
       if (index === 0) context.moveTo(current.x, current.y)
       else context.lineTo(current.x, current.y)
     })
-    context.strokeStyle = '#547eff'
-    context.lineWidth = 4
+    context.strokeStyle = '#bf8625'
+    context.lineWidth = 2.25
     context.stroke()
-    context.beginPath()
+
     points.forEach((point, index) => {
-      const current = pointAt(index, numeric(point.role_level), lowLevel, levelSpan)
-      if (index === 0) context.moveTo(current.x, current.y)
-      else context.lineTo(current.x, current.y)
+      const current = levelAt(index)
+      context.beginPath()
+      context.arc(current.x, current.y, index === activeIndex ? 5.5 : 3.5, 0, Math.PI * 2)
+      context.fillStyle = index === activeIndex ? '#fff' : '#d6a13a'
+      context.fill()
+      context.lineWidth = index === activeIndex ? 2.5 : 1.2
+      context.strokeStyle = '#b77e20'
+      context.stroke()
     })
-    context.strokeStyle = '#c17a17'
-    context.lineWidth = 2
+
+    const labelStep = Math.max(1, Math.ceil(points.length / 6))
+    context.fillStyle = '#5b737a'
+    context.textAlign = 'center'
+    context.textBaseline = 'top'
+    points.forEach((point, index) => {
+      if (index % labelStep !== 0 && index !== points.length - 1) return
+      context.fillText(point.label, powerAt(index).x, top + height + 9)
+    })
+
+    if (!Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= points.length) return
+    const selected = points[activeIndex]
+    const selectedPoint = levelAt(activeIndex)
+    const tooltipWidth = 154
+    const tooltipHeight = 94
+    const tooltipX = Math.max(left + 4, Math.min(selectedPoint.x - tooltipWidth / 2, left + width - tooltipWidth - 4))
+    const tooltipY = top + 16
+    context.save()
+    context.shadowColor = 'rgba(28, 55, 62, .18)'
+    context.shadowBlur = 12
+    context.shadowOffsetY = 5
+    context.fillStyle = 'rgba(255, 255, 255, .97)'
+    if (typeof context.roundRect === 'function') {
+      context.beginPath()
+      context.roundRect(tooltipX, tooltipY, tooltipWidth, tooltipHeight, 8)
+      context.fill()
+    } else {
+      context.fillRect(tooltipX, tooltipY, tooltipWidth, tooltipHeight)
+    }
+    context.restore()
+    context.save()
+    context.beginPath()
+    if (typeof context.roundRect === 'function') context.roundRect(tooltipX, tooltipY, tooltipWidth, tooltipHeight, 8)
+    else context.rect(tooltipX, tooltipY, tooltipWidth, tooltipHeight)
+    context.strokeStyle = '#cad9dd'
+    context.lineWidth = 1
     context.stroke()
+    context.textAlign = 'left'
+    context.textBaseline = 'middle'
+    context.font = '16px sans-serif'
+    context.fillStyle = '#243f47'
+    context.fillText(selected.recordedAtText, tooltipX + 12, tooltipY + 23)
+    context.font = '15px sans-serif'
+    context.fillStyle = '#bb8120'
+    context.fillText(`等级：LV ${selected.levelText}`, tooltipX + 12, tooltipY + 50)
+    context.fillStyle = '#57988a'
+    context.fillText(`战力：${selected.powerText}`, tooltipX + 12, tooltipY + 76)
+    context.restore()
   })
 }
 
@@ -139,6 +285,7 @@ Page({
     accessDenied: false,
     member: null,
     history: [],
+    historyDetail: null,
     historyDays: 30,
     historyRanges: MEMBER_HISTORY_RANGES,
     theme: 'light',
@@ -195,10 +342,30 @@ Page({
     if (!this.data.member) return
     try {
       const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}`)
-      this.setData({ historyDays: days, history: normalizeHistory(result.rows || []) }, () => drawMemberHistory(this.data.history))
+      this.setData({ historyDays: days, history: normalizeHistory(result.rows || []), historyDetail: null }, () => drawMemberHistory(this, this.data.history))
     } catch {
-      this.setData({ historyDays: days, history: [] }, () => drawMemberHistory([]))
+      this.setData({ historyDays: days, history: [], historyDetail: null }, () => drawMemberHistory(this, []))
     }
+  },
+
+  onHistoryChartTouch(event) {
+    const touch = event.touches?.[0] || event.changedTouches?.[0]
+    const x = Number(touch?.x)
+    const geometry = this._memberHistoryChartGeometry
+    const history = this.data.history || []
+    if (!Number.isFinite(x) || !geometry || !history.length) return
+    const ratio = Math.max(0, Math.min(1, (x - geometry.left) / Math.max(1, geometry.width)))
+    const index = Math.max(0, Math.min(history.length - 1, Math.round(ratio * Math.max(1, history.length - 1))))
+    if (this.data.historyDetail?.index === index) return
+    const point = history[index]
+    this.setData({
+      historyDetail: {
+        index,
+        recordedAtText: point.recordedAtText || dateTimeLabel(point.recorded_at),
+        levelText: point.levelText || formatNumber(point.role_level),
+        powerText: point.powerText || formatPower(point.power),
+      },
+    }, () => drawMemberHistory(this, history, index))
   },
 
   selectHistoryRange(event) {
