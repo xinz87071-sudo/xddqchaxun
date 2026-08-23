@@ -36,7 +36,7 @@
           <view class="jiuyou-filter-select"><text>{{selectedZoneLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
-      <view wx:if="{{!finalScope}}" class="jiuyou-filter-field">
+      <view wx:if="{{!finalPhase}}" class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">半区</text>
         <picker mode="selector" range="{{halfOptions}}" range-key="label" value="{{selectedHalfIndex}}" bindchange="selectHalf">
           <view class="jiuyou-filter-select"><text>{{selectedHalfLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>

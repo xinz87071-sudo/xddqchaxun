@@ -468,7 +468,7 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const eventMonth = textValue(value.eventMonth)
   const createdAt = textValue(value.createdAt)
   const weekIndex = scheduledJiuyouWeekIndex(eventMonth, createdAt, finiteInteger(value.weekIndex) ?? 0)
-  const finalScope = storedHalf === 'final' || isJiuyouFinalWeek(weekIndex)
+  const finalScope = storedHalf === 'final' || isJiuyouFinalSchedule(eventMonth, createdAt)
   const rawGroups = Array.isArray(value.groups) ? value.groups : []
   let groups = rawGroups
     .filter((group) => Boolean(group) && typeof group === 'object')
@@ -890,7 +890,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     publishedAt: null,
     status: 'pending_review',
     zone,
-    half: isJiuyouFinalWeek(weekIndex) ? 'final' : half,
+    half: isJiuyouFinalSchedule(eventMonth, createdAt) ? 'final' : half,
     detectedZone,
     detectedHalf,
     primaryGameType,
@@ -1067,9 +1067,20 @@ function isJiuyouSplitHalf(value: unknown): value is Extract<JiuyouHalf, 'upper'
   return value === 'upper' || value === 'lower'
 }
 
-/** The fourth scheduled Jiuyou round is the monthly final and is not split into halves. */
-function isJiuyouFinalWeek(weekIndex: number): boolean {
-  return weekIndex === 4
+/** The final runs on the Sunday immediately after the fourth scheduled weekly round. */
+function isJiuyouFinalSchedule(eventMonth: string, createdAt: string): boolean {
+  const parsed = new Date(createdAt)
+  if (!/^\d{4}-\d{2}$/.test(eventMonth) || !Number.isFinite(parsed.getTime())) return false
+  const chinaTime = new Date(parsed.getTime() + 8 * 60 * 60 * 1000)
+  const year = chinaTime.getUTCFullYear()
+  const month = chinaTime.getUTCMonth() + 1
+  if (`${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}` !== eventMonth) return false
+  if (chinaTime.getUTCDay() !== 0) return false
+  let saturdayCount = 0
+  for (let day = 1; day < chinaTime.getUTCDate(); day += 1) {
+    if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() === 6) saturdayCount += 1
+  }
+  return saturdayCount === 4
 }
 
 function jiuyouHalfSortOrder(value: JiuyouHalf): number {

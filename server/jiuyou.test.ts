@@ -124,20 +124,18 @@ describe('jiuyou game type mapping', () => {
     expect(labels.get('2:300001')).toBe('神威A')
   })
 
-  it('normalizes the fourth scheduled round as the no-half final while retaining detection evidence', () => {
-    const stored = captureFixture()
-    stored.weekIndex = 4
-    stored.createdAt = '2026-08-22T04:00:00Z'
-    stored.half = 'lower'
-    stored.detectedHalf = 'lower'
-    stored.primaryGroupId = 200001
+  it('keeps the fourth week split and uses its Sunday as the no-half final', () => {
+    const fourthWeek = captureFixture()
+    fourthWeek.weekIndex = 4
+    fourthWeek.createdAt = '2026-08-22T04:00:00Z'
+    fourthWeek.half = 'lower'
+    fourthWeek.detectedHalf = 'lower'
+    fourthWeek.primaryGroupId = 200001
 
-    const normalized = normalizeJiuyouCaptureStore({ captures: [stored] }).captures[0]
-    expect(normalized).toMatchObject({
-      weekIndex: 4,
-      half: 'final',
-      detectedHalf: 'lower',
-    })
+    const final = { ...fourthWeek, id: 'final-sunday', createdAt: '2026-08-23T04:00:00Z' }
+    const [normalWeek, finalWeek] = normalizeJiuyouCaptureStore({ captures: [fourthWeek, final] }).captures
+    expect(normalWeek).toMatchObject({ weekIndex: 4, half: 'lower', detectedHalf: 'lower' })
+    expect(finalWeek).toMatchObject({ weekIndex: 4, half: 'final', detectedHalf: 'lower' })
   })
 })
 

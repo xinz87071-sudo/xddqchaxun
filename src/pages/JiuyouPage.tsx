@@ -1007,6 +1007,7 @@ export function JiuyouPage() {
   const [groupLabel, setGroupLabel] = useState(() => searchParams.get('group') || DEFAULT_GROUP)
   const [eventMonth, setEventMonth] = useState(() => searchParams.get('month') || '')
   const [weekIndex, setWeekIndex] = useState(() => readPositiveInteger(searchParams.get('week'), 0))
+  const [finalPhase, setFinalPhase] = useState(() => searchParams.get('phase') === 'final')
   const [monthlyTier, setMonthlyTier] = useState<JiuyouPublicGroup['tier']>(
     () => readMonthlyTier(searchParams.get('tier')),
   )
@@ -1042,8 +1043,10 @@ export function JiuyouPage() {
       if (pageView === 'weekly') {
         if (weekIndex > 0) params.set('week', String(weekIndex))
         else params.delete('week')
-        if (half === 'final') params.delete('half')
+        if (finalPhase || half === 'final') params.delete('half')
         else params.set('half', half)
+        if (finalPhase) params.set('phase', 'final')
+        else params.delete('phase')
         params.set('group', groupLabel)
         if (resultView === 'settled') params.set('result', resultView)
         else params.delete('result')
@@ -1059,7 +1062,7 @@ export function JiuyouPage() {
       else params.delete('tier')
       return params.toString() === current.toString() ? current : params
     }, { replace: true })
-  }, [eventMonth, groupLabel, half, monthlyTier, pageView, resultView, setSearchParams, weekIndex, zone])
+  }, [eventMonth, finalPhase, groupLabel, half, monthlyTier, pageView, resultView, setSearchParams, weekIndex, zone])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1070,7 +1073,7 @@ export function JiuyouPage() {
       eventMonth: eventMonth || undefined,
       weekIndex: pageView === 'weekly' ? weekIndex || undefined : undefined,
       zone,
-      half,
+      half: finalPhase ? 'final' : half,
     }, { signal: controller.signal })
       .then((next) => {
         if (!active) return
@@ -1093,7 +1096,7 @@ export function JiuyouPage() {
       active = false
       controller.abort()
     }
-  }, [eventMonth, half, pageView, reloadKey, weekIndex, zone])
+  }, [eventMonth, finalPhase, half, pageView, reloadKey, weekIndex, zone])
 
   const periodOptions = useMemo(() => {
     const periods = navigation.periods?.length
@@ -1112,9 +1115,13 @@ export function JiuyouPage() {
       : selectedEventMonth === navigation.eventMonth && navigation.weekIndex > 0
         ? [navigation.weekIndex]
         : []
-    const finalWeeks = new Set(selectedPeriod?.finalWeeks || [])
-    return weeks.map((value) => ({ value: String(value), label: finalWeeks.has(value) ? '九幽决赛' : `第 ${value} 周` }))
+    const finalWeeks = selectedPeriod?.finalWeeks || []
+    return [
+      ...weeks.map((value) => ({ value: String(value), label: `第 ${value} 周` })),
+      ...(finalWeeks.length ? [{ value: 'final', label: '九幽决赛' }] : []),
+    ]
   }, [navigation.eventMonth, navigation.weekIndex, selectedEventMonth, selectedPeriod])
+  const finalWeekIndex = selectedPeriod?.finalWeeks?.at(-1) || 0
 
   useEffect(() => {
     if (!periodOptions.length) return
@@ -1123,8 +1130,10 @@ export function JiuyouPage() {
       const period = navigation.periods.find((item) => item.eventMonth === next)
       setEventMonth(next)
       const nextWeek = period?.weeks.at(-1) || navigation.weekIndex || 1
+      const nextFinal = Boolean(period?.finalWeeks?.includes(nextWeek))
       setWeekIndex(nextWeek)
-      setHalf(period?.finalWeeks?.includes(nextWeek) ? 'final' : DEFAULT_HALF)
+      setFinalPhase(nextFinal)
+      setHalf(nextFinal ? 'final' : DEFAULT_HALF)
     }
   }, [navigation.periods, navigation.weekIndex, periodOptions, selectedEventMonth])
 
@@ -1134,6 +1143,10 @@ export function JiuyouPage() {
       setWeekIndex(Number(weekOptions.at(-1)?.value || navigation.weekIndex || 1))
     }
   }, [navigation.weekIndex, weekIndex, weekOptions])
+
+  useEffect(() => {
+    if (finalPhase && navigation.periods.length && !finalWeekIndex) setFinalPhase(false)
+  }, [finalPhase, finalWeekIndex, navigation.periods.length])
 
   const zoneOptions = useMemo(() => (
     [...new Set((pageView === 'monthly' ? monthly.rows : navigation.rows).map((row) => row.zone))]
@@ -1145,11 +1158,11 @@ export function JiuyouPage() {
     const values = new Set(
       navigation.rows.filter((row) => row.zone === zone).map((row) => row.half),
     )
-    return (['upper', 'lower', 'final'] as const)
+    return (['upper', 'lower'] as const)
       .filter((value) => values.has(value))
       .map((value) => ({ value, label: halfLabel(value) }))
   }, [navigation.rows, zone])
-  const isFinalScope = halfOptions.some((option) => option.value === 'final')
+  const isFinalScope = finalPhase
 
   useEffect(() => {
     if (!zoneOptions.length || zoneOptions.some((option) => Number(option.value) === zone)) return
@@ -1157,9 +1170,13 @@ export function JiuyouPage() {
   }, [zone, zoneOptions])
 
   useEffect(() => {
+    if (finalPhase) {
+      if (half !== 'final') setHalf('final')
+      return
+    }
     if (!halfOptions.length || halfOptions.some((option) => option.value === half)) return
     setHalf(halfOptions[0].value)
-  }, [half, halfOptions])
+  }, [finalPhase, half, halfOptions])
 
   const groups = useMemo(() => capture?.groups || [], [capture])
   const selectedGroup = useMemo(
@@ -1248,23 +1265,27 @@ export function JiuyouPage() {
               onChange={(value) => {
                 const period = navigation.periods.find((item) => item.eventMonth === value)
                 const nextWeek = period?.weeks.at(-1) || 1
+                const nextFinal = Boolean(period?.finalWeeks?.includes(nextWeek))
                 setEventMonth(value)
                 setWeekIndex(nextWeek)
-                setHalf(period?.finalWeeks?.includes(nextWeek) ? 'final' : DEFAULT_HALF)
+                setFinalPhase(nextFinal)
+                setHalf(nextFinal ? 'final' : DEFAULT_HALF)
                 setResultView('seed')
               }}
             />
             {pageView === 'weekly' && (
               <SidebarSelect
                 label="周次"
-                value={String(weekIndex || navigation.weekIndex || '')}
+                value={finalPhase ? 'final' : String(weekIndex || navigation.weekIndex || '')}
                 options={weekOptions}
                 placeholder="暂无周次"
                 disabled={!periodOptions.length}
                 onChange={(value) => {
-                  const nextWeek = Number(value)
+                  const nextFinal = value === 'final'
+                  const nextWeek = nextFinal ? finalWeekIndex : Number(value)
                   setWeekIndex(nextWeek)
-                  setHalf(selectedPeriod?.finalWeeks?.includes(nextWeek) ? 'final' : DEFAULT_HALF)
+                  setFinalPhase(nextFinal)
+                  setHalf(nextFinal ? 'final' : DEFAULT_HALF)
                   setResultView('seed')
                 }}
               />

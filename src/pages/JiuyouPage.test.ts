@@ -120,7 +120,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('row.tier === monthlyTier')
     expect(source).toContain('data-label="妖力"')
     expect(source).toContain('formatPower(alliance.power)')
-    expect(source).toContain("(['upper', 'lower', 'final'] as const)")
+    expect(source).toContain("(['upper', 'lower'] as const)")
     expect(source).toContain('九幽决赛')
     expect(source).toContain('finalWeeks')
     expect(source).toContain("pageView === 'weekly' && !isFinalScope")
