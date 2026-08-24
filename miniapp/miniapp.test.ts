@@ -693,7 +693,12 @@ describe('miniapp project', () => {
     instance.selectWeek({ detail: { value: 3 } })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(requests.at(-1)).toBe('/api/mini/data/jiuyou?eventMonth=2026-08&weekIndex=4&half=final')
-    expect(instance.data).toMatchObject({ half: 'final', finalPhase: true, selectedHalfLabel: '九幽决赛' })
+    expect(instance.data).toMatchObject({
+      half: 'final',
+      finalPhase: true,
+      selectedWeekLabel: '九幽决赛',
+      selectedHalfLabel: '九幽决赛',
+    })
   })
 
   it('opens a settled Jiuyou final as a ranked result board with a champion', async () => {

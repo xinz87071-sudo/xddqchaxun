@@ -160,7 +160,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
     selectedGroupIndex: optionIndex(groupOptions, selectedGroup),
     selectedMonthlyTierIndex: optionIndex(MONTHLY_TIERS, selectedTier),
     selectedMonthLabel: selectedOption(periodOptions, month)?.label || '暂无月份',
-    selectedWeekLabel: selectedOption(weekOptions, week)?.label || '暂无周次',
+    selectedWeekLabel: selectedOption(weekOptions, inferredFinalPhase ? 'final' : week)?.label || '暂无周次',
     selectedZoneLabel: selectedOption(zoneOptions, selectedZone)?.label || '暂无战区',
     selectedHalfLabel: inferredFinalPhase ? '九幽决赛' : selectedOption(halfOptions, selectedHalf)?.label || '暂无半区',
     selectedGroupLabel: selectedOption(groupOptions, selectedGroup)?.label || '暂无分组',
