@@ -113,7 +113,7 @@ export function MemberDetailDrawer({
               <span className="member-detail-eyebrow">成员信息</span>
               <h2 id="member-detail-title">{member.role_name}</h2>
             </div>
-            {showRating && (
+            {showRating && member.rate != null && member.rate !== '' && (
               <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>
                 {rateLabel(member.rate)}
               </span>

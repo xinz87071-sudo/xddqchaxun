@@ -34,10 +34,10 @@ function bonusSum(m: Member) {
 }
 
 function RateBadge({ rate }: { rate: Member['rate'] }) {
+  if (rate == null || rate === '') return null
   const label = rateLabel(rate)
   const tone = rateTone(rate)
-  const cls = tone ? `badge badge-${tone}` : 'badge badge-c'
-  return <span className={cls}>{label}</span>
+  return <span className={tone ? `badge badge-${tone}` : 'badge badge-c'}>{label}</span>
 }
 
 export interface MemberTableManualRatingEditor {

@@ -108,4 +108,21 @@ describe('MemberDetailDrawer', () => {
     expect(html).toContain('历史样本不足')
     expect(html).not.toContain('至尊')
   })
+
+  it('omits the rating badge when the game did not return a rating', () => {
+    const html = renderToStaticMarkup(
+      <MemberDetailDrawer
+        member={{ ...member, rate: null }}
+        history={[]}
+        loading={false}
+        days={30}
+        showRating
+        onDaysChange={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+
+    expect(html).not.toContain('member-detail-rating')
+    expect(html).not.toContain('云游')
+  })
 })

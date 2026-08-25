@@ -7,7 +7,7 @@ const member: Member = {
   id: 1,
   role_name: '测试道友',
   role_level: 88,
-  rate: 'S',
+  rate: 4,
   latest_power: '123456789',
   damage_buff: 12,
   damage_reduction: 8,
@@ -52,5 +52,18 @@ describe('MemberTable', () => {
     expect(html).not.toContain('上限')
     expect(html).not.toContain('超额')
     expect(html).not.toContain('当前使用')
+  })
+
+  it('leaves a missing game rating cell empty while showing returned ratings', () => {
+    const html = renderToStaticMarkup(
+      <MemberTable
+        members={[member, { ...member, id: 2, role_name: '未评级', rate: null }]}
+        showRating
+      />,
+    )
+
+    expect(html).toContain('>至尊<')
+    expect(html).toContain('>未评级<')
+    expect(html).not.toContain('>云游<')
   })
 })
