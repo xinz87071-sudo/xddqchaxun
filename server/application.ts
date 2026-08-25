@@ -782,8 +782,7 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
     && ratingAccount.tokenStatus !== 'expired'
     && ratingAccount.tokenStatus !== 'error'
   )
-  const gameRatingAvailable = ratingAccountReady
-    && baseGuildData.members.some((member) => normalizeManualGuildRating(member.rate) != null)
+  const gameRatingAvailable = baseGuildData.members.some((member) => normalizeManualGuildRating(member.rate) != null)
   const guildData = buildLocalCrossGuildData({
     regionId,
     region: fullSnapshot.region,

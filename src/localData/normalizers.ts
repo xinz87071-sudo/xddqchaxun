@@ -16,6 +16,7 @@ import type {
   CrossCoverageUnionSummary,
 } from './types.ts'
 import {
+  normalizeManualGuildRating,
   projectGuildRatings,
   type ManualGuildRating,
 } from '../../server/guildManualRatings.ts'
@@ -142,7 +143,7 @@ export function buildLocalGuildData(
       id,
       role_name: toStringValue(member.name, `成员${index + 1}`),
       role_level: toNumber(member.realmsId),
-      rate: member.rate ?? 0,
+      rate: member.rate ?? null,
       damage_buff: attrNumber(raw, '增伤'),
       damage_reduction: attrNumber(raw, '减伤'),
       strong_heal: attrNumber(raw, '强疗'),
@@ -187,7 +188,7 @@ export function buildLocalGuildData(
         power: memberPower(m),
         player_rank: i + 1,
       })),
-      has_rating: members.some((m) => Number(m.rate ?? 0) > 0),
+      has_rating: members.some((m) => normalizeManualGuildRating(m.rate) != null),
       grades: {
         S: { current: gradeS, max: gradeS },
         A: { current: gradeA, max: gradeA },
@@ -347,7 +348,7 @@ export function buildLocalCrossGuildData(
   const displayMembers = ratingProjection
     ? members.map((member) => ({
       ...member,
-      rate: ratingProjection.ratings.get(String(member.id)) ?? 0,
+      rate: ratingProjection.ratings.get(String(member.id)) ?? null,
     }))
     : members
   const gradeS = ratingProjection ? ratingProjection.counts.supreme : countRate(members, 4)
@@ -389,7 +390,7 @@ export function buildLocalCrossGuildData(
         power: member.latest_power,
         player_rank: index + 1,
       })),
-      has_rating: displayMembers.some((member) => Number(member.rate ?? 0) > 0),
+      has_rating: displayMembers.some((member) => normalizeManualGuildRating(member.rate) != null),
       rating_has_quota: ratingHasQuota,
       grades: {
         S: { current: gradeS, max: gradeSMax },

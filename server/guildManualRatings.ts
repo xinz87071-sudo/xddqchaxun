@@ -27,7 +27,7 @@ export function normalizeManualGuildRating(value: unknown): ManualGuildRating | 
     : null
 }
 
-export function countGuildRatings(ratings: Iterable<ManualGuildRating>): GuildRatingCounts {
+export function countGuildRatings(ratings: Iterable<ManualGuildRating | null>): GuildRatingCounts {
   const counts: GuildRatingCounts = { supreme: 0, peak: 0, elite: 0, carefree: 0 }
   for (const rating of ratings) {
     if (rating === 4) counts.supreme += 1
@@ -39,13 +39,9 @@ export function countGuildRatings(ratings: Iterable<ManualGuildRating>): GuildRa
 }
 
 export function projectGuildRatings(input: GuildRatingProjectionInput) {
-  const ratings = new Map<string, ManualGuildRating>()
+  const ratings = new Map<string, ManualGuildRating | null>()
   for (const member of input.members) {
-    const gameRating = normalizeManualGuildRating(member.gameRate)
-    const rating = input.gameRatingAvailable
-      ? gameRating ?? 0
-      : input.manualRatings.get(member.playerId) ?? 0
-    ratings.set(member.playerId, rating)
+    ratings.set(member.playerId, normalizeManualGuildRating(member.gameRate))
   }
   return {
     ratings,

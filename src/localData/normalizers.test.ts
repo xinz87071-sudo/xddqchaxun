@@ -391,7 +391,7 @@ describe('local data normalizers', () => {
     expect(detail?.guild.rating_has_quota).toBe(false)
   })
 
-  it('projects manual ratings without introducing a quota when game ratings are unavailable', () => {
+  it('keeps game ratings and ignores manual fallback when rating account is unavailable', () => {
     const detail = buildLocalCrossGuildData(
       {
         regionId: 408,
@@ -403,7 +403,7 @@ describe('local data normalizers', () => {
             union: { unionId: 4081, union_name: '无极' },
             memberResults: [{
               ok: true,
-              member: { name: '酒剑仙', playerId: 1001, fight_raw: '58', realmsId: 123, rate: 2 },
+            member: { name: '酒剑仙', playerId: 1001, fight_raw: '58', realmsId: 123, rate: 2 },
             }],
           }],
         },
@@ -417,9 +417,40 @@ describe('local data normalizers', () => {
       },
     )
 
-    expect(detail?.members[0].rate).toBe(4)
-    expect(detail?.guild.grades).toMatchObject({ S: { current: 1 } })
+    expect(detail?.members[0].rate).toBe(2)
+    expect(detail?.guild.grades).toMatchObject({ B: { current: 1 } })
     expect(detail?.guild.rating_has_quota).toBe(false)
+  })
+
+  it('keeps partial game ratings nullable and hides ratings when all are missing', () => {
+    const build = (rates: Array<number | null>) => buildLocalCrossGuildData(
+      {
+        regionId: 408,
+        region: { id: 408, name: '金星5-泰威16' },
+        output: {
+          createdAt: '2026-08-17 22:30:00',
+          topUnions: [{ union_rank: 1, union_name: '无极', unionId: 4081, union_fight_raw: '30', amount: rates.length }],
+          unions: [{
+            union: { unionId: 4081, union_name: '无极' },
+            memberResults: rates.map((rate, index) => ({
+              ok: true,
+              member: { name: `成员${index + 1}`, playerId: 1001 + index, fight_raw: '58', realmsId: 123, rate },
+            })),
+          }],
+        },
+      },
+      4081,
+      { ratingProjection: { gameRatingAvailable: true, manualRatings: new Map() } },
+    )
+
+    const partial = build([4, null])
+    expect(partial?.members.map((member) => member.rate)).toEqual([4, null])
+    expect(partial?.guild.has_rating).toBe(true)
+    expect(partial?.guild.grades).toMatchObject({ S: { current: 1 }, A: { current: 0 } })
+
+    const missing = build([null, null])
+    expect(missing?.guild.has_rating).toBe(false)
+    expect(missing?.members.map((member) => member.rate)).toEqual([null, null])
   })
 
   it('hides tokens when returning stored cross-server accounts to the browser', () => {
