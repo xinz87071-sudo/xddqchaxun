@@ -67,11 +67,11 @@ export function formatDate(iso: string | null | undefined, withTime = false): st
 
 /**
  * 成员评级 rate → 文案
- * 4 至尊 · 3 巅峰 · 2 精锐 · 1 逍遥 · 0/空 未评
+ * 4 至尊 · 3 巅峰 · 2 精锐 · 1 逍遥 · 0 云游 · 空值不显示
  * （与盟级 grades.S/A/B/C 人数对应）
  */
 export function rateLabel(rate: number | string | null | undefined): string {
-  if (rate == null || rate === '') return '云游'
+  if (rate == null || rate === '') return ''
   const n = Number(rate)
   if (Number.isNaN(n)) return String(rate)
   const map: Record<number, string> = {

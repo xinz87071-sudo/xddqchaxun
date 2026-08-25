@@ -1,4 +1,4 @@
-export const CURRENT_APP_VERSION = '0.0.7'
+export const CURRENT_APP_VERSION = '0.0.8'
 
 export interface ReleaseNote {
   version: string
@@ -7,6 +7,13 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: '0.0.8',
+    date: '2026-08-26',
+    changes: [
+      '成员评级直接显示游戏采集结果；游戏未返回评级的成员不显示评级。',
+    ],
+  },
   {
     version: '0.0.7',
     date: '2026-08-18',
