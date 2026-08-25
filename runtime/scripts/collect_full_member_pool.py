@@ -149,6 +149,14 @@ def load_pending_today_plan(
     return pending_sources, pending_attributes
 
 
+def valid_game_rate(value: Any) -> int | None:
+    try:
+        rate = int(value)
+    except (TypeError, ValueError):
+        return None
+    return rate if 0 <= rate <= 4 else None
+
+
 def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any] | None:
     player = raw.get("playerData") or {}
     player_id = pool.to_int(player.get("playerId"))
@@ -166,8 +174,7 @@ def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, A
         "fight_power": str(player.get("fightValue") or "0"),
         "realm_id": pool.to_int(player.get("realmsId")),
         "position": pool.to_int(raw.get("position")),
-        # 全量账号池不保证与妖盟同跨服，评级由专用评级账号采集链路维护。
-        "rate": None,
+        "rate": valid_game_rate(raw.get("rate")),
         "attrs_ok": False,
         "attr_error": "not queried",
     }
