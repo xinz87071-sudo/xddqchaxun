@@ -12,6 +12,12 @@ describe('AdminPage', () => {
     expect(adminPageSource).not.toContain('跨服数据概览')
   })
 
+  it('omits the redundant admin workspace hero banner', () => {
+    expect(adminPageSource).not.toContain('admin-workspace-hero')
+    expect(adminPageSource).not.toContain('WENDINGTAI ADMIN')
+    expect(adminPageSource).not.toContain('站点运营与数据维护')
+  })
+
   it('offers daily pending updates and a separate monthly rating update', () => {
     expect(adminPageSource.match(/更新今日未成功/g)).toHaveLength(2)
     expect(adminPageSource).toContain('成员评级更新')

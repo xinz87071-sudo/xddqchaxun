@@ -5458,32 +5458,7 @@ html[data-theme='light'] .home-top .top-card {
   padding-right: 0.35rem;
 }
 
-.admin-workspace-hero {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 1rem;
-  min-height: 124px;
-  padding: 1.35rem 1.5rem;
-  border: 1px solid color-mix(in srgb, var(--gold) 24%, var(--border));
-  border-radius: var(--radius-surface);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--gold) 5%, var(--bg-s1)), var(--bg-s1));
-}
-.admin-workspace-hero span { color: var(--gold); font-size: 0.7rem; font-weight: 700; }
-.admin-workspace-hero h1 { margin: 0.22rem 0 0.1rem; }
-.admin-workspace-hero p { margin: 0; color: var(--fg-tertiary); font-size: 0.86rem; }
-.admin-workspace-hero > strong {
-  padding: 0.4rem 0.72rem;
-  color: var(--fg-secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--bg-s2);
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-html[data-theme='light'] .admin-workspace-sidebar,
-html[data-theme='light'] .admin-workspace-hero {
+html[data-theme='light'] .admin-workspace-sidebar {
   box-shadow: 0 16px 38px rgba(42, 64, 70, 0.08);
 }
 
@@ -5968,7 +5943,6 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   }
   .admin-workspace-sidebar.is-collapsed .admin-sidebar-nav button span { display: block; }
   .admin-sidebar-nav button.is-active::before { inset: auto 12px -0.7rem; width: auto; height: 3px; }
-  .admin-workspace-hero { min-height: 108px; }
 }
 
 @media (max-width: 760px) {

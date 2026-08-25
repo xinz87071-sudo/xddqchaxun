@@ -312,15 +312,6 @@ export function AdminPage() {
     <div className="admin-workspace">
       <AdminSidebar activeSection={activeSection} onSelect={setActiveSection} />
       <div className="admin-workspace-main">
-      <header className="admin-workspace-hero">
-        <div>
-          <span>WENDINGTAI ADMIN</span>
-          <h1 className="page-title">管理工作台</h1>
-          <p>站点运营与数据维护</p>
-        </div>
-        <strong>{user.role_name}</strong>
-      </header>
-
       {error && <p className="error">{error}</p>}
       {ok && <p className="hint">{ok}</p>}
 
