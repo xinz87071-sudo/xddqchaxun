@@ -56,7 +56,8 @@ import {
   queryLocalRankings,
 } from './localRankings.ts'
 import { TtlCache } from './ttlCache.ts'
-import { queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
+import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
+import { loadAdminDailyUpdateEvidence } from './adminDailyUpdateEvidence.ts'
 import {
   allianceTagSelectionDigest,
   filterAllianceTagRows,
@@ -3693,13 +3694,21 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/daily-update-status') {
-            const alliances = await loadRegistrationAlliances()
+            const day = chinaCalendarDay()
+            const [alliances, evidence] = await Promise.all([
+              loadRegistrationAlliances(),
+              loadAdminDailyUpdateEvidence(LOCAL_OUTPUTS_ROOT, day),
+            ])
             return sendJson(res, 200, queryAdminDailyUpdateStatus(
               LOCAL_HISTORY_DB,
               alliances.map((alliance) => ({
                 regionId: alliance.regionId,
                 unionId: alliance.unionId,
+                regionName: alliance.regionName,
+                allianceName: alliance.allianceName,
               })),
+              day,
+              evidence,
             ))
           }
 

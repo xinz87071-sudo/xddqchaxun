@@ -1,16 +1,39 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import type { AdminDailyUpdateMetric, AdminDailyUpdateStatus } from '../src/localData/types.ts'
+import type {
+  AdminDailyUpdateFailure,
+  AdminDailyUpdateMetric,
+  AdminDailyUpdateStatus,
+} from '../src/localData/types.ts'
 
 export interface AdminAllianceTarget {
   regionId: number
   unionId: string
+  regionName?: string
+  allianceName?: string
+}
+
+export interface AdminDailyUpdateEvidence {
+  allianceResults?: unknown
+  memberFailures?: unknown
+  allianceJobMessage?: unknown
+  memberJobMessage?: unknown
 }
 
 interface CountRow {
   total: number
   updated: number
   last_updated_at: string | null
+}
+
+interface AllianceDetailRow {
+  region_id: number
+  union_id: string
+  last_updated_at: string | null
+}
+
+interface MemberDetailRow extends AllianceDetailRow {
+  missing_count: number
 }
 
 function emptyMetric(): AdminDailyUpdateMetric {
@@ -26,11 +49,12 @@ function emptyMetric(): AdminDailyUpdateMetric {
 function metric(row: CountRow | undefined): AdminDailyUpdateMetric {
   const total = Math.max(0, Number(row?.total || 0))
   const updated = Math.min(total, Math.max(0, Number(row?.updated || 0)))
+  const roundedPercent = total ? Math.round((updated / total) * 1000) / 10 : 0
   return {
     updated,
     total,
     remaining: Math.max(0, total - updated),
-    percent: total ? Math.round((updated / total) * 1000) / 10 : 0,
+    percent: updated < total ? Math.min(99.9, roundedPercent) : roundedPercent,
     lastUpdatedAt: row?.last_updated_at || null,
   }
 }
@@ -39,6 +63,114 @@ function hasTable(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare(
     "select 1 from sqlite_master where type = 'table' and name = ? limit 1",
   ).get(table))
+}
+
+function targetKey(regionId: number, unionId: string) {
+  return `${regionId}:${unionId}`
+}
+
+function textValue(value: unknown) {
+  return value == null ? '' : String(value).trim()
+}
+
+function numberValue(value: unknown) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function recordList(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    : []
+}
+
+function safeReasonDetail(value: unknown) {
+  return textValue(value)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\b(token|password|passwd|authorization|cookie)\s*[=:]\s*[^\s,;]+/gi, '$1=[已隐藏]')
+    .slice(0, 240)
+}
+
+function withReasonDetail(prefix: string, detail: unknown) {
+  const safeDetail = safeReasonDetail(detail)
+  return safeDetail ? `${prefix}：${safeDetail}` : prefix
+}
+
+function targetFromEvidence(
+  row: Record<string, unknown>,
+  targetByKey: ReadonlyMap<string, AdminAllianceTarget>,
+  targets: readonly AdminAllianceTarget[],
+) {
+  const unionId = textValue(row.union_id ?? row.unionId)
+  if (!unionId) return null
+  const regionId = numberValue(row.source_region_id ?? row.region_id ?? row.regionId)
+  if (regionId != null) return targetByKey.get(targetKey(regionId, unionId)) || null
+  const matches = targets.filter((target) => target.unionId === unionId)
+  return matches.length === 1 ? matches[0] : null
+}
+
+function allianceEvidenceReasons(
+  evidence: AdminDailyUpdateEvidence,
+  targetByKey: ReadonlyMap<string, AdminAllianceTarget>,
+  targets: readonly AdminAllianceTarget[],
+) {
+  const reasons = new Map<string, string>()
+  for (const row of recordList(evidence.allianceResults)) {
+    const target = targetFromEvidence(row, targetByKey, targets)
+    if (!target) continue
+    const status = textValue(row.status)
+    const stale = row.stale === true
+    const detail = row.refresh_error ?? row.error
+    const reason = stale
+      ? withReasonDetail('本次采集失败，暂时沿用上次成功数据', detail)
+      : status === 'unavailable'
+        ? withReasonDetail('妖盟当前不可用', detail)
+        : status === 'failed'
+          ? withReasonDetail('采集失败', detail)
+          : ''
+    if (reason) reasons.set(targetKey(target.regionId, target.unionId), reason)
+  }
+  return reasons
+}
+
+function memberEvidenceReasons(
+  evidence: AdminDailyUpdateEvidence,
+  targetByKey: ReadonlyMap<string, AdminAllianceTarget>,
+  targets: readonly AdminAllianceTarget[],
+) {
+  const reasons = new Map<string, string>()
+  for (const row of recordList(evidence.memberFailures)) {
+    const target = targetFromEvidence(row, targetByKey, targets)
+    if (!target) continue
+    reasons.set(
+      targetKey(target.regionId, target.unionId),
+      withReasonDetail('成员清单采集失败', row.error),
+    )
+  }
+  return reasons
+}
+
+function isRecordedOnDay(recordedAt: string | null, day: string) {
+  return recordedAt?.slice(0, 10) === day
+}
+
+function targetFailure(
+  target: AdminAllianceTarget,
+  scope: AdminDailyUpdateFailure['scope'],
+  missingCount: number,
+  reason: string,
+  lastUpdatedAt: string | null,
+): AdminDailyUpdateFailure {
+  return {
+    scope,
+    regionId: target.regionId,
+    regionName: target.regionName?.trim() || `战区 #${target.regionId}`,
+    unionId: target.unionId,
+    allianceName: target.allianceName?.trim() || `妖盟 #${target.unionId}`,
+    missingCount,
+    reason,
+    lastUpdatedAt,
+  }
 }
 
 export function chinaCalendarDay(date = new Date()): string {
@@ -56,26 +188,37 @@ export function queryAdminDailyUpdateStatus(
   dbPath: string,
   targets: readonly AdminAllianceTarget[],
   day = chinaCalendarDay(),
+  evidence: AdminDailyUpdateEvidence = {},
 ): AdminDailyUpdateStatus {
   const uniqueTargets = [...new Map(targets
     .filter((target) => Number.isInteger(target.regionId) && target.regionId > 0 && target.unionId.trim())
     .map((target) => [
       `${target.regionId}:${target.unionId.trim()}`,
-      { regionId: target.regionId, unionId: target.unionId.trim() },
+      {
+        ...target,
+        regionId: target.regionId,
+        unionId: target.unionId.trim(),
+      },
     ])).values()]
   const empty: AdminDailyUpdateStatus = {
     day,
     generatedAt: new Date().toISOString(),
     alliances: emptyMetric(),
     members: emptyMetric(),
+    failures: [],
   }
   if (!uniqueTargets.length || !fs.existsSync(dbPath)) return empty
 
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
     const targetsJson = JSON.stringify(uniqueTargets)
+    const targetByKey = new Map(uniqueTargets.map((target) => [targetKey(target.regionId, target.unionId), target]))
+    const allianceReasons = allianceEvidenceReasons(evidence, targetByKey, uniqueTargets)
+    const memberReasons = memberEvidenceReasons(evidence, targetByKey, uniqueTargets)
     let alliances = emptyMetric()
     let members = emptyMetric()
+    let allianceDetails: AllianceDetailRow[] = []
+    let memberDetails: MemberDetailRow[] = []
 
     if (hasTable(db, 'union_power_history')) {
       const row = db.prepare(`
@@ -98,8 +241,30 @@ export function queryAdminDailyUpdateStatus(
           on latest.region_id = targets.region_id and latest.union_id = targets.union_id
       `).get(targetsJson, day, day) as CountRow | undefined
       alliances = metric(row)
+      allianceDetails = db.prepare(`
+        with targets(region_id, union_id) as (
+          select cast(json_extract(value, '$.regionId') as integer),
+                 cast(json_extract(value, '$.unionId') as text)
+          from json_each(?)
+        ), latest as (
+          select history.region_id, history.union_id, max(history.recorded_at) as recorded_at
+          from union_power_history as history
+          inner join targets
+            on targets.region_id = history.region_id and targets.union_id = history.union_id
+          group by history.region_id, history.union_id
+        )
+        select targets.region_id, targets.union_id, latest.recorded_at as last_updated_at
+        from targets
+        left join latest
+          on latest.region_id = targets.region_id and latest.union_id = targets.union_id
+      `).all(targetsJson) as unknown as AllianceDetailRow[]
     } else {
       alliances = { ...emptyMetric(), total: uniqueTargets.length, remaining: uniqueTargets.length }
+      allianceDetails = uniqueTargets.map((target) => ({
+        region_id: target.regionId,
+        union_id: target.unionId,
+        last_updated_at: null,
+      }))
     }
 
     if (hasTable(db, 'member_union_status') && hasTable(db, 'member_daily_history')) {
@@ -131,6 +296,75 @@ export function queryAdminDailyUpdateStatus(
          and today.player_id = active_members.player_id
       `).get(targetsJson, day) as CountRow | undefined
       members = metric(row)
+      memberDetails = db.prepare(`
+        with targets(region_id, union_id) as (
+          select cast(json_extract(value, '$.regionId') as integer),
+                 cast(json_extract(value, '$.unionId') as text)
+          from json_each(?)
+        ), active_members as (
+          select status.region_id, status.union_id, status.player_id
+          from member_union_status as status
+          inner join targets
+            on targets.region_id = status.region_id and targets.union_id = status.union_id
+          where status.departed_at is null
+        ), today as (
+          select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at
+          from member_daily_history as daily
+          inner join targets
+            on targets.region_id = daily.region_id and targets.union_id = daily.union_id
+          where daily.recorded_day = ?
+        )
+        select targets.region_id,
+               targets.union_id,
+               count(active_members.player_id) - count(today.player_id) as missing_count,
+               max(today.recorded_at) as last_updated_at
+        from targets
+        left join active_members
+          on active_members.region_id = targets.region_id and active_members.union_id = targets.union_id
+        left join today
+          on today.region_id = active_members.region_id
+         and today.union_id = active_members.union_id
+         and today.player_id = active_members.player_id
+        group by targets.region_id, targets.union_id
+      `).all(targetsJson, day) as unknown as MemberDetailRow[]
+    }
+
+    const failures: AdminDailyUpdateFailure[] = []
+    for (const detail of allianceDetails) {
+      if (isRecordedOnDay(detail.last_updated_at, day)) continue
+      const target = targetByKey.get(targetKey(detail.region_id, detail.union_id))
+      if (!target) continue
+      const reason = allianceReasons.get(targetKey(target.regionId, target.unionId))
+        || (detail.last_updated_at
+          ? `今日尚未写入妖盟总战力（上次成功：${detail.last_updated_at}）`
+          : withReasonDetail('今日没有该妖盟的采集结果', evidence.allianceJobMessage))
+      failures.push(targetFailure(target, 'alliance-power', 1, reason, detail.last_updated_at))
+    }
+    const reportedMemberFailureKeys = new Set<string>()
+    for (const detail of memberDetails) {
+      const missingCount = Math.max(0, Number(detail.missing_count) || 0)
+      if (!missingCount) continue
+      const target = targetByKey.get(targetKey(detail.region_id, detail.union_id))
+      if (!target) continue
+      const key = targetKey(target.regionId, target.unionId)
+      reportedMemberFailureKeys.add(key)
+      failures.push(targetFailure(
+        target,
+        'member-data',
+        missingCount,
+        memberReasons.get(key)
+          || withReasonDetail(
+            `今日仍有 ${missingCount} 名成员未写入战力与等级数据`,
+            evidence.memberJobMessage,
+          ),
+        detail.last_updated_at,
+      ))
+    }
+    for (const [key, reason] of memberReasons) {
+      if (reportedMemberFailureKeys.has(key)) continue
+      const target = targetByKey.get(key)
+      if (!target) continue
+      failures.push(targetFailure(target, 'member-data', 0, reason, null))
     }
 
     return {
@@ -138,6 +372,7 @@ export function queryAdminDailyUpdateStatus(
       generatedAt: new Date().toISOString(),
       alliances,
       members,
+      failures,
     }
   } finally {
     db.close()

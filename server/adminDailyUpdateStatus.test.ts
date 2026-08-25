@@ -3,7 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
+import {
+  chinaCalendarDay,
+  queryAdminDailyUpdateStatus,
+  type AdminAllianceTarget,
+} from './adminDailyUpdateStatus.ts'
+import type { AdminDailyUpdateStatus } from '../src/localData/types.ts'
 
 const roots: string[] = []
 
@@ -74,6 +79,142 @@ describe('admin daily update status', () => {
       percent: 33.3,
       lastUpdatedAt: '2026-08-02 12:10:00',
     })
+  })
+
+  it('never reports 100 percent while an alliance remains uncollected', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      begin;
+      ${Array.from({ length: 1999 }, (_, index) => (
+        `insert into union_power_history values (4, '${index + 1}', '2026-08-02 12:00:00');`
+      )).join('\n')}
+      commit;
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(
+      dbPath,
+      Array.from({ length: 2000 }, (_, index) => ({ regionId: 4, unionId: String(index + 1) })),
+      '2026-08-02',
+    )
+
+    expect(status.alliances).toMatchObject({
+      updated: 1999,
+      total: 2000,
+      remaining: 1,
+      percent: 99.9,
+    })
+  })
+
+  it('returns each incomplete alliance with an evidence-based reason', () => {
+    const status = queryAdminDailyUpdateStatus(fixture(), [
+      { regionId: 1, unionId: '100', regionName: '第一战区', allianceName: '玄天盟' },
+      { regionId: 2, unionId: '200', regionName: '第二战区', allianceName: '青云盟' },
+      { regionId: 3, unionId: '300', regionName: '第三战区', allianceName: '凌霄盟' },
+    ], '2026-08-02')
+
+    expect(status).toMatchObject({
+      failures: expect.arrayContaining([
+        expect.objectContaining({
+          scope: 'alliance-power',
+          regionId: 2,
+          allianceName: '青云盟',
+          missingCount: 1,
+          reason: '今日尚未写入妖盟总战力（上次成功：2026-08-01 20:00:00）',
+        }),
+        expect.objectContaining({
+          scope: 'alliance-power',
+          regionId: 3,
+          allianceName: '凌霄盟',
+          missingCount: 1,
+          reason: '今日没有该妖盟的采集结果',
+        }),
+        expect.objectContaining({
+          scope: 'member-data',
+          regionId: 1,
+          allianceName: '玄天盟',
+          missingCount: 1,
+          reason: '今日仍有 1 名成员未写入战力与等级数据',
+        }),
+      ]),
+    })
+  })
+
+  it('prefers collection evidence when an incomplete alliance has a recorded error', () => {
+    const queryWithEvidence = queryAdminDailyUpdateStatus as unknown as (
+      dbPath: string,
+      targets: Array<AdminAllianceTarget>,
+      day: string,
+      evidence: unknown,
+    ) => AdminDailyUpdateStatus
+    const status = queryWithEvidence(fixture(), [
+      { regionId: 1, unionId: '100', regionName: '第一战区', allianceName: '玄天盟' },
+      { regionId: 2, unionId: '200', regionName: '第二战区', allianceName: '青云盟' },
+    ], '2026-08-02', {
+      allianceResults: [{
+        status: 'failed',
+        union_id: '200',
+        source_region_id: 2,
+        error: '请求超时',
+      }],
+      memberFailures: [{
+        union_id: '200',
+        region_id: 2,
+        error: '成员详情返回错误',
+      }],
+    })
+
+    expect(status.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        scope: 'alliance-power',
+        unionId: '200',
+        reason: '采集失败：请求超时',
+      }),
+      expect.objectContaining({
+        scope: 'member-data',
+        unionId: '200',
+        reason: '成员清单采集失败：成员详情返回错误',
+      }),
+    ]))
+  })
+
+  it('lists a member collection failure even without prior member records', () => {
+    const status = queryAdminDailyUpdateStatus(fixture(), [
+      { regionId: 3, unionId: '300', regionName: '第三战区', allianceName: '凌霄盟' },
+    ], '2026-08-02', {
+      memberFailures: [{
+        union_id: '300',
+        region_id: 3,
+        error: '妖盟成员列表为空',
+      }],
+    })
+
+    expect(status.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        scope: 'member-data',
+        unionId: '300',
+        missingCount: 0,
+        reason: '成员清单采集失败：妖盟成员列表为空',
+      }),
+    ]))
+  })
+
+  it('redacts credential-shaped fragments from displayed failure details', () => {
+    const status = queryAdminDailyUpdateStatus(fixture(), [
+      { regionId: 2, unionId: '200', regionName: '第二战区', allianceName: '青云盟' },
+    ], '2026-08-02', {
+      allianceResults: [{
+        status: 'failed',
+        union_id: '200',
+        source_region_id: 2,
+        error: 'websocket timeout; token="do-not-display"',
+      }],
+    })
+
+    const failure = status.failures.find((item) => item.scope === 'alliance-power')
+    expect(failure?.reason).toContain('采集失败：websocket timeout')
+    expect(failure?.reason).not.toContain('do-not-display')
   })
 
   it('uses the China calendar day across UTC boundaries', () => {

@@ -539,11 +539,25 @@ export interface AdminDailyUpdateMetric {
   lastUpdatedAt: string | null
 }
 
+export type AdminDailyUpdateFailureScope = 'alliance-power' | 'member-data'
+
+export interface AdminDailyUpdateFailure {
+  scope: AdminDailyUpdateFailureScope
+  regionId: number
+  regionName: string
+  unionId: string
+  allianceName: string
+  missingCount: number
+  reason: string
+  lastUpdatedAt: string | null
+}
+
 export interface AdminDailyUpdateStatus {
   day: string
   generatedAt: string
   alliances: AdminDailyUpdateMetric
   members: AdminDailyUpdateMetric
+  failures: AdminDailyUpdateFailure[]
 }
 
 export type RatingUpdateMode = 'all-rating' | 'only-pending-month'
