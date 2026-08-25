@@ -59,7 +59,10 @@ function DistributionTooltip({ active, payload, mode }: DistributionTooltipProps
       <span>{point.guildName}</span>
       {mode === 'power' ? <span>排名 #{point.rank}</span> : null}
       <span>战力 {formatPower(point.powerRaw)}</span>
-      <span>等级 {formatNumber(point.level)} · {rateLabel(point.rate)}</span>
+      <span>
+        等级 {formatNumber(point.level)}
+        {point.rate != null && point.rate !== '' ? ` · ${rateLabel(point.rate)}` : ''}
+      </span>
       {mode === 'bonus' ? (
         <>
           <span>增伤 {formatDistributionPercent(point.damageBuff)}</span>
