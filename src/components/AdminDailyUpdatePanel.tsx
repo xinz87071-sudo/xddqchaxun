@@ -56,6 +56,7 @@ export function AdminDailyUpdatePanel({ status, onRefresh }: Props) {
           title="成员评级"
           description="游戏接口已返回的成员评级"
           metric={status?.ratings ?? null}
+          remainingLabel="游戏未返回"
         />
       </div>
 
@@ -131,10 +132,12 @@ function DailyMetricCard({
   title,
   description,
   metric,
+  remainingLabel = '未更新',
 }: {
   title: string
   description: string
   metric: AdminDailyUpdateMetric | null
+  remainingLabel?: string
 }) {
   const total = metric?.total ?? 0
   const updated = metric?.updated ?? 0
@@ -159,7 +162,7 @@ function DailyMetricCard({
         </progress>
 
         <div className="admin-daily-card__meta">
-          <span>未更新 {metric ? formatNumber(metric.remaining) : '—'}</span>
+          <span>{remainingLabel} {metric ? formatNumber(metric.remaining) : '—'}</span>
           <span>
             最后更新 {metric?.lastUpdatedAt ? formatDate(metric.lastUpdatedAt, true) : '今日暂无'}
           </span>

@@ -44,6 +44,7 @@ describe('AdminDailyUpdatePanel', () => {
     expect(html).toContain('成员战力与等级')
     expect(html).toContain('成员评级')
     expect(html).toContain('游戏接口已返回的成员评级')
+    expect(html).toContain('游戏未返回 121,586')
     expect(html).toContain('蓬莱山 · 玄天盟')
     expect(html).toContain('采集失败：请求超时')
     expect(html).toContain('3 名成员未完成')
