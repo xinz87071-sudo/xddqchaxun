@@ -205,6 +205,7 @@ export function queryAdminDailyUpdateStatus(
     generatedAt: new Date().toISOString(),
     alliances: emptyMetric(),
     members: emptyMetric(),
+    ratings: emptyMetric(),
     failures: [],
   }
   if (!uniqueTargets.length || !fs.existsSync(dbPath)) return empty
@@ -217,6 +218,7 @@ export function queryAdminDailyUpdateStatus(
     const memberReasons = memberEvidenceReasons(evidence, targetByKey, uniqueTargets)
     let alliances = emptyMetric()
     let members = emptyMetric()
+    let ratings = emptyMetric()
     let allianceDetails: AllianceDetailRow[] = []
     let memberDetails: MemberDetailRow[] = []
 
@@ -329,6 +331,28 @@ export function queryAdminDailyUpdateStatus(
       `).all(targetsJson, day) as unknown as MemberDetailRow[]
     }
 
+    if (hasTable(db, 'member_union_status')) {
+      const row = db.prepare(`
+        with targets(region_id, union_id) as (
+          select cast(json_extract(value, '$.regionId') as integer),
+                 cast(json_extract(value, '$.unionId') as text)
+          from json_each(?)
+        )
+        select count(*) as total,
+               coalesce(sum(case
+                 when status.rate is not null and trim(cast(status.rate as text)) <> '' then 1
+                 else 0
+               end), 0) as updated,
+               max(status.last_seen_at) as last_updated_at
+        from member_union_status as status
+        inner join targets
+          on targets.region_id = status.region_id and targets.union_id = status.union_id
+        where status.departed_at is null
+          and substr(status.last_seen_at, 1, 10) = ?
+      `).get(targetsJson, day) as CountRow | undefined
+      ratings = metric(row)
+    }
+
     const failures: AdminDailyUpdateFailure[] = []
     for (const detail of allianceDetails) {
       if (isRecordedOnDay(detail.last_updated_at, day)) continue
@@ -372,6 +396,7 @@ export function queryAdminDailyUpdateStatus(
       generatedAt: new Date().toISOString(),
       alliances,
       members,
+      ratings,
       failures,
     }
   } finally {

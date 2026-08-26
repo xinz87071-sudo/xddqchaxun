@@ -557,6 +557,7 @@ export interface AdminDailyUpdateStatus {
   generatedAt: string
   alliances: AdminDailyUpdateMetric
   members: AdminDailyUpdateMetric
+  ratings: AdminDailyUpdateMetric
   failures: AdminDailyUpdateFailure[]
 }
 

@@ -22,7 +22,8 @@ function fixture() {
       region_id integer, union_id text, recorded_at text
     );
     create table member_union_status (
-      region_id integer, union_id text, player_id text, departed_at text
+      region_id integer, union_id text, player_id text, departed_at text,
+      rate integer, last_seen_at text
     );
     create table member_daily_history (
       region_id integer, union_id text, player_id text,
@@ -36,11 +37,11 @@ function fixture() {
       (9, 'old', '2026-08-02 13:00:00');
 
     insert into member_union_status values
-      (1, '100', 'p1', null),
-      (1, '100', 'p2', null),
-      (2, '200', 'p3', null),
-      (2, '200', 'left', '2026-08-01 20:00:00'),
-      (9, 'old', 'ignored', null);
+      (1, '100', 'p1', null, 4, '2026-08-02 12:10:00'),
+      (1, '100', 'p2', null, null, '2026-08-02 12:10:00'),
+      (2, '200', 'p3', null, 0, '2026-08-01 12:20:00'),
+      (2, '200', 'left', '2026-08-01 20:00:00', 3, '2026-08-02 12:20:00'),
+      (9, 'old', 'ignored', null, 4, '2026-08-02 12:30:00');
 
     insert into member_daily_history values
       (1, '100', 'p1', '2026-08-02', '2026-08-02 12:10:00'),
@@ -77,6 +78,13 @@ describe('admin daily update status', () => {
       total: 3,
       remaining: 2,
       percent: 33.3,
+      lastUpdatedAt: '2026-08-02 12:10:00',
+    })
+    expect(status.ratings).toEqual({
+      updated: 1,
+      total: 2,
+      remaining: 1,
+      percent: 50,
       lastUpdatedAt: '2026-08-02 12:10:00',
     })
   })

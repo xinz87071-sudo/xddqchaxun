@@ -52,6 +52,11 @@ export function AdminDailyUpdatePanel({ status, onRefresh }: Props) {
           description="今日已写入数据库的当前成员数据"
           metric={status?.members ?? null}
         />
+        <DailyMetricCard
+          title="成员评级"
+          description="游戏接口已返回的成员评级"
+          metric={status?.ratings ?? null}
+        />
       </div>
 
       {status && <DailyFailures failures={status.failures || []} />}

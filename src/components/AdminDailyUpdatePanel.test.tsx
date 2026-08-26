@@ -12,6 +12,7 @@ describe('AdminDailyUpdatePanel', () => {
           generatedAt: '2026-08-25T08:00:00+08:00',
           alliances: { updated: 2099, total: 2100, remaining: 1, percent: 100, lastUpdatedAt: '2026-08-25 02:02:00' },
           members: { updated: 121586, total: 121639, remaining: 53, percent: 100, lastUpdatedAt: '2026-08-25 03:14:00' },
+          ratings: { updated: 0, total: 121586, remaining: 121586, percent: 0, lastUpdatedAt: '2026-08-25 03:14:00' },
           failures: [
             {
               scope: 'alliance-power',
@@ -41,6 +42,8 @@ describe('AdminDailyUpdatePanel', () => {
     expect(html).toContain('未完成采集')
     expect(html).toContain('妖盟总战力')
     expect(html).toContain('成员战力与等级')
+    expect(html).toContain('成员评级')
+    expect(html).toContain('游戏接口已返回的成员评级')
     expect(html).toContain('蓬莱山 · 玄天盟')
     expect(html).toContain('采集失败：请求超时')
     expect(html).toContain('3 名成员未完成')
