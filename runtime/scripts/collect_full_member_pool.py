@@ -157,12 +157,70 @@ def valid_game_rate(value: Any) -> int | None:
     return rate if 0 <= rate <= 4 else None
 
 
+def rate_source(value: Any, rate: int | None) -> str:
+    if rate is not None:
+        return "game"
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "missing"
+    return "invalid"
+
+
+def member_key(member: dict[str, Any]) -> tuple[int, str, str]:
+    return (
+        pool.to_int(member.get("region_id")),
+        str(member.get("union_id") or ""),
+        str(member.get("player_id") or ""),
+    )
+
+
+def load_historical_rate_keys(db_path: pathlib.Path) -> set[tuple[int, str, str]]:
+    if not db_path.exists():
+        return set()
+    with closing(history_db.connect_db(db_path)) as conn:
+        rows = conn.execute(
+            """
+            select region_id, union_id, player_id
+            from member_union_status
+            where departed_at is null
+              and rate is not null
+              and trim(cast(rate as text)) <> ''
+            """
+        ).fetchall()
+    return {
+        (pool.to_int(row["region_id"]), str(row["union_id"]), str(row["player_id"]))
+        for row in rows
+    }
+
+
+def summarize_rate_observation(
+    members: list[dict[str, Any]],
+    historical_rate_keys: set[tuple[int, str, str]],
+) -> dict[str, int]:
+    game_rate_valid = sum(member.get("rate_source") == "game" for member in members)
+    game_rate_missing = sum(member.get("rate_source") == "missing" for member in members)
+    game_rate_invalid = sum(member.get("rate_source") == "invalid" for member in members)
+    historical_rate_retained = sum(
+        member.get("rate_source") != "game" and member_key(member) in historical_rate_keys
+        for member in members
+    )
+    return {
+        "memberTotal": len(members),
+        "gameRateValid": game_rate_valid,
+        "gameRateMissing": game_rate_missing,
+        "gameRateInvalid": game_rate_invalid,
+        "historicalRateRetained": historical_rate_retained,
+        "rateUnavailable": len(members) - game_rate_valid - historical_rate_retained,
+    }
+
+
 def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any] | None:
     player = raw.get("playerData") or {}
     player_id = pool.to_int(player.get("playerId"))
     server_id = pool.to_int(player.get("serverId"))
     if not player_id or not server_id:
         return None
+    raw_rate = raw.get("rate")
+    rate = valid_game_rate(raw_rate)
     return {
         "region_id": pool.to_int(source.get("region_id")),
         "region_label": str(source.get("region_label") or ""),
@@ -174,7 +232,8 @@ def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, A
         "fight_power": str(player.get("fightValue") or "0"),
         "realm_id": pool.to_int(player.get("realmsId")),
         "position": pool.to_int(raw.get("position")),
-        "rate": valid_game_rate(raw.get("rate")),
+        "rate": rate,
+        "rate_source": rate_source(raw_rate, rate),
         "attrs_ok": False,
         "attr_error": "not queried",
     }
@@ -490,7 +549,15 @@ async def collect_attribute_shard(
 
 async def run(args: argparse.Namespace) -> int:
     started_at = now_iso()
-    mode = "only-pending-today" if args.only_pending_today else "all-existing"
+    if args.rating_probe:
+        if args.only_pending_today or args.limit_unions != 1:
+            raise ValueError("rating probe requires --limit-unions 1 without --only-pending-today")
+        args.pool_size = 1
+        args.validation_concurrency = 1
+        args.auto_refresh = False
+    mode = "rating-probe" if args.rating_probe else (
+        "only-pending-today" if args.only_pending_today else "all-existing"
+    )
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = pathlib.Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -582,6 +649,48 @@ async def run(args: argparse.Namespace) -> int:
     ))
     assert_collection_day(started_at[:10])
 
+    rate_observation = summarize_rate_observation(
+        all_members,
+        load_historical_rate_keys(pathlib.Path(args.db_path)),
+    )
+
+    if args.rating_probe:
+        for session in sessions:
+            try:
+                await session.websocket.close()
+            except Exception:
+                pass
+        completed_at = now_iso()
+        probe = {
+            "status": "complete" if not union_failures else "partial",
+            "mode": mode,
+            "startedAt": started_at,
+            "completedAt": completed_at,
+            "poolSize": len(sessions),
+            "unionTotal": len(sources),
+            "unionSuccess": progress.union_success,
+            "unionFailed": progress.union_failed,
+            "memberTotal": len(all_members),
+            "unionFailures": union_failures,
+            "rateObservation": rate_observation,
+        }
+        probe_path = output_dir / f"rating_probe_summary_{stamp}.json"
+        write_json(probe_path, probe)
+        message = (
+            "评级探针完成："
+            f"原始有效 {rate_observation['gameRateValid']}/{rate_observation['memberTotal']}，"
+            f"历史保留 {rate_observation['historicalRateRetained']}，"
+            f"不可用 {rate_observation['rateUnavailable']}"
+        )
+        write_job(args.job_id, {
+            **progress.payload("complete", message, "failed" if union_failures else "success"),
+            "rateObservation": rate_observation,
+            "artifact": str(probe_path),
+        })
+        print(f"[done] {message}", flush=True)
+        print(f"[done] artifact={probe_path}", flush=True)
+        return 2 if union_failures else 0
+
     by_player: dict[str, dict[str, Any]] = {
         member["player_id"]: member for member in pending_attribute_members
     }
@@ -644,6 +753,7 @@ async def run(args: argparse.Namespace) -> int:
         "memberTotal": len(members),
         "attributeSuccess": progress.attr_success,
         "attributeFailed": progress.attr_failed,
+        "rateObservation": rate_observation,
         "unionFailures": union_failures,
         "database": db_result,
         "members": members,
@@ -696,6 +806,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--report-every-unions", type=int, default=200)
     parser.add_argument("--report-every-members", type=int, default=1000)
     parser.add_argument("--limit-unions", type=int, default=0)
+    parser.add_argument(
+        "--rating-probe",
+        action="store_true",
+        help="仅验证一个妖盟的成员评级响应；不查询六维、不写入数据库",
+    )
     parser.add_argument("--job-id", default="")
     parser.add_argument(
         "--only-pending-today",

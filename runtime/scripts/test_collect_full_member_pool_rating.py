@@ -1,7 +1,12 @@
 import unittest
 from unittest.mock import patch
 
-from collect_full_member_pool import CollectionDayExpired, assert_collection_day, normalize_member
+from collect_full_member_pool import (
+    CollectionDayExpired,
+    assert_collection_day,
+    normalize_member,
+    summarize_rate_observation,
+)
 
 
 class FullMemberPoolRatingTests(unittest.TestCase):
@@ -47,6 +52,26 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         self.assertIsNotNone(invalid)
         self.assertIsNone(missing["rate"])
         self.assertIsNone(invalid["rate"])
+        self.assertEqual(missing["rate_source"], "missing")
+        self.assertEqual(invalid["rate_source"], "invalid")
+
+    def test_rate_summary_distinguishes_game_values_from_historical_retention(self):
+        members = [
+            {"region_id": 408, "union_id": "4081", "player_id": "1001", "rate": 4, "rate_source": "game"},
+            {"region_id": 408, "union_id": "4081", "player_id": "1002", "rate": None, "rate_source": "missing"},
+            {"region_id": 408, "union_id": "4081", "player_id": "1003", "rate": None, "rate_source": "invalid"},
+        ]
+
+        summary = summarize_rate_observation(members, {(408, "4081", "1002")})
+
+        self.assertEqual(summary, {
+            "memberTotal": 3,
+            "gameRateValid": 1,
+            "gameRateMissing": 1,
+            "gameRateInvalid": 1,
+            "historicalRateRetained": 1,
+            "rateUnavailable": 1,
+        })
 
 
 if __name__ == "__main__":
