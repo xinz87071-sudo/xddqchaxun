@@ -213,6 +213,16 @@ def summarize_rate_observation(
     }
 
 
+def rating_probe_pool_size(limit_unions: int) -> int:
+    if not 1 <= limit_unions <= 3:
+        raise ValueError("rating probe requires --limit-unions from 1 to 3")
+    return limit_unions
+
+
+def rating_probe_candidates(candidates: list[Any], limit_unions: int) -> list[Any]:
+    return candidates[:rating_probe_pool_size(limit_unions)]
+
+
 def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any] | None:
     player = raw.get("playerData") or {}
     player_id = pool.to_int(player.get("playerId"))
@@ -550,10 +560,11 @@ async def collect_attribute_shard(
 async def run(args: argparse.Namespace) -> int:
     started_at = now_iso()
     if args.rating_probe:
-        if args.only_pending_today or args.limit_unions != 1:
-            raise ValueError("rating probe requires --limit-unions 1 without --only-pending-today")
-        args.pool_size = 1
-        args.validation_concurrency = 1
+        if args.only_pending_today:
+            raise ValueError("rating probe cannot use --only-pending-today")
+        probe_pool_size = rating_probe_pool_size(args.limit_unions)
+        args.pool_size = probe_pool_size
+        args.validation_concurrency = probe_pool_size
         args.auto_refresh = False
     mode = "rating-probe" if args.rating_probe else (
         "only-pending-today" if args.only_pending_today else "all-existing"
@@ -597,6 +608,8 @@ async def run(args: argparse.Namespace) -> int:
         pool.load_candidates(pathlib.Path(args.accounts_json)),
         pathlib.Path(args.pool_config),
     )
+    if args.rating_probe:
+        candidates = rating_probe_candidates(candidates, args.limit_unions)
     if not candidates:
         raise RuntimeError("no login material candidates")
 
@@ -809,7 +822,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rating-probe",
         action="store_true",
-        help="仅验证一个妖盟的成员评级响应；不查询六维、不写入数据库",
+        help="仅验证 1-3 个妖盟的成员评级响应；不查询六维、不写入数据库",
     )
     parser.add_argument("--job-id", default="")
     parser.add_argument(

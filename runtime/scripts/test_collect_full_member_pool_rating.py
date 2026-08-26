@@ -5,6 +5,8 @@ from collect_full_member_pool import (
     CollectionDayExpired,
     assert_collection_day,
     normalize_member,
+    rating_probe_candidates,
+    rating_probe_pool_size,
     summarize_rate_observation,
 )
 
@@ -72,6 +74,18 @@ class FullMemberPoolRatingTests(unittest.TestCase):
             "historicalRateRetained": 1,
             "rateUnavailable": 1,
         })
+
+    def test_rating_probe_allows_at_most_three_unions(self):
+        self.assertEqual(rating_probe_pool_size(1), 1)
+        self.assertEqual(rating_probe_pool_size(3), 3)
+        with self.assertRaises(ValueError):
+            rating_probe_pool_size(0)
+        with self.assertRaises(ValueError):
+            rating_probe_pool_size(4)
+
+    def test_rating_probe_uses_no_more_candidates_than_targets(self):
+        self.assertEqual(rating_probe_candidates(["a", "b", "c", "d"], 1), ["a"])
+        self.assertEqual(rating_probe_candidates(["a", "b", "c", "d"], 3), ["a", "b", "c"])
 
 
 if __name__ == "__main__":
