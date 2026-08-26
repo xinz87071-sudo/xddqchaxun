@@ -27,6 +27,7 @@ from typing import Any, Iterable
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = ROOT / 'data' / 'xddq_history.sqlite3'
 DEFAULT_CROSS_ROOT = ROOT / 'outputs' / 'cross_regions'
+MEMBER_DAILY_ATTR_COLUMNS = ('damage_buff', 'damage_reduction')
 
 
 class PartialMemberAttrsError(ValueError):
@@ -71,6 +72,29 @@ def source_path_text(path: pathlib.Path) -> str:
         return str(path.resolve())
     except OSError:
         return str(path)
+
+
+def ensure_member_daily_columns(conn: sqlite3.Connection) -> None:
+    """Add nullable daily attribute columns while tolerating a confirmed race."""
+    columns = {
+        row[1]
+        for row in conn.execute('pragma table_info(member_daily_history)').fetchall()
+    }
+    for column in MEMBER_DAILY_ATTR_COLUMNS:
+        if column in columns:
+            continue
+        try:
+            conn.execute(f'alter table member_daily_history add column {column} text')
+        except sqlite3.OperationalError as error:
+            if 'duplicate column name' not in str(error).lower():
+                raise
+            columns = {
+                row[1]
+                for row in conn.execute('pragma table_info(member_daily_history)').fetchall()
+            }
+            if column not in columns:
+                raise
+        columns.add(column)
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -159,10 +183,13 @@ def init_db(conn: sqlite3.Connection) -> None:
           realm_id integer,
           position text,
           rate text,
+          damage_buff text,
+          damage_reduction text,
           primary key (player_id, recorded_day)
         )
         '''
     )
+    ensure_member_daily_columns(conn)
     conn.execute(
         '''
         create table if not exists member_latest_attributes (
@@ -454,6 +481,17 @@ def import_full_member_rows(
             union_id = to_text(member.get('union_id') or member.get('unionId')).strip()
             if region_id <= 0 or not union_id:
                 continue
+            attrs_ok = member.get('attrs_ok') is True
+            daily_damage_buff = (
+                None
+                if member.get('damage_buff') in (None, '')
+                else to_text(member.get('damage_buff'))
+            ) if attrs_ok else None
+            daily_damage_reduction = (
+                None
+                if member.get('damage_reduction') in (None, '')
+                else to_text(member.get('damage_reduction'))
+            ) if attrs_ok else None
             union_name = latest_union_names.get(
                 (region_id, union_id),
                 to_text(member.get('union_name')),
@@ -475,8 +513,8 @@ def import_full_member_rows(
                 insert into member_daily_history (
                   player_id, recorded_day, recorded_at, region_id, union_id,
                   server_id, player_name, union_name, fight_power, realm_id,
-                  position, rate
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  position, rate, damage_buff, damage_reduction
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict(player_id, recorded_day) do update set
                   recorded_at=excluded.recorded_at,
                   region_id=excluded.region_id,
@@ -490,6 +528,14 @@ def import_full_member_rows(
                   rate=case
                     when excluded.rate is null or excluded.rate = '' then member_daily_history.rate
                     else excluded.rate
+                  end,
+                  damage_buff=case
+                    when excluded.damage_buff is null or excluded.damage_buff = '' then member_daily_history.damage_buff
+                    else excluded.damage_buff
+                  end,
+                  damage_reduction=case
+                    when excluded.damage_reduction is null or excluded.damage_reduction = '' then member_daily_history.damage_reduction
+                    else excluded.damage_reduction
                   end
                 where excluded.recorded_at >= member_daily_history.recorded_at
                 ''',
@@ -506,11 +552,12 @@ def import_full_member_rows(
                     to_int(member.get('realm_id') or member.get('realmsId'), 0),
                     to_text(member.get('position')),
                     None if member.get('rate') in (None, '') else to_text(member.get('rate')),
+                    daily_damage_buff,
+                    daily_damage_reduction,
                 ),
             )
             daily_rows += 1
 
-            attrs_ok = member.get('attrs_ok') is True
             if attrs_ok:
                 conn.execute(
                     '''
@@ -1425,6 +1472,7 @@ def query_member_power_history(
         daily_rows = conn.execute(
             f'''
             select daily.recorded_day, daily.recorded_at, daily.fight_power, daily.realm_id,
+                   daily.damage_buff, daily.damage_reduction,
                    {provenance_fields}
             from member_daily_history as daily
             {provenance_join}
@@ -1434,14 +1482,61 @@ def query_member_power_history(
             params,
         ).fetchall()
         if daily_rows:
+            legacy_daily_rows = conn.execute(
+                f'''
+                with filtered as (
+                  select substr(recorded_at, 1, 10) as recorded_day,
+                         recorded_at, damage_buff, damage_reduction,
+                         row_number() over (
+                           partition by substr(recorded_at, 1, 10)
+                           order by recorded_at desc
+                         ) as day_rank
+                  from member_attr_history
+                  {legacy_where}
+                    and ok = 1
+                    and (
+                      nullif(damage_buff, '') is not null
+                      or nullif(damage_reduction, '') is not null
+                    )
+                )
+                select recorded_day, damage_buff, damage_reduction
+                from filtered
+                where day_rank = 1
+                ''',
+                legacy_params,
+            ).fetchall()
+            legacy_attrs_by_day = {
+                row['recorded_day']: (row['damage_buff'], row['damage_reduction'])
+                for row in legacy_daily_rows
+            }
             result: list[dict[str, Any]] = []
             for row in daily_rows:
                 source_kind = to_text(row['source_kind'])
                 fallback = source_kind == 'prior-day'
+                legacy_damage_buff, legacy_damage_reduction = legacy_attrs_by_day.get(
+                    row['recorded_day'],
+                    (None, None),
+                )
+                damage_buff = row['damage_buff']
+                if damage_buff in (None, ''):
+                    damage_buff = (
+                        None
+                        if legacy_damage_buff in (None, '')
+                        else legacy_damage_buff
+                    )
+                damage_reduction = row['damage_reduction']
+                if damage_reduction in (None, ''):
+                    damage_reduction = (
+                        None
+                        if legacy_damage_reduction in (None, '')
+                        else legacy_damage_reduction
+                    )
                 item = {
                     'recorded_at': f"{row['recorded_day']}T00:00:00+08:00" if fallback else row['recorded_at'],
                     'power': row['fight_power'] or '0',
                     'role_level': to_int(row['realm_id'], 0) or 0,
+                    'damage_buff': damage_buff,
+                    'damage_reduction': damage_reduction,
                 }
                 if fallback:
                     item['source_kind'] = source_kind
@@ -1451,7 +1546,7 @@ def query_member_power_history(
         rows = conn.execute(
             f'''
             with filtered as (
-              select recorded_at, fight_power, realm_id
+              select recorded_at, fight_power, realm_id, damage_buff, damage_reduction
               from member_attr_history
               {legacy_where}
             ), latest_per_day as (
@@ -1459,7 +1554,8 @@ def query_member_power_history(
               from filtered
               group by substr(recorded_at, 1, 10)
             )
-            select filtered.recorded_at, filtered.fight_power, filtered.realm_id
+            select filtered.recorded_at, filtered.fight_power, filtered.realm_id,
+                   filtered.damage_buff, filtered.damage_reduction
             from filtered
             inner join latest_per_day
               on latest_per_day.recorded_at = filtered.recorded_at
@@ -1472,6 +1568,8 @@ def query_member_power_history(
             'recorded_at': row['recorded_at'],
             'power': row['fight_power'] or '0',
             'role_level': to_int(row['realm_id'], 0) or 0,
+            'damage_buff': row['damage_buff'],
+            'damage_reduction': row['damage_reduction'],
         }
         for row in rows
     ]

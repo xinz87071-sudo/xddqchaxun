@@ -9,7 +9,18 @@ export interface MemberChartPoint {
   level: number
   power: number
   rawPower: string
+  damageBuff: number | null
+  damageReduction: number | null
   recordedAt: string
+}
+
+function parseMemberBonusPercent(value: MemberHistoryRow['damage_buff']): number | null {
+  if (value == null) return null
+  const text = String(value).replace(/,/g, '').trim()
+  if (!text) return null
+  const raw = Number(text)
+  if (!Number.isFinite(raw) || raw < 0) return null
+  return raw / 10
 }
 
 function nicePowerStep(value: number) {
@@ -87,7 +98,15 @@ export function buildMemberChartData(rows: MemberHistoryRow[]): MemberChartPoint
         level: Number(row.role_level),
         power,
         rawPower: row.power,
+        damageBuff: parseMemberBonusPercent(row.damage_buff),
+        damageReduction: parseMemberBonusPercent(row.damage_reduction),
         recordedAt: row.recorded_at,
       }
     })
+}
+
+export function buildMemberBonusChartData(rows: MemberHistoryRow[]): MemberChartPoint[] {
+  return buildMemberChartData(rows).filter(
+    (point) => point.damageBuff !== null || point.damageReduction !== null,
+  )
 }

@@ -4,6 +4,7 @@ import type { Member, MemberHistoryRow } from '../api/types'
 import { MemberDetailDrawer } from './MemberDetailDrawer'
 import {
   buildMemberChartData,
+  buildMemberBonusChartData,
   buildLevelAxisDomain,
   buildPowerAxisDomain,
 } from './memberDetailData'
@@ -59,6 +60,126 @@ describe('MemberDetailDrawer', () => {
     expect(points).toHaveLength(2)
     expect(points[0]).toMatchObject({ rawPower: '2000000000000', level: 11 })
     expect(points[1]).toMatchObject({ rawPower: '3000000000000', level: 12 })
+  })
+
+  it('builds bonus history points from real values and filters invalid attributes', () => {
+    const points = buildMemberChartData([
+      {
+        power: '1000000000000',
+        role_level: 10,
+        recorded_at: '2026-08-01T08:00:00+08:00',
+        damage_buff: '1001',
+        damage_reduction: null,
+      },
+      {
+        power: '2000000000000',
+        role_level: 11,
+        recorded_at: '2026-08-02T08:00:00+08:00',
+        damage_buff: 'not-a-number',
+        damage_reduction: '1102',
+      },
+    ])
+
+    expect(points).toMatchObject([
+      { date: '2026-08-01', damageBuff: 100.1, damageReduction: null },
+      { date: '2026-08-02', damageBuff: null, damageReduction: 110.2 },
+    ])
+  })
+
+  it('requires two different dates with any valid bonus value before drawing bonus history', () => {
+    const points = buildMemberBonusChartData([
+      {
+        power: '1000000000000',
+        role_level: 10,
+        recorded_at: '2026-08-01T08:00:00+08:00',
+        damage_buff: '1001',
+        damage_reduction: null,
+      },
+      {
+        power: '2000000000000',
+        role_level: 11,
+        recorded_at: '2026-08-02T08:00:00+08:00',
+        damage_buff: 'invalid',
+        damage_reduction: '',
+      },
+      {
+        power: '3000000000000',
+        role_level: 12,
+        recorded_at: '2026-08-03T08:00:00+08:00',
+        damage_buff: null,
+        damage_reduction: '1102',
+      },
+    ])
+
+    expect(points).toHaveLength(2)
+    expect(points.map((point) => point.date)).toEqual(['2026-08-01', '2026-08-03'])
+  })
+
+  it('renders the bonus chart with both lines when two valid dates exist', () => {
+    const html = renderToStaticMarkup(
+      <MemberDetailDrawer
+        member={member}
+        history={[
+          {
+            power: '1000000000000',
+            role_level: 10,
+            recorded_at: '2026-08-01T08:00:00+08:00',
+            damage_buff: '1001',
+            damage_reduction: '1102',
+          },
+          {
+            power: '2000000000000',
+            role_level: 11,
+            recorded_at: '2026-08-02T08:00:00+08:00',
+            damage_buff: '1003',
+            damage_reduction: '1104',
+          },
+        ]}
+        loading={false}
+        days={30}
+        showRating={false}
+        onDaysChange={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('增伤 &amp; 减伤变化')
+    expect(html).toContain('member-history-bonus-chart')
+    expect(html).toContain('member-history-legend__buff')
+    expect(html).toContain('member-history-legend__reduction')
+    expect(html).not.toContain('历史属性样本不足')
+  })
+
+  it('shows a real insufficiency state when fewer than two bonus dates are valid', () => {
+    const html = renderToStaticMarkup(
+      <MemberDetailDrawer
+        member={member}
+        history={[
+          {
+            power: '1000000000000',
+            role_level: 10,
+            recorded_at: '2026-08-01T08:00:00+08:00',
+            damage_buff: '1001',
+            damage_reduction: null,
+          },
+          {
+            power: '2000000000000',
+            role_level: 11,
+            recorded_at: '2026-08-02T08:00:00+08:00',
+            damage_buff: 'invalid',
+            damage_reduction: null,
+          },
+        ]}
+        loading={false}
+        days={30}
+        showRating={false}
+        onDaysChange={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('历史属性样本不足')
+    expect(html).toContain('至少需要两个不同日期包含增伤或减伤有效值的数据点才能绘制变化趋势。')
   })
 
   it('uses a readable power axis instead of magnifying tiny decimal changes', () => {

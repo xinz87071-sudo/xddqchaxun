@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { GitCompareArrows } from 'lucide-react'
 import { Link, useParams } from '../router'
 import {
   downloadExport,
@@ -45,6 +46,15 @@ import { resolveGuildViewCapabilities } from './guildViewCapabilities'
 
 type Tab = 'active' | 'departed'
 
+interface GuildComparisonState {
+  regionId: number
+  unionId: string
+  guild: GuildDetail
+  members: Member[]
+  history: PowerHistoryRow[]
+  historyDays: number
+}
+
 const GuildComparisonCharts = lazy(() => import('../components/GuildComparisonCharts').then((module) => ({
   default: module.GuildComparisonCharts,
 })))
@@ -85,9 +95,11 @@ export function GuildPage() {
   const [manualRatingSaving, setManualRatingSaving] = useState(false)
   const [ratingDialogOpen, setRatingDialogOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
-  const [comparison, setComparison] = useState<{ guild: GuildDetail; members: Member[] } | null>(null)
+  const [comparison, setComparison] = useState<GuildComparisonState | null>(null)
   const [comparisonLoading, setComparisonLoading] = useState(false)
   const [comparisonError, setComparisonError] = useState<string | null>(null)
+  const [comparisonHistoryLoading, setComparisonHistoryLoading] = useState(false)
+  const [comparisonHistoryError, setComparisonHistoryError] = useState<string | null>(null)
   const [comparisonDialogOpen, setComparisonDialogOpen] = useState(false)
   const comparisonRequestId = useRef(0)
 
@@ -100,7 +112,10 @@ export function GuildPage() {
   useEffect(() => {
     comparisonRequestId.current += 1
     setComparison(null)
+    setComparisonLoading(false)
     setComparisonError(null)
+    setComparisonHistoryLoading(false)
+    setComparisonHistoryError(null)
     setComparisonDialogOpen(false)
   }, [localCrossRegionId, unionId])
 
@@ -226,6 +241,36 @@ export function GuildPage() {
   }, [guildId, days, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, premiumAccess, unionId])
 
   useEffect(() => {
+    if (!comparison || comparison.historyDays === days) return
+    let dead = false
+    const { regionId: comparisonRegionId, unionId: comparisonUnionId } = comparison
+    setComparisonHistoryLoading(true)
+    setComparisonHistoryError(null)
+    void fetchLocalCrossPowerHistory(comparison.regionId, comparison.unionId, days)
+      .then((comparisonHistory) => {
+        if (dead) return
+        setComparison((current) => {
+          if (!current
+            || current.regionId !== comparisonRegionId
+            || current.unionId !== comparisonUnionId) return current
+          return { ...current, history: comparisonHistory, historyDays: days }
+        })
+      })
+      .catch((requestError: unknown) => {
+        if (dead) return
+        setComparisonHistoryError(
+          requestError instanceof Error ? requestError.message : '加载对比妖盟战力历史失败',
+        )
+      })
+      .finally(() => {
+        if (!dead) setComparisonHistoryLoading(false)
+      })
+    return () => {
+      dead = true
+    }
+  }, [comparison, days])
+
+  useEffect(() => {
     if (!selected) {
       setMemberHist([])
       return
@@ -252,6 +297,12 @@ export function GuildPage() {
   }, [selected, memberHistoryDays, isLocalCrossGuild, isLocalGuild, localCrossRegionId, unionId])
 
   const chartData = useMemo(() => buildGuildPowerChartData(history), [history])
+  const comparisonChartData = useMemo(
+    () => buildGuildPowerChartData(
+      comparison?.historyDays === days ? comparison.history : [],
+    ),
+    [comparison?.history, comparison?.historyDays, days],
+  )
 
   async function onExport(g: ExportScope, label: string) {
     if (isLocalGuild) {
@@ -301,10 +352,21 @@ export function GuildPage() {
     comparisonRequestId.current = requestId
     setComparisonLoading(true)
     setComparisonError(null)
+    setComparisonHistoryError(null)
     try {
-      const data = await fetchOwnedCrossGuild(region, targetUnionId)
+      const [data, comparisonHistory] = await Promise.all([
+        fetchOwnedCrossGuild(region, targetUnionId),
+        fetchLocalCrossPowerHistory(region, targetUnionId, days),
+      ])
       if (comparisonRequestId.current !== requestId) return
-      setComparison({ guild: data.guild, members: data.members })
+      setComparison({
+        regionId: region,
+        unionId: targetUnionId,
+        guild: data.guild,
+        members: data.members,
+        history: comparisonHistory,
+        historyDays: days,
+      })
     } catch (requestError) {
       if (comparisonRequestId.current !== requestId) return
       setComparison(null)
@@ -353,8 +415,11 @@ export function GuildPage() {
 
   function handleComparisonAction() {
     if (comparison) {
+      comparisonRequestId.current += 1
       setComparison(null)
       setComparisonError(null)
+      setComparisonHistoryLoading(false)
+      setComparisonHistoryError(null)
       return
     }
     if (!currentIsOwnGuild && hasBoundOwnGuild && user) {
@@ -497,6 +562,17 @@ export function GuildPage() {
             ))}
           </div>
           <div className="spacer" />
+          {isLocalCrossGuild && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm guild-compare-action"
+              disabled={comparisonLoading}
+              onClick={handleComparisonAction}
+            >
+              <GitCompareArrows size={16} aria-hidden="true" />
+              {comparisonActionLabel}
+            </button>
+          )}
           {!isLocalGuild && guildView.showExportTools && (
             <>
               {(isLocalCrossGuild ? exportOptions : [
@@ -517,11 +593,26 @@ export function GuildPage() {
             </>
           )}
         </div>
+        {isLocalCrossGuild && comparisonLoading ? (
+          <p className="guild-compare-status" aria-live="polite">正在读取对比妖盟数据…</p>
+        ) : null}
+        {isLocalCrossGuild && comparisonHistoryLoading ? (
+          <p className="guild-compare-status" aria-live="polite">正在刷新对比妖盟战力历史…</p>
+        ) : null}
+        {isLocalCrossGuild && comparisonError ? (
+          <p className="guild-compare-status error" role="alert">{comparisonError}</p>
+        ) : null}
+        {isLocalCrossGuild && comparisonHistoryError ? (
+          <p className="guild-compare-status error" role="alert">{comparisonHistoryError}</p>
+        ) : null}
         <div className="card">
           <div className="chart-box">
-            {chartData.length ? (
+            {chartData.length || comparisonChartData.length ? (
               <Suspense fallback={<div className="empty" aria-busy="true">加载历史图表中…</div>}>
-                <GuildPowerHistoryChart data={chartData} />
+                <GuildPowerHistoryChart
+                  primary={{ name: guild.name, data: chartData }}
+                  comparison={comparison ? { name: comparison.guild.name, data: comparisonChartData } : null}
+                />
               </Suspense>
             ) : (
               <div className="empty">暂无历史</div>
@@ -537,7 +628,7 @@ export function GuildPage() {
             comparison={comparison ? { name: comparison.guild.name, members: comparison.members } : null}
             actionLabel={comparisonActionLabel}
             actionDisabled={comparisonLoading}
-            status={comparisonLoading ? '正在读取对比妖盟成员数据…' : null}
+            status={comparisonLoading ? '正在读取对比妖盟数据…' : null}
             error={comparisonError}
             onAction={handleComparisonAction}
           />

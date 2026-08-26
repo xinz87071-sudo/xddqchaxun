@@ -18,3 +18,30 @@ describe('GuildPage manual guild ratings', () => {
     expect(source).not.toContain('超额')
   })
 })
+
+describe('GuildPage shared guild comparison', () => {
+  it('loads members and matching-range power history into one comparison state', () => {
+    expect(source).toContain('interface GuildComparisonState')
+    expect(source).toContain('regionId: number')
+    expect(source).toContain('unionId: string')
+    expect(source).toContain('history: PowerHistoryRow[]')
+    expect(source).toContain('historyDays: number')
+    expect(source).toMatch(/Promise\.all\(\[\s*fetchOwnedCrossGuild\(region, targetUnionId\),\s*fetchLocalCrossPowerHistory\(region, targetUnionId, days\),\s*\]\)/)
+    expect(source).toContain('setComparison({')
+    expect(source).toContain('history: comparisonHistory')
+  })
+
+  it('refreshes the selected comparison history when the day range changes', () => {
+    expect(source).toContain('comparison.historyDays === days')
+    expect(source).toContain('fetchLocalCrossPowerHistory(comparison.regionId, comparison.unionId, days)')
+    expect(source).toContain('comparison?.historyDays === days ? comparison.history : []')
+    expect(source).toContain('historyDays: days')
+  })
+
+  it('uses the same compare and cancel action in power history and member distribution', () => {
+    expect(source.match(/onClick=\{handleComparisonAction\}/g)).toHaveLength(1)
+    expect(source).toContain('onAction={handleComparisonAction}')
+    expect(source).toContain('primary={{ name: guild.name, data: chartData }}')
+    expect(source).toContain("comparison={comparison ? { name: comparison.guild.name, data: comparisonChartData } : null}")
+  })
+})

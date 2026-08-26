@@ -4138,6 +4138,8 @@ html[data-theme='light'] .guild-compare-backdrop {
   --member-chart-bar: rgba(73, 147, 130, 0.7);
   --member-chart-line: #d1a33d;
   --member-chart-dot: #f0c76a;
+  --member-chart-buff: #d1a33d;
+  --member-chart-reduction: #68a99c;
   --member-chart-grid: rgba(118, 137, 146, 0.22);
   --member-chart-axis: rgba(118, 137, 146, 0.46);
   --member-chart-hover: rgba(114, 148, 140, 0.09);
@@ -4415,6 +4417,21 @@ html[data-theme='light'] .guild-compare-backdrop {
   box-shadow: 0 6px 16px rgba(185, 132, 36, 0.2);
 }
 
+.member-history-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 1.1rem;
+}
+
+.member-history-chart-panel {
+  min-width: 0;
+}
+
+.member-history-chart-panel .member-detail-section__title {
+  margin-top: 0;
+}
+
 .member-history-legend {
   display: flex;
   justify-content: center;
@@ -4458,6 +4475,36 @@ html[data-theme='light'] .guild-compare-backdrop {
   content: '';
   transform: translate(-50%, -50%);
 }
+
+.member-history-legend__buff,
+.member-history-legend__reduction {
+  position: relative;
+  height: 2px !important;
+}
+
+.member-history-legend__buff {
+  background: var(--member-chart-buff);
+}
+
+.member-history-legend__reduction {
+  background: var(--member-chart-reduction);
+}
+
+.member-history-legend__buff::after,
+.member-history-legend__reduction::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+  transform: translate(-50%, -50%);
+}
+
+.member-history-legend__buff { color: var(--member-chart-buff); }
+.member-history-legend__reduction { color: var(--member-chart-reduction); }
 
 .member-history-chart {
   width: 100%;
@@ -4505,6 +4552,8 @@ html[data-theme='light'] .guild-member-drawer {
   --member-chart-bar: rgba(49, 121, 105, 0.66);
   --member-chart-line: #b98529;
   --member-chart-dot: #d5a63d;
+  --member-chart-buff: #b98529;
+  --member-chart-reduction: #4f9587;
   --member-chart-grid: rgba(81, 105, 110, 0.19);
   --member-chart-axis: rgba(81, 105, 110, 0.35);
   --member-chart-hover: rgba(49, 121, 105, 0.07);
@@ -4660,6 +4709,11 @@ html[data-theme='light'] .member-attribute-card {
   .member-history-ranges button {
     min-width: 0;
     padding-inline: 0.25rem;
+  }
+
+  .member-history-charts {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
   }
 
   .member-history-chart {

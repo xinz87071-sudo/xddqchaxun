@@ -24,6 +24,7 @@ import { formatAttrPercent, formatDate, formatNumber, formatPower, rateLabel, ra
 import { getRealmForLevel } from '../utils/realm'
 import { BrandLockup } from './Logo'
 import {
+  buildMemberBonusChartData,
   buildMemberChartData,
   buildLevelAxisDomain,
   buildPowerAxisDomain,
@@ -59,6 +60,7 @@ export function MemberDetailDrawer({
 }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const chartData = useMemo(() => buildMemberChartData(history), [history])
+  const bonusChartData = useMemo(() => buildMemberBonusChartData(history), [history])
   const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
   const levelAxisDomain = useMemo(
     () => buildLevelAxisDomain(chartData, powerAxisDomain),
@@ -149,7 +151,6 @@ export function MemberDetailDrawer({
           </section>
 
           <section className="member-detail-section member-history-section">
-            <div className="member-detail-section__title"><span>战力 &amp; 等级变化</span></div>
             <div className="member-history-ranges" aria-label="历史数据时间范围">
               {MEMBER_HISTORY_RANGES.map((range) => (
                 <button
@@ -164,99 +165,189 @@ export function MemberDetailDrawer({
               ))}
             </div>
 
-            <div className="member-history-legend" aria-hidden="true">
-              <span><i className="member-history-legend__power" />战力（万亿）</span>
-              <span><i className="member-history-legend__level" />等级</span>
-            </div>
-
-            <div className="member-history-chart" aria-live="polite">
-              {loading ? (
-                <div className="member-history-state">正在加载历史数据…</div>
-              ) : chartData.length < 2 ? (
-                <div className="member-history-state">
-                  <strong>{chartData.length === 1 ? '历史样本不足' : '暂无历史数据'}</strong>
-                  <span>{chartData.length === 1 ? '至少需要两个不同日期的数据点才能绘制变化趋势。' : '完成每日成员采集后，这里将展示战力与等级变化。'}</span>
+            <div className="member-history-charts">
+              <div className="member-history-chart-panel">
+                <div className="member-detail-section__title"><span>战力 &amp; 等级变化</span></div>
+                <div className="member-history-legend" aria-hidden="true">
+                  <span><i className="member-history-legend__power" />战力（万亿）</span>
+                  <span><i className="member-history-legend__level" />等级</span>
                 </div>
-              ) : (
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart
-                    data={chartData}
-                    margin={{ top: 8, right: 2, bottom: 0, left: 0 }}
-                    accessibilityLayer={false}
-                  >
-                    <CartesianGrid stroke="var(--member-chart-grid)" strokeDasharray="4 4" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      stroke="var(--fg-tertiary)"
-                      axisLine={{ stroke: 'var(--member-chart-axis)' }}
-                      tickLine={false}
-                      fontSize={11}
-                      minTickGap={20}
-                    />
-                    <YAxis
-                      yAxisId="power"
-                      stroke="var(--fg-secondary)"
-                      axisLine={false}
-                      tickLine={false}
-                      width={48}
-                      fontSize={11}
-                      domain={powerAxisDomain}
-                      tickCount={4}
-                      tickFormatter={(value) => Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}
-                    />
-                    <YAxis
-                      yAxisId="level"
-                      orientation="right"
-                      stroke="var(--member-chart-line)"
-                      axisLine={false}
-                      tickLine={false}
-                      width={52}
-                      fontSize={11}
-                      domain={levelAxisDomain}
-                      tickCount={4}
-                      allowDecimals={false}
-                      tickFormatter={(value) => formatNumber(Number(value))}
-                    />
-                    <Tooltip
-                      cursor={{ fill: 'var(--member-chart-hover)' }}
-                      contentStyle={{
-                        background: 'var(--bg-s1)',
-                        border: '1px solid var(--border-strong)',
-                        borderRadius: 14,
-                        boxShadow: '0 12px 28px rgba(0, 0, 0, 0.2)',
-                      }}
-                      labelFormatter={(_label, payload) => {
-                        const point = payload?.[0]?.payload as MemberChartPoint | undefined
-                        return point ? formatDate(point.recordedAt, true) : ''
-                      }}
-                      formatter={(_value, name, item) => {
-                        const point = item.payload as MemberChartPoint
-                        return name === 'power'
-                          ? [formatPower(point.rawPower), '战力']
-                          : [`LV ${formatNumber(point.level)}`, '等级']
-                      }}
-                    />
-                    <Bar
-                      yAxisId="power"
-                      dataKey="power"
-                      name="power"
-                      fill="var(--member-chart-bar)"
-                      radius={[5, 5, 0, 0]}
-                      maxBarSize={28}
-                    />
-                    <Line
-                      yAxisId="level"
-                      type="monotone"
-                      dataKey="level"
-                      name="level"
-                      stroke="var(--member-chart-line)"
-                      strokeWidth={2.25}
-                      dot={{ r: 3.5, fill: 'var(--member-chart-dot)', strokeWidth: 1.5 }}
-                      activeDot={{ r: 5 }}
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              )}
+
+                <div className="member-history-chart" aria-live="polite">
+                  {loading ? (
+                    <div className="member-history-state">正在加载历史数据…</div>
+                  ) : chartData.length < 2 ? (
+                    <div className="member-history-state">
+                      <strong>{chartData.length === 1 ? '历史样本不足' : '暂无历史数据'}</strong>
+                      <span>{chartData.length === 1 ? '至少需要两个不同日期的数据点才能绘制变化趋势。' : '完成每日成员采集后，这里将展示战力与等级变化。'}</span>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart
+                        data={chartData}
+                        margin={{ top: 8, right: 2, bottom: 0, left: 0 }}
+                        accessibilityLayer={false}
+                      >
+                        <CartesianGrid stroke="var(--member-chart-grid)" strokeDasharray="4 4" vertical={false} />
+                        <XAxis
+                          dataKey="label"
+                          stroke="var(--fg-tertiary)"
+                          axisLine={{ stroke: 'var(--member-chart-axis)' }}
+                          tickLine={false}
+                          fontSize={11}
+                          minTickGap={20}
+                        />
+                        <YAxis
+                          yAxisId="power"
+                          stroke="var(--fg-secondary)"
+                          axisLine={false}
+                          tickLine={false}
+                          width={48}
+                          fontSize={11}
+                          domain={powerAxisDomain}
+                          tickCount={4}
+                          tickFormatter={(value) => Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}
+                        />
+                        <YAxis
+                          yAxisId="level"
+                          orientation="right"
+                          stroke="var(--member-chart-line)"
+                          axisLine={false}
+                          tickLine={false}
+                          width={52}
+                          fontSize={11}
+                          domain={levelAxisDomain}
+                          tickCount={4}
+                          allowDecimals={false}
+                          tickFormatter={(value) => formatNumber(Number(value))}
+                        />
+                        <Tooltip
+                          cursor={{ fill: 'var(--member-chart-hover)' }}
+                          contentStyle={{
+                            background: 'var(--bg-s1)',
+                            border: '1px solid var(--border-strong)',
+                            borderRadius: 14,
+                            boxShadow: '0 12px 28px rgba(0, 0, 0, 0.2)',
+                          }}
+                          labelFormatter={(_label, payload) => {
+                            const point = payload?.[0]?.payload as MemberChartPoint | undefined
+                            return point ? formatDate(point.recordedAt, true) : ''
+                          }}
+                          formatter={(_value, name, item) => {
+                            const point = item.payload as MemberChartPoint
+                            return name === 'power'
+                              ? [formatPower(point.rawPower), '战力']
+                              : [`LV ${formatNumber(point.level)}`, '等级']
+                          }}
+                        />
+                        <Bar
+                          yAxisId="power"
+                          dataKey="power"
+                          name="power"
+                          fill="var(--member-chart-bar)"
+                          radius={[5, 5, 0, 0]}
+                          maxBarSize={28}
+                        />
+                        <Line
+                          yAxisId="level"
+                          type="monotone"
+                          dataKey="level"
+                          name="level"
+                          stroke="var(--member-chart-line)"
+                          strokeWidth={2.25}
+                          dot={{ r: 3.5, fill: 'var(--member-chart-dot)', strokeWidth: 1.5 }}
+                          activeDot={{ r: 5 }}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+              </div>
+
+              <div className="member-history-chart-panel">
+                <div className="member-detail-section__title"><span>增伤 &amp; 减伤变化</span></div>
+                <div className="member-history-legend member-history-bonus-legend" aria-hidden="true">
+                  <span><i className="member-history-legend__buff" />增伤</span>
+                  <span><i className="member-history-legend__reduction" />减伤</span>
+                </div>
+
+                <div className="member-history-chart member-history-bonus-chart" aria-live="polite">
+                  {loading ? (
+                    <div className="member-history-state">正在加载历史数据…</div>
+                  ) : bonusChartData.length < 2 ? (
+                    <div className="member-history-state">
+                      <strong>{bonusChartData.length === 1 ? '历史属性样本不足' : '暂无增伤/减伤历史数据'}</strong>
+                      <span>{bonusChartData.length === 1 ? '至少需要两个不同日期包含增伤或减伤有效值的数据点才能绘制变化趋势。' : '完成每日成员属性采集后，这里将展示增伤与减伤变化。'}</span>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart
+                        data={bonusChartData}
+                        margin={{ top: 8, right: 2, bottom: 0, left: 0 }}
+                        accessibilityLayer={false}
+                      >
+                        <CartesianGrid stroke="var(--member-chart-grid)" strokeDasharray="4 4" vertical={false} />
+                        <XAxis
+                          dataKey="label"
+                          stroke="var(--fg-tertiary)"
+                          axisLine={{ stroke: 'var(--member-chart-axis)' }}
+                          tickLine={false}
+                          fontSize={11}
+                          minTickGap={20}
+                        />
+                        <YAxis
+                          stroke="var(--fg-secondary)"
+                          axisLine={false}
+                          tickLine={false}
+                          width={52}
+                          fontSize={11}
+                          domain={['auto', 'auto']}
+                          tickCount={4}
+                          tickFormatter={(value) => `${Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`}
+                        />
+                        <Tooltip
+                          cursor={{ fill: 'var(--member-chart-hover)' }}
+                          contentStyle={{
+                            background: 'var(--bg-s1)',
+                            border: '1px solid var(--border-strong)',
+                            borderRadius: 14,
+                            boxShadow: '0 12px 28px rgba(0, 0, 0, 0.2)',
+                          }}
+                          labelFormatter={(_label, payload) => {
+                            const point = payload?.[0]?.payload as MemberChartPoint | undefined
+                            return point ? formatDate(point.recordedAt, true) : ''
+                          }}
+                          formatter={(_value, name, item) => {
+                            const point = item.payload as MemberChartPoint
+                            const value = name === 'damageBuff' ? point.damageBuff : point.damageReduction
+                            return [value == null ? '—' : formatAttrPercent(value * 10), name === 'damageBuff' ? '增伤' : '减伤']
+                          }}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="damageBuff"
+                          name="damageBuff"
+                          stroke="var(--member-chart-buff)"
+                          strokeWidth={2.25}
+                          dot={{ r: 3.5, fill: 'var(--member-chart-buff)', strokeWidth: 1.5 }}
+                          activeDot={{ r: 5 }}
+                          connectNulls={false}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="damageReduction"
+                          name="damageReduction"
+                          stroke="var(--member-chart-reduction)"
+                          strokeWidth={2.25}
+                          dot={{ r: 3.5, fill: 'var(--member-chart-reduction)', strokeWidth: 1.5 }}
+                          activeDot={{ r: 5 }}
+                          connectNulls={false}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+              </div>
             </div>
           </section>
         </div>

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import closing
 
+import history_db
 from history_db import (
     import_all_snapshots,
     import_full_union_pool_file,
@@ -112,7 +113,297 @@ def write_partial_snapshot(path: pathlib.Path) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
 
 
+class _FakeCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _DailyColumnsConnection:
+    def __init__(self, *, duplicate_column=None, add_duplicate_column=True, alter_error=None):
+        self.columns = set()
+        self.duplicate_column = duplicate_column
+        self.add_duplicate_column = add_duplicate_column
+        self.alter_error = alter_error
+        self.alter_calls = []
+        self.pragma_calls = 0
+
+    def execute(self, sql):
+        normalized = ' '.join(sql.lower().split())
+        if normalized.startswith('pragma table_info(member_daily_history)'):
+            self.pragma_calls += 1
+            return _FakeCursor([(index, column, 'text', 0, None, 0) for index, column in enumerate(sorted(self.columns))])
+        if normalized.startswith('alter table member_daily_history add column '):
+            column = normalized.split(' add column ', 1)[1].split(' ', 1)[0]
+            self.alter_calls.append(column)
+            if self.alter_error:
+                raise sqlite3.OperationalError(self.alter_error)
+            if column == self.duplicate_column:
+                if self.add_duplicate_column:
+                    self.columns.add(column)
+                raise sqlite3.OperationalError(f'duplicate column name: {column}')
+            self.columns.add(column)
+            return _FakeCursor([])
+        raise AssertionError(f'unexpected SQL: {sql}')
+
+
 class HistoryDbTests(unittest.TestCase):
+    def test_query_member_power_history_fills_daily_null_attrs_from_same_day_legacy_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            member = {
+                'region_id': 371,
+                'union_id': '3100040043',
+                'player_id': '31000465060',
+                'server_id': 310004,
+                'player_name': '甲',
+                'union_name': '劳资蜀道山',
+                'realm_id': 10,
+                'position': 1,
+                'rate': 4,
+                'attrs_ok': False,
+                'fight_power': '100',
+            }
+            import_full_member_rows(
+                [member],
+                recorded_at='2026-08-01 22:00:00',
+                db_path=db_path,
+            )
+            import_full_member_rows(
+                [{
+                    **member,
+                    'fight_power': '200',
+                    'realm_id': 11,
+                    'attrs_ok': True,
+                    'damage_buff': '201',
+                    'damage_reduction': '202',
+                }],
+                recorded_at='2026-08-02 10:00:00',
+                db_path=db_path,
+            )
+            import_full_member_rows(
+                [{
+                    **member,
+                    'fight_power': '300',
+                    'realm_id': 12,
+                }],
+                recorded_at='2026-08-03 10:00:00',
+                db_path=db_path,
+            )
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''
+                    insert into member_attr_history (
+                      region_id, union_id, player_id, fight_power, realm_id,
+                      damage_buff, damage_reduction, ok, error, recorded_at, source_path
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''',
+                    [
+                        (371, '3100040043', '31000465060', '90', 9, '101', '102', 1, '', '2026-08-01 08:00:00', 'legacy-early'),
+                        (371, '3100040043', '31000465060', '95', 9, '111', '112', 1, '', '2026-08-01 20:00:00', 'legacy-late'),
+                        (371, '3100040043', '31000465060', '96', 9, '', '', 0, 'attrs failed', '2026-08-01 21:00:00', 'legacy-failed-late'),
+                        (371, '3100040043', '31000465060', '195', 11, '211', '212', 1, '', '2026-08-02 20:00:00', 'legacy-day2'),
+                    ],
+                )
+                conn.execute(
+                    '''
+                    update member_latest_attributes
+                    set damage_buff = ?, damage_reduction = ?, updated_at = ?, last_error = ?
+                    where player_id = ?
+                    ''',
+                    ('999', '998', '2026-08-03 20:00:00', '', '31000465060'),
+                )
+                conn.commit()
+
+            self.assertEqual(
+                query_member_power_history(371, '3100040043', '31000465060', db_path=db_path),
+                [
+                    {
+                        'recorded_at': '2026-08-01 22:00:00',
+                        'power': '100',
+                        'role_level': 10,
+                        'damage_buff': '111',
+                        'damage_reduction': '112',
+                    },
+                    {
+                        'recorded_at': '2026-08-02 10:00:00',
+                        'power': '200',
+                        'role_level': 11,
+                        'damage_buff': '201',
+                        'damage_reduction': '202',
+                    },
+                    {
+                        'recorded_at': '2026-08-03 10:00:00',
+                        'power': '300',
+                        'role_level': 12,
+                        'damage_buff': None,
+                        'damage_reduction': None,
+                    },
+                ],
+            )
+
+    def test_ensure_member_daily_columns_tolerates_duplicate_after_recheck(self):
+        conn = _DailyColumnsConnection(
+            duplicate_column='damage_buff',
+            add_duplicate_column=True,
+        )
+        helper = getattr(history_db, 'ensure_member_daily_columns', None)
+        self.assertIsNotNone(helper)
+        if helper is None:
+            return
+
+        helper(conn)
+
+        self.assertEqual(conn.columns, {'damage_buff', 'damage_reduction'})
+        self.assertEqual(conn.pragma_calls, 2)
+
+    def test_ensure_member_daily_columns_reraises_duplicate_if_column_is_still_missing(self):
+        conn = _DailyColumnsConnection(
+            duplicate_column='damage_buff',
+            add_duplicate_column=False,
+        )
+        helper = getattr(history_db, 'ensure_member_daily_columns', None)
+        self.assertIsNotNone(helper)
+        if helper is None:
+            return
+
+        with self.assertRaisesRegex(sqlite3.OperationalError, 'duplicate column name'):
+            helper(conn)
+
+        self.assertEqual(conn.pragma_calls, 2)
+
+    def test_ensure_member_daily_columns_reraises_non_duplicate_operational_errors(self):
+        conn = _DailyColumnsConnection(alter_error='database is locked')
+        helper = getattr(history_db, 'ensure_member_daily_columns', None)
+        self.assertIsNotNone(helper)
+        if helper is None:
+            return
+
+        with self.assertRaisesRegex(sqlite3.OperationalError, 'database is locked'):
+            helper(conn)
+
+        self.assertEqual(conn.pragma_calls, 1)
+
+    def test_init_db_creates_nullable_daily_damage_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                columns = {
+                    row[1]: row[3]
+                    for row in conn.execute('pragma table_info(member_daily_history)').fetchall()
+                }
+
+            self.assertIn('damage_buff', columns)
+            self.assertIn('damage_reduction', columns)
+            self.assertEqual(columns['damage_buff'], 0)
+            self.assertEqual(columns['damage_reduction'], 0)
+
+    def test_init_db_migrates_legacy_daily_schema_with_damage_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'legacy-history.sqlite3'
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute(
+                    '''
+                    create table member_daily_history (
+                      player_id text not null,
+                      recorded_day text not null,
+                      recorded_at text not null,
+                      region_id integer not null,
+                      union_id text not null,
+                      server_id integer,
+                      player_name text,
+                      union_name text,
+                      fight_power text not null,
+                      realm_id integer,
+                      position text,
+                      rate text,
+                      primary key (player_id, recorded_day)
+                    )
+                    '''
+                )
+                init_db(conn)
+                columns = {
+                    row[1]
+                    for row in conn.execute('pragma table_info(member_daily_history)').fetchall()
+                }
+
+            self.assertIn('damage_buff', columns)
+            self.assertIn('damage_reduction', columns)
+
+    def test_full_member_rows_store_daily_damage_values_only_for_successful_attrs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            base_row = {
+                'region_id': 371,
+                'union_id': '3100040043',
+                'union_name': '劳资蜀道山',
+                'player_id': '31000465060',
+                'server_id': 310004,
+                'player_name': '甲',
+                'fight_power': '100',
+                'realm_id': 10,
+                'attrs_ok': True,
+                'damage_buff': '101',
+                'damage_reduction': '102',
+            }
+
+            import_full_member_rows(
+                [base_row],
+                recorded_at='2026-08-01 10:00:00',
+                db_path=db_path,
+            )
+            import_full_member_rows(
+                [{
+                    **base_row,
+                    'fight_power': '200',
+                    'realm_id': 11,
+                    'attrs_ok': False,
+                    'damage_buff': None,
+                    'damage_reduction': None,
+                }],
+                recorded_at='2026-08-01 20:00:00',
+                db_path=db_path,
+            )
+            import_full_member_rows(
+                [{
+                    **base_row,
+                    'fight_power': '300',
+                    'realm_id': 12,
+                    'attrs_ok': False,
+                    'damage_buff': '',
+                    'damage_reduction': '',
+                }],
+                recorded_at='2026-08-02 10:00:00',
+                db_path=db_path,
+            )
+
+            self.assertEqual(
+                query_member_power_history(371, '3100040043', '31000465060', db_path=db_path),
+                [
+                    {
+                        'recorded_at': '2026-08-01 20:00:00',
+                        'power': '200',
+                        'role_level': 11,
+                        'damage_buff': '101',
+                        'damage_reduction': '102',
+                    },
+                    {
+                        'recorded_at': '2026-08-02 10:00:00',
+                        'power': '300',
+                        'role_level': 12,
+                        'damage_buff': None,
+                        'damage_reduction': None,
+                    },
+                ],
+            )
+
     def test_full_member_rows_track_departures_only_after_successful_union_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'
@@ -393,11 +684,15 @@ class HistoryDbTests(unittest.TestCase):
                     'recorded_at': '2026-07-25 12:00:00',
                     'power': '24000000000000000',
                     'role_level': 123,
+                    'damage_buff': '19679',
+                    'damage_reduction': '19926',
                 },
                 {
                     'recorded_at': '2026-07-26 12:00:00',
                     'power': '25000000000000000',
                     'role_level': 123,
+                    'damage_buff': '19679',
+                    'damage_reduction': '19926',
                 },
             ])
 
@@ -432,6 +727,8 @@ class HistoryDbTests(unittest.TestCase):
                 'recorded_at': '2026-08-08T00:00:00+08:00',
                 'power': '100',
                 'role_level': 10,
+                'damage_buff': None,
+                'damage_reduction': None,
                 'source_kind': 'prior-day',
                 'source_recorded_at': '2026-08-07 15:48:08',
             }])
