@@ -11,7 +11,7 @@ WorkingDirectory=/srv/wendingtai/runtime
 Environment=TZ=Asia/Shanghai
 Environment=PYTHONIOENCODING=utf-8
 EnvironmentFile=/etc/wendingtai/wendingtai.env
-ExecStart=/usr/bin/bash /srv/wendingtai/current/deploy/scripts/run_daily_collection.sh
+ExecStart=/usr/bin/env XDDQ_SCRIPTS_ROOT=/srv/wendingtai/current/runtime/scripts /usr/bin/bash /srv/wendingtai/current/deploy/scripts/run_daily_collection.sh
 TimeoutStartSec=22h
 Nice=10
 NoNewPrivileges=true
@@ -35,4 +35,3 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 ReadWritePaths=/srv/wendingtai/runtime
 UMask=0077
-

@@ -10,6 +10,10 @@ const packageJson = JSON.parse(fs.readFileSync(path.join(sourceRoot, 'package.js
   scripts: Record<string, string>
 }
 const service = fs.readFileSync(path.join(sourceRoot, 'deploy/systemd/wendingtai.service'), 'utf8')
+const dailyCollectionService = fs.readFileSync(
+  path.join(sourceRoot, 'deploy/systemd/wendingtai-daily-collection.service'),
+  'utf8',
+)
 const releasePlan = fs.readFileSync(path.join(sourceRoot, 'deploy/scripts/releasePlan.mjs'), 'utf8')
 const entrypoint = fs.readFileSync(path.join(sourceRoot, 'server/index.ts'), 'utf8')
 const servers = new Set<http.Server>()
@@ -32,11 +36,23 @@ describe('standalone production runtime', () => {
   })
 
   it('does not run Vite or retain development dependencies in a candidate release', () => {
-    expect(service).toContain('ExecStart=/usr/bin/node /srv/wendingtai/current/dist-server/index.mjs')
+    expect(service).toContain('/usr/bin/node /srv/wendingtai/current/dist-server/index.mjs')
     expect(service).not.toContain('vite/bin/vite.js')
     expect(releasePlan).toContain('npm run build')
     expect(releasePlan).toContain('npm prune --omit=dev')
     expect(releasePlan.indexOf('npm run build')).toBeLessThan(releasePlan.indexOf('npm prune --omit=dev'))
+  })
+
+  it('runs versioned Python scripts while retaining persistent runtime data', () => {
+    const scriptsRoot = 'XDDQ_SCRIPTS_ROOT=/srv/wendingtai/current/runtime/scripts'
+    expect(service).toContain(
+      `ExecStart=/usr/bin/env ${scriptsRoot} /usr/bin/node /srv/wendingtai/current/dist-server/index.mjs`,
+    )
+    expect(dailyCollectionService).toContain(
+      `ExecStart=/usr/bin/env ${scriptsRoot} /usr/bin/bash /srv/wendingtai/current/deploy/scripts/run_daily_collection.sh`,
+    )
+    expect(service).toContain('ReadWritePaths=/srv/wendingtai/runtime')
+    expect(dailyCollectionService).toContain('ReadWritePaths=/srv/wendingtai/runtime')
   })
 
   it('returns a standalone 404 after all API middleware decline a request', async () => {
