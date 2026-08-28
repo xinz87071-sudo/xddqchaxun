@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import datetime as dt
+import gzip
 import json
 import pathlib
 import re
@@ -620,6 +621,76 @@ def import_full_member_rows(
         'latestAttributeRows': latest_attr_rows,
         'attributeFailures': attr_failures,
         **membership_result,
+    }
+
+
+def import_full_member_pool_artifact(
+    artifact_path: pathlib.Path | str,
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Replay one complete full-member gzip artifact into daily member history."""
+    path = pathlib.Path(artifact_path)
+    if not path.is_file():
+        raise FileNotFoundError(f'full member artifact not found: {path}')
+    try:
+        with gzip.open(path, 'rt', encoding='utf-8') as handle:
+            artifact = json.load(handle)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f'invalid full member artifact: {path}') from error
+    if not isinstance(artifact, dict):
+        raise ValueError(f'invalid full member artifact object: {path}')
+    if to_text(artifact.get('status')).strip() != 'complete':
+        raise ValueError(f'full member artifact is not complete: {path}')
+
+    members = artifact.get('members')
+    member_total = to_int(artifact.get('memberTotal'), 0) or 0
+    attribute_success = to_int(artifact.get('attributeSuccess'), 0) or 0
+    attribute_failed = to_int(artifact.get('attributeFailed'), 0) or 0
+    union_total = to_int(artifact.get('unionTotal'), 0) or 0
+    union_success = to_int(artifact.get('unionSuccess'), 0) or 0
+    union_failed = to_int(artifact.get('unionFailed'), 0) or 0
+    if not isinstance(members, list) or member_total <= 0 or len(members) != member_total:
+        raise ValueError(f'full member artifact member count mismatch: {path}')
+    if attribute_success != member_total or attribute_failed != 0:
+        raise ValueError(f'full member artifact attributes are incomplete: {path}')
+    if union_total <= 0 or union_success != union_total or union_failed != 0:
+        raise ValueError(f'full member artifact union collection is incomplete: {path}')
+
+    completed_at = normalize_recorded_at(artifact.get('completedAt'))
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', completed_at):
+        raise ValueError(f'full member artifact completion time is invalid: {path}')
+
+    successful_unions: set[tuple[int, str]] = set()
+    for member in members:
+        if not isinstance(member, dict):
+            raise ValueError(f'full member artifact has an invalid member row: {path}')
+        region_id = to_int(member.get('region_id') or member.get('regionId'), 0) or 0
+        union_id = to_text(member.get('union_id') or member.get('unionId')).strip()
+        player_id = to_text(member.get('player_id') or member.get('playerId')).strip()
+        if region_id <= 0 or not union_id or not player_id:
+            raise ValueError(f'full member artifact has an incomplete member identity: {path}')
+        if member.get('attrs_ok') is not True:
+            raise ValueError(f'full member artifact has a failed attribute row: {path}')
+        if not to_text(member.get('damage_buff')).strip() or not to_text(member.get('damage_reduction')).strip():
+            raise ValueError(f'full member artifact has missing damage attributes: {path}')
+        successful_unions.add((region_id, union_id))
+
+    result = import_full_member_rows(
+        members,
+        recorded_at=completed_at,
+        successful_unions=[
+            {'region_id': region_id, 'union_id': union_id}
+            for region_id, union_id in sorted(successful_unions)
+        ],
+        db_path=db_path,
+    )
+    return {
+        'ok': True,
+        'artifact': source_path_text(path),
+        'memberRows': len(members),
+        'unionSuccess': union_success,
+        **result,
     }
 
 
@@ -1994,6 +2065,9 @@ def parse_args() -> argparse.Namespace:
     import_full = sub.add_parser('import-full-union-pool')
     import_full.add_argument('--artifact', required=True)
 
+    import_members = sub.add_parser('import-full-member-pool')
+    import_members.add_argument('--artifact', required=True)
+
     sync_names = sub.add_parser('sync-current-union-names')
     sync_names.add_argument('--day', default='')
 
@@ -2054,6 +2128,9 @@ def main() -> int:
         return 0 if result.get('ok') else 1
     if args.cmd == 'import-full-union-pool':
         print_json(import_full_union_pool_file(args.artifact, db_path=db_path))
+        return 0
+    if args.cmd == 'import-full-member-pool':
+        print_json(import_full_member_pool_artifact(args.artifact, db_path=db_path))
         return 0
     if args.cmd == 'sync-current-union-names':
         print_json(sync_latest_union_names(db_path, recorded_day=args.day))

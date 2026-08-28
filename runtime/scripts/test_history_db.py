@@ -1,3 +1,4 @@
+import gzip
 import json
 import pathlib
 import sqlite3
@@ -194,6 +195,17 @@ class HistoryDbTests(unittest.TestCase):
         self.assertEqual(args.union_id, '4081')
         self.assertEqual(args.start_date, '2026-08-01')
         self.assertEqual(args.end_date, '2026-08-28')
+
+    def test_full_member_import_cli_accepts_a_gzip_artifact(self):
+        with patch.object(
+            sys,
+            'argv',
+            ['history_db.py', 'import-full-member-pool', '--artifact', 'full_member_data_20260828.json.gz'],
+        ):
+            args = history_db.parse_args()
+
+        self.assertEqual(args.cmd, 'import-full-member-pool')
+        self.assertEqual(args.artifact, 'full_member_data_20260828.json.gz')
 
     def test_query_union_monthly_trends_uses_active_members_and_real_monthly_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -552,6 +564,97 @@ class HistoryDbTests(unittest.TestCase):
                     },
                 ],
             )
+
+    def test_import_full_member_pool_artifact_replays_complete_gzip_into_daily_attributes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path = root / 'history.sqlite3'
+            artifact_path = root / 'full_member_data_20260828_031749.json.gz'
+            member = {
+                'region_id': 371,
+                'union_id': '3100040043',
+                'union_name': '劳资蜀道山',
+                'player_id': '31000465060',
+                'server_id': 310004,
+                'player_name': '甲',
+                'fight_power': '100',
+                'realm_id': 10,
+                'position': '1',
+                'rate': '4',
+                'attrs_ok': True,
+                'damage_buff': '101',
+                'damage_reduction': '102',
+                'strong_heal': '103',
+                'weak_heal': '104',
+                'strong_spirit': '105',
+                'weak_spirit': '106',
+            }
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_daily_history (
+                       player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                       player_name, union_name, fight_power, realm_id, position, rate,
+                       damage_buff, damage_reduction
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, null)''',
+                    (
+                        member['player_id'], '2026-08-28', '2026-08-28 03:17:49',
+                        member['region_id'], member['union_id'], member['server_id'],
+                        member['player_name'], member['union_name'], member['fight_power'],
+                        member['realm_id'], member['position'], member['rate'],
+                    ),
+                )
+                conn.commit()
+            with gzip.open(artifact_path, 'wt', encoding='utf-8') as handle:
+                json.dump({
+                    'status': 'complete',
+                    'completedAt': '2026-08-28T03:17:49+08:00',
+                    'unionTotal': 1,
+                    'unionSuccess': 1,
+                    'unionFailed': 0,
+                    'memberTotal': 1,
+                    'attributeSuccess': 1,
+                    'attributeFailed': 0,
+                    'members': [member],
+                }, handle, ensure_ascii=False)
+
+            result = history_db.import_full_member_pool_artifact(artifact_path, db_path=db_path)
+            repeated = history_db.import_full_member_pool_artifact(artifact_path, db_path=db_path)
+
+            self.assertEqual(result['recordedDay'], '2026-08-28')
+            self.assertEqual(result['memberRows'], 1)
+            self.assertEqual(result['dailyRows'], 1)
+            self.assertEqual(repeated['dailyRows'], 1)
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(conn.execute(
+                    'select count(*) from member_daily_history where recorded_day = ?',
+                    ('2026-08-28',),
+                ).fetchone()[0], 1)
+                self.assertEqual(conn.execute(
+                    'select damage_buff, damage_reduction from member_daily_history where player_id = ?',
+                    (member['player_id'],),
+                ).fetchone(), ('101', '102'))
+
+    def test_import_full_member_pool_artifact_rejects_partial_or_mismatched_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path = root / 'history.sqlite3'
+            artifact_path = root / 'partial.json.gz'
+            with gzip.open(artifact_path, 'wt', encoding='utf-8') as handle:
+                json.dump({
+                    'status': 'partial',
+                    'completedAt': '2026-08-28T03:17:49+08:00',
+                    'memberTotal': 2,
+                    'attributeSuccess': 1,
+                    'attributeFailed': 1,
+                    'members': [{'player_id': '1'}],
+                }, handle)
+
+            with self.assertRaises(ValueError):
+                history_db.import_full_member_pool_artifact(artifact_path, db_path=db_path)
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                self.assertEqual(conn.execute('select count(*) from member_daily_history').fetchone()[0], 0)
 
     def test_full_member_rows_track_departures_only_after_successful_union_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
