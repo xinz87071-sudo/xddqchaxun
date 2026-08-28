@@ -3253,8 +3253,16 @@ table.data tr.clickable {
   gap: 0.42rem;
 }
 
-.guild-trend-range :is(input, select) {
-  width: 142px;
+.guild-trend-calendar {
+  position: relative;
+}
+
+.guild-trend-calendar__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  width: 176px;
   min-height: 2.35rem;
   padding: 0.35rem 0.6rem;
   border: 1px solid var(--border);
@@ -3263,6 +3271,101 @@ table.data tr.clickable {
   color: var(--fg);
   font: inherit;
   font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.guild-trend-calendar__trigger:hover:not(:disabled),
+.guild-trend-calendar__trigger:focus-visible {
+  border-color: var(--primary);
+}
+
+.guild-trend-calendar__trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.guild-trend-calendar__popover {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.45rem);
+  left: 0;
+  width: 276px;
+  padding: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-s1);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 18%);
+}
+
+.guild-trend-calendar--end .guild-trend-calendar__popover {
+  right: 0;
+  left: auto;
+}
+
+.guild-trend-calendar__toolbar {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) 2rem;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+
+.guild-trend-calendar__toolbar strong {
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+.guild-trend-calendar__weekdays,
+.guild-trend-calendar__days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.guild-trend-calendar__weekdays {
+  margin-bottom: 0.18rem;
+  color: var(--fg-tertiary);
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+.guild-trend-calendar__day {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-tertiary);
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.guild-trend-calendar__day.is-available {
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.guild-trend-calendar__day.is-available:hover,
+.guild-trend-calendar__day.is-available:focus-visible {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, var(--bg-s1));
+}
+
+.guild-trend-calendar__day.is-selected {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--bg);
+}
+
+.guild-trend-calendar__day:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.guild-trend-calendar__day.is-outside {
+  opacity: 0.24;
 }
 
 .guild-trend-range__separator {
@@ -3430,11 +3533,16 @@ table.data tr.clickable {
     width: 100%;
   }
 
-  .guild-trend-range :is(input, select) {
+  .guild-trend-calendar,
+  .guild-trend-calendar__trigger {
     width: 100%;
   }
 
-  .guild-trend-range__inputs label {
+  .guild-trend-calendar__popover {
+    width: min(276px, calc(100vw - 1.2rem));
+  }
+
+  .guild-trend-range__inputs > .guild-trend-calendar {
     flex: 1 1 0;
     min-width: 0;
   }

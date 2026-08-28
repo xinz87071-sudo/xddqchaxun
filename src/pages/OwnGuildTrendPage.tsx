@@ -18,10 +18,9 @@ import {
   type TrendView,
 } from './guildTrendSort'
 import {
-  getTrendEndDateOptions,
-  getTrendStartDateOptions,
   resolveTrendDateRange,
 } from './guildTrendDateRange'
+import { AvailableTrendDatePicker } from './AvailableTrendDatePicker'
 
 function readView(value: string | null): TrendView {
   return value === 'bonus' ? 'bonus' : 'power'
@@ -108,6 +107,7 @@ export function OwnGuildTrendPage() {
   const [trend, setTrend] = useState<OwnGuildTrendResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [openDatePicker, setOpenDatePicker] = useState<'start' | 'end' | null>(null)
   const [powerSort, setPowerSort] = useState<TrendSort<PowerTrendSortKey>>(DEFAULT_TREND_SORT)
   const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
   const requestedStartDate = searchParams.get('startDate')
@@ -123,8 +123,6 @@ export function OwnGuildTrendPage() {
     trend?.endDate || '',
   )
   const hasSelectedRange = Boolean(startDate && endDate)
-  const startDateOptions = getTrendStartDateOptions(availableDates, endDate)
-  const endDateOptions = getTrendEndDateOptions(availableDates, startDate)
 
   const updateParams = useCallback((next: { startDate?: string; endDate?: string; view?: TrendView }) => {
     setSearchParams((current) => {
@@ -241,31 +239,30 @@ export function OwnGuildTrendPage() {
           <div className="guild-trend-range" aria-label="统计区间">
             <span>统计区间</span>
             <div className="guild-trend-range__inputs">
-              <label>
-                <span className="sr-only">开始日期</span>
-                <select
-                  aria-label="开始日期"
-                  value={startDate}
-                  disabled={loading || startDateOptions.length === 0}
-                  onChange={(event) => updateParams({ startDate: event.currentTarget.value, endDate })}
-                >
-                  <option value="" disabled>开始日期</option>
-                  {startDateOptions.map((date) => <option key={date} value={date}>{date}</option>)}
-                </select>
-              </label>
+              <AvailableTrendDatePicker
+                label="开始日期"
+                value={startDate}
+                otherDate={endDate}
+                endpoint="start"
+                availableDates={availableDates}
+                disabled={loading}
+                open={openDatePicker === 'start'}
+                onOpenChange={(open) => setOpenDatePicker(open ? 'start' : null)}
+                onChange={(nextStartDate) => updateParams({ startDate: nextStartDate, endDate })}
+              />
               <span className="guild-trend-range__separator" aria-hidden="true">至</span>
-              <label>
-                <span className="sr-only">结束日期</span>
-                <select
-                  aria-label="结束日期"
-                  value={endDate}
-                  disabled={loading || endDateOptions.length === 0}
-                  onChange={(event) => updateParams({ startDate, endDate: event.currentTarget.value })}
-                >
-                  <option value="" disabled>结束日期</option>
-                  {endDateOptions.map((date) => <option key={date} value={date}>{date}</option>)}
-                </select>
-              </label>
+              <AvailableTrendDatePicker
+                label="结束日期"
+                value={endDate}
+                otherDate={startDate}
+                endpoint="end"
+                availableDates={availableDates}
+                disabled={loading}
+                open={openDatePicker === 'end'}
+                alignEnd
+                onOpenChange={(open) => setOpenDatePicker(open ? 'end' : null)}
+                onChange={(nextEndDate) => updateParams({ startDate, endDate: nextEndDate })}
+              />
             </div>
           </div>
         </div>
