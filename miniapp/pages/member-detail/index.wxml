@@ -21,6 +21,13 @@
         <canvas type="2d" id="memberHistoryCanvas" class="member-history-chart" data-chart="member-history" bindtouchstart="onHistoryChartTouch" bindtouchmove="onHistoryChartTouch" bindtouchend="onHistoryChartTouch"></canvas>
         <view wx:if="{{!history.length}}" class="member-chart-empty">暂无历史数据</view>
       </view>
+      <view class="surface member-history-card member-history-card--bonus">
+        <view class="member-history-card__title">增伤 & 减伤变化</view>
+        <view class="member-history-legend"><text><i class="member-history-legend__buff"></i>增伤</text><text><i class="member-history-legend__reduction"></i>减伤</text></view>
+        <canvas wx:if="{{bonusHistory.length >= 2}}" type="2d" id="memberBonusHistoryCanvas" class="member-history-chart" data-chart="member-bonus-history" bindtouchstart="onHistoryChartTouch" bindtouchmove="onHistoryChartTouch" bindtouchend="onHistoryChartTouch"></canvas>
+        <view wx:else class="member-chart-empty">{{history.length ? '历史属性样本不足' : '暂无增伤/减伤历史数据'}}</view>
+        <view wx:if="{{historyDetail}}" class="member-history-detail"><text>{{historyDetail.recordedAtText}}</text><text>增伤 {{historyDetail.damageBuffText}} · 减伤 {{historyDetail.damageReductionText}}</text></view>
+      </view>
     </view>
   </view>
 </view>

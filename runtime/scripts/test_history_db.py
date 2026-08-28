@@ -1,9 +1,11 @@
 import json
 import pathlib
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import closing
+from unittest.mock import patch
 
 import history_db
 from history_db import (
@@ -15,6 +17,7 @@ from history_db import (
     query_member_power_history,
     query_current_union_members,
     query_departed_union_members,
+    query_union_monthly_trends,
     query_union_member_changes,
     query_union_power_history,
 )
@@ -150,6 +153,152 @@ class _DailyColumnsConnection:
 
 
 class HistoryDbTests(unittest.TestCase):
+    def test_query_union_monthly_trends_defaults_to_the_current_month_through_today(self):
+        class FixedDate(history_db.dt.date):
+            @classmethod
+            def today(cls):
+                return cls(2026, 8, 28)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_union_status (
+                       region_id, union_id, player_id, server_id, player_name, union_name,
+                       last_power, realm_id, position, rate, first_seen_at, last_seen_at, departed_at
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (408, '4081', 'p1', 1, '甲', '测试盟', '100', 100, '1', '4', '2026-08-01 00:00:00', '2026-08-28 00:00:00', None),
+                )
+                conn.commit()
+
+            with patch.object(history_db.dt, 'date', FixedDate):
+                result = query_union_monthly_trends(408, '4081', db_path=db_path)
+
+        self.assertEqual(result['startDate'], '2026-08-01')
+        self.assertEqual(result['endDate'], '2026-08-28')
+
+    def test_monthly_trends_cli_accepts_a_date_range_and_bound_guild_arguments(self):
+        with patch.object(
+            sys,
+            'argv',
+            [
+                'history_db.py', 'query-union-monthly-trends', '--region-id', '408', '--union-id', '4081',
+                '--start-date', '2026-08-01', '--end-date', '2026-08-28',
+            ],
+        ):
+            args = history_db.parse_args()
+
+        self.assertEqual(args.cmd, 'query-union-monthly-trends')
+        self.assertEqual(args.region_id, 408)
+        self.assertEqual(args.union_id, '4081')
+        self.assertEqual(args.start_date, '2026-08-01')
+        self.assertEqual(args.end_date, '2026-08-28')
+
+    def test_query_union_monthly_trends_uses_active_members_and_real_monthly_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''insert into member_union_status (
+                       region_id, union_id, player_id, server_id, player_name, union_name,
+                       last_power, realm_id, position, rate, first_seen_at, last_seen_at, departed_at
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        (408, '4081', 'p1', 1, '甲', '测试盟', '130', 101, '1', '4', '2026-08-01 00:00:00', '2026-08-31 00:00:00', None),
+                        (408, '4081', 'p2', 1, '乙', '测试盟', '200', 50, '2', '3', '2026-08-01 00:00:00', '2026-08-31 00:00:00', None),
+                        (408, '4081', 'p3', 1, '丙', '测试盟', '999', 99, '3', '2', '2026-08-01 00:00:00', '2026-08-20 00:00:00', '2026-08-20 00:00:00'),
+                    ],
+                )
+                conn.executemany(
+                    '''insert into member_daily_history (
+                       player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                       player_name, union_name, fight_power, realm_id, position, rate,
+                       damage_buff, damage_reduction
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('p1', '2026-08-01', '2026-08-01 01:00:00', 408, '4081', 1, '甲', '测试盟', '100', 100, '1', '4', '100', '200'),
+                        ('p1', '2026-08-15', '2026-08-15 01:00:00', 408, '4081', 1, '甲', '测试盟', '150', 103, '1', '4', '120', '205'),
+                        ('p1', '2026-08-31', '2026-08-31 01:00:00', 408, '4081', 1, '甲', '测试盟', '130', 101, '1', '4', '125', '210'),
+                        ('p2', '2026-08-01', '2026-08-01 01:00:00', 408, '4081', 1, '乙', '测试盟', '200', 50, '2', '3', '250', None),
+                        ('p2', '2026-08-31', '2026-08-31 01:00:00', 408, '4081', 1, '乙', '测试盟', '200', 50, '2', '3', '300', '400'),
+                        ('p3', '2026-08-31', '2026-08-31 01:00:00', 408, '4081', 1, '丙', '测试盟', '999', 99, '3', '2', '999', '999'),
+                    ],
+                )
+                conn.executemany(
+                    '''insert into member_latest_attributes (
+                       player_id, server_id, region_id, union_id, player_name, union_name,
+                       damage_buff, damage_reduction, strong_heal, weak_heal,
+                       strong_spirit, weak_spirit, updated_at, last_error
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('p1', 1, 408, '4081', '甲', '测试盟', '501', '601', '30', '20', '10', '5', '2026-08-31 02:00:00', ''),
+                        ('p2', 1, 408, '4081', '乙', '测试盟', '502', '602', '80', '50', '40', '10', '2026-08-31 02:00:00', ''),
+                    ],
+                )
+                conn.commit()
+
+            result = query_union_monthly_trends(408, '4081', month='2026-08', db_path=db_path)
+
+            self.assertEqual(result['month'], '2026-08')
+            self.assertEqual(result['startDate'], '2026-08-01')
+            self.assertEqual(result['endDate'], '2026-08-31')
+            self.assertEqual(result['availableDates'], ['2026-08-01', '2026-08-15', '2026-08-31'])
+            self.assertEqual(result['months'], ['2026-08'])
+            self.assertEqual(result['memberCount'], 2)
+            self.assertEqual(result['power']['improvedCount'], 1)
+            self.assertEqual(result['power']['totalDelta'], '50')
+            self.assertEqual(result['power']['highest']['name'], '甲')
+            self.assertEqual(result['power']['rows'][0], {
+                'name': '乙',
+                'minPower': '200',
+                'maxPower': '200',
+                'powerDelta': '0',
+                'powerDeltaPercent': 0.0,
+                'minLevel': 50,
+                'maxLevel': 50,
+                'levelDelta': 0,
+            })
+            self.assertEqual(result['bonus']['improvedCount'], 1)
+            self.assertEqual(result['bonus']['damageBuffDeltaTotal'], 25)
+            self.assertEqual(result['bonus']['damageReductionDeltaTotal'], 10)
+            self.assertEqual(result['bonus']['rows'][0]['name'], '甲')
+            self.assertEqual(result['bonus']['rows'][0]['currentDamageBuff'], 501)
+            self.assertEqual(result['bonus']['rows'][0]['currentDamageReduction'], 601)
+            self.assertEqual(result['bonus']['rows'][0]['damageBuffDelta'], 25)
+            self.assertEqual(result['bonus']['rows'][0]['damageReductionDelta'], 10)
+            self.assertEqual(result['bonus']['rows'][0]['currentStrongSpirit'], 10)
+            self.assertEqual(result['bonus']['rows'][0]['currentWeakSpirit'], 5)
+            self.assertEqual(result['bonus']['rows'][0]['currentStrongHeal'], 30)
+            self.assertEqual(result['bonus']['rows'][0]['currentWeakHeal'], 20)
+            self.assertEqual(result['bonus']['rows'][1]['damageBuffDelta'], 50)
+            self.assertEqual(result['bonus']['rows'][1]['currentDamageBuff'], 502)
+            self.assertEqual(result['bonus']['rows'][1]['currentDamageReduction'], 602)
+            self.assertIsNone(result['bonus']['rows'][1]['damageReductionDelta'])
+            self.assertIsNone(result['bonus']['rows'][1]['bonusDelta'])
+            self.assertEqual(result['bonus']['rows'][1]['currentStrongSpirit'], 40)
+            self.assertEqual(result['bonus']['rows'][1]['currentWeakSpirit'], 10)
+            self.assertEqual(result['bonus']['rows'][1]['currentStrongHeal'], 80)
+            self.assertEqual(result['bonus']['rows'][1]['currentWeakHeal'], 50)
+
+            selected_range = query_union_monthly_trends(
+                408,
+                '4081',
+                start_date='2026-08-10',
+                end_date='2026-08-20',
+                db_path=db_path,
+            )
+
+            self.assertEqual(selected_range['startDate'], '2026-08-10')
+            self.assertEqual(selected_range['endDate'], '2026-08-20')
+            self.assertEqual(selected_range['power']['sampleCount'], 1)
+            self.assertEqual(selected_range['power']['rows'][0]['name'], '甲')
+            self.assertEqual(selected_range['power']['rows'][0]['minPower'], '150')
+            self.assertEqual(selected_range['power']['rows'][0]['maxPower'], '150')
+            self.assertEqual(selected_range['power']['rows'][1]['name'], '乙')
+            self.assertIsNone(selected_range['power']['rows'][1]['minPower'])
+
     def test_query_member_power_history_fills_daily_null_attrs_from_same_day_legacy_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'

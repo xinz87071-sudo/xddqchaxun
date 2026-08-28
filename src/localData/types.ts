@@ -10,6 +10,57 @@ import type { RealmFilterKey } from '../utils/realm.ts'
 
 export type ManualGuildRating = 0 | 1 | 2 | 3 | 4
 
+export interface OwnGuildTrendPowerRow {
+  name: string
+  minPower: string | null
+  maxPower: string | null
+  powerDelta: string | null
+  powerDeltaPercent: number | null
+  minLevel: number | null
+  maxLevel: number | null
+  levelDelta: number | null
+}
+
+export interface OwnGuildTrendBonusRow {
+  name: string
+  currentDamageBuff: number | null
+  currentDamageReduction: number | null
+  currentStrongSpirit: number | null
+  currentWeakSpirit: number | null
+  currentStrongHeal: number | null
+  currentWeakHeal: number | null
+  damageBuffDelta: number | null
+  damageReductionDelta: number | null
+  bonusDelta: number | null
+}
+
+export interface OwnGuildTrendResponse {
+  month: string
+  months: string[]
+  availableDates: string[]
+  startDate: string
+  endDate: string
+  guildName: string
+  memberCount: number
+  power: {
+    sampleCount: number
+    improvedCount: number
+    totalDelta: string
+    highest: { name: string; powerDelta: string | null; powerDeltaPercent: number | null } | null
+    lowest: { name: string; powerDelta: string | null; powerDeltaPercent: number | null } | null
+    rows: OwnGuildTrendPowerRow[]
+  }
+  bonus: {
+    sampleCount: number
+    improvedCount: number
+    damageBuffDeltaTotal: number
+    damageReductionDeltaTotal: number
+    highest: { name: string; bonusDelta: number | null } | null
+    lowest: { name: string; bonusDelta: number | null } | null
+    rows: OwnGuildTrendBonusRow[]
+  }
+}
+
 export interface LocalRawMember {
   idx_in_response?: number
   name?: string

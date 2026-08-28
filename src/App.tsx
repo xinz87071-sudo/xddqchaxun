@@ -10,6 +10,7 @@ import {
   loadAdminPage,
   loadCrossServersPage,
   loadGuildPage,
+  loadOwnGuildTrendPage,
   loadJiuyouPage,
   loadRankingsPage,
   loadRegisterPage,
@@ -20,6 +21,7 @@ const AccountPage = lazy(() => loadAccountPage().then(({ AccountPage }) => ({ de
 const AdminPage = lazy(() => loadAdminPage().then(({ AdminPage }) => ({ default: AdminPage })))
 const CrossServersPage = lazy(() => loadCrossServersPage().then(({ CrossServersPage }) => ({ default: CrossServersPage })))
 const GuildPage = lazy(() => loadGuildPage().then(({ GuildPage }) => ({ default: GuildPage })))
+const OwnGuildTrendPage = lazy(() => loadOwnGuildTrendPage().then(({ OwnGuildTrendPage }) => ({ default: OwnGuildTrendPage })))
 const JiuyouPage = lazy(() => loadJiuyouPage().then(({ JiuyouPage }) => ({ default: JiuyouPage })))
 const RankingsPage = lazy(() => loadRankingsPage().then(({ RankingsPage }) => ({ default: RankingsPage })))
 const RegisterPage = lazy(() => loadRegisterPage().then(({ RegisterPage }) => ({ default: RegisterPage })))
@@ -73,6 +75,7 @@ export default function App() {
               <Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>
               <Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
               <Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
+              <Route path="/guild/trends"><RequireMember><OwnGuildTrendPage /></RequireMember></Route>
               <Route path="/guild/cross/:regionId/:unionId"><RequireAuth><GuildPage /></RequireAuth></Route>
               <Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>
               <Route path="/admin"><RequireAdmin><AdminPage /></RequireAdmin></Route>

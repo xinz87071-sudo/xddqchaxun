@@ -14,6 +14,7 @@ describe('App routes', () => {
   it('redirects semantic and legacy local guild routes to the signed-in account guild', () => {
     expect(source).toContain('<Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>')
     expect(source).toContain('<Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>')
+    expect(source).toContain('<Route path="/guild/trends"><RequireMember><OwnGuildTrendPage /></RequireMember></Route>')
     expect(source).toContain('return <Navigate to={ownGuildPath(user)} replace />')
   })
 

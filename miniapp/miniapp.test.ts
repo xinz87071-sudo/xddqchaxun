@@ -919,6 +919,7 @@ describe('miniapp project', () => {
     expect(guild).toContain("'我的妖盟'")
     expect(guild).toContain("'跨区妖盟'")
     expect(guildView).toContain('战力历史')
+    expect(guildView).toContain('history-comparison-legend')
     expect(guildView).toContain('成员分布')
     expect(guildView).toContain('在盟成员')
     expect(guildView).toContain('退盟成员')
@@ -940,6 +941,9 @@ describe('miniapp project', () => {
     expect(guildView).not.toContain('detail-back')
     expect(guild).not.toContain('goBack()')
     expect(guild).toContain('drawGuildPowerHistory')
+    expect(guild).toContain('comparisonHistory')
+    expect(guild).toContain('loadComparisonHistory')
+    expect(guild).toContain('drawGuildPowerHistory(this.data.history, this.data.comparisonHistory')
     expect(guild).toContain('drawMemberPowerDistribution')
     expect(guild).toContain('drawMemberBonusDistribution')
     expect(guild).toContain('buildComparisonAllianceOptions')
@@ -994,9 +998,11 @@ describe('miniapp project', () => {
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
     expect(memberView).toContain('六维属性')
     expect(memberView).toContain('战力与等级变化')
+    expect(memberView).toContain('增伤 & 减伤变化')
     expect(memberView).not.toContain('&amp;')
     expect(memberView).toContain('bindtouchstart="onHistoryChartTouch"')
     expect(memberView).toContain('data-chart="member-history"')
+    expect(memberView).toContain('id="memberBonusHistoryCanvas"')
     expect(memberView).not.toContain('member-history-summary')
     expect(memberView).not.toContain('detail-topbar')
     expect(memberView).not.toContain('detail-back')
@@ -1004,6 +1010,8 @@ describe('miniapp project', () => {
     expect(member).toContain("{ label: '增伤'")
     expect(member).toContain("{ label: '弱疗'")
     expect(member).toContain('buildPowerAxisDomain')
+    expect(member).toContain('drawMemberBonusHistory')
+    expect(member).toContain('damageBuffText')
     expect(member).toContain('onHistoryChartTouch')
     expect(member).toContain('if (index % labelStep !== 0) return')
     expect(memberStyles).toContain('.detail-section > .detail-section__title { display: block; margin-bottom: 14rpx;')
@@ -1031,9 +1039,9 @@ describe('miniapp project', () => {
       data: {
         ...(page.data as Record<string, unknown>),
         history: [
-          { recorded_at: '2026-08-17T02:34:00.000Z', power: '60000000000000', role_level: 3410 },
-          { recorded_at: '2026-08-18T02:34:00.000Z', power: '61090000000000', role_level: 3441 },
-          { recorded_at: '2026-08-19T02:34:00.000Z', power: '62000000000000', role_level: 3470 },
+          { recorded_at: '2026-08-17T02:34:00.000Z', power: '60000000000000', role_level: 3410, damage_buff: '1001', damage_reduction: '1101' },
+          { recorded_at: '2026-08-18T02:34:00.000Z', power: '61090000000000', role_level: 3441, damage_buff: '1003', damage_reduction: '1104' },
+          { recorded_at: '2026-08-19T02:34:00.000Z', power: '62000000000000', role_level: 3470, damage_buff: '1004', damage_reduction: '1106' },
         ],
       },
       _memberHistoryChartGeometry: { left: 36, width: 240, count: 3 },
@@ -1052,7 +1060,63 @@ describe('miniapp project', () => {
       recordedAtText: '2026-08-18 02:34',
       levelText: '3,441',
       powerText: '61.09万亿',
+      damageBuffText: '100.3%',
+      damageReductionText: '110.4%',
     })
+  })
+
+  it('loads the selected comparison guild history for the current range', async () => {
+    const requests: string[] = []
+    const page = miniPage('pages/guild-detail/index.js', {
+      '../../services/api': {
+        get: async (requestPath: string) => {
+          requests.push(requestPath)
+          if (requestPath.includes('/union/c-2')) {
+            return {
+              guild: { name: '对比盟', total_power: '45000000000000' },
+              members: [],
+              access: { premium: true },
+            }
+          }
+          return {
+            rows: [
+              { recorded_at: '2026-08-20T00:00:00.000Z', total_power: '44000000000000', member_count: 60 },
+              { recorded_at: '2026-08-21T00:00:00.000Z', total_power: '45000000000000', member_count: 61 },
+            ],
+          }
+        },
+      },
+      '../../services/auth': {},
+      '../../services/format': miniFormatters(),
+      '../../services/theme': {},
+      '../../services/share': {},
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+        premiumAccess: true,
+        historyDays: 30,
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      selectComparison: (event: { currentTarget: { dataset: { candidate: { regionId: number; unionId: string } } } }) => Promise<void>
+    }
+
+    await instance.selectComparison({ currentTarget: { dataset: { candidate: { regionId: 408, unionId: 'c-2' } } } })
+
+    expect(requests).toEqual([
+      '/api/mini/data/cross/408/union/c-2',
+      '/api/mini/data/cross/408/c-2/power-history?days=30',
+    ])
+    expect(instance.data.comparisonHistory).toMatchObject([
+      { chartLabel: '2026-08-20', chartPower: 44 },
+      { chartLabel: '2026-08-21', chartPower: 45 },
+    ])
   })
 
   it('filters and orders the database-backed member list on the guild detail page', () => {

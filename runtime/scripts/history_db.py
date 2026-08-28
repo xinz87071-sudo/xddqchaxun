@@ -1439,6 +1439,232 @@ def query_union_power_history(
     ]
 
 
+def query_union_monthly_trends(
+    region_id: int,
+    union_id: int | str,
+    *,
+    month: str = '',
+    start_date: str = '',
+    end_date: str = '',
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Summarize one active guild's member movement inside one inclusive date range."""
+    normalized_month = to_text(month).strip()
+    if normalized_month and not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', normalized_month):
+        raise ValueError('month must use YYYY-MM')
+
+    def parse_date(value: str, label: str) -> dt.date:
+        normalized = to_text(value).strip()
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', normalized):
+            raise ValueError(f'{label} must use YYYY-MM-DD')
+        try:
+            return dt.date.fromisoformat(normalized)
+        except ValueError as exc:
+            raise ValueError(f'{label} must use YYYY-MM-DD') from exc
+
+    normalized_start_date = to_text(start_date).strip()
+    normalized_end_date = to_text(end_date).strip()
+    if bool(normalized_start_date) != bool(normalized_end_date):
+        raise ValueError('start_date and end_date must be provided together')
+    if normalized_start_date:
+        range_start = parse_date(normalized_start_date, 'start_date')
+        range_end = parse_date(normalized_end_date, 'end_date')
+    elif normalized_month:
+        range_start = dt.date.fromisoformat(f'{normalized_month}-01')
+        range_end = (range_start.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+    else:
+        range_start = None
+        range_end = None
+    if range_start and range_end and range_start > range_end:
+        raise ValueError('start_date cannot be after end_date')
+
+    normalized_region_id = int(region_id)
+    normalized_union_id = to_text(union_id)
+    with closing(connect_db(db_path)) as conn:
+        active_rows = conn.execute(
+            '''
+            select status.player_id, status.player_name, status.union_name,
+                   attrs.damage_buff, attrs.damage_reduction,
+                   attrs.strong_spirit, attrs.weak_spirit,
+                   attrs.strong_heal, attrs.weak_heal
+            from member_union_status as status
+            left join member_latest_attributes as attrs on attrs.player_id = status.player_id
+            where status.region_id = ? and status.union_id = ? and status.departed_at is null
+            order by status.player_id
+            ''',
+            (normalized_region_id, normalized_union_id),
+        ).fetchall()
+        active_members = {
+            to_text(row['player_id']): to_text(row['player_name'])
+            for row in active_rows
+        }
+        latest_attributes_by_member = {
+            to_text(row['player_id']): {
+                'currentDamageBuff': row['damage_buff'],
+                'currentDamageReduction': row['damage_reduction'],
+                'currentStrongSpirit': row['strong_spirit'],
+                'currentWeakSpirit': row['weak_spirit'],
+                'currentStrongHeal': row['strong_heal'],
+                'currentWeakHeal': row['weak_heal'],
+            }
+            for row in active_rows
+        }
+        if not active_members:
+            default_day = dt.date.today()
+            return {
+                'month': default_day.strftime('%Y-%m'),
+                'months': [],
+                'availableDates': [],
+                'startDate': default_day.replace(day=1).isoformat(),
+                'endDate': default_day.isoformat(),
+                'guildName': '',
+                'memberCount': 0,
+                'power': {'sampleCount': 0, 'improvedCount': 0, 'totalDelta': '0', 'highest': None, 'lowest': None, 'rows': []},
+                'bonus': {'sampleCount': 0, 'improvedCount': 0, 'damageBuffDeltaTotal': 0, 'damageReductionDeltaTotal': 0, 'highest': None, 'lowest': None, 'rows': []},
+            }
+        placeholders = ', '.join('?' for _ in active_members)
+        available_date_rows = conn.execute(
+            f'''
+            select distinct recorded_day
+            from member_daily_history
+            where region_id = ? and union_id = ?
+              and player_id in ({placeholders})
+              and recorded_day != ''
+              and (
+                nullif(trim(fight_power), '') is not null
+                or nullif(trim(damage_buff), '') is not null
+                or nullif(trim(damage_reduction), '') is not null
+              )
+            order by recorded_day asc
+            ''',
+            [normalized_region_id, normalized_union_id, *active_members],
+        ).fetchall()
+        available_dates = [to_text(row['recorded_day']) for row in available_date_rows]
+        if range_start is None or range_end is None:
+            current_month = dt.date.today().strftime('%Y-%m')
+            current_month_dates = [day for day in available_dates if day.startswith(current_month)]
+            default_dates = current_month_dates if len(current_month_dates) >= 2 else available_dates
+            if default_dates:
+                range_start = dt.date.fromisoformat(default_dates[0])
+                range_end = dt.date.fromisoformat(default_dates[-1])
+            else:
+                range_end = dt.date.today()
+                range_start = range_end.replace(day=1)
+        selected_start_date = range_start.isoformat()
+        selected_end_date = range_end.isoformat()
+        selected_month = selected_start_date[:7]
+        month_rows = conn.execute(
+            f'''
+            select player_id, player_name, recorded_day, recorded_at, fight_power, realm_id,
+                   damage_buff, damage_reduction
+            from member_daily_history
+            where region_id = ? and union_id = ?
+              and player_id in ({placeholders})
+              and recorded_day >= ? and recorded_day <= ?
+            order by recorded_day asc, recorded_at asc, player_id asc
+            ''',
+            [normalized_region_id, normalized_union_id, *active_members, selected_start_date, selected_end_date],
+        ).fetchall()
+
+    months = sorted({to_text(row['recorded_day'])[:7] for row in month_rows if to_text(row['recorded_day'])[:7]}, reverse=True)
+    rows_by_member: dict[str, list[sqlite3.Row]] = {player_id: [] for player_id in active_members}
+    for row in month_rows:
+        rows_by_member[to_text(row['player_id'])].append(row)
+
+    def optional_int(value: Any) -> int | None:
+        text = to_text(value).strip().replace(',', '')
+        if not text:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            return None
+
+    power_rows: list[dict[str, Any]] = []
+    bonus_rows: list[dict[str, Any]] = []
+    for player_id, player_name in active_members.items():
+        member_rows = rows_by_member.get(player_id, [])
+        display_name = next((to_text(row['player_name']) for row in member_rows if to_text(row['player_name'])), player_name)
+        power_values = [optional_int(row['fight_power']) for row in member_rows]
+        power_values = [value for value in power_values if value is not None]
+        level_values = [optional_int(row['realm_id']) for row in member_rows]
+        level_values = [value for value in level_values if value is not None]
+        min_power = min(power_values) if power_values else None
+        max_power = max(power_values) if power_values else None
+        power_delta = (max_power - min_power) if min_power is not None and max_power is not None else None
+        power_rows.append({
+            'name': display_name,
+            'minPower': str(min_power) if min_power is not None else None,
+            'maxPower': str(max_power) if max_power is not None else None,
+            'powerDelta': str(power_delta) if power_delta is not None else None,
+            'powerDeltaPercent': round(power_delta * 100 / min_power, 1) if power_delta is not None and min_power and min_power > 0 else None,
+            'minLevel': min(level_values) if level_values else None,
+            'maxLevel': max(level_values) if level_values else None,
+            'levelDelta': max(level_values) - min(level_values) if level_values else None,
+        })
+
+        buff_values = [optional_int(row['damage_buff']) for row in member_rows]
+        buff_values = [value for value in buff_values if value is not None]
+        reduction_values = [optional_int(row['damage_reduction']) for row in member_rows]
+        reduction_values = [value for value in reduction_values if value is not None]
+        buff_delta = buff_values[-1] - buff_values[0] if len(buff_values) >= 2 else None
+        reduction_delta = reduction_values[-1] - reduction_values[0] if len(reduction_values) >= 2 else None
+        bonus_rows.append({
+            'name': display_name,
+            **{
+                key: optional_int(value)
+                for key, value in latest_attributes_by_member[player_id].items()
+            },
+            'damageBuffDelta': buff_delta,
+            'damageReductionDelta': reduction_delta,
+            'bonusDelta': buff_delta + reduction_delta if buff_delta is not None and reduction_delta is not None else None,
+        })
+
+    power_samples = [row for row in power_rows if row['powerDelta'] is not None]
+    power_improved = [row for row in power_samples if int(to_text(row['powerDelta'])) > 0]
+    bonus_samples = [row for row in bonus_rows if row['bonusDelta'] is not None]
+    bonus_improved = [row for row in bonus_samples if int(row['bonusDelta']) > 0]
+    power_rows.sort(key=lambda row: (optional_int(row['maxPower']) or -1, row['name']), reverse=True)
+    bonus_rows.sort(key=lambda row: (row['bonusDelta'] is not None, row['bonusDelta'] or 0, row['name']), reverse=True)
+
+    def power_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {'name': row['name'], 'powerDelta': row['powerDelta'], 'powerDeltaPercent': row['powerDeltaPercent']}
+
+    def bonus_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {'name': row['name'], 'bonusDelta': row['bonusDelta']}
+
+    return {
+        'month': selected_month,
+        'months': months,
+        'availableDates': available_dates,
+        'startDate': selected_start_date,
+        'endDate': selected_end_date,
+        'guildName': to_text(active_rows[0]['union_name']) if active_rows else '',
+        'memberCount': len(active_members),
+        'power': {
+            'sampleCount': len(power_samples),
+            'improvedCount': len(power_improved),
+            'totalDelta': str(sum(int(to_text(row['powerDelta'])) for row in power_samples)),
+            'highest': power_summary(max(power_improved, key=lambda row: int(to_text(row['powerDelta'])), default=None)),
+            'lowest': power_summary(min(power_improved, key=lambda row: int(to_text(row['powerDelta'])), default=None)),
+            'rows': power_rows,
+        },
+        'bonus': {
+            'sampleCount': len(bonus_samples),
+            'improvedCount': len(bonus_improved),
+            'damageBuffDeltaTotal': sum(row['damageBuffDelta'] or 0 for row in bonus_samples),
+            'damageReductionDeltaTotal': sum(row['damageReductionDelta'] or 0 for row in bonus_samples),
+            'highest': bonus_summary(max(bonus_samples, key=lambda row: int(row['bonusDelta']), default=None)),
+            'lowest': bonus_summary(min(bonus_samples, key=lambda row: int(row['bonusDelta']), default=None)),
+            'rows': bonus_rows,
+        },
+    }
+
+
 def query_member_power_history(
     region_id: int,
     union_id: int | str,
@@ -1797,6 +2023,13 @@ def parse_args() -> argparse.Namespace:
     query_changes.add_argument('--union-id', required=True)
     query_changes.add_argument('--days', type=int, default=30)
 
+    query_trends = sub.add_parser('query-union-monthly-trends')
+    query_trends.add_argument('--region-id', type=int, required=True)
+    query_trends.add_argument('--union-id', required=True)
+    query_trends.add_argument('--month', default='')
+    query_trends.add_argument('--start-date', default='')
+    query_trends.add_argument('--end-date', default='')
+
     search = sub.add_parser('search')
     search.add_argument('--q', required=True)
     search.add_argument('--scope', choices=sorted(SEARCH_SCOPES), default='all')
@@ -1861,6 +2094,16 @@ def main() -> int:
             args.region_id,
             args.union_id,
             days=args.days,
+            db_path=db_path,
+        ))
+        return 0
+    if args.cmd == 'query-union-monthly-trends':
+        print_json(query_union_monthly_trends(
+            args.region_id,
+            args.union_id,
+            month=args.month,
+            start_date=args.start_date,
+            end_date=args.end_date,
             db_path=db_path,
         ))
         return 0

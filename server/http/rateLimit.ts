@@ -18,6 +18,7 @@ export const REQUEST_RATE_LIMITS = {
   register: { bucket: 'register', limit: 5, windowMs: 60 * 60_000 },
   memberVerify: { bucket: 'member-verify', limit: 30, windowMs: 10 * 60_000 },
   rankingRead: { bucket: 'ranking-read', limit: 120, windowMs: 60_000 },
+  ownGuildTrendRead: { bucket: 'own-guild-trend-read', limit: 40, windowMs: 60_000 },
   crossRegionsFull: { bucket: 'cross-regions-full', limit: 12, windowMs: 60_000 },
   crossMemberExport: { bucket: 'cross-member-export', limit: 4, windowMs: 10 * 60_000 },
   jiuyouPrediction: { bucket: 'jiuyou-prediction', limit: 15, windowMs: 10 * 60_000 },

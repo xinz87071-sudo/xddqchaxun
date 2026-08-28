@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
+  canReadGuildTrends,
   canReadLegacyLocalGuild,
   isOwnGuild,
+  resolveGuildTrendTarget,
 } from './guildAccess.ts'
 
 const member = {
@@ -34,6 +36,37 @@ describe('guild access policy', () => {
   it('limits member exports to their own guild', () => {
     expect(canExportGuildMembers(member, 411, '3114326072')).toBe(true)
     expect(canExportGuildMembers(member, 411, 'other-union')).toBe(false)
+  })
+
+  it('limits members to their guild but lets administrators read any guild trend', () => {
+    expect(canReadGuildTrends(member, 411, '3114326072')).toBe(true)
+    expect(canReadGuildTrends(member, 411, 'other-union')).toBe(false)
+    expect(canReadGuildTrends({ ...member, role: 'admin' }, 411, 'other-union')).toBe(true)
+  })
+
+  it('resolves an administrator-selected guild but rejects a member-selected guild', () => {
+    expect(resolveGuildTrendTarget(member, { regionId: '', unionId: '' })).toEqual({
+      ok: true,
+      regionId: 411,
+      unionId: '3114326072',
+      selectedByAdmin: false,
+    })
+    expect(resolveGuildTrendTarget(member, { regionId: '408', unionId: '3111907704' })).toMatchObject({
+      ok: false,
+      status: 403,
+      error: 'admin_required',
+    })
+    expect(resolveGuildTrendTarget({ ...member, role: 'admin' }, { regionId: '408', unionId: '3111907704' })).toEqual({
+      ok: true,
+      regionId: 408,
+      unionId: '3111907704',
+      selectedByAdmin: true,
+    })
+    expect(resolveGuildTrendTarget({ ...member, role: 'admin' }, { regionId: '408', unionId: '' })).toMatchObject({
+      ok: false,
+      status: 400,
+      error: 'invalid_guild_target',
+    })
   })
 
   it('keeps the legacy fixed local guild dataset administrator-only', () => {

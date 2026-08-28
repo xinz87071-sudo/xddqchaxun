@@ -18,6 +18,7 @@ import type {
   JiuyouPublicCapture,
   JiuyouPublicPageData,
   LocalGuildData,
+  OwnGuildTrendResponse,
   LocalRankingBoard,
   LocalRankingsResponse,
   LocalRankingSort,
@@ -134,6 +135,30 @@ export async function fetchLocalPowerHistory() {
     '/local-data/guild/power-history',
   )
   return data.rows
+}
+
+export interface GuildTrendOptions {
+  month?: string
+  startDate?: string
+  endDate?: string
+  regionId?: number | string
+  unionId?: number | string
+}
+
+export async function fetchGuildTrends(options: GuildTrendOptions = {}) {
+  const params = new URLSearchParams()
+  if (options.month) params.set('month', options.month)
+  if (options.startDate) params.set('startDate', options.startDate)
+  if (options.endDate) params.set('endDate', options.endDate)
+  if (options.regionId != null) params.set('regionId', String(options.regionId))
+  if (options.unionId != null) params.set('unionId', String(options.unionId))
+  const suffix = params.toString() ? `?${params}` : ''
+  return fetchJson<OwnGuildTrendResponse>(`/local-data/guild/trends${suffix}`)
+}
+
+/** The server derives a member's guild identity from the authenticated session. */
+export async function fetchOwnGuildTrends(options: Pick<GuildTrendOptions, 'month' | 'startDate' | 'endDate'> = {}) {
+  return fetchGuildTrends(options)
 }
 
 export async function fetchLocalSupremePrediction() {

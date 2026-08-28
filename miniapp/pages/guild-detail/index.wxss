@@ -37,6 +37,7 @@
 .member-tab { flex: 1; }
 .history-range-tab--active, .member-tab--active { border-color: var(--primary); color: var(--primary); background: rgba(36, 107, 99, .08); font-weight: 700; }
 .detail-chart-card { position: relative; padding: 18rpx; }
+.history-comparison-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 22rpx; margin: 0 0 4rpx; color: var(--fg-secondary); font-size: 23rpx; }.history-comparison-legend text { display: flex; align-items: center; gap: 8rpx; }.history-comparison-legend i { width: 20rpx; height: 4rpx; border-radius: 4rpx; background: #6c8cff; }.history-comparison-legend .history-comparison-legend__secondary { background: #d29a35; }
 .detail-line-chart { display: block; width: 100%; height: 330rpx; }
 .chart-tooltip { position: absolute; z-index: 2; display: flex; max-width: 260rpx; padding: 14rpx 16rpx; flex-direction: column; gap: 6rpx; border: 1rpx solid var(--border); border-radius: 10rpx; color: var(--fg); background: rgba(255, 255, 255, .96); box-shadow: 0 12rpx 28rpx rgba(42, 64, 70, .14); font-size: 22rpx; line-height: 1.35; pointer-events: none; }
 .chart-tooltip__title { color: var(--fg); font-size: 25rpx; font-weight: 750; }

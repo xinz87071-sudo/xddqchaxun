@@ -29,6 +29,8 @@ import {
   refreshLoginMaterialCrossAccount,
   fetchLocalCrossMemberHistory,
   fetchLocalCrossPowerHistory,
+  fetchGuildTrends,
+  fetchOwnGuildTrends,
   fetchLocalRankings,
   fetchLocalSearch,
   fetchOwnedCrossGuild,
@@ -54,6 +56,34 @@ describe('local data client', () => {
   afterEach(() => {
     clearLocalDataRequestCache()
     vi.unstubAllGlobals()
+  })
+
+  it('loads the signed-in guild trend for a selected date range without placing guild identity in the request', async () => {
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(typeof input === 'string' ? input : input.toString())
+      return new Response(JSON.stringify({ month: '2026-08', months: ['2026-08'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await expect(fetchOwnGuildTrends({ startDate: '2026-08-01', endDate: '2026-08-28' })).resolves.toMatchObject({ month: '2026-08' })
+    expect(requests).toEqual(['/local-data/guild/trends?startDate=2026-08-01&endDate=2026-08-28'])
+  })
+
+  it('passes a selected guild only for the administrator trend workflow', async () => {
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(typeof input === 'string' ? input : input.toString())
+      return new Response(JSON.stringify({ month: '2026-08', months: ['2026-08'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await fetchGuildTrends({ startDate: '2026-08-01', endDate: '2026-08-28', regionId: 408, unionId: '3111907704' })
+    expect(requests).toEqual(['/local-data/guild/trends?startDate=2026-08-01&endDate=2026-08-28&regionId=408&unionId=3111907704'])
   })
 
   it('batch-saves manual cross-guild ratings through the protected local route', async () => {

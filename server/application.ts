@@ -39,8 +39,10 @@ import {
 import {
   canConfigureGuildRatingAccount,
   canExportGuildMembers,
+  canReadGuildTrends,
   canReadLegacyLocalGuild,
   isOwnGuild,
+  resolveGuildTrendTarget,
 } from './guildAccess.ts'
 import {
   createMemberPublicId,
@@ -3234,7 +3236,11 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          if (pathname.startsWith('/local-data/guild/') && !canReadLegacyLocalGuild(cookieUser)) {
+          if (
+            pathname.startsWith('/local-data/guild/')
+            && pathname !== '/local-data/guild/trends'
+            && !canReadLegacyLocalGuild(cookieUser)
+          ) {
             return sendJson(res, 403, {
               ok: false,
               error: 'admin_required',
@@ -3269,6 +3275,65 @@ function localDataMiddleware(): HttpMiddleware {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
             const data = await loadLocalGuildData()
             return sendJson(res, 200, { rows: data.history, meta: data.meta })
+          }
+
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/guild/trends') {
+            if (!premiumAllowed) {
+              return sendJson(res, 403, { error: 'membership_required', message: '会员可查看妖盟趋势' })
+            }
+            const requestedRegionId = cleanText(url.searchParams.get('regionId'))
+            const requestedUnionId = cleanText(url.searchParams.get('unionId'))
+            const target = resolveGuildTrendTarget(authUser, {
+              regionId: requestedRegionId,
+              unionId: requestedUnionId,
+            })
+            if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
+            const { regionId, unionId } = target
+            if (!canReadGuildTrends(authUser, regionId, unionId)) {
+              return sendJson(res, 403, { error: 'own_guild_required', message: '仅可查看自己的妖盟趋势' })
+            }
+            const month = cleanText(url.searchParams.get('month'))
+            if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+              return sendJson(res, 400, { error: 'invalid_month', message: '月份格式应为 YYYY-MM' })
+            }
+            const startDate = cleanText(url.searchParams.get('startDate'))
+            const endDate = cleanText(url.searchParams.get('endDate'))
+            const isIsoDate = (value: string) => {
+              const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+              if (!match) return false
+              const [year, monthIndex, day] = match.slice(1).map(Number)
+              const date = new Date(Date.UTC(year, monthIndex - 1, day))
+              return date.getUTCFullYear() === year
+                && date.getUTCMonth() === monthIndex - 1
+                && date.getUTCDate() === day
+            }
+            if (Boolean(startDate) !== Boolean(endDate)) {
+              return sendJson(res, 400, { error: 'incomplete_date_range', message: '开始日期和结束日期需同时提供' })
+            }
+            if ((startDate && !isIsoDate(startDate)) || (endDate && !isIsoDate(endDate))) {
+              return sendJson(res, 400, { error: 'invalid_date_range', message: '日期格式应为 YYYY-MM-DD' })
+            }
+            if (startDate && endDate && startDate > endDate) {
+              return sendJson(res, 400, { error: 'invalid_date_range', message: '开始日期不能晚于结束日期' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
+            const result = await runPythonJson([
+              LOCAL_HISTORY_DB_SCRIPT,
+              '--db-path',
+              LOCAL_HISTORY_DB,
+              'query-union-monthly-trends',
+              '--region-id',
+              String(regionId),
+              '--union-id',
+              unionId,
+              '--month',
+              month,
+              '--start-date',
+              startDate,
+              '--end-date',
+              endDate,
+            ])
+            return sendJson(res, 200, result)
           }
 
           if (req.method === 'GET' && pathname === '/local-data/guild/supreme-prediction') {

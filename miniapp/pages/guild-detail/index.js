@@ -283,64 +283,95 @@ function drawGuildPowerYAxis(context, left, top, height, minValue, maxValue) {
   }
 }
 
-function traceSmoothLine(context, coordinates) {
-  if (!coordinates.length) return
-  context.moveTo(coordinates[0].x, coordinates[0].y)
-  if (coordinates.length === 1) return
-  for (let index = 1; index < coordinates.length - 1; index += 1) {
-    const current = coordinates[index]
-    const next = coordinates[index + 1]
-    context.quadraticCurveTo(current.x, current.y, (current.x + next.x) / 2, (current.y + next.y) / 2)
+function buildHistoryTimeline(primaryPoints, comparisonPoints) {
+  const timeline = new Map()
+  const add = (points, key) => {
+    for (const point of points || []) {
+      const label = point.chartLabel || point.label || String(point.recorded_at || '').slice(0, 10)
+      if (!label) continue
+      const item = timeline.get(label) || { chartLabel: label, primary: null, comparison: null }
+      item[key] = point
+      timeline.set(label, item)
+    }
   }
-  const last = coordinates[coordinates.length - 1]
-  context.lineTo(last.x, last.y)
+  add(primaryPoints, 'primary')
+  add(comparisonPoints, 'comparison')
+  return [...timeline.values()].sort((left, right) => left.chartLabel.localeCompare(right.chartLabel))
 }
 
-function drawGuildPowerHistory(points, onTargets) {
+function drawGuildPowerHistory(points, comparisonPoints, primaryGuildName, comparisonGuildName, onTargets) {
   if (!Array.isArray(points) || points.length < 2) {
     onTargets?.([])
     return
   }
+  const hasComparison = Array.isArray(comparisonPoints) && comparisonPoints.length >= 2
+  const timeline = buildHistoryTimeline(points, hasComparison ? comparisonPoints : [])
   withCanvas('#guildHistoryCanvas', (context, canvasWidth, canvasHeight, rect) => {
-    const [minimum, maximum] = buildPowerAxisDomain(points)
+    const visiblePoints = timeline.flatMap((point) => [point.primary, point.comparison].filter(Boolean))
+    const [minimum, maximum] = buildPowerAxisDomain(visiblePoints)
     const left = 70
     const top = 18
     const width = Math.max(1, canvasWidth - left - 18)
     const height = Math.max(1, canvasHeight - top - 42)
     const bottom = top + height
     const spread = Math.max(Number.EPSILON, maximum - minimum)
-    const coordinates = points.map((point, index) => ({
-      x: left + width * index / Math.max(1, points.length - 1),
-      y: top + height - (numeric(point.chartPower) - minimum) / spread * height,
-    }))
     drawChartGrid(context, left, top, width, height)
     drawGuildPowerYAxis(context, left, top, height, minimum, maximum)
-    drawGuildPowerXAxis(context, points, left, bottom, width)
-    const gradient = context.createLinearGradient(0, top, 0, bottom)
-    gradient.addColorStop(0, 'rgba(108, 140, 255, .45)')
-    gradient.addColorStop(1, 'rgba(108, 140, 255, 0)')
-    context.beginPath()
-    traceSmoothLine(context, coordinates)
-    context.lineTo(coordinates[coordinates.length - 1].x, bottom)
-    context.lineTo(coordinates[0].x, bottom)
-    context.closePath()
-    context.fillStyle = gradient
-    context.fill()
-    context.beginPath()
-    traceSmoothLine(context, coordinates)
-    context.strokeStyle = '#6c8cff'
-    context.lineWidth = 2
-    context.stroke()
-    return coordinates.map((coordinate, index) => ({
-      chart: 'history',
-      x: coordinate.x,
-      y: coordinate.y,
-      width: canvasWidth,
-      height: canvasHeight,
-      left: rect.left,
-      top: rect.top,
-      row: points[index],
-    }))
+    drawGuildPowerXAxis(context, timeline, left, bottom, width)
+    const pointAt = (index, point) => ({
+      x: left + width * index / Math.max(1, timeline.length - 1),
+      y: top + height - (numeric(point.chartPower) - minimum) / spread * height,
+    })
+    const drawSeries = (key, color) => {
+      let hasPrevious = false
+      context.beginPath()
+      timeline.forEach((entry, index) => {
+        const point = entry[key]
+        if (!point) {
+          hasPrevious = false
+          return
+        }
+        const coordinate = pointAt(index, point)
+        if (hasPrevious) context.lineTo(coordinate.x, coordinate.y)
+        else context.moveTo(coordinate.x, coordinate.y)
+        hasPrevious = true
+      })
+      context.strokeStyle = color
+      context.lineWidth = 2.4
+      context.stroke()
+      timeline.forEach((entry, index) => {
+        const point = entry[key]
+        if (!point) return
+        const coordinate = pointAt(index, point)
+        context.beginPath()
+        context.arc(coordinate.x, coordinate.y, 3.4, 0, Math.PI * 2)
+        context.fillStyle = '#fff'
+        context.fill()
+        context.lineWidth = 1.8
+        context.strokeStyle = color
+        context.stroke()
+      })
+    }
+    drawSeries('primary', '#6c8cff')
+    if (hasComparison) drawSeries('comparison', '#d29a35')
+    return timeline.map((entry, index) => {
+      const point = entry.primary || entry.comparison
+      const coordinate = pointAt(index, point)
+      return {
+        chart: 'history',
+        x: coordinate.x,
+        y: coordinate.y,
+        width: canvasWidth,
+        height: canvasHeight,
+        left: rect.left,
+        top: rect.top,
+        chartLabel: entry.chartLabel,
+        primary: entry.primary,
+        comparison: entry.comparison,
+        primaryGuildName,
+        comparisonGuildName: hasComparison ? comparisonGuildName : '',
+      }
+    })
   }, onTargets)
 }
 
@@ -461,14 +492,21 @@ function chartTooltipStyle(target, width = 250, height = 150) {
 }
 
 function historyChartDetail(target) {
-  const row = target?.row || {}
+  const row = target?.primary || target?.row || {}
+  const comparison = target?.comparison || null
+  const primaryGuildName = String(target?.primaryGuildName || '')
+  const comparisonGuildName = String(target?.comparisonGuildName || '')
   return {
     chart: 'history',
-    title: row.chartLabel || displayDate(row.recorded_at).slice(0, 10),
-    primaryLabel: '总战力',
+    title: target?.chartLabel || row.chartLabel || displayDate(row.recorded_at).slice(0, 10),
+    primaryLabel: primaryGuildName ? `${primaryGuildName} 总战力` : '总战力',
     primaryValue: row.powerText || formatPower(row.total_power),
-    secondaryLabel: '在盟人数',
+    secondaryLabel: primaryGuildName ? `${primaryGuildName} 在盟人数` : '在盟人数',
     secondaryValue: `${row.memberCountText || formatNumber(row.member_count)} 人`,
+    comparisonLabel: comparison && comparisonGuildName ? `${comparisonGuildName} 总战力` : '',
+    comparisonValue: comparison ? (comparison.powerText || formatPower(comparison.total_power)) : '',
+    comparisonMembersLabel: comparison && comparisonGuildName ? `${comparisonGuildName} 在盟人数` : '',
+    comparisonMembersValue: comparison ? `${comparison.memberCountText || formatNumber(comparison.member_count)} 人` : '',
     style: chartTooltipStyle(target, 230, 136),
   }
 }
@@ -514,6 +552,7 @@ Page({
     ownGuild: false,
     canConfigureRatingAccount: false,
     comparison: null,
+    comparisonHistory: [],
     comparisonOpen: false,
     comparisonLoading: false,
     comparisonQuery: '',
@@ -591,9 +630,22 @@ Page({
     if (!regionId || !unionId || !this.data.premiumAccess) return
     try {
       const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`)
-      this.setData({ historyDays: days, history: normalizeHistory(result.rows || []) }, () => this.drawCharts())
+      const comparisonHistory = await this.loadComparisonHistory(this.data.comparison, days)
+      this.setData({ historyDays: days, history: normalizeHistory(result.rows || []), comparisonHistory }, () => this.drawCharts())
     } catch {
-      this.setData({ historyDays: days, history: [] }, () => this.drawCharts())
+      this.setData({ historyDays: days, history: [], comparisonHistory: [] }, () => this.drawCharts())
+    }
+  },
+
+  async loadComparisonHistory(comparison, days) {
+    const regionId = Number(comparison?.historyRegionId)
+    const unionId = String(comparison?.historyUnionId || '')
+    if (!Number.isInteger(regionId) || regionId < 1 || !validRouteId(unionId)) return []
+    try {
+      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`)
+      return normalizeHistory(result.rows || [])
+    } catch {
+      return []
     }
   },
 
@@ -787,10 +839,15 @@ Page({
     this.setData({ comparisonOpen: false, comparisonAllianceFilterOpen: false, comparisonLoading: true, chartDetail: null }, () => this.drawCharts())
     try {
       const result = await api.get(`/api/mini/data/cross/${candidate.regionId}/union/${candidate.unionId}`)
-      const comparison = normalizeGuildPayload(result)
-      this.setData({ comparison, comparisonLoading: false }, () => this.drawCharts())
+      const comparison = {
+        ...normalizeGuildPayload(result),
+        historyRegionId: Number(candidate.regionId),
+        historyUnionId: String(candidate.unionId),
+      }
+      const comparisonHistory = await this.loadComparisonHistory(comparison, this.data.historyDays)
+      this.setData({ comparison, comparisonHistory, comparisonLoading: false }, () => this.drawCharts())
     } catch {
-      this.setData({ comparisonLoading: false }, () => this.drawCharts())
+      this.setData({ comparisonHistory: [], comparisonLoading: false }, () => this.drawCharts())
       wx.showToast({ title: '对比妖盟暂不可用', icon: 'none' })
     }
   },
@@ -802,7 +859,7 @@ Page({
     this.setData({ chartDetail: null })
     const primaryGuildName = this.data.guild?.name || '当前妖盟'
     const comparisonGuildName = this.data.comparison?.guild?.name || '对比妖盟'
-    drawGuildPowerHistory(this.data.history, (targets) => {
+    drawGuildPowerHistory(this.data.history, this.data.comparisonHistory, primaryGuildName, comparisonGuildName, (targets) => {
       this._chartHitTargets.history = targets
       this._chartRects.history = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
     })

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GitCompareArrows } from 'lucide-react'
+import { GitCompareArrows, TrendingUp } from 'lucide-react'
 import { Link, useParams } from '../router'
 import {
   downloadExport,
@@ -404,6 +404,10 @@ export function GuildPage() {
     canExportMembers,
   })
   const currentIsOwnGuild = guildView.isOwnGuild || guild.is_own_alliance
+  const canViewGuildTrend = isLocalCrossGuild && (currentIsOwnGuild || user?.role === 'admin')
+  const guildTrendPath = user?.role === 'admin' && regionId && unionId
+    ? `/guild/trends?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}`
+    : '/guild/trends'
   const hasBoundOwnGuild = Boolean(user?.region_id && user?.union_id)
   const comparisonActionLabel = comparison
     ? '取消对比'
@@ -477,6 +481,12 @@ export function GuildPage() {
               >
                 {ratingConfigured ? '更换评级账号' : '配置评级账号'}
               </button>
+            )}
+            {canViewGuildTrend && (
+              <Link to={guildTrendPath} className="btn btn-ghost btn-sm guild-trend-action">
+                <TrendingUp size={16} aria-hidden="true" />
+                妖盟趋势
+              </Link>
             )}
           </div>
         </div>

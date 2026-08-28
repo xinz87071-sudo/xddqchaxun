@@ -45,3 +45,13 @@ describe('GuildPage shared guild comparison', () => {
     expect(source).toContain("comparison={comparison ? { name: comparison.guild.name, data: comparisonChartData } : null}")
   })
 })
+
+describe('guild trend entry', () => {
+  it('shows administrators a direct trend link for every cross-guild detail', () => {
+    expect(source).toContain("const canViewGuildTrend = isLocalCrossGuild && (currentIsOwnGuild || user?.role === 'admin')")
+    expect(source).toContain('const guildTrendPath = user?.role === \'admin\'')
+    expect(source).toContain('regionId=${encodeURIComponent(regionId)}')
+    expect(source).toContain('unionId=${encodeURIComponent(unionId)}')
+    expect(source).toContain('{canViewGuildTrend && (')
+  })
+})

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Member, MemberHistoryRow } from '../api/types'
@@ -8,6 +9,8 @@ import {
   buildLevelAxisDomain,
   buildPowerAxisDomain,
 } from './memberDetailData'
+
+const memberDetailStyles = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
 
 const member: Member = {
   id: 'member-public-id',
@@ -24,6 +27,12 @@ const member: Member = {
 }
 
 describe('MemberDetailDrawer', () => {
+  it('stacks member history charts vertically on desktop', () => {
+    expect(memberDetailStyles).toMatch(
+      /\.member-history-charts\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
+    )
+  })
+
   it('renders member identity, rating, six dimensions, level and all history ranges', () => {
     const html = renderToStaticMarkup(
       <MemberDetailDrawer

@@ -1,0 +1,27 @@
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+const source = fs.readFileSync(fileURLToPath(new URL('./OwnGuildTrendPage.tsx', import.meta.url)), 'utf8')
+
+describe('OwnGuildTrendPage controls', () => {
+  it('uses a date range selector and keeps only semantic sortable table headers', () => {
+    expect(source).not.toContain('guild-trend-sort-toolbar')
+    expect(source).not.toContain('TrendSortToolbar')
+    expect(source).not.toContain('统计月份')
+    expect(source).toContain('统计区间')
+    expect(source).not.toContain('type="date"')
+    expect(source).toContain('<select')
+    expect(source).toContain('availableDates')
+    expect(source).toContain('resolveTrendDateRange')
+    expect(source).toContain('startDate')
+    expect(source).toContain('endDate')
+    expect(source).toContain('onChange={(event) => updateParams({ startDate: event.currentTarget.value, endDate })}')
+    expect(source).toContain('onChange={(event) => updateParams({ startDate, endDate: event.currentTarget.value })}')
+    expect(source).toContain('aria-sort={active')
+    expect(source).toContain('currentStrongSpirit')
+    expect(source).toContain("sortPowerTrendRows(powerRows, powerSort)")
+    expect(source).toContain("sortBonusTrendRows(bonusRows, bonusSort)")
+    expect(source).not.toContain('成员月度变化')
+  })
+})
