@@ -49,6 +49,8 @@ export function AvailableTrendDatePicker({
       : selectableMonths[0] || ''
   const displayedDays = listTrendCalendarDays(visibleMonth)
   const monthIndex = selectableMonths.indexOf(visibleMonth)
+  const hasPreviousMonth = monthIndex > 0
+  const hasNextMonth = monthIndex >= 0 && monthIndex < selectableMonths.length - 1
 
   useEffect(() => {
     if (open) setDisplayMonth(value.slice(0, 7))
@@ -95,25 +97,29 @@ export function AvailableTrendDatePicker({
       {open && visibleMonth && (
         <div className="guild-trend-calendar__popover" role="dialog" aria-label={`${label}月历`}>
           <div className="guild-trend-calendar__toolbar">
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="上一个有数据的月份"
-              disabled={monthIndex <= 0}
-              onClick={() => setDisplayMonth(selectableMonths[monthIndex - 1])}
-            >
-              <ChevronLeft size={16} aria-hidden="true" />
-            </button>
+            {hasPreviousMonth ? (
+              <button
+                type="button"
+                className="guild-trend-calendar__month-nav"
+                aria-label="上一个有数据的月份"
+                title="上一个有数据的月份"
+                onClick={() => setDisplayMonth(selectableMonths[monthIndex - 1])}
+              >
+                <ChevronLeft size={17} aria-hidden="true" />
+              </button>
+            ) : <span className="guild-trend-calendar__month-nav-spacer" aria-hidden="true" />}
             <strong>{formatTrendCalendarMonth(visibleMonth)}</strong>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="下一个有数据的月份"
-              disabled={monthIndex < 0 || monthIndex >= selectableMonths.length - 1}
-              onClick={() => setDisplayMonth(selectableMonths[monthIndex + 1])}
-            >
-              <ChevronRight size={16} aria-hidden="true" />
-            </button>
+            {hasNextMonth ? (
+              <button
+                type="button"
+                className="guild-trend-calendar__month-nav"
+                aria-label="下一个有数据的月份"
+                title="下一个有数据的月份"
+                onClick={() => setDisplayMonth(selectableMonths[monthIndex + 1])}
+              >
+                <ChevronRight size={17} aria-hidden="true" />
+              </button>
+            ) : <span className="guild-trend-calendar__month-nav-spacer" aria-hidden="true" />}
           </div>
           <div className="guild-trend-calendar__weekdays" aria-hidden="true">
             {WEEKDAYS.map((weekday) => <span key={weekday}>{weekday}</span>)}

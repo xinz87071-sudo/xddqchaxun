@@ -3316,6 +3316,36 @@ table.data tr.clickable {
   font-size: 0.9rem;
 }
 
+.guild-trend-calendar__month-nav,
+.guild-trend-calendar__month-nav-spacer {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+}
+
+.guild-trend-calendar__month-nav {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg-tertiary);
+  cursor: pointer;
+}
+
+.guild-trend-calendar__month-nav:hover,
+.guild-trend-calendar__month-nav:focus-visible {
+  background: color-mix(in srgb, var(--primary) 10%, var(--bg-s1));
+  color: var(--primary-hover);
+  outline: none;
+}
+
+.guild-trend-calendar__month-nav:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
 .guild-trend-calendar__weekdays,
 .guild-trend-calendar__days {
   display: grid;
