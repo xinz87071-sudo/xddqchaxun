@@ -9,6 +9,7 @@ import csv
 import datetime as dt
 import importlib.util
 import json
+import os
 import pathlib
 import shutil
 import sqlite3
@@ -21,14 +22,15 @@ from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-SECRETS_DIR = ROOT / "secrets"
+RUNTIME_ROOT = pathlib.Path(os.environ.get("XDDQ_RUNTIME_ROOT") or ROOT)
+SECRETS_DIR = RUNTIME_ROOT / "secrets"
 DEFAULT_ACCOUNTS = SECRETS_DIR / "cross_accounts.local.json"
-DEFAULT_INDEX = ROOT / "outputs" / "reference_union_index" / "reference_union_index_latest.json"
-DEFAULT_OUTPUT_DIR = ROOT / "outputs" / "full_union_pool"
-DEFAULT_POOL_CONFIG = ROOT / "config" / "full_union_account_pool.json"
-DEFAULT_HISTORY_DB = ROOT / "data" / "xddq_history.sqlite3"
-DEFAULT_MANAGEMENT_DB = ROOT / "data" / "site_auth.sqlite3"
-COLLECTION_JOBS_DIR = ROOT / "outputs" / "collection_jobs"
+DEFAULT_INDEX = RUNTIME_ROOT / "outputs" / "reference_union_index" / "reference_union_index_latest.json"
+DEFAULT_OUTPUT_DIR = RUNTIME_ROOT / "outputs" / "full_union_pool"
+DEFAULT_POOL_CONFIG = RUNTIME_ROOT / "config" / "full_union_account_pool.json"
+DEFAULT_HISTORY_DB = RUNTIME_ROOT / "data" / "xddq_history.sqlite3"
+DEFAULT_MANAGEMENT_DB = RUNTIME_ROOT / "data" / "site_auth.sqlite3"
+COLLECTION_JOBS_DIR = RUNTIME_ROOT / "outputs" / "collection_jobs"
 
 
 def load_module(name: str, path: pathlib.Path) -> Any:

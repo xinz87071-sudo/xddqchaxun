@@ -5,6 +5,7 @@ set -uo pipefail
 runtime_root="${XDDQ_RUNTIME_ROOT:-/srv/wendingtai/runtime}"
 scripts_root="${XDDQ_SCRIPTS_ROOT:-$runtime_root/scripts}"
 python_command="${XDDQ_PYTHON:-/usr/bin/python3}"
+export XDDQ_RUNTIME_ROOT="$runtime_root"
 lock_root="$runtime_root/locks"
 lock_file="${XDDQ_COLLECTION_LOCK_FILE:-$lock_root/daily-collection.lock}"
 

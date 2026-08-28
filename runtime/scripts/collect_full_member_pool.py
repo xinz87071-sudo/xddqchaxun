@@ -8,6 +8,7 @@ import asyncio
 import datetime as dt
 import gzip
 import json
+import os
 import pathlib
 import shutil
 import time
@@ -19,9 +20,10 @@ import collect_full_union_pool as pool
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-DEFAULT_OUTPUT_DIR = ROOT / "outputs" / "full_member_pool"
-DEFAULT_DB_PATH = ROOT / "data" / "xddq_history.sqlite3"
-JOBS_DIR = ROOT / "outputs" / "collection_jobs"
+RUNTIME_ROOT = pathlib.Path(os.environ.get("XDDQ_RUNTIME_ROOT") or ROOT)
+DEFAULT_OUTPUT_DIR = RUNTIME_ROOT / "outputs" / "full_member_pool"
+DEFAULT_DB_PATH = RUNTIME_ROOT / "data" / "xddq_history.sqlite3"
+JOBS_DIR = RUNTIME_ROOT / "outputs" / "collection_jobs"
 
 attrs = pool.load_module("full_member_pool_attrs", SCRIPT_DIR / "direct_member_attrs_ws.py")
 history_db = pool.load_module("full_member_pool_history", SCRIPT_DIR / "history_db.py")

@@ -44,12 +44,13 @@ describe('standalone production runtime', () => {
   })
 
   it('runs versioned Python scripts while retaining persistent runtime data', () => {
+    const runtimeRoot = 'XDDQ_RUNTIME_ROOT=/srv/wendingtai/runtime'
     const scriptsRoot = 'XDDQ_SCRIPTS_ROOT=/srv/wendingtai/current/runtime/scripts'
     expect(service).toContain(
-      `ExecStart=/usr/bin/env ${scriptsRoot} /usr/bin/node /srv/wendingtai/current/dist-server/index.mjs`,
+      `ExecStart=/usr/bin/env ${runtimeRoot} ${scriptsRoot} /usr/bin/node /srv/wendingtai/current/dist-server/index.mjs`,
     )
     expect(dailyCollectionService).toContain(
-      `ExecStart=/usr/bin/env ${scriptsRoot} /usr/bin/bash /srv/wendingtai/current/deploy/scripts/run_daily_collection.sh`,
+      `ExecStart=/usr/bin/env ${runtimeRoot} ${scriptsRoot} /usr/bin/bash /srv/wendingtai/current/deploy/scripts/run_daily_collection.sh`,
     )
     expect(service).toContain('ReadWritePaths=/srv/wendingtai/runtime')
     expect(dailyCollectionService).toContain('ReadWritePaths=/srv/wendingtai/runtime')

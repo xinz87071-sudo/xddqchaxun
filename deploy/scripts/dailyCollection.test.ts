@@ -7,6 +7,8 @@ const scriptsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
 const shellSource = fs.readFileSync(path.join(scriptsRoot, 'run_daily_collection.sh'), 'utf8')
 const serviceSource = fs.readFileSync(path.resolve(scriptsRoot, '../systemd/wendingtai-daily-collection.service'), 'utf8')
 const timerSource = fs.readFileSync(path.resolve(scriptsRoot, '../systemd/wendingtai-daily-collection.timer'), 'utf8')
+const unionCollectorSource = fs.readFileSync(path.resolve(scriptsRoot, '../../runtime/scripts/collect_full_union_pool.py'), 'utf8')
+const memberCollectorSource = fs.readFileSync(path.resolve(scriptsRoot, '../../runtime/scripts/collect_full_member_pool.py'), 'utf8')
 
 describe('daily collection deployment', () => {
   it('starts at 02:00 Beijing time and makes missed timer events persistent', () => {
@@ -22,6 +24,10 @@ describe('daily collection deployment', () => {
     expect(serviceSource).toContain('EnvironmentFile=/etc/wendingtai/wendingtai.env')
     expect(serviceSource).toContain('ReadWritePaths=/srv/wendingtai/runtime')
     expect(shellSource).toContain('runtime_root="${XDDQ_RUNTIME_ROOT:-/srv/wendingtai/runtime}"')
+    expect(shellSource).toContain('export XDDQ_RUNTIME_ROOT="$runtime_root"')
+    expect(serviceSource).toContain('XDDQ_RUNTIME_ROOT=/srv/wendingtai/runtime')
+    expect(unionCollectorSource).toContain('RUNTIME_ROOT = pathlib.Path(os.environ.get("XDDQ_RUNTIME_ROOT") or ROOT)')
+    expect(memberCollectorSource).toContain('RUNTIME_ROOT = pathlib.Path(os.environ.get("XDDQ_RUNTIME_ROOT") or ROOT)')
     expect(shellSource).toContain('XDDQ_FULL_UNION_POOL_SIZE 6 1 12')
     expect(shellSource).toContain('XDDQ_FULL_MEMBER_POOL_SIZE 12 1 24')
     expect(shellSource).toContain('XDDQ_FULL_MEMBER_ATTRIBUTE_WINDOW 3 1 4')
