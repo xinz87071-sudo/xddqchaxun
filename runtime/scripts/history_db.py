@@ -1586,6 +1586,7 @@ def query_union_monthly_trends(
                 'month': default_day.strftime('%Y-%m'),
                 'months': [],
                 'availableDates': [],
+                'bonusAvailableDates': [],
                 'startDate': default_day.replace(day=1).isoformat(),
                 'endDate': default_day.isoformat(),
                 'guildName': '',
@@ -1611,6 +1612,20 @@ def query_union_monthly_trends(
             [normalized_region_id, normalized_union_id, *active_members],
         ).fetchall()
         available_dates = [to_text(row['recorded_day']) for row in available_date_rows]
+        bonus_available_date_rows = conn.execute(
+            f'''
+            select distinct recorded_day
+            from member_daily_history
+            where region_id = ? and union_id = ?
+              and player_id in ({placeholders})
+              and recorded_day != ''
+              and nullif(trim(damage_buff), '') is not null
+              and nullif(trim(damage_reduction), '') is not null
+            order by recorded_day asc
+            ''',
+            [normalized_region_id, normalized_union_id, *active_members],
+        ).fetchall()
+        bonus_available_dates = [to_text(row['recorded_day']) for row in bonus_available_date_rows]
         if range_start is None or range_end is None:
             current_month = dt.date.today().strftime('%Y-%m')
             current_month_dates = [day for day in available_dates if day.startswith(current_month)]
@@ -1723,6 +1738,7 @@ def query_union_monthly_trends(
         'month': selected_month,
         'months': months,
         'availableDates': available_dates,
+        'bonusAvailableDates': bonus_available_dates,
         'startDate': selected_start_date,
         'endDate': selected_end_date,
         'guildName': to_text(active_rows[0]['union_name']) if active_rows else '',

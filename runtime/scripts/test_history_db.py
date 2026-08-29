@@ -312,6 +312,37 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(selected_range['power']['rows'][1]['name'], '乙')
             self.assertIsNone(selected_range['power']['rows'][1]['minPower'])
 
+    def test_query_union_monthly_trends_exposes_bonus_dates_only_when_both_bonus_fields_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_union_status (
+                       region_id, union_id, player_id, server_id, player_name, union_name,
+                       last_power, realm_id, position, rate, first_seen_at, last_seen_at, departed_at
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (408, '4081', 'p1', 1, '甲', '测试盟', '130', 101, '1', '4', '2026-08-01 00:00:00', '2026-08-31 00:00:00', None),
+                )
+                conn.executemany(
+                    '''insert into member_daily_history (
+                       player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                       player_name, union_name, fight_power, realm_id, position, rate,
+                       damage_buff, damage_reduction
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('p1', '2026-08-01', '2026-08-01 01:00:00', 408, '4081', 1, '甲', '测试盟', '100', 100, '1', '4', '110', None),
+                        ('p1', '2026-08-15', '2026-08-15 01:00:00', 408, '4081', 1, '甲', '测试盟', '120', 101, '1', '4', '120', '205'),
+                        ('p1', '2026-08-31', '2026-08-31 01:00:00', 408, '4081', 1, '甲', '测试盟', '130', 102, '1', '4', '125', '210'),
+                    ],
+                )
+                conn.commit()
+
+            result = query_union_monthly_trends(408, '4081', month='2026-08', db_path=db_path)
+
+        self.assertEqual(result['availableDates'], ['2026-08-01', '2026-08-15', '2026-08-31'])
+        self.assertEqual(result['bonusAvailableDates'], ['2026-08-15', '2026-08-31'])
+
     def test_query_member_power_history_fills_daily_null_attrs_from_same_day_legacy_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'

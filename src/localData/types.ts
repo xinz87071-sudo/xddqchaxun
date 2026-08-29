@@ -38,6 +38,7 @@ export interface OwnGuildTrendResponse {
   month: string
   months: string[]
   availableDates: string[]
+  bonusAvailableDates: string[]
   startDate: string
   endDate: string
   guildName: string

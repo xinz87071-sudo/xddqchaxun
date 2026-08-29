@@ -169,7 +169,7 @@ export function OwnGuildTrendPage() {
   const requestedEndDate = searchParams.get('endDate')
   const requestedStart = requestedStartDate || ''
   const requestedEnd = requestedEndDate || ''
-  const availableDates = trend?.availableDates || []
+  const availableDates = view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])
   const { startDate, endDate } = resolveTrendDateRange(
     availableDates,
     requestedStart,
@@ -211,8 +211,9 @@ export function OwnGuildTrendPage() {
       .then((next) => {
         if (cancelled) return
         setTrend(next)
+        const nextAvailableDates = view === 'bonus' ? (next.bonusAvailableDates || []) : (next.availableDates || [])
         const nextRange = resolveTrendDateRange(
-          next.availableDates,
+          nextAvailableDates,
           requestedStart,
           requestedEnd,
           next.startDate,
@@ -231,7 +232,7 @@ export function OwnGuildTrendPage() {
     return () => {
       cancelled = true
     }
-  }, [adminTargetRequested, endDate, hasSelectedRange, requestedEnd, requestedRegionId, requestedStart, requestedUnionId, startDate, updateParams])
+  }, [adminTargetRequested, endDate, hasSelectedRange, requestedEnd, requestedRegionId, requestedStart, requestedUnionId, startDate, updateParams, view])
 
   const powerRows = trend?.power.rows || []
   const bonusRows = trend?.bonus.rows || []
@@ -455,25 +456,21 @@ export function OwnGuildTrendPage() {
                   label="有提升成员"
                   tone="up"
                   value={`${formatNumber(trend.bonus.improvedCount)} / ${formatNumber(trend.memberCount)}`}
-                  detail={`有效样本 ${formatNumber(trend.bonus.sampleCount)} 人`}
                 />
                 <SummaryCard
                   label="全盟增伤提升"
                   tone="buff"
                   value={signedAttr(trend.bonus.damageBuffDeltaTotal)}
-                  detail="有效样本合计"
                 />
                 <SummaryCard
                   label="全盟减伤提升"
                   tone="reduction"
                   value={signedAttr(trend.bonus.damageReductionDeltaTotal)}
-                  detail="有效样本合计"
                 />
                 <SummaryCard
                   label="增减提升极值"
                   tone="neutral"
                   value={trend.bonus.highest?.name || '—'}
-                  detail={trend.bonus.highest ? `最高 ${signedAttr(trend.bonus.highest.bonusDelta)}${trend.bonus.lowest ? ` · 最低 ${trend.bonus.lowest.name} ${signedAttr(trend.bonus.lowest.bonusDelta)}` : ''}` : '属性采样不足'}
                 />
               </div>
               {bonusRows.length ? (

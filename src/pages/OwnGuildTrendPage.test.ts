@@ -14,6 +14,8 @@ describe('OwnGuildTrendPage controls', () => {
     expect(source).not.toContain('<select')
     expect(source).toContain('AvailableTrendDatePicker')
     expect(source).toContain('availableDates')
+    expect(source).toContain("view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])")
+    expect(source).toContain("view === 'bonus' ? (next.bonusAvailableDates || []) : (next.availableDates || [])")
     expect(source).toContain('resolveTrendDateRange')
     expect(source).toContain('startDate')
     expect(source).toContain('endDate')
@@ -30,5 +32,14 @@ describe('OwnGuildTrendPage controls', () => {
     expect(source).not.toContain('有效样本 ${formatNumber(trend.power.sampleCount)} 人')
     expect(source).not.toContain('全体有效月度样本合计')
     expect(source).not.toContain('成员月度变化')
+  })
+
+  it('keeps the bonus summary cards free of secondary detail text', () => {
+    const bonusSummary = source.slice(
+      source.indexOf('<section className="guild-trend-section" aria-labelledby="guild-trend-bonus-title">'),
+      source.indexOf('{bonusRows.length ?'),
+    )
+
+    expect(bonusSummary).not.toContain('detail=')
   })
 })
