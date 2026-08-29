@@ -46,6 +46,7 @@ export interface OwnGuildTrendResponse {
     sampleCount: number
     improvedCount: number
     totalDelta: string
+    overallDeltaPercent: number | null
     highest: { name: string; powerDelta: string | null; powerDeltaPercent: number | null } | null
     lowest: { name: string; powerDelta: string | null; powerDeltaPercent: number | null } | null
     rows: OwnGuildTrendPowerRow[]

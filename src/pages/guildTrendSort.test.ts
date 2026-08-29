@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { OwnGuildTrendBonusRow, OwnGuildTrendPowerRow } from '../localData/types'
 import {
   descendingTrendSort,
+  powerDeltaSortKey,
   sortBonusTrendRows,
   sortPowerTrendRows,
   toggleTrendSort,
@@ -99,6 +100,18 @@ describe('guild trend sorting', () => {
     const sorted = sortPowerTrendRows(powerRows, { key: 'maxPower', direction: 'asc' })
 
     expect(sorted.map((row) => row.name)).toEqual(['甲', '乙', '丙'])
+  })
+
+  it('uses the selected display priority for the battle-power improvement sort key', () => {
+    expect(powerDeltaSortKey('percent')).toBe('powerDeltaPercent')
+    expect(powerDeltaSortKey('power')).toBe('powerDelta')
+  })
+
+  it('sorts battle-power improvement by percent while keeping missing percentages last', () => {
+    expect(sortPowerTrendRows(powerRows, { key: 'powerDeltaPercent', direction: 'asc' }).map((row) => row.name))
+      .toEqual(['甲', '乙', '丙'])
+    expect(sortPowerTrendRows(powerRows, { key: 'powerDeltaPercent', direction: 'desc' }).map((row) => row.name))
+      .toEqual(['乙', '甲', '丙'])
   })
 
   it('keeps missing values after real values even in descending numeric sorts', () => {

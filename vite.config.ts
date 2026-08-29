@@ -1,5 +1,6 @@
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vite'
+import { configDefaults } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -51,6 +52,9 @@ export default defineConfig({
     ],
   },
   plugins: [react(), developmentApplicationPlugin()],
+  test: {
+    exclude: [...configDefaults.exclude, '**/.local-code-backups/**'],
+  },
   server: {
     host: '127.0.0.1',
     port: 5199,

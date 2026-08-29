@@ -261,6 +261,7 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(result['memberCount'], 2)
             self.assertEqual(result['power']['improvedCount'], 1)
             self.assertEqual(result['power']['totalDelta'], '50')
+            self.assertEqual(result['power']['overallDeltaPercent'], 16.7)
             self.assertEqual(result['power']['highest']['name'], '甲')
             self.assertEqual(result['power']['rows'][0], {
                 'name': '乙',

@@ -1693,6 +1693,17 @@ def query_union_monthly_trends(
 
     power_samples = [row for row in power_rows if row['powerDelta'] is not None]
     power_improved = [row for row in power_samples if int(to_text(row['powerDelta'])) > 0]
+    power_percent_samples: list[dict[str, Any]] = []
+    for row in power_samples:
+        min_power = optional_int(row['minPower'])
+        if min_power is not None and min_power > 0:
+            power_percent_samples.append(row)
+    overall_power_delta = sum(int(to_text(row['powerDelta'])) for row in power_percent_samples)
+    overall_power_base = sum(optional_int(row['minPower']) or 0 for row in power_percent_samples)
+    overall_power_delta_percent = (
+        (overall_power_delta * 1000 + overall_power_base // 2) // overall_power_base / 10
+        if overall_power_base > 0 else None
+    )
     bonus_samples = [row for row in bonus_rows if row['bonusDelta'] is not None]
     bonus_improved = [row for row in bonus_samples if int(row['bonusDelta']) > 0]
     power_rows.sort(key=lambda row: (optional_int(row['maxPower']) or -1, row['name']), reverse=True)
@@ -1720,6 +1731,7 @@ def query_union_monthly_trends(
             'sampleCount': len(power_samples),
             'improvedCount': len(power_improved),
             'totalDelta': str(sum(int(to_text(row['powerDelta'])) for row in power_samples)),
+            'overallDeltaPercent': overall_power_delta_percent,
             'highest': power_summary(max(power_improved, key=lambda row: int(to_text(row['powerDelta'])), default=None)),
             'lowest': power_summary(min(power_improved, key=lambda row: int(to_text(row['powerDelta'])), default=None)),
             'rows': power_rows,

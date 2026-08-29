@@ -3,11 +3,13 @@ import { comparePower } from '../utils/format'
 
 export type TrendView = 'power' | 'bonus'
 export type TrendSortDirection = 'asc' | 'desc' | null
+export type PowerTrendDisplayMode = 'percent' | 'power'
 
 export type PowerTrendSortKey =
   | 'maxPower'
   | 'minPower'
   | 'powerDelta'
+  | 'powerDeltaPercent'
   | 'maxLevel'
   | 'minLevel'
   | 'levelDelta'
@@ -29,6 +31,10 @@ export interface TrendSort<Key extends string> {
 }
 
 export const DEFAULT_TREND_SORT = { key: null, direction: null } as const
+
+export function powerDeltaSortKey(mode: PowerTrendDisplayMode): PowerTrendSortKey {
+  return mode === 'percent' ? 'powerDeltaPercent' : 'powerDelta'
+}
 
 export function toggleTrendSort<Key extends string>(
   current: TrendSort<Key>,
@@ -99,6 +105,8 @@ export function sortPowerTrendRows(
       case 'minPower':
       case 'powerDelta':
         return compareOptional(left[key], right[key], comparePower, direction)
+      case 'powerDeltaPercent':
+        return compareOptional(left[key], right[key], (a, b) => a - b, direction)
       default:
         return compareOptional(left[key], right[key], (a, b) => a - b, direction)
     }

@@ -3516,6 +3516,59 @@ table.data tr.clickable {
   justify-content: flex-end;
 }
 
+.guild-trend-power-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45rem;
+  min-width: max-content;
+}
+
+.guild-trend-power-mode {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.guild-trend-power-mode button {
+  min-height: 1.65rem;
+  padding: 0.2rem 0.42rem;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-s1);
+  color: var(--fg-tertiary);
+  font: inherit;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.guild-trend-power-mode button:last-child {
+  border-right: 0;
+}
+
+.guild-trend-power-mode button:hover,
+.guild-trend-power-mode button:focus-visible {
+  background: color-mix(in srgb, var(--primary) 10%, var(--bg-s1));
+  color: var(--primary-hover);
+  outline: none;
+}
+
+.guild-trend-power-mode button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.guild-trend-power-mode button.active {
+  background: var(--primary);
+  color: var(--bg);
+}
+
+.guild-trend-table table.data th.num .guild-trend-power-header__sort {
+  width: auto;
+}
+
 .guild-trend-table small {
   color: inherit;
   font-size: 0.72rem;

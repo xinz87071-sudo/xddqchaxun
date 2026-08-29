@@ -8,10 +8,12 @@ import { PowerText } from '../components/PowerText'
 import { formatAttrPercent, formatNumber, formatPower } from '../utils/format'
 import {
   DEFAULT_TREND_SORT,
+  powerDeltaSortKey,
   sortBonusTrendRows,
   sortPowerTrendRows,
   toggleTrendSort,
   type BonusTrendSortKey,
+  type PowerTrendDisplayMode,
   type PowerTrendSortKey,
   type TrendSort,
   type TrendSortDirection,
@@ -21,6 +23,7 @@ import {
   resolveTrendDateRange,
 } from './guildTrendDateRange'
 import { AvailableTrendDatePicker } from './AvailableTrendDatePicker'
+import { formatPowerTrendDelta, formatPowerTrendPercent } from './powerTrendDisplay'
 
 function readView(value: string | null): TrendView {
   return value === 'bonus' ? 'bonus' : 'power'
@@ -97,6 +100,57 @@ function TrendSortHeader({
   )
 }
 
+function PowerDeltaTrendHeader({
+  displayMode,
+  direction,
+  onDisplayModeChange,
+  onSort,
+}: {
+  displayMode: PowerTrendDisplayMode
+  direction: TrendSortDirection
+  onDisplayModeChange: (mode: PowerTrendDisplayMode) => void
+  onSort: () => void
+}) {
+  const active = direction != null
+  const directionLabel = direction === 'asc' ? '升序' : direction === 'desc' ? '降序' : '默认'
+  return (
+    <th
+      className={`num ${active ? 'sorted' : ''}`}
+      aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <div className="guild-trend-power-header">
+        <div className="guild-trend-power-mode" role="group" aria-label="战力提升显示优先级">
+          <button
+            type="button"
+            className={displayMode === 'percent' ? 'active' : ''}
+            aria-pressed={displayMode === 'percent'}
+            onClick={() => onDisplayModeChange('percent')}
+          >
+            百分比优先
+          </button>
+          <button
+            type="button"
+            className={displayMode === 'power' ? 'active' : ''}
+            aria-pressed={displayMode === 'power'}
+            onClick={() => onDisplayModeChange('power')}
+          >
+            战力优先
+          </button>
+        </div>
+        <button
+          type="button"
+          className="member-sort-button guild-trend-power-header__sort"
+          onClick={onSort}
+          aria-label={`按战力提升排序，当前${directionLabel}`}
+        >
+          <span>战力提升</span>
+          <span aria-hidden="true" className="member-sort-indicator">{direction === 'asc' ? '↑' : direction === 'desc' ? '↓' : '↕'}</span>
+        </button>
+      </div>
+    </th>
+  )
+}
+
 export function OwnGuildTrendPage() {
   const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -109,6 +163,7 @@ export function OwnGuildTrendPage() {
   const [error, setError] = useState<string | null>(null)
   const [openDatePicker, setOpenDatePicker] = useState<'start' | 'end' | null>(null)
   const [powerSort, setPowerSort] = useState<TrendSort<PowerTrendSortKey>>(DEFAULT_TREND_SORT)
+  const [powerDisplayMode, setPowerDisplayMode] = useState<PowerTrendDisplayMode>('percent')
   const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
   const requestedStartDate = searchParams.get('startDate')
   const requestedEndDate = searchParams.get('endDate')
@@ -219,6 +274,25 @@ export function OwnGuildTrendPage() {
     )
   }
 
+  function powerDeltaHeader() {
+    const key = powerDeltaSortKey(powerDisplayMode)
+    const direction = powerSort.key === key ? powerSort.direction : null
+    return (
+      <PowerDeltaTrendHeader
+        displayMode={powerDisplayMode}
+        direction={direction}
+        onDisplayModeChange={(nextMode) => {
+          setPowerDisplayMode(nextMode)
+          setPowerSort((current) => {
+            if (current.key !== 'powerDelta' && current.key !== 'powerDeltaPercent') return current
+            return { key: powerDeltaSortKey(nextMode), direction: current.direction }
+          })
+        }}
+        onSort={() => setPowerSort((current) => toggleTrendSort(current, key))}
+      />
+    )
+  }
+
   return (
     <main className="main-guild guild-trend-page">
       <Link to={backGuildPath} className="back-link guild-trend-back">
@@ -308,13 +382,12 @@ export function OwnGuildTrendPage() {
                   label="有提升成员"
                   tone="up"
                   value={`${formatNumber(trend.power.improvedCount)} / ${formatNumber(trend.memberCount)}`}
-                  detail={`有效样本 ${formatNumber(trend.power.sampleCount)} 人`}
                 />
                 <SummaryCard
                   label="总提升战力"
                   tone="up"
                   value={signedPower(trend.power.totalDelta)}
-                  detail="全体有效月度样本合计"
+                  detail={`妖盟整体提升 ${formatPowerTrendPercent(trend.power.overallDeltaPercent) || '—'}`}
                 />
                 <SummaryCard
                   label="提升最高"
@@ -338,30 +411,33 @@ export function OwnGuildTrendPage() {
                         <th>成员</th>
                         {powerHeader('maxPower', '最高战力', true)}
                         {powerHeader('minPower', '最低战力', true)}
-                        {powerHeader('powerDelta', '战力提升', true)}
+                        {powerDeltaHeader()}
                         {powerHeader('maxLevel', '最高等级', true)}
                         {powerHeader('minLevel', '最低等级', true)}
                         {powerHeader('levelDelta', '等级提升', true)}
                       </tr>
                     </thead>
                     <tbody>
-                      {sortedPowerRows.map((row, index) => (
-                        <tr key={`${row.name}-${index}`}>
-                          <td className="num muted">{index + 1}</td>
-                          <td><strong>{row.name || '未命名成员'}</strong></td>
-                          <td className="num"><PowerText value={row.maxPower} /></td>
-                          <td className="num muted"><PowerText value={row.minPower} /></td>
-                          <td className={`num ${row.powerDelta && row.powerDelta !== '0' ? 'guild-trend-positive' : ''}`}>
-                            {signedPower(row.powerDelta)}
-                            {row.powerDeltaPercent != null && <small> {`(${row.powerDeltaPercent}%)`}</small>}
-                          </td>
-                          <td className="num">{formatNumber(row.maxLevel)}</td>
-                          <td className="num muted">{formatNumber(row.minLevel)}</td>
-                          <td className={`num ${row.levelDelta && row.levelDelta > 0 ? 'guild-trend-positive' : ''}`}>
-                            {row.levelDelta == null ? '—' : `${row.levelDelta > 0 ? '+' : ''}${formatNumber(row.levelDelta)}`}
-                          </td>
-                        </tr>
-                      ))}
+                      {sortedPowerRows.map((row, index) => {
+                        const powerDelta = formatPowerTrendDelta(row.powerDelta, row.powerDeltaPercent, powerDisplayMode)
+                        return (
+                          <tr key={`${row.name}-${index}`}>
+                            <td className="num muted">{index + 1}</td>
+                            <td><strong>{row.name || '未命名成员'}</strong></td>
+                            <td className="num"><PowerText value={row.maxPower} /></td>
+                            <td className="num muted"><PowerText value={row.minPower} /></td>
+                            <td className={`num ${row.powerDelta && row.powerDelta !== '0' ? 'guild-trend-positive' : ''}`}>
+                              {powerDelta.primary}
+                              {powerDelta.secondary && <small> {powerDelta.secondary}</small>}
+                            </td>
+                            <td className="num">{formatNumber(row.maxLevel)}</td>
+                            <td className="num muted">{formatNumber(row.minLevel)}</td>
+                            <td className={`num ${row.levelDelta && row.levelDelta > 0 ? 'guild-trend-positive' : ''}`}>
+                              {row.levelDelta == null ? '—' : `${row.levelDelta > 0 ? '+' : ''}${formatNumber(row.levelDelta)}`}
+                            </td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
