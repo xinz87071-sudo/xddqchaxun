@@ -269,6 +269,12 @@ def init_db(conn: sqlite3.Connection) -> None:
     conn.execute(
         'create index if not exists idx_member_union_events on member_union_events(region_id, union_id, event_at, event_type)'
     )
+    conn.execute(
+        'create index if not exists idx_member_collection_recorded_at on member_union_collection_runs(recorded_at, region_id, union_id)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_latest_updated_at on member_latest_attributes(updated_at, player_id)'
+    )
     conn.commit()
 
 
@@ -441,12 +447,26 @@ def update_union_membership_status(
     }
 
 
-def import_full_member_rows(
+class _NoCloseConnection:
+    """Delegate SQLite operations while keeping a collector-owned connection open."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    def close(self) -> None:
+        return None
+
+
+def _import_full_member_rows(
     members: Iterable[dict[str, Any]],
     *,
     recorded_at: str,
     successful_unions: Iterable[dict[str, Any]] = (),
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    prefer_latest_union_names: bool = True,
 ) -> dict[str, Any]:
     """Upsert daily power/realm and latest-only six-dimensional attributes."""
     normalized_at = normalize_recorded_at(recorded_at)
@@ -456,24 +476,26 @@ def import_full_member_rows(
     attr_failures = 0
     normalized_members: list[dict[str, Any]] = []
     with closing(connect_db(db_path)) as conn:
-        latest_union_names = {
-            (to_int(row['region_id'], 0) or 0, to_text(row['union_id'])): to_text(row['union_name'])
-            for row in conn.execute(
-                '''
-                select region_id, union_id, union_name
-                from (
-                  select region_id, union_id, union_name,
-                         row_number() over (
-                           partition by region_id, union_id
-                           order by recorded_at desc
-                         ) as name_rank
-                  from union_power_history
-                  where union_name is not null and union_name != ''
-                )
-                where name_rank = 1
-                '''
-            ).fetchall()
-        }
+        latest_union_names = {}
+        if prefer_latest_union_names:
+            latest_union_names = {
+                (to_int(row['region_id'], 0) or 0, to_text(row['union_id'])): to_text(row['union_name'])
+                for row in conn.execute(
+                    '''
+                    select region_id, union_id, union_name
+                    from (
+                      select region_id, union_id, union_name,
+                             row_number() over (
+                               partition by region_id, union_id
+                               order by recorded_at desc
+                             ) as name_rank
+                      from union_power_history
+                      where union_name is not null and union_name != ''
+                    )
+                    where name_rank = 1
+                    '''
+                ).fetchall()
+            }
         for member in members:
             player_id = to_text(member.get('player_id') or member.get('playerId')).strip()
             if not player_id:
@@ -622,6 +644,39 @@ def import_full_member_rows(
         'attributeFailures': attr_failures,
         **membership_result,
     }
+
+
+def import_full_member_rows(
+    members: Iterable[dict[str, Any]],
+    *,
+    recorded_at: str,
+    successful_unions: Iterable[dict[str, Any]] = (),
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    prefer_latest_union_names: bool = True,
+    connection: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    if connection is None:
+        return _import_full_member_rows(
+            members,
+            recorded_at=recorded_at,
+            successful_unions=successful_unions,
+            db_path=db_path,
+            prefer_latest_union_names=prefer_latest_union_names,
+        )
+
+    original_connect_db = connect_db
+    proxy = _NoCloseConnection(connection)
+    globals()["connect_db"] = lambda _path=DEFAULT_DB_PATH: proxy
+    try:
+        return _import_full_member_rows(
+            members,
+            recorded_at=recorded_at,
+            successful_unions=successful_unions,
+            db_path=db_path,
+            prefer_latest_union_names=prefer_latest_union_names,
+        )
+    finally:
+        globals()["connect_db"] = original_connect_db
 
 
 def import_full_member_pool_artifact(
@@ -806,10 +861,14 @@ def query_union_member_changes(
     }
 
 
-def connect_db(db_path: pathlib.Path | str = DEFAULT_DB_PATH) -> sqlite3.Connection:
+def connect_db(
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    *,
+    check_same_thread: bool = True,
+) -> sqlite3.Connection:
     path = pathlib.Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     init_db(conn)
     return conn

@@ -5,6 +5,7 @@ import {
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
   serverIdFromUnionId,
+  mergeRegistrationUnionSources,
 } from './registrationDiscovery.ts'
 
 describe('registration discovery', () => {
@@ -41,5 +42,38 @@ describe('registration discovery', () => {
       new Date('2026-08-02T01:00:00.000Z'),
       new Date('2026-08-02T15:00:00.000Z'),
     )).toBe(false)
+  })
+
+  it('falls back to the full-union result when the reference catalog is empty', () => {
+    const rows = mergeRegistrationUnionSources([], [{
+      union_id: 'manual-1',
+      region_id: 1095,
+      alliance_name: '手动发现',
+    }], [{
+      union_id: '31151949706',
+      server_id: 311519,
+      source_region_id: 1095,
+      source_region_label: '太清山5-太清山20',
+      source_alliance_name: '甜心',
+      source_total_power: '100',
+      member_count: 62,
+    }])
+
+    expect(rows.map((row) => row.union_id)).toEqual(['manual-1', '31151949706'])
+    expect(rows[1]).toMatchObject({
+      region_id: 1095,
+      region_label: '太清山5-太清山20',
+      alliance_name: '甜心',
+      total_power: '100',
+    })
+  })
+
+  it('does not let a full-union fallback override a non-empty reference catalog', () => {
+    const rows = mergeRegistrationUnionSources([{ union_id: 'reference-1', region_id: 1 }], [], [{
+      union_id: 'full-1',
+      source_region_id: 2,
+    }])
+
+    expect(rows.map((row) => row.union_id)).toEqual(['reference-1'])
   })
 })

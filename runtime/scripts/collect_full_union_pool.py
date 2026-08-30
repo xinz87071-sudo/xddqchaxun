@@ -17,7 +17,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -115,6 +115,7 @@ class Candidate:
 class Session:
     candidate: Candidate
     websocket: Any
+    session_source: str = "existing"
 
 
 def candidate_from_login_path(
@@ -165,7 +166,9 @@ def load_candidates(accounts_path: pathlib.Path) -> list[Candidate]:
 
 
 def apply_pool_order(
-    candidates: list[Candidate], pool_config_path: pathlib.Path
+    candidates: list[Candidate],
+    pool_config_path: pathlib.Path,
+    requested_pool_size: int | None = None,
 ) -> tuple[list[Candidate], int | None]:
     if not pool_config_path.is_file():
         return candidates, None
@@ -185,6 +188,9 @@ def apply_pool_order(
                 -item.modified_at,
             )
         )
+        requested_size = to_int(requested_pool_size)
+        if requested_size > 0:
+            return candidates, requested_size
         configured_size = to_int(config.get("poolSize")) or len(account_ids)
         return candidates, configured_size or None
     except Exception as exc:
@@ -235,6 +241,59 @@ def load_union_rows(
     unions = artifact.get("unions") if isinstance(artifact, dict) else None
     if not isinstance(unions, list):
         raise RuntimeError("union index does not contain a unions array")
+    if not unions:
+        fallback_path = (
+            index_path.parent.parent
+            / "full_union_pool"
+            / "full_union_data_latest.json"
+        )
+        if fallback_path.is_file():
+            fallback_artifact = read_json(fallback_path)
+            fallback_results = (
+                fallback_artifact.get("results")
+                if isinstance(fallback_artifact, dict)
+                else None
+            )
+            if isinstance(fallback_results, list):
+                unions = []
+                for item in fallback_results:
+                    if not isinstance(item, dict) or not to_int(item.get("union_id")):
+                        continue
+
+                    def first_value(*keys: str) -> Any:
+                        for key in keys:
+                            value = item.get(key)
+                            if value not in (None, ""):
+                                return value
+                        return ""
+
+                    unions.append(
+                        {
+                            **item,
+                            "union_id": item.get("union_id"),
+                            "server_id": first_value("server_id")
+                            or server_id_from_union_id(item.get("union_id")),
+                            "alliance_id": first_value(
+                                "source_alliance_id", "alliance_id"
+                            ),
+                            "alliance_name": first_value(
+                                "source_alliance_name", "alliance_name"
+                            ),
+                            "total_power": first_value(
+                                "source_total_power",
+                                "total_power_raw",
+                                "total_power",
+                            ),
+                            "region_id": first_value(
+                                "source_region_id", "region_id"
+                            ),
+                            "region_label": first_value(
+                                "source_region_label", "region_label"
+                            ),
+                            "member_count": first_value("member_count"),
+                            "parent_alliance": first_value("parent_alliance"),
+                        }
+                    )
     rows: list[dict[str, Any]] = []
     seen: set[int] = set()
     excluded = load_excluded_union_ids(management_db)
@@ -328,15 +387,53 @@ async def open_session(candidate: Candidate, timeout: float) -> Session:
 
 
 class RefreshCoordinator:
-    def __init__(self, enabled: bool, timeout: float) -> None:
+    def __init__(
+        self,
+        enabled: bool,
+        timeout: float,
+        max_attempts: int = 2,
+    ) -> None:
         self.enabled = enabled
         self.timeout = timeout
+        self.max_attempts = max(0, int(max_attempts))
+        self.attempts: dict[str, int] = {}
+        self.terminal: dict[str, str] = {}
         self.lock = asyncio.Lock()
+
+    def can_refresh(self, candidate: Candidate) -> tuple[bool, str]:
+        account_id = candidate.account_id
+        if account_id in self.terminal:
+            return False, self.terminal[account_id]
+        attempts = self.attempts.get(account_id, 0)
+        if attempts >= self.max_attempts:
+            return False, "refresh attempt budget exhausted"
+        return True, ""
+
+    @staticmethod
+    def _is_terminal_error(message: str) -> bool:
+        text = str(message or "").lower()
+        return any(
+            marker in text
+            for marker in (
+                "防刷",
+                "anti_abuse",
+                "账号或密码错误",
+                "密码错误",
+                "credential",
+            )
+        )
 
     async def refresh(self, candidate: Candidate) -> tuple[Session | None, str]:
         if not self.enabled:
             return None, "automatic login JSON refresh is disabled"
+        allowed, reason = self.can_refresh(candidate)
+        if not allowed:
+            return None, reason
         async with self.lock:
+            allowed, reason = self.can_refresh(candidate)
+            if not allowed:
+                return None, reason
+            self.attempts[candidate.account_id] = self.attempts.get(candidate.account_id, 0) + 1
             print(
                 f"[refresh] account={candidate.account_id} refreshing login JSON serially",
                 flush=True,
@@ -349,9 +446,15 @@ class RefreshCoordinator:
                     job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
                 )
             except Exception as exc:
-                return None, f"{type(exc).__name__}: {exc}"
+                message = f"{type(exc).__name__}: {exc}"
+                if self._is_terminal_error(message):
+                    self.terminal[candidate.account_id] = message
+                return None, message
             if not result.get("ok"):
-                return None, str(result.get("error") or "login JSON refresh failed")
+                message = str(result.get("error") or "login JSON refresh failed")
+                if self._is_terminal_error(message):
+                    self.terminal[candidate.account_id] = message
+                return None, message
             login_path = pathlib.Path(str(result.get("loginMaterialPath") or ""))
             if not login_path.is_absolute():
                 login_path = ROOT / login_path
@@ -362,8 +465,12 @@ class RefreshCoordinator:
                     login_path,
                 )
                 session = await open_session(refreshed, self.timeout)
+                session.session_source = "refreshed"
             except Exception as exc:
-                return None, f"refreshed JSON validation failed: {type(exc).__name__}: {exc}"
+                message = f"refreshed JSON validation failed: {type(exc).__name__}: {exc}"
+                if self._is_terminal_error(message):
+                    self.terminal[candidate.account_id] = message
+                return None, message
             print(
                 f"[refresh] account={candidate.account_id} login JSON refreshed",
                 flush=True,
@@ -377,9 +484,27 @@ async def select_pool(
     validation_concurrency: int,
     timeout: float,
     refresh_coordinator: RefreshCoordinator,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[Session], list[dict[str, str]]]:
     selected: list[Session] = []
     rejected: list[dict[str, str]] = []
+    progress = {
+        "target": pool_size,
+        "checked": 0,
+        "accepted": 0,
+        "refreshAttempted": 0,
+        "rejected": 0,
+        "lastAccountId": "",
+        "lastResult": "",
+    }
+
+    def report(candidate: Candidate, result: str, *, count_checked: bool = True) -> None:
+        if count_checked:
+            progress["checked"] += 1
+        progress["lastAccountId"] = candidate.account_id
+        progress["lastResult"] = result
+        if on_progress is not None:
+            on_progress(dict(progress))
     semaphore = asyncio.Semaphore(max(1, validation_concurrency))
 
     async def validate(candidate: Candidate) -> tuple[Candidate, Session | None, str]:
@@ -397,13 +522,17 @@ async def select_pool(
         for candidate, session, error in results:
             if session is not None and len(selected) < pool_size:
                 selected.append(session)
+                progress["accepted"] += 1
+                report(candidate, "accepted")
                 print(
                     f"[pool] accepted account={candidate.account_id} "
                     f"region={candidate.region_id} ({len(selected)}/{pool_size})"
                 )
             elif session is not None:
+                report(candidate, "validated_but_pool_full")
                 await session.websocket.close()
             else:
+                report(candidate, "validation_failed")
                 print(f"[pool] rejected account={candidate.account_id}: {error}")
                 refresh_queue.append((candidate, error))
         for candidate, validation_error in refresh_queue:
@@ -411,10 +540,18 @@ async def select_pool(
                 rejected.append(
                     {"account_id": candidate.account_id, "error": validation_error}
                 )
+                progress["rejected"] += 1
+                if on_progress is not None:
+                    on_progress(dict(progress))
                 continue
+            progress["refreshAttempted"] += 1
+            if on_progress is not None:
+                on_progress({**progress, "lastAccountId": candidate.account_id, "lastResult": "refreshing"})
             refreshed_session, refresh_error = await refresh_coordinator.refresh(candidate)
             if refreshed_session is not None:
                 selected.append(refreshed_session)
+                progress["accepted"] += 1
+                report(candidate, "accepted_refreshed", count_checked=False)
                 print(
                     f"[pool] accepted refreshed account={candidate.account_id} "
                     f"region={candidate.region_id} ({len(selected)}/{pool_size})"
@@ -426,6 +563,8 @@ async def select_pool(
                         "error": f"{validation_error}; refresh={refresh_error}",
                     }
                 )
+                progress["rejected"] += 1
+                report(candidate, "refresh_failed", count_checked=False)
                 print(
                     f"[refresh] account={candidate.account_id} failed: {refresh_error}",
                     flush=True,
@@ -837,12 +976,48 @@ async def run(args: argparse.Namespace) -> int:
 
     candidates = load_candidates(pathlib.Path(args.accounts_json))
     pool_config_path = pathlib.Path(args.pool_config)
-    candidates, configured_pool_size = apply_pool_order(candidates, pool_config_path)
+    candidates, configured_pool_size = apply_pool_order(
+        candidates,
+        pool_config_path,
+        requested_pool_size=args.pool_size,
+    )
     if not candidates:
         raise RuntimeError("no login material candidates")
     print(f"[init] accountCandidates={len(candidates)}")
 
-    refresh_coordinator = RefreshCoordinator(args.auto_refresh, args.refresh_timeout)
+    validation_progress: dict[str, Any] = {}
+
+    def on_validation_progress(snapshot: dict[str, Any]) -> None:
+        validation_progress.clear()
+        validation_progress.update(snapshot)
+        write_job(
+            args.job_id,
+            {
+                "id": args.job_id,
+                "type": "full-union-update",
+                "mode": mode,
+                "status": "running",
+                "createdAt": started_at,
+                "finishedAt": None,
+                "message": (
+                    f"正在验证账号池：已检查 {snapshot['checked']}/{len(candidates)}，"
+                    f"已接受 {snapshot['accepted']}/{min(args.pool_size, len(candidates))}"
+                ),
+                "total": len(rows),
+                "completed": 0,
+                "success": 0,
+                "unavailable": 0,
+                "failed": 0,
+                "stale": 0,
+                "validation": dict(snapshot),
+            },
+        )
+
+    refresh_coordinator = RefreshCoordinator(
+        args.auto_refresh,
+        args.refresh_timeout,
+        max_attempts=args.max_refresh_attempts,
+    )
 
     sessions, rejected = await select_pool(
         candidates,
@@ -850,6 +1025,7 @@ async def run(args: argparse.Namespace) -> int:
         args.validation_concurrency,
         args.login_timeout,
         refresh_coordinator,
+        on_validation_progress,
     )
     if not sessions:
         raise RuntimeError("no account session passed WebSocket login")
@@ -1048,6 +1224,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--resume-json", default="")
     parser.add_argument("--refresh-timeout", type=float, default=20)
+    parser.add_argument("--max-refresh-attempts", type=int, default=2)
     parser.add_argument("--auto-refresh", action="store_true", default=True)
     parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
     parser.add_argument("--job-id", default="")

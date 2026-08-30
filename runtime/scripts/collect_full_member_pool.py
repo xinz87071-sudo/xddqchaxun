@@ -12,6 +12,7 @@ import os
 import pathlib
 import shutil
 import time
+from datetime import timedelta
 from contextlib import closing
 from typing import Any
 
@@ -82,11 +83,100 @@ def write_gzip_json(path: pathlib.Path, value: Any) -> None:
         json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
 
 
+class HistoryWriter:
+    """Keep one SQLite connection open while preserving per-union commits."""
+
+    def __init__(self, db_path: pathlib.Path) -> None:
+        self.db_path = db_path
+        self.connection = history_db.connect_db(db_path, check_same_thread=False)
+
+    def persist(
+        self,
+        members: list[dict[str, Any]],
+        *,
+        recorded_at: str,
+        update_membership: bool,
+    ) -> dict[str, Any]:
+        return persist_completed_union(
+            members,
+            recorded_at=recorded_at,
+            db_path=self.db_path,
+            update_membership=update_membership,
+            connection=self.connection,
+        )
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+class MemberArtifactSpool:
+    """Append deduplicated members to disk so normal runs stay memory-bounded."""
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = path.open("w", encoding="utf-8")
+        self.seen: set[tuple[int, str, str]] = set()
+        self.count = 0
+
+    def extend(self, members: list[dict[str, Any]]) -> None:
+        for member in members:
+            key = member_key(member)
+            if key in self.seen:
+                continue
+            self.seen.add(key)
+            self.handle.write(json.dumps(member, ensure_ascii=False, separators=(",", ":")))
+            self.handle.write("\n")
+            self.count += 1
+        self.handle.flush()
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __iter__(self):
+        if not self.handle.closed:
+            self.handle.flush()
+        with self.path.open("r", encoding="utf-8") as stream:
+            for line in stream:
+                if line.strip():
+                    yield json.loads(line)
+
+    def finalize(self, metadata: dict[str, Any], output_path: pathlib.Path) -> None:
+        self.handle.flush()
+        self.handle.close()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(output_path, "wt", encoding="utf-8", compresslevel=6) as stream:
+            stream.write("{")
+            first = True
+            for key, value in metadata.items():
+                if not first:
+                    stream.write(",")
+                json.dump(key, stream, ensure_ascii=False)
+                stream.write(":")
+                json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
+                first = False
+            if not first:
+                stream.write(",")
+            stream.write('"members":[')
+            first_member = True
+            for member in self:
+                if not first_member:
+                    stream.write(",")
+                json.dump(member, stream, ensure_ascii=False, separators=(",", ":"))
+                first_member = False
+            stream.write("]}")
+        self.path.unlink(missing_ok=True)
+
+
 def load_pending_today_plan(
     sources: list[dict[str, Any]],
     db_path: pathlib.Path,
     today: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    day_start = f"{today} 00:00:00"
+    day_end = (
+        dt.datetime.strptime(today, "%Y-%m-%d") + timedelta(days=1)
+    ).strftime("%Y-%m-%d 00:00:00")
     source_keys = {
         (pool.to_int(source.get("region_id")), str(source.get("union_id") or ""))
         for source in sources
@@ -98,9 +188,9 @@ def load_pending_today_plan(
                 """
                 select distinct region_id, union_id
                 from member_union_collection_runs
-                where substr(recorded_at, 1, 10) = ?
+                where recorded_at >= ? and recorded_at < ?
                 """,
-                (today,),
+                (day_start, day_end),
             ).fetchall()
         }
         attribute_rows = conn.execute(
@@ -112,15 +202,15 @@ def load_pending_today_plan(
             left join member_latest_attributes as attrs
               on attrs.player_id = status.player_id
             where status.departed_at is null
-              and (attrs.updated_at is null or substr(attrs.updated_at, 1, 10) <> ?)
+              and (attrs.updated_at is null or attrs.updated_at < ? or attrs.updated_at >= ?)
               and exists (
                 select 1 from member_union_collection_runs as runs
                 where runs.region_id = status.region_id
                   and runs.union_id = status.union_id
-                  and substr(runs.recorded_at, 1, 10) = ?
+                   and runs.recorded_at >= ? and runs.recorded_at < ?
               )
             """,
-            (today, today),
+            (day_start, day_end, day_start, day_end),
         ).fetchall()
 
     pending_sources = [
@@ -225,6 +315,14 @@ def rating_probe_candidates(candidates: list[Any], limit_unions: int) -> list[An
     return candidates[:rating_probe_pool_size(limit_unions)]
 
 
+def normalized_attribute_window(value: Any) -> int:
+    try:
+        requested = int(value)
+    except (TypeError, ValueError):
+        requested = 3
+    return max(1, min(4, requested))
+
+
 def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any] | None:
     player = raw.get("playerData") or {}
     player_id = pool.to_int(player.get("playerId"))
@@ -249,6 +347,11 @@ def normalize_member(source: dict[str, Any], raw: dict[str, Any]) -> dict[str, A
         "attrs_ok": False,
         "attr_error": "not queried",
     }
+
+
+def annotate_query_account(members: list[dict[str, Any]], session: pool.Session) -> None:
+    for member in members:
+        member["queryAccountId"] = session.candidate.account_id
 
 
 async def query_union_members(
@@ -278,6 +381,7 @@ async def query_union_members(
         for raw in decoded.get("memberList") or []
         if (member := normalize_member(source, raw)) is not None
     ]
+    annotate_query_account(members, session)
     return members, "" if members else "union detail returned no members"
 
 
@@ -315,7 +419,55 @@ class CollectionProgress:
         self.member_done = 0
         self.attr_success = 0
         self.attr_failed = 0
+        self.persisted_unions = 0
+        self.persisted_members = 0
+        self.database = {
+            "ok": True,
+            "recordedAt": "",
+            "recordedDay": started_at[:10],
+            "dailyRows": 0,
+            "latestAttributeRows": 0,
+            "attributeFailures": 0,
+            "membershipUnions": 0,
+            "joinedEvents": 0,
+            "departedEvents": 0,
+        }
+        self.accounts: list[dict[str, Any]] = []
+        self.accounts_by_id: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
+
+    def configure_accounts(
+        self,
+        sessions: list[pool.Session],
+        assignments: list[list[dict[str, Any]]],
+        extra_assigned_unions: list[int] | None = None,
+    ) -> None:
+        self.accounts = []
+        self.accounts_by_id = {}
+        for index, (session, assigned) in enumerate(zip(sessions, assignments)):
+            account_id = session.candidate.account_id
+            item = {
+                "slot": index + 1,
+                "accountId": account_id,
+                "regionId": session.candidate.region_id,
+                "sessionSource": getattr(session, "session_source", "existing"),
+                "assignedUnionCount": len(assigned) + (
+                    extra_assigned_unions[index] if extra_assigned_unions else 0
+                ),
+                "completedUnionCount": 0,
+                "successfulUnionCount": 0,
+                "failedUnionCount": 0,
+                "persistedUnionCount": 0,
+                "persistedMemberCount": 0,
+            }
+            self.accounts.append(item)
+            self.accounts_by_id[account_id] = item
+
+    def _account(self, session: pool.Session) -> dict[str, Any] | None:
+        account = self.accounts_by_id.get(session.candidate.account_id)
+        if account and getattr(session, "session_source", "existing") == "refreshed":
+            account["sessionSource"] = "refreshed"
+        return account
 
     def payload(self, phase: str, message: str, status: str = "running") -> dict[str, Any]:
         return {
@@ -335,27 +487,137 @@ class CollectionProgress:
             "memberCompleted": self.member_done,
             "attributeSuccess": self.attr_success,
             "attributeFailed": self.attr_failed,
+            "poolSize": len(self.accounts),
+            "participatingAccountCount": len(self.accounts),
+            "participatingAccounts": [dict(item) for item in self.accounts],
+            "persistedUnionCount": self.persisted_unions,
+            "persistedMemberCount": self.persisted_members,
         }
 
-    async def union(self, success: bool) -> None:
+    def database_summary(self) -> dict[str, Any]:
+        return dict(self.database)
+
+    async def discovered_members(self, count: int) -> None:
+        async with self.lock:
+            self.member_total += count
+
+    async def union(self, session: pool.Session, success: bool) -> None:
         async with self.lock:
             self.union_done += 1
             self.union_success += int(success)
             self.union_failed += int(not success)
+            account = self._account(session)
+            if account:
+                account["completedUnionCount"] += 1
+                account["successfulUnionCount"] += int(success)
+                account["failedUnionCount"] += int(not success)
             if self.union_done % self.union_report == 0 or self.union_done == self.union_total:
                 message = f"成员清单 {self.union_done}/{self.union_total} 个妖盟"
                 print(f"[progress] {message}", flush=True)
                 write_job(self.job_id, self.payload("members", message))
 
-    async def member(self, success: bool) -> None:
+    async def member(self, session: pool.Session, success: bool) -> None:
         async with self.lock:
             self.member_done += 1
             self.attr_success += int(success)
             self.attr_failed += int(not success)
+            self._account(session)
             if self.member_done % self.member_report == 0 or self.member_done == self.member_total:
                 message = f"六维属性 {self.member_done}/{self.member_total} 名成员"
                 print(f"[progress] {message}", flush=True)
                 write_job(self.job_id, self.payload("attributes", message))
+
+    async def persisted(
+        self,
+        session: pool.Session,
+        result: dict[str, Any],
+        *,
+        count_completed_union: bool = False,
+    ) -> None:
+        async with self.lock:
+            persisted_unions = pool.to_int(result.get("persistedUnionCount"))
+            persisted_members = pool.to_int(result.get("persistedMemberCount"))
+            self.persisted_unions += persisted_unions
+            self.persisted_members += persisted_members
+            account = self._account(session)
+            if account:
+                account["persistedUnionCount"] += persisted_unions
+                account["persistedMemberCount"] += persisted_members
+                if count_completed_union:
+                    account["completedUnionCount"] += persisted_unions
+                    account["successfulUnionCount"] += persisted_unions
+            for key in (
+                "dailyRows", "latestAttributeRows", "attributeFailures",
+                "membershipUnions", "joinedEvents", "departedEvents",
+            ):
+                self.database[key] += pool.to_int(result.get(key))
+            self.database["recordedAt"] = str(result.get("recordedAt") or self.database["recordedAt"])
+            message = (
+                f"已入库 {self.persisted_unions} 个妖盟、"
+                f"{self.persisted_members} 名成员"
+            )
+            print(f"[progress] {message}", flush=True)
+            write_job(self.job_id, self.payload("attributes", message))
+
+
+def completed_union_keys(members: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {"region_id": region_id, "union_id": union_id}
+        for region_id, union_id in sorted({
+            (pool.to_int(member.get("region_id")), str(member.get("union_id") or ""))
+            for member in members
+            if pool.to_int(member.get("region_id")) and str(member.get("union_id") or "")
+        })
+    ]
+
+
+def persist_completed_union(
+    members: list[dict[str, Any]],
+    *,
+    recorded_at: str,
+    db_path: pathlib.Path,
+    update_membership: bool = True,
+    connection: Any | None = None,
+) -> dict[str, Any]:
+    completed_unions = completed_union_keys(members)
+    successful_unions = completed_unions if update_membership else []
+    result = history_db.import_full_member_rows(
+        members,
+        recorded_at=recorded_at,
+        successful_unions=successful_unions,
+        db_path=db_path,
+        prefer_latest_union_names=False,
+        connection=connection,
+    )
+    return {
+        **result,
+        "persistedUnionCount": len(completed_unions),
+        "persistedMemberCount": pool.to_int(result.get("dailyRows")),
+    }
+
+
+async def collect_union_members(
+    current: pool.Session,
+    source: dict[str, Any],
+    timeout: float,
+    coordinator: pool.RefreshCoordinator,
+    collection_day: str,
+) -> tuple[list[dict[str, Any]], str, pool.Session]:
+    assert_collection_day(collection_day)
+    members: list[dict[str, Any]] = []
+    error = ""
+    for attempt in range(2):
+        try:
+            members, error = await query_union_members(current, source, timeout)
+            if members or error.startswith("union detail ret="):
+                break
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        if attempt == 0:
+            replacement = await reconnect_session(current, timeout, coordinator)
+            if replacement is not None:
+                current = replacement
+    return members, error, current
 
 
 async def collect_union_shard(
@@ -371,21 +633,10 @@ async def collect_union_shard(
 ) -> None:
     current = sessions[worker_index]
     for source in shard:
-        assert_collection_day(collection_day)
-        members: list[dict[str, Any]] = []
-        error = ""
-        for attempt in range(2):
-            try:
-                members, error = await query_union_members(current, source, timeout)
-                if members or error.startswith("union detail ret="):
-                    break
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
-            if attempt == 0:
-                replacement = await reconnect_session(current, timeout, coordinator)
-                if replacement is not None:
-                    current = replacement
-                    sessions[worker_index] = replacement
+        members, error, current = await collect_union_members(
+            current, source, timeout, coordinator, collection_day,
+        )
+        sessions[worker_index] = current
         if members:
             members_out.extend(members)
         else:
@@ -394,7 +645,7 @@ async def collect_union_shard(
                 "region_id": source.get("region_id"),
                 "error": error or "member list failed",
             })
-        await progress.union(bool(members))
+        await progress.union(current, bool(members))
     sessions[worker_index] = current
 
 
@@ -553,10 +804,150 @@ async def collect_attribute_shard(
                     coordinator,
                 )
                 sessions[worker_index] = current
-            await progress.member(success)
+            await progress.member(current, success)
         if batch_sleep > 0:
             await asyncio.sleep(batch_sleep)
     sessions[worker_index] = current
+
+
+async def persist_members(
+    members: list[dict[str, Any]],
+    *,
+    recorded_at: str,
+    db_path: pathlib.Path,
+    db_write_lock: asyncio.Lock,
+    update_membership: bool,
+    history_writer: HistoryWriter | None = None,
+) -> dict[str, Any]:
+    async with db_write_lock:
+        return await asyncio.to_thread(
+            (history_writer.persist if history_writer is not None else persist_completed_union),
+            members,
+            recorded_at=recorded_at,
+            **({"update_membership": update_membership} if history_writer is not None else {
+                "db_path": db_path,
+                "update_membership": update_membership,
+            }),
+        )
+
+
+def group_members_by_union(members: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    grouped: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for member in members:
+        region_id = pool.to_int(member.get("region_id"))
+        union_id = str(member.get("union_id") or "")
+        if not region_id or not union_id:
+            continue
+        grouped.setdefault((region_id, union_id), []).append(member)
+    return [grouped[key] for key in sorted(grouped)]
+
+
+async def collect_and_persist_union_shard(
+    worker_index: int,
+    sessions: list[pool.Session],
+    shard: list[dict[str, Any]],
+    progress: CollectionProgress,
+    *,
+    union_timeout: float,
+    attribute_timeout: float,
+    batch_size: int,
+    batch_sleep: float,
+    retry_sleep: float,
+    coordinator: pool.RefreshCoordinator,
+    db_path: pathlib.Path,
+    db_write_lock: asyncio.Lock,
+    history_writer: HistoryWriter,
+    members_out: list[dict[str, Any]],
+    failures_out: list[dict[str, Any]],
+    collection_day: str,
+) -> None:
+    current = sessions[worker_index]
+    for source in shard:
+        members, error, current = await collect_union_members(
+            current, source, union_timeout, coordinator, collection_day,
+        )
+        sessions[worker_index] = current
+        if not members:
+            failures_out.append({
+                "union_id": str(source.get("union_id") or ""),
+                "region_id": source.get("region_id"),
+                "error": error or "member list failed",
+            })
+            await progress.union(current, False)
+            continue
+
+        await progress.discovered_members(len(members))
+        await collect_attribute_shard(
+            worker_index,
+            sessions,
+            members,
+            progress,
+            attribute_timeout,
+            batch_size,
+            batch_sleep,
+            retry_sleep,
+            coordinator,
+            collection_day,
+        )
+        current = sessions[worker_index]
+        assert_collection_day(collection_day)
+        result = await persist_members(
+            members,
+            recorded_at=now_iso(),
+            db_path=db_path,
+            db_write_lock=db_write_lock,
+            history_writer=history_writer,
+            update_membership=True,
+        )
+        await progress.persisted(current, result)
+        members_out.extend(members)
+        await progress.union(current, True)
+    sessions[worker_index] = current
+
+
+async def collect_and_persist_pending_attribute_shard(
+    worker_index: int,
+    sessions: list[pool.Session],
+    groups: list[list[dict[str, Any]]],
+    progress: CollectionProgress,
+    *,
+    attribute_timeout: float,
+    batch_size: int,
+    batch_sleep: float,
+    retry_sleep: float,
+    coordinator: pool.RefreshCoordinator,
+    db_path: pathlib.Path,
+    db_write_lock: asyncio.Lock,
+    history_writer: HistoryWriter,
+    members_out: list[dict[str, Any]],
+    collection_day: str,
+) -> None:
+    for members in groups:
+        await progress.discovered_members(len(members))
+        await collect_attribute_shard(
+            worker_index,
+            sessions,
+            members,
+            progress,
+            attribute_timeout,
+            batch_size,
+            batch_sleep,
+            retry_sleep,
+            coordinator,
+            collection_day,
+        )
+        current = sessions[worker_index]
+        assert_collection_day(collection_day)
+        result = await persist_members(
+            members,
+            recorded_at=now_iso(),
+            db_path=db_path,
+            db_write_lock=db_write_lock,
+            history_writer=history_writer,
+            update_membership=False,
+        )
+        await progress.persisted(current, result, count_completed_union=True)
+        members_out.extend(members)
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -624,7 +1015,26 @@ async def run(args: argparse.Namespace) -> int:
         mode,
     )
     write_job(args.job_id, progress.payload("sessions", "正在验证成员采集账号池"))
-    coordinator = pool.RefreshCoordinator(args.auto_refresh, args.refresh_timeout)
+    def on_validation_progress(snapshot: dict[str, Any]) -> None:
+        write_job(
+            args.job_id,
+            {
+                **progress.payload(
+                    "sessions",
+                    (
+                        f"正在验证账号池：已检查 {snapshot['checked']}/{len(candidates)}，"
+                        f"已接受 {snapshot['accepted']}/{min(args.pool_size, len(candidates))}"
+                    ),
+                ),
+                "validation": dict(snapshot),
+            },
+        )
+
+    coordinator = pool.RefreshCoordinator(
+        args.auto_refresh,
+        args.refresh_timeout,
+        max_attempts=args.max_refresh_attempts,
+    )
     try:
         sessions, rejected = await asyncio.wait_for(
             pool.select_pool(
@@ -633,6 +1043,7 @@ async def run(args: argparse.Namespace) -> int:
                 args.validation_concurrency,
                 args.login_timeout,
                 coordinator,
+                on_validation_progress,
             ),
             timeout=seconds_until_next_day(),
         )
@@ -646,27 +1057,94 @@ async def run(args: argparse.Namespace) -> int:
     print(f"[pool] sessions={len(sessions)} rejected={len(rejected)}", flush=True)
 
     union_shards = pool.assign_rows(sources, sessions)
-    all_members: list[dict[str, Any]] = []
+    pending_attribute_groups = group_members_by_union(pending_attribute_members)
+    pending_attribute_shards = pool.assign_rows(pending_attribute_groups, sessions)
+    progress.configure_accounts(
+        sessions,
+        union_shards,
+        [len(shard) for shard in pending_attribute_shards],
+    )
+    write_job(
+        args.job_id,
+        progress.payload(
+            "sessions",
+            f"成员采集账号池已就绪：{len(sessions)} 个账号参与",
+        ),
+    )
+    historical_rate_keys = load_historical_rate_keys(pathlib.Path(args.db_path))
+    member_spool = None if args.rating_probe else MemberArtifactSpool(
+        output_dir / f"full_member_data_{stamp}.jsonl"
+    )
+    all_members: Any = [] if args.rating_probe else member_spool
     union_failures: list[dict[str, Any]] = []
-    await asyncio.gather(*(
-        collect_union_shard(
-            index,
-            sessions,
-            shard,
-            progress,
-            args.union_timeout,
-            coordinator,
-            all_members,
-            union_failures,
-            started_at[:10],
-        )
-        for index, shard in enumerate(union_shards)
-    ))
+    if args.rating_probe:
+        await asyncio.gather(*(
+            collect_union_shard(
+                index,
+                sessions,
+                shard,
+                progress,
+                args.union_timeout,
+                coordinator,
+                all_members,
+                union_failures,
+                started_at[:10],
+            )
+            for index, shard in enumerate(union_shards)
+        ))
+    else:
+        db_write_lock = asyncio.Lock()
+        history_writer = HistoryWriter(pathlib.Path(args.db_path))
+        attribute_batch_size = normalized_attribute_window(args.attribute_window)
+        try:
+            await asyncio.gather(*(
+                collect_and_persist_union_shard(
+                    index,
+                    sessions,
+                    shard,
+                    progress,
+                    union_timeout=args.union_timeout,
+                    attribute_timeout=args.attribute_timeout,
+                    batch_size=attribute_batch_size,
+                    batch_sleep=args.batch_sleep,
+                    retry_sleep=args.retry_sleep,
+                    coordinator=coordinator,
+                    db_path=pathlib.Path(args.db_path),
+                    db_write_lock=db_write_lock,
+                    history_writer=history_writer,
+                    members_out=all_members,
+                    failures_out=union_failures,
+                    collection_day=started_at[:10],
+                )
+                for index, shard in enumerate(union_shards)
+            ))
+            await asyncio.gather(*(
+                collect_and_persist_pending_attribute_shard(
+                    index,
+                    sessions,
+                    shard,
+                    progress,
+                    attribute_timeout=args.attribute_timeout,
+                    batch_size=attribute_batch_size,
+                    batch_sleep=args.batch_sleep,
+                    retry_sleep=args.retry_sleep,
+                    coordinator=coordinator,
+                    db_path=pathlib.Path(args.db_path),
+                    db_write_lock=db_write_lock,
+                    history_writer=history_writer,
+                    members_out=all_members,
+                    collection_day=started_at[:10],
+                )
+                for index, shard in enumerate(pending_attribute_shards)
+                if shard
+            ))
+        finally:
+            history_writer.close()
     assert_collection_day(started_at[:10])
 
     rate_observation = summarize_rate_observation(
         all_members,
-        load_historical_rate_keys(pathlib.Path(args.db_path)),
+        historical_rate_keys,
     )
 
     if args.rating_probe:
@@ -682,6 +1160,8 @@ async def run(args: argparse.Namespace) -> int:
             "startedAt": started_at,
             "completedAt": completed_at,
             "poolSize": len(sessions),
+            "participatingAccountCount": len(progress.accounts),
+            "participatingAccounts": [dict(account) for account in progress.accounts],
             "unionTotal": len(sources),
             "unionSuccess": progress.union_success,
             "unionFailed": progress.union_failed,
@@ -706,42 +1186,15 @@ async def run(args: argparse.Namespace) -> int:
         print(f"[done] artifact={probe_path}", flush=True)
         return 2 if union_failures else 0
 
-    by_player: dict[str, dict[str, Any]] = {
-        member["player_id"]: member for member in pending_attribute_members
-    }
-    for member in all_members:
-        by_player[member["player_id"]] = member
-    members = list(by_player.values())
-    successful_unions = [
-        {"region_id": region_id, "union_id": union_id}
-        for region_id, union_id in sorted({
-            (pool.to_int(member.get("region_id")), str(member.get("union_id") or ""))
+    if args.rating_probe:
+        by_player = {
+            str(member.get("player_id") or ""): member
             for member in all_members
-            if pool.to_int(member.get("region_id")) and str(member.get("union_id") or "")
-        })
-    ]
-    progress.member_total = len(members)
-    write_job(
-        args.job_id,
-        progress.payload("attributes", f"开始查询 {len(members)} 名成员六维属性"),
-    )
-
-    member_shards = pool.assign_rows(members, sessions)
-    await asyncio.gather(*(
-        collect_attribute_shard(
-            index,
-            sessions,
-            shard,
-            progress,
-            args.attribute_timeout,
-            max(1, min(4, args.attribute_window)),
-            args.batch_sleep,
-            args.retry_sleep,
-            coordinator,
-            started_at[:10],
-        )
-        for index, shard in enumerate(member_shards)
-    ))
+            if str(member.get("player_id") or "")
+        }
+        members = list(by_player.values())
+    else:
+        members = member_spool
     for session in sessions:
         try:
             await session.websocket.close()
@@ -749,18 +1202,17 @@ async def run(args: argparse.Namespace) -> int:
             pass
 
     completed_at = now_iso()
-    db_result = history_db.import_full_member_rows(
-        members,
-        recorded_at=completed_at,
-        successful_unions=successful_unions,
-        db_path=pathlib.Path(args.db_path),
-    )
+    db_result = progress.database_summary()
     artifact = {
         "status": "complete" if not union_failures and progress.attr_failed == 0 else "partial",
         "mode": mode,
         "startedAt": started_at,
         "completedAt": completed_at,
         "poolSize": len(sessions),
+        "participatingAccountCount": len(progress.accounts),
+        "participatingAccounts": [dict(account) for account in progress.accounts],
+        "persistedUnionCount": progress.persisted_unions,
+        "persistedMemberCount": progress.persisted_members,
         "unionTotal": len(sources),
         "knownUnionTotal": len(all_sources),
         "unionSuccess": progress.union_success,
@@ -771,10 +1223,13 @@ async def run(args: argparse.Namespace) -> int:
         "rateObservation": rate_observation,
         "unionFailures": union_failures,
         "database": db_result,
-        "members": members,
     }
     artifact_path = output_dir / f"full_member_data_{stamp}.json.gz"
-    write_gzip_json(artifact_path, artifact)
+    if member_spool is not None:
+        member_spool.finalize(artifact, artifact_path)
+    else:
+        artifact["members"] = members
+        write_gzip_json(artifact_path, artifact)
     if not args.only_pending_today:
         shutil.copyfile(artifact_path, output_dir / "full_member_data_latest.json.gz")
     summary = {key: value for key, value in artifact.items() if key != "members"}
@@ -786,7 +1241,8 @@ async def run(args: argparse.Namespace) -> int:
     failed = bool(union_failures or progress.attr_failed)
     message = (
         f"成员更新完成：妖盟 {progress.union_success}/{len(sources)}，"
-        f"六维 {progress.attr_success}/{len(members)}"
+        f"六维 {progress.attr_success}/{len(members)}，"
+        f"已入库 {progress.persisted_unions} 个妖盟、{progress.persisted_members} 名成员"
     )
     write_job(
         args.job_id,
@@ -811,13 +1267,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--management-db", default=str(pool.DEFAULT_MANAGEMENT_DB))
     parser.add_argument("--pool-size", type=int, default=24)
     parser.add_argument("--validation-concurrency", type=int, default=12)
-    parser.add_argument("--attribute-window", type=int, default=2)
+    parser.add_argument("--attribute-window", type=int, default=3)
     parser.add_argument("--batch-sleep", type=float, default=0.04)
     parser.add_argument("--retry-sleep", type=float, default=0.15)
     parser.add_argument("--login-timeout", type=float, default=12)
     parser.add_argument("--union-timeout", type=float, default=10)
     parser.add_argument("--attribute-timeout", type=float, default=10)
     parser.add_argument("--refresh-timeout", type=float, default=20)
+    parser.add_argument("--max-refresh-attempts", type=int, default=2)
     parser.add_argument("--report-every-unions", type=int, default=200)
     parser.add_argument("--report-every-members", type=int, default=1000)
     parser.add_argument("--limit-unions", type=int, default=0)

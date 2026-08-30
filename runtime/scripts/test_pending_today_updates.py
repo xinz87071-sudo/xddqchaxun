@@ -1,14 +1,368 @@
 import json
+import gzip
 import pathlib
 import tempfile
 import unittest
 from contextlib import closing
+from types import SimpleNamespace
 
 import collect_full_member_pool as member_pool
 import collect_full_union_pool as union_pool
 
 
 class PendingTodayUpdateTests(unittest.TestCase):
+    def test_refresh_coordinator_enforces_budget_and_terminal_failures(self):
+        coordinator = union_pool.RefreshCoordinator(True, 20, max_attempts=1)
+        candidate = SimpleNamespace(account_id='cross-test')
+
+        self.assertEqual(coordinator.can_refresh(candidate), (True, ''))
+        coordinator.attempts['cross-test'] = 1
+        self.assertEqual(
+            coordinator.can_refresh(candidate),
+            (False, 'refresh attempt budget exhausted'),
+        )
+        coordinator.terminal['cross-blocked'] = '渠道登录触发防刷封禁'
+        blocked = SimpleNamespace(account_id='cross-blocked')
+        allowed, reason = coordinator.can_refresh(blocked)
+        self.assertFalse(allowed)
+        self.assertIn('防刷', reason)
+
+    def test_refresh_coordinator_classifies_terminal_login_errors(self):
+        self.assertTrue(union_pool.RefreshCoordinator._is_terminal_error('渠道登录触发防刷封禁'))
+        self.assertTrue(union_pool.RefreshCoordinator._is_terminal_error('账号或密码错误'))
+        self.assertFalse(union_pool.RefreshCoordinator._is_terminal_error('temporary timeout'))
+
+    def test_history_writer_reuses_connection_and_commits_each_union(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
+            writer = member_pool.HistoryWriter(db_path)
+            try:
+                def member(union_id: str, player_id: str) -> dict:
+                    return {
+                        'region_id': 1,
+                        'union_id': union_id,
+                        'player_id': player_id,
+                        'server_id': 310001,
+                        'player_name': player_id,
+                        'union_name': union_id,
+                        'fight_power': '100',
+                        'realm_id': 1,
+                        'position': '0',
+                        'attrs_ok': False,
+                        'attr_error': 'test',
+                    }
+
+                writer.persist([member('100001', '11')], recorded_at='2026-08-30T10:00:00+08:00', update_membership=True)
+                first_connection = writer.connection
+                writer.persist([member('100002', '12')], recorded_at='2026-08-30T10:01:00+08:00', update_membership=True)
+                self.assertIs(writer.connection, first_connection)
+            finally:
+                writer.close()
+
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                self.assertEqual(conn.execute('select count(*) from member_daily_history').fetchone()[0], 2)
+
+    def test_member_artifact_spool_round_trips_members_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            spool = member_pool.MemberArtifactSpool(root / 'members.jsonl')
+            member = {
+                'region_id': 1,
+                'union_id': '100001',
+                'player_id': '11',
+                'server_id': 310001,
+                'player_name': '成员',
+            }
+            spool.extend([member, dict(member)])
+            output = root / 'members.json.gz'
+            spool.finalize({'status': 'complete', 'memberTotal': len(spool)}, output)
+
+            with gzip.open(output, 'rt', encoding='utf-8') as stream:
+                artifact = json.load(stream)
+            self.assertEqual(artifact['memberTotal'], 1)
+            self.assertEqual(artifact['members'], [member])
+            self.assertFalse((root / 'members.jsonl').exists())
+
+    def test_attribute_window_is_clamped_to_protocol_safe_range(self):
+        self.assertEqual(member_pool.normalized_attribute_window(-1), 1)
+        self.assertEqual(member_pool.normalized_attribute_window(3), 3)
+        self.assertEqual(member_pool.normalized_attribute_window(99), 4)
+        self.assertEqual(member_pool.normalized_attribute_window('invalid'), 3)
+
+    def test_pending_plan_uses_day_range_and_preserves_same_day_results(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                conn.execute(
+                    "insert into member_union_collection_runs(region_id, union_id, recorded_at, member_count) values (1, '100001', '2026-08-30 23:59:59', 1)"
+                )
+                conn.execute(
+                    "insert into member_union_collection_runs(region_id, union_id, recorded_at, member_count) values (1, '100002', '2026-08-31 00:00:00', 1)"
+                )
+                conn.commit()
+
+            sources = [
+                {'region_id': 1, 'union_id': '100001'},
+                {'region_id': 1, 'union_id': '100002'},
+            ]
+            pending_unions, _ = member_pool.load_pending_today_plan(
+                sources, db_path, '2026-08-30'
+            )
+
+            self.assertEqual([row['union_id'] for row in pending_unions], ['100002'])
+
+    def test_history_schema_has_pending_lookup_indexes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                names = {
+                    row[0]
+                    for row in conn.execute(
+                        "select name from sqlite_master where type='index'"
+                    ).fetchall()
+                }
+            self.assertIn('idx_member_collection_recorded_at', names)
+            self.assertIn('idx_member_latest_updated_at', names)
+
+    def test_explicit_pool_size_overrides_persisted_pool_size(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = pathlib.Path(temp_dir) / 'full_union_account_pool.json'
+            config_path.write_text(json.dumps({
+                'poolSize': 12,
+                'accounts': [
+                    {'account_id': 'cross-a', 'region_id': 1},
+                    {'account_id': 'cross-b', 'region_id': 2},
+                ],
+            }), encoding='utf-8')
+            candidates = [
+                SimpleNamespace(account_id='cross-a', modified_at=2),
+                SimpleNamespace(account_id='cross-b', modified_at=1),
+            ]
+
+            _, selected_size = union_pool.apply_pool_order(
+                candidates,
+                config_path,
+                requested_pool_size=6,
+            )
+
+            self.assertEqual(selected_size, 6)
+
+    def test_union_rows_fall_back_to_existing_full_union_artifact_when_index_is_empty(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_root = pathlib.Path(temp_dir) / 'runtime'
+            index_path = runtime_root / 'outputs' / 'reference_union_index' / 'reference_union_index_latest.json'
+            full_path = runtime_root / 'outputs' / 'full_union_pool' / 'full_union_data_latest.json'
+            index_path.parent.mkdir(parents=True)
+            full_path.parent.mkdir(parents=True)
+            index_path.write_text(json.dumps({'unionCount': 0, 'unions': []}), encoding='utf-8')
+            full_path.write_text(json.dumps({
+                'results': [
+                    {
+                        'status': 'success',
+                        'union_id': '3100010002',
+                        'server_id': 310001,
+                        'alliance_name': '已有妖盟',
+                        'total_power': 123,
+                        'member_count': 65,
+                        'source_alliance_id': 22,
+                        'source_region_id': 7,
+                        'source_region_label': '蓬莱山1',
+                    },
+                    {
+                        'status': 'unavailable',
+                        'union_id': '3100010003',
+                        'source_alliance_name': '待重试妖盟',
+                        'source_total_power': '456',
+                        'source_region_id': 8,
+                        'source_region_label': '方丈山2',
+                    },
+                ],
+            }), encoding='utf-8')
+
+            rows = union_pool.load_union_rows(index_path, management_db=None)
+
+            self.assertEqual([row['union_id'] for row in rows], ['3100010002', '3100010003'])
+            self.assertEqual(rows[0]['alliance_name'], '已有妖盟')
+            self.assertEqual(rows[0]['alliance_id'], 22)
+            self.assertEqual(rows[0]['region_label'], '蓬莱山1')
+            self.assertEqual(rows[1]['alliance_name'], '待重试妖盟')
+            self.assertEqual(rows[1]['total_power'], '456')
+            self.assertEqual(rows[1]['region_id'], 8)
+
+    def test_non_empty_union_index_remains_the_authoritative_source(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_root = pathlib.Path(temp_dir) / 'runtime'
+            index_path = runtime_root / 'outputs' / 'reference_union_index' / 'reference_union_index_latest.json'
+            full_path = runtime_root / 'outputs' / 'full_union_pool' / 'full_union_data_latest.json'
+            index_path.parent.mkdir(parents=True)
+            full_path.parent.mkdir(parents=True)
+            index_path.write_text(json.dumps({
+                'unions': [{'union_id': '1', 'alliance_name': '目录妖盟', 'region_id': 1}],
+            }), encoding='utf-8')
+            full_path.write_text(json.dumps({
+                'results': [{'status': 'success', 'union_id': '2', 'alliance_name': '产物妖盟'}],
+            }), encoding='utf-8')
+
+            rows = union_pool.load_union_rows(index_path, management_db=None)
+
+            self.assertEqual([row['union_id'] for row in rows], ['1'])
+
+    def test_completed_union_is_persisted_before_later_unions(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
+            completed_member = {
+                'region_id': 1,
+                'union_id': '100001',
+                'player_id': '11',
+                'server_id': 310001,
+                'player_name': '已完成成员',
+                'union_name': '已完成妖盟',
+                'fight_power': '100',
+                'realm_id': 1,
+                'position': '0',
+                'attrs_ok': True,
+                'damage_buff': '101',
+                'damage_reduction': '102',
+                'strong_heal': '103',
+                'weak_heal': '104',
+                'strong_spirit': '105',
+                'weak_spirit': '106',
+            }
+
+            persist = getattr(member_pool, 'persist_completed_union', None)
+            self.assertIsNotNone(persist)
+            result = persist(
+                [completed_member],
+                recorded_at='2026-08-30T10:00:00+08:00',
+                db_path=db_path,
+            )
+
+            self.assertEqual(result['persistedUnionCount'], 1)
+            self.assertEqual(result['persistedMemberCount'], 1)
+            pending_unions, pending_members = member_pool.load_pending_today_plan(
+                [
+                    {'region_id': 1, 'union_id': '100001', 'alliance_name': '已完成妖盟'},
+                    {'region_id': 2, 'union_id': '200001', 'alliance_name': '后续妖盟'},
+                ],
+                db_path,
+                '2026-08-30',
+            )
+
+            self.assertEqual([row['union_id'] for row in pending_unions], ['200001'])
+            self.assertEqual(pending_members, [])
+
+    def test_collection_progress_exposes_only_safe_participating_account_state(self):
+        progress = member_pool.CollectionProgress(
+            '', '2026-08-30T10:00:00+08:00', 2, 1, 1,
+        )
+        sessions = [
+            SimpleNamespace(candidate=SimpleNamespace(
+                account_id='cross-371', region_id=371,
+            ), session_source='existing'),
+            SimpleNamespace(candidate=SimpleNamespace(
+                account_id='cross-372', region_id=372,
+            ), session_source='refreshed'),
+        ]
+        configure_accounts = getattr(progress, 'configure_accounts', None)
+        self.assertIsNotNone(configure_accounts)
+        configure_accounts(
+            sessions,
+            [
+                [{'union_id': '100001'}],
+                [{'union_id': '200001'}],
+            ],
+        )
+
+        payload = progress.payload('members', '正在采集')
+
+        self.assertEqual(payload['participatingAccountCount'], 2)
+        self.assertEqual(payload['persistedUnionCount'], 0)
+        self.assertEqual(payload['persistedMemberCount'], 0)
+        self.assertEqual(payload['participatingAccounts'], [
+            {
+                'slot': 1,
+                'accountId': 'cross-371',
+                'regionId': 371,
+                'sessionSource': 'existing',
+                'assignedUnionCount': 1,
+                'completedUnionCount': 0,
+                'successfulUnionCount': 0,
+                'failedUnionCount': 0,
+                'persistedUnionCount': 0,
+                'persistedMemberCount': 0,
+            },
+            {
+                'slot': 2,
+                'accountId': 'cross-372',
+                'regionId': 372,
+                'sessionSource': 'refreshed',
+                'assignedUnionCount': 1,
+                'completedUnionCount': 0,
+                'successfulUnionCount': 0,
+                'failedUnionCount': 0,
+                'persistedUnionCount': 0,
+                'persistedMemberCount': 0,
+            },
+        ])
+        self.assertNotIn('loginMaterialPath', json.dumps(payload, ensure_ascii=False))
+
+    def test_attribute_only_persistence_counts_the_union_without_replacing_membership(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
+            member = {
+                'region_id': 1,
+                'union_id': '100001',
+                'player_id': '11',
+                'server_id': 310001,
+                'player_name': '补采成员',
+                'union_name': '补采妖盟',
+                'fight_power': '100',
+                'realm_id': 1,
+                'position': '0',
+                'attrs_ok': True,
+                'damage_buff': '101',
+                'damage_reduction': '102',
+                'strong_heal': '103',
+                'weak_heal': '104',
+                'strong_spirit': '105',
+                'weak_spirit': '106',
+            }
+
+            result = member_pool.persist_completed_union(
+                [member],
+                recorded_at='2026-08-30T10:00:00+08:00',
+                db_path=db_path,
+                update_membership=False,
+            )
+
+            self.assertEqual(result['persistedUnionCount'], 1)
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                membership_runs = conn.execute(
+                    'select count(*) from member_union_collection_runs'
+                ).fetchone()[0]
+            self.assertEqual(membership_runs, 0)
+
+    def test_member_json_records_the_safe_query_account_identifier(self):
+        members = [{
+            'region_id': 1,
+            'union_id': '100001',
+            'player_id': '11',
+        }]
+        session = SimpleNamespace(candidate=SimpleNamespace(
+            account_id='cross-371',
+            login_path='must-not-be-copied',
+            token='must-not-be-copied',
+        ))
+
+        annotate = getattr(member_pool, 'annotate_query_account', None)
+        self.assertIsNotNone(annotate)
+        annotate(members, session)
+
+        self.assertEqual(members[0]['queryAccountId'], 'cross-371')
+        serialized = json.dumps(members, ensure_ascii=False)
+        self.assertNotIn('login_path', serialized)
+        self.assertNotIn('must-not-be-copied', serialized)
+
     def test_full_union_today_success_requires_fresh_non_stale_result(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = pathlib.Path(temp_dir) / 'latest.json'

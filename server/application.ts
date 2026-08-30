@@ -105,6 +105,7 @@ import {
 import { resolveRankingAccess } from './rankingAccess.ts'
 import {
   findRegistrationServerForEntityId,
+  mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
 } from './registrationDiscovery.ts'
@@ -925,6 +926,15 @@ interface RegistrationDiscoveryJob {
 
 interface FullUnionResultRow {
   union_id?: string | number
+  server_id?: string | number
+  alliance_name?: string
+  source_alliance_name?: string
+  source_alliance_id?: string | number
+  source_total_power?: string | number
+  source_region_id?: string | number
+  source_region_label?: string
+  region_id?: string | number
+  region_label?: string
   total_power_raw?: string | number
   total_power?: string | number
   member_count?: string | number
@@ -949,15 +959,14 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
       .filter((row) => row.status === 'success')
       .map((row) => [cleanText(row.union_id), row]),
   )
-  const sourceByUnionId = new Map<string, RegistrationUnionSource>()
-  for (const row of reference.unions || []) {
-    const unionId = cleanText(row.union_id)
-    if (unionId) sourceByUnionId.set(unionId, row)
-  }
-  for (const row of discovered.unions || []) {
-    const unionId = cleanText(row.union_id)
-    if (unionId) sourceByUnionId.set(unionId, row)
-  }
+  const sourceByUnionId = new Map(
+    mergeRegistrationUnionSources(
+      reference.unions || [],
+      discovered.unions || [],
+      full.results || [],
+    ).map((row) => [cleanText(row.union_id), row] as const)
+      .filter(([unionId]) => Boolean(unionId)),
+  )
   const excludedUnionIds = includeExcluded ? new Set<string>() : siteAuth.excludedAllianceIds()
   const rows = [...sourceByUnionId.values()].flatMap((row) => {
     const unionId = cleanText(row.union_id)

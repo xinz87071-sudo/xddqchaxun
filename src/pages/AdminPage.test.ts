@@ -28,6 +28,13 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain("onFullMemberUpdate('only-pending-today')")
   })
 
+  it('shows the full-member collector account participation and persistence progress', () => {
+    expect(adminPageSource).toContain('参与账号')
+    expect(adminPageSource).toContain('participatingAccountCount')
+    expect(adminPageSource).toContain('participatingAccounts')
+    expect(adminPageSource).toContain('已入库')
+  })
+
   it('shows real site activity and account totals to administrators', () => {
     expect(adminPageSource).toContain('fetchAdminSiteStats')
     expect(adminPageSource).toContain('今日点击')

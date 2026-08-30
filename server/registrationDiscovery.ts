@@ -65,3 +65,60 @@ export function shanghaiDateKey(value: Date): string {
 export function registrationCatalogNeedsRefresh(modifiedAt: Date | null, now = new Date()): boolean {
   return !modifiedAt || shanghaiDateKey(modifiedAt) !== shanghaiDateKey(now)
 }
+
+export interface RegistrationUnionSource {
+  union_id?: string | number
+  server_id?: string | number
+  alliance_id?: string | number
+  alliance_name?: string
+  source_alliance_name?: string
+  total_power?: string | number
+  total_power_raw?: string | number
+  source_total_power?: string | number
+  source_alliance_id?: string | number
+  source_region_id?: string | number
+  source_region_label?: string
+  region_id?: string | number
+  region_label?: string
+  member_count?: string | number
+  status?: string
+}
+
+/**
+ * Keeps a broken/empty public catalog from hiding the last known full-union set.
+ * Existing reference/discovered rows remain authoritative; full-union rows only
+ * fill missing IDs when the reference catalog has no unions.
+ */
+export function mergeRegistrationUnionSources(
+  reference: readonly RegistrationUnionSource[],
+  discovered: readonly RegistrationUnionSource[],
+  fullResults: readonly RegistrationUnionSource[],
+): RegistrationUnionSource[] {
+  const byUnionId = new Map<string, RegistrationUnionSource>()
+  for (const row of reference) {
+    const unionId = String(row.union_id ?? '').trim()
+    if (unionId) byUnionId.set(unionId, row)
+  }
+  for (const row of discovered) {
+    const unionId = String(row.union_id ?? '').trim()
+    if (unionId) byUnionId.set(unionId, row)
+  }
+  if (reference.length === 0) {
+    for (const row of fullResults) {
+      const unionId = String(row.union_id ?? '').trim()
+      const regionId = String(row.source_region_id ?? row.region_id ?? '').trim()
+      if (!unionId || !regionId || byUnionId.has(unionId)) continue
+      byUnionId.set(unionId, {
+        union_id: unionId,
+        server_id: row.server_id,
+        alliance_id: row.source_alliance_id ?? row.alliance_id,
+        alliance_name: row.source_alliance_name ?? row.alliance_name,
+        total_power: row.source_total_power ?? row.total_power_raw ?? row.total_power,
+        region_id: row.source_region_id ?? row.region_id,
+        region_label: row.source_region_label ?? row.region_label,
+        member_count: row.member_count,
+      })
+    }
+  }
+  return [...byUnionId.values()]
+}

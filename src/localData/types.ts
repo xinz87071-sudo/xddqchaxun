@@ -921,6 +921,22 @@ export interface FullMemberUpdateJob {
   memberCompleted: number
   attributeSuccess: number
   attributeFailed: number
+  poolSize?: number
+  participatingAccountCount?: number
+  participatingAccounts?: Array<{
+    slot: number
+    accountId: string
+    regionId: number
+    sessionSource: 'existing' | 'refreshed'
+    assignedUnionCount: number
+    completedUnionCount: number
+    successfulUnionCount: number
+    failedUnionCount: number
+    persistedUnionCount: number
+    persistedMemberCount: number
+  }>
+  persistedUnionCount?: number
+  persistedMemberCount?: number
   artifact?: string
 }
 

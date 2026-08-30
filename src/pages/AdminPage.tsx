@@ -461,6 +461,11 @@ export function AdminPage() {
                 value={`${formatNumber(fullMemberJob.memberCompleted)}/${formatNumber(fullMemberJob.memberTotal)}`}
               />
               <AdminStat label="六维失败" value={formatNumber(fullMemberJob.attributeFailed)} />
+              <AdminStat label="参与账号" value={formatNumber(fullMemberJob.participatingAccountCount ?? 0)} />
+              <AdminStat
+                label="已入库"
+                value={`${formatNumber(fullMemberJob.persistedUnionCount ?? 0)} 盟 / ${formatNumber(fullMemberJob.persistedMemberCount ?? 0)} 人`}
+              />
             </div>
             <progress
               max={Math.max(1, fullMemberJob.unionTotal)}
@@ -473,6 +478,38 @@ export function AdminPage() {
               style={{ width: '100%', marginTop: '0.75rem' }}
             />
             <p className="hint">{fullMemberJob.message}</p>
+            {!!fullMemberJob.participatingAccounts?.length && (
+              <div className="table-wrap">
+                <table className="data">
+                  <thead>
+                    <tr>
+                      <th className="num">序号</th>
+                      <th>采集账号</th>
+                      <th className="num">区服</th>
+                      <th>会话</th>
+                      <th className="num">妖盟进度</th>
+                      <th className="num">已入库</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fullMemberJob.participatingAccounts.map((account) => (
+                      <tr key={account.accountId}>
+                        <td className="num">{account.slot}</td>
+                        <td>{account.accountId}</td>
+                        <td className="num">{account.regionId}</td>
+                        <td>{account.sessionSource === 'refreshed' ? '已刷新' : '已有 JSON'}</td>
+                        <td className="num">
+                          {formatNumber(account.completedUnionCount)}/{formatNumber(account.assignedUnionCount)}
+                        </td>
+                        <td className="num">
+                          {formatNumber(account.persistedUnionCount)} 盟 / {formatNumber(account.persistedMemberCount)} 人
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </section>
