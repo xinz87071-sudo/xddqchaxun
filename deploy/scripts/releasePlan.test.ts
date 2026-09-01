@@ -40,6 +40,16 @@ describe('release plan', () => {
       .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('npm prune --omit=dev'))
   })
 
+  it('installs collector Python requirements into the persistent application venv before service changes', () => {
+    expect(REMOTE_RELEASE_SCRIPT).toContain('python_venv="$app_dir/venv"')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('python3 -m venv "$python_venv"')
+    expect(REMOTE_RELEASE_SCRIPT).toContain(
+      '"$python_venv/bin/python" -m pip install --disable-pip-version-check --requirement "$release_dir/requirements.txt"',
+    )
+    expect(REMOTE_RELEASE_SCRIPT.indexOf('pip install --disable-pip-version-check'))
+      .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('systemctl start wendingtai-backup.service'))
+  })
+
   it('installs and enables the versioned daily collection timer only on requested service installs', () => {
     expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-backup.service')
     expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-daily-collection.service')

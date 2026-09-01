@@ -66,6 +66,7 @@ install_service="$5"
 skip_backup="$6"
 releases_dir="$app_dir/releases"
 runtime_dir="$app_dir/runtime"
+python_venv="$app_dir/venv"
 release_id="release-$(date -u +%Y%m%dT%H%M%SZ)-$commit"
 release_dir="$releases_dir/$release_id"
 next_link="$app_dir/.current-next"
@@ -135,6 +136,8 @@ printf '%s\n' "$commit" > "$release_dir/.release-commit"
   npm ci
   npm run build
   npm prune --omit=dev
+  python3 -m venv "$python_venv"
+  "$python_venv/bin/python" -m pip install --disable-pip-version-check --requirement "$release_dir/requirements.txt"
 )
 
 if [ "$install_service" = '1' ]; then

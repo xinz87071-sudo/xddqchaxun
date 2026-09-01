@@ -21,4 +21,12 @@ describe('deployment file formats and permissions', () => {
     )
     expect(service).not.toContain('BindReadOnlyPaths=/srv/wendingtai/runtime/data')
   })
+
+  it('runs daily collectors through the persistent Python dependency environment', () => {
+    const service = fs.readFileSync(
+      path.join(projectRoot, 'deploy/systemd/wendingtai-daily-collection.service'),
+      'utf8',
+    )
+    expect(service).toContain('Environment=XDDQ_PYTHON=/srv/wendingtai/venv/bin/python')
+  })
 })
