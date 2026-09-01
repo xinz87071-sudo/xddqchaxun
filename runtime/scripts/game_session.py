@@ -17,8 +17,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from runtime_paths import runtime_root
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = runtime_root(__file__)
 DEFAULT_OUTPUT_DIR = ROOT / 'secrets' / 'login_materials'
 
 

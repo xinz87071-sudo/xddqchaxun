@@ -23,6 +23,7 @@ import device_profiles
 import game_session
 import network_profiles
 import network_transport
+from runtime_paths import runtime_root
 from private_accounts_workbook import (
     PRIVATE_ACCOUNT_HEADER,
     read_csv_rows,
@@ -32,7 +33,7 @@ from private_accounts_workbook import (
 )
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = runtime_root(__file__)
 SECRETS_DIR = ROOT / 'secrets'
 ACCOUNTS_FILE = SECRETS_DIR / 'cross_accounts.local.json'
 PRIVATE_CSV = SECRETS_DIR / 'cross_accounts.private.csv'

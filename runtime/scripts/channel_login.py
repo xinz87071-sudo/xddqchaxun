@@ -25,8 +25,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Callable, Mapping, MutableMapping
 
+from runtime_paths import runtime_root
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = runtime_root(__file__)
 SECRETS_DIR = ROOT / 'secrets'
 DEFAULT_CONTEXT_PATH = SECRETS_DIR / 'channel_sdk_context.local.json'
 PACKAGE_NAME = 'com.global.xddq.t3p'

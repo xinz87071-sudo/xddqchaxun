@@ -18,9 +18,10 @@ import uuid
 from typing import Any, Mapping
 
 import channel_login
+from runtime_paths import runtime_root
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = runtime_root(__file__)
 SECRETS_DIR = ROOT / 'secrets'
 DEFAULT_DEVICE_PROFILES_PATH = SECRETS_DIR / 'device_profiles.private.json'
 
@@ -158,4 +159,3 @@ def ensure_device_profile(
     profiles[profile_id] = profile
     save_device_profiles(profiles, path)
     return profile
-
