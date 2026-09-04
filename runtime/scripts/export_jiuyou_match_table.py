@@ -39,7 +39,9 @@ def power_text(raw: Any) -> str:
     return f'{text}万亿'
 
 
-def required_score(value: Any) -> int:
+def required_score(value: Any, week_index: int) -> int:
+    if value is None and week_index == 1:
+        return 0
     if isinstance(value, bool):
         raise MatchTableExportError('存在缺失积分，无法导出对阵表')
     try:
@@ -94,7 +96,7 @@ def normalize_payload(payload: Any) -> dict[str, Any]:
                     'seedRank': rank,
                     'name': name,
                     'powerText': power_text(alliance.get('power')),
-                    'score': required_score(alliance.get('score')),
+                    'score': required_score(alliance.get('score'), week_index),
                 })
             clean_groups.append({
                 'groupLabel': label,

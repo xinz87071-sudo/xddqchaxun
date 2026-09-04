@@ -14,10 +14,10 @@ exporter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(exporter)
 
 
-def capture(half: str, zone: int = 1) -> dict:
+def capture(half: str, zone: int = 1, week_index: int = 2, score: int | None = 88) -> dict:
     return {
         'eventMonth': '2026-08',
-        'weekIndex': 2,
+        'weekIndex': week_index,
         'zone': zone,
         'half': half,
         'groups': [{
@@ -29,7 +29,7 @@ def capture(half: str, zone: int = 1) -> dict:
                 'seedRank': 1,
                 'name': '无极',
                 'power': '123000000000000',
-                'score': 88,
+                'score': score,
                 'unionId': '3111907704',
             }],
         }],
@@ -85,6 +85,22 @@ class JiuyouMatchTableExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(exporter.MatchTableExportError):
                 exporter.write_match_table(payload(incomplete), pathlib.Path(directory) / 'bad.xlsx')
+
+    def test_first_week_missing_score_is_written_as_zero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / 'first-week.xlsx'
+            exporter.write_match_table(payload(capture('upper', week_index=1, score=None)), output)
+            workbook = load_workbook(output, read_only=True, data_only=True)
+            try:
+                self.assertEqual(workbook['对阵表']['C7'].value, 0)
+            finally:
+                workbook.close()
+
+    def test_later_week_missing_score_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / 'later-week.xlsx'
+            with self.assertRaises(exporter.MatchTableExportError):
+                exporter.write_match_table(payload(capture('upper', week_index=2, score=None)), output)
 
 
 if __name__ == '__main__':

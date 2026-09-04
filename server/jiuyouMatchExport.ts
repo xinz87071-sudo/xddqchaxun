@@ -47,6 +47,14 @@ function validPower(value: string | null): value is string {
   return typeof value === 'string' && /^\d+$/.test(value)
 }
 
+function scoreForExport(value: number | null, weekIndex: number): number {
+  if (value == null && weekIndex === 1) return 0
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error('存在缺失积分，无法导出对阵表')
+  }
+  return value
+}
+
 export function buildJiuyouMatchExportPayload(
   captures: JiuyouCapture[],
   request: JiuyouMatchExportRequest,
@@ -76,16 +84,12 @@ export function buildJiuyouMatchExportPayload(
         alliances: group.alliances.map((alliance) => {
           if (!alliance.name.trim()) throw new Error('存在缺失妖盟名，无法导出对阵表')
           const power = alliance.power
-          const score = alliance.score
           if (!validPower(power)) throw new Error('存在缺失妖力，无法导出对阵表')
-          if (typeof score !== 'number' || !Number.isInteger(score) || score < 0) {
-            throw new Error('存在缺失积分，无法导出对阵表')
-          }
           return {
             seedRank: alliance.seedRank,
             name: alliance.name,
             power,
-            score,
+            score: scoreForExport(alliance.score, request.weekIndex),
           }
         }),
       })),

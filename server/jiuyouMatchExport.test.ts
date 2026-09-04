@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { buildJiuyouMatchExportPayload } from './jiuyouMatchExport.ts'
+import type { JiuyouCapture } from './jiuyou.ts'
 
-const capture = (half: 'upper' | 'lower' | 'final', zone = 1) => ({
+const capture = (half: 'upper' | 'lower' | 'final', zone = 1): JiuyouCapture => ({
   id: `${half}-capture`,
   eventMonth: '2026-08',
   weekIndex: 2,
@@ -64,5 +65,26 @@ describe('buildJiuyouMatchExportPayload', () => {
     })
     expect(payload.halves).toHaveLength(1)
     expect(payload.halves[0]?.half).toBe('final')
+  })
+
+  it('normalizes missing first-week scores to zero for export', () => {
+    const firstWeek = capture('upper')
+    firstWeek.weekIndex = 1
+    firstWeek.groups[0]!.alliances[0]!.score = null
+
+    const payload = buildJiuyouMatchExportPayload([firstWeek], {
+      eventMonth: '2026-08', weekIndex: 1, zone: 1, scope: 'upper',
+    })
+
+    expect(payload.halves[0]?.groups[0]?.alliances[0]?.score).toBe(0)
+  })
+
+  it('rejects missing scores after the first week', () => {
+    const laterWeek = capture('upper')
+    laterWeek.groups[0]!.alliances[0]!.score = null
+
+    expect(() => buildJiuyouMatchExportPayload([laterWeek], {
+      eventMonth: '2026-08', weekIndex: 2, zone: 1, scope: 'upper',
+    })).toThrow('存在缺失积分')
   })
 })
