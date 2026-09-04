@@ -2,7 +2,7 @@ import http from 'node:http'
 import https from 'node:https'
 
 const url = process.env.WENDINGTAI_HEALTH_URL || 'http://127.0.0.1:5199/healthz'
-const host = process.env.WENDINGTAI_HEALTH_HOST || 'xddqone.xyz'
+const host = process.env.WENDINGTAI_HEALTH_HOST || 'xddqhub.xyz'
 
 function requestHealth() {
   const target = new URL(url)
