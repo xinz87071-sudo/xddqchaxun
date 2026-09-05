@@ -500,7 +500,7 @@ describe('miniapp project', () => {
     expect(bindingView).toContain('没有网站账号也可绑定')
     expect(bindingView).toContain('打开网站注册或登录')
     expect(binding).toContain("wx.navigateTo({ url: '/pages/website/index' })")
-    expect(read('pages/website/index.wxml')).toContain('<web-view src="https://xddqone.xyz/login"></web-view>')
+    expect(read('pages/website/index.wxml')).toContain('<web-view src="https://xddqhub.xyz/login"></web-view>')
     expect(bindingView).toContain('class="binding-tip-bar"')
     expect(binding).toContain('goTab')
     expect(bindingView).toContain('class="binding-tabbar"')
