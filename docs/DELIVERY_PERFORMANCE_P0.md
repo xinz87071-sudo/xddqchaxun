@@ -37,7 +37,7 @@ and (
 2. 保存当前 `dist` 链接目标和 `systemctl status wendingtai.service` 输出；运行数据保持原位。
 3. 校验候选的 `/healthz`、首页、登录、排行榜和一个妖盟路由。
 4. 将 `dist` 软链接原子切换到候选构建，重载静态服务配置后再次执行健康检查。
-5. 在 Cloudflare 对 `https://xddqone.xyz/*` 执行一次 Purge Cache，确保新 HTML 立即生效。
+5. 在 Cloudflare 对 `https://xddqhub.xyz/*` 执行一次 Purge Cache，确保新 HTML 立即生效。
 6. 保留上一个可用构建目录；若健康检查失败，将软链接切回旧目录，Purge Cache 后复测。
 
 旧 `dist` 产物和未引用媒体只能在至少一个稳定发布周期后清理。清理前先列出引用关系和目录大小，保留当前构建与上一可回滚构建，不删除 `runtime`、数据库、输出或私密目录。

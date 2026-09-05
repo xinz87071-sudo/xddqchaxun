@@ -3,7 +3,7 @@
 最后更新：2026-08-12
 
 适用代码源：`D:\桌面\xddqchaxun`
-线上域名：`https://xddqone.xyz`
+线上域名：`https://xddqhub.xyz`
 
 本文件只记录可公开的部署流程、验证步骤和项目边界。它**不包含**服务器地址、SSH 用户、密码、私钥路径、Cookie、Token、账号、登录材料或其他凭据。此类材料只保存在项目负责人管理的本地私密说明中，且不得提交 Git。
 
@@ -19,7 +19,7 @@
 | 生产服务 | `wendingtai.service` |
 | 生产应用根目录 | `/srv/wendingtai` |
 | 持久运行目录 | `/srv/wendingtai/runtime` |
-| 健康检查 | `https://xddqone.xyz/healthz` |
+| 健康检查 | `https://xddqhub.xyz/healthz` |
 
 生产环境不运行 Vite。Vite 仅用于本地开发和前端构建；生产 systemd 应运行：
 
@@ -94,7 +94,7 @@ http://127.0.0.1:5199/admin
 3. 本机 SSH 已信任服务器主机密钥；
 4. 本机 SSH key 或 `ssh-agent` 可登录部署账户；
 5. 远程部署账户具备无交互 `sudo`，用于备份和重启服务；
-6. 线上 `https://xddqone.xyz/healthz` 在发布前返回 `200`。
+6. 线上 `https://xddqhub.xyz/healthz` 在发布前返回 `200`。
 
 Windows 上若 `ssh-agent` 未运行，由项目负责人加载已授权的私钥。私钥文件名和路径只在私密说明中维护，不写入命令历史、Git 或聊天记录：
 
@@ -163,7 +163,7 @@ node deploy\scripts\release.mjs `
 先检查线上健康：
 
 ```powershell
-Invoke-WebRequest -Uri 'https://xddqone.xyz/healthz' -UseBasicParsing
+Invoke-WebRequest -Uri 'https://xddqhub.xyz/healthz' -UseBasicParsing
 ```
 
 必须为 `200` 且 JSON 中 `ok` 为 `true`。然后在浏览器进行以下回归：

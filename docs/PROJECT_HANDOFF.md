@@ -6,7 +6,7 @@
 > 更新时间：2026-08-18<br>
 > 历史发布基线提交：`cebc928 Use SDK credentials for Jiuyou queries`<br>
 > 本次状态：`0.0.7` 已部署生产，账号库九幽采集与全成员账号池说明已更新<br>
-> 线上域名：`https://xddqone.xyz`<br>
+> 线上域名：`https://xddqhub.xyz`<br>
 > 本文不记录账号、密码、Cookie、Token、`app_pst` 或登录材料。
 
 ## 1. 当前结论

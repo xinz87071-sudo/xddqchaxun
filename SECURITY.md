@@ -66,8 +66,8 @@ Webhook 不应指向公网不可信地址，接收端应再次限制来源并设
 `deploy/scripts/loadtest.mjs` 只允许匿名 `GET` 首页或游客妖盟战力榜，连接数最多 20、单轮最长 30 秒，不携带会话或身份信息：
 
 ```bash
-node deploy/scripts/loadtest.mjs --url 'https://xddqone.xyz/' --connections 10 --seconds 15
-node deploy/scripts/loadtest.mjs --url 'http://127.0.0.1:5199/local-data/rankings?board=union_power' --host-header 'xddqone.xyz' --connections 4 --seconds 10
+node deploy/scripts/loadtest.mjs --url 'https://xddqhub.xyz/' --connections 10 --seconds 15
+node deploy/scripts/loadtest.mjs --url 'http://127.0.0.1:5199/local-data/rankings?board=union_power' --host-header 'xddqhub.xyz' --connections 4 --seconds 10
 ```
 
 它输出请求数、状态码分布、失败数和延迟 p50/p95；仅用于读取链路的受控基准。跨服全集、成员导出和管理员接口需要有效会员或管理员身份，不得为压测读取私密会话、登录材料或账号凭据。

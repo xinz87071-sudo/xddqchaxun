@@ -2,7 +2,7 @@
 
 最后更新：2026-08-18
 适用代码源：`D:\桌面\xddqchaxun`
-线上域名：`https://xddqone.xyz`
+线上域名：`https://xddqhub.xyz`
 GitHub：`https://github.com/xinz87071-sudo/xddqchaxun`
 
 本文是后续接手、日常维护和发布时的优先入口。它描述当前实际系统，不保存账号密码、Cookie、Token、`app_pst`、登录 JSON、私密工作簿、服务器凭据或生产数据内容。
@@ -12,7 +12,7 @@ GitHub：`https://github.com/xinz87071-sudo/xddqchaxun`
 - 当前应用版本：`0.0.7`。
 - 已部署提交：`665f61c9ffae2aa8b33f3a326151b864f9e6b598`。
 - 发布候选：`release-20260818T035149Z-665f61c9ffae2aa8b33f3a326151b864f9e6b598`。
-- 公网健康检查：`https://xddqone.xyz/healthz` 返回 HTTP 200 且 `ok=true`。
+- 公网健康检查：`https://xddqhub.xyz/healthz` 返回 HTTP 200 且 `ok=true`。
 - `wendingtai.service` 与 `wendingtai-daily-collection.timer` 均为 `active/enabled`。
 - `0.0.7` 修复了账号库九幽采集在基础分组读取前失败时的错误分类；“本机采集并下载包”与“当前 MuMu”保持两条独立链路。
 
@@ -185,7 +185,7 @@ node -e "for (const f of ['miniapp/app.json','miniapp/project.config.json','mini
 npm test -- --run miniapp/miniapp.test.ts
 ```
 
-微信开发者工具打开 `miniapp/` 后，使用未提交的 `project.private.config.json` 填写真实 AppID；微信后台的 request 合法域名必须包含 `https://xddqone.xyz`。真实微信登录依赖服务器配置 `WENDINGTAI_MINI_APP_ID`、`WENDINGTAI_MINI_APP_SECRET` 和固定的 `WENDINGTAI_MINI_IDENTITY_SECRET`。小程序只调用 HTTPS API，不复用网站 Cookie。
+微信开发者工具打开 `miniapp/` 后，使用未提交的 `project.private.config.json` 填写真实 AppID；微信后台的 request 合法域名必须包含 `https://xddqhub.xyz`。真实微信登录依赖服务器配置 `WENDINGTAI_MINI_APP_ID`、`WENDINGTAI_MINI_APP_SECRET` 和固定的 `WENDINGTAI_MINI_IDENTITY_SECRET`。小程序只调用 HTTPS API，不复用网站 Cookie。
 
 Python 测试按文件执行，例如：
 
@@ -284,7 +284,7 @@ Cloudflare HTML 缓存只适用于短时 HTML 外壳；`/api/`、`/local-data/`�
 ### 7.3 发布后复测
 
 ```powershell
-Invoke-WebRequest -Uri 'https://xddqone.xyz/healthz' -UseBasicParsing
+Invoke-WebRequest -Uri 'https://xddqhub.xyz/healthz' -UseBasicParsing
 ```
 
 必须 HTTP 200 且 JSON 中 `ok=true`。随后回归首页、登录、排行榜、搜索、跨服、一个妖盟详情、管理员页、账号池、评级状态、采集任务和九幽管理；检查桌面与移动端无白屏、错位、溢出或首屏跳动。
@@ -331,8 +331,8 @@ ls -lt /srv/wendingtai/runtime/backups
 ### 首页或妖盟白屏
 
 ```powershell
-Invoke-WebRequest -Uri 'https://xddqone.xyz/' -UseBasicParsing
-Invoke-WebRequest -Uri 'https://xddqone.xyz/healthz' -UseBasicParsing
+Invoke-WebRequest -Uri 'https://xddqhub.xyz/' -UseBasicParsing
+Invoke-WebRequest -Uri 'https://xddqhub.xyz/healthz' -UseBasicParsing
 ```
 
 浏览器开发者工具查看第一个失败的 JS/CSS 请求和 Console 错误。核对 `current/.release-commit`、构建产物和反向代理静态根目录，不要只重复重启。
