@@ -128,6 +128,12 @@ cleanup_candidate() {
 }
 trap cleanup_candidate EXIT
 tar -xzf "$archive_path" -C "$release_dir"
+# The service resolves XDDQ_RUNTIME_ROOT to the persistent runtime directory.
+# Keep that state intact while updating only the versioned runtime scripts from
+# the candidate release, then link the candidate back to the persistent root.
+sudo -n mkdir -p "$runtime_dir/scripts"
+sudo -n cp -a "$release_dir/runtime/scripts/." "$runtime_dir/scripts/"
+rm -rf -- "$release_dir/runtime"
 ln -s "$runtime_dir" "$release_dir/runtime"
 printf '%s\n' "$commit" > "$release_dir/.release-commit"
 

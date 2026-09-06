@@ -35,6 +35,13 @@ describe('release plan', () => {
     expect(REMOTE_RELEASE_SCRIPT).toContain('for attempt in $(seq 1 120)')
   })
 
+  it('syncs versioned runtime scripts into the persistent runtime before linking it', () => {
+    expect(REMOTE_RELEASE_SCRIPT).toContain('sudo -n cp -a "$release_dir/runtime/scripts/." "$runtime_dir/scripts/"')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('rm -rf -- "$release_dir/runtime"')
+    expect(REMOTE_RELEASE_SCRIPT.indexOf('sudo -n cp -a "$release_dir/runtime/scripts/." "$runtime_dir/scripts/"'))
+      .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('ln -s "$runtime_dir" "$release_dir/runtime"'))
+  })
+
   it('builds the standalone Node server before pruning all development dependencies', () => {
     expect(REMOTE_RELEASE_SCRIPT.indexOf('npm run build'))
       .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('npm prune --omit=dev'))
