@@ -167,6 +167,7 @@ const LOCAL_ACCOUNTS_FILE = path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.local.
 const LOCAL_CROSS_REGIONS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'cross_regions')
 const LOCAL_FULL_UNION_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'full_union_pool', 'full_union_data_latest.json')
 const LOCAL_REFERENCE_INDEX_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'reference_union_index', 'reference_union_index_latest.json')
+const LOCAL_REFERENCE_INDEX_STATUS_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'reference_union_index', 'reference_union_index_status_latest.json')
 const LOCAL_COLLECTION_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'collection_jobs')
 const LOCAL_REGISTRATION_DISCOVERY_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'registration_discovery')
 const LOCAL_REGISTRATION_DISCOVERIES_FILE = path.join(LOCAL_REGISTRATION_DISCOVERY_ROOT, 'discovered_unions.json')
@@ -1400,9 +1401,17 @@ function runPythonCommand(args: string[], allowedExitCodes = [0]): Promise<void>
 async function ensureRegistrationCatalogFresh(force = false): Promise<void> {
   if (registrationCatalogRefreshPromise) return registrationCatalogRefreshPromise
   if (!force) {
-    const modifiedAt = await fs.stat(LOCAL_REFERENCE_INDEX_FILE)
-      .then((stat) => stat.mtime)
-      .catch(() => null)
+    const [indexModifiedAt, statusModifiedAt] = await Promise.all([
+      fs.stat(LOCAL_REFERENCE_INDEX_FILE)
+        .then((stat) => stat.mtime)
+        .catch(() => null),
+      fs.stat(LOCAL_REFERENCE_INDEX_STATUS_FILE)
+        .then((stat) => stat.mtime)
+        .catch(() => null),
+    ])
+    const modifiedAt = statusModifiedAt && (!indexModifiedAt || statusModifiedAt > indexModifiedAt)
+      ? statusModifiedAt
+      : indexModifiedAt
     if (!registrationCatalogNeedsRefresh(modifiedAt)) return
   }
   const task = runPythonCommand([

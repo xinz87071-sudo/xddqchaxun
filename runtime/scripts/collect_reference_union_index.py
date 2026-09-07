@@ -110,33 +110,106 @@ def collect(api_url: str, page_size: int, timeout: float, delay: float) -> list[
     return regions
 
 
+def iter_alliances(regions: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    records: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for region in regions:
+        if not isinstance(region, dict):
+            continue
+        alliances = region.get("alliances") or []
+        if not isinstance(alliances, list):
+            continue
+        records.extend(
+            (region, alliance)
+            for alliance in alliances
+            if isinstance(alliance, dict)
+        )
+    return records
+
+
+def build_missing_union_candidates(
+    regions: list[dict[str, Any]],
+    captured_at: str,
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for region, alliance in iter_alliances(regions):
+        if str(alliance.get("union_id") or "").strip():
+            continue
+        candidates.append(
+            {
+                "alliance_id": alliance.get("id", ""),
+                "alliance_name": alliance.get("name", ""),
+                "total_power": alliance.get("total_power", ""),
+                "parent_alliance": alliance.get("parent_alliance", ""),
+                "region_id": region.get("id", ""),
+                "region_size": region.get("size", ""),
+                "band_label": region.get("bandLabel", ""),
+                "region_label": region.get("label", ""),
+                "min_sid": region.get("min_sid", ""),
+                "max_sid": region.get("max_sid", ""),
+                "captured_at": captured_at,
+                "reason": "missing_union_id",
+            }
+        )
+    candidates.sort(
+        key=lambda row: (
+            int(row["region_id"]) if str(row["region_id"] or "").isdigit() else 0,
+            int(row["alliance_id"]) if str(row["alliance_id"] or "").isdigit() else 0,
+            str(row["alliance_name"] or ""),
+        )
+    )
+    return candidates
+
+
+def assess_catalog(
+    regions: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    captured_at: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    candidates = build_missing_union_candidates(regions, captured_at)
+    alliance_count = len(iter_alliances(regions))
+    missing_union_id = len(candidates)
+    if alliance_count == 0:
+        status = "empty_catalog"
+    elif missing_union_id:
+        status = "schema_missing_union_id"
+    else:
+        status = "ok"
+    quality = {
+        "status": status,
+        "publishable": bool(alliance_count and not missing_union_id and rows),
+        "allianceCount": alliance_count,
+        "missingUnionId": missing_union_id,
+        "candidateCount": len(candidates),
+    }
+    return quality, candidates
+
+
 def flatten(regions: list[dict[str, Any]], captured_at: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     seen_union_ids: set[str] = set()
-    for region in regions:
-        for alliance in region.get("alliances") or []:
-            union_id = str(alliance.get("union_id") or "").strip()
-            if not union_id or union_id in seen_union_ids:
-                continue
-            seen_union_ids.add(union_id)
-            server_id = int(union_id[:6]) if union_id.isdigit() and len(union_id) >= 6 else ""
-            rows.append(
-                {
-                    "union_id": union_id,
-                    "server_id": server_id,
-                    "alliance_id": alliance.get("id", ""),
-                    "alliance_name": alliance.get("name", ""),
-                    "total_power": alliance.get("total_power", ""),
-                    "region_id": region.get("id", ""),
-                    "region_size": region.get("size", ""),
-                    "band_label": region.get("bandLabel", ""),
-                    "region_label": region.get("label", ""),
-                    "min_sid": region.get("min_sid", ""),
-                    "max_sid": region.get("max_sid", ""),
-                    "parent_alliance": alliance.get("parent_alliance", ""),
-                    "captured_at": captured_at,
-                }
-            )
+    for region, alliance in iter_alliances(regions):
+        union_id = str(alliance.get("union_id") or "").strip()
+        if not union_id or union_id in seen_union_ids:
+            continue
+        seen_union_ids.add(union_id)
+        server_id = int(union_id[:6]) if union_id.isdigit() and len(union_id) >= 6 else ""
+        rows.append(
+            {
+                "union_id": union_id,
+                "server_id": server_id,
+                "alliance_id": alliance.get("id", ""),
+                "alliance_name": alliance.get("name", ""),
+                "total_power": alliance.get("total_power", ""),
+                "region_id": region.get("id", ""),
+                "region_size": region.get("size", ""),
+                "band_label": region.get("bandLabel", ""),
+                "region_label": region.get("label", ""),
+                "min_sid": region.get("min_sid", ""),
+                "max_sid": region.get("max_sid", ""),
+                "parent_alliance": alliance.get("parent_alliance", ""),
+                "captured_at": captured_at,
+            }
+        )
     rows.sort(key=lambda row: (int(row["server_id"] or 0), int(row["union_id"] or 0)))
     return rows
 
@@ -150,13 +223,24 @@ def write_outputs(
     mountains: list[dict[str, Any]],
     mountain_max_sid: int,
     captured_at: str,
-) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path, pathlib.Path]:
+) -> tuple[
+    pathlib.Path,
+    pathlib.Path,
+    pathlib.Path,
+    pathlib.Path,
+    pathlib.Path,
+    pathlib.Path,
+    dict[str, Any],
+]:
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     json_path = output_dir / f"reference_union_index_{stamp}.json"
     csv_path = output_dir / f"reference_union_index_{stamp}.csv"
     ids_path = output_dir / f"reference_union_ids_{stamp}.txt"
     regions_path = output_dir / f"reference_cross_regions_{stamp}.csv"
+    candidates_path = output_dir / f"reference_union_candidates_{stamp}.json"
+    status_path = output_dir / f"reference_union_index_status_{stamp}.json"
+    quality, candidates = assess_catalog(regions, rows, captured_at)
 
     artifact = {
         "source": api_url,
@@ -166,6 +250,11 @@ def write_outputs(
         "unionCount": len(rows),
         "mountainCount": len(mountains),
         "mountainMaxSid": mountain_max_sid,
+        "catalogStatus": quality["status"],
+        "publishable": quality["publishable"],
+        "allianceCount": quality["allianceCount"],
+        "missingUnionId": quality["missingUnionId"],
+        "candidateCount": quality["candidateCount"],
         "mountains": mountains,
         "regions": regions,
         "unions": rows,
@@ -209,11 +298,46 @@ def write_outputs(
         writer.writeheader()
         writer.writerows(region_rows)
 
-    (output_dir / "reference_union_index_latest.json").write_text(json_text, encoding="utf-8")
-    (output_dir / "reference_union_index_latest.csv").write_bytes(csv_path.read_bytes())
-    (output_dir / "reference_union_ids_latest.txt").write_text(ids_text, encoding="utf-8")
-    (output_dir / "reference_cross_regions_latest.csv").write_bytes(regions_path.read_bytes())
-    return json_path, csv_path, ids_path, regions_path
+    candidate_artifact = {
+        "source": api_url,
+        "capturedAt": captured_at,
+        "status": quality["status"],
+        "candidateCount": len(candidates),
+        "candidates": candidates,
+    }
+    candidates_path.write_text(
+        json.dumps(candidate_artifact, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    candidate_csv_path = output_dir / f"reference_union_candidates_{stamp}.csv"
+    candidate_fields = list(candidates[0].keys()) if candidates else ["alliance_id", "alliance_name", "region_id", "reason"]
+    with candidate_csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=candidate_fields)
+        writer.writeheader()
+        writer.writerows(candidates)
+
+    status_artifact = {
+        "source": api_url,
+        "capturedAt": captured_at,
+        **quality,
+        "publishedLatest": bool(quality["publishable"]),
+        "indexArtifact": str(json_path),
+        "candidateArtifact": str(candidates_path),
+    }
+    status_path.write_text(
+        json.dumps(status_artifact, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    (output_dir / "reference_union_candidates_latest.json").write_bytes(candidates_path.read_bytes())
+    (output_dir / "reference_union_candidates_latest.csv").write_bytes(candidate_csv_path.read_bytes())
+    (output_dir / "reference_union_index_status_latest.json").write_bytes(status_path.read_bytes())
+
+    if quality["publishable"]:
+        (output_dir / "reference_union_index_latest.json").write_text(json_text, encoding="utf-8")
+        (output_dir / "reference_union_index_latest.csv").write_bytes(csv_path.read_bytes())
+        (output_dir / "reference_union_ids_latest.txt").write_text(ids_text, encoding="utf-8")
+        (output_dir / "reference_cross_regions_latest.csv").write_bytes(regions_path.read_bytes())
+    return json_path, csv_path, ids_path, regions_path, candidates_path, status_path, quality
 
 
 def main() -> int:
@@ -232,7 +356,7 @@ def main() -> int:
     mountains, mountain_max_sid = normalize_mountain_catalog(
         fetch_json(args.mountains_api_url, args.timeout)
     )
-    json_path, csv_path, ids_path, regions_path = write_outputs(
+    json_path, csv_path, ids_path, regions_path, candidates_path, status_path, quality = write_outputs(
         args.output_dir,
         args.api_url,
         args.mountains_api_url,
@@ -242,21 +366,18 @@ def main() -> int:
         mountain_max_sid,
         captured_at,
     )
-    missing_union_id = sum(
-        1
-        for region in regions
-        for alliance in region.get("alliances") or []
-        if not str(alliance.get("union_id") or "").strip()
-    )
     print(
         f"done regions={len(regions)} unions={len(rows)} "
         f"mountains={len(mountains)}/{mountain_max_sid} "
-        f"missingUnionId={missing_union_id}"
+        f"status={quality['status']} missingUnionId={quality['missingUnionId']} "
+        f"publishedLatest={quality['publishable']}"
     )
     print(f"json={json_path}")
     print(f"csv={csv_path}")
     print(f"ids={ids_path}")
     print(f"regions={regions_path}")
+    print(f"candidates={candidates_path}")
+    print(f"status={status_path}")
     return 0
 
 

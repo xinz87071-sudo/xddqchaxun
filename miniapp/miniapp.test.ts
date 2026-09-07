@@ -239,7 +239,9 @@ describe('miniapp project', () => {
     expect(formatTrillionPower('354350944229645')).toBe('354.35万亿')
     expect(formatTrillionPower('1000000000000')).toBe('1.00万亿')
     expect(formatTrillionPower('')).toBe('—')
-    expect(formatAttrPercent('11265')).toBe('1,126.5%')
+    expect(formatAttrPercent('11265')).toBe('1,126.50%')
+    expect(formatAttrPercent('12122.523076923076')).toBe('1,212.25%')
+    expect(formatAttrPercent('11000')).toBe('1,100.00%')
     expect(formatNumber(123456)).toBe('123,456')
     expect(home).toContain('{{item.powerText}}')
     expect(home).not.toContain('{{item.totalPower}}')
@@ -1060,8 +1062,8 @@ describe('miniapp project', () => {
       recordedAtText: '2026-08-18 02:34',
       levelText: '3,441',
       powerText: '61.09万亿',
-      damageBuffText: '100.3%',
-      damageReductionText: '110.4%',
+      damageBuffText: '100.30%',
+      damageReductionText: '110.40%',
     })
   })
 

@@ -56,9 +56,10 @@ function formatAttrPercent(value) {
   const raw = Number(numericText(value))
   if (!Number.isFinite(raw)) return String(value)
   const percent = raw / 10
-  const text = Number.isInteger(percent)
-    ? percent.toLocaleString('zh-CN')
-    : percent.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  const text = percent.toLocaleString('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
   return `${text}%`
 }
 
