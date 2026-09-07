@@ -3,6 +3,8 @@ const auth = require('../../services/auth')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 
+const WEBSITE_LOGIN_URL = 'https://xddqhub.xyz/login'
+
 function displayDate(value) {
   if (!value) return ''
   const date = new Date(value)
@@ -22,6 +24,7 @@ Page({
     submitting: false,
     unbinding: false,
     identity: null,
+    websiteUrl: WEBSITE_LOGIN_URL,
     code: '',
     codeSlots: codeSlots(''),
     codeFocus: false,
@@ -128,8 +131,17 @@ Page({
     this.load()
   },
 
-  openWebsite() {
-    wx.navigateTo({ url: '/pages/website/index' })
+  copyWebsiteUrl() {
+    this.setData({ error: '', message: '' })
+    wx.setClipboardData({
+      data: WEBSITE_LOGIN_URL,
+      success: () => {
+        this.setData({ message: '网站地址已复制，请在浏览器中打开' })
+      },
+      fail: () => {
+        this.setData({ error: `复制失败，请手动打开网站：${WEBSITE_LOGIN_URL}` })
+      },
+    })
   },
 
   goTab(event) {

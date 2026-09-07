@@ -500,13 +500,49 @@ describe('miniapp project', () => {
     expect(binding).toContain('codeSlots')
     expect(bindingView).toContain('class="binding-code-slots"')
     expect(bindingView).toContain('没有网站账号也可绑定')
-    expect(bindingView).toContain('打开网站注册或登录')
-    expect(binding).toContain("wx.navigateTo({ url: '/pages/website/index' })")
+    expect(bindingView).toContain('复制网站地址')
+    expect(bindingView).toContain('{{websiteUrl}}')
+    expect(binding).toContain('copyWebsiteUrl')
+    expect(binding).not.toContain("wx.navigateTo({ url: '/pages/website/index' })")
     expect(read('pages/website/index.wxml')).toContain('<web-view src="https://xddqhub.xyz/login"></web-view>')
     expect(bindingView).toContain('class="binding-tip-bar"')
     expect(binding).toContain('goTab')
     expect(bindingView).toContain('class="binding-tabbar"')
     expect(profile).not.toContain('changePassword')
+  })
+
+  it('copies the website login URL instead of opening an unsupported miniapp web-view', () => {
+    let copied = ''
+    const page = miniPage('pages/binding/binding.js', {
+      '../../services/api': {},
+      '../../services/auth': {},
+      '../../services/theme': {},
+      '../../services/share': { createShareMessage: () => ({}) },
+      __wx: {
+        setClipboardData: ({ data, success }: { data: string; success: () => void }) => {
+          copied = data
+          success()
+        },
+      },
+    }) as Record<string, unknown>
+    const instance = Object.assign({
+      setData(update: Record<string, unknown>) {
+        Object.assign(this.data, update)
+      },
+    }, page, {
+      data: {
+        ...(page.data as Record<string, unknown>),
+      },
+    }) as Record<string, unknown> & {
+      data: Record<string, unknown>
+      copyWebsiteUrl: () => void
+    }
+
+    instance.copyWebsiteUrl()
+
+    expect(copied).toBe('https://xddqhub.xyz/login')
+    expect(instance.data.message).toBe('网站地址已复制，请在浏览器中打开')
+    expect(instance.data.error).toBe('')
   })
 
   it('requests the selected Jiuyou period, zone and half while filtering groups and monthly boards', async () => {

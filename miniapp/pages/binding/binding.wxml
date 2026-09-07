@@ -9,8 +9,9 @@
 
   <view wx:if="{{!loading && identity && !identity.bound && !identity.rebindAvailableAt}}" class="binding-guide">
     <view class="binding-guide__title">没有网站账号也可绑定</view>
-    <view class="binding-guide__description">先注册或登录，进入个人中心生成 8 位绑定码，再回到这里填写。</view>
-    <button class="binding-guide__button" bindtap="openWebsite"><text>打开网站注册或登录</text><text class="binding-guide__button-arrow">›</text></button>
+    <view class="binding-guide__description">请先复制网址，在手机浏览器打开并完成注册或登录，再回到这里填写绑定码。</view>
+    <text class="binding-guide__url" user-select="true">{{websiteUrl}}</text>
+    <button class="binding-guide__button" bindtap="copyWebsiteUrl"><text>复制网站地址</text><text class="binding-guide__button-icon">⧉</text></button>
   </view>
 
   <view class="surface binding-card">
