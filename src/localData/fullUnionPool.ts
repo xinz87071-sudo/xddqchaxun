@@ -24,7 +24,9 @@ function serverIdFromUnionId(value: unknown): number | null {
   return asNumber(unionId.slice(0, 6))
 }
 
-function serverBoundsFromReference(region: ReferenceUnionRegion): Pick<RegionRow, 'bid' | 'eid'> {
+type GameServerBounds = { bid: number; eid: number }
+
+function serverBoundsFromReference(region: ReferenceUnionRegion): Partial<GameServerBounds> {
   const serverIds = (region.alliances || [])
     .map((alliance) => serverIdFromUnionId(alliance.union_id))
     .filter((serverId): serverId is number => serverId != null)
@@ -36,11 +38,45 @@ function serverBoundsFromReference(region: ReferenceUnionRegion): Pick<RegionRow
   }
 }
 
-function validGameServerBounds(region: RegionRow): Pick<RegionRow, 'bid' | 'eid'> | null {
+function validGameServerBounds(region: RegionRow): GameServerBounds | null {
   const bid = asNumber(region.bid)
   const eid = asNumber(region.eid)
-  if (bid == null || eid == null || bid < 100_000 || eid > 9_999_999 || eid < bid) return null
+  const bidText = bid == null ? '' : String(Math.trunc(bid))
+  const eidText = eid == null ? '' : String(Math.trunc(eid))
+  if (
+    bid == null
+    || eid == null
+    || bid < 100_000
+    || eid > 9_999_999
+    || eid < bid
+    || bidText.length !== eidText.length
+    || eid - bid > 128
+  ) return null
   return { bid, eid }
+}
+
+function formatBandLabel(size: number | null): string | undefined {
+  if (size == null || size <= 0) return undefined
+  if (size <= 1) return '不合区'
+  return `${size}合区`
+}
+
+function normalizeRegionPresentation(
+  region: RegionRow,
+  bounds: GameServerBounds | null,
+): Pick<RegionRow, 'size' | 'band_label'> {
+  const declaredSize = asNumber(region.size)
+  const serverCount = bounds ? bounds.eid - bounds.bid + 1 : null
+  const size = serverCount != null && (declaredSize == null || declaredSize !== serverCount)
+    ? serverCount
+    : declaredSize
+  const bandLabel = asText(region.band_label)
+  const bandNumber = bandLabel.match(/^(\d+)(?:服|合区)$/)?.[1]
+  const bandMatchesSize = !bandNumber || size == null || Number(bandNumber) === size
+  return {
+    size: size ?? undefined,
+    band_label: bandMatchesSize ? bandLabel || formatBandLabel(size) : formatBandLabel(size),
+  }
 }
 
 function powerOf(result: FullUnionPoolResult): string {
@@ -91,7 +127,7 @@ export function mergeFullUnionRegions(
     const stored = storedById.get(region.id)
     storedById.delete(region.id)
     const storedBounds = stored ? validGameServerBounds(stored) : null
-    return stored
+    const mergedRegion = stored
       ? {
           ...stored,
           ...region,
@@ -99,6 +135,11 @@ export function mergeFullUnionRegions(
           eid: storedBounds?.eid ?? region.eid,
         }
       : region
+    const bounds = validGameServerBounds(mergedRegion)
+    return {
+      ...mergedRegion,
+      ...normalizeRegionPresentation(mergedRegion, bounds),
+    }
   })
   const rows = referenceRegions.length ? merged : [...storedById.values()]
   return rows.sort(

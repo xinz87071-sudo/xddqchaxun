@@ -95,6 +95,34 @@ describe('full union pool adapter', () => {
     })])
   })
 
+  it('does not preserve an impossible reference size when stored bounds are valid', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 425,
+        label: '孟章山13-龙翼山4',
+        size: 2790032,
+        bandLabel: '2790032服',
+        min_sid: 250,
+        max_sid: 252,
+        alliances: [{ union_id: '31050122868' }],
+      }],
+    }, [{
+      id: 425,
+      name: '孟章13-南陆-龙翼4',
+      bid: 3104993,
+      eid: 3105024,
+      sort_order: 157,
+    }])
+
+    expect(regions).toEqual([expect.objectContaining({
+      id: 425,
+      bid: 3104993,
+      eid: 3105024,
+      size: 32,
+      band_label: '32合区',
+    })])
+  })
+
   it('derives a login server range for later mountain regions from public union ids', () => {
     const regions = mergeFullUnionRegions({
       regions: [{
