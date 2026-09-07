@@ -13,6 +13,12 @@ describe('HomePage data summary loading state', () => {
     expect(source).toContain('home-data-summary__skeleton--updated')
   })
 
+  it('shows the filing number on its own footer line without the old tool-site wording', () => {
+    expect(source).toContain('<div className="home-foot-copy">© 2026 寻道战力查询</div>')
+    expect(source).toContain('<div className="home-foot-record">粤ICP备2026118072号</div>')
+    expect(source).not.toContain('游戏爱好者自建工具站')
+  })
+
   it('reserves the desktop and mobile summary heights before real data arrives', () => {
     expect(styles).toContain('.home-data-summary {\n  display: flex;')
     expect(styles).toContain('min-height: 1.5rem;')

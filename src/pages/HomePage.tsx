@@ -236,7 +236,8 @@ export function HomePage() {
           <LogoMark size={18} animated />
           <span>{SITE_NAME} · {SITE_SLOGAN}</span>
         </div>
-        <div className="home-foot-copy">© 2026 寻道战力查询 · 游戏爱好者自建工具站</div>
+        <div className="home-foot-copy">© 2026 寻道战力查询</div>
+        <div className="home-foot-record">粤ICP备2026118072号</div>
       </footer>
     </div>
   )

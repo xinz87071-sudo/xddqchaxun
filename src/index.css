@@ -1086,6 +1086,11 @@ html[data-theme='light'] .membership-nav-button:hover {
   letter-spacing: 0;
 }
 
+.home-foot-record {
+  letter-spacing: 0;
+  font-size: 0.76rem;
+}
+
 /* 首页使用独立宽屏画布：提高文字密度与可读性，不影响其它业务页。 */
 @media (min-width: 901px) {
   .main-home .hero-xian {
