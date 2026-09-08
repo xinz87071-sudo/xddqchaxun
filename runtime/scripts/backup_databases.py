@@ -68,13 +68,20 @@ def backup_database(source: pathlib.Path, destination: pathlib.Path) -> dict[str
     }
 
 
-def remove_expired_backups(root: pathlib.Path, retention_days: int, now: dt.datetime) -> int:
-    cutoff = now.timestamp() - retention_days * 86400
+def remove_excess_backups(root: pathlib.Path, retention_count: int) -> int:
+    automatic = sorted(
+        (
+            entry
+            for entry in root.iterdir()
+            if entry.is_dir() and entry.name.startswith("backup-")
+        ),
+        key=lambda entry: entry.name,
+        reverse=True,
+    )
     removed = 0
-    for entry in root.iterdir() if root.exists() else []:
-        if entry.is_dir() and entry.name.startswith("backup-") and entry.stat().st_mtime < cutoff:
-            shutil.rmtree(entry)
-            removed += 1
+    for entry in automatic[max(1, retention_count):]:
+        shutil.rmtree(entry)
+        removed += 1
     return removed
 
 
@@ -93,9 +100,9 @@ def main() -> int:
         default=os.environ.get("WENDINGTAI_BACKUP_ROOT", "runtime/backups"),
     )
     parser.add_argument(
-        "--retention-days",
+        "--retention-count",
         type=int,
-        default=int(os.environ.get("WENDINGTAI_BACKUP_RETENTION_DAYS", "30")),
+        default=int(os.environ.get("WENDINGTAI_BACKUP_RETENTION_COUNT", "7")),
     )
     args = parser.parse_args()
 
@@ -118,7 +125,7 @@ def main() -> int:
             encoding="utf-8",
         )
         temporary.replace(final)
-        removed = remove_expired_backups(root, max(1, args.retention_days), now)
+        removed = remove_excess_backups(root, max(1, args.retention_count))
         print(json.dumps({"ok": True, "directory": str(final), "removed": removed}, ensure_ascii=False))
         return 0
     except Exception as exc:

@@ -46,6 +46,11 @@ node deploy/scripts/release.mjs --host <host> --user <user> --install-service
 
 The utility requires a clean, already-pushed checkout, a known SSH host key, SSH key or agent authentication, and non-interactive `sudo` permission for the backup and service operations. It intentionally has no password, token, Cookie, or login-material option.
 
+The backup service keeps the seven newest `backup-*` snapshots by default. Set
+`WENDINGTAI_BACKUP_RETENTION_COUNT` in the server environment to change the
+count. Manual migration snapshots such as `pre-import-*` and
+`pre-final-switch-*` are not removed by this policy.
+
 The server retains the requested number of recent candidate directories plus the active and immediate rollback versions. Cleanup is restricted to generated `release-*` directories below `/srv/wendingtai/releases`; persistent runtime data is outside that boundary.
 
 ## Cloudflare HTML cache
