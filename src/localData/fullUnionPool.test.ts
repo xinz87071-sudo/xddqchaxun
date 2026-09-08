@@ -100,6 +100,8 @@ describe('full union pool adapter', () => {
       regions: [{
         id: 355,
         label: '大荒17-衡天-玉虚8',
+        size: 32,
+        bandLabel: '32合区',
         alliances: [{ union_id: '3118815687' }],
       }, {
         id: 856,
@@ -109,7 +111,7 @@ describe('full union pool adapter', () => {
     }, [])
 
     expect(regions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 355, bid: 311881, eid: 311881 }),
+      expect.objectContaining({ id: 355, bid: 311881, eid: 311881, size: 32, band_label: '32合区' }),
       expect.objectContaining({ id: 856, bid: 3118815, eid: 3118815 }),
     ]))
   })

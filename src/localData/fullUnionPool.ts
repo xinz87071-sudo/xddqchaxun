@@ -65,12 +65,13 @@ function formatBandLabel(size: number | null): string | undefined {
 function normalizeRegionPresentation(
   region: RegionRow,
   bounds: GameServerBounds | null,
+  preferBounds: boolean,
 ): Pick<RegionRow, 'size' | 'band_label'> {
   const declaredSize = asNumber(region.size)
   const serverCount = bounds ? bounds.eid - bounds.bid + 1 : null
-  const size = serverCount != null && (declaredSize == null || declaredSize !== serverCount)
+  const size = preferBounds && serverCount != null && (declaredSize == null || declaredSize !== serverCount)
     ? serverCount
-    : declaredSize
+    : declaredSize ?? serverCount
   const bandLabel = asText(region.band_label)
   const bandNumber = bandLabel.match(/^(\d+)(?:服|合区)$/)?.[1]
   const bandMatchesSize = !bandNumber || size == null || Number(bandNumber) === size
@@ -139,7 +140,7 @@ export function mergeFullUnionRegions(
     const bounds = validGameServerBounds(mergedRegion)
     return {
       ...mergedRegion,
-      ...normalizeRegionPresentation(mergedRegion, bounds),
+      ...normalizeRegionPresentation(mergedRegion, bounds, Boolean(storedBounds)),
     }
   })
   const rows = referenceRegions.length ? merged : [...storedById.values()]
