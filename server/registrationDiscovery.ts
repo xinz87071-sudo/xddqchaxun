@@ -51,6 +51,24 @@ export function findRegistrationServerForEntityId(
   return null
 }
 
+/**
+ * Resolve a pasted game entity against maintained server ranges.
+ * The entity prefix is authoritative when it maps to a known range; the
+ * supplied region is only a compatibility fallback for legacy catalog rows.
+ */
+export function resolveRegistrationTarget(
+  regions: readonly RegistrationRegionRange[],
+  unionId: unknown,
+  knownRegion: RegistrationRegionRange | null = null,
+): { serverId: number; region: RegistrationRegionRange } | null {
+  const inferred = findRegistrationServerForEntityId(regions, unionId)
+  if (inferred) return inferred
+  const fallbackServerId = serverIdFromUnionId(String(unionId ?? ''))
+  return knownRegion && fallbackServerId != null
+    ? { serverId: fallbackServerId, region: knownRegion }
+    : null
+}
+
 export function shanghaiDateKey(value: Date): string {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai',

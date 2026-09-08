@@ -4,6 +4,7 @@ import {
   findRegistrationRegionForServer,
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
+  resolveRegistrationTarget,
   serverIdFromUnionId,
   mergeRegistrationUnionSources,
 } from './registrationDiscovery.ts'
@@ -30,6 +31,21 @@ describe('registration discovery', () => {
     ], '3105596033319')).toEqual({
       serverId: 3105596,
       region: { id: 443, name: '目标山头', bid: 3105569, eid: 3105600 },
+    })
+  })
+
+  it('prefers the server-derived region over a stale known region', () => {
+    expect(resolveRegistrationTarget([
+      { id: 376, name: '狱法1-涿光12', bid: 310161, eid: 310192 },
+      { id: 425, name: '孟章13-南陆-龙翼4', bid: 3104993, eid: 3105024 },
+    ], '3101688276', {
+      id: 425,
+      name: '孟章13-南陆-龙翼4',
+      bid: 3104993,
+      eid: 3105024,
+    })).toEqual({
+      serverId: 310168,
+      region: { id: 376, name: '狱法1-涿光12', bid: 310161, eid: 310192 },
     })
   })
 

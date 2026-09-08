@@ -108,6 +108,7 @@ import {
   mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
+  resolveRegistrationTarget,
 } from './registrationDiscovery.ts'
 import { hasPremiumAccess } from '../src/auth/access.ts'
 import {
@@ -971,14 +972,21 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
   const excludedUnionIds = includeExcluded ? new Set<string>() : siteAuth.excludedAllianceIds()
   const rows = [...sourceByUnionId.values()].flatMap((row) => {
     const unionId = cleanText(row.union_id)
-    const regionId = cleanNumber(row.region_id)
+    const sourceRegionId = cleanNumber(row.region_id)
+    const knownRegion = sourceRegionId == null
+      ? null
+      : regions.find((region) => region.id === sourceRegionId) || null
+    const resolvedTarget = resolveRegistrationTarget(regions, unionId, knownRegion)
+    const regionId = resolvedTarget?.region.id ?? sourceRegionId
     if (!unionId || regionId == null || excludedUnionIds.has(unionId)) return []
     const latest = latestByUnion.get(unionId)
     return [{
       allianceId: cleanNumber(row.alliance_id) ?? 0,
       allianceName: cleanText(row.alliance_name),
       regionId,
-      regionName: cleanText(row.region_label),
+      regionName: resolvedTarget?.region.display_name
+        || resolvedTarget?.region.name
+        || cleanText(row.region_label),
       unionId,
       totalPower: cleanText(latest?.total_power_raw ?? latest?.total_power ?? row.total_power) || '0',
       memberCount: cleanNumber(latest?.member_count ?? row.member_count) ?? 0,
@@ -1514,7 +1522,20 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
     })
     await ensureRegistrationCatalogFresh(true).catch(() => undefined)
     const known = (await loadRegistrationAlliances()).find((row) => row.unionId === unionId)
-    if (known && siteAuth.hasCurrentAllianceMembers(known.regionId, known.unionId)) {
+    const storedRegions = await readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
+    const knownRegion = known
+      ? storedRegions.find((region) => region.id === known.regionId) || {
+          id: known.regionId,
+          name: known.regionName,
+          display_name: known.regionName,
+        }
+      : null
+    const resolvedTarget = resolveRegistrationTarget(storedRegions, unionId, knownRegion)
+    if (
+      known
+      && siteAuth.hasCurrentAllianceMembers(known.regionId, known.unionId)
+      && (!resolvedTarget || resolvedTarget.region.id === known.regionId)
+    ) {
       await updateRegistrationDiscoveryJob(jobId, {
         status: 'success',
         phase: 'complete',
@@ -1533,17 +1554,8 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
       throw new Error('全量 update running')
     }
 
-    const storedRegions = await readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
-    const inferred = findRegistrationServerForEntityId(storedRegions, unionId)
-    const serverId = inferred?.serverId ?? null
-    const inferredRegion = inferred?.region ?? null
-    const region = known
-      ? {
-          id: known.regionId,
-          name: known.regionName,
-          display_name: known.regionName,
-        }
-      : inferredRegion
+    const serverId = resolvedTarget?.serverId ?? null
+    const region = resolvedTarget?.region ?? null
     if (!serverId || !region) {
       throw new Error('union server is outside maintained mountain ranges')
     }
