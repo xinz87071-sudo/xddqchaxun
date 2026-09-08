@@ -12,10 +12,14 @@ export function normalizeRegistrationUnionId(value: unknown): string | null {
   return /^\d{8,20}$/.test(normalized) ? normalized : null
 }
 
+export function serverPrefixLength(unionId: string): 6 | 7 {
+  return unionId.length >= 11 ? 7 : 6
+}
+
 export function serverIdFromUnionId(unionId: string): number | null {
   const normalized = normalizeRegistrationUnionId(unionId)
   if (!normalized || normalized.length < 6) return null
-  const serverId = Number(normalized.slice(0, 6))
+  const serverId = Number(normalized.slice(0, serverPrefixLength(normalized)))
   return Number.isSafeInteger(serverId) && serverId > 0 ? serverId : null
 }
 
@@ -51,6 +55,18 @@ export function findRegistrationServerForEntityId(
   return null
 }
 
+export function findRegistrationServerForUnionId(
+  regions: readonly RegistrationRegionRange[],
+  value: unknown,
+): { serverId: number; region: RegistrationRegionRange } | null {
+  const normalized = normalizeRegistrationUnionId(value)
+  if (!normalized) return null
+  const serverId = serverIdFromUnionId(normalized)
+  if (serverId == null) return null
+  const region = findRegistrationRegionForServer(regions, serverId)
+  return region ? { serverId, region } : null
+}
+
 /**
  * Resolve a pasted game entity against maintained server ranges.
  * The entity prefix is authoritative when it maps to a known range; the
@@ -61,7 +77,7 @@ export function resolveRegistrationTarget(
   unionId: unknown,
   knownRegion: RegistrationRegionRange | null = null,
 ): { serverId: number; region: RegistrationRegionRange } | null {
-  const inferred = findRegistrationServerForEntityId(regions, unionId)
+  const inferred = findRegistrationServerForUnionId(regions, unionId)
   if (inferred) return inferred
   const fallbackServerId = serverIdFromUnionId(String(unionId ?? ''))
   return knownRegion && fallbackServerId != null

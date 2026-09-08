@@ -89,6 +89,7 @@ class Zone1PowerTests(unittest.TestCase):
             {"baseData": {"unionId": 3110000001}, "fightValue": "invalid"},
         ]))
         self.assertEqual(self.module.server_id_from_union_id(3110000001), 311000)
+        self.assertEqual(self.module.server_id_from_union_id(31186752806), 3118675)
 
     def test_output_contains_only_requested_columns(self):
         with tempfile.TemporaryDirectory() as temporary:

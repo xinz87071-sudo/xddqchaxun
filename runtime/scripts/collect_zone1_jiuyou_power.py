@@ -173,7 +173,9 @@ def official_power_from_union_rows(union_id: int, union_rows: Iterable[Dict[str,
 
 def server_id_from_union_id(union_id: int) -> int:
     text = str(union_id)
-    return int(text[:6]) if text.isdigit() and len(text) >= 6 else 0
+    if not text.isdigit() or len(text) < 6:
+        return 0
+    return int(text[:7] if len(text) >= 11 else text[:6])
 
 
 def looks_like_anti_abuse(value: Any) -> bool:

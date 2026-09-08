@@ -95,6 +95,25 @@ describe('full union pool adapter', () => {
     })])
   })
 
+  it('uses six-digit bounds for ten-digit union ids when a seven-digit range also exists', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 355,
+        label: '大荒17-衡天-玉虚8',
+        alliances: [{ union_id: '3118815687' }],
+      }, {
+        id: 856,
+        label: '漱玉5-栖凰16',
+        alliances: [{ union_id: '31188156870001' }],
+      }],
+    }, [])
+
+    expect(regions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 355, bid: 311881, eid: 311881 }),
+      expect.objectContaining({ id: 856, bid: 3118815, eid: 3118815 }),
+    ]))
+  })
+
   it('does not preserve an impossible reference size when stored bounds are valid', () => {
     const regions = mergeFullUnionRegions({
       regions: [{
@@ -138,8 +157,8 @@ describe('full union pool adapter', () => {
       id: 2421,
       min_sid: 1019,
       max_sid: 1019,
-      bid: 312036,
-      eid: 312036,
+      bid: 3120361,
+      eid: 3120361,
     })])
   })
 })

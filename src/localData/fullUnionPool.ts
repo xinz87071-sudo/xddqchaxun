@@ -21,7 +21,8 @@ function asNumber(value: unknown): number | null {
 function serverIdFromUnionId(value: unknown): number | null {
   const unionId = asText(value)
   if (!/^\d{6,}$/.test(unionId)) return null
-  return asNumber(unionId.slice(0, 6))
+  const prefixLength = unionId.length >= 11 ? 7 : 6
+  return asNumber(unionId.slice(0, prefixLength))
 }
 
 type GameServerBounds = { bid: number; eid: number }

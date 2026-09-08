@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   findRegistrationServerForEntityId,
+  findRegistrationServerForUnionId,
   findRegistrationRegionForServer,
   normalizeRegistrationUnionId,
   registrationCatalogNeedsRefresh,
@@ -13,7 +14,18 @@ describe('registration discovery', () => {
   it('normalizes a pasted union id and derives its server id', () => {
     expect(normalizeRegistrationUnionId(' #3114326072 ')).toBe('3114326072')
     expect(serverIdFromUnionId('3114326072')).toBe(311432)
+    expect(serverIdFromUnionId('31186752806')).toBe(3118675)
     expect(normalizeRegistrationUnionId('not-an-id')).toBeNull()
+  })
+
+  it('uses the six-digit prefix for ten-digit ids even when a seven-digit range collides', () => {
+    expect(findRegistrationServerForUnionId([
+      { id: 355, name: '大荒17-衡天-玉虚8', bid: 311857, eid: 311888 },
+      { id: 856, name: '漱玉5-栖凰16', bid: 3118785, eid: 3118816 },
+    ], '3118815687')).toEqual({
+      serverId: 311881,
+      region: { id: 355, name: '大荒17-衡天-玉虚8', bid: 311857, eid: 311888 },
+    })
   })
 
   it('maps the target server to the narrowest maintained mountain range', () => {

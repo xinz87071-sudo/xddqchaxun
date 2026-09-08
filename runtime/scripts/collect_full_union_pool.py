@@ -78,7 +78,9 @@ def to_int(value: Any, default: int = 0) -> int:
 
 def server_id_from_union_id(value: Any) -> int:
     text = str(value or "").strip()
-    return int(text[:6]) if text.isdigit() and len(text) >= 6 else 0
+    if not text.isdigit() or len(text) < 6:
+        return 0
+    return int(text[:7] if len(text) >= 11 else text[:6])
 
 
 def resolve_login_path(account: dict[str, Any]) -> pathlib.Path | None:

@@ -47,6 +47,10 @@ class ReferenceUnionIndexResponseTests(unittest.TestCase):
         )
         self.assertEqual(max_sid, 1035)
 
+    def test_derives_server_id_from_both_union_id_lengths(self):
+        self.assertEqual(mod.server_id_from_union_id("3118815687"), 311881)
+        self.assertEqual(mod.server_id_from_union_id("31186752806"), 3118675)
+
     def test_missing_union_id_does_not_replace_last_publishable_index(self):
         complete_regions = [
             {

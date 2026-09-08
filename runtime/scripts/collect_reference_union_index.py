@@ -50,6 +50,13 @@ def fetch_page(api_url: str, offset: int, limit: int, timeout: float) -> dict[st
     return fetch_json(f"{api_url}?{query}", timeout)
 
 
+def server_id_from_union_id(value: Any) -> int:
+    text = str(value or "").strip()
+    if not text.isdigit() or len(text) < 6:
+        return 0
+    return int(text[:7] if len(text) >= 11 else text[:6])
+
+
 def normalize_mountain_catalog(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     source = payload.get("mountains") or []
     if not isinstance(source, list):
@@ -192,7 +199,7 @@ def flatten(regions: list[dict[str, Any]], captured_at: str) -> list[dict[str, A
         if not union_id or union_id in seen_union_ids:
             continue
         seen_union_ids.add(union_id)
-        server_id = int(union_id[:6]) if union_id.isdigit() and len(union_id) >= 6 else ""
+        server_id = server_id_from_union_id(union_id)
         rows.append(
             {
                 "union_id": union_id,

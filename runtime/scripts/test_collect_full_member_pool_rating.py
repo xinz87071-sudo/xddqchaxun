@@ -9,6 +9,7 @@ from collect_full_member_pool import (
     rating_probe_pool_size,
     summarize_rate_observation,
 )
+import collect_full_union_pool as union_pool
 
 
 class FullMemberPoolRatingTests(unittest.TestCase):
@@ -39,6 +40,10 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         with patch('collect_full_member_pool.now_iso', return_value='2026-08-09T00:00:01+08:00'):
             with self.assertRaises(CollectionDayExpired):
                 assert_collection_day('2026-08-08')
+
+    def test_union_server_id_preserves_both_union_id_lengths(self):
+        self.assertEqual(union_pool.server_id_from_union_id("3118815687"), 311881)
+        self.assertEqual(union_pool.server_id_from_union_id("31186752806"), 3118675)
 
     def test_member_detail_preserves_a_valid_game_rating(self):
         row = normalize_member(self.SOURCE, self.member_response(rate=4))

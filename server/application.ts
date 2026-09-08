@@ -1791,7 +1791,7 @@ async function saveJiuyouCredential(input: {
 
   const playerIdText = cleanText(matched.player_id)
   const regions = await loadRegions()
-  const inferred = findRegistrationServerForEntityId(regions, playerIdText)
+    const inferred = findRegistrationServerForEntityId(regions, playerIdText)
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
