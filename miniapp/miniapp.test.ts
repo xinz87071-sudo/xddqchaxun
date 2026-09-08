@@ -19,6 +19,15 @@ function miniFormatters() {
   return (context.module as { exports: Record<string, (value: unknown) => string> }).exports
 }
 
+function miniFormattersWithLegacyLocale() {
+  const context: Record<string, unknown> = {
+    module: { exports: {} },
+    exports: {},
+  }
+  vm.runInNewContext(`Number.prototype.toLocaleString = function () { return String(this) }\n${read('services/format.js')}`, context)
+  return (context.module as { exports: Record<string, (value: unknown) => string> }).exports
+}
+
 function miniShare() {
   const context: Record<string, unknown> = {
     module: { exports: {} },
@@ -245,6 +254,12 @@ describe('miniapp project', () => {
     expect(formatNumber(123456)).toBe('123,456')
     expect(home).toContain('{{item.powerText}}')
     expect(home).not.toContain('{{item.totalPower}}')
+  })
+
+  it('keeps percentage formatting stable when a legacy runtime ignores locale options', () => {
+    const { formatAttrPercent } = miniFormattersWithLegacyLocale()
+    expect(formatAttrPercent('13467.4')).toBe('1,346.74%')
+    expect(formatAttrPercent('6586.03076923076')).toBe('658.60%')
   })
 
   it('opens the bound account guild directly from the miniapp home entry', () => {

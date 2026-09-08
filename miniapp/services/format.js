@@ -51,16 +51,20 @@ function formatNumber(value) {
   return Number.isFinite(number) ? number.toLocaleString('zh-CN') : String(value)
 }
 
+function formatFixedNumber(value, fractionDigits) {
+  const sign = value < 0 ? '-' : ''
+  const absolute = Math.abs(value).toFixed(fractionDigits)
+  const parts = absolute.split('.')
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${sign}${parts.join('.')}`
+}
+
 function formatAttrPercent(value) {
   if (value == null || value === '') return '—'
   const raw = Number(numericText(value))
   if (!Number.isFinite(raw)) return String(value)
   const percent = raw / 10
-  const text = percent.toLocaleString('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
-  return `${text}%`
+  return `${formatFixedNumber(percent, 2)}%`
 }
 
 module.exports = { formatAttrPercent, formatNumber, formatPower, formatTrillionPower }
