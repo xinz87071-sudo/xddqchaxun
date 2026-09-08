@@ -65,15 +65,38 @@ function comparePowerDesc(a: LocalRawMember, b: LocalRawMember): number {
   }
 }
 
+const POWER_UNIT_SCALES: Record<string, bigint> = {
+  '': 1n,
+  '万': 10_000n,
+  '亿': 100_000_000n,
+  '万亿': 1_000_000_000_000n,
+  '兆': 1_000_000_000_000n,
+  '京': 10_000_000_000_000_000n,
+}
+
+function comparablePowerText(value: string): bigint | null {
+  const text = value.replace(/,/g, '').trim()
+  const match = text.match(/^(-?)(\d+(?:\.\d+)?)(京|万亿|兆|亿|万)?$/)
+  if (!match) return null
+  const [, sign, numeric, unit = ''] = match
+  const [wholeText, fractionText = ''] = numeric.split('.')
+  const precision = 6
+  const fraction = BigInt((fractionText + '0'.repeat(precision)).slice(0, precision))
+  const scaled = (BigInt(wholeText) * 10n ** BigInt(precision) + fraction)
+    * (POWER_UNIT_SCALES[unit] ?? 1n)
+  return sign === '-' ? -scaled : scaled
+}
+
 function comparePowerTextDesc(a: string, b: string): number {
-  try {
-    const pa = BigInt(a || '0')
-    const pb = BigInt(b || '0')
+  const pa = comparablePowerText(a)
+  const pb = comparablePowerText(b)
+  if (pa != null && pb != null) {
     if (pa === pb) return 0
     return pa > pb ? -1 : 1
-  } catch {
-    return String(b).localeCompare(String(a))
   }
+  if (pa != null) return -1
+  if (pb != null) return 1
+  return String(b).localeCompare(String(a))
 }
 
 function sumPower(members: LocalRawMember[]): string {

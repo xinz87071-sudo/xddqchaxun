@@ -82,6 +82,72 @@ class ExportCrossMembersTest(unittest.TestCase):
         self.assertEqual(guild['F2'].number_format, 'General')
         self.assertEqual(summary['A2'].value, '蓬莱1-方丈12')
 
+    def test_sorts_mixed_unit_power_values_descending_in_summary_and_guild_sheet(self) -> None:
+        manifest = {
+            'regions': [{
+                'regionId': 371,
+                'regionName': '蓬莱1-方丈12',
+                'guilds': [{
+                    'unionId': '3100040043',
+                    'name': '测试盟',
+                    'members': [
+                        {'name': '几千亿', 'power': '7992.93亿'},
+                        {'name': '万亿', 'power': '1.02万亿'},
+                    ],
+                }],
+            }],
+        }
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            input=json.dumps(manifest, ensure_ascii=False).encode('utf-8'),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        workbook = load_workbook(io.BytesIO(result.stdout), data_only=False)
+
+        self.assertEqual(workbook['测试盟']['B2'].value, '万亿')
+        self.assertEqual(workbook['测试盟']['D2'].value, '1.02万亿')
+        self.assertEqual(workbook['测试盟']['B3'].value, '几千亿')
+        self.assertEqual(workbook['测试盟']['D3'].value, '7992.93亿')
+        self.assertEqual(workbook['成员汇总']['D2'].value, '万亿')
+        self.assertEqual(workbook['成员汇总']['F2'].value, '1.02万亿')
+
+    def test_sorts_summary_rows_across_guilds_by_real_power(self) -> None:
+        manifest = {
+            'regions': [{
+                'regionId': 371,
+                'regionName': '蓬莱1-方丈12',
+                'guilds': [
+                    {
+                        'unionId': '1',
+                        'name': '低战力盟',
+                        'members': [{'name': '几千亿', 'power': '7992.93亿'}],
+                    },
+                    {
+                        'unionId': '2',
+                        'name': '高战力盟',
+                        'members': [{'name': '万亿', 'power': '1.02万亿'}],
+                    },
+                ],
+            }],
+        }
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            input=json.dumps(manifest, ensure_ascii=False).encode('utf-8'),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        summary = load_workbook(io.BytesIO(result.stdout), data_only=False)['成员汇总']
+
+        self.assertEqual(summary['B2'].value, '高战力盟')
+        self.assertEqual(summary['C2'].value, 1)
+        self.assertEqual(summary['F2'].value, '1.02万亿')
+        self.assertEqual(summary['B3'].value, '低战力盟')
+        self.assertEqual(summary['C3'].value, 2)
+        self.assertEqual(summary['F3'].value, '7992.93亿')
+
 
 if __name__ == '__main__':
     unittest.main()

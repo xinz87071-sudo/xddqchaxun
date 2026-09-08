@@ -76,4 +76,19 @@ describe('buildExportGuilds', () => {
       },
     ])
   })
+
+  it('sorts mixed unit power text by its real value before exporting', () => {
+    const mixedUnits = {
+      topUnions: [{ unionId: '3132739720', union_name: '戰・流年' }],
+      unions: [{
+        union: { unionId: '3132739720' },
+        memberResults: [
+          { ok: true, member: { playerId: 1, name: '几千亿', fight_raw: '7992.93亿' }, selectedRaw: {} },
+          { ok: true, member: { playerId: 2, name: '万亿', fight_raw: '1.02万亿' }, selectedRaw: {} },
+        ],
+      }],
+    }
+
+    expect(buildExportGuilds(mixedUnits)[0].members.map((member) => member.name)).toEqual(['万亿', '几千亿'])
+  })
 })

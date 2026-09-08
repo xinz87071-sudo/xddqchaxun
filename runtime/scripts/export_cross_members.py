@@ -23,6 +23,14 @@ THIN_BORDER = Border(
     bottom=Side(style='thin', color='CBD5D0'),
 )
 INVALID_SHEET_CHARS = re.compile(r'[\\/*?:\[\]]')
+POWER_UNITS = {
+    '': Decimal('1'),
+    '万': Decimal('10000'),
+    '亿': Decimal('100000000'),
+    '万亿': Decimal('1000000000000'),
+    '兆': Decimal('1000000000000'),
+    '京': Decimal('10000000000000000'),
+}
 
 
 def as_int(value: Any, default: int = 0) -> int:
@@ -47,6 +55,17 @@ def power_text(value: Any) -> str:
     return str(int(raw))
 
 
+def power_sort_key(member: dict[str, Any]) -> tuple[int, Decimal]:
+    text = str(member.get('power') if member.get('power') is not None else '0').strip().replace(',', '')
+    match = re.fullmatch(r'(-?\d+(?:\.\d+)?)(京|万亿|兆|亿|万)?', text)
+    if not match:
+        return (0, Decimal('0'))
+    try:
+        return (1, Decimal(match.group(1)) * POWER_UNITS.get(match.group(2) or '', Decimal('1')))
+    except InvalidOperation:
+        return (0, Decimal('0'))
+
+
 def rate_label(value: Any) -> str:
     return RATE_LABELS.get(as_int(value), '云游')
 
@@ -61,7 +80,7 @@ def attr_text(value: Any) -> str:
 
 def member_cells(member: dict[str, Any], rank: int) -> list[Any]:
     return [
-        as_int(member.get('rank'), rank),
+        rank,
         str(member.get('name') or f'成员{rank}'),
         rate_label(member.get('rate')),
         power_text(member.get('power')),
@@ -110,6 +129,7 @@ def build_workbook(manifest: dict[str, Any]) -> Workbook:
     summary.title = '成员汇总'
     summary.append(SUMMARY_HEADERS)
     used_titles = {summary.title}
+    summary_rows: list[tuple[tuple[int, Decimal], list[Any]]] = []
 
     for region in manifest.get('regions') or []:
         if not isinstance(region, dict):
@@ -121,14 +141,20 @@ def build_workbook(manifest: dict[str, Any]) -> Workbook:
             guild_name = str(guild.get('name') or f"妖盟 {guild.get('unionId', '')}").strip()
             guild_sheet = workbook.create_sheet(safe_sheet_title(guild_name, used_titles))
             guild_sheet.append(GUILD_HEADERS)
-            for rank, member in enumerate(guild.get('members') or [], start=1):
-                if not isinstance(member, dict):
-                    continue
+            members = sorted(
+                (member for member in guild.get('members') or [] if isinstance(member, dict)),
+                key=power_sort_key,
+                reverse=True,
+            )
+            for rank, member in enumerate(members, start=1):
                 row = member_cells(member, rank)
                 guild_sheet.append(row)
-                summary.append([region_name, guild_name, *row])
+                summary_rows.append((power_sort_key(member), [region_name, guild_name, *row]))
             style_sheet(guild_sheet, GUILD_HEADERS, [8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10])
 
+    for rank, (_, row) in enumerate(sorted(summary_rows, key=lambda item: item[0], reverse=True), start=1):
+        row[2] = rank
+        summary.append(row)
     style_sheet(summary, SUMMARY_HEADERS, [20, 20, 8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10])
     return workbook
 
