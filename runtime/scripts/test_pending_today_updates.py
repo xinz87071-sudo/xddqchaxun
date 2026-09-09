@@ -207,6 +207,34 @@ class PendingTodayUpdateTests(unittest.TestCase):
 
             self.assertEqual([row['union_id'] for row in rows], ['1'])
 
+    def test_union_rows_include_successfully_discovered_registration_unions(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_root = pathlib.Path(temp_dir) / 'runtime'
+            index_path = runtime_root / 'outputs' / 'reference_union_index' / 'reference_union_index_latest.json'
+            discovered_path = runtime_root / 'outputs' / 'registration_discovery' / 'discovered_unions.json'
+            index_path.parent.mkdir(parents=True)
+            discovered_path.parent.mkdir(parents=True)
+            index_path.write_text(json.dumps({
+                'unions': [{'union_id': '3100010001', 'alliance_name': '目录妖盟', 'region_id': 1}],
+            }), encoding='utf-8')
+            discovered_path.write_text(json.dumps({
+                'unions': [{
+                    'union_id': '3100010099',
+                    'alliance_name': '注册添加妖盟',
+                    'region_id': 9,
+                    'region_label': '新山头9',
+                }],
+            }), encoding='utf-8')
+
+            rows = union_pool.load_union_rows(index_path, management_db=None)
+
+            self.assertEqual(
+                [row['union_id'] for row in rows],
+                ['3100010001', '3100010099'],
+            )
+            self.assertEqual(rows[1]['alliance_name'], '注册添加妖盟')
+            self.assertEqual(rows[1]['region_label'], '新山头9')
+
     def test_completed_union_is_persisted_before_later_unions(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = pathlib.Path(temp_dir) / 'history.sqlite3'

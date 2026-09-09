@@ -234,6 +234,22 @@ def load_excluded_union_ids(db_path: pathlib.Path | None) -> set[str]:
         return set()
 
 
+def load_discovered_registration_unions(index_path: pathlib.Path) -> list[dict[str, Any]]:
+    discovered_path = (
+        index_path.parent.parent / "registration_discovery" / "discovered_unions.json"
+    )
+    if not discovered_path.is_file():
+        return []
+    try:
+        artifact = read_json(discovered_path)
+    except (OSError, ValueError):
+        return []
+    unions = artifact.get("unions") if isinstance(artifact, dict) else None
+    if not isinstance(unions, list):
+        return []
+    return [item for item in unions if isinstance(item, dict)]
+
+
 def load_union_rows(
     index_path: pathlib.Path,
     limit: int = 0,
@@ -296,10 +312,25 @@ def load_union_rows(
                             "parent_alliance": first_value("parent_alliance"),
                         }
                     )
+    # Registration discovery writes a separate durable artifact because it is
+    # also used by the public registration catalog. Include those unions in
+    # scheduled/manual collection without replacing the reference index.
+    merged_by_union: dict[int, dict[str, Any]] = {}
+    for item in [*unions, *load_discovered_registration_unions(index_path)]:
+        if not isinstance(item, dict):
+            continue
+        union_id = to_int(item.get("union_id"))
+        if not union_id:
+            continue
+        merged_by_union[union_id] = {
+            **merged_by_union.get(union_id, {}),
+            **item,
+        }
+
     rows: list[dict[str, Any]] = []
     seen: set[int] = set()
     excluded = load_excluded_union_ids(management_db)
-    for item in unions:
+    for item in merged_by_union.values():
         if not isinstance(item, dict):
             continue
         union_id = to_int(item.get("union_id"))
