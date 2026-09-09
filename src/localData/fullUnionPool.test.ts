@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildFullUnionSnapshots, mergeFullUnionRegions } from './fullUnionPool'
+import {
+  buildFullUnionSnapshots,
+  mergeFullUnionPoolHistory,
+  mergeFullUnionRegions,
+} from './fullUnionPool'
 
 describe('full union pool adapter', () => {
   const index = {
@@ -9,6 +13,47 @@ describe('full union pool adapter', () => {
       { id: 372, label: '瀛洲山1-昆仑山12', size: 16, bandLabel: '16合区', min_sid: 3, max_sid: 4 },
     ],
   }
+
+  it('fills unions missing from the current artifact with their latest historical result', () => {
+    const merged = mergeFullUnionPoolHistory(
+      {
+        completedAt: '2026-09-09T10:00:00+08:00',
+        results: [{
+          status: 'success',
+          union_id: '1',
+          source_region_id: 371,
+          alliance_name: '今日妖盟',
+          total_power_raw: '300',
+          queried_at: '2026-09-09T10:00:00+08:00',
+        }],
+      },
+      [{
+        status: 'success',
+        union_id: '1',
+        source_region_id: 371,
+        alliance_name: '旧妖盟名称',
+        total_power_raw: '250',
+        queried_at: '2026-09-08T10:00:00+08:00',
+      }, {
+        status: 'success',
+        union_id: '2',
+        source_region_id: 371,
+        alliance_name: '历史妖盟',
+        total_power_raw: '200',
+        queried_at: '2026-09-08T10:00:00+08:00',
+      }],
+    )
+
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{ id: 371, label: '蓬莱1-方丈12' }],
+    }, merged)
+
+    expect(snapshots[0]?.output.topUnions?.map((row) => row.unionId)).toEqual(['1', '2'])
+    expect(snapshots[0]?.output.topUnions?.[1]).toMatchObject({
+      union_name: '历史妖盟',
+      queried_at: '2026-09-08T10:00:00+08:00',
+    })
+  })
 
   it('groups successful live results and ranks them by current power', () => {
     const snapshots = buildFullUnionSnapshots(index, {

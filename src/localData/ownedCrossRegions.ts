@@ -179,10 +179,7 @@ function mapAlliance(output: LocalCrossTopOutput): OwnedCrossAlliance[] {
     .sort((left, right) => (left.rank ?? Number.MAX_SAFE_INTEGER) - (right.rank ?? Number.MAX_SAFE_INTEGER))
 }
 
-/**
- * 仅将本机采集文件中存在的跨区转换为页面数据。
- * 这里不读取、不接受旧 snapshot 格式，因此调用方无法回退到外部或历史快照数据。
- */
+/** Convert the caller-provided current-plus-history snapshots into page data. */
 export function buildOwnedCrossRegions(
   regions: RegionRow[],
   outputs: OwnedCrossRegionOutput[],

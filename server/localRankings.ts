@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type {
+  FullUnionPoolResult,
   LocalRankingBoard,
   LocalRankingRow,
   LocalRankingSort,
@@ -406,6 +407,50 @@ export function queryLocalRankings(
       return queryLeaderBonus(db, normalizedQuery)
     default:
       return queryAlliancePower(db, normalizedQuery)
+  }
+}
+
+/** Return one latest persisted alliance-power row per alliance for display fallback. */
+export function queryLatestAlliancePowerRows(dbPath: string): FullUnionPoolResult[] {
+  if (!fs.existsSync(dbPath)) return []
+  const db = getReadDatabase(dbPath)
+  try {
+    const rows = db.prepare(`
+      with latest as (
+        select region_id, union_id, union_name, total_power, member_count,
+               leader_name, recorded_at,
+               row_number() over (
+                 partition by region_id, union_id
+                 order by recorded_at desc
+               ) as row_num
+        from union_power_history
+      )
+      select region_id, union_id, union_name, total_power, member_count,
+             leader_name, recorded_at
+      from latest
+      where row_num = 1
+      order by region_id asc, union_id asc
+    `).all() as DatabaseRow[]
+    return rows.flatMap((row) => {
+      const regionId = number(row.region_id)
+      const unionId = text(row.union_id).trim()
+      if (regionId <= 0 || !unionId) return []
+      const power = text(row.total_power)
+      return [{
+        status: 'success' as const,
+        source_region_id: regionId,
+        union_id: unionId,
+        alliance_name: text(row.union_name),
+        total_power_raw: power,
+        total_power: power,
+        member_count: number(row.member_count),
+        leader_name: text(row.leader_name),
+        queried_at: text(row.recorded_at),
+        stale: true,
+      }]
+    })
+  } catch {
+    return []
   }
 }
 

@@ -119,6 +119,45 @@ export function buildFullUnionRegionRows(index: ReferenceUnionIndex): RegionRow[
     .filter((region): region is RegionRow => region != null)
 }
 
+function unionResultKey(result: FullUnionPoolResult): string {
+  return `${asText(result.source_region_id)}:${asText(result.union_id)}`
+}
+
+function unionResultTimestamp(result: FullUnionPoolResult, fallback = ''): string {
+  return asText(result.queried_at) || fallback
+}
+
+/**
+ * Keep the current collection result when present and fill missing alliances
+ * from their latest persisted history row so display does not lose old data
+ * merely because today's collection was incomplete.
+ */
+export function mergeFullUnionPoolHistory(
+  artifact: FullUnionPoolArtifact,
+  historicalRows: FullUnionPoolResult[],
+): FullUnionPoolArtifact {
+  const resultByKey = new Map<string, FullUnionPoolResult>()
+  const currentFallback = asText(artifact.completedAt) || asText(artifact.startedAt)
+
+  for (const result of historicalRows) {
+    if (result.status !== 'success' || !asText(result.source_region_id) || !asText(result.union_id)) continue
+    resultByKey.set(unionResultKey(result), { ...result, stale: true })
+  }
+  for (const result of artifact.results || []) {
+    if (result.status !== 'success' || !asText(result.source_region_id) || !asText(result.union_id)) continue
+    const key = unionResultKey(result)
+    const previous = resultByKey.get(key)
+    const currentTimestamp = unionResultTimestamp(result, currentFallback)
+    const previousTimestamp = previous ? unionResultTimestamp(previous) : ''
+    if (!previous || currentTimestamp >= previousTimestamp) resultByKey.set(key, result)
+  }
+
+  return {
+    ...artifact,
+    results: [...resultByKey.values()],
+  }
+}
+
 export function mergeFullUnionRegions(
   index: ReferenceUnionIndex,
   storedRegions: RegionRow[],

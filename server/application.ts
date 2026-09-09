@@ -54,6 +54,7 @@ import {
   getLocalRankingDataVersion,
   parseLocalRankingBoard,
   parseLocalRankingSort,
+  queryLatestAlliancePowerRows,
   queryLocalCatalogStats,
   queryLocalRankings,
 } from './localRankings.ts'
@@ -138,6 +139,7 @@ import {
 } from '../src/utils/realm.ts'
 import {
   buildFullUnionSnapshots,
+  mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
@@ -702,7 +704,10 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
   ])
-  return buildFullUnionSnapshots(index, artifact)
+  return buildFullUnionSnapshots(
+    index,
+    mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+  )
 }
 
 async function loadOwnedCrossRegions() {

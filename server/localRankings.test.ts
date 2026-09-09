@@ -8,6 +8,7 @@ import {
   compareAllianceTagRanges,
   parseLocalRankingBoard,
   parseLocalRankingSort,
+  queryLatestAlliancePowerRows,
   queryLocalCatalogStats,
   queryLocalRankings,
 } from './localRankings.ts'
@@ -64,6 +65,29 @@ afterEach(() => {
 const regionNames = new Map([[1, '一区'], [2, '二区']])
 
 describe('local rankings', () => {
+  it('returns the latest persisted power row for every alliance as display fallback', () => {
+    const rows = queryLatestAlliancePowerRows(fixture())
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        status: 'success',
+        source_region_id: 1,
+        union_id: '100',
+        alliance_name: '甲盟',
+        total_power_raw: '1000',
+        queried_at: '2026-08-01 20:00:00',
+      }),
+      expect.objectContaining({
+        status: 'success',
+        source_region_id: 2,
+        union_id: '200',
+        alliance_name: '乙盟',
+        total_power_raw: '2000',
+        queried_at: '2026-08-01 20:00:00',
+      }),
+    ])
+  })
+
   it('orders alliance filters by their first mountain, then ending mountain', () => {
     const options = [
       { name: '晚盟', color: '#222222', minSid: 20, maxSid: 30 },
