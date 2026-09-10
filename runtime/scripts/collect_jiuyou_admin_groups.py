@@ -1023,6 +1023,25 @@ def local_export_filename(capture: dict[str, Any]) -> str:
     return f'问鼎台-九幽分组-{event_month}-第{week_index}周-第{zone}战区{half_label}.json'
 
 
+def local_export_path(export_path: pathlib.Path, capture: dict[str, Any]) -> pathlib.Path:
+    """Resolve the public filename beside the collector's temporary path.
+
+    The web server starts a job with a UUID path so it can reserve the output
+    location before the game response is available.  Once the capture scope is
+    known, the file itself should carry the same descriptive name used by the
+    browser download rather than retaining that internal UUID.
+    """
+    # Explicit CLI paths remain backwards compatible (for example
+    # ``local-import.json`` in the handoff docs).  The web service uses a UUID
+    # placeholder, which is the path we replace after the public scope is known.
+    try:
+        uuid.UUID(export_path.stem)
+    except ValueError:
+        return export_path
+    public_path = pathlib.Path(local_export_filename(capture))
+    return export_path.with_name(f'{public_path.stem}-{export_path.stem}{public_path.suffix}')
+
+
 async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
     update(5, '正在串行刷新登录材料')
     ws, player_id, raw_frames = await reconnect(args)
@@ -1346,7 +1365,11 @@ def main(argv: list[str] | None = None) -> int:
             if export_path.suffix.lower() != '.json':
                 raise LocalExportWriteError('本地采集包必须使用 .json 文件')
             try:
-                atomic_write_json(export_path, build_local_import_package(capture))
+                export_filename = local_export_filename(capture)
+                final_export_path = local_export_path(export_path, capture)
+                atomic_write_json(final_export_path, build_local_import_package(capture))
+                if final_export_path != export_path:
+                    export_path.unlink(missing_ok=True)
             except Exception as error:
                 raise LocalExportWriteError('本地采集包写入失败') from error
             collection_summary = capture_collection_summary(capture)
@@ -1365,7 +1388,8 @@ def main(argv: list[str] | None = None) -> int:
                 'missingPowerCount': collection_summary['missingPowerCount'],
                 'missingRankCount': collection_summary['missingRankCount'],
                 'collectionWarnings': collection_summary['collectionWarnings'],
-                'exportFileName': local_export_filename(capture),
+                'exportFileName': export_filename,
+                'storedExportFileName': final_export_path.name,
             })
             return 0
         if cli.settlement_capture_id:

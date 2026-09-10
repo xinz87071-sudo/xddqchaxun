@@ -2288,9 +2288,23 @@ async function buildJiuyouMatchExportFile(payload: unknown) {
   }
 }
 
-async function readJiuyouLocalExportPackage(jobId: string) {
-  const exportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
-  const raw = await fs.readFile(exportPath)
+async function readJiuyouLocalExportPackage(jobId: string, job: Record<string, unknown>) {
+  const legacyExportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
+  const storedName = cleanText(job.storedExportFileName)
+  const namedExportPath = /^问鼎台-九幽分组-\d{4}-\d{2}-第[1-4]周-第\d+战区(?:上半区|下半区)-[0-9a-f-]{36}\.json$/i.test(storedName)
+    ? path.join(LOCAL_JIUYOU_EXPORTS_ROOT, storedName)
+    : null
+  const candidatePaths = namedExportPath ? [namedExportPath, legacyExportPath] : [legacyExportPath]
+  let raw: Buffer | undefined
+  for (const exportPath of candidatePaths) {
+    try {
+      raw = await fs.readFile(exportPath)
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  if (!raw) throw new Error('本机采集包文件不存在')
   if (raw.byteLength > LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES) {
     throw new Error('本地采集包过大，请重新采集')
   }
@@ -3891,7 +3905,6 @@ function localDataMiddleware(): HttpMiddleware {
                 message: '当前 MuMu 登录态只能在本机管理页使用',
               })
             }
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouLocalExport)) return
             let reserved = false
             try {
               reserveJiuyouStart()
@@ -3952,7 +3965,6 @@ function localDataMiddleware(): HttpMiddleware {
                 message: '本机九幽采集只能在本地管理页启动',
               })
             }
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouLocalExport)) return
             let reserved = false
             try {
               reserveJiuyouStart()
@@ -4008,7 +4020,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 409, { ok: false, error: 'export_not_ready', message: '本机采集包尚未准备完成' })
             }
             try {
-              const payload = await readJiuyouLocalExportPackage(jobId)
+              const payload = await readJiuyouLocalExportPackage(jobId, job)
               auditRequest(req, 'admin_jiuyou_local_export_downloaded', true, { jobId }, authUser)
               return sendJiuyouLocalExport(res, payload, jiuyouLocalExportDownloadName(job))
             } catch {

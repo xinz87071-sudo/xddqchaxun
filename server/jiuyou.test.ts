@@ -1381,6 +1381,7 @@ describe('jiuyou capture start guard', () => {
     expect(applicationSource).toContain("'--network-profiles-json'")
     expect(applicationSource).toContain("pathname === '/local-admin/jiuyou/local-exports'")
     expect(applicationSource).toContain('jiuyouLocalExportDownloadName(job)')
+    expect(applicationSource).toContain('job.storedExportFileName')
     expect(applicationSource).toContain('sendJiuyouLocalExport(res, payload')
     expect(applicationSource).toContain('publishJiuyouCapture(current, new Date().toISOString())')
     expect(applicationSource).toContain('buildJiuyouMonthlyBoard(')

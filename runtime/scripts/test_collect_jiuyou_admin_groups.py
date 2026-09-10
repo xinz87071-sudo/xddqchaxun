@@ -190,6 +190,40 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
         self.assertNotIn('accountId', json.dumps(package))
 
+    def test_cli_renames_uuid_export_path_to_public_scope_filename(self):
+        jobs = []
+
+        async def fake_collect_live(_args, _update):
+            return self._capture(week=2, result_week=0)
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = pathlib.Path(tmp) / '9f3d1f4e-2c9d-4a9e-93d5-f3d1b8c1c2aa.json'
+                exit_code = collector.main([
+                    '--account-id', 'local-only-account-id',
+                    '--job-id', 'uuid-export-job',
+                    '--export-file', str(output),
+                ])
+                named_output = output.with_name(
+                    '问鼎台-九幽分组-2026-08-第2周-第1战区上半区-'
+                    '9f3d1f4e-2c9d-4a9e-93d5-f3d1b8c1c2aa.json'
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertTrue(named_output.is_file())
+                self.assertFalse(output.exists())
+                package = json.loads(named_output.read_text(encoding='utf-8'))
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+
+        self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
+        self.assertEqual(jobs[-1]['exportFileName'], '问鼎台-九幽分组-2026-08-第2周-第1战区上半区.json')
+        self.assertEqual(jobs[-1]['storedExportFileName'], named_output.name)
+
     def test_cli_saves_a_normal_group_capture_after_collection(self):
         jobs = []
 
