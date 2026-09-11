@@ -108,7 +108,14 @@ Page({
         serverOptions: this.data.serverOptions.map(row => ({ ...row, checked: merged.some(selected => selected.id === row.id) })),
         batchReport: { ...result, added, skipped: result.duplicateCount + result.servers.length - added } })
     } catch (error) {
-      const message = error?.response?.data?.message || error?.message || error?.errMsg || '批量识别失败'
+      const messages = {
+        400: '区服列表无效，请检查格式和长度',
+        401: '登录已失效，请重新登录后重试',
+        403: '请先绑定具有搜索权限的网站账号',
+        429: '请求过于频繁，请稍后重试',
+      }
+      const message = messages[error?.response?.status]
+        || (/timeout/i.test(String(error?.errMsg || '')) ? '请求超时，请稍后重试' : '批量识别暂时不可用，请稍后重试')
       if (version === this.batchVersion) this.setData({ batchError: message })
     } finally { if (version === this.batchVersion) this.setData({ batchPending: false }) }
   },

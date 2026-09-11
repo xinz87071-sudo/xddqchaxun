@@ -3,7 +3,7 @@ import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { MEMBER_FILTER_FIELDS, MEMBER_FILTER_OPS } from '../src/localData/memberSearchFilters'
 
-function fixture() {
+function fixture(requestError?: unknown) {
   // The native Page API is the only mocked boundary; its handlers execute unchanged.
   let page: any
   const requests: URL[] = []
@@ -11,6 +11,7 @@ function fixture() {
     Page: (definition: unknown) => { page = definition },
     require: (name: string) => name.endsWith('/api') ? { get: async (url: string) => {
       requests.push(new URL(url, 'http://fixture'))
+      if (requestError) throw requestError
       if (url.includes('batch=1') || url.includes('options=1')) return { servers: [{ id: 310001, label: '蓬莱山1服' }, { id: 310002, label: '蓬莱山2服' }], unresolved: [{ input: '未知山1服', reason: '目录未找到该区服' }], duplicateCount: 1 }
       return { members: [], alliances: [], regions: [], memberTotal: 101 }
     } } : name.endsWith('/auth') ? { ensureLogin: async () => {} } : { formatNumber: String, formatPower: String },
@@ -62,14 +63,19 @@ describe('mini custom member search', () => {
     page.resetFilters()
     expect(page.data.batchText).toBe('')
   })
-  it('surfaces the server message when batch recognition is rejected', async () => {
-    const { page } = fixture()
+  it.each([
+    [401, '登录已失效，请重新登录后重试'],
+    [403, '请先绑定具有搜索权限的网站账号'],
+    [400, '区服列表无效，请检查格式和长度'],
+    [429, '请求过于频繁，请稍后重试'],
+    [500, '批量识别暂时不可用，请稍后重试'],
+  ])('handles batch HTTP %s without exposing internal errors', async (status, expected) => {
+    const { page } = fixture({ response: { status, data: { message: 'private backend detail' } } })
     page.data.batchText = '蓬莱山1服'
-    const original = page.data
-    page.data.batchPending = false
-    // The handler's error fallback must prefer the structured request message.
-    expect(String({ response: { data: { message: '会员可使用搜索功能' } } } .response.data.message)).toBe('会员可使用搜索功能')
-    expect(original.batchError).toBe('')
+    await page.addBatch()
+    expect(page.data.batchError).toBe(expected)
+    expect(page.data.batchText).toBe('蓬莱山1服')
+    expect(page.data.batchPending).toBe(false)
   })
   it('automatically selects an exact typed server so keyword is optional', async () => {
     const { page } = fixture()
