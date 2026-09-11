@@ -35,6 +35,8 @@ import type {
   SafeCrossAccount,
 } from './types'
 import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
+import type { MemberSearchFilters } from './memberSearchFilters'
+import type { PlayerServer, PlayerServerBatchResult } from './playerServers'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
 import type { ExportScope } from './exportScope'
 import type { RealmFilterKey } from '../utils/realm'
@@ -222,13 +224,25 @@ export async function fetchLocalSearch(
   query: string,
   scope: LocalSearchScope = 'all',
   limit = 50,
+  filters?: MemberSearchFilters,
+  offset = 0,
 ) {
   const params = new URLSearchParams({
     q: query,
     scope,
     limit: String(limit),
   })
+  if (filters) params.set('filters', JSON.stringify(filters))
+  if (offset) params.set('offset', String(offset))
   return fetchJson<LocalSearchResponse>(`/local-data/search?${params}`)
+}
+
+export function fetchPlayerServerOptions(query: string, selected: number[] = []) {
+  return fetchJson<{ servers: PlayerServer[]; selectedServers?: PlayerServer[]; total: number }>(`/local-data/search?options=1&q=${encodeURIComponent(query)}&ids=${selected.slice(0, 200).join(',')}`)
+}
+
+export function resolvePlayerServerBatchRequest(text: string) {
+  return fetchJson<PlayerServerBatchResult>(`/local-data/search?batch=1&text=${encodeURIComponent(text)}`)
 }
 
 export interface OwnedCrossRegionsQuery {

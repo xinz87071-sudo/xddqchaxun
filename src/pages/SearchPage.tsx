@@ -4,12 +4,15 @@ import { PowerText } from '../components/PowerText'
 import { fetchLocalSearch } from '../localData/client'
 import type { LocalSearchResponse, LocalSearchScope } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
+import { formatAttrPercent } from '../utils/format'
+import { ArrowUpDown, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react'
+import { MemberSearchFilters } from '../components/MemberSearchFilters'
+import { parseMemberSearchFilters, type MemberSearchFilters as Filters } from '../localData/memberSearchFilters'
 
 const SCOPES: Array<{ value: LocalSearchScope; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'alliances', label: '妖盟' },
   { value: 'members', label: '成员' },
-  { value: 'regions', label: '跨服' },
 ]
 
 function readScope(value: string | null): LocalSearchScope {
@@ -20,6 +23,11 @@ export function SearchPage() {
   const [params, setParams] = useSearchParams()
   const query = params.get('q') || ''
   const scope = readScope(params.get('scope'))
+  const rawFilters = params.get('filters') || '{}'
+  const offset = Math.max(0, Number(params.get('offset')) || 0)
+  const submitted = params.has('run') || Boolean(query.trim()) || rawFilters !== '{}'
+  const [filters, setFilters] = useState<Filters>(() => { try { return parseMemberSearchFilters(rawFilters) } catch { return {} } })
+  const [filterResetVersion, setFilterResetVersion] = useState(0)
   const [input, setInput] = useState(query)
   const [data, setData] = useState<LocalSearchResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -28,15 +36,19 @@ export function SearchPage() {
 
   useEffect(() => {
     setInput(query)
-    if (!query.trim()) {
+    if (!submitted) {
       setData(null)
       setError(null)
+      setLoading(false)
       return
     }
     let cancelled = false
     setLoading(true)
     setError(null)
-    fetchLocalSearch(query.trim(), scope)
+    let parsed: Filters
+    try { parsed = parseMemberSearchFilters(rawFilters); setFilters(parsed) }
+    catch (reason) { setLoading(false); setError(reason instanceof Error ? reason.message : '筛选条件无效'); return }
+    fetchLocalSearch(query.trim(), scope, 50, parsed, offset)
       .then((result) => {
         if (!cancelled) setData(result)
       })
@@ -52,22 +64,37 @@ export function SearchPage() {
     return () => {
       cancelled = true
     }
-  }, [query, retryCount, scope])
+  }, [query, retryCount, scope, rawFilters, offset, submitted])
 
-  function setSearchParams(nextQuery: string, nextScope: LocalSearchScope) {
+  function setSearchParams(nextQuery: string, nextScope: LocalSearchScope, nextFilters = filters, nextOffset = 0) {
+    try { parseMemberSearchFilters(JSON.stringify(nextFilters)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : '筛选条件无效'); return }
     const next = new URLSearchParams()
+    next.set('run', '1')
     if (nextQuery) next.set('q', nextQuery)
     if (nextScope !== 'all') next.set('scope', nextScope)
+    next.set('filters', JSON.stringify(nextFilters))
+    if (nextOffset) next.set('offset', String(nextOffset))
     setParams(next)
   }
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
-    setSearchParams(input.trim(), scope)
+    const hasFilters = filters.servers?.length || filters.unions?.length || filters.conditions?.length
+    setSearchParams(input.trim(), hasFilters ? 'members' : scope)
+  }
+
+  function cycleSort(field: NonNullable<Filters['sort']>) {
+    const next: Filters = filters.sort !== field
+      ? { ...filters, sort: field, direction: 'asc' }
+      : filters.direction === 'asc'
+        ? { ...filters, direction: 'desc' }
+        : { ...filters, sort: 'default', direction: 'desc' }
+    setSearchParams(query, scope, next)
   }
 
   const resultCount = data
-    ? data.alliances.length + data.members.length + data.regions.length
+    ? data.alliances.length + (data.memberTotal ?? data.members.length)
     : 0
 
   return (
@@ -79,7 +106,8 @@ export function SearchPage() {
         {data && !loading && <span className="search-result-count">命中 {formatNumber(resultCount)} 项</span>}
       </div>
 
-      <form className="search-box" onSubmit={onSubmit}>
+      <form className="member-search-form" onSubmit={onSubmit}>
+        <div className="search-box">
         <input
           value={input}
           onChange={(event) => setInput(event.target.value)}
@@ -87,9 +115,12 @@ export function SearchPage() {
           aria-label="搜索本机采集数据"
           autoFocus
         />
-        <button className="btn" type="submit" disabled={!input.trim()}>
-          搜索
+        <button className="btn" type="submit" disabled={loading}>
+          <Search size={17} />搜索
         </button>
+        <button type="button" className="member-search-icon" title="重置全部筛选" aria-label="重置全部筛选" onClick={() => { setInput(''); setFilters({}); setFilterResetVersion(version => version + 1); setParams(new URLSearchParams()) }}><RotateCcw size={18} /></button>
+        </div>
+        {(scope === 'all' || scope === 'members') && <MemberSearchFilters key={filterResetVersion} value={filters} onChange={setFilters} />}
       </form>
 
       <div className="search-scope-tabs" role="tablist" aria-label="搜索范围">
@@ -148,48 +179,29 @@ export function SearchPage() {
           )}
 
           {(scope === 'all' || scope === 'members') && (
-            <ResultSection title={`成员 (${data.members.length})`}>
+            <ResultSection title={`成员 (${data.memberTotal ?? data.members.length})`}>
+              <div className="member-search-table-wrap"><table className="member-search-table"><thead><tr>
+                {([{ key: 'name', label: '玩家' }, { key: null, label: '区服 / 妖盟' }, { key: 'power', label: '战力' }, { key: 'level', label: '等级' }, { key: 'damage_buff', label: '增伤' }, { key: 'damage_reduction', label: '减伤' }] as const).map(column => <th key={column.label}>{column.key ? <button type="button" onClick={() => cycleSort(column.key)}>{column.label}<ArrowUpDown size={13} />{filters.sort === column.key ? filters.direction === 'asc' ? '↑' : '↓' : ''}</button> : column.label}</th>)}
+                </tr></thead><tbody>
               {data.members.map((member) => (
-                <Link
-                  key={`${member.regionId}-${member.unionId}-${member.playerId}`}
-                  to={`/guild/cross/${member.regionId}/${member.unionId}`}
-                  className="list-row"
-                >
-                  <div className="grow">
-                    <div className="title">{member.name}</div>
-                    <div className="sub">
-                      {member.unionName} · {member.regionName}
-                      {member.serverId ? ` · ${member.serverId}` : ''}
-                      {` · Lv${formatNumber(member.roleLevel)} · ${formatDate(member.recordedAt, true)}`}
-                    </div>
-                  </div>
-                  <PowerText value={member.power} />
-                </Link>
+                <tr key={member.playerId}>
+                  <td><Link to={`/guild/cross/${member.regionId}/${member.unionId}?member=${encodeURIComponent(member.playerId)}`}>{member.name}</Link></td>
+                  <td><span>{member.serverLabel}</span><small>{member.unionName}</small></td>
+                  <td><PowerText value={member.power} /></td><td>{formatNumber(member.roleLevel)}</td>
+                  <td title={`属性采集：${member.attributesUpdatedAt || '未知'}`}>{formatAttrPercent(member.damageBuff)}</td>
+                  <td title={`属性采集：${member.attributesUpdatedAt || '未知'}`}>{formatAttrPercent(member.damageReduction)}</td>
+                </tr>
               ))}
+              </tbody></table></div>
               {!data.members.length && <div className="empty">未找到匹配成员</div>}
+              {(data.memberTotal || 0) > 50 && <div className="member-search-pagination"><button type="button" title="上一页" aria-label="上一页" className="member-search-icon" disabled={!offset} onClick={() => setSearchParams(query, scope, filters, Math.max(0, offset - 50))}><ChevronLeft size={18} /></button><span>{Math.floor(offset / 50) + 1} / {Math.ceil((data.memberTotal || 0) / 50)}</span><button type="button" title="下一页" aria-label="下一页" className="member-search-icon" disabled={offset + 50 >= (data.memberTotal || 0)} onClick={() => setSearchParams(query, scope, filters, offset + 50)}><ChevronRight size={18} /></button></div>}
             </ResultSection>
           )}
 
-          {(scope === 'all' || scope === 'regions') && (
-            <ResultSection title={`跨服 (${data.regions.length})`}>
-              {data.regions.map((region) => (
-                <Link key={region.id} to={`/cross-servers/${region.id}`} className="list-row">
-                  <div className="grow">
-                    <div className="title">{region.displayName}</div>
-                    <div className="sub">
-                      {region.bid != null && region.eid != null ? `${region.bid}–${region.eid}` : '服段未记录'}
-                      {` · ${formatDate(region.recordedAt, true)}`}
-                    </div>
-                  </div>
-                </Link>
-              ))}
-              {!data.regions.length && <div className="empty">未找到匹配跨服</div>}
-            </ResultSection>
-          )}
         </div>
       )}
 
-      {!query.trim() && !loading && <div className="empty">输入关键词开始搜索</div>}
+      {!submitted && !loading && <div className="empty">暂无搜索结果</div>}
     </div>
   )
 }

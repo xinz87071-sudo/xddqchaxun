@@ -250,6 +250,8 @@ export interface GuildDetail {
 
 export interface Member {
   id: number | string
+  server_id?: number | null
+  server_label?: string
   role_name: string
   role_level: number
   rate: number | string | null

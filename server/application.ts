@@ -1,4 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
+import { parseMemberSearchFilters, type MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
@@ -606,8 +608,20 @@ async function loadLocalSearch(
   query: string,
   scope: LocalSearchScope,
   limit: number,
+  filters: MemberSearchFilters = {},
+  offset = 0,
 ): Promise<LocalSearchResponse> {
   const excludedUnionIds = siteAuth.excludedAllianceIds()
+  const serverCatalog = await loadPlayerServerCatalog()
+  const matchedServers = scope === 'alliances' || scope === 'regions' ? [] : matchPlayerServers(query, serverCatalog)
+  const effectiveFilters = { ...filters }
+  let memberQuery = query
+  if (matchedServers.length) {
+    const ids = matchedServers.map(server => server.id)
+    effectiveFilters.servers = filters.servers?.length ? ids.filter(id => filters.servers!.includes(id)) : ids
+    if (!effectiveFilters.servers.length) effectiveFilters.servers = [1]
+    memberQuery = ''
+  }
   const [rawResult, regions] = await Promise.all([
     runPythonJson([
       LOCAL_HISTORY_DB_SCRIPT,
@@ -620,11 +634,16 @@ async function loadLocalSearch(
       scope,
       '--limit',
       String(limit),
+      '--member-filters', JSON.stringify(effectiveFilters),
+      '--member-query', memberQuery,
+      '--offset', String(offset),
+      '--excluded-unions', JSON.stringify([...excludedUnionIds]),
     ]) as Promise<{
       alliances?: Array<Record<string, unknown>>
       members?: Array<Record<string, unknown>>
       region_ids?: unknown[]
       regions?: Array<Record<string, unknown>>
+      member_total?: number
     }>,
     loadRegions(),
   ])
@@ -643,6 +662,9 @@ async function loadLocalSearch(
   return {
     q: query,
     scope,
+    memberTotal: rawResult.member_total || 0,
+    offset,
+    limit,
     alliances: (rawResult.alliances || []).filter(
       (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
     ).map((row) => {
@@ -670,6 +692,7 @@ async function loadLocalSearch(
         unionId: localSearchText(row.union_id),
         playerId: publicMemberId(regionId, localSearchText(row.union_id), localSearchText(row.player_id)),
         serverId: localSearchNumber(row.server_id),
+        serverLabel: playerServerLabel(localSearchNumber(row.server_id), serverCatalog),
         name: localSearchText(row.name),
         unionName: localSearchText(row.union_name),
         power: localSearchText(row.power) || '0',
@@ -686,7 +709,7 @@ async function loadLocalSearch(
         attributesUpdatedAt: localSearchText(row.attrs_updated_at),
       }
     }),
-    regions: regions
+    regions: (scope === 'all' || scope === 'regions' ? regions : [])
       .filter((region) => capturedRegionIds.has(region.id) && regionMatchesLocalSearch(region, query))
       .map((region) => ({
         id: region.id,
@@ -805,8 +828,10 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   })
   if (!guildData) return null
   const allianceTag = siteAuth.allianceTagMap().get(`${regionId}:${unionId}`)
+  const serverCatalog = await loadPlayerServerCatalog()
   return {
     ...guildData,
+    members: guildData.members.map(member => ({ ...member, server_label: playerServerLabel(member.server_id, serverCatalog) })),
     guild: {
       ...guildData.guild,
       parent_alliance: allianceTag?.tagName || '',
@@ -892,6 +917,14 @@ async function loadRegions() {
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
   ])
   return mergeFullUnionRegions(reference, stored)
+}
+
+async function loadPlayerServerCatalog() {
+  const [stored, regions] = await Promise.all([
+    readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
+    loadRegions(),
+  ])
+  return buildPlayerServerCatalog(stored, regions)
 }
 
 async function loadMountainCatalog() {
@@ -3413,12 +3446,24 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可使用搜索功能' })
             }
             const query = cleanText(url.searchParams.get('q'))
-            if (!query) {
-              return sendJson(res, 400, { message: '请输入搜索关键词' })
+            if (url.searchParams.get('batch') === '1') {
+              const catalog = await loadPlayerServerCatalog()
+              try { return sendJson(res, 200, resolvePlayerServerBatch(url.searchParams.get('text') || '', catalog)) }
+              catch (error) { return sendJson(res, 400, { message: error instanceof Error ? error.message : '区服列表无效' }) }
             }
+            if (url.searchParams.get('options') === '1') {
+              const catalog = await loadPlayerServerCatalog()
+              const rows = query ? matchPlayerServers(query, catalog) : catalog
+              const selected = (url.searchParams.get('ids') || '').split(',').slice(0, 200).map(Number)
+              return sendJson(res, 200, { servers: rows.slice(0, 80), selectedServers: catalog.filter(row => selected.includes(row.id)), total: rows.length })
+            }
+            let filters: MemberSearchFilters
+            try { filters = parseMemberSearchFilters(url.searchParams.get('filters') || '{}') }
+            catch (error) { return sendJson(res, 400, { message: error instanceof Error ? error.message : '筛选条件无效' }) }
             const scope = cleanLocalSearchScope(url.searchParams.get('scope'))
             const limit = cleanLocalSearchLimit(url.searchParams.get('limit'))
-            const result = await loadLocalSearch(query, scope, limit)
+            const offset = Math.min(100000, Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0)))
+            const result = await loadLocalSearch(query, scope, limit, filters, offset)
             return sendJson(res, 200, result)
           }
 

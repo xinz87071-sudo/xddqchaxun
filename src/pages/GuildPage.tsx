@@ -108,6 +108,13 @@ export function GuildPage() {
   const [memberHistLoading, setMemberHistLoading] = useState(false)
   const [memberHistoryDays, setMemberHistoryDays] = useState(30)
   const closeMemberDetails = useCallback(() => setSelected(null), [])
+  useEffect(() => {
+    const memberId = new URLSearchParams(window.location.search).get('member')
+    if (memberId && premiumAccess) {
+      const member = members.find(row => String(row.id) === memberId)
+      if (member) setSelected(member)
+    }
+  }, [members, premiumAccess])
 
   useEffect(() => {
     comparisonRequestId.current += 1

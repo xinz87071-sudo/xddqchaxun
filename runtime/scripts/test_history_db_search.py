@@ -12,6 +12,17 @@ from history_db import connect_db, search_latest_local_data
 
 
 class HistoryDbSearchTests(unittest.TestCase):
+    def test_alliances_sort_by_exact_power_before_limit_not_regional_rank(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / 'history.sqlite3'
+            self.seed(db_path)
+            with closing(connect_db(db_path)) as conn:
+                conn.execute("update union_power_history set total_power = '9000000000000', union_rank = 1 where union_id = 'new-union'")
+                conn.execute("update union_power_history set total_power = '20000000000000', union_rank = 3 where union_id = 'literal-percent'")
+                conn.commit()
+            result = search_latest_local_data('妖盟', scope='alliances', limit=1, db_path=db_path)
+            self.assertEqual([row['union_id'] for row in result['alliances']], ['literal-percent'])
+
     def seed(self, db_path: Path) -> None:
         with closing(connect_db(db_path)) as conn:
             for region_id, recorded_at, source_path in (
@@ -76,7 +87,7 @@ class HistoryDbSearchTests(unittest.TestCase):
             )
             conn.commit()
 
-    def test_search_uses_only_the_latest_complete_collection_for_each_region(self) -> None:
+    def test_search_keeps_each_players_latest_record_across_collection_days(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / 'history.sqlite3'
             self.seed(db_path)
@@ -84,7 +95,7 @@ class HistoryDbSearchTests(unittest.TestCase):
             result = search_latest_local_data('无极', db_path=db_path)
 
             self.assertEqual([row['union_id'] for row in result['alliances']], ['new-union'])
-            self.assertEqual([row['player_id'] for row in result['members']], ['1002'])
+            self.assertEqual([row['player_id'] for row in result['members']], ['1002', '1001'])
             self.assertEqual(result['members'][0]['damage_buff'], '101')
             self.assertEqual(result['members'][0]['weak_spirit'], '106')
             self.assertEqual(result['region_ids'], [408, 409])
@@ -114,7 +125,7 @@ class HistoryDbSearchTests(unittest.TestCase):
             result = search_latest_local_data('道友', scope='members', db_path=db_path)
 
             self.assertEqual(result['alliances'], [])
-            self.assertEqual([row['name'] for row in result['members']], ['寻道友'])
+            self.assertEqual([row['name'] for row in result['members']], ['寻道友', '旧道友'])
 
 
 if __name__ == '__main__':

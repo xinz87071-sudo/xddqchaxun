@@ -2,15 +2,41 @@
   <view class="page-header page-header--with-share">
     <view class="page-header__copy">
       <view class="title">搜索</view>
-      <view class="subtitle">搜索妖盟、道友与跨服数据。</view>
     </view>
     <share-entry />
   </view>
-
   <view class="surface search-form">
     <view class="search-line">
       <input class="search-input" value="{{input}}" placeholder="妖盟、成员、服号或山头" confirm-type="search" bindinput="onInput" bindconfirm="search" />
-      <button class="search-button" bindtap="search">搜索</button>
+      <button class="search-button" bindtap="search" loading="{{loading}}">搜索</button>
+    </view>
+    <view wx:if="{{scope === 'all' || scope === 'members'}}" class="custom-filters">
+      <view class="filter-label">区服（多选）</view>
+      <input class="search-input" value="{{serverInput}}" placeholder="蓬莱山1服" bindinput="onServerInput" />
+      <view class="filter-actions"><button bindtap="toggleBatch">批量添加区服</button></view>
+      <view wx:if="{{batchOpen}}" class="server-batch">
+        <textarea value="{{batchText}}" disabled="{{batchPending}}" maxlength="2000" placeholder="蓬莱山1服 蓬莱山2服" bindinput="onBatchInput" />
+        <view class="filter-actions"><button bindtap="addBatch" disabled="{{batchPending || !batchText}}" loading="{{batchPending}}">识别并添加</button></view>
+        <view wx:if="{{batchError}}" class="notice">{{batchError}}</view>
+        <view wx:if="{{batchReport}}" class="batch-report"><text>已添加 {{batchReport.added}} 个区服<text wx:if="{{batchReport.skipped}}">，重复 {{batchReport.skipped}} 项已跳过</text></text><view wx:for="{{batchReport.unresolved}}" wx:key="index">{{item.input}}：{{item.reason}}</view></view>
+      </view>
+      <view class="filter-chips"><view wx:for="{{selectedServers}}" wx:key="id">{{item.label}}<button data-id="{{item.id}}" bindtap="removeServer" aria-label="移除区服">×</button></view></view>
+      <scroll-view wx:if="{{serverInput && serverOptions.length}}" class="filter-options" scroll-y><checkbox-group bindchange="selectServers"><label wx:for="{{serverOptions}}" wx:key="id"><checkbox value="{{item.id}}" checked="{{item.checked}}" />{{item.label}}</label></checkbox-group></scroll-view>
+      <view class="filter-label">妖盟（多选）</view>
+      <input class="search-input" value="{{guildInput}}" placeholder="妖盟名称或编号" bindinput="onGuildInput" />
+      <view class="filter-chips"><view wx:for="{{selectedGuilds}}" wx:key="id">{{item.label}}<button data-id="{{item.id}}" bindtap="removeGuild" aria-label="移除妖盟">×</button></view></view>
+      <scroll-view wx:if="{{guildInput && guildOptions.length}}" class="filter-options" scroll-y><checkbox-group bindchange="selectGuilds"><label wx:for="{{guildOptions}}" wx:key="id"><checkbox value="{{item.id}}" checked="{{item.checked}}" />{{item.label}}</label></checkbox-group></scroll-view>
+      <view wx:for="{{conditions}}" wx:key="index" class="filter-condition">
+        <picker class="filter-control" range="{{fields}}" range-key="label" value="{{item.fieldIndex}}" data-index="{{index}}" data-key="fieldIndex" bindchange="changeCondition"><view>{{fields[item.fieldIndex].label}}</view></picker>
+        <picker class="filter-control" range="{{operators}}" range-key="label" value="{{item.opIndex}}" data-index="{{index}}" data-key="opIndex" bindchange="changeCondition"><view>{{operators[item.opIndex].label}}</view></picker>
+        <button class="filter-remove" data-index="{{index}}" bindtap="removeCondition" aria-label="删除条件">×</button>
+        <view class="filter-values">
+          <view class="filter-control filter-value-input"><input type="digit" value="{{item.value}}" placeholder="{{item.opIndex === 5 ? '下限' : '数值'}}" data-index="{{index}}" data-key="value" bindinput="changeCondition" /><text>{{fields[item.fieldIndex].unit}}</text></view>
+          <view wx:if="{{item.opIndex === 5}}" class="filter-control filter-value-input"><input type="digit" value="{{item.max}}" placeholder="上限" data-index="{{index}}" data-key="max" bindinput="changeCondition" /><text>{{fields[item.fieldIndex].unit}}</text></view>
+        </view>
+      </view>
+      <view class="filter-actions"><button bindtap="addCondition">＋ 添加条件</button><button bindtap="resetFilters">重置</button></view>
+      <view wx:if="{{filterError}}" class="notice">{{filterError}}</view>
     </view>
     <view class="scope-tabs">
       <button wx:for="{{scopes}}" wx:key="value" data-scope="{{item.value}}" class="scope-tab {{scope === item.value ? 'scope-tab--active' : ''}}" bindtap="selectScope">{{item.label}}</button>
@@ -31,7 +57,8 @@
     <button class="button-secondary" bindtap="search">刷新内容</button>
   </view>
   <view wx:elif="{{searched}}">
-    <view class="search-count">“{{query}}” 命中 {{resultCountText}} 项</view>
+    <view class="search-count">命中 {{resultCountText}} 项</view>
+    <view wx:if="{{scope === 'all' || scope === 'members'}}" class="filter-sort"><picker range="{{fields}}" range-key="label" value="{{sortIndex}}" data-key="sortIndex" bindchange="changeSort"><view>{{fields[sortIndex].label}}</view></picker><picker range="{{directions}}" value="{{directionIndex}}" data-key="directionIndex" bindchange="changeSort"><view>{{directions[directionIndex]}}</view></picker></view>
     <view wx:if="{{(scope === 'all' || scope === 'alliances') && alliances.length}}" class="surface result-section">
       <view class="result-heading">妖盟 · {{alliances.length}}</view>
       <view wx:for="{{alliances}}" wx:key="unionId" data-row="{{item}}" class="result-row" bindtap="openGuild">
@@ -47,21 +74,13 @@
       <view wx:for="{{members}}" wx:key="playerId" data-row="{{item}}" class="result-row" bindtap="openMember">
         <view class="result-main">
           <view class="result-title">{{item.name}}</view>
-          <view class="muted">{{item.unionName}} · {{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
+          <view class="muted">{{item.unionName}}<text wx:if="{{item.serverLabel}}"> · {{item.serverLabel}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
         </view>
         <view class="result-power">{{item.powerText}}</view>
       </view>
     </view>
-    <view wx:if="{{(scope === 'all' || scope === 'regions') && regions.length}}" class="surface result-section">
-      <view class="result-heading">跨服 · {{regions.length}}</view>
-      <view wx:for="{{regions}}" wx:key="id" class="result-row">
-        <view class="result-main">
-          <view class="result-title">{{item.displayName}}</view>
-          <view class="muted"><text wx:if="{{item.bid != null && item.eid != null}}">{{item.bid}} - {{item.eid}} 山头</text><text wx:else>暂无服段信息</text></view>
-        </view>
-      </view>
-    </view>
     <view wx:if="{{!resultCount}}" class="surface empty">未找到匹配数据</view>
+    <view wx:if="{{memberTotal > 50}}" class="filter-pagination"><button disabled="{{offset === 0 || loading}}" bindtap="previousPage" aria-label="上一页">‹</button><text>{{page}} / {{pages}}</text><button disabled="{{offset + 50 >= memberTotal || loading}}" bindtap="nextPage" aria-label="下一页">›</button></view>
   </view>
   <view wx:else class="surface empty">输入关键词开始搜索</view>
 </view>

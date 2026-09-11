@@ -347,6 +347,7 @@ export function buildLocalCrossGuildData(
   const memberRows = buildLocalCrossAllianceMembers(snapshot.output, targetId)
   const members = memberRows.map((member) => ({
     id: member.id,
+    server_id: member.serverId,
     role_name: member.name,
     role_level: member.roleLevel,
     rate: member.rate,

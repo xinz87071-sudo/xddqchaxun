@@ -471,6 +471,7 @@ export interface LocalSearchMember {
   unionId: string
   playerId: string
   serverId: number | null
+  serverLabel?: string
   name: string
   unionName: string
   power: string
@@ -502,6 +503,9 @@ export interface LocalSearchResponse {
   alliances: LocalSearchAlliance[]
   members: LocalSearchMember[]
   regions: LocalSearchRegion[]
+  memberTotal?: number
+  offset?: number
+  limit?: number
 }
 
 export interface StoredCrossAccount {

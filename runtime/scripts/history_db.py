@@ -1971,13 +1971,17 @@ def search_latest_local_data(
     *,
     scope: str = 'all',
     limit: int = 50,
+    member_filters: dict | None = None,
+    member_query: str | None = None,
+    offset: int = 0,
+    excluded_unions: list | None = None,
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
     keyword = to_text(query).strip()
     normalized_scope = to_text(scope).strip().lower() or 'all'
     if normalized_scope not in SEARCH_SCOPES:
         raise ValueError(f'不支持的搜索范围：{scope}')
-    if not keyword:
+    if not keyword and member_filters is None:
         return {'alliances': [], 'members': [], 'region_ids': [], 'regions': []}
 
     max_rows = max(1, min(to_int(limit, 50) or 50, 50))
@@ -2006,7 +2010,10 @@ def search_latest_local_data(
         alliances: list[dict[str, Any]] = []
         members: list[dict[str, Any]] = []
 
-        if normalized_scope in {'all', 'alliances'}:
+        if keyword and normalized_scope in {'all', 'alliances'}:
+            from member_search import compare_decimal, decimal_value
+            conn.create_function('decimal_valid', 1, lambda value: int(decimal_value(value) is not None), deterministic=True)
+            conn.create_collation('decimal_order', lambda left, right: compare_decimal(left, right) or 0)
             rows = conn.execute(
                 latest_union_runs_sql + '''
                 select history.region_id, history.union_id, history.server_id, history.union_name,
@@ -2020,7 +2027,9 @@ def search_latest_local_data(
                    or history.union_id like ? escape '\\'
                    or coalesce(history.leader_name, '') like ? escape '\\'
                    or cast(history.server_id as text) like ? escape '\\'
-                order by history.union_rank asc, history.union_name collate nocase asc, history.union_id asc
+                order by decimal_valid(history.total_power) desc,
+                         cast(history.total_power as text) collate decimal_order desc,
+                         history.union_name collate nocase asc, history.union_id asc
                 limit ?
                 ''',
                 [pattern, pattern, pattern, pattern, max_rows],
@@ -2041,59 +2050,10 @@ def search_latest_local_data(
             ]
 
         if normalized_scope in {'all', 'members'}:
-            latest_member_day = conn.execute(
-                'select max(recorded_day) from member_daily_history'
-            ).fetchone()[0]
-            if latest_member_day:
-                rows = conn.execute(
-                    '''
-                    select daily.region_id, daily.union_id, daily.player_id, daily.server_id,
-                           daily.player_name, daily.union_name, daily.fight_power, daily.realm_id,
-                           daily.position, daily.rate, daily.recorded_at,
-                           attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
-                           attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
-                           attrs.updated_at as attrs_updated_at
-                    from member_daily_history as daily
-                    left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
-                    where daily.recorded_day = ?
-                      and (
-                        daily.player_name like ? escape '\\'
-                        or daily.player_id like ? escape '\\'
-                        or daily.union_name like ? escape '\\'
-                        or cast(daily.server_id as text) like ? escape '\\'
-                      )
-                    order by daily.player_name collate nocase asc, daily.player_id asc
-                    limit ?
-                    ''',
-                    [latest_member_day, pattern, pattern, pattern, pattern, max_rows],
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    '''
-                    with latest_runs as (
-                      select region_id, max(recorded_at) as recorded_at
-                      from member_attr_history
-                      group by region_id
-                    )
-                    select history.region_id, history.union_id, history.player_id, history.server_id,
-                           history.player_name, history.union_name, history.fight_power, history.realm_id,
-                           history.position, history.rate, history.recorded_at,
-                           history.damage_buff, history.damage_reduction, history.strong_heal,
-                           history.weak_heal, history.strong_spirit, history.weak_spirit,
-                           history.recorded_at as attrs_updated_at
-                    from member_attr_history as history
-                    inner join latest_runs
-                      on latest_runs.region_id = history.region_id
-                     and latest_runs.recorded_at = history.recorded_at
-                    where history.player_name like ? escape '\\'
-                       or history.player_id like ? escape '\\'
-                       or history.union_name like ? escape '\\'
-                       or cast(history.server_id as text) like ? escape '\\'
-                    order by history.player_name collate nocase asc, history.player_id asc
-                    limit ?
-                    ''',
-                    [pattern, pattern, pattern, pattern, max_rows],
-                ).fetchall()
+            from member_search import search_members
+            member_result = search_members(conn, keyword if member_query is None else member_query, member_filters or {}, limit=max_rows,
+                                           offset=offset, excluded_unions=excluded_unions or [])
+            rows = member_result['rows']
             members = [
                 {
                     'region_id': int(row['region_id']),
@@ -2123,6 +2083,7 @@ def search_latest_local_data(
         'members': members,
         'region_ids': region_ids,
         'regions': regions,
+        'member_total': member_result['total'] if normalized_scope in {'all', 'members'} else 0,
     }
 
 
@@ -2195,6 +2156,10 @@ def parse_args() -> argparse.Namespace:
     search.add_argument('--q', required=True)
     search.add_argument('--scope', choices=sorted(SEARCH_SCOPES), default='all')
     search.add_argument('--limit', type=int, default=50)
+    search.add_argument('--member-filters', default='{}')
+    search.add_argument('--member-query', default=None)
+    search.add_argument('--offset', type=int, default=0)
+    search.add_argument('--excluded-unions', default='[]')
     return parser.parse_args()
 
 
@@ -2276,6 +2241,10 @@ def main() -> int:
             args.q,
             scope=args.scope,
             limit=args.limit,
+            member_filters=json.loads(args.member_filters),
+            member_query=args.member_query,
+            offset=args.offset,
+            excluded_unions=json.loads(args.excluded_unions),
             db_path=db_path,
         ))
         return 0
