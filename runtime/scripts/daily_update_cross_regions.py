@@ -681,4 +681,6 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    from account_pool_lock import pool_lock
+    with pool_lock(PRIVATE_CSV):
+        raise SystemExit(main())

@@ -10,6 +10,7 @@ import type {
 
 export interface LocalRankingQuery {
   attributeMode?: RankingAttributeMode
+  /** Legacy input is accepted for compatibility; all ranking orders are descending. */
   direction?: 'asc' | 'desc'
   board: LocalRankingBoard
   limit: number
@@ -254,7 +255,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
         group by region_id, union_id
       )
       select * from aggregated
-      order by ${orderColumn} ${query.direction === 'asc' ? 'asc' : 'desc'}, member_count desc, region_id asc, union_id asc
+      order by ${orderColumn} desc, member_count desc, region_id asc, union_id asc
       limit ?
     `).all(...filter.params, query.limit) as DatabaseRow[]
     : db.prepare(`
@@ -282,7 +283,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
       group by region_id, union_id
     )
     select * from aggregated
-    order by ${orderColumn} ${query.direction === 'asc' ? 'asc' : 'desc'}, member_count desc, region_id asc, union_id asc
+    order by ${orderColumn} desc, member_count desc, region_id asc, union_id asc
     limit ?
   `).all(...filter.params, trim, trim, query.limit) as DatabaseRow[]
   return rows.map((row) => ({
@@ -392,7 +393,7 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     where damage_buff is not null and damage_reduction is not null
     ${filter.sql}
     ${levelFilter.sql}
-    order by ${orderColumn} ${query.direction === 'asc' ? 'asc' : 'desc'}, damage_buff desc, player_id asc
+    order by ${orderColumn} desc, damage_buff desc, player_id asc
     limit ?
   `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
   return rows.map((row) => ({

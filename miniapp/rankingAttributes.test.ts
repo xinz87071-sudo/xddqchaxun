@@ -49,7 +49,7 @@ describe('miniapp attribute ranking modes', () => {
     expect(requests[0].searchParams.getAll('alliance')).toEqual(['A', 'B', 'none'])
     expect(requests[0].searchParams.get('attribute')).toBe('heal')
     expect(requests[0].searchParams.get('sort')).toBe('buff')
-    expect(requests[0].searchParams.get('direction')).toBe('asc')
+    expect(requests[0].searchParams.get('direction')).toBe('desc')
     expect(page.data.selectedAllianceLabel).toBe('已选 3 项')
     expect(page.data.allianceFilterOpen).toBe(false)
     page.toggleAllianceFilter()
@@ -92,17 +92,43 @@ describe('miniapp attribute ranking modes', () => {
     expect(page.data.rows[0]).toMatchObject({ firstLabel: '强灵', primaryMetric: '5%' })
   })
 
-  it('enables member sorting and cycles ascending descending and default', async () => {
+  it('keeps member sorting descending when the same field is selected again', async () => {
     const { page, requests } = fixture()
     page.data.memberAccess = true
     page.data.board = 'leader_bonus'
     await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'spirit' } } })
     expect(page.data.rows[0].firstLabel).toBe('强灵')
     expect(page.data.showBonusSort).toBe(true)
-    for (const [sort, direction] of [['buff', 'asc'], ['buff', 'desc'], ['sum', 'desc']]) {
-      await page.selectSort({ currentTarget: { dataset: { sort: 'buff' } } })
-      expect(requests.at(-1)?.searchParams.get('sort')).toBe(sort)
-      expect(requests.at(-1)?.searchParams.get('direction')).toBe(direction)
-    }
+    await page.selectSort({ currentTarget: { dataset: { sort: 'buff' } } })
+    expect(requests.at(-1)?.searchParams.get('sort')).toBe('buff')
+    expect(requests.at(-1)?.searchParams.get('direction')).toBe('desc')
+    await page.selectSort({ currentTarget: { dataset: { sort: 'buff' } } })
+    expect(requests.at(-1)?.searchParams.get('sort')).toBe('buff')
+    expect(requests.at(-1)?.searchParams.get('direction')).toBe('desc')
+  })
+
+  it('uses the selected attribute as the primary metric for alliance and member boards', async () => {
+    const { page } = fixture(url => Promise.resolve({
+      limited: false,
+      attributeMode: 'damage',
+      rows: [{
+        board: url.searchParams.get('board'),
+        attributeMode: 'damage',
+        attributeFirst: 10,
+        attributeSecond: 90,
+        attributeSum: 100,
+      }],
+    }))
+    page.data.memberAccess = true
+    page.data.board = 'alliance_avg_bonus'
+    page.data.sort = 'buff'
+    page.data.direction = 'desc'
+    await page.load()
+    expect(page.data.rows[0].primaryMetric).toBe('1%')
+
+    page.data.board = 'leader_bonus'
+    page.data.sort = 'reduction'
+    await page.load()
+    expect(page.data.rows[0].primaryMetric).toBe('9%')
   })
 })

@@ -105,7 +105,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('结算状态')
     expect(source).not.toContain('结束累计积分')
     expect(source).toContain('selectedGroup.settled')
-    expect(source).toContain('settled={Boolean(selectedGroup.settled)}')
+    expect(source).toContain('settled={Boolean(selectedGroup.settled || selectedGroup.resultAvailable)}')
     expect(source).toContain('disabled={!settled}')
     expect(source).toContain("alliances.sort((left, right) => (left.finalRank ?? 99) - (right.finalRank ?? 99))")
     expect(source).toContain('晋级巅峰对决')

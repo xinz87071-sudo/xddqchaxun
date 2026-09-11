@@ -27,10 +27,12 @@ import asyncio
 import csv
 import importlib.util
 import json
+import inspect
 import pathlib
 import re
 import sys
 import time
+from urllib.parse import quote
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -60,6 +62,7 @@ def _load_module(name: str, path: pathlib.Path):
 base = _load_module("direct_union_detail_ws_base_for_holyland", BASE_SCRIPT)
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import network_profiles
 refresh_login_material_from_credentials = _load_module(
     "direct_holyland_refresh_login_material", REFRESH_SCRIPT
 )
@@ -543,15 +546,38 @@ def decode_all_join_server(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def websocket_proxy(args: argparse.Namespace) -> Optional[str]:
+    profiles, bindings = network_profiles.load_network_profiles(
+        _path_from_arg(_arg(args, 'network_profiles_json'), DEFAULT_NETWORK_PROFILES_JSON)
+    )
+    profile = network_profiles.profile_for_account(
+        str(_arg(args, 'account_id', '')), profiles, bindings,
+        profile_id=str(_arg(args, 'network_profile_id', '')),
+    )
+    if profile.is_direct:
+        return None
+    if not profile.enabled or profile.protocol not in {'http', 'https'}:
+        raise RuntimeError('Jiuyou WebSocket requires an enabled HTTP/HTTPS proxy profile')
+    username, password = profile.credentials()
+    authority = f'{quote(username, safe="")}:{quote(password, safe="")}@' if username else ''
+    return f'{profile.protocol}://{authority}{profile.host}:{profile.port}'
+
+
 async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
+    proxy = websocket_proxy(args)
+    connect_kwargs = dict(max_size=None, ping_interval=None, close_timeout=2)
+    if 'proxy' in inspect.signature(base.websockets.connect).parameters:
+        connect_kwargs['proxy'] = proxy
+    elif proxy:
+        raise RuntimeError('Jiuyou proxy requires websockets >= 15; direct fallback disabled')
     login_path = resolve_login_json(args)
     login = base.load_login_material(login_path)
     player_id = int(args.login_player_id or login["playerId"])
     token = str(login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
     raw_frames: List[Dict[str, Any]] = []
-    print(f"[1/6] 登录材料 OK：path={login_path}, playerId={player_id}, ws={ws_url}")
-    ws = await base.websockets.connect(ws_url, max_size=None, ping_interval=None, close_timeout=2)
+    print(f"[1/6] Login material ready; proxy={bool(proxy)}")
+    ws = await base.websockets.connect(ws_url, **connect_kwargs)
     await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
     msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
     if msg_id != base.R_PLAYER_LOGIN or payload is None:

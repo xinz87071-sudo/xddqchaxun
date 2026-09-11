@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -20,6 +21,17 @@ from refresh_login_material_from_credentials import (
 
 
 class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
+    def test_csv_authoritative_mode_never_imports_workbook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'pool.csv'
+            self.write_csv(path, [{'account_id': 'test-account'}])
+            with patch.dict(os.environ, {'XDDQ_PRIVATE_CSV_AUTHORITATIVE': '1'}), patch(
+                'refresh_login_material_from_credentials.sync_csv_from_workbook'
+            ) as sync:
+                rows = read_private_rows(path)
+            sync.assert_not_called()
+            self.assertEqual(rows[0]['account_id'], 'test-account')
+
     def write_csv(self, path: pathlib.Path, rows):
         with path.open('w', encoding='utf-8', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=PRIVATE_ACCOUNT_HEADER)

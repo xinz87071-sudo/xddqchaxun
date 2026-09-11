@@ -267,6 +267,27 @@ describe('local Jiuyou import packages', () => {
     expect(JSON.stringify(imported.store)).not.toMatch(/accountId|password|token|app_pst/i)
   })
 
+  it('backfills missing power when a complete duplicate capture is imported later', () => {
+    const partial = localImportFixture() as {
+      capture: { groups: Array<{ alliances: Array<{ power: string | null }> }> }
+    }
+    partial.capture.groups[0].alliances.forEach((alliance) => { alliance.power = null })
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      partial,
+      { id: 'local-import-partial-power' },
+    )
+
+    const imported = importJiuyouLocalPackage(
+      first.store,
+      localImportFixture({ createdAt: '2026-08-01T05:30:00Z' }),
+      { id: 'local-import-complete-power' },
+    )
+
+    expect(imported.status).toBe('updated')
+    expect(imported.capture.groups[0].alliances[0].power).toBe('1000')
+  })
+
   it('accepts an authoritative underfilled group without marking it settled', () => {
     const packageWithElevenAlliances = localImportFixture() as {
       capture: { groups: Array<{ alliances: unknown[] }> }
@@ -631,6 +652,41 @@ describe('jiuyou result projection', () => {
     expect(store.captures[0].weekIndex).toBe(1)
     expect(store.captures[0].groups[0].alliances[0]).toMatchObject({ weeklyPoints: 1, finalRank: 12 })
     expect(store.captures[0].groups[0].alliances[11]).toMatchObject({ weeklyPoints: 12, finalRank: 1 })
+  })
+
+  it.each([11, 12])('exposes known elite first-week results without inventing missing results (%i rows)', (size) => {
+    const group = divineGroup()
+    group.tier = 'elite'
+    group.gameType = 1
+    group.groupLabel = '精锐G'
+    group.alliances = group.alliances.slice(0, size).map((row, index) => ({
+      ...row, score: index < 11 ? 12 - index : null, finalRank: null, weeklyPoints: null,
+    }))
+    const store = normalizeJiuyouCaptureStore({ captures: [{
+      ...captureFixture(), status: 'confirmed', publishedAt: '2026-08-05T12:00:00Z', weekIndex: 1, resultWeekIndex: 1,
+      createdAt: '2026-08-05T12:00:00Z', groups: [group],
+    }] })
+    const result = buildJiuyouPublicView(store.captures).rows[0].groups[0]
+    expect(result.resultAvailable).toBe(true)
+    expect(result.settled).not.toBe(true)
+    expect(result.alliances.find((row) => row.name === group.alliances[0].name)).toMatchObject({ finalRank: 1, weeklyPoints: 12 })
+    if (size === 12) {
+      const missing = result.alliances.find((row) => row.name === group.alliances[11].name)!
+      expect(missing.finalRank).toBeUndefined()
+      expect(missing.weeklyPoints).toBeUndefined()
+    }
+  })
+
+  it.each([0, 2])('does not infer elite results from pre-match or later-week scores (%i)', (resultWeekIndex) => {
+    const group = divineGroup()
+    group.tier = 'elite'
+    group.gameType = 1
+    group.alliances = group.alliances.slice(0, 11).map((row, index) => ({ ...row, score: 12 - index }))
+    const store = normalizeJiuyouCaptureStore({ captures: [{
+      ...captureFixture(), status: 'confirmed', publishedAt: '2026-08-08T12:00:00Z', weekIndex: resultWeekIndex || 1, resultWeekIndex,
+      createdAt: resultWeekIndex === 2 ? '2026-08-08T12:00:00Z' : '2026-08-01T04:00:00Z', groups: [group],
+    }] })
+    expect(buildJiuyouPublicView(store.captures).rows[0].groups[0].resultAvailable).not.toBe(true)
   })
 
   it('backfills a historical same-week settlement from a complete imported group rank list', () => {

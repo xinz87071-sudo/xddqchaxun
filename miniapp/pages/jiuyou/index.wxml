@@ -99,7 +99,7 @@
           <view class="jiuyou-tier-badge">{{item.tierLabel}}</view>
           <view class="jiuyou-result-tabs">
             <button data-view="seed" data-settled="{{item.settled}}" class="{{initialResultTabClass}}" bindtap="selectResult">初始状态</button>
-            <button data-view="settled" data-settled="{{item.settled}}" class="{{settledResultTabClass}}" bindtap="selectResult" disabled="{{!item.settled}}">结算状态</button>
+        <button data-view="settled" data-settled="{{item.settled || item.resultAvailable}}" class="{{settledResultTabClass}}" bindtap="selectResult" disabled="{{!item.settled && !item.resultAvailable}}">结算状态</button>
           </view>
         </view>
         <block wx:if="{{finalPhase && resultView === 'settled'}}">

@@ -17,7 +17,7 @@ describe('rankings density styles', () => {
     expect(panel).toContain('overflow: hidden')
     expect(css.match(/\.ranking-alliance-options\s*\{([^}]+)\}/)?.[1]).toContain('overflow-y: auto')
     const mini = fs.readFileSync(fileURLToPath(new URL('../../miniapp/pages/rankings/rankings.wxml', import.meta.url)), 'utf8')
-    expect(mini).toContain('<scroll-view scroll-y class="ranking-alliance-scroll">')
+    expect(mini).toContain('<scroll-view scroll-y scroll-x="{{false}}" class="ranking-alliance-scroll">')
     expect(mini.indexOf('</scroll-view>')).toBeLessThan(mini.indexOf('class="ranking-alliance-actions"'))
   })
   it('uses roomier, larger ranking rows without changing other lists', () => {

@@ -590,7 +590,10 @@ describe('miniapp project', () => {
               zone: thirdZone ? 3 : 2,
               half: 'lower',
               groups: [
-                { label: '精锐A', tier: 'elite', alliances: [] },
+                { label: '精锐A', tier: 'elite', resultAvailable: true, alliances: [
+                  { name: '未知结果', seedRank: 1 },
+                  { name: '已知结果', seedRank: 2, finalRank: 1, weeklyPoints: 12 },
+                ] },
                 { label: '神威B', tier: 'divine', alliances: [] },
                 {
                   label: '神威A',
@@ -687,6 +690,12 @@ describe('miniapp project', () => {
     expect(requests).toHaveLength(2)
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威B')
     expect(instance.data.resultView).toBe('seed')
+
+    instance.selectGroup({ detail: { value: 2 } })
+    instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
+    expect(instance.data.resultView).toBe('settled')
+    expect((instance.data.visibleGroups as Array<{ alliances: Array<{ name: string; finalRank?: number }> }>)[0].alliances)
+      .toMatchObject([{ name: '已知结果', finalRank: 1 }, { name: '未知结果' }])
 
     instance.changeView({ currentTarget: { dataset: { view: 'monthly' } } })
     expect(instance.data.monthlyRows).toHaveLength(1)

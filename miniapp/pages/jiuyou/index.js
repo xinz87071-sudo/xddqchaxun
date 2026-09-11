@@ -135,7 +135,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
   const selectedGroup = selectedOption(groupOptions, groupLabel, groups[0]?.label)?.value || ''
   const selectedGroupData = groups.find((group) => group.label === selectedGroup) || null
-  const selectedResultView = selectedGroupData?.settled && resultView === 'settled' ? 'settled' : 'seed'
+  const selectedResultView = (selectedGroupData?.settled || selectedGroupData?.resultAvailable) && resultView === 'settled' ? 'settled' : 'seed'
   const selectedTier = selectedOption(MONTHLY_TIERS, monthlyTier, 'divine')?.value || 'divine'
 
   return {

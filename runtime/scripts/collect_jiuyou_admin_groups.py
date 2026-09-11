@@ -916,7 +916,7 @@ async def collect_rank_snapshots(
     update: Callable[[int, str], None] | None = None,
     on_error: Callable[[BaseException], None] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """Read one cumulative rank page for every concrete game/group target.
+    """Read bounded cumulative rank pages for every concrete game/group target.
 
     A game type can expose multiple divine groups.  Each request therefore
     carries its own ``group_id``; a non-zero response is merged without
@@ -925,24 +925,38 @@ async def collect_rank_snapshots(
     ranks: dict[int, dict[str, Any]] = {}
     total = max(1, len(targets))
     for index, (game_type, group_id) in enumerate(targets, 1):
+        # The response can be a half-wide tier leaderboard, not a 12-row group
+        # leaderboard. Bound pagination by the discovered groups in that scope.
+        max_rank = max(100, 12 * len({
+            target_group for target_type, target_group in targets
+            if target_type == game_type and target_group // 100000 == group_id // 100000
+        }))
+        seen_ids: set[int] = set()
         try:
-            response = await holy.request_rank_list(
-                ws, player_id, game_type, group_id, 1, 100, timeout, raw_frames
-            )
+            for start_rank in range(1, max_rank + 1, 100):
+                end_rank = min(start_rank + 99, max_rank)
+                response = await holy.request_rank_list(
+                    ws, player_id, game_type, group_id, start_rank, end_rank, timeout, raw_frames
+                )
+                if response.get('ret') != 0:
+                    raise RuntimeError(f'积分榜查询返回 ret={response.get("ret")}')
+                items = response.get('unionRankDataArray') or []
+                new_ids = set()
+                for item in items:
+                    union_id = clean_int(item.get('unionId'))
+                    if union_id and union_id not in seen_ids:
+                        ranks[union_id] = item
+                        new_ids.add(union_id)
+                seen_ids.update(new_ids)
+                if not new_ids or len(items) < end_rank - start_rank + 1 or end_rank == max_rank:
+                    break
+                await asyncio.sleep(sleep_seconds)
         except Exception as error:
             # Ranking is supplementary to the complete 209502 grouping.  Keep
             # the grouping and avoid further requests after this connection has
             # already failed.  The reviewable draft will carry empty rank data.
             if on_error is not None:
                 on_error(error)
-            break
-        if response.get('ret') == 0:
-            for item in response.get('unionRankDataArray') or []:
-                union_id = clean_int(item.get('unionId'))
-                if union_id:
-                    ranks[union_id] = item
-        elif on_error is not None:
-            on_error(RuntimeError(f'积分榜查询返回 ret={response.get("ret")}'))
             break
         if update is not None:
             update(40 + round(10 * index / total), '已读取九幽积分榜')
@@ -1054,6 +1068,15 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         if not targets:
             raise RuntimeError('当前账号未返回可查询的九幽分组')
 
+        expected = getattr(args, 'expected_jiuyou_scope', (None, None, None))
+        if any(value is not None for value in expected):
+            month, _ = event_schedule()
+            locations = [classify_group_id(group_id) for _, group_id in targets]
+            if any(game_type in (3, 4) for game_type, _ in targets) or any(
+                (month, location['zone'], location['half']) != expected for location in locations
+            ):
+                raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
+
         groups: list[dict[str, Any]] = []
         for index, (game_type, group_id) in enumerate(targets, 1):
             response = await holy.request_group(
@@ -1081,6 +1104,8 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             ),
         )
         if any(warning.get('phase') == 'rank_snapshot' for warning in collection_warnings):
+            if getattr(args, 'stop_on_request_error', False):
+                raise RuntimeError('Proxy collection stopped after rank request failure')
             update(50, '分组已读取，部分积分榜暂未获取，继续读取妖盟战力')
 
         union_ids = []
@@ -1094,7 +1119,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         for index, union_id in enumerate(union_ids, 1):
             response: dict[str, Any] = {'ret': None, 'joinMemberList': []}
             if not member_collection_stopped:
-                for attempt in range(2):
+                for attempt in range(1 if getattr(args, 'stop_on_request_error', False) else 2):
                     try:
                         response = await holy.request_member_list(
                             ws, player_id, union_id, args.timeout, raw_frames
@@ -1103,6 +1128,8 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                         response = {'ret': None, 'joinMemberList': []}
                     if response.get('ret') == 0:
                         break
+                    if getattr(args, 'stop_on_request_error', False):
+                        raise RuntimeError('Proxy collection stopped after member request failure')
                     if attempt == 0:
                         try:
                             await ws.close()

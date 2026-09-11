@@ -62,7 +62,8 @@ export function RankingsPage() {
   const attributeMode = parseRankingAttributeMode(searchParams.get('attribute'))
   const attributeLabels = rankingAttributeLabels(attributeMode)
   const attributeBoard = board === 'alliance_avg_bonus' || board === 'leader_bonus'
-  const direction = searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
+  const direction = 'desc' as const
+  const shouldNormalizeDirection = searchParams.get('direction') === 'asc'
   const trim = getTrim(searchParams.get('trim'))
   const requestedRealm = parseRealmFilterKey(searchParams.get('realm'))
   const rankingRealmSelected = requestedRealm === REALM_FILTER_ALL
@@ -138,9 +139,18 @@ export function RankingsPage() {
     }, { replace: true })
   }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeRealm])
 
+  useEffect(() => {
+    if (authLoading || !premiumAllowed || !shouldNormalizeDirection) return
+    setSearchParams((current) => {
+      const params = new URLSearchParams(current)
+      params.set('direction', 'desc')
+      return params
+    }, { replace: true })
+  }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeDirection])
+
   function updateParams(next: Partial<{
     attributeMode: RankingAttributeMode
-    direction: 'asc' | 'desc'
+    direction: 'desc'
     board: LocalRankingBoard
     sort: LocalRankingSort
     trim: number
@@ -165,9 +175,7 @@ export function RankingsPage() {
   }
 
   function cycleSort(value: LocalRankingSort) {
-    if (sort !== value || (value === 'sum' && direction === 'desc')) updateParams({ sort: value, direction: 'asc' })
-    else if (direction === 'asc') updateParams({ sort: value, direction: 'desc' })
-    else updateParams({ sort: 'sum', direction: 'desc' })
+    updateParams({ sort: value, direction: 'desc' })
   }
 
   const rows = data?.board === board && (!attributeBoard || (data.attributeMode || 'damage') === attributeMode) ? data.rows : []
@@ -349,7 +357,7 @@ export function RankingsPage() {
                     aria-pressed={sort === value}
                     onClick={() => cycleSort(value)}
                   >
-                    {label}{sort === value ? direction === 'asc' ? ' ↑' : ' ↓' : ''}
+                    {label}{sort === value ? ' ↓' : ''}
                   </button>
                 ))}
               </div>
@@ -393,6 +401,7 @@ export function RankingsPage() {
                   key={`${row.board}-${row.regionId}-${row.unionId}-${'playerId' in row ? row.playerId : ''}`}
                   index={index}
                   row={row}
+                  sort={sort}
                 />
               ))}
               {!rows.length && <div className="ranking-state">暂无排行数据</div>}
@@ -445,7 +454,21 @@ function GuildIdentity({ row }: { row: LocalRankingRow }) {
   )
 }
 
-function RankingRow({ index, row }: { index: number; row: LocalRankingRow }) {
+function rankingPrimaryValue(row: LocalRankingRow, sort: LocalRankingSort): number {
+  if (row.board === 'alliance_avg_bonus') {
+    if (sort === 'buff') return row.attributeFirst ?? row.avgDamageBuff
+    if (sort === 'reduction') return row.attributeSecond ?? row.avgDamageReduction
+    return row.attributeSum ?? row.avgBonusSum
+  }
+  if (row.board === 'leader_bonus') {
+    if (sort === 'buff') return row.attributeFirst ?? row.damageBuff
+    if (sort === 'reduction') return row.attributeSecond ?? row.damageReduction
+    return row.attributeSum ?? row.bonusSum
+  }
+  return 0
+}
+
+function RankingRow({ index, row, sort }: { index: number; row: LocalRankingRow; sort: LocalRankingSort }) {
   const guildUrl = `/guild/cross/${row.regionId}/${row.unionId}`
   const labels = rankingAttributeLabels('attributeMode' in row ? row.attributeMode : 'damage')
 
@@ -465,7 +488,7 @@ function RankingRow({ index, row }: { index: number; row: LocalRankingRow }) {
         <RankIndex index={index} />
         <GuildIdentity row={row} />
         <div className="ranking-metrics">
-          <strong>{formatAttrPercent(row.attributeSum ?? row.avgBonusSum)}</strong>
+          <strong>{formatAttrPercent(rankingPrimaryValue(row, sort))}</strong>
           <span className="metric-buff">平均{labels.first} {formatAttrPercent(row.attributeFirst ?? row.avgDamageBuff)}</span>
           <span className="metric-reduction">平均{labels.second} {formatAttrPercent(row.attributeSecond ?? row.avgDamageReduction)}</span>
         </div>
@@ -511,7 +534,7 @@ function RankingRow({ index, row }: { index: number; row: LocalRankingRow }) {
         <div className="ranking-metrics">
           <span className="metric-buff">{labels.first} {formatAttrPercent(row.attributeFirst ?? row.damageBuff)}</span>
           <span className="metric-reduction">{labels.second} {formatAttrPercent(row.attributeSecond ?? row.damageReduction)}</span>
-          <strong>{formatAttrPercent(row.attributeSum ?? row.bonusSum)}</strong>
+          <strong>{formatAttrPercent(rankingPrimaryValue(row, sort))}</strong>
         </div>
       )}
     </div>

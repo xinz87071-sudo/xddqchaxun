@@ -174,6 +174,8 @@ export interface JiuyouPublicGroup {
   factions?: JiuyouPublicFaction[]
   /** 只有 12 个妖盟都完成唯一的 1-12 名次时才会出现。 */
   settled?: boolean
+  /** At least one verified result can be viewed, even if the group is incomplete. */
+  resultAvailable?: boolean
 }
 
 export interface JiuyouPublicRow {
@@ -633,21 +635,32 @@ function importScoreSnapshot(capture: JiuyouCapture, completeGroupsOnly: boolean
 
 function mergeImportedScores(existing: JiuyouCapture, incoming: JiuyouCapture): number {
   const scores = importScoreSnapshot(incoming, false)
+  const powers = new Map<string, string>()
+  for (const group of incoming.groups) {
+    for (const row of group.alliances) {
+      if (typeof row.power === 'string' && /^\d+$/.test(row.power)) {
+        powers.set(`${groupIdentity(group)}:${row.unionId}`, row.power)
+      }
+    }
+  }
   const changedIds = new Set<string>()
   for (const group of existing.groups) {
     for (const row of group.alliances) {
       const incomingRow = scores.get(row.unionId)
-      if (!incomingRow) continue
-      let changed = false
-      if (incomingRow.score != null && row.score !== incomingRow.score) {
-        row.score = incomingRow.score
-        changed = true
+      const incomingPower = powers.get(`${groupIdentity(group)}:${row.unionId}`)
+      let scoreChanged = false
+      if (incomingRow) {
+        if (incomingRow.score != null && row.score !== incomingRow.score) {
+          row.score = incomingRow.score
+          scoreChanged = true
+        }
+        if (incomingRow.overallRank != null && row.overallRank !== incomingRow.overallRank) {
+          row.overallRank = incomingRow.overallRank
+          scoreChanged = true
+        }
       }
-      if (incomingRow.overallRank != null && row.overallRank !== incomingRow.overallRank) {
-        row.overallRank = incomingRow.overallRank
-        changed = true
-      }
-      if (changed) changedIds.add(row.unionId)
+      if (row.power == null && incomingPower != null) row.power = incomingPower
+      if (scoreChanged) changedIds.add(row.unionId)
     }
   }
   if (incoming.hasSettledScores) existing.hasSettledScores = true
@@ -968,7 +981,27 @@ export function importJiuyouLocalPackage(
 }
 
 function inferFirstWeekGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCapture {
-  if (isJiuyouGroupSettled(group) || group.alliances.length !== 12) return group
+  if (isJiuyouGroupSettled(group)) return group
+  // Elite leaderboards can exceed the captured top 100. Positive first-week
+  // points identify individual places, but absent/zero points prove nothing.
+  if (group.gameType === 1 && group.tier === 'elite') {
+    const ids = group.alliances.map((row) => textValue(row.unionId))
+    const points = group.alliances.map((row) => finiteInteger(row.score))
+    const validPoints = points.filter((score): score is number => score != null && score >= 1 && score <= 12)
+    if (!ids.length || ids.length > 12 || ids.some((id) => !id) || new Set(ids).size !== ids.length
+      || new Set(validPoints).size !== validPoints.length
+      || points.some((score) => score != null && (score < 0 || score > 12))) return group
+    return {
+      ...group,
+      alliances: group.alliances.map((row, index) => {
+        const score = points[index]
+        return score != null && score >= 1
+          ? { ...row, weeklyPoints: score, finalRank: 13 - score }
+          : row
+      }),
+    }
+  }
+  if (group.alliances.length !== 12) return group
   const unionIds = new Set<string>()
   const scores = new Set<number>()
   for (const alliance of group.alliances) {
@@ -1296,6 +1329,10 @@ export function buildJiuyouPublicView(
             }))
           }
           if (isJiuyouGroupSettled(group)) result.settled = true
+          if (result.settled || (capture.half !== 'final' && tier === 'elite'
+            && group.alliances.some((alliance) => normalizeRankForSettlement(alliance.finalRank) != null))) {
+            result.resultAvailable = true
+          }
           return result
         })
         .filter((group) => group.label.length > 0)

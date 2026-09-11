@@ -67,7 +67,7 @@ describe('local data client', () => {
     expect(new URL(urls[0], 'http://fixture').searchParams.getAll('alliance')).toEqual([a, 'none'])
     expect(new URL(urls[1], 'http://fixture').searchParams.getAll('alliance')).toEqual([a])
   })
-  it('keeps attribute modes and directions in separate ranking cache entries', async () => {
+  it('normalizes legacy ascending ranking requests to the descending cache entry', async () => {
     const urls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       urls.push(input)
@@ -78,9 +78,9 @@ describe('local data client', () => {
     }
     await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'heal', direction: 'asc' })
     await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'heal', direction: 'desc' })
-    expect(urls).toHaveLength(4)
-    expect(urls.map(url => new URL(url, 'http://test').searchParams.get('attribute'))).toEqual(['damage', 'heal', 'spirit', 'heal'])
-    expect(urls[3]).toContain('direction=asc')
+    expect(urls).toHaveLength(3)
+    expect(urls.map(url => new URL(url, 'http://test').searchParams.get('attribute'))).toEqual(['damage', 'heal', 'spirit'])
+    expect(urls.every(url => new URL(url, 'http://test').searchParams.get('direction') === 'desc')).toBe(true)
   })
   afterEach(() => {
     clearLocalDataRequestCache()

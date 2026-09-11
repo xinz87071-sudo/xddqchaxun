@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "refreshLogin": false,
+  "discoveryDay": 5,
+  "discoveryTime": "10:00",
+  "collectionWeekdays": [6],
+  "collectionTime": "21:30",
+  "disabledAccounts": [],
+  "primaryAccounts": {}
+}

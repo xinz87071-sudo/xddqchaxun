@@ -754,6 +754,7 @@ export interface JiuyouPublicGroup {
   alliances: JiuyouPublicAllianceRow[]
   factions?: JiuyouPublicFaction[]
   settled?: boolean
+  resultAvailable?: boolean
 }
 
 export interface JiuyouMonthlyAlliance {

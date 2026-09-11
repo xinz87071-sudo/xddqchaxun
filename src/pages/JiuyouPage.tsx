@@ -1192,8 +1192,8 @@ export function JiuyouPage() {
   }, [groupLabel, groups])
 
   useEffect(() => {
-    if (!selectedGroup?.settled && resultView === 'settled') setResultView('seed')
-  }, [resultView, selectedGroup?.settled])
+    if (!selectedGroup?.settled && !selectedGroup?.resultAvailable && resultView === 'settled') setResultView('seed')
+  }, [resultView, selectedGroup?.settled, selectedGroup?.resultAvailable])
 
   useEffect(() => {
     const scope = capture?.half === 'final' && selectedGroup?.settled
@@ -1430,7 +1430,7 @@ export function JiuyouPage() {
                   <div className="jiuyou-group-actions">
                     <ResultViewSwitch
                       value={resultView}
-                      settled={Boolean(selectedGroup.settled)}
+                      settled={Boolean(selectedGroup.settled || selectedGroup.resultAvailable)}
                       onChange={setResultView}
                     />
                     <span className="jiuyou-tier-badge">{tierLabel(selectedGroup.tier)}</span>

@@ -32,6 +32,7 @@ class NetworkProfile:
     region: str = ''
     sticky: bool = False
     enabled: bool = False
+    auth_mode: str = 'password'
 
     @property
     def is_direct(self) -> bool:
@@ -48,7 +49,7 @@ class NetworkProfile:
         return f'{self.protocol}://{self.host}:{self.port}'
 
     def credentials(self, environ: Mapping[str, str] | None = None) -> tuple[str, str]:
-        if self.is_direct:
+        if self.is_direct or self.auth_mode == 'whitelist':
             return '', ''
         source = os.environ if environ is None else environ
         username = clean_text(source.get(self.username_env))
@@ -116,9 +117,12 @@ def parse_profile(profile_id: str, raw: Mapping[str, Any]) -> NetworkProfile:
     host = clean_text(raw.get('host'))
     username_env = clean_text(raw.get('usernameEnv'))
     password_env = clean_text(raw.get('passwordEnv'))
+    auth_mode = clean_text(raw.get('authMode') or 'password')
+    if auth_mode not in {'password', 'whitelist'}:
+        raise RuntimeError('Unsupported proxy authMode')
     if not host:
         raise RuntimeError(f'代理 profile {profile_id} 缺少 host')
-    if not username_env or not password_env:
+    if auth_mode != 'whitelist' and (not username_env or not password_env):
         raise RuntimeError(f'代理 profile {profile_id} 必须配置 usernameEnv 和 passwordEnv')
 
     vpn_proxy_host_env = clean_text(raw.get('vpnProxyHostEnv'))
@@ -141,6 +145,7 @@ def parse_profile(profile_id: str, raw: Mapping[str, Any]) -> NetworkProfile:
         region=clean_text(raw.get('region')),
         sticky=bool(raw.get('sticky')),
         enabled=bool(raw.get('enabled')),
+        auth_mode=auth_mode,
     )
 
 

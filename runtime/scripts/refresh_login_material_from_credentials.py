@@ -270,7 +270,8 @@ def find_or_create_account_from_private_csv(
 
 def read_private_rows(private_csv: pathlib.Path = PRIVATE_CSV) -> list[dict[str, str]]:
     workbook_path = PRIVATE_WORKBOOK if pathlib.Path(private_csv) == PRIVATE_CSV else None
-    sync_csv_from_workbook(private_csv, PRIVATE_ACCOUNT_HEADER, REGIONS_FILE, workbook_path=workbook_path)
+    if os.environ.get('XDDQ_PRIVATE_CSV_AUTHORITATIVE') != '1':
+        sync_csv_from_workbook(private_csv, PRIVATE_ACCOUNT_HEADER, REGIONS_FILE, workbook_path=workbook_path)
     return read_csv_rows(private_csv, PRIVATE_ACCOUNT_HEADER)
 
 

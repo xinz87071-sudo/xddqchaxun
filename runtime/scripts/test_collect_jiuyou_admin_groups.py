@@ -662,6 +662,28 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(row['power'], '123456789012345')
         self.assertEqual(row['score'], 12)
 
+    def test_rank_snapshot_reads_beyond_top_100_and_stops_on_repeated_page(self):
+        original = collector.holy.request_rank_list
+        targets = [(1, 100001 + index) for index in range(9)]
+        for repeated in (False, True):
+            calls = []
+
+            async def fake_request(ws, player, game_type, group_id, start, end, timeout, frames):
+                calls.append((group_id, start, end))
+                numbers = range(1, 101) if start == 1 or repeated else range(101, 109)
+                return {'ret': 0, 'unionRankDataArray': [
+                    {'unionId': rank, 'unionRank': rank, 'unionScore': 1} for rank in numbers
+                ]}
+
+            collector.holy.request_rank_list = fake_request
+            try:
+                ranks = asyncio.run(collector.collect_rank_snapshots(object(), 99, targets, 1, [], 0))
+            finally:
+                collector.holy.request_rank_list = original
+            self.assertEqual(len(ranks), 100 if repeated else 108)
+            self.assertIn((100001, 101, 108), calls)
+            self.assertEqual(len(calls), 18)
+
     def test_rank_snapshot_requests_each_group_and_feeds_both_scores(self):
         calls = []
         original = collector.holy.request_rank_list

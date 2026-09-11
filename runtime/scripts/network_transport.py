@@ -214,12 +214,11 @@ def build_transport(
             raise RuntimeError(f'代理 profile {profile.profile_id} 未启用')
         username, password = profile.credentials(environ)
         proxy_url = profile.proxy_url
-        password_manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-        password_manager.add_password(None, proxy_url, username, password)
-        handlers.extend([
-            urllib.request.ProxyHandler({'http': proxy_url, 'https': proxy_url}),
-            urllib.request.ProxyBasicAuthHandler(password_manager),
-        ])
+        handlers.append(urllib.request.ProxyHandler({'http': proxy_url, 'https': proxy_url}))
+        if username:
+            password_manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+            password_manager.add_password(None, proxy_url, username, password)
+            handlers.append(urllib.request.ProxyBasicAuthHandler(password_manager))
     return NetworkTransport(
         profile=profile,
         opener=urllib.request.build_opener(*handlers),

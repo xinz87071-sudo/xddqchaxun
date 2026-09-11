@@ -52,4 +52,11 @@ describe('RankingsPage', () => {
     expect(source).not.toContain('<select')
     expect(source).not.toContain('ranking-realm-select')
   })
+
+  it('uses the selected attribute as the primary metric and exposes descending sort only', () => {
+    expect(source).toContain('function rankingPrimaryValue')
+    expect(source).toContain('rankingPrimaryValue(row, sort)')
+    expect(source).toContain("updateParams({ sort: value, direction: 'desc' })")
+    expect(source).not.toContain("direction === 'asc' ? ' ↑'")
+  })
 })

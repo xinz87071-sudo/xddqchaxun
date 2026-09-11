@@ -197,7 +197,7 @@ export async function fetchLocalRankings(
   const params = new URLSearchParams()
   if (options.board) params.set('board', options.board)
   if (options.attributeMode) params.set('attribute', options.attributeMode)
-  if (options.direction) params.set('direction', options.direction)
+  if (options.direction) params.set('direction', 'desc')
   if (options.sort) params.set('sort', options.sort)
   if (options.trim != null) params.set('trim', String(options.trim))
   if (options.allianceTags) {

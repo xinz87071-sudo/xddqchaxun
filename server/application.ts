@@ -2931,7 +2931,9 @@ function localDataMiddleware(): HttpMiddleware {
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
             const board = parseLocalRankingBoard(url.searchParams.get('board'))
             const attributeMode = parseRankingAttributeMode(url.searchParams.get('attribute'))
-            const direction = url.searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
+            // Ranking order is intentionally descending-only. Keep accepting the
+            // legacy query parameter so old links cannot change the result order.
+            const direction = 'desc' as const
             const sort = parseLocalRankingSort(url.searchParams.get('sort'))
             const trim = Math.max(0, Math.min(20, cleanNumber(url.searchParams.get('trim')) ?? 0))
             const selectedRealm = board === 'leader_power' || board === 'leader_bonus'

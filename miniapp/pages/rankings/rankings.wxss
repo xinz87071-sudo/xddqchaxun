@@ -9,9 +9,9 @@
 .ranking-tab--active { color: #fff; border-color: var(--primary); background: var(--primary); }
 .ranking-tab--locked { color: var(--fg-tertiary); opacity: .65; }
 .ranking-tab--wide { flex-basis: 100%; width: 100%; }
-.ranking-controls { display: grid; gap: 14rpx; margin-bottom: 18rpx; }
+.ranking-controls { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 14rpx; margin-bottom: 18rpx; }
 .ranking-primary-filters { display: flex; flex-direction: column; width: 100%; gap: 14rpx; }
-.ranking-filter-block { display: block; width: 100%; min-width: 100%; }
+.ranking-filter-block { display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .ranking-filter-trigger { display: flex; flex: 0 0 100%; align-items: center; gap: 12rpx; width: 100% !important; min-width: 100%; min-height: 74rpx; box-sizing: border-box; margin: 0; padding: 0 22rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 25rpx; text-align: left; }
 .ranking-filter-trigger__arrow { display: flex; flex: 0 0 32rpx; align-items: center; justify-content: center; align-self: stretch; height: 100%; margin: 0; padding: 0; box-sizing: border-box; color: var(--fg); font-size: 30rpx; line-height: 1; text-align: center; transform: translateY(8rpx); }
 .ranking-filter-trigger__value { margin-left: auto; color: var(--fg); font-weight: 700; }
@@ -60,7 +60,25 @@
 .ranking-alliance-options checkbox { flex: 0 0 auto; transform: scale(.8); }
 .ranking-alliance-options .ranking-filter-option > view { min-width: 0; overflow-wrap: anywhere; }
 .ranking-alliance-options .ranking-filter-option__summary { display: block; margin-left: 0; }
-.ranking-alliance-actions { display: flex; gap: 12rpx; margin-top: 20rpx; }
-.ranking-alliance-actions .ranking-option { flex: 1; }
-.ranking-filter-panel.ranking-alliance-panel { max-height: none; overflow: hidden; }
-.ranking-alliance-scroll { display: block; height: 440rpx; max-height: 45vh; overflow-y: auto; }
+.ranking-alliance-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; min-width: 0; gap: 12rpx; margin-top: 20rpx; }
+.ranking-alliance-actions .ranking-option { width: 100%; min-width: 0; }
+.ranking-filter-panel.ranking-alliance-panel { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; max-height: none; overflow: hidden; }
+.ranking-alliance-scroll { display: block; width: 100%; min-width: 0; max-width: 100%; height: 440rpx; max-height: 45vh; box-sizing: border-box; overflow-y: auto; overflow-x: hidden; }
+.ranking-alliance-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.ranking-alliance-options .ranking-filter-option { width: 100%; min-width: 0; max-width: 100%; }
+.ranking-alliance-options .ranking-filter-option--wide { grid-column: 1 / -1; }
+.ranking-alliance-options .ranking-filter-option > view,
+.ranking-alliance-options .ranking-filter-option > text { flex: 1; min-width: 0; white-space: normal; word-break: break-all; overflow-wrap: anywhere; }
+.rankings-page { box-sizing: border-box; width: 100%; min-width: 0; }
+.ranking-primary-filters, .ranking-control-row, .ranking-list { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.ranking-row { grid-template-columns: 42rpx minmax(0, 1fr); row-gap: 10rpx; }
+.ranking-row__name-line { flex-wrap: wrap; }
+.ranking-row__name { overflow: visible; white-space: normal; word-break: break-all; overflow-wrap: anywhere; }
+.ranking-row__tag { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow: visible; word-break: break-all; }
+.ranking-row .muted { overflow: visible; white-space: normal; word-break: break-all; overflow-wrap: anywhere; }
+.ranking-row__value, .ranking-row__power { grid-column: 2 / -1; width: 100%; min-width: 0; max-width: 100%; overflow: visible; white-space: normal; word-break: break-all; }
+.ranking-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); justify-items: start; column-gap: 16rpx; row-gap: 8rpx; white-space: normal; text-align: left; font-size: 24rpx; }
+.ranking-metrics > text { max-width: 100%; min-width: 0; white-space: normal; word-break: break-all; overflow-wrap: anywhere; }
+.ranking-metric-primary { grid-column: 1 / -1; overflow: visible; white-space: normal; word-break: break-all; }
+.ranking-level { justify-items: start; text-align: left; white-space: normal; }
+.ranking-row__power { text-align: left; }

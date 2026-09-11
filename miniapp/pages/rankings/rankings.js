@@ -49,7 +49,13 @@ function normalizeAlliances(values) {
   return !keys.length || keys.includes('all') ? ['all'] : keys
 }
 
-function normalizeRow(row, index) {
+function primaryAttributeValue(first, second, sum, sort) {
+  if (sort === 'buff') return first
+  if (sort === 'reduction') return second
+  return sum
+}
+
+function normalizeRow(row, index, sort = 'sum') {
   const tag = row.allianceTag || null
   const isMemberBoard = row.board === 'leader_power' || row.board === 'leader_bonus'
   const labels = ATTRIBUTE_MODES.find(mode => mode.key === row.attributeMode) || ATTRIBUTE_MODES[0]
@@ -89,10 +95,10 @@ function normalizeRow(row, index) {
     primaryMetric: row.board === 'alliance_power' || row.board === 'leader_power'
       ? formatPower(row.totalPower || row.power)
       : row.board === 'alliance_avg_bonus'
-        ? formatAttrPercent(sum)
+        ? formatAttrPercent(primaryAttributeValue(first, second, sum, sort))
         : row.board === 'alliance_avg_level'
           ? `Lv.${Number(row.avgLevel).toFixed(1)}`
-          : formatAttrPercent(sum),
+          : formatAttrPercent(primaryAttributeValue(first, second, sum, sort)),
   }
 }
 
@@ -157,9 +163,10 @@ Page({
   },
 
   async load() {
-    const { board, selectedAlliances, selectedRealm, sort, trim, attributeMode, direction } = this.data
+    const { board, selectedAlliances, selectedRealm, sort, trim, attributeMode } = this.data
+    const direction = 'desc'
     const version = this.loadVersion = (this.loadVersion || 0) + 1
-    this.setData({ loading: true, error: '' })
+    this.setData({ loading: true, error: '', direction: 'desc' })
     try {
       await auth.ensureLogin().catch(() => null)
       const params = [`board=${encodeURIComponent(board)}`, `sort=${encodeURIComponent(sort)}`, `trim=${encodeURIComponent(trim)}`]
@@ -170,6 +177,7 @@ Page({
       if (version !== this.loadVersion) return
       const labels = ATTRIBUTE_MODES.find(mode => mode.key === attributeMode) || ATTRIBUTE_MODES[0]
       const average = board === 'alliance_avg_bonus'
+      const resolvedSort = SORTS.some(item => item.key === result.sort) ? result.sort : sort
       const sortLabels = [labels.sum, `${average ? '平均' : ''}${labels.first}`, `${average ? '平均' : ''}${labels.second}`]
       const tags = Array.isArray(result.allianceTags) ? result.allianceTags : []
       const selectedTags = result.limited === true ? ['all'] : normalizeAlliances(result.selectedAllianceTags || (result.selectedAllianceTag ? [result.selectedAllianceTag] : selectedAlliances))
@@ -187,7 +195,9 @@ Page({
           : tags.find((tag) => tag.key === selectedTag)?.name || '全部'
       this.setData({
         loading: false,
-        rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || 'damage' }, index)),
+        direction: 'desc',
+        sort: resolvedSort,
+        rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || 'damage' }, index, resolvedSort)),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
         allianceTags: tags.map((tag, index) => ({
@@ -220,8 +230,8 @@ Page({
         showTrimControls: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'alliance_avg_level'),
         sorts: SORTS.map((item, index) => ({
           ...item,
-          label: sortLabels[index] + (sort === item.key ? direction === 'asc' ? ' ↑' : ' ↓' : ''),
-          optionClass: optionClass(sort === item.key, SORTS.length % 2 === 1 && index === SORTS.length - 1),
+          label: sortLabels[index] + (resolvedSort === item.key ? ' ↓' : ''),
+          optionClass: optionClass(resolvedSort === item.key, SORTS.length % 2 === 1 && index === SORTS.length - 1),
         })),
         trims: TRIMS.map((value, index) => ({
           value,
@@ -324,9 +334,7 @@ Page({
   selectSort(event) {
     const sort = event.currentTarget.dataset.sort || 'sum'
     if (!this.data.memberAccess || !SORTS.some(item => item.key === sort)) return
-    const next = this.data.sort !== sort || (sort === 'sum' && this.data.direction === 'desc') ? { sort, direction: 'asc' }
-      : this.data.direction === 'asc' ? { sort, direction: 'desc' } : { sort: 'sum', direction: 'desc' }
-    this.setData(next)
+    this.setData({ sort, direction: 'desc' })
     return this.load()
   },
 
