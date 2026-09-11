@@ -47,6 +47,29 @@ function validPower(value: string | null): value is string {
   return typeof value === 'string' && /^\d+$/.test(value)
 }
 
+function powerKey(group: JiuyouCapture['groups'][number], unionId: string): string {
+  return `${group.gameType}:${group.groupId}:${unionId}`
+}
+
+/**
+ * A newer grouping capture may arrive before its member-power phase finishes.
+ * Keep the newest capture for names/scores, but reuse a verified power from an
+ * older capture of the exact same group and alliance when one exists.
+ */
+function latestValidPowers(captures: JiuyouCapture[]): Map<string, string> {
+  const powers = new Map<string, string>()
+  const ordered = [...captures].sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+  for (const capture of ordered) {
+    for (const group of capture.groups) {
+      for (const alliance of group.alliances) {
+        const key = powerKey(group, alliance.unionId)
+        if (validPower(alliance.power) && !powers.has(key)) powers.set(key, alliance.power)
+      }
+    }
+  }
+  return powers
+}
+
 function scoreForExport(value: number | null, weekIndex: number): number {
   if (value == null && weekIndex === 1) return 0
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
@@ -76,6 +99,7 @@ export function buildJiuyouMatchExportPayload(
   const halves = wantedHalves.map((half) => {
     const capture = selected.get(half)
     if (!capture) throw new Error(`缺少${half === 'upper' ? '上半区' : half === 'lower' ? '下半区' : '九幽决赛'}分组记录`)
+    const validPowers = latestValidPowers(scoped.filter((item) => item.half === half))
     return {
       half,
       groups: capture.groups.map((group) => ({
@@ -83,7 +107,9 @@ export function buildJiuyouMatchExportPayload(
         tier: group.tier,
         alliances: group.alliances.map((alliance) => {
           if (!alliance.name.trim()) throw new Error('存在缺失妖盟名，无法导出对阵表')
-          const power = alliance.power
+          const power = validPower(alliance.power)
+            ? alliance.power
+            : validPowers.get(powerKey(group, alliance.unionId)) || null
           if (!validPower(power)) throw new Error('存在缺失妖力，无法导出对阵表')
           return {
             seedRank: alliance.seedRank,

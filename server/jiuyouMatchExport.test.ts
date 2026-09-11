@@ -87,4 +87,19 @@ describe('buildJiuyouMatchExportPayload', () => {
       eventMonth: '2026-08', weekIndex: 2, zone: 1, scope: 'upper',
     })).toThrow('存在缺失积分')
   })
+
+  it('reuses the latest valid power when a newer partial capture is missing it', () => {
+    const older = capture('upper')
+    older.createdAt = '2026-08-12T00:00:00Z'
+    const newer = capture('upper')
+    newer.id = 'upper-partial-capture'
+    newer.createdAt = '2026-08-12T01:00:00Z'
+    newer.groups[0]!.alliances[0]!.power = null
+
+    const payload = buildJiuyouMatchExportPayload([older, newer], {
+      eventMonth: '2026-08', weekIndex: 2, zone: 1, scope: 'upper',
+    })
+
+    expect(payload.halves[0]?.groups[0]?.alliances[0]?.power).toBe('123000000000000')
+  })
 })
