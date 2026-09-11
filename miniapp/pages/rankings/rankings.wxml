@@ -17,11 +17,18 @@
     <view class="ranking-primary-filters">
       <view class="ranking-filter-block">
         <button class="ranking-filter-trigger" bindtap="toggleAllianceFilter"><view class="ranking-filter-trigger__arrow">⌄</view><text>按联盟筛选</text><text class="ranking-filter-trigger__value">{{selectedAllianceLabel}}</text></button>
-        <view wx:if="{{allianceFilterOpen}}" class="surface ranking-filter-panel">
-          <view class="ranking-filter-options">
-            <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>
-            <button data-alliance="none" class="{{noneAllianceClass}}" bindtap="selectAlliance">无联盟</button>
-            <button wx:for="{{allianceTags}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectAlliance">{{item.name}}<text class="ranking-filter-option__summary">{{item.summary}}</text></button>
+        <view wx:if="{{allianceFilterOpen}}" class="surface ranking-filter-panel ranking-alliance-panel">
+          <scroll-view scroll-y class="ranking-alliance-scroll">
+          <checkbox-group class="ranking-filter-options ranking-alliance-options" bindchange="changeAllianceCheckboxes">
+            <label class="{{allAllianceClass}}"><checkbox value="all" checked="{{allAllianceChecked}}" color="#246b63" /><text>全部联盟</text></label>
+            <label class="{{noneAllianceClass}}"><checkbox value="none" checked="{{noneAllianceChecked}}" color="#246b63" /><text>无联盟</text></label>
+            <label wx:for="{{allianceTags}}" wx:key="key" style="{{item.tagStyle}}" class="{{item.optionClass}}"><checkbox value="{{item.key}}" checked="{{item.checked}}" color="#246b63" /><view>{{item.name}}<text class="ranking-filter-option__summary">{{item.summary}}</text></view></label>
+          </checkbox-group>
+          </scroll-view>
+          <view class="ranking-alliance-actions">
+            <button class="ranking-option" bindtap="clearAlliances">清空</button>
+            <button class="ranking-option" bindtap="cancelAlliances">取消</button>
+            <button class="ranking-option ranking-option--active" bindtap="confirmAlliances">确定</button>
           </view>
         </view>
       </view>
@@ -37,6 +44,12 @@
       </view>
     </view>
 
+    <view wx:if="{{showBonusSort}}" class="ranking-control-row">
+      <text class="ranking-control-label">属性</text>
+      <view class="ranking-option-group ranking-attribute-modes">
+        <button wx:for="{{attributeModes}}" wx:key="key" data-mode="{{item.key}}" class="{{item.optionClass}}" bindtap="selectAttributeMode">{{item.label}}</button>
+      </view>
+    </view>
     <view wx:if="{{showBonusSort}}" class="ranking-control-row">
       <text class="ranking-control-label">排序依据</text>
       <view class="ranking-option-group">
@@ -67,16 +80,16 @@
         </view>
         <view wx:if="{{item.showAvgBonus}}" class="ranking-row__value ranking-metrics">
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
-          <text class="metric-buff">均增 {{item.avgDamageBuffText}}</text>
-          <text class="metric-reduction">均减 {{item.avgDamageReductionText}}</text>
+          <text class="metric-buff">{{item.firstLabel}} {{item.firstText}}</text>
+          <text class="metric-reduction">{{item.secondLabel}} {{item.secondText}}</text>
         </view>
         <view wx:elif="{{item.showAvgLevel}}" class="ranking-row__value ranking-level">
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
           <text>最高 Lv.{{item.maxLevelText}}</text>
         </view>
         <view wx:elif="{{item.showLeaderBonus}}" class="ranking-row__value ranking-metrics">
-          <text class="metric-buff">增 {{item.damageBuffText}}</text>
-          <text class="metric-reduction">减 {{item.damageReductionText}}</text>
+          <text class="metric-buff">{{item.firstLabel}} {{item.firstText}}</text>
+          <text class="metric-reduction">{{item.secondLabel}} {{item.secondText}}</text>
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
         </view>
         <view wx:else class="ranking-row__power">{{item.primaryMetric}}</view>

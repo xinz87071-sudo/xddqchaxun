@@ -54,3 +54,13 @@
   .ranking-metrics, .ranking-level { font-size: 20rpx; }
   .ranking-metric-primary { font-size: 29rpx; }
 }
+.ranking-attribute-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ranking-attribute-modes .ranking-option { width: 100%; }
+.ranking-alliance-options .ranking-filter-option { justify-content: flex-start; gap: 8rpx; white-space: normal; }
+.ranking-alliance-options checkbox { flex: 0 0 auto; transform: scale(.8); }
+.ranking-alliance-options .ranking-filter-option > view { min-width: 0; overflow-wrap: anywhere; }
+.ranking-alliance-options .ranking-filter-option__summary { display: block; margin-left: 0; }
+.ranking-alliance-actions { display: flex; gap: 12rpx; margin-top: 20rpx; }
+.ranking-alliance-actions .ranking-option { flex: 1; }
+.ranking-filter-panel.ranking-alliance-panel { max-height: none; overflow: hidden; }
+.ranking-alliance-scroll { display: block; height: 440rpx; max-height: 45vh; overflow-y: auto; }

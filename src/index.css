@@ -2073,9 +2073,13 @@ table.data tr.clickable {
   min-width: 0;
 }
 
-.ranking-alliance-filter-panel {
+.distribution-filter-panel.ranking-alliance-filter-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 0;
   max-height: 18rem;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .ranking-list {
@@ -2135,6 +2139,38 @@ table.data tr.clickable {
 .ranking-member-row {
   cursor: default;
 }
+
+.ranking-alliance-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ranking-alliance-filter-panel .ranking-alliance-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--fg);
+  font-size: 0.88rem;
+  background: var(--bg-s1);
+  cursor: pointer;
+}
+.ranking-alliance-option.selected {
+  border-color: var(--tag-color, var(--primary));
+  background: color-mix(in srgb, var(--tag-color, var(--primary)) 10%, var(--bg-s1));
+}
+.ranking-alliance-filter-panel .ranking-alliance-option input { flex: 0 0 auto; width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--primary); }
+.ranking-alliance-option > span { min-width: 0; overflow-wrap: anywhere; }
+.ranking-alliance-option small { display: block; color: var(--fg-secondary); font-size: 0.75rem; }
+.ranking-alliance-actions { display: flex; justify-content: flex-end; gap: 0.5rem; padding-top: 0.75rem; }
+.ranking-alliance-actions button:first-child { margin-right: auto; }
 
 .ranking-member-row .sub a {
   color: var(--fg-tertiary);
@@ -2323,7 +2359,13 @@ table.data tr.clickable {
   }
 
   .ranking-member-row .grow {
-    max-width: calc(100% - 8.5rem);
+    max-width: 100%;
+  }
+
+  .ranking-member-row .title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 .rank-idx {

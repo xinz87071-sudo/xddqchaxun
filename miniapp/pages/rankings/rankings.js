@@ -6,15 +6,20 @@ const share = require('../../services/share')
 
 const BOARDS = [
   { key: 'alliance_power', label: '妖盟战力榜' },
-  { key: 'alliance_avg_bonus', label: '妖盟平均增减和榜' },
+  { key: 'alliance_avg_bonus', label: '妖盟平均属性榜' },
   { key: 'alliance_avg_level', label: '妖盟平均等级榜' },
   { key: 'leader_power', label: '成员战力榜' },
-  { key: 'leader_bonus', label: '成员增减榜' },
+  { key: 'leader_bonus', label: '成员属性榜' },
 ]
 const SORTS = [
   { key: 'sum', label: '增减和' },
   { key: 'buff', label: '平均增' },
   { key: 'reduction', label: '平均减' },
+]
+const ATTRIBUTE_MODES = [
+  { key: 'damage', label: '增减', first: '增伤', second: '减伤', sum: '增减合计' },
+  { key: 'heal', label: '强弱疗', first: '强疗', second: '弱疗', sum: '强弱疗合计' },
+  { key: 'spirit', label: '强弱灵', first: '强灵', second: '弱灵', sum: '强弱灵合计' },
 ]
 const TRIMS = [0, 1, 2, 5]
 const REALMS = [
@@ -39,15 +44,28 @@ function tagStyle(tag) {
   return `--tag-color:${color};border-color:${color};background-color:${color}1c;`
 }
 
+function normalizeAlliances(values) {
+  const keys = [...new Set(values.filter(value => value.length > 0))].sort()
+  return !keys.length || keys.includes('all') ? ['all'] : keys
+}
+
 function normalizeRow(row, index) {
   const tag = row.allianceTag || null
   const isMemberBoard = row.board === 'leader_power' || row.board === 'leader_bonus'
+  const labels = ATTRIBUTE_MODES.find(mode => mode.key === row.attributeMode) || ATTRIBUTE_MODES[0]
+  const first = row.attributeFirst ?? (isMemberBoard ? row.damageBuff : row.avgDamageBuff)
+  const second = row.attributeSecond ?? (isMemberBoard ? row.damageReduction : row.avgDamageReduction)
+  const sum = row.attributeSum ?? (isMemberBoard ? row.bonusSum : row.avgBonusSum)
   return {
     ...row,
     rowKey: `${row.board || 'ranking'}-${row.regionId}-${row.unionId}-${row.playerId || index}`,
     rankLabel: index + 1,
     rankClass: index < 3 ? 'ranking-row__rank--top' : '',
     isMemberBoard,
+    firstLabel: `${isMemberBoard ? '' : '平均'}${labels.first}`,
+    secondLabel: `${isMemberBoard ? '' : '平均'}${labels.second}`,
+    firstText: formatAttrPercent(first),
+    secondText: formatAttrPercent(second),
     nameClass: isMemberBoard ? 'ranking-row__name--member' : 'ranking-row__name--guild',
     displayName: isMemberBoard ? row.playerName : row.allianceName,
     subline: isMemberBoard
@@ -71,10 +89,10 @@ function normalizeRow(row, index) {
     primaryMetric: row.board === 'alliance_power' || row.board === 'leader_power'
       ? formatPower(row.totalPower || row.power)
       : row.board === 'alliance_avg_bonus'
-        ? formatAttrPercent(row.avgBonusSum)
+        ? formatAttrPercent(sum)
         : row.board === 'alliance_avg_level'
           ? `Lv.${Number(row.avgLevel).toFixed(1)}`
-          : formatAttrPercent(row.bonusSum),
+          : formatAttrPercent(sum),
   }
 }
 
@@ -111,6 +129,8 @@ Page({
     limited: true,
     allianceTags: [],
     selectedAlliance: 'all',
+    selectedAlliances: ['all'],
+    draftAlliances: ['all'],
     selectedAllianceLabel: '全部',
     allianceFilterOpen: false,
     realms: REALMS,
@@ -119,6 +139,9 @@ Page({
     realmFilterOpen: false,
     sorts: SORTS,
     sort: 'sum',
+    direction: 'desc',
+    attributeMode: 'damage',
+    attributeModes: ATTRIBUTE_MODES,
     trim: 0,
     trims: TRIMS,
     theme: 'light',
@@ -134,28 +157,37 @@ Page({
   },
 
   async load() {
-    const { board, selectedAlliance, selectedRealm, sort, trim } = this.data
+    const { board, selectedAlliances, selectedRealm, sort, trim, attributeMode, direction } = this.data
+    const version = this.loadVersion = (this.loadVersion || 0) + 1
     this.setData({ loading: true, error: '' })
     try {
       await auth.ensureLogin().catch(() => null)
       const params = [`board=${encodeURIComponent(board)}`, `sort=${encodeURIComponent(sort)}`, `trim=${encodeURIComponent(trim)}`]
-      if (selectedAlliance !== 'all') params.push(`alliance=${encodeURIComponent(selectedAlliance)}`)
+      params.push(`attribute=${encodeURIComponent(attributeMode)}`, `direction=${encodeURIComponent(direction)}`)
+      for (const key of normalizeAlliances(selectedAlliances)) params.push(`alliance=${encodeURIComponent(key)}`)
       if ((board === 'leader_power' || board === 'leader_bonus') && selectedRealm !== 'all') params.push(`realm=${encodeURIComponent(selectedRealm)}`)
       const result = await api.get(`/api/mini/data/rankings?${params.join('&')}`)
+      if (version !== this.loadVersion) return
+      const labels = ATTRIBUTE_MODES.find(mode => mode.key === attributeMode) || ATTRIBUTE_MODES[0]
+      const average = board === 'alliance_avg_bonus'
+      const sortLabels = [labels.sum, `${average ? '平均' : ''}${labels.first}`, `${average ? '平均' : ''}${labels.second}`]
       const tags = Array.isArray(result.allianceTags) ? result.allianceTags : []
-      const selectedTag = result.selectedAllianceTag || selectedAlliance || 'all'
+      const selectedTags = result.limited === true ? ['all'] : normalizeAlliances(result.selectedAllianceTags || (result.selectedAllianceTag ? [result.selectedAllianceTag] : selectedAlliances))
+      const selectedTag = selectedTags[0]
       const selectedRealmKey = result.selectedRealm || selectedRealm || 'all'
       const hasMemberAccess = result.limited === false
       const allianceOptionCount = tags.length + 2
       const realmOptionCount = REALMS.length + 1
-      const selectedAllianceName = selectedTag === 'all'
+      const selectedAllianceName = selectedTags.length > 1
+        ? `已选 ${selectedTags.length} ${selectedTags.includes('none') ? '项' : '个联盟'}`
+        : selectedTag === 'all'
         ? '全部'
         : selectedTag === 'none'
           ? '无联盟'
           : tags.find((tag) => tag.key === selectedTag)?.name || '全部'
       this.setData({
         loading: false,
-        rows: (result.rows || []).map(normalizeRow),
+        rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || 'damage' }, index)),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
         allianceTags: tags.map((tag, index) => ({
@@ -168,6 +200,7 @@ Page({
           summary: tag.minSid != null && tag.maxSid != null ? `${tag.minSid}-${tag.maxSid}山头 · ${tag.count}盟` : `${tag.count}盟`,
         })),
         selectedAlliance: selectedTag,
+        selectedAlliances: selectedTags,
         selectedAllianceLabel: selectedAllianceName,
         allAllianceClass: filterOptionClass(selectedTag === 'all', false),
         noneAllianceClass: filterOptionClass(selectedTag === 'none', false),
@@ -182,10 +215,12 @@ Page({
         })),
         allRealmClass: filterOptionClass(selectedRealmKey === 'all', false),
         showRealmFilter: hasMemberAccess && (board === 'leader_power' || board === 'leader_bonus'),
-        showBonusSort: hasMemberAccess && board === 'alliance_avg_bonus',
+        showBonusSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus'),
+        attributeModes: ATTRIBUTE_MODES.map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
         showTrimControls: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'alliance_avg_level'),
         sorts: SORTS.map((item, index) => ({
           ...item,
+          label: sortLabels[index] + (sort === item.key ? direction === 'asc' ? ' ↑' : ' ↓' : ''),
           optionClass: optionClass(sort === item.key, SORTS.length % 2 === 1 && index === SORTS.length - 1),
         })),
         trims: TRIMS.map((value, index) => ({
@@ -197,9 +232,20 @@ Page({
         boards: BOARDS.map((item) => ({ ...item, tabClass: `${item.key === board ? 'ranking-tab ranking-tab--active' : 'ranking-tab'}${!hasMemberAccess && item.key !== 'alliance_power' ? ' ranking-tab--locked' : ''}` })),
         visibleBoards: visibleBoardTabs(hasMemberAccess, board),
       })
+      this.updateAllianceDraft(this.data.allianceFilterOpen ? this.data.draftAlliances : selectedTags)
     } catch (error) {
+      if (version !== this.loadVersion) return
       this.setData({ loading: false, error: '暂无可展示内容', rows: [] })
     }
+  },
+
+  onUnload() { this.loadVersion = (this.loadVersion || 0) + 1 },
+
+  selectAttributeMode(event) {
+    const mode = event.currentTarget.dataset.mode
+    if (!this.data.memberAccess || !ATTRIBUTE_MODES.some(item => item.key === mode)) return
+    this.setData({ attributeMode: mode, sort: 'sum', direction: 'desc', rows: [] })
+    return this.load()
   },
 
   selectBoard(event) {
@@ -226,18 +272,43 @@ Page({
 
   toggleAllianceFilter() {
     if (!this.data.memberAccess) return
+    if (!this.data.allianceFilterOpen) this.updateAllianceDraft(this.data.selectedAlliances)
     this.setData({ allianceFilterOpen: !this.data.allianceFilterOpen, realmFilterOpen: false })
   },
 
   selectAlliance(event) {
+    if (!this.data.memberAccess) return
     const alliance = event.currentTarget.dataset.alliance || 'all'
-    this.setData({ selectedAlliance: alliance, selectedAllianceLabel: this.labelForAlliance(alliance), allianceFilterOpen: false }, () => this.load())
+    const selected = this.data.draftAlliances.filter(key => key !== 'all')
+    this.updateAllianceDraft(alliance === 'all' ? ['all'] : selected.includes(alliance) ? selected.filter(key => key !== alliance) : [...selected, alliance])
   },
 
-  labelForAlliance(key) {
-    if (key === 'all') return '全部'
-    if (key === 'none') return '无联盟'
-    return this.data.allianceTags.find((tag) => tag.key === key)?.name || '全部'
+  changeAllianceCheckboxes(event) {
+    const values = event.detail.value
+    const changed = values.find(key => !this.data.draftAlliances.includes(key)) || this.data.draftAlliances.find(key => !values.includes(key))
+    if (changed) this.selectAlliance({ currentTarget: { dataset: { alliance: changed } } })
+  },
+
+  updateAllianceDraft(values) {
+    const draft = normalizeAlliances(values)
+    this.setData({
+      draftAlliances: draft,
+      allAllianceChecked: draft.includes('all'),
+      noneAllianceChecked: draft.includes('none'),
+      allAllianceClass: filterOptionClass(draft.includes('all'), false),
+      noneAllianceClass: filterOptionClass(draft.includes('none'), false),
+      allianceTags: this.data.allianceTags.map((tag, index) => ({ ...tag, checked: draft.includes(tag.key), optionClass: filterOptionClass(draft.includes(tag.key), this.data.allianceTags.length % 2 === 1 && index === this.data.allianceTags.length - 1) })),
+    })
+  },
+
+  clearAlliances() { this.updateAllianceDraft(['all']) },
+
+  cancelAlliances() { this.setData({ allianceFilterOpen: false }) },
+
+  confirmAlliances() {
+    if (!this.data.memberAccess) return
+    this.setData({ selectedAlliances: normalizeAlliances(this.data.draftAlliances), allianceFilterOpen: false })
+    return this.load()
   },
 
   toggleRealmFilter() {
@@ -251,7 +322,12 @@ Page({
   },
 
   selectSort(event) {
-    this.setData({ sort: event.currentTarget.dataset.sort || 'sum' }, () => this.load())
+    const sort = event.currentTarget.dataset.sort || 'sum'
+    if (!this.data.memberAccess || !SORTS.some(item => item.key === sort)) return
+    const next = this.data.sort !== sort || (sort === 'sum' && this.data.direction === 'desc') ? { sort, direction: 'asc' }
+      : this.data.direction === 'asc' ? { sort, direction: 'desc' } : { sort: 'sum', direction: 'desc' }
+    this.setData(next)
+    return this.load()
   },
 
   selectTrim(event) {

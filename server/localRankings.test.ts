@@ -65,6 +65,28 @@ afterEach(() => {
 const regionNames = new Map([[1, '一区'], [2, '二区']])
 
 describe('local rankings', () => {
+  it('ranks paired heal/spirit attributes, keeps zero and excludes incomplete or invalid pairs', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`alter table member_latest_attributes add column strong_heal text;
+      alter table member_latest_attributes add column weak_heal text;
+      alter table member_latest_attributes add column strong_spirit text;
+      alter table member_latest_attributes add column weak_spirit text;
+      update member_latest_attributes set strong_heal='0', weak_heal='100', strong_spirit='900', weak_spirit='100' where player_id='1';
+      update member_latest_attributes set strong_heal='300', weak_heal='500', strong_spirit='100', weak_spirit='0' where player_id='2';
+      update member_latest_attributes set strong_heal='99999', weak_heal='', strong_spirit='NaN', weak_spirit='500' where player_id='3';
+      update member_latest_attributes set strong_heal='200', weak_heal='600', strong_spirit='1', weak_spirit='2' where player_id='4';
+      update member_latest_attributes set strong_heal='99999', weak_heal='99999' where player_id='5';`)
+    db.close()
+    const average = queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', limit: 100, attributeMode: 'heal' })
+    expect(average.find(row => row.unionId === '100')).toMatchObject({ memberCount: 2, attributeMode: 'heal', attributeFirst: 150, attributeSecond: 300, attributeSum: 450 })
+    const asc = queryLocalRankings(dbPath, { board: 'leader_bonus', limit: 1, attributeMode: 'heal', sort: 'buff', direction: 'asc' })
+    expect(asc[0]).toMatchObject({ playerId: '1', attributeFirst: 0, attributeSum: 100 })
+    const spirit = queryLocalRankings(dbPath, { board: 'leader_bonus', limit: 100, attributeMode: 'spirit' })
+    expect(spirit.map(row => 'playerId' in row && row.playerId)).toEqual(['1', '2', '4'])
+    expect(queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', limit: 100, attributeMode: 'heal', trim: 1 })).toEqual([])
+  })
+
   it('returns the latest persisted power row for every alliance as display fallback', () => {
     const rows = queryLatestAlliancePowerRows(fixture())
 

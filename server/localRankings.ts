@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { parseRankingAttributeMode, type RankingAttributeMode } from '../src/localData/rankingAttributes.ts'
 import type {
   FullUnionPoolResult,
   LocalRankingBoard,
@@ -8,6 +9,8 @@ import type {
 } from '../src/localData/types.ts'
 
 export interface LocalRankingQuery {
+  attributeMode?: RankingAttributeMode
+  direction?: 'asc' | 'desc'
   board: LocalRankingBoard
   limit: number
   sort?: LocalRankingSort
@@ -60,6 +63,12 @@ function getReadDatabase(dbPath: string) {
   if (current?.version === version) return current.db
   current?.db.close()
   const db = new DatabaseSync(dbPath, { readOnly: true })
+  db.function('valid_attribute', (value) => {
+    const raw = String(value ?? '').replace(/,/g, '').trim()
+    if (!/^\d+(?:\.\d+)?$/.test(raw)) return null
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : null
+  })
   readDatabases.set(dbPath, { db, version })
   return db
 }
@@ -177,7 +186,14 @@ function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRa
   }))
 }
 
-const CURRENT_MEMBER_CTE = `
+function currentMemberCte(mode: RankingAttributeMode = 'damage') {
+  const columns = {
+    damage: ['damage_buff', 'damage_reduction'],
+    heal: ['strong_heal', 'weak_heal'],
+    spirit: ['strong_spirit', 'weak_spirit'],
+  } as const
+  const [first, second] = columns[parseRankingAttributeMode(mode)]
+  return `
   latest_unions as (
     select region_id, union_id, union_name
     from (
@@ -201,8 +217,8 @@ const CURRENT_MEMBER_CTE = `
                then attrs.updated_at
              else status.last_seen_at
            end as last_seen_at,
-           cast(nullif(replace(attrs.damage_buff, ',', ''), '') as real) as damage_buff,
-           cast(nullif(replace(attrs.damage_reduction, ',', ''), '') as real) as damage_reduction
+           valid_attribute(attrs.${first}) as damage_buff,
+           valid_attribute(attrs.${second}) as damage_reduction
     from member_union_status as status
     left join member_latest_attributes as attrs on attrs.player_id = status.player_id
     left join latest_unions
@@ -211,6 +227,7 @@ const CURRENT_MEMBER_CTE = `
     where status.departed_at is null
   )
 `
+}
 
 function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const sort = query.sort || 'sum'
@@ -223,7 +240,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
   const filter = allianceFilter(query)
   const rows = trim === 0
     ? db.prepare(`
-      with ${CURRENT_MEMBER_CTE},
+      with ${currentMemberCte(query.attributeMode)},
       aggregated as (
         select region_id, union_id, max(union_name) as union_name,
                count(*) as member_count,
@@ -237,11 +254,11 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
         group by region_id, union_id
       )
       select * from aggregated
-      order by ${orderColumn} desc, member_count desc, region_id asc, union_id asc
+      order by ${orderColumn} ${query.direction === 'asc' ? 'asc' : 'desc'}, member_count desc, region_id asc, union_id asc
       limit ?
     `).all(...filter.params, query.limit) as DatabaseRow[]
     : db.prepare(`
-    with ${CURRENT_MEMBER_CTE},
+    with ${currentMemberCte(query.attributeMode)},
     valid as (
       select *, damage_buff + damage_reduction as bonus_sum,
              row_number() over (
@@ -265,7 +282,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
       group by region_id, union_id
     )
     select * from aggregated
-    order by ${orderColumn} desc, member_count desc, region_id asc, union_id asc
+    order by ${orderColumn} ${query.direction === 'asc' ? 'asc' : 'desc'}, member_count desc, region_id asc, union_id asc
     limit ?
   `).all(...filter.params, trim, trim, query.limit) as DatabaseRow[]
   return rows.map((row) => ({
@@ -274,6 +291,10 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
     avgBonusSum: number(row.avg_bonus_sum),
     avgDamageBuff: number(row.avg_damage_buff),
     avgDamageReduction: number(row.avg_damage_reduction),
+    attributeMode: parseRankingAttributeMode(query.attributeMode),
+    attributeFirst: number(row.avg_damage_buff),
+    attributeSecond: number(row.avg_damage_reduction),
+    attributeSum: number(row.avg_bonus_sum),
   }))
 }
 
@@ -282,7 +303,7 @@ function queryAllianceLevel(db: DatabaseSync, query: LocalRankingQuery): LocalRa
   const filter = allianceFilter(query)
   const rows = trim === 0
     ? db.prepare(`
-      with ${CURRENT_MEMBER_CTE},
+      with ${currentMemberCte()},
       aggregated as (
         select region_id, union_id, max(union_name) as union_name,
                count(*) as member_count,
@@ -299,7 +320,7 @@ function queryAllianceLevel(db: DatabaseSync, query: LocalRankingQuery): LocalRa
       limit ?
     `).all(...filter.params, query.limit) as DatabaseRow[]
     : db.prepare(`
-    with ${CURRENT_MEMBER_CTE},
+    with ${currentMemberCte()},
     valid as (
       select *, cast(realm_id as real) as role_level,
              row_number() over (
@@ -335,7 +356,7 @@ function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRank
   const filter = allianceFilter(query)
   const levelFilter = memberLevelFilter(query)
   const rows = db.prepare(`
-    with ${CURRENT_MEMBER_CTE}
+    with ${currentMemberCte()}
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, last_seen_at as recorded_at, 1 as member_count
     from current_members
@@ -360,8 +381,9 @@ function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRank
 function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const filter = allianceFilter(query)
   const levelFilter = memberLevelFilter(query)
+  const orderColumn = query.sort === 'buff' ? 'damage_buff' : query.sort === 'reduction' ? 'damage_reduction' : 'bonus_sum'
   const rows = db.prepare(`
-    with ${CURRENT_MEMBER_CTE}
+    with ${currentMemberCte(query.attributeMode)}
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, damage_buff, damage_reduction,
            damage_buff + damage_reduction as bonus_sum,
@@ -370,7 +392,7 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     where damage_buff is not null and damage_reduction is not null
     ${filter.sql}
     ${levelFilter.sql}
-    order by bonus_sum desc, damage_buff desc, player_id asc
+    order by ${orderColumn} ${query.direction === 'asc' ? 'asc' : 'desc'}, damage_buff desc, player_id asc
     limit ?
   `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
   return rows.map((row) => ({
@@ -383,6 +405,10 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     damageBuff: number(row.damage_buff),
     damageReduction: number(row.damage_reduction),
     bonusSum: number(row.bonus_sum),
+    attributeMode: parseRankingAttributeMode(query.attributeMode),
+    attributeFirst: number(row.damage_buff),
+    attributeSecond: number(row.damage_reduction),
+    attributeSum: number(row.bonus_sum),
   }))
 }
 

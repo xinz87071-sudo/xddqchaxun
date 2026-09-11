@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { fetchAllianceMemberships, renewAllianceMembership } from '../api/endpoints'
+import { fetchAllianceMemberships, reduceAllianceMembership, renewAllianceMembership } from '../api/endpoints'
+import { Minus } from 'lucide-react'
 import type { AllianceMembershipRow } from '../api/types'
 import { PowerText } from './PowerText'
 import { formatDate } from '../utils/format'
@@ -13,12 +14,15 @@ export function AdminMembershipPanel() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const validDays = Number.isInteger(days) && days >= 1 && days <= 3650
 
   async function load(search = query) {
     setLoading(true)
     setError(null)
     try {
-      setRows(await fetchAllianceMemberships(search.trim()))
+      const nextRows = await fetchAllianceMemberships(search.trim())
+      setRows(nextRows)
+      setSelected(current => current ? nextRows.find(row => row.regionId === current.regionId && row.unionId === current.unionId) || null : null)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载会员妖盟失败')
     } finally {
@@ -33,27 +37,38 @@ export function AdminMembershipPanel() {
     await load()
   }
 
-  async function renew(kind: 'week' | 'month' | 'custom-days') {
-    if (!selected) return
+  async function renew(kind: 'week' | 'month' | 'custom-days' | 'reduce-days') {
+    if (!selected || busy || ((kind === 'custom-days' || kind === 'reduce-days') && !validDays)) return
+    const reducing = kind === 'reduce-days'
+    if (reducing) {
+      if (!selected.expiresAt || !Number.isFinite(Date.parse(selected.expiresAt))) return
+      const target = new Date(Date.parse(selected.expiresAt) - days * 86400000).toISOString()
+      if (!window.confirm(`确认扣减“${selected.allianceName}” ${days} 天会员时长？\n当前到期：${formatDate(selected.expiresAt, true)}\n调整后到期：${formatDate(target, true)}${Date.parse(target) <= Date.now() ? '\n调整后会员将立即失效。' : ''}`)) return
+    }
     setBusy(true)
     setError(null)
     setMessage(null)
     try {
-      const result = await renewAllianceMembership({
+      const result = reducing ? await reduceAllianceMembership({
+        regionId: selected.regionId,
+        unionId: selected.unionId,
+        days,
+        expectedExpiresAt: selected.expiresAt!,
+      }) : await renewAllianceMembership({
         regionId: selected.regionId,
         unionId: selected.unionId,
         kind,
         ...(kind === 'custom-days' ? { days } : {}),
       })
-      const updated = { ...selected, active: true, expiresAt: result.expiresAt }
+      const updated = { ...selected, active: Date.parse(result.expiresAt) > Date.now(), expiresAt: result.expiresAt }
       setSelected(updated)
       setRows((current) => current.map((row) => (
         row.regionId === updated.regionId && row.unionId === updated.unionId ? updated : row
       )))
-      setMessage(`${selected.allianceName} 已续费至 ${formatDate(result.expiresAt, true)}`)
+      setMessage(`${selected.allianceName} ${reducing ? `已扣减 ${days} 天，到期时间：` : '已续费至 '}${formatDate(result.expiresAt, true)}${updated.active ? '' : '（已到期）'}`)
     } catch (reason) {
       const data = (reason as { response?: { data?: { message?: string } } })?.response?.data
-      setError(data?.message || (reason instanceof Error ? reason.message : '续费失败'))
+      setError(data?.message || (reason instanceof Error ? reason.message : '调整会员时长失败'))
     } finally {
       setBusy(false)
     }
@@ -68,7 +83,7 @@ export function AdminMembershipPanel() {
         </div>
         <form className="admin-membership-search" onSubmit={search}>
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="妖盟、山头或 union_id" />
-          <button className="btn btn-ghost" type="submit" disabled={loading}>{loading ? '查询中…' : '查询'}</button>
+          <button className="btn btn-ghost" type="submit" disabled={loading || busy}>{loading ? '查询中…' : '查询'}</button>
         </form>
       </div>
       {error && <p className="error">{error}</p>}
@@ -81,6 +96,7 @@ export function AdminMembershipPanel() {
               <button
                 key={`${row.regionId}-${row.unionId}`}
                 type="button"
+                disabled={busy}
                 className={active ? 'selected' : ''}
                 onClick={() => setSelected(row)}
                 role="option"
@@ -93,7 +109,7 @@ export function AdminMembershipPanel() {
                 <span className="admin-alliance-meta">
                   <PowerText value={row.totalPower} />
                   <em className={row.active ? 'membership-active' : ''}>
-                    {row.active && row.expiresAt ? `至 ${formatDate(row.expiresAt)}` : '未开通'}
+                    {row.expiresAt ? `${row.active ? '至' : '已到期'} ${formatDate(row.expiresAt)}` : '未开通'}
                   </em>
                 </span>
               </button>
@@ -113,9 +129,10 @@ export function AdminMembershipPanel() {
                 <button className="btn" type="button" disabled={busy} onClick={() => void renew('month')}>续一个月</button>
                 <label>
                   <span>自定义天数</span>
-                  <input type="number" min={1} max={3650} value={days} onChange={(event) => setDays(Number(event.target.value))} />
+                  <input type="number" min={1} max={3650} step={1} disabled={busy} value={days} onChange={(event) => setDays(Number(event.target.value))} />
                 </label>
-                <button className="btn" type="button" disabled={busy || days < 1 || days > 3650} onClick={() => void renew('custom-days')}>按天续费</button>
+                <button className="btn" type="button" disabled={busy || !validDays} onClick={() => void renew('custom-days')}>按天续费</button>
+                <button className="btn btn-ghost" type="button" disabled={busy || !validDays || !selected.expiresAt} onClick={() => void renew('reduce-days')}><Minus size={16} aria-hidden="true" />扣减天数</button>
               </div>
             </>
           ) : <div className="empty">从左侧选择妖盟</div>}

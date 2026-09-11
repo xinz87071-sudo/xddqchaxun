@@ -184,18 +184,25 @@ export async function fetchLocalCrossSnapshots() {
 export async function fetchLocalRankings(
   options: {
     board?: LocalRankingBoard
+    attributeMode?: import('./rankingAttributes').RankingAttributeMode
+    direction?: 'asc' | 'desc'
     sort?: LocalRankingSort
     trim?: number
     allianceTag?: string
+    allianceTags?: readonly string[]
     realm?: RealmFilterKey
   } = {},
   init?: Pick<RequestInit, 'signal'>,
 ) {
   const params = new URLSearchParams()
   if (options.board) params.set('board', options.board)
+  if (options.attributeMode) params.set('attribute', options.attributeMode)
+  if (options.direction) params.set('direction', options.direction)
   if (options.sort) params.set('sort', options.sort)
   if (options.trim != null) params.set('trim', String(options.trim))
-  if (options.allianceTag) params.set('alliance', options.allianceTag)
+  if (options.allianceTags) {
+    for (const key of [...new Set(options.allianceTags)].sort()) params.append('alliance', key)
+  } else if (options.allianceTag) params.set('alliance', options.allianceTag)
   if (options.realm && options.realm !== 'all') params.set('realm', options.realm)
   const query = params.toString()
   const url = `/local-data/rankings${query ? `?${query}` : ''}`

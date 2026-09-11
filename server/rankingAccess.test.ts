@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { resolveRankingAccess } from './rankingAccess.ts'
+import { resolveRankingAccess, buildRankingAllianceFilter } from './rankingAccess.ts'
 
 describe('ranking access', () => {
+  const tags = new Map([['A', ['1:1', '1:2']], ['B', ['1:3']], ['C', ['1:4']]])
+  const tagged = ['1:1', '1:2', '1:3', '1:4']
+  it('combines selected alliances before ranking and always excludes hidden unions', () => {
+    expect(buildRankingAllianceFilter(['A', 'B'], tags, tagged, new Set(['1:2', '1:9']))).toEqual({ mode: 'include', keys: ['1:1', '1:3'] })
+    expect(buildRankingAllianceFilter(['unknown'], tags, tagged, new Set())).toEqual({ mode: 'include', keys: [] })
+  })
+  it('includes untagged unions alongside selected tags using the complement', () => {
+    expect(buildRankingAllianceFilter(['none', 'A'], tags, tagged, new Set(['1:2', '1:9']))).toEqual({ mode: 'exclude', keys: ['1:2', '1:3', '1:4', '1:9'] })
+    expect(buildRankingAllianceFilter(['all'], tags, tagged, new Set(['1:9']))).toEqual({ mode: 'exclude', keys: ['1:9'] })
+  })
   it('limits guests and regular users to the unfiltered alliance top 10', () => {
     for (const role of [null, 'user'] as const) {
       expect(resolveRankingAccess(role, 'alliance_power', '联盟标签')).toEqual({

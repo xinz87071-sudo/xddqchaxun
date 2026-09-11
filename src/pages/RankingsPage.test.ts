@@ -11,8 +11,11 @@ describe('RankingsPage', () => {
     expect(source).toContain('无联盟')
     expect(source).toContain('option.minSid')
     expect(source).toContain('row.allianceTag.name')
-    expect(source).toContain('{ board, sort, trim, allianceTag, realm }')
-    expect(source).toContain("params.set('alliance', next.allianceTag)")
+    expect(source).toContain('{ board, sort, trim, allianceTags, realm, attributeMode, direction }')
+    expect(source).toContain("params.append('alliance', key)")
+    expect(source).toContain('type="checkbox"')
+    expect(source).toContain('draftAlliances')
+    expect(source).toContain('确定')
   })
 
   it('limits non-members to the alliance power top 10 without filter bypasses', () => {
@@ -36,7 +39,7 @@ describe('RankingsPage', () => {
     expect(source).toContain("board === 'leader_power' || board === 'leader_bonus'")
     expect(source).toContain('按境界筛选')
     expect(source).toContain('全部境界')
-    expect(source).toContain('{ board, sort, trim, allianceTag, realm }')
+    expect(source).toContain('{ board, sort, trim, allianceTags, realm, attributeMode, direction }')
     expect(source).toContain("params.set('realm', next.realm)")
     expect(source).toContain('const RANKING_REALMS = MAJOR_REALMS.filter((realm) => realm.minLevel >= 156)')
     expect(source).toContain('Lv.{option.minLevel}-{option.maxLevel}')

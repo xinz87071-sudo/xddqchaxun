@@ -287,6 +287,14 @@ export type LocalRankingBoard =
   | 'leader_bonus'
 
 export type LocalRankingSort = 'sum' | 'buff' | 'reduction'
+export type LocalRankingDirection = 'asc' | 'desc'
+
+interface RankingAttributeValues {
+  attributeMode?: import('./rankingAttributes.ts').RankingAttributeMode
+  attributeFirst?: number
+  attributeSecond?: number
+  attributeSum?: number
+}
 
 interface LocalRankingBaseRow {
   regionId: number
@@ -313,7 +321,7 @@ export interface LocalAlliancePowerRankingRow extends LocalRankingBaseRow {
   leaderName: string
 }
 
-export interface LocalAllianceBonusRankingRow extends LocalRankingBaseRow {
+export interface LocalAllianceBonusRankingRow extends LocalRankingBaseRow, RankingAttributeValues {
   board: 'alliance_avg_bonus'
   avgBonusSum: number
   avgDamageBuff: number
@@ -334,7 +342,7 @@ export interface LocalLeaderPowerRankingRow extends LocalRankingBaseRow {
   power: string
 }
 
-export interface LocalLeaderBonusRankingRow extends LocalRankingBaseRow {
+export interface LocalLeaderBonusRankingRow extends LocalRankingBaseRow, RankingAttributeValues {
   board: 'leader_bonus'
   playerId: string
   playerName: string
@@ -353,6 +361,8 @@ export type LocalRankingRow =
   | LocalLeaderBonusRankingRow
 
 export interface LocalRankingsResponse {
+  attributeMode?: import('./rankingAttributes.ts').RankingAttributeMode
+  direction?: LocalRankingDirection
   board: LocalRankingBoard
   rows: LocalRankingRow[]
   limited: boolean
@@ -361,6 +371,7 @@ export interface LocalRankingsResponse {
   trim: number
   allianceTags: LocalRankingAllianceTagOption[]
   selectedAllianceTag: string
+  selectedAllianceTags?: string[]
   selectedRealm: RealmFilterKey
 }
 

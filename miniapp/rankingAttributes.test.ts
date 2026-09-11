@@ -1,0 +1,108 @@
+import fs from 'node:fs'
+import vm from 'node:vm'
+import { describe, expect, it, vi } from 'vitest'
+import { RANKING_ATTRIBUTE_MODES } from '../src/localData/rankingAttributes'
+
+function fixture(respond?: (url: URL) => Promise<unknown>) {
+  let page: any
+  const requests: URL[] = []
+  vm.runInNewContext(fs.readFileSync(new URL('./pages/rankings/rankings.js', import.meta.url), 'utf8'), {
+    Page: (value: unknown) => { page = value },
+    require: (name: string) => name.endsWith('/api') ? { get: async (url: string) => {
+      const params = new URL(url, 'http://fixture')
+      requests.push(params)
+      if (respond) return respond(params)
+      return { limited: false, attributeMode: params.searchParams.get('attribute'), board: params.searchParams.get('board'), rows: [{ board: params.searchParams.get('board'), attributeMode: params.searchParams.get('attribute'), attributeFirst: 0, attributeSecond: 120, attributeSum: 120, avgDamageBuff: 999, avgBonusSum: 999 }] }
+    } } : name.endsWith('/auth') ? { ensureLogin: async () => {} } : { formatAttrPercent: (value: number) => `${value / 10}%`, formatPower: String, formatNumber: String },
+  })
+  page.setData = (patch: object, callback?: () => void) => { Object.assign(page.data, patch); callback?.() }
+  return { page, requests }
+}
+
+describe('miniapp attribute ranking modes', () => {
+  it('handles native checkbox-group changes with all exclusive and none combinable', () => {
+    const { page } = fixture()
+    page.data.memberAccess = true
+    page.data.allianceTags = [{ key: 'A', name: '联盟甲' }, { key: 'B', name: '联盟乙' }]
+    page.toggleAllianceFilter()
+    page.changeAllianceCheckboxes({ detail: { value: ['all', 'A'] } })
+    expect(page.data.draftAlliances).toEqual(['A'])
+    expect(page.data.allAllianceChecked).toBe(false)
+    expect(page.data.allianceTags[0].checked).toBe(true)
+    page.changeAllianceCheckboxes({ detail: { value: ['A', 'none'] } })
+    expect(page.data.noneAllianceChecked).toBe(true)
+    page.changeAllianceCheckboxes({ detail: { value: ['A', 'none', 'all'] } })
+    expect(page.data.draftAlliances).toEqual(['all'])
+    expect(page.data.allianceTags.every((tag: { checked: boolean }) => !tag.checked)).toBe(true)
+  })
+  it('stages multiple alliances until confirm and preserves attribute sorting', async () => {
+    const { page, requests } = fixture()
+    page.data.memberAccess = true
+    page.data.attributeMode = 'heal'
+    page.data.sort = 'buff'
+    page.data.direction = 'asc'
+    page.toggleAllianceFilter()
+    for (const alliance of ['A', 'B', 'none']) page.selectAlliance({ currentTarget: { dataset: { alliance } } })
+    expect(requests).toHaveLength(0)
+    expect(page.data.allianceFilterOpen).toBe(true)
+    await page.confirmAlliances()
+    expect(requests[0].searchParams.getAll('alliance')).toEqual(['A', 'B', 'none'])
+    expect(requests[0].searchParams.get('attribute')).toBe('heal')
+    expect(requests[0].searchParams.get('sort')).toBe('buff')
+    expect(requests[0].searchParams.get('direction')).toBe('asc')
+    expect(page.data.selectedAllianceLabel).toBe('已选 3 项')
+    expect(page.data.allianceFilterOpen).toBe(false)
+    page.toggleAllianceFilter()
+    page.clearAlliances()
+    page.toggleAllianceFilter()
+    page.toggleAllianceFilter()
+    expect(page.data.draftAlliances).toEqual(['A', 'B', 'none'])
+    page.clearAlliances()
+    await page.confirmAlliances()
+    expect(requests.at(-1)?.searchParams.getAll('alliance')).toEqual(['all'])
+  })
+  it('matches website modes and requests paired heal values without treating zero as missing', async () => {
+    const { page, requests } = fixture()
+    page.data.memberAccess = true
+    page.data.board = 'alliance_avg_bonus'
+    page.data.sort = 'buff'
+    page.data.direction = 'asc'
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'heal' } } })
+    expect(page.data.attributeModes.map((mode: { key: string }) => mode.key)).toEqual(RANKING_ATTRIBUTE_MODES.map(mode => mode.key))
+    expect(requests[0].searchParams.get('attribute')).toBe('heal')
+    expect(requests[0].searchParams.get('sort')).toBe('sum')
+    expect(requests[0].searchParams.get('direction')).toBe('desc')
+    expect(page.data.rows[0]).toMatchObject({ firstLabel: '平均强疗', secondLabel: '平均弱疗', firstText: '0%', secondText: '12%', primaryMetric: '12%' })
+    expect(page.data.showBonusSort).toBe(true)
+  })
+  it('ignores older responses after a rapid mode switch', async () => {
+    const pending = new Map<string, (value: unknown) => void>()
+    const { page } = fixture(url => new Promise(resolve => pending.set(url.searchParams.get('attribute')!, resolve)))
+    page.data.memberAccess = true
+    page.data.board = 'leader_bonus'
+    const heal = page.selectAttributeMode({ currentTarget: { dataset: { mode: 'heal' } } })
+    await vi.waitFor(() => expect(pending.has('heal')).toBe(true))
+    const spirit = page.selectAttributeMode({ currentTarget: { dataset: { mode: 'spirit' } } })
+    await vi.waitFor(() => expect(pending.has('spirit')).toBe(true))
+    pending.get('spirit')!({ limited: false, attributeMode: 'spirit', rows: [{ board: 'leader_bonus', attributeFirst: 20, attributeSecond: 30, attributeSum: 50 }] })
+    await spirit
+    pending.get('heal')!({ limited: false, attributeMode: 'heal', rows: [{ board: 'leader_bonus', attributeFirst: 900, attributeSecond: 900, attributeSum: 1800 }] })
+    await heal
+    expect(page.data.attributeMode).toBe('spirit')
+    expect(page.data.rows[0]).toMatchObject({ firstLabel: '强灵', primaryMetric: '5%' })
+  })
+
+  it('enables member sorting and cycles ascending descending and default', async () => {
+    const { page, requests } = fixture()
+    page.data.memberAccess = true
+    page.data.board = 'leader_bonus'
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'spirit' } } })
+    expect(page.data.rows[0].firstLabel).toBe('强灵')
+    expect(page.data.showBonusSort).toBe(true)
+    for (const [sort, direction] of [['buff', 'asc'], ['buff', 'desc'], ['sum', 'desc']]) {
+      await page.selectSort({ currentTarget: { dataset: { sort: 'buff' } } })
+      expect(requests.at(-1)?.searchParams.get('sort')).toBe(sort)
+      expect(requests.at(-1)?.searchParams.get('direction')).toBe(direction)
+    }
+  })
+})

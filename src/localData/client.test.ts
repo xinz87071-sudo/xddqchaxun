@@ -53,6 +53,35 @@ import {
 } from './client'
 
 describe('local data client', () => {
+  it('encodes exact alliance keys as repeated parameters with a canonical cache key', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      urls.push(input)
+      return new Response(JSON.stringify({ rows: [] }), { status: 200 })
+    }))
+    const a = 'A,联盟\u001f#123abc'
+    await fetchLocalRankings({ board: 'leader_bonus', allianceTags: ['none', a] })
+    await fetchLocalRankings({ board: 'leader_bonus', allianceTags: [a, 'none', a] })
+    await fetchLocalRankings({ board: 'leader_bonus', allianceTags: [a] })
+    expect(urls).toHaveLength(2)
+    expect(new URL(urls[0], 'http://fixture').searchParams.getAll('alliance')).toEqual([a, 'none'])
+    expect(new URL(urls[1], 'http://fixture').searchParams.getAll('alliance')).toEqual([a])
+  })
+  it('keeps attribute modes and directions in separate ranking cache entries', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      urls.push(input)
+      return new Response(JSON.stringify({ rows: [] }), { status: 200 })
+    }))
+    for (const attributeMode of ['damage', 'heal', 'spirit'] as const) {
+      await fetchLocalRankings({ board: 'leader_bonus', attributeMode, direction: 'desc' })
+    }
+    await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'heal', direction: 'asc' })
+    await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'heal', direction: 'desc' })
+    expect(urls).toHaveLength(4)
+    expect(urls.map(url => new URL(url, 'http://test').searchParams.get('attribute'))).toEqual(['damage', 'heal', 'spirit', 'heal'])
+    expect(urls[3]).toContain('direction=asc')
+  })
   afterEach(() => {
     clearLocalDataRequestCache()
     vi.unstubAllGlobals()

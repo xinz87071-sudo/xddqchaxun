@@ -130,6 +130,12 @@ describe('miniapp project', () => {
     expect(read('README.md')).toContain('/api/mini/data/*')
   })
 
+  it('keeps the server label inside the padded member identity heading', () => {
+    const source = read('pages/member-detail/index.wxml')
+    expect(source).toMatch(/<view class="member-hero__identity">\s*<text>成员信息<\/text>\s*<strong>\{\{member.role_name\}\}<\/strong>\s*<view[^>]+class="muted member-server"/)
+    expect(read('pages/member-detail/index.wxss')).toContain('.member-hero__identity { min-width: 0; flex: 1; }')
+  })
+
   it('does not expose backend error details in miniapp page state', () => {
     const scripts = [
       'pages/index/index.js',
@@ -858,7 +864,8 @@ describe('miniapp project', () => {
     expect(view).toContain('ranking-control-hint')
     expect(view).not.toContain('联盟标签</view>')
     expect(view).not.toContain('更新时间')
-    expect(rankings).toContain('妖盟平均增减和榜')
+    expect(rankings).toContain('妖盟平均属性榜')
+    expect(rankings).toContain('成员属性榜')
     expect(rankings).toContain('成员战力榜')
     expect(rankings).toContain('visibleBoards')
     expect(rankings).toContain('ranking-tab--wide')

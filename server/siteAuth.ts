@@ -2370,6 +2370,35 @@ export class SiteAuthService {
     return { removed: result.changed > 0 }
   }
 
+  reduceMembership(
+    admin: SiteUser,
+    alliance: SiteAllianceIdentity,
+    input: { days: number; expectedExpiresAt: string },
+  ) {
+    if (admin.role !== 'admin') throw new SiteAuthError('admin_required', 403, '需要管理员权限')
+    if (!Number.isInteger(input.days) || input.days < 1 || input.days > 3650) {
+      throw new SiteAuthError('invalid_membership_duration', 400, '扣减天数须为 1-3650 的整数')
+    }
+    const current = this.authDb.prepare(`
+      select expires_at from site_alliance_memberships where region_id = ? and union_id = ?
+    `).get(alliance.regionId, alliance.unionId) as MembershipRow | undefined
+    if (!current || !Number.isFinite(Date.parse(current.expires_at))) {
+      throw new SiteAuthError('membership_not_found', 400, '该妖盟尚未开通会员，不能扣减时长')
+    }
+    if (input.expectedExpiresAt !== current.expires_at) {
+      throw new SiteAuthError('membership_changed', 409, '会员到期时间已变化，请重新查询后操作')
+    }
+    const expiresAt = new Date(Date.parse(current.expires_at) - input.days * 86400000).toISOString()
+    const result = this.authDb.prepare(`
+      update site_alliance_memberships set expires_at = ?, updated_at = ?, updated_by = ?
+      where region_id = ? and union_id = ? and expires_at = ?
+    `).run(expiresAt, nowIso(), admin.id, alliance.regionId, alliance.unionId, current.expires_at)
+    if (result.changes !== 1) {
+      throw new SiteAuthError('membership_changed', 409, '会员到期时间已变化，请重新查询后操作')
+    }
+    return { expiresAt }
+  }
+
   renewMembership(
     admin: SiteUser,
     alliance: SiteAllianceIdentity,

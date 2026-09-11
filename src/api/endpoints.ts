@@ -183,6 +183,16 @@ export async function renewAllianceMembership(input: {
   return data
 }
 
+export async function reduceAllianceMembership(input: {
+  regionId: number
+  unionId: string
+  days: number
+  expectedExpiresAt: string
+}) {
+  const { data } = await api.post<{ ok: boolean; expiresAt: string }>('/admin/memberships/reduce', input)
+  return data
+}
+
 export async function fetchAllianceTags(input: {
   query?: string
   minSid?: number

@@ -1,5 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
+import { parseRankingAttributeMode } from '../src/localData/rankingAttributes.ts'
+import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
+import { buildRankingAllianceFilter } from './rankingAccess.ts'
 import { parseMemberSearchFilters, type MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -2927,6 +2930,8 @@ function localDataMiddleware(): HttpMiddleware {
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
             const board = parseLocalRankingBoard(url.searchParams.get('board'))
+            const attributeMode = parseRankingAttributeMode(url.searchParams.get('attribute'))
+            const direction = url.searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
             const sort = parseLocalRankingSort(url.searchParams.get('sort'))
             const trim = Math.max(0, Math.min(20, cleanNumber(url.searchParams.get('trim')) ?? 0))
             const selectedRealm = board === 'leader_power' || board === 'leader_bonus'
@@ -2947,7 +2952,8 @@ function localDataMiddleware(): HttpMiddleware {
               })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
-            const selectedAllianceTag = access.allianceTag
+            const selectedAllianceTags = normalizeRankingAlliances(access.premium ? url.searchParams.getAll('alliance') : ['all'])
+            const selectedAllianceTag = selectedAllianceTags.length === 1 ? selectedAllianceTags[0] : 'all'
             const limit = access.limit
             const regions = await loadRegions()
             const mountainBounds = buildMountainBounds(regions)
@@ -2996,16 +3002,10 @@ function localDataMiddleware(): HttpMiddleware {
                 excludedKeys.add(`${alliance.regionId}:${alliance.unionId}`)
               }
             }
-            const allianceFilter = selectedAllianceTag === 'all'
-              ? (excludedKeys.size ? { mode: 'exclude' as const, keys: [...excludedKeys] } : undefined)
-              : selectedAllianceTag === 'none'
-                ? { mode: 'exclude' as const, keys: [...new Set([...allianceTags.keys(), ...excludedKeys])] }
-                : {
-                    mode: 'include' as const,
-                    keys: (allianceKeysByTag.get(selectedAllianceTag) || [])
-                      .filter((key) => !excludedKeys.has(key)),
-                  }
+            const allianceFilter = buildRankingAllianceFilter(selectedAllianceTags, allianceKeysByTag, allianceTags.keys(), excludedKeys)
             const rankingCacheKey = JSON.stringify({
+              attributeMode,
+              direction,
               board,
               sort,
               trim,
@@ -3021,6 +3021,8 @@ function localDataMiddleware(): HttpMiddleware {
               rankingCacheKey,
               getLocalRankingDataVersion(LOCAL_HISTORY_DB),
               () => queryLocalRankings(LOCAL_HISTORY_DB, {
+                attributeMode,
+                direction,
                 board,
                 sort,
                 trim,
@@ -3047,6 +3049,8 @@ function localDataMiddleware(): HttpMiddleware {
             })
             return sendPrivateJson(req, res, 200, {
               board,
+              attributeMode,
+              direction,
               rows: rows.slice(0, 250),
               limited: access.limited,
               limit,
@@ -3055,6 +3059,7 @@ function localDataMiddleware(): HttpMiddleware {
               selectedRealm,
               allianceTags: [...tagCatalog.values()].sort(compareAllianceTagRanges),
               selectedAllianceTag,
+              selectedAllianceTags,
             })
           }
 
@@ -5142,6 +5147,26 @@ function apiMiddleware(): HttpMiddleware {
                 }
               })
             return sendJson(res, 200, { rows })
+          }
+
+          if (pathname === '/api/admin/memberships/reduce' && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const input = parseJsonBody(body)
+            const regionId = cleanNumber(input.regionId)
+            const unionId = cleanText(input.unionId)
+            const alliance = regionId == null ? null : await findRegistrationAlliance(regionId, unionId)
+            if (!alliance) return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到所选妖盟' })
+            try {
+              const result = siteAuth.reduceMembership(localUser, alliance, {
+                days: typeof input.days === 'number' ? input.days : NaN,
+                expectedExpiresAt: cleanText(input.expectedExpiresAt),
+              })
+              return sendJson(res, 200, { ok: true, ...result })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
           }
 
           if (pathname === '/api/admin/memberships/renew' && req.method === 'POST') {

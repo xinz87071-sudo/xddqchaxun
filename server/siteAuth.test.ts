@@ -352,6 +352,40 @@ describe('site auth service', () => {
     expect(duration).toBeLessThanOrEqual(46 * 24 * 60 * 60 * 1000)
   })
 
+  it('deducts exact days from stored expiry and revokes inherited membership after expiry', () => {
+    const service = fixture()
+    const registered = registerTestUser(service, 'reduce_member')
+    const admin = service.login('admin_test', 'Admin123456').user
+    const initial = service.renewMembership(admin, alliance, { kind: 'custom-days', days: 30 })
+    const reduced = service.reduceMembership(admin, alliance, { days: 10, expectedExpiresAt: initial.expiresAt })
+    expect(Date.parse(initial.expiresAt) - Date.parse(reduced.expiresAt)).toBe(10 * 86400000)
+    expect(service.authenticate(registered.token)?.role).toBe('member')
+    const expired = service.reduceMembership(admin, alliance, { days: 21, expectedExpiresAt: reduced.expiresAt })
+    expect(Date.parse(expired.expiresAt)).toBeLessThan(Date.now())
+    expect(service.authenticate(registered.token)?.role).toBe('user')
+    const corrected = service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: expired.expiresAt })
+    expect(Date.parse(expired.expiresAt) - Date.parse(corrected.expiresAt)).toBe(86400000)
+  })
+
+  it('rejects invalid deductions, missing memberships, non-admins and stale expiry without writing', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const user = registerTestUser(service, 'reduce_regular').user
+    expect(() => service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: '' })).toThrow()
+    const initial = service.renewMembership(admin, alliance, { kind: 'week' })
+    for (const days of [0, -1, 1.5, NaN, Infinity, 3651]) {
+      expect(() => service.reduceMembership(admin, alliance, { days, expectedExpiresAt: initial.expiresAt })).toThrow()
+    }
+    expect(() => service.reduceMembership(user, alliance, { days: 1, expectedExpiresAt: initial.expiresAt })).toThrow(/管理员/)
+    expect(() => service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: 'stale' })).toThrow(/已变化/)
+    const current = service.renewMembership(admin, alliance, { kind: 'week' })
+    expect(Date.parse(current.expiresAt) - Date.parse(initial.expiresAt)).toBe(7 * 86400000)
+    expect(() => service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: initial.expiresAt })).toThrow(/已变化/)
+    const reduced = service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: current.expiresAt })
+    expect(() => service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: current.expiresAt })).toThrow(/已变化/)
+    expect(service.membershipMap().get(`${alliance.regionId}:${alliance.unionId}`)?.expires_at).toBe(reduced.expiresAt)
+  })
+
   it('keeps membership active and syncs the stored role name after a player rename', () => {
     const service = fixture()
     const registered = service.register({

@@ -1,8 +1,9 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from '../router'
 import { PowerText } from '../components/PowerText'
 import { useAuth } from '../auth/AuthContext'
 import { fetchLocalRankings } from '../localData/client'
+import { normalizeRankingAlliances, toggleRankingAlliance } from '../localData/rankingAlliances'
 import type {
   LocalRankingBoard,
   LocalRankingRow,
@@ -10,6 +11,7 @@ import type {
   LocalRankingSort,
 } from '../localData/types'
 import { formatAttrPercent } from '../utils/format'
+import { RANKING_ATTRIBUTE_MODES, parseRankingAttributeMode, rankingAttributeLabels, type RankingAttributeMode } from '../localData/rankingAttributes'
 import {
   MAJOR_REALMS,
   parseRealmFilterKey,
@@ -19,10 +21,10 @@ import {
 
 const RANKING_TABS: Array<{ key: LocalRankingBoard; label: string }> = [
   { key: 'alliance_power', label: '妖盟战力榜' },
-  { key: 'alliance_avg_bonus', label: '妖盟平均增减和榜' },
+  { key: 'alliance_avg_bonus', label: '妖盟平均属性榜' },
   { key: 'alliance_avg_level', label: '妖盟平均等级榜' },
   { key: 'leader_power', label: '成员战力榜' },
-  { key: 'leader_bonus', label: '成员增减榜' },
+  { key: 'leader_bonus', label: '成员属性榜' },
 ]
 
 const RANKING_BOARDS = new Set(RANKING_TABS.map((tab) => tab.key))
@@ -57,6 +59,10 @@ export function RankingsPage() {
   const board = premiumAllowed ? requestedBoard : 'alliance_power'
   const memberBoard = board === 'leader_power' || board === 'leader_bonus'
   const sort = getSort(searchParams.get('sort'))
+  const attributeMode = parseRankingAttributeMode(searchParams.get('attribute'))
+  const attributeLabels = rankingAttributeLabels(attributeMode)
+  const attributeBoard = board === 'alliance_avg_bonus' || board === 'leader_bonus'
+  const direction = searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
   const trim = getTrim(searchParams.get('trim'))
   const requestedRealm = parseRealmFilterKey(searchParams.get('realm'))
   const rankingRealmSelected = requestedRealm === REALM_FILTER_ALL
@@ -68,18 +74,21 @@ export function RankingsPage() {
   const shouldNormalizeRealm = rawRealm != null
     && rawRealm !== REALM_FILTER_ALL
     && !RANKING_REALMS.some((option) => option.key === rawRealm)
-  const requestedAllianceTag = searchParams.get('alliance') || ALL_ALLIANCE_TAGS
-  const allianceTag = premiumAllowed ? requestedAllianceTag : ALL_ALLIANCE_TAGS
+  const allianceSelectionKey = JSON.stringify(premiumAllowed ? searchParams.getAll('alliance') : ['all'])
+  const allianceTags = useMemo(() => normalizeRankingAlliances(JSON.parse(allianceSelectionKey)), [allianceSelectionKey])
   const hasRestrictedRankingParams = requestedBoard !== 'alliance_power'
     || searchParams.has('alliance')
     || searchParams.has('sort')
     || searchParams.has('trim')
     || searchParams.has('realm')
+    || searchParams.has('attribute')
+    || searchParams.has('direction')
   const [data, setData] = useState<LocalRankingsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [retryKey, setRetryKey] = useState(0)
   const [allianceFiltersOpen, setAllianceFiltersOpen] = useState(false)
+  const [draftAlliances, setDraftAlliances] = useState<string[]>(['all'])
   const [realmFiltersOpen, setRealmFiltersOpen] = useState(false)
 
   useEffect(() => {
@@ -90,10 +99,10 @@ export function RankingsPage() {
       setError(null)
       try {
         const response = await fetchLocalRankings(
-          { board, sort, trim, allianceTag, realm },
+          { board, sort, trim, allianceTags, realm, attributeMode, direction },
           { signal: controller.signal },
         )
-        setData(response)
+        if (!controller.signal.aborted) setData(response)
       } catch (requestError) {
         if (!controller.signal.aborted) {
           setError(requestError instanceof Error ? requestError.message : '加载排行榜失败')
@@ -103,7 +112,7 @@ export function RankingsPage() {
       }
     })()
     return () => controller.abort()
-  }, [allianceTag, authLoading, board, realm, sort, trim, retryKey])
+  }, [allianceTags, authLoading, board, realm, sort, trim, retryKey, attributeMode, direction])
 
   useEffect(() => {
     if (authLoading || premiumAllowed || !hasRestrictedRankingParams) return
@@ -114,6 +123,8 @@ export function RankingsPage() {
       params.delete('trim')
       params.delete('alliance')
       params.delete('realm')
+      params.delete('attribute')
+      params.delete('direction')
       return params
     }, { replace: true })
   }, [authLoading, hasRestrictedRankingParams, premiumAllowed, setSearchParams])
@@ -128,17 +139,24 @@ export function RankingsPage() {
   }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeRealm])
 
   function updateParams(next: Partial<{
+    attributeMode: RankingAttributeMode
+    direction: 'asc' | 'desc'
     board: LocalRankingBoard
     sort: LocalRankingSort
     trim: number
-    allianceTag: string
+    allianceTags: string[]
     realm: RealmFilterKey
   }>) {
     const params = new URLSearchParams(searchParams)
     if (next.board) params.set('board', next.board)
+    if (next.attributeMode) params.set('attribute', next.attributeMode)
+    if (next.direction) params.set('direction', next.direction)
     if (next.sort) params.set('sort', next.sort)
     if (next.trim != null) params.set('trim', String(next.trim))
-    if (next.allianceTag) params.set('alliance', next.allianceTag)
+    if (next.allianceTags) {
+      params.delete('alliance')
+      for (const key of normalizeRankingAlliances(next.allianceTags)) params.append('alliance', key)
+    }
     if (next.realm) {
       if (next.realm === REALM_FILTER_ALL) params.delete('realm')
       else params.set('realm', next.realm)
@@ -146,32 +164,26 @@ export function RankingsPage() {
     setSearchParams(params, { replace: true })
   }
 
-  const rows = data?.board === board ? data.rows : []
+  function cycleSort(value: LocalRankingSort) {
+    if (sort !== value || (value === 'sum' && direction === 'desc')) updateParams({ sort: value, direction: 'asc' })
+    else if (direction === 'asc') updateParams({ sort: value, direction: 'desc' })
+    else updateParams({ sort: 'sum', direction: 'desc' })
+  }
+
+  const rows = data?.board === board && (!attributeBoard || (data.attributeMode || 'damage') === attributeMode) ? data.rows : []
   const showGuestAccessNote = !authLoading && !premiumAllowed
   const visibleRankingTabs = premiumAllowed ? RANKING_TABS : RANKING_TABS.slice(0, 1)
   const allianceTagOptions = data?.allianceTags || []
-  const selectedAllianceTagLabel = allianceTag === ALL_ALLIANCE_TAGS
+  const selectedAllianceTagLabel = allianceTags.includes(ALL_ALLIANCE_TAGS)
     ? '全部'
-    : allianceTag === NO_ALLIANCE_TAG
+    : allianceTags.length > 1
+      ? `已选 ${allianceTags.length} ${allianceTags.includes(NO_ALLIANCE_TAG) ? '项' : '个联盟'}`
+      : allianceTags[0] === NO_ALLIANCE_TAG
       ? '无联盟'
-      : allianceTagOptions.find((option) => option.key === allianceTag)?.name || '全部'
+      : allianceTagOptions.find((option) => option.key === allianceTags[0])?.name || '已选 1 个联盟'
   const selectedRealmLabel = realm === REALM_FILTER_ALL
     ? '全部'
     : RANKING_REALMS.find((option) => option.key === realm)?.label || '全部'
-
-  useEffect(() => {
-    if (
-      !data
-      || allianceTag === ALL_ALLIANCE_TAGS
-      || allianceTag === NO_ALLIANCE_TAG
-      || data.allianceTags.some((option) => option.key === allianceTag)
-    ) return
-    setSearchParams((current) => {
-      const params = new URLSearchParams(current)
-      params.set('alliance', ALL_ALLIANCE_TAGS)
-      return params
-    }, { replace: true })
-  }, [allianceTag, data, setSearchParams])
 
   return (
     <div className="rankings-page">
@@ -207,6 +219,7 @@ export function RankingsPage() {
               aria-expanded={allianceFiltersOpen}
               aria-controls="ranking-alliance-filters"
               onClick={() => {
+                if (!allianceFiltersOpen) setDraftAlliances(allianceTags)
                 setAllianceFiltersOpen((open) => !open)
                 setRealmFiltersOpen(false)
               }}
@@ -220,49 +233,37 @@ export function RankingsPage() {
                 id="ranking-alliance-filters"
                 className="distribution-filter-panel distribution-alliance-filter-panel ranking-alliance-filter-panel"
               >
-                <div className="distribution-alliance-tags" role="group" aria-label="排行榜联盟筛选">
-                  <button
-                    type="button"
-                    className={allianceTag === ALL_ALLIANCE_TAGS ? 'selected' : ''}
-                    aria-pressed={allianceTag === ALL_ALLIANCE_TAGS}
-                    onClick={() => {
-                      updateParams({ allianceTag: ALL_ALLIANCE_TAGS })
-                      setAllianceFiltersOpen(false)
-                    }}
-                  >
-                    全部联盟
-                  </button>
-                  <button
-                    type="button"
-                    className={allianceTag === NO_ALLIANCE_TAG ? 'selected' : ''}
-                    aria-pressed={allianceTag === NO_ALLIANCE_TAG}
-                    onClick={() => {
-                      updateParams({ allianceTag: NO_ALLIANCE_TAG })
-                      setAllianceFiltersOpen(false)
-                    }}
-                  >
-                    无联盟
-                  </button>
+                <div className="ranking-alliance-options" role="group" aria-label="排行榜联盟筛选">
+                  {[{ key: ALL_ALLIANCE_TAGS, name: '全部联盟' }, { key: NO_ALLIANCE_TAG, name: '无联盟' }].map(option => (
+                    <label key={option.key} className={`ranking-alliance-option${draftAlliances.includes(option.key) ? ' selected' : ''}`}>
+                      <input type="checkbox" checked={draftAlliances.includes(option.key)} onChange={() => setDraftAlliances(current => toggleRankingAlliance(current, option.key))} />
+                      <span>{option.name}</span>
+                    </label>
+                  ))}
                   {allianceTagOptions.map((option) => (
-                    <button
+                    <label
                       key={option.key}
-                      type="button"
-                      className={allianceTag === option.key ? 'selected' : ''}
+                      className={`ranking-alliance-option${draftAlliances.includes(option.key) ? ' selected' : ''}`}
                       style={{ '--tag-color': option.color } as CSSProperties}
-                      aria-pressed={allianceTag === option.key}
-                      onClick={() => {
-                        updateParams({ allianceTag: option.key })
-                        setAllianceFiltersOpen(false)
-                      }}
                     >
-                      {option.name}
+                      <input type="checkbox" checked={draftAlliances.includes(option.key)} onChange={() => setDraftAlliances(current => toggleRankingAlliance(current, option.key))} />
+                      <span>{option.name}
                       <small>
                         {option.minSid != null && option.maxSid != null
                           ? `(${option.minSid}-${option.maxSid}山头 · ${option.count}盟)`
                           : `(${option.count}盟)`}
                       </small>
-                    </button>
+                      </span>
+                    </label>
                   ))}
+                </div>
+                <div className="ranking-alliance-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => setDraftAlliances(['all'])}>清空</button>
+                  <button type="button" className="btn btn-sm" onClick={() => setAllianceFiltersOpen(false)}>取消</button>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => {
+                    updateParams({ allianceTags: draftAlliances })
+                    setAllianceFiltersOpen(false)
+                  }}>确定</button>
                 </div>
               </div>
             )}
@@ -323,30 +324,38 @@ export function RankingsPage() {
           )}
         </div>
 
-        {(board === 'alliance_avg_bonus' || board === 'alliance_avg_level') && (
+        {attributeBoard && <div className="ranking-control-row">
+          <span>属性</span>
+          <div className="ranking-option-group" role="group" aria-label="属性模式">
+            {RANKING_ATTRIBUTE_MODES.map(mode => <button key={mode.key} type="button" aria-pressed={attributeMode === mode.key} className={attributeMode === mode.key ? 'active' : undefined} onClick={() => updateParams({ attributeMode: mode.key, sort: 'sum', direction: 'desc' })}>{mode.label}</button>)}
+          </div>
+        </div>}
+
+        {(attributeBoard || board === 'alliance_avg_level') && (
           <>
-          {board === 'alliance_avg_bonus' && (
+          {attributeBoard && (
             <div className="ranking-control-row">
               <span>排序依据</span>
               <div className="ranking-option-group">
                 {([
-                  ['sum', '增减和'],
-                  ['buff', '平均增'],
-                  ['reduction', '平均减'],
+                  ['sum', attributeLabels.sum],
+                  ['buff', `${memberBoard ? '' : '平均'}${attributeLabels.first}`],
+                  ['reduction', `${memberBoard ? '' : '平均'}${attributeLabels.second}`],
                 ] as Array<[LocalRankingSort, string]>).map(([value, label]) => (
                   <button
                     key={value}
                     type="button"
                     className={sort === value ? 'active' : undefined}
-                    onClick={() => updateParams({ sort: value })}
+                    aria-pressed={sort === value}
+                    onClick={() => cycleSort(value)}
                   >
-                    {label}
+                    {label}{sort === value ? direction === 'asc' ? ' ↑' : ' ↓' : ''}
                   </button>
                 ))}
               </div>
             </div>
           )}
-          <div className="ranking-control-row">
+          {!memberBoard && <div className="ranking-control-row">
             <span>去极值</span>
             <div className="ranking-option-group">
               {TRIM_OPTIONS.map((value) => (
@@ -361,7 +370,7 @@ export function RankingsPage() {
               ))}
             </div>
             <small>去掉每盟最高、最低各 N 名后计算平均</small>
-          </div>
+          </div>}
           </>
         )}
       </div>}
@@ -438,6 +447,7 @@ function GuildIdentity({ row }: { row: LocalRankingRow }) {
 
 function RankingRow({ index, row }: { index: number; row: LocalRankingRow }) {
   const guildUrl = `/guild/cross/${row.regionId}/${row.unionId}`
+  const labels = rankingAttributeLabels('attributeMode' in row ? row.attributeMode : 'damage')
 
   if (row.board === 'alliance_power') {
     return (
@@ -455,9 +465,9 @@ function RankingRow({ index, row }: { index: number; row: LocalRankingRow }) {
         <RankIndex index={index} />
         <GuildIdentity row={row} />
         <div className="ranking-metrics">
-          <strong>{formatAttrPercent(row.avgBonusSum)}</strong>
-          <span className="metric-buff">均增 {formatAttrPercent(row.avgDamageBuff)}</span>
-          <span className="metric-reduction">均减 {formatAttrPercent(row.avgDamageReduction)}</span>
+          <strong>{formatAttrPercent(row.attributeSum ?? row.avgBonusSum)}</strong>
+          <span className="metric-buff">平均{labels.first} {formatAttrPercent(row.attributeFirst ?? row.avgDamageBuff)}</span>
+          <span className="metric-reduction">平均{labels.second} {formatAttrPercent(row.attributeSecond ?? row.avgDamageReduction)}</span>
         </div>
       </Link>
     )
@@ -499,9 +509,9 @@ function RankingRow({ index, row }: { index: number; row: LocalRankingRow }) {
         <PowerText value={row.power} className="ranking-power" />
       ) : (
         <div className="ranking-metrics">
-          <span className="metric-buff">增 {formatAttrPercent(row.damageBuff)}</span>
-          <span className="metric-reduction">减 {formatAttrPercent(row.damageReduction)}</span>
-          <strong>{formatAttrPercent(row.bonusSum)}</strong>
+          <span className="metric-buff">{labels.first} {formatAttrPercent(row.attributeFirst ?? row.damageBuff)}</span>
+          <span className="metric-reduction">{labels.second} {formatAttrPercent(row.attributeSecond ?? row.damageReduction)}</span>
+          <strong>{formatAttrPercent(row.attributeSum ?? row.bonusSum)}</strong>
         </div>
       )}
     </div>
