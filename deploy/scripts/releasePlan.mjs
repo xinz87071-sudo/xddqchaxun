@@ -147,25 +147,28 @@ printf '%s\n' "$commit" > "$release_dir/.release-commit"
 )
 
 if [ "$install_service" = '1' ]; then
-  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-backup.service" /etc/systemd/system/wendingtai-backup.service
-  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai.service" /etc/systemd/system/wendingtai.service
-  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.service" /etc/systemd/system/wendingtai-daily-collection.service
-  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.timer" /etc/systemd/system/wendingtai-daily-collection.timer
-  sudo -n systemctl daemon-reload
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-backup.service" /etc/systemd/system/wendingtai-backup.service </dev/null
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai.service" /etc/systemd/system/wendingtai.service </dev/null
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.service" /etc/systemd/system/wendingtai-daily-collection.service </dev/null
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.timer" /etc/systemd/system/wendingtai-daily-collection.timer </dev/null
+  sudo -n systemctl daemon-reload </dev/null >/dev/null 2>&1
 fi
 
 if [ "$skip_backup" != '1' ]; then
-  sudo -n systemctl start wendingtai-backup.service
+  if ! sudo -n systemctl start wendingtai-backup.service </dev/null >/dev/null 2>&1; then
+    echo 'SQLite backup failed; release was not switched.' >&2
+    exit 1
+  fi
 fi
 if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
 ln -s "$release_dir" "$next_link"
 mv -Tf "$next_link" "$app_dir/current"
 
-if ! sudo -n systemctl restart wendingtai.service; then
+if ! sudo -n systemctl restart wendingtai.service </dev/null >/dev/null 2>&1; then
   if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
   ln -s "$previous_release" "$next_link"
   mv -Tf "$next_link" "$app_dir/current"
-  sudo -n systemctl restart wendingtai.service || true
+  sudo -n systemctl restart wendingtai.service </dev/null >/dev/null 2>&1 || true
   echo 'Service restart failed. Previous release was restored.' >&2
   exit 1
 fi
@@ -174,7 +177,7 @@ if ! wait_for_health; then
   if [ -e "$next_link" ] || [ -L "$next_link" ]; then rm -f -- "$next_link"; fi
   ln -s "$previous_release" "$next_link"
   mv -Tf "$next_link" "$app_dir/current"
-  sudo -n systemctl restart wendingtai.service || true
+  sudo -n systemctl restart wendingtai.service </dev/null >/dev/null 2>&1 || true
   wait_for_health || true
   echo 'Health check failed. Previous release was restored.' >&2
   exit 1

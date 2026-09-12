@@ -76,7 +76,14 @@ function main() {
   const localArchive = join(temporaryDirectory, 'release.tar.gz')
   try {
     run('git', ['archive', '--format=tar.gz', '--output', localArchive, commit])
-    const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes']
+    const sshOptions = [
+      '-o', 'BatchMode=yes',
+      '-o', 'StrictHostKeyChecking=yes',
+      '-o', 'RequestTTY=no',
+      '-o', 'ConnectTimeout=20',
+      '-o', 'ServerAliveInterval=15',
+      '-o', 'ServerAliveCountMax=4',
+    ]
     run('ssh', [...sshOptions, target, 'true'])
     run('scp', [...sshOptions, localArchive, `${target}:${archivePath}`])
     const output = run('ssh', [

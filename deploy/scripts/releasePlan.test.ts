@@ -33,6 +33,12 @@ describe('release plan', () => {
     expect(REMOTE_RELEASE_SCRIPT).toContain('ln -s "$legacy_dir" "$current_path"')
     expect(REMOTE_RELEASE_SCRIPT).toContain('wait_for_health()')
     expect(REMOTE_RELEASE_SCRIPT).toContain('for attempt in $(seq 1 120)')
+    expect(REMOTE_RELEASE_SCRIPT).toContain(
+      'sudo -n systemctl start wendingtai-backup.service </dev/null >/dev/null 2>&1',
+    )
+    expect(REMOTE_RELEASE_SCRIPT).toContain(
+      'sudo -n systemctl restart wendingtai.service </dev/null >/dev/null 2>&1',
+    )
   })
 
   it('syncs versioned runtime scripts into the persistent runtime before linking it', () => {
