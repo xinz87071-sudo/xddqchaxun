@@ -2149,16 +2149,16 @@ table.data tr.clickable {
   overscroll-behavior: contain;
 }
 .ranking-alliance-filter-panel .ranking-alliance-option {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  position: relative;
+  display: block;
   min-width: 0;
   min-height: 42px;
-  padding: 0.5rem 0.65rem;
+  padding: 0.45rem 0.65rem 0.45rem 2.1rem;
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--fg);
   font-size: 0.88rem;
+  line-height: 1.2;
   background: var(--bg-s1);
   cursor: pointer;
 }
@@ -2166,9 +2166,41 @@ table.data tr.clickable {
   border-color: var(--tag-color, var(--primary));
   background: color-mix(in srgb, var(--tag-color, var(--primary)) 10%, var(--bg-s1));
 }
-.ranking-alliance-filter-panel .ranking-alliance-option input { flex: 0 0 auto; width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--primary); }
-.ranking-alliance-option > span { min-width: 0; overflow-wrap: anywhere; }
-.ranking-alliance-option small { display: block; color: var(--fg-secondary); font-size: 0.75rem; }
+.ranking-alliance-filter-panel .ranking-alliance-option input {
+  position: absolute;
+  top: 50%;
+  left: 0.65rem;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  transform: translateY(-50%);
+  accent-color: var(--primary);
+}
+.ranking-alliance-option__content {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: center;
+}
+.ranking-alliance-option__name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ranking-alliance-option small {
+  display: block;
+  min-width: 0;
+  margin-top: 0.12rem;
+  overflow: hidden;
+  color: var(--fg-secondary);
+  font-size: 0.68rem;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ranking-alliance-actions { display: flex; justify-content: flex-end; gap: 0.5rem; padding-top: 0.75rem; }
 .ranking-alliance-actions button:first-child { margin-right: auto; }
 

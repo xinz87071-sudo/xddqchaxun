@@ -245,7 +245,9 @@ export function RankingsPage() {
                   {[{ key: ALL_ALLIANCE_TAGS, name: '全部联盟' }, { key: NO_ALLIANCE_TAG, name: '无联盟' }].map(option => (
                     <label key={option.key} className={`ranking-alliance-option${draftAlliances.includes(option.key) ? ' selected' : ''}`}>
                       <input type="checkbox" checked={draftAlliances.includes(option.key)} onChange={() => setDraftAlliances(current => toggleRankingAlliance(current, option.key))} />
-                      <span>{option.name}</span>
+                      <span className="ranking-alliance-option__content">
+                        <span className="ranking-alliance-option__name">{option.name}</span>
+                      </span>
                     </label>
                   ))}
                   {allianceTagOptions.map((option) => (
@@ -255,12 +257,13 @@ export function RankingsPage() {
                       style={{ '--tag-color': option.color } as CSSProperties}
                     >
                       <input type="checkbox" checked={draftAlliances.includes(option.key)} onChange={() => setDraftAlliances(current => toggleRankingAlliance(current, option.key))} />
-                      <span>{option.name}
-                      <small>
-                        {option.minSid != null && option.maxSid != null
-                          ? `(${option.minSid}-${option.maxSid}山头 · ${option.count}盟)`
-                          : `(${option.count}盟)`}
-                      </small>
+                      <span className="ranking-alliance-option__content">
+                        <span className="ranking-alliance-option__name">{option.name}</span>
+                        <small>
+                          {option.minSid != null && option.maxSid != null
+                            ? `(${option.minSid}-${option.maxSid}山头·${option.count}盟)`
+                            : `(${option.count}盟)`}
+                        </small>
                       </span>
                     </label>
                   ))}

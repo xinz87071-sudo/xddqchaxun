@@ -20,6 +20,15 @@ describe('rankings density styles', () => {
     expect(mini).toContain('<scroll-view scroll-y scroll-x="{{false}}" class="ranking-alliance-scroll">')
     expect(mini.indexOf('</scroll-view>')).toBeLessThan(mini.indexOf('class="ranking-alliance-actions"'))
   })
+  it('keeps alliance range and count summaries on one line in narrow cells', () => {
+    const web = fs.readFileSync(fileURLToPath(new URL('../pages/RankingsPage.tsx', import.meta.url)), 'utf8')
+    expect(web).toContain('className="ranking-alliance-option__content"')
+    expect(css).toMatch(/\.ranking-alliance-filter-panel \.ranking-alliance-option\s*\{[^}]*position: relative/)
+    expect(css).toMatch(/\.ranking-alliance-filter-panel \.ranking-alliance-option input\s*\{[^}]*position: absolute/)
+    expect(css).toMatch(/\.ranking-alliance-option__content\s*\{[^}]*min-width: 0/)
+    expect(css).toMatch(/\.ranking-alliance-option small\s*\{[^}]*white-space: nowrap/)
+    expect(css).not.toMatch(/\.ranking-alliance-option small\s*\{[^}]*display: block;[^}]*white-space: normal/)
+  })
   it('uses roomier, larger ranking rows without changing other lists', () => {
     expect(css).toContain('.main-rankings .list-row')
     expect(css).toContain('min-height: 78px')
