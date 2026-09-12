@@ -1,6 +1,6 @@
 # 问鼎台部署与恢复交接
 
-最后更新：2026-08-12
+最后更新：2026-09-12
 
 适用代码源：`D:\桌面\xddqchaxun`
 线上域名：`https://xddqhub.xyz`
@@ -13,7 +13,7 @@
 |---|---|
 | Git 分支 | `main` |
 | GitHub | `https://github.com/xinz87071-sudo/xddqchaxun` |
-| 已推送待发布提交 | `fc65cf1 feat: split admin account management panels` |
+| 待发布提交 | 不在文档中写死；发布前用 `git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 核对 |
 | 线上提交 | 发布前通过已授权 SSH 与 `current` 软链接实时核对 |
 | 当前生产 API 入口 | 独立 Node 进程 `dist-server/index.mjs` |
 | 生产服务 | `wendingtai.service` |
@@ -96,6 +96,8 @@ http://127.0.0.1:5199/admin
 5. 远程部署账户具备无交互 `sudo`，用于备份和重启服务；
 6. 线上 `https://xddqhub.xyz/healthz` 在发布前返回 `200`。
 
+日常更新的唯一推荐入口是项目负责人本机私密目录中的 `更新问鼎台.ps1`：它会先做 SSH、主机指纹、远端目录、磁盘和 `sudo -n` 预检，再执行测试、构建、推送、本地副本同步和候选发布。`release.mjs` 仅用于排查或高级手动发布，不要使用旧服务器地址；私密脚本中的 `-InstallService` 只在首次迁移或明确修复 systemd 时使用。
+
 Windows 上若 `ssh-agent` 未运行，由项目负责人加载已授权的私钥。私钥文件名和路径只在私密说明中维护，不写入命令历史、Git 或聊天记录：
 
 ```powershell
@@ -116,6 +118,8 @@ ssh-add '<已授权私钥路径>'
 ssh-ok
 active
 ```
+
+如果使用私密更新脚本，先运行 `更新问鼎台.ps1 -Preflight`。该命令不推送、不构建、不同步、不启动备份、不重启服务，只检查目标和权限。
 
 如果 SSH 返回 `Permission denied (publickey,password)`，说明当前会话没有可用部署 key。停止发布，不要在命令行中传密码或把凭据写进脚本。
 

@@ -1,6 +1,6 @@
 # 问鼎台维护与发布交接手册
 
-最后更新：2026-08-18
+最后更新：2026-09-12
 适用代码源：`D:\桌面\xddqchaxun`
 线上域名：`https://xddqhub.xyz`
 GitHub：`https://github.com/xinz87071-sudo/xddqchaxun`
@@ -9,12 +9,12 @@ GitHub：`https://github.com/xinz87071-sudo/xddqchaxun`
 
 ## 最新状态
 
-- 当前应用版本：`0.0.7`。
-- 已部署提交：`665f61c9ffae2aa8b33f3a326151b864f9e6b598`。
-- 发布候选：`release-20260818T035149Z-665f61c9ffae2aa8b33f3a326151b864f9e6b598`。
+- 当前应用版本：`0.0.8`（以 `package.json` 为准）。
+- 已部署提交：发布后通过 `/srv/wendingtai/current/.release-commit` 实时核对，不在本文写死。
+- 发布候选：发布后通过 `readlink -f /srv/wendingtai/current` 实时核对，不在本文写死。
 - 公网健康检查：`https://xddqhub.xyz/healthz` 返回 HTTP 200 且 `ok=true`。
 - `wendingtai.service` 与 `wendingtai-daily-collection.timer` 均为 `active/enabled`。
-- `0.0.7` 修复了账号库九幽采集在基础分组读取前失败时的错误分类；“本机采集并下载包”与“当前 MuMu”保持两条独立链路。
+- `0.0.8` 延续账号库九幽采集和本机 MuMu 两条独立链路；具体提交以 Git 和线上 `.release-commit` 为准。
 
 ## 1. 接手顺序
 
@@ -236,6 +236,15 @@ systemctl status wendingtai-daily-collection.service
 ### 7.1 修改、提交和推送
 
 固定顺序：本地修改 -> 测试构建 -> 推送 GitHub -> 负责人确认 -> 候选发布 -> 线上复测。
+
+日常更新优先使用项目负责人本机私密目录中的 `更新问鼎台.ps1`，不要手填旧服务器地址或直接复制占位符命令。执行顺序为：
+
+```text
+更新问鼎台.ps1 -Preflight
+更新问鼎台.ps1
+```
+
+`-Preflight` 只检查本地路径、SSH 主机指纹、远端目录、磁盘和 `sudo -n`，不构建、不推送、不同步、不重启。`-InstallService` 只在首次迁移或明确修复 systemd 时使用；日常更新不要带该参数。`release.mjs` 保留为高级手动入口。
 
 ```powershell
 cd 'D:\桌面\xddqchaxun'
