@@ -20,9 +20,9 @@
         <view wx:if="{{allianceFilterOpen}}" class="surface ranking-filter-panel ranking-alliance-panel">
           <scroll-view scroll-y scroll-x="{{false}}" class="ranking-alliance-scroll">
           <checkbox-group class="ranking-filter-options ranking-alliance-options" bindchange="changeAllianceCheckboxes">
-            <label class="{{allAllianceClass}}"><checkbox value="all" checked="{{allAllianceChecked}}" color="#246b63" /><text>全部联盟</text></label>
-            <label class="{{noneAllianceClass}}"><checkbox value="none" checked="{{noneAllianceChecked}}" color="#246b63" /><text>无联盟</text></label>
-            <label wx:for="{{allianceTags}}" wx:key="key" style="{{item.tagStyle}}" class="{{item.optionClass}}"><checkbox value="{{item.key}}" checked="{{item.checked}}" color="#246b63" /><view>{{item.name}}<text class="ranking-filter-option__summary">{{item.summary}}</text></view></label>
+            <label class="{{allAllianceClass}}"><checkbox value="all" checked="{{allAllianceChecked}}" color="#246b63" /><view class="ranking-alliance-option__content">全部联盟</view></label>
+            <label class="{{noneAllianceClass}}"><checkbox value="none" checked="{{noneAllianceChecked}}" color="#246b63" /><view class="ranking-alliance-option__content">无联盟</view></label>
+            <label wx:for="{{allianceTags}}" wx:key="key" style="{{item.tagStyle}}" class="{{item.optionClass}}"><checkbox value="{{item.key}}" checked="{{item.checked}}" color="#246b63" /><view class="ranking-alliance-option__content">{{item.name}}<text class="ranking-filter-option__summary">{{item.summary}}</text></view></label>
           </checkbox-group>
           </scroll-view>
           <view class="ranking-alliance-actions">
