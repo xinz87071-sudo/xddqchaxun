@@ -24,6 +24,14 @@ import {
 
 const applicationSource = fs.readFileSync(fileURLToPath(new URL('./application.ts', import.meta.url)), 'utf8')
 
+function extractApplicationFunctionSource(name: string) {
+  const marker = `async function ${name}`
+  const start = applicationSource.indexOf(marker)
+  if (start < 0) throw new Error(`application.ts is missing ${marker}`)
+  const next = applicationSource.indexOf('\nasync function ', start + marker.length)
+  return applicationSource.slice(start, next < 0 ? applicationSource.length : next)
+}
+
 function captureFixture(): JiuyouCapture {
   return {
     id: 'capture-1',
@@ -1628,5 +1636,21 @@ describe('jiuyou capture start guard', () => {
     expect(applicationSource).toContain('backupJiuyouCaptureStoreForSettlement()')
     expect(applicationSource).toContain("type: 'jiuyou-settlement'")
     expect(applicationSource).toContain('admin_jiuyou_settlement_started')
+  })
+})
+
+describe('jiuyou account credential persistence paths', () => {
+  it('only upserts runtime metadata for an account-library Jiuyou capture', () => {
+    const selectedAccountPath = extractApplicationFunctionSource('saveJiuyouCredentialByAccountId')
+    expect(selectedAccountPath).toContain('const password = cleanText(matched.password)')
+    expect(selectedAccountPath).toContain('const runtime = await upsertRuntimeCrossAccount({')
+    expect(selectedAccountPath).toContain('accountText: account')
+    expect(selectedAccountPath).not.toContain('saveCrossRegionCredential(')
+    expect(selectedAccountPath).not.toContain('upsertPrivateCrossAccount(')
+  })
+
+  it('keeps the manual Jiuyou credential path backed by the private account store', () => {
+    const manualAccountPath = extractApplicationFunctionSource('saveJiuyouCredential')
+    expect(manualAccountPath).toContain('return saveCrossRegionCredential({')
   })
 })

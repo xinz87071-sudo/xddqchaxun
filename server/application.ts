@@ -1927,8 +1927,9 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   if (!serverRange) {
     throw new Error('该九幽账号缺少可用服段或角色记录')
   }
-  const runtime = await saveCrossRegionCredential({
+  const runtime = await upsertRuntimeCrossAccount({
     accountId,
+    accountText: account,
     regionId,
     crossServerName: cleanText(matched.cross_server_name)
       || region.display_name
@@ -1937,8 +1938,6 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
     serverRange: `${serverRange.start}-${serverRange.end}`,
     serverStart: serverRange.start,
     serverEnd: serverRange.end,
-    account,
-    password,
     topN: cleanTopN(matched.top_n),
   })
   return { accountId, account: runtime.account }
