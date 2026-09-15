@@ -543,6 +543,25 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(details['code'], 'network_error')
         self.assertEqual(details['message'], '连接游戏服务失败，采集已停止，请检查本机网络后由管理员重试')
 
+    def test_account_library_sync_failures_have_a_distinct_safe_category(self):
+        expected_message = '登录材料或账号库同步失败，采集已停止，请检查账号库文件是否被占用后再试'
+        cases = [
+            '账号库 XLSX 同步失败：PermissionError: workbook is in use',
+            '账号库同步失败：账号登录材料刷新失败',
+            '登录材料持久化失败：账号登录材料刷新失败',
+            '登录 JSON 保存失败：private runtime detail',
+        ]
+        for raw_message in cases:
+            with self.subTest(raw_message=raw_message):
+                details = collector.safe_failure_details(
+                    RuntimeError(raw_message),
+                    before_group_read=True,
+                )
+                self.assertEqual(details['code'], 'account_library_sync_error')
+                self.assertEqual(details['message'], expected_message)
+                self.assertNotIn('PermissionError', details['message'])
+                self.assertNotIn('private runtime detail', details['message'])
+
     def test_failed_local_export_keeps_export_job_type_and_safe_failure_code(self):
         jobs = []
         original_collect_live = collector.collect_live

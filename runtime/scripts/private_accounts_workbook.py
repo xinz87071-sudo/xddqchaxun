@@ -38,6 +38,7 @@ PRIVATE_ACCOUNT_HEADER = [
     'note',
 ]
 WORKSHEET_TITLE = '跨服账号'
+XML_10_ILLEGAL_CONTROL_CHARS_RE = re.compile(r'[\x00-\x08\x0B\x0C\x0E-\x1F]')
 DEFAULT_COLUMN_WIDTHS = {
     'account_id': 28,
     'region_id': 12,
@@ -57,6 +58,13 @@ DEFAULT_COLUMN_WIDTHS = {
 
 def clean_text(value: Any) -> str:
     return '' if value is None else str(value).strip()
+
+
+def sanitize_workbook_value(value: Any) -> Any:
+    """Return an XLSX-safe copy without changing the source account value."""
+    if isinstance(value, str):
+        return XML_10_ILLEGAL_CONTROL_CHARS_RE.sub('', value)
+    return value
 
 
 def to_int(value: Any) -> int | None:
@@ -227,7 +235,11 @@ def write_workbook_rows(
                 cell.number_format = '@'
         for row_index, row in enumerate(sorted_rows, start=2):
             for column_index, key in enumerate(column_names, start=1):
-                cell = sheet.cell(row=row_index, column=column_index, value=row[key])
+                cell = sheet.cell(
+                    row=row_index,
+                    column=column_index,
+                    value=sanitize_workbook_value(row[key]),
+                )
                 cell.number_format = '@'
         with tempfile.NamedTemporaryFile(delete=False, dir=path.parent, suffix='.xlsx') as handle:
             temp_path = pathlib.Path(handle.name)

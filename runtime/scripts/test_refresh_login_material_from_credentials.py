@@ -532,6 +532,186 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             self.assertEqual(rows[0]['login_material_path'], 'old-good.json')
             self.assertEqual(rows[0]['token_status'], 'error')
 
+    def test_private_workbook_sync_failure_finishes_job_without_retrying_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            accounts_file = root / 'cross_accounts.local.json'
+            private_csv = root / 'cross_accounts.private.csv'
+            context_file = root / 'channel_sdk_context.local.json'
+            jobs_dir = root / 'jobs'
+            accounts_file.write_text(json.dumps([
+                {
+                    'id': 'cross-409-sync',
+                    'label': '409 sync',
+                    'regionId': 409,
+                    'serverStart': 311217,
+                    'serverEnd': 311217,
+                    'loginMaterialPath': 'old-good.json',
+                    'playerId': 31121711111,
+                    'tokenStatus': 'valid',
+                }
+            ], ensure_ascii=False), encoding='utf-8')
+            self.write_csv(private_csv, [{
+                'account_id': 'cross-409-sync',
+                'region_id': '409',
+                'cross_server_name': '409',
+                'server_range': '311217-311217',
+                'account': 'acct',
+                'password': 'pwd',
+                'top_n': '3',
+                'login_material_path': 'old-good.json',
+                'player_id': '31121711111',
+                'token_status': 'valid',
+            }])
+            context_file.write_text('{}', encoding='utf-8')
+
+            with patch(
+                'refresh_login_material_from_credentials.channel_login.channel_login',
+                return_value={
+                    'ok': True,
+                    'app_pst': 'sdk-token',
+                    'uid': 'uid-1',
+                    'uname': 'acct',
+                    'client_id': 'client-1',
+                },
+            ), patch(
+                'refresh_login_material_from_credentials.game_session.post_player_login',
+                return_value={
+                    'ret': 0,
+                    'playerId': 31121712345,
+                    'token': 'game-token',
+                    'wsAddress': 'wss://example/ws',
+                },
+            ), patch(
+                'refresh_login_material_from_credentials.sync_workbook_from_csv',
+                side_effect=PermissionError('private workbook is locked'),
+            ) as sync:
+                result = refresh_account_login_material(
+                    'cross-409-sync',
+                    accounts_file=accounts_file,
+                    private_csv=private_csv,
+                    context_path=context_file,
+                    jobs_dir=jobs_dir,
+                    allow_mumu_context=False,
+                    job_id='job-sync-failure',
+                )
+
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['errorCode'], 'account_library_sync_error')
+            self.assertEqual(result['phase'], 'account_library_write')
+            self.assertNotIn('private workbook is locked', result['error'])
+            job = json.loads((jobs_dir / 'job-sync-failure.json').read_text(encoding='utf-8'))
+            self.assertEqual(job['status'], 'failed')
+            self.assertEqual(job['errorCode'], 'account_library_sync_error')
+            self.assertEqual(job['phase'], 'account_library_write')
+            self.assertIsNotNone(job['finishedAt'])
+            self.assertEqual(sync.call_count, 1)
+            saved_account = json.loads(accounts_file.read_text(encoding='utf-8'))[0]
+            self.assertEqual(saved_account['playerId'], 31121712345)
+            self.assertEqual(saved_account['tokenStatus'], 'valid')
+            self.assertIsNone(saved_account['lastError'])
+            self.assertNotEqual(saved_account['loginMaterialPath'], 'old-good.json')
+            self.assertTrue(pathlib.Path(saved_account['loginMaterialPath']).exists())
+
+    def test_success_sanitizes_unrelated_csv_control_character_only_in_workbook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            accounts_file = root / 'cross_accounts.local.json'
+            private_csv = root / 'cross_accounts.private.csv'
+            context_file = root / 'channel_sdk_context.local.json'
+            network_profiles_file = root / 'network_profiles.json'
+            output_dir = root / 'login_materials'
+            jobs_dir = root / 'jobs'
+            accounts_file.write_text(json.dumps([
+                {
+                    'id': 'cross-409-sanitize',
+                    'label': '409 sanitize',
+                    'regionId': 409,
+                    'serverStart': 311217,
+                    'serverEnd': 311217,
+                    'loginMaterialPath': 'old-good.json',
+                    'playerId': 31121711111,
+                    'tokenStatus': 'valid',
+                }
+            ], ensure_ascii=False), encoding='utf-8')
+            control_character = '\x01'
+            self.write_csv(private_csv, [{
+                'account_id': 'cross-409-sanitize',
+                'region_id': '409',
+                'cross_server_name': '409',
+                'server_range': '311217-311217',
+                'account': 'acct',
+                'password': 'pwd',
+                'top_n': '3',
+                'login_material_path': 'old-good.json',
+                'player_id': '31121711111',
+                'token_status': 'valid',
+                'note': 'selected',
+            }, {
+                'account_id': 'cross-410-unrelated',
+                'region_id': '410',
+                'cross_server_name': '410',
+                'server_range': '311249-311249',
+                'account': 'other-acct',
+                'password': 'other-pwd',
+                'top_n': '3',
+                'login_material_path': 'other.json',
+                'player_id': '31124911111',
+                'token_status': 'valid',
+                'note': f'unrelated{control_character}value',
+            }])
+            context_file.write_text(json.dumps({
+                'client_id': 'client-1',
+                'android_id': 'android-1',
+            }), encoding='utf-8')
+            network_profiles_file.write_text('{}', encoding='utf-8')
+
+            with patch(
+                'refresh_login_material_from_credentials.channel_login.channel_login',
+                return_value={
+                    'ok': True,
+                    'app_pst': 'sdk-token',
+                    'uid': 'uid-1',
+                    'uname': 'acct',
+                    'client_id': 'client-1',
+                },
+            ), patch(
+                'refresh_login_material_from_credentials.game_session.post_player_login',
+                return_value={
+                    'ret': 0,
+                    'playerId': 31121712345,
+                    'token': 'game-token',
+                    'wsAddress': 'wss://example/ws',
+                },
+            ):
+                result = refresh_account_login_material(
+                    'cross-409-sanitize',
+                    accounts_file=accounts_file,
+                    private_csv=private_csv,
+                    context_path=context_file,
+                    network_profiles_path=network_profiles_file,
+                    output_dir=output_dir,
+                    jobs_dir=jobs_dir,
+                    allow_mumu_context=False,
+                    job_id='job-sanitize-control-character',
+                )
+
+            self.assertTrue(result['ok'])
+            job = json.loads((jobs_dir / 'job-sanitize-control-character.json').read_text(encoding='utf-8'))
+            self.assertEqual(job['status'], 'success')
+            workbook = load_workbook(private_csv.with_suffix('.xlsx'), read_only=True, data_only=False)
+            try:
+                rows = list(workbook.active.iter_rows(values_only=True))
+            finally:
+                workbook.close()
+            note_column = PRIVATE_ACCOUNT_HEADER.index('note')
+            unrelated_row = next(row for row in rows[1:] if row[0] == 'cross-410-unrelated')
+            self.assertEqual(unrelated_row[note_column], 'unrelatedvalue')
+            with private_csv.open(encoding='utf-8-sig', newline='') as handle:
+                csv_rows = list(csv.DictReader(handle))
+            csv_unrelated = next(row for row in csv_rows if row['account_id'] == 'cross-410-unrelated')
+            self.assertEqual(csv_unrelated['note'], f'unrelated{control_character}value')
+
 
 if __name__ == '__main__':
     unittest.main()

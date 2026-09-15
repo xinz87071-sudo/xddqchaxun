@@ -48,6 +48,22 @@ SENSITIVE_KEYS = {'password', 'pwd', 'app_pst', 'token', 'openid', 'authorizatio
 PROGRESS_TOTAL = 6
 
 
+class AccountLibrarySyncError(RuntimeError):
+    """Safe, stable failure raised when the private account library cannot sync.
+
+    The underlying workbook/CSV exception may contain local paths or provider
+    details, so callers should use ``error_code`` and ``phase`` instead of
+    serialising the original exception.  The public message is deliberately
+    fixed and contains no account credentials.
+    """
+
+    error_code = 'account_library_sync_error'
+
+    def __init__(self, phase: str):
+        self.phase = phase
+        super().__init__('账号库 XLSX 同步失败')
+
+
 def now_iso() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
@@ -269,10 +285,15 @@ def find_or_create_account_from_private_csv(
 
 
 def read_private_rows(private_csv: pathlib.Path = PRIVATE_CSV) -> list[dict[str, str]]:
-    workbook_path = PRIVATE_WORKBOOK if pathlib.Path(private_csv) == PRIVATE_CSV else None
-    if os.environ.get('XDDQ_PRIVATE_CSV_AUTHORITATIVE') != '1':
-        sync_csv_from_workbook(private_csv, PRIVATE_ACCOUNT_HEADER, REGIONS_FILE, workbook_path=workbook_path)
-    return read_csv_rows(private_csv, PRIVATE_ACCOUNT_HEADER)
+    try:
+        workbook_path = PRIVATE_WORKBOOK if pathlib.Path(private_csv) == PRIVATE_CSV else None
+        if os.environ.get('XDDQ_PRIVATE_CSV_AUTHORITATIVE') != '1':
+            sync_csv_from_workbook(private_csv, PRIVATE_ACCOUNT_HEADER, REGIONS_FILE, workbook_path=workbook_path)
+        return read_csv_rows(private_csv, PRIVATE_ACCOUNT_HEADER)
+    except AccountLibrarySyncError:
+        raise
+    except Exception as exc:
+        raise AccountLibrarySyncError('account_library_read') from exc
 
 
 def write_private_rows(
@@ -281,9 +302,14 @@ def write_private_rows(
     *,
     regions_file: pathlib.Path = REGIONS_FILE,
 ) -> None:
-    write_csv_rows(private_csv, rows, PRIVATE_ACCOUNT_HEADER, regions_file)
-    workbook_path = PRIVATE_WORKBOOK if pathlib.Path(private_csv) == PRIVATE_CSV else None
-    sync_workbook_from_csv(private_csv, PRIVATE_ACCOUNT_HEADER, regions_file, workbook_path=workbook_path)
+    try:
+        write_csv_rows(private_csv, rows, PRIVATE_ACCOUNT_HEADER, regions_file)
+        workbook_path = PRIVATE_WORKBOOK if pathlib.Path(private_csv) == PRIVATE_CSV else None
+        sync_workbook_from_csv(private_csv, PRIVATE_ACCOUNT_HEADER, regions_file, workbook_path=workbook_path)
+    except AccountLibrarySyncError:
+        raise
+    except Exception as exc:
+        raise AccountLibrarySyncError('account_library_write') from exc
 
 
 def find_private_credential(
@@ -641,6 +667,7 @@ def refresh_account_login_material(
     latest_account: dict[str, Any] | None = None
     accounts: list[dict[str, Any]] = []
     private_rows: list[dict[str, str]] = []
+    runtime_account_persisted = False
     try:
         set_progress(job, 1, '读取跨服账号与私密 CSV')
         write_job(job_id, job, jobs_dir)
@@ -715,6 +742,8 @@ def refresh_account_login_material(
         write_job(job_id, job, jobs_dir)
         updated = apply_success_account(account, result)
         write_accounts(replace_account(accounts, updated), accounts_file)
+        runtime_account_persisted = True
+        latest_account = updated
         write_private_rows(update_private_success(private_rows, account_id, result), private_csv)
         set_progress(job, 6, '登录 JSON 刷新完成')
         job.update({
@@ -735,22 +764,52 @@ def refresh_account_login_material(
             'loginMaterialPath': result['loginMaterialPath'],
         }
     except Exception as exc:
-        message = str(exc).replace('\n', ' ')[:240]
-        if latest_account is not None:
-            if not accounts:
-                accounts = read_accounts(accounts_file)
-            write_accounts(replace_account(accounts, apply_failure_account(latest_account, message)), accounts_file)
-        if private_rows:
-            write_private_rows(update_private_failure(private_rows, account_id, message), private_csv)
-        job.update({'status': 'failed', 'finishedAt': now_iso(), 'message': message})
+        account_library_error = isinstance(exc, AccountLibrarySyncError)
+        if account_library_error:
+            message = str(exc)
+            error_code = exc.error_code
+            error_phase = exc.phase
+        else:
+            message = str(exc).replace('\n', ' ')[:240]
+            error_code = ''
+            error_phase = ''
+        if latest_account is not None and not runtime_account_persisted:
+            try:
+                if not accounts:
+                    accounts = read_accounts(accounts_file)
+                write_accounts(replace_account(accounts, apply_failure_account(latest_account, message)), accounts_file)
+            except Exception:
+                pass
+        # A private-library sync failure means the preceding write may already
+        # have replaced the CSV before XLSX sync failed.  Retrying here would
+        # invoke the same failing XLSX sync a second time and could leave the
+        # job stuck in ``running``.  For other failures, preserve the existing
+        # best-effort account error writeback.
+        if private_rows and not account_library_error:
+            try:
+                write_private_rows(update_private_failure(private_rows, account_id, message), private_csv)
+            except Exception:
+                pass
+        job.update({
+            'status': 'failed',
+            'finishedAt': now_iso(),
+            'message': message,
+            **({'errorCode': error_code, 'phase': error_phase} if error_code else {}),
+        })
         set_progress(job, PROGRESS_TOTAL, f'登录 JSON 刷新失败：{message}')
-        write_job(job_id, job, jobs_dir)
-        return {
+        try:
+            write_job(job_id, job, jobs_dir)
+        except Exception:
+            pass
+        result = {
             'ok': False,
             'jobId': job_id,
             'accountId': account_id,
             'error': message,
         }
+        if error_code:
+            result.update({'errorCode': error_code, 'phase': error_phase})
+        return result
 
 
 def parse_args() -> argparse.Namespace:

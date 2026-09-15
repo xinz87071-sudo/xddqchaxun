@@ -1760,6 +1760,26 @@ def safe_failure_details(
             'code': 'network_error',
             'message': '连接游戏服务失败，采集已停止，请检查本机网络后由管理员重试',
         }
+    # The credential refresher may have completed channel/player login and
+    # then fail while persisting the refreshed material back to the account
+    # library.  Its stable, credential-free marker must win over the generic
+    # ``登录材料`` match below; otherwise a local XLSX/CSV sync failure is
+    # incorrectly reported as a game-session failure.
+    if any(marker in lowered for marker in (
+        '账号库 xlsx 同步失败',
+        '账号库xlsx同步失败',
+        '账号库同步失败',
+        '登录材料持久化失败',
+        '登录材料保存失败',
+        '登录 json 持久化失败',
+        '登录 json 保存失败',
+        '登录json持久化失败',
+        '登录json保存失败',
+    )):
+        return {
+            'code': 'account_library_sync_error',
+            'message': '登录材料或账号库同步失败，采集已停止，请检查账号库文件是否被占用后再试',
+        }
     if any(marker in lowered for marker in (
         '渠道登录', '登录材料', 'ws 登录', '游戏会话', 'app_pst', 'uid', 'uname',
     )):

@@ -54,6 +54,37 @@ class PrivateAccountsWorkbookTests(unittest.TestCase):
             self.assertEqual(password_cell.data_type, 's')
             self.assertEqual(password_cell.number_format, '@')
 
+    def test_sync_filters_xml_10_control_characters_only_in_workbook_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private_csv = pathlib.Path(tmp) / 'cross_accounts.private.csv'
+            raw_password = 'before\x01middle\x0bafter\tline\nnext\rrow'
+            row = self.sample_row(password=raw_password)
+            self.write_csv(private_csv, [row])
+            original_csv = private_csv.read_bytes()
+
+            rows = sync_workbook_from_csv(private_csv)
+
+            self.assertEqual(rows[0]['password'], raw_password)
+            self.assertEqual(private_csv.read_bytes(), original_csv)
+            workbook_path = workbook_path_for_csv(private_csv)
+            sheet = load_workbook(workbook_path, data_only=False).active
+            password_cell = sheet.cell(row=2, column=PRIVATE_ACCOUNT_HEADER.index('password') + 1)
+            self.assertEqual(password_cell.value, 'beforemiddleafter\tline\nnext\rrow')
+
+    def test_sync_keeps_normal_unicode_in_workbook_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private_csv = pathlib.Path(tmp) / 'cross_accounts.private.csv'
+            row = self.sample_row(password='中文🙂\t保留')
+            self.write_csv(private_csv, [row])
+
+            rows = sync_workbook_from_csv(private_csv)
+
+            self.assertEqual(rows[0]['password'], '中文🙂\t保留')
+            workbook_path = workbook_path_for_csv(private_csv)
+            sheet = load_workbook(workbook_path, data_only=False).active
+            password_cell = sheet.cell(row=2, column=PRIVATE_ACCOUNT_HEADER.index('password') + 1)
+            self.assertEqual(password_cell.value, '中文🙂\t保留')
+
     def test_external_workbook_edit_is_imported_to_runtime_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             private_csv = pathlib.Path(tmp) / 'cross_accounts.private.csv'
