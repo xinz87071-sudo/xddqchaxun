@@ -86,11 +86,15 @@ function presentGroup(group, resultView, finalPhase) {
     .map((alliance) => ({
       ...alliance,
       isJiuyouChampion: Boolean(finalPhase && Number(alliance.finalRank) === 1),
-      settlementStatusText: alliance.qualified
-        ? group.tier === 'divine' ? '晋级巅峰对决' : '晋级神威'
-        : alliance.qualificationZone
-          ? group.tier === 'divine' ? '当前前 6' : '当前前 12'
-          : '排名累计中',
+      settlementStatusText: resultView === 'settled'
+        ? alliance.finalRank != null || alliance.weeklyPoints != null
+          ? '已读取结果'
+          : '结果待补采'
+        : alliance.qualified
+          ? group.tier === 'divine' ? '晋级巅峰对决' : '晋级神威'
+          : alliance.qualificationZone
+            ? group.tier === 'divine' ? '当前前 6' : '当前前 12'
+            : '排名累计中',
       settlementPointsLabel: group.tier === 'divine' ? '月度积分' : '本周积分',
       settlementRankLabel: group.tier === 'divine' ? '月榜' : '周榜',
     }))

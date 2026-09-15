@@ -12,10 +12,12 @@ import importlib.util
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from typing import Any, Callable
 
 
@@ -160,6 +162,150 @@ def read_json(path: pathlib.Path, fallback: Any) -> Any:
         return json.loads(path.read_text(encoding='utf-8'))
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         return fallback
+
+
+def jiuyou_database_path() -> pathlib.Path | None:
+    """Return the authoritative Jiuyou database path when explicitly set.
+
+    The web application keeps Jiuyou captures in SQLite.  The collector still
+    supports its standalone JSON mode, so an unset or blank environment value
+    must continue to select the legacy JSON store.
+    """
+    value = os.environ.get('XDDQ_JIUYOU_DB', '').strip()
+    return pathlib.Path(value).expanduser() if value else None
+
+
+def _prepare_jiuyou_database(conn: sqlite3.Connection) -> None:
+    """Create the minimal schema shared with ``server/jiuyouDatabase.ts``."""
+    conn.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS jiuyou_captures (
+          id TEXT PRIMARY KEY,
+          event_month TEXT NOT NULL,
+          week_index INTEGER NOT NULL,
+          zone INTEGER NOT NULL,
+          half TEXT NOT NULL,
+          status TEXT NOT NULL,
+          published_at TEXT,
+          created_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        )
+        '''
+    )
+
+
+def _read_sqlite_capture_store(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Read every valid payload from the Node-compatible capture table.
+
+    Node's reader ignores malformed payloads and requires the payload id to
+    agree with the table primary key.  Mirroring that behavior prevents a
+    corrupt row from being copied into the collector's in-memory store.
+    """
+    captures: list[dict[str, Any]] = []
+    rows = conn.execute(
+        '''
+        SELECT id, payload
+        FROM jiuyou_captures
+        ORDER BY created_at ASC, id ASC
+        '''
+    ).fetchall()
+    for row_id, raw_payload in rows:
+        try:
+            payload = json.loads(str(raw_payload))
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict) or str(payload.get('id') or '') != str(row_id):
+            continue
+        captures.append(payload)
+    return {'version': 1, 'captures': captures}
+
+
+def _sqlite_capture_row(capture: dict[str, Any]) -> tuple[Any, ...] | None:
+    """Map one capture to the metadata columns used by Node's database."""
+    capture_id = str(capture.get('id') or '').strip()
+    if not capture_id:
+        return None
+    published_at = str(capture.get('publishedAt') or '').strip() or None
+    created_at = str(capture.get('createdAt') or '').strip() or now_iso()
+    return (
+        capture_id,
+        str(capture.get('eventMonth') or ''),
+        clean_int(capture.get('weekIndex')),
+        clean_int(capture.get('zone')),
+        str(capture.get('half') or ''),
+        str(capture.get('status') or 'pending_review'),
+        published_at,
+        created_at,
+        json.dumps(capture, ensure_ascii=False, separators=(',', ':')),
+    )
+
+
+def _write_sqlite_capture_store(
+    conn: sqlite3.Connection,
+    store: dict[str, Any],
+) -> None:
+    """Upsert capture payloads and Node-readable metadata in the open txn."""
+    captures = store.get('captures') if isinstance(store, dict) else []
+    if not isinstance(captures, list):
+        captures = []
+    statement = '''
+        INSERT INTO jiuyou_captures (
+          id, event_month, week_index, zone, half, status, published_at,
+          created_at, payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          event_month = excluded.event_month,
+          week_index = excluded.week_index,
+          zone = excluded.zone,
+          half = excluded.half,
+          status = excluded.status,
+          published_at = excluded.published_at,
+          created_at = excluded.created_at,
+          payload = excluded.payload
+    '''
+    for capture in captures:
+        if not isinstance(capture, dict):
+            continue
+        row = _sqlite_capture_row(capture)
+        if row is not None:
+            conn.execute(statement, row)
+
+
+@contextmanager
+def _capture_store_transaction(
+    captures_file: pathlib.Path,
+):
+    """Yield a store and persistence callback for JSON or SQLite mode.
+
+    With ``XDDQ_JIUYOU_DB`` set, the read, merge, and write all happen while a
+    single ``BEGIN IMMEDIATE`` transaction is open.  Without it, the existing
+    atomic JSON path is intentionally left unchanged.
+    """
+    database_path = jiuyou_database_path()
+    if database_path is None:
+        store = read_json(captures_file, {'version': 1, 'captures': []})
+        yield store, lambda next_store: atomic_write_json(captures_file, next_store)
+        return
+
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(database_path), timeout=30, isolation_level=None)
+    try:
+        conn.execute('PRAGMA busy_timeout = 30000')
+        conn.execute('BEGIN IMMEDIATE')
+        _prepare_jiuyou_database(conn)
+        store = _read_sqlite_capture_store(conn)
+
+        def persist(next_store: dict[str, Any]) -> None:
+            _write_sqlite_capture_store(conn, next_store)
+
+        yield store, persist
+        conn.execute('COMMIT')
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute('ROLLBACK')
+        raise
+    finally:
+        conn.close()
 
 
 SENSITIVE_JOB_KEYS = {
@@ -501,6 +647,97 @@ def _rows_by_union(group: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _row_seed_rank(row: dict[str, Any]) -> int | None:
+    """Return a valid within-group seed rank, keeping missing values distinct."""
+    value = optional_int(row.get('seedRank', row.get('rank')))
+    return value if value is not None and 1 <= value <= 12 else None
+
+
+def _row_has_power(row: dict[str, Any]) -> bool:
+    """Whether a row contains a non-empty power value worth preserving."""
+    value = row.get('power')
+    if value is None:
+        return False
+    return not (isinstance(value, str) and not value.strip())
+
+
+def _capture_row_keys(capture: dict[str, Any]) -> set[tuple[tuple[int, int], str]]:
+    """Return group/union identities present in a capture."""
+    keys: set[tuple[tuple[int, int], str]] = set()
+    for group in capture.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        identity = _group_identity(group)
+        for row in group.get('alliances') or []:
+            if not isinstance(row, dict):
+                continue
+            union_id = _row_union_id(row)
+            if union_id:
+                keys.add((identity, union_id))
+    return keys
+
+
+def _safe_new_alliance_row(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Copy only public alliance fields when appending a newly seen row."""
+    union_id = _row_union_id(row)
+    seed_rank = _row_seed_rank(row)
+    if not union_id or seed_rank is None:
+        return None
+    return {
+        'seedRank': seed_rank,
+        'unionId': union_id,
+        'name': str(row.get('name') or row.get('unionName') or ''),
+        'leaderName': str(row.get('leaderName') or row.get('masterName') or ''),
+        'power': row.get('power'),
+        'score': _row_score(row),
+        'overallRank': _row_overall_rank(row),
+    }
+
+
+def _incoming_group_rank_map(
+    target_group: dict[str, Any],
+    incoming_group: dict[str, Any] | None,
+) -> dict[str, int] | None:
+    """Return authoritative 1..12 ranks when both group identities match.
+
+    The rank endpoint is independent of cumulative score.  A complete,
+    duplicate-free response for the exact group can therefore settle a group
+    even when every score is zero or unavailable.  Seed ranks must still match
+    the saved row so a reordered/reassigned union cannot be attached by id
+    alone.
+    """
+    if incoming_group is None:
+        return None
+    target_rows = target_group.get('alliances') or []
+    incoming_rows = incoming_group.get('alliances') or []
+    if len(target_rows) != 12 or len(incoming_rows) != 12:
+        return None
+    incoming_by_union: dict[str, dict[str, Any]] = {}
+    for row in incoming_rows:
+        if not isinstance(row, dict):
+            return None
+        union_id = _row_union_id(row)
+        if not union_id or union_id in incoming_by_union:
+            return None
+        incoming_by_union[union_id] = row
+    ranks: dict[str, int] = {}
+    for row in target_rows:
+        if not isinstance(row, dict):
+            return None
+        union_id = _row_union_id(row)
+        seed_rank = _row_seed_rank(row)
+        incoming_row = incoming_by_union.get(union_id)
+        if not union_id or seed_rank is None or incoming_row is None:
+            return None
+        if _row_seed_rank(incoming_row) != seed_rank:
+            return None
+        rank = _row_overall_rank(incoming_row)
+        if rank is None or not 1 <= rank <= 12 or rank in ranks.values():
+            return None
+        ranks[union_id] = rank
+    return ranks if len(ranks) == 12 else None
+
+
 def _snapshot_baseline_scores(
     captures: list[dict[str, Any]],
     target: dict[str, Any],
@@ -598,31 +835,181 @@ def _build_rank_map(
 
 
 def _merge_capture_scores(
-    existing: dict[str, Any], incoming: dict[str, Any]
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    *,
+    blocked_group_identities: set[tuple[int, int]] | None = None,
+    blocked_union_ids: set[str] | None = None,
 ) -> int:
-    """Merge only rank-list fields from an incoming duplicate capture."""
-    rank_map = _build_rank_map(incoming, complete_groups_only=False)
+    """Merge a duplicate snapshot without guessing row identity.
+
+    A later response can contain an alliance which was absent from an earlier
+    partial response.  It is safe to append that row only when both its
+    ``unionId`` and its within-group ``seedRank`` are unique and consistent.
+    Conflicting rows are left untouched and their group is blocked from
+    settlement for this response.  This is deliberately stricter than a
+    union-id-only merge: a changed seed rank can otherwise attach a score to
+    the wrong alliance.
+    """
+    if blocked_group_identities is not None:
+        blocked_group_identities.clear()
+    if blocked_union_ids is not None:
+        blocked_union_ids.clear()
+
+    existing_groups: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    existing_union_locations: dict[str, list[tuple[tuple[int, int], dict[str, Any]]]] = {}
+    for group in existing.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        identity = _group_identity(group)
+        existing_groups.setdefault(identity, []).append(group)
+        for row in group.get('alliances') or []:
+            if not isinstance(row, dict):
+                continue
+            union_id = _row_union_id(row)
+            if union_id:
+                existing_union_locations.setdefault(union_id, []).append((identity, row))
+
+    incoming_union_locations: dict[str, list[tuple[tuple[int, int], dict[str, Any]]]] = {}
+    for group in incoming.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        identity = _group_identity(group)
+        for row in group.get('alliances') or []:
+            if not isinstance(row, dict):
+                continue
+            union_id = _row_union_id(row)
+            if union_id:
+                incoming_union_locations.setdefault(union_id, []).append((identity, row))
+    ambiguous_incoming_unions = {
+        union_id for union_id, locations in incoming_union_locations.items()
+        if len(locations) != 1
+    }
+
     changed_rows = 0
     changed_row_ids: set[str] = set()
-    for existing_group in existing.get('groups') or []:
-        if not isinstance(existing_group, dict):
+    for incoming_group in incoming.get('groups') or []:
+        if not isinstance(incoming_group, dict):
             continue
-        for union_id, row in _rows_by_union(existing_group).items():
-            incoming_row = rank_map.get(union_id)
-            if incoming_row is None:
+        identity = _group_identity(incoming_group)
+        matching_groups = existing_groups.get(identity, [])
+        # A duplicate capture can be identified by one group key while a
+        # malformed payload contains another copy of that key.  Do not choose
+        # between duplicate targets.
+        if len(matching_groups) != 1:
+            continue
+        existing_group = matching_groups[0]
+        existing_rows = [
+            row for row in existing_group.get('alliances') or []
+            if isinstance(row, dict)
+        ]
+        existing_union_rows: dict[str, dict[str, Any]] = {}
+        existing_union_counts: dict[str, int] = {}
+        existing_seed_rows: dict[int, dict[str, Any]] = {}
+        existing_seed_counts: dict[int, int] = {}
+        for row in existing_rows:
+            union_id = _row_union_id(row)
+            if union_id:
+                existing_union_counts[union_id] = existing_union_counts.get(union_id, 0) + 1
+                existing_union_rows.setdefault(union_id, row)
+            seed_rank = _row_seed_rank(row)
+            if seed_rank is not None:
+                existing_seed_counts[seed_rank] = existing_seed_counts.get(seed_rank, 0) + 1
+                existing_seed_rows.setdefault(seed_rank, row)
+
+        incoming_rows = [
+            row for row in incoming_group.get('alliances') or []
+            if isinstance(row, dict)
+        ]
+        incoming_seed_counts: dict[int, int] = {}
+        for row in incoming_rows:
+            seed_rank = _row_seed_rank(row)
+            if seed_rank is not None:
+                incoming_seed_counts[seed_rank] = incoming_seed_counts.get(seed_rank, 0) + 1
+        ambiguous_incoming_seeds = {
+            seed_rank for seed_rank, count in incoming_seed_counts.items() if count != 1
+        }
+        ambiguous_existing_unions = {
+            union_id for union_id, count in existing_union_counts.items() if count != 1
+        }
+        ambiguous_existing_seeds = {
+            seed_rank for seed_rank, count in existing_seed_counts.items() if count != 1
+        }
+        group_conflicted = False
+        appended = False
+
+        def mark_conflict(union_id: str = '') -> None:
+            nonlocal group_conflicted
+            group_conflicted = True
+            if blocked_union_ids is not None and union_id:
+                blocked_union_ids.add(union_id)
+
+        for row in incoming_rows:
+            union_id = _row_union_id(row)
+            seed_rank = _row_seed_rank(row)
+            if not union_id or seed_rank is None:
+                mark_conflict(union_id)
                 continue
-            changed = False
-            score = incoming_row.get('score')
-            if score is not None and row.get('score') != score:
-                row['score'] = score
-                changed = True
-            overall_rank = incoming_row.get('overallRank')
-            if overall_rank is not None and row.get('overallRank') != overall_rank:
-                row['overallRank'] = overall_rank
-                changed = True
-            if changed and union_id not in changed_row_ids:
+            if (
+                union_id in ambiguous_incoming_unions
+                or union_id in ambiguous_existing_unions
+                or seed_rank in ambiguous_incoming_seeds
+                or seed_rank in ambiguous_existing_seeds
+            ):
+                mark_conflict(union_id)
+                continue
+
+            locations = existing_union_locations.get(union_id, [])
+            if any(location_identity != identity for location_identity, _row in locations):
+                mark_conflict(union_id)
+                continue
+            existing_row = existing_union_rows.get(union_id)
+            if existing_row is not None:
+                # The union exists in this group.  A changed/missing seed rank
+                # is an identity conflict; retain the complete old row.
+                existing_seed = _row_seed_rank(existing_row)
+                if existing_seed != seed_rank or existing_seed_rows.get(seed_rank) is not existing_row:
+                    mark_conflict(union_id)
+                    continue
+                changed = False
+                score = _row_score(row)
+                if score is not None and existing_row.get('score') != score:
+                    existing_row['score'] = score
+                    changed = True
+                overall_rank = _row_overall_rank(row)
+                if overall_rank is not None and existing_row.get('overallRank') != overall_rank:
+                    existing_row['overallRank'] = overall_rank
+                    changed = True
+                if not _row_has_power(existing_row) and _row_has_power(row):
+                    existing_row['power'] = row.get('power')
+                    changed = True
+                if changed and union_id not in changed_row_ids:
+                    changed_row_ids.add(union_id)
+                    changed_rows += 1
+                continue
+
+            # A new union may not reuse an occupied seat in this group.  The
+            # row is appended only after both identity dimensions are clear.
+            if seed_rank in existing_seed_rows:
+                mark_conflict(union_id)
+                continue
+            new_row = _safe_new_alliance_row(row)
+            if new_row is None:
+                mark_conflict(union_id)
+                continue
+            existing_group.setdefault('alliances', []).append(new_row)
+            appended = True
+            if union_id not in changed_row_ids:
                 changed_row_ids.add(union_id)
                 changed_rows += 1
+
+        if appended:
+            existing_group['alliances'].sort(key=lambda item: (
+                _row_seed_rank(item) or 99,
+                _row_union_id(item),
+            ))
+        if group_conflicted and blocked_group_identities is not None:
+            blocked_group_identities.add(identity)
     return changed_rows
 
 
@@ -632,6 +1019,7 @@ def _settle_group_from_rank_map(
     target_group: dict[str, Any],
     current_map: dict[str, dict[str, int | None]],
     overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+    direct_rank_map: dict[str, int] | None = None,
 ) -> tuple[bool, int]:
     """Apply a validated 1..12 delta settlement to one saved weekly group."""
     target_rows = _rows_by_union(target_group)
@@ -658,6 +1046,24 @@ def _settle_group_from_rank_map(
             target_row['overallRank'] = overall_rank
             score_update_ids.add(union_id)
     score_update_count = len(score_update_ids)
+
+    if direct_rank_map is not None:
+        settled_changed = False
+        for union_id, target_row in target_rows.items():
+            final_rank = direct_rank_map[union_id]
+            weekly_points = None if target.get('half') == 'final' else 13 - final_rank
+            if target_row.get('finalRank') != final_rank or target_row.get('weeklyPoints') != weekly_points:
+                target_row['finalRank'] = final_rank
+                target_row['weeklyPoints'] = weekly_points
+                settled_changed = True
+        return settled_changed, score_update_count
+
+    # A final bracket is decided by its ending rank and has no weekly score
+    # delta to infer.  It may only be settled through the validated direct rank
+    # path above.
+    if target.get('half') == 'final':
+        return False, score_update_count
+
     if len(baseline) != 12:
         return False, score_update_count
     current_scores: dict[str, int] = {}
@@ -688,13 +1094,33 @@ def _auto_settle(
     *,
     target_id: str | None = None,
     baseline_overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+    blocked_group_identities: set[tuple[int, int]] | None = None,
+    blocked_union_ids: set[str] | None = None,
 ) -> tuple[int, int]:
     """Automatically settle every eligible weekly group from one rank snapshot."""
-    if incoming.get('hasSettledScores') is not True:
-        return 0, 0
+    is_final = incoming.get('half') == 'final'
     result_week = optional_int(incoming.get('resultWeekIndex')) or 0
-    if result_week <= 0:
+    if not is_final and result_week <= 0:
         return 0, 0
+    incoming_groups_by_identity = {
+        _group_identity(group): group
+        for group in incoming.get('groups') or []
+        if isinstance(group, dict)
+    }
+    # A complete exact rank permutation is authoritative even if the source
+    # marks ``hasSettledScores`` false because all cumulative scores are zero.
+    # Other score-less/partial responses must not enter settlement at all.
+    if not is_final and incoming.get('hasSettledScores') is not True:
+        has_direct_rank_group = any(
+            _incoming_group_rank_map(
+                group,
+                incoming_groups_by_identity.get(_group_identity(group)),
+            )
+            for group in incoming.get('groups') or []
+            if isinstance(group, dict)
+        )
+        if not has_direct_rank_group:
+            return 0, 0
     current_map = _build_rank_map(incoming, complete_groups_only=True)
     if not current_map:
         return 0, 0
@@ -705,20 +1131,21 @@ def _auto_settle(
             continue
         is_incoming = str(capture.get('id') or '') == str(incoming.get('id') or '')
         if target_id is None and is_incoming:
-            if result_week != 1 or optional_int(incoming.get('weekIndex')) != 1:
+            if not is_final and (result_week != 1 or optional_int(incoming.get('weekIndex')) != 1):
                 continue
         if target_id is not None and str(capture.get('id') or '') != target_id:
             continue
         if not _same_scope(capture, incoming):
             continue
         candidates.append(capture)
-    exact = [capture for capture in candidates if optional_int(capture.get('weekIndex')) == result_week]
+    target_week = optional_int(incoming.get('weekIndex')) if is_final else result_week
+    exact = [capture for capture in candidates if optional_int(capture.get('weekIndex')) == target_week]
     if exact:
         candidates = exact
     else:
         candidates = [
             capture for capture in candidates
-            if optional_int(capture.get('resultWeekIndex')) == result_week
+            if optional_int(capture.get('resultWeekIndex')) == target_week
             and (optional_int(capture.get('weekIndex')) or 0) <= (optional_int(incoming.get('weekIndex')) or 0)
         ]
     candidates.sort(key=lambda capture: (
@@ -740,12 +1167,39 @@ def _auto_settle(
         for target_group in target.get('groups') or []:
             if not isinstance(target_group, dict):
                 continue
+            if (
+                blocked_group_identities
+                and _group_identity(target_group) in blocked_group_identities
+            ):
+                # A conflicting union/seed pair was present in this response.
+                # Do not let the other rows accidentally produce a partial
+                # settlement for a group whose identity is uncertain.
+                continue
+            if blocked_union_ids and any(
+                _row_union_id(row) in blocked_union_ids
+                for row in target_group.get('alliances') or []
+                if isinstance(row, dict)
+            ):
+                # The target group id can legitimately be reassigned between
+                # snapshots, so also carry the conflict by union id.
+                continue
+            incoming_group = incoming_groups_by_identity.get(_group_identity(target_group))
+            direct_rank_map = _incoming_group_rank_map(target_group, incoming_group)
+            if direct_rank_map is not None:
+                if not is_final and optional_int(target.get('weekIndex')) != result_week and target is not incoming:
+                    direct_rank_map = None
+                if is_final and (
+                    target.get('half') != 'final'
+                    or optional_int(target.get('weekIndex')) != optional_int(incoming.get('weekIndex'))
+                ):
+                    direct_rank_map = None
             changed, score_updates = _settle_group_from_rank_map(
                 captures,
                 target,
                 target_group,
                 current_map,
                 target_overrides,
+                direct_rank_map=direct_rank_map,
             )
             if changed:
                 settled_count += 1
@@ -763,61 +1217,78 @@ def save_capture(
     ``settledGroupCount`` for job reporting.
     """
     global LAST_SAVE_SUMMARY
-    store = read_json(captures_file, {'version': 1, 'captures': []})
-    captures = store.get('captures') if isinstance(store, dict) else []
-    if not isinstance(captures, list):
-        captures = []
-    incoming_keys = capture_keys(capture)
-    duplicate: dict[str, Any] | None = next(
-        (
-            existing for existing in captures
-            if isinstance(existing, dict) and incoming_keys.intersection(capture_keys(existing))
-        ),
-        None,
-    )
-    summary = {'updated': False, 'scoreUpdateCount': 0, 'settledGroupCount': 0}
-    if duplicate is not None:
-        before = copy.deepcopy(duplicate)
-        duplicate['weekIndex'] = capture_schedule_week(duplicate)
-        baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
-        for group in before.get('groups') or []:
-            if not isinstance(group, dict):
-                continue
-            identity = _group_identity(group)
-            for union_id, row in _rows_by_union(group).items():
-                baseline_overrides[(identity, union_id)] = _row_score(row)
-        summary['scoreUpdateCount'] = _merge_capture_scores(duplicate, capture)
-        settled_count, settlement_score_updates = _auto_settle(
-            captures,
-            capture,
-            target_id=str(duplicate.get('id') or ''),
-            baseline_overrides=baseline_overrides,
+    with _capture_store_transaction(captures_file) as (store, persist_store):
+        captures = store.get('captures') if isinstance(store, dict) else []
+        if not isinstance(captures, list):
+            captures = []
+        incoming_keys = capture_keys(capture)
+        duplicate: dict[str, Any] | None = next(
+            (
+                existing for existing in captures
+                if isinstance(existing, dict) and incoming_keys.intersection(capture_keys(existing))
+            ),
+            None,
         )
+        summary = {'updated': False, 'scoreUpdateCount': 0, 'settledGroupCount': 0}
+        if duplicate is not None:
+            before = copy.deepcopy(duplicate)
+            duplicate['weekIndex'] = capture_schedule_week(duplicate)
+            baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
+            for group in before.get('groups') or []:
+                if not isinstance(group, dict):
+                    continue
+                identity = _group_identity(group)
+                for union_id, row in _rows_by_union(group).items():
+                    baseline_overrides[(identity, union_id)] = _row_score(row)
+            blocked_group_identities: set[tuple[int, int]] = set()
+            blocked_union_ids: set[str] = set()
+            existing_row_keys = _capture_row_keys(duplicate)
+            summary['scoreUpdateCount'] = _merge_capture_scores(
+                duplicate,
+                capture,
+                blocked_group_identities=blocked_group_identities,
+                blocked_union_ids=blocked_union_ids,
+            )
+            # A first-week baseline is known to be zero.  Apply that fact only
+            # to rows that were genuinely appended from this post-match
+            # response; a missing/zero response still cannot invent a rank.
+            result_week = optional_int(capture.get('resultWeekIndex')) or 0
+            if result_week == 1 and optional_int(duplicate.get('weekIndex')) == 1:
+                for key in _capture_row_keys(duplicate) - existing_row_keys:
+                    baseline_overrides[key] = 0
+            settled_count, settlement_score_updates = _auto_settle(
+                captures,
+                capture,
+                target_id=str(duplicate.get('id') or ''),
+                baseline_overrides=baseline_overrides,
+                blocked_group_identities=blocked_group_identities,
+                blocked_union_ids=blocked_union_ids,
+            )
+            summary['settledGroupCount'] = settled_count
+            summary['scoreUpdateCount'] += settlement_score_updates
+            summary['updated'] = duplicate != before
+            if summary['updated']:
+                next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+                next_store['captures'] = captures
+                persist_store(next_store)
+            duplicate_id = str(duplicate.get('id') or '') or None
+            LAST_SAVE_SUMMARY = copy.deepcopy(summary)
+            save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
+            result = (False, duplicate_id, summary) if detailed else (False, duplicate_id)
+            return result
+
+        captures.append(capture)
+        settled_count, settlement_score_updates = _auto_settle(captures, capture)
         summary['settledGroupCount'] = settled_count
-        summary['scoreUpdateCount'] += settlement_score_updates
-        summary['updated'] = duplicate != before
-        if summary['updated']:
-            next_store = dict(store) if isinstance(store, dict) else {'version': 1}
-            next_store['captures'] = captures
-            atomic_write_json(captures_file, next_store)
-        duplicate_id = str(duplicate.get('id') or '') or None
+        summary['scoreUpdateCount'] = settlement_score_updates
+        summary['updated'] = True
+        next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+        next_store['captures'] = captures
+        persist_store(next_store)
         LAST_SAVE_SUMMARY = copy.deepcopy(summary)
         save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
-        result = (False, duplicate_id, summary) if detailed else (False, duplicate_id)
+        result = (True, None, summary) if detailed else (True, None)
         return result
-
-    captures.append(capture)
-    settled_count, settlement_score_updates = _auto_settle(captures, capture)
-    summary['settledGroupCount'] = settled_count
-    summary['scoreUpdateCount'] = settlement_score_updates
-    summary['updated'] = True
-    next_store = dict(store) if isinstance(store, dict) else {'version': 1}
-    next_store['captures'] = captures
-    atomic_write_json(captures_file, next_store)
-    LAST_SAVE_SUMMARY = copy.deepcopy(summary)
-    save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
-    result = (True, None, summary) if detailed else (True, None)
-    return result
 
 
 def settle_capture(
@@ -834,51 +1305,65 @@ def settle_capture(
     target_id = str(capture_id or '').strip()
     if not target_id:
         raise ValueError('缺少要结算的九幽分组记录')
-    store = read_json(captures_file, {'version': 1, 'captures': []})
-    captures = store.get('captures') if isinstance(store, dict) else []
-    if not isinstance(captures, list):
-        raise ValueError('九幽分组记录格式无效')
-    target = next(
-        (
-            capture for capture in captures
-            if isinstance(capture, dict) and str(capture.get('id') or '') == target_id
-        ),
-        None,
-    )
-    if target is None:
-        raise ValueError('未找到要结算的九幽分组记录')
-    if not _same_scope(target, incoming):
-        raise ValueError('采集账号返回的战区或半区与要结算的记录不一致')
+    with _capture_store_transaction(captures_file) as (store, persist_store):
+        captures = store.get('captures') if isinstance(store, dict) else []
+        if not isinstance(captures, list):
+            raise ValueError('九幽分组记录格式无效')
+        target = next(
+            (
+                capture for capture in captures
+                if isinstance(capture, dict) and str(capture.get('id') or '') == target_id
+            ),
+            None,
+        )
+        if target is None:
+            raise ValueError('未找到要结算的九幽分组记录')
+        if not _same_scope(target, incoming):
+            raise ValueError('采集账号返回的战区或半区与要结算的记录不一致')
 
-    before = copy.deepcopy(target)
-    target['weekIndex'] = capture_schedule_week(target)
-    baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
-    for group in before.get('groups') or []:
-        if not isinstance(group, dict):
-            continue
-        identity = _group_identity(group)
-        for union_id, row in _rows_by_union(group).items():
-            baseline_overrides[(identity, union_id)] = _row_score(row)
+        before = copy.deepcopy(target)
+        target['weekIndex'] = capture_schedule_week(target)
+        baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
+        for group in before.get('groups') or []:
+            if not isinstance(group, dict):
+                continue
+            identity = _group_identity(group)
+            for union_id, row in _rows_by_union(group).items():
+                baseline_overrides[(identity, union_id)] = _row_score(row)
 
-    score_update_count = _merge_capture_scores(target, incoming)
-    settled_group_count, settlement_score_updates = _auto_settle(
-        captures,
-        incoming,
-        target_id=target_id,
-        baseline_overrides=baseline_overrides,
-    )
-    score_update_count += settlement_score_updates
-    updated = target != before
-    summary = {
-        'updated': updated,
-        'scoreUpdateCount': score_update_count,
-        'settledGroupCount': settled_group_count,
-    }
-    if updated:
-        next_store = dict(store) if isinstance(store, dict) else {'version': 1}
-        next_store['captures'] = captures
-        atomic_write_json(captures_file, next_store)
-    return summary
+        blocked_group_identities: set[tuple[int, int]] = set()
+        blocked_union_ids: set[str] = set()
+        existing_row_keys = _capture_row_keys(target)
+        score_update_count = _merge_capture_scores(
+            target,
+            incoming,
+            blocked_group_identities=blocked_group_identities,
+            blocked_union_ids=blocked_union_ids,
+        )
+        result_week = optional_int(incoming.get('resultWeekIndex')) or 0
+        if result_week == 1 and optional_int(target.get('weekIndex')) == 1:
+            for key in _capture_row_keys(target) - existing_row_keys:
+                baseline_overrides[key] = 0
+        settled_group_count, settlement_score_updates = _auto_settle(
+            captures,
+            incoming,
+            target_id=target_id,
+            baseline_overrides=baseline_overrides,
+            blocked_group_identities=blocked_group_identities,
+            blocked_union_ids=blocked_union_ids,
+        )
+        score_update_count += settlement_score_updates
+        updated = target != before
+        summary = {
+            'updated': updated,
+            'scoreUpdateCount': score_update_count,
+            'settledGroupCount': settled_group_count,
+        }
+        if updated:
+            next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+            next_store['captures'] = captures
+            persist_store(next_store)
+        return summary
 
 
 def progress_writer(
@@ -1449,7 +1934,13 @@ def main(argv: list[str] | None = None) -> int:
                 details.append(f"已更新{summary['scoreUpdateCount']}个妖盟积分/总榜")
             if summary.get('settledGroupCount'):
                 details.append(f"已自动结算{summary['settledGroupCount']}个分组")
-            suffix = f"；{'，'.join(details)}" if details else ''
+            if details:
+                duplicate_message = f"同月同周的相同分组已存在，原审核数据未覆盖；{'，'.join(details)}"
+            else:
+                duplicate_message = (
+                    '普通九幽分组采集重复：同月同周的相同分组已存在，原记录未改动；'
+                    '若要读取赛后结果，请从已有记录触发专用结算动作'
+                )
             write_job(job_id, {
                 'id': job_id,
                 'accountId': account_id,
@@ -1457,7 +1948,7 @@ def main(argv: list[str] | None = None) -> int:
                 'status': 'duplicate',
                 'createdAt': created_at,
                 'finishedAt': now_iso(),
-                'message': f'同月同周的相同分组已存在，未覆盖原审核数据{suffix}',
+                'message': duplicate_message,
                 'progress': 100,
                 'duplicateCaptureId': duplicate_id,
                 'scoreUpdateCount': summary.get('scoreUpdateCount', 0),

@@ -401,15 +401,20 @@ describe('local Jiuyou import packages', () => {
     expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
   })
 
-  it('does not use direct rank settlement when an existing capture ID is reused', () => {
+  it('does not directly settle a duplicate when its incoming rank permutation is incomplete', () => {
     const first = importJiuyouLocalPackage(
       { version: 1, captures: [] },
       localImportFixture(),
       { id: 'reused-capture-id' },
     )
+    const result = localImportFixture({
+      scores: Array.from({ length: 12 }, (_, index) => 100 + index),
+      resultWeekIndex: 1,
+    }) as { capture: { groups: Array<{ alliances: Array<{ overallRank: number | null }> }> } }
+    result.capture.groups[0].alliances[11].overallRank = 11
     const imported = importJiuyouLocalPackage(
       first.store,
-      localImportFixture({ scores: Array.from({ length: 12 }, (_, index) => 100 + index), resultWeekIndex: 1 }),
+      result,
       { id: 'reused-capture-id' },
     )
 
@@ -492,12 +497,180 @@ describe('local Jiuyou import packages', () => {
     })
     expect(imported.capture.groups[0].factions).toEqual(existing.groups[0].factions)
     expect(imported.capture.groups[0].alliances[0]).toMatchObject({
-      score: 1, weeklyPoints: 1, finalRank: 12,
+      score: 1, weeklyPoints: 12, finalRank: 1,
     })
     expect(imported.capture.groups[0].alliances[11]).toMatchObject({
-      score: 12, weeklyPoints: 12, finalRank: 1,
+      score: 12, weeklyPoints: 1, finalRank: 12,
     })
     expect(imported.settledGroupCount).toBe(1)
+  })
+
+  it('appends only missing non-conflicting rows while preserving review, publication, and factions', () => {
+    const partial = localImportFixture() as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    partial.capture.groups[0].alliances.splice(10, 2)
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      partial,
+      { id: 'partial-group' },
+    )
+    const existing = first.store.captures[0]
+    existing.status = 'confirmed'
+    existing.reviewedAt = '2026-08-01T05:00:00Z'
+    existing.publishedAt = '2026-08-01T05:01:00Z'
+    existing.groups[0].factions = [{
+      label: '青龙阵营',
+      unionIds: [existing.groups[0].alliances[0].unionId],
+      neutral: false,
+    }]
+    const originalFirstRow = { ...existing.groups[0].alliances[0] }
+
+    const complete = localImportFixture() as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    complete.capture.groups[0].alliances[0].name = '不应覆盖的旧名称'
+    complete.capture.groups[0].alliances[0].leaderName = '不应覆盖的旧盟主'
+    const imported = importJiuyouLocalPackage(first.store, complete, { id: 'complete-group' })
+
+    expect(imported.status).toBe('updated')
+    expect(imported.capture.groups[0].alliances).toHaveLength(12)
+    expect(imported.capture.groups[0].alliances[0]).toMatchObject(originalFirstRow)
+    expect(imported.capture.groups[0].alliances.slice(-2).map((row) => row.unionId)).toEqual([
+      '3100010011',
+      '3100010012',
+    ])
+    expect(imported.capture).toMatchObject({
+      status: 'confirmed',
+      reviewedAt: '2026-08-01T05:00:00Z',
+      publishedAt: '2026-08-01T05:01:00Z',
+    })
+    expect(imported.capture.groups[0].factions).toEqual(existing.groups[0].factions)
+    expect(imported.settledGroupCount).toBe(0)
+  })
+
+  it('keeps old rows when a duplicate import has a union or seed-rank conflict', () => {
+    const partial = localImportFixture() as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    partial.capture.groups[0].alliances.splice(10, 2)
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      partial,
+      { id: 'conflict-group' },
+    )
+    const incoming = localImportFixture() as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    // Existing u-1 is presented with a new seed rank: do not move or replace it.
+    incoming.capture.groups[0].alliances = [
+      incoming.capture.groups[0].alliances[0],
+      ...incoming.capture.groups[0].alliances.slice(1, 10),
+    ]
+    incoming.capture.groups[0].alliances[0].seedRank = 11
+    incoming.capture.groups[0].alliances[0].unionId = '3100010001'
+    // A new union claims an existing seed rank: do not append it.
+    incoming.capture.groups[0].alliances[0] = {
+      ...incoming.capture.groups[0].alliances[0],
+      seedRank: 11,
+      unionId: '3100010001',
+      score: 99,
+      overallRank: 99,
+    }
+    incoming.capture.groups[0].alliances.push({
+      seedRank: 1,
+      unionId: '3100019999',
+      name: '占用旧种子位的新妖盟',
+      leaderName: '盟主',
+      power: '1',
+      score: 0,
+      overallRank: null,
+    })
+
+    const imported = importJiuyouLocalPackage(first.store, incoming, { id: 'conflict-group-refresh' })
+
+    expect(imported.capture.groups[0].alliances).toHaveLength(10)
+    expect(imported.capture.groups[0].alliances.find((row) => row.seedRank === 1)?.unionId).toBe('3100010001')
+    expect(imported.capture.groups[0].alliances.find((row) => row.unionId === '3100010001')).toMatchObject({
+      seedRank: 1,
+      score: 0,
+      overallRank: 1,
+    })
+    expect(imported.capture.groups[0].alliances.some((row) => row.unionId === '3100019999')).toBe(false)
+    expect(imported.settledGroupCount).toBe(0)
+  })
+
+  it('directly settles a duplicate complete group only from a unique incoming 1-12 rank permutation', () => {
+    const initial = localImportFixture({ weekIndex: 2, createdAt: '2026-08-08T04:30:00Z' }) as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    initial.capture.groups[0].alliances.forEach((row) => { row.overallRank = null })
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      initial,
+      { id: 'duplicate-direct-base' },
+    )
+    const result = localImportFixture({
+      weekIndex: 2,
+      resultWeekIndex: 2,
+      createdAt: '2026-08-08T05:30:00Z',
+      scores: Array.from({ length: 12 }, () => 0),
+    })
+
+    const imported = importJiuyouLocalPackage(first.store, result, { id: 'duplicate-direct-result' })
+
+    expect(imported.status).toBe('updated')
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances[0]).toMatchObject({ finalRank: 1, weeklyPoints: 12 })
+    expect(imported.capture.groups[0].alliances[11]).toMatchObject({ finalRank: 12, weeklyPoints: 1 })
+  })
+
+  it('does not settle a duplicate group when its incoming ranks are incomplete', () => {
+    const initial = localImportFixture({ weekIndex: 2, createdAt: '2026-08-08T04:30:00Z' }) as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    initial.capture.groups[0].alliances.splice(11, 1)
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      initial,
+      { id: 'duplicate-incomplete-base' },
+    )
+    const result = localImportFixture({
+      weekIndex: 2,
+      resultWeekIndex: 2,
+      createdAt: '2026-08-08T05:30:00Z',
+      scores: Array.from({ length: 12 }, () => 0),
+    }) as {
+      capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
+    }
+    result.capture.groups[0].alliances[11].overallRank = 11
+
+    const imported = importJiuyouLocalPackage(first.store, result, { id: 'duplicate-incomplete-result' })
+
+    expect(imported.capture.groups[0].alliances).toHaveLength(12)
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+  })
+
+  it('does not apply direct ranks from a later capture week to an earlier result week', () => {
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      localImportFixture({ weekIndex: 2, createdAt: '2026-08-08T04:30:00Z' }),
+      { id: 'cross-week-base' },
+    )
+    const later = localImportFixture({
+      weekIndex: 3,
+      resultWeekIndex: 2,
+      createdAt: '2026-08-15T04:30:00Z',
+      scores: Array.from({ length: 12 }, () => 0),
+    })
+
+    const imported = importJiuyouLocalPackage(first.store, later, { id: 'cross-week-result' })
+
+    expect(imported.status).toBe('created')
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.store.captures.find((capture) => capture.id === 'cross-week-base')?.groups[0].alliances
+      .every((row) => row.finalRank == null)).toBe(true)
   })
 
   it('uses a later local score snapshot to settle the preceding weekly group', () => {

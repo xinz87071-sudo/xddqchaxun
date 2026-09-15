@@ -1511,15 +1511,9 @@ export function JiuyouPage() {
                             {alliance.monthlyRank ?? '—'}
                           </td>
                           <td data-label="当前状态">
-                            {alliance.qualified ? (
-                              <span className="jiuyou-qualified">
-                                {selectedGroup.tier === 'divine' ? '晋级巅峰对决' : '晋级神威'}
-                              </span>
-                            ) : alliance.qualificationZone ? (
-                              <span className="jiuyou-qualification-zone">
-                                {selectedGroup.tier === 'divine' ? '当前前 6' : '当前前 12'}
-                              </span>
-                            ) : <span className="muted">排名累计中</span>}
+                            {alliance.finalRank != null || alliance.weeklyPoints != null ? (
+                              <span className="jiuyou-qualified">已读取结果</span>
+                            ) : <span className="muted">结果待补采</span>}
                           </td>
                         </tr>
                       ) : (

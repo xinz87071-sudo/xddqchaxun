@@ -35,7 +35,9 @@ const EMPTY_FORM = { account: '', password: '' }
 type CaptureMode = 'local_export' | 'local_chained_export' | 'local_mumu_export' | 'local_import' | 'catalog' | 'credentials'
 type AccountListMode = 'all' | 'recent' | 'used'
 type LocalAccountSource = 'catalog' | 'credentials'
-const MAX_LOCAL_IMPORT_BYTES = 60 * 1024
+// The server accepts a bounded 1 MiB administrative import. Keep the browser
+// preflight lower while allowing a complete multi-group Jiuyou package.
+const MAX_LOCAL_IMPORT_BYTES = 512 * 1024
 
 function isLocalJiuyouExportHost() {
   if (typeof window === 'undefined') return false

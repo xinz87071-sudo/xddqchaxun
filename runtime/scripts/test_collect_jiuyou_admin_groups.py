@@ -3,9 +3,11 @@ import datetime as dt
 import json
 import os
 import pathlib
+import sqlite3
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import collect_jiuyou_admin_groups as collector
 
@@ -69,7 +71,10 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                 'leaderName': f'盟主{index + 1}',
                 'power': str(1000 + index),
                 'score': values[index],
-                'overallRank': index + 1,
+                # Score-delta fixtures must not accidentally exercise the
+                # separate direct-rank settlement path.  Tests that cover
+                # authoritative ranks set this field explicitly.
+                'overallRank': None,
             }
             alliances.append(row)
         return {
@@ -110,6 +115,44 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             'hasSettledScores': result_week > 0,
             'groups': groups if groups is not None else [cls._group(scores=scores, tier=tier)],
         }
+
+    @staticmethod
+    def _seed_sqlite_capture(path, capture):
+        """Seed the same minimal row shape written by server/jiuyouDatabase.ts."""
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute('''
+                CREATE TABLE jiuyou_captures (
+                  id TEXT PRIMARY KEY,
+                  event_month TEXT NOT NULL,
+                  week_index INTEGER NOT NULL,
+                  zone INTEGER NOT NULL,
+                  half TEXT NOT NULL,
+                  status TEXT NOT NULL,
+                  published_at TEXT,
+                  created_at TEXT NOT NULL,
+                  payload TEXT NOT NULL
+                )
+            ''')
+            conn.execute('''
+                INSERT INTO jiuyou_captures (
+                  id, event_month, week_index, zone, half, status, published_at,
+                  created_at, payload
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                capture['id'],
+                capture['eventMonth'],
+                capture['weekIndex'],
+                capture['zone'],
+                capture['half'],
+                capture['status'],
+                capture.get('publishedAt'),
+                capture['createdAt'],
+                json.dumps(capture, ensure_ascii=False),
+            ))
+            conn.commit()
+        finally:
+            conn.close()
 
     def test_game_type_only_identifies_the_activity_group_type(self):
         self.assertEqual(collector.classify_game_type(1), {'tier': 'elite', 'label': '精锐'})
@@ -253,6 +296,39 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(jobs[-1]['status'], 'success')
         self.assertEqual(jobs[-1]['type'], 'jiuyou-group-capture')
+
+    def test_cli_duplicate_without_changes_explains_dedicated_settlement_action(self):
+        jobs = []
+
+        async def fake_collect_live(_args, _update):
+            return self._capture(week=1, result_week=0)
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        original_save_capture = collector.save_capture
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        collector.save_capture = lambda _capture, detailed=False: (False, 'existing-capture', {
+            'scoreUpdateCount': 0,
+            'settledGroupCount': 0,
+            'updated': False,
+        })
+        try:
+            exit_code = collector.main([
+                '--account-id', 'normal-account',
+                '--job-id', 'duplicate-group-job',
+            ])
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+            collector.save_capture = original_save_capture
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(jobs[-1]['status'], 'duplicate')
+        self.assertIn('普通九幽分组采集重复', jobs[-1]['message'])
+        self.assertIn('原记录未改动', jobs[-1]['message'])
+        self.assertIn('专用结算动作', jobs[-1]['message'])
+        self.assertNotIn('已自动结算', jobs[-1]['message'])
 
     def test_partial_local_export_remains_downloadable_without_runtime_diagnostics(self):
         jobs = []
@@ -815,6 +891,96 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual(collector.save_capture(duplicate, path), (False, first['id']))
             self.assertEqual(path.read_bytes(), before)
 
+    def test_sqlite_duplicate_merges_scores_but_preserves_review_publish_and_factions(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ['XDDQ_JIUYOU_DB'] = str(pathlib.Path(tmp) / 'jiuyou.sqlite3')
+            path = pathlib.Path(tmp) / 'legacy-captures.json'
+            existing = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            existing['groups'][0]['factions'] = [{
+                'label': '保留阵营',
+                'unionIds': [existing['groups'][0]['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            incoming = self._capture(week=1, result_week=0, scores=list(range(1, 13)))
+            incoming['id'] = 'incoming-not-stored'
+            incoming['status'] = 'pending_review'
+            incoming['reviewedAt'] = None
+            incoming['publishedAt'] = None
+            incoming['groups'][0]['factions'] = [{
+                'label': '不得覆盖阵营',
+                'unionIds': [incoming['groups'][0]['alliances'][1]['unionId']],
+                'neutral': True,
+            }]
+            self._seed_sqlite_capture(pathlib.Path(os.environ['XDDQ_JIUYOU_DB']), existing)
+
+            created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, existing['id'])
+            self.assertEqual(summary['scoreUpdateCount'], 12)
+            self.assertEqual(summary['settledGroupCount'], 0)
+            self.assertFalse(path.exists())
+            conn = sqlite3.connect(os.environ['XDDQ_JIUYOU_DB'])
+            try:
+                row_count = conn.execute('SELECT COUNT(*) FROM jiuyou_captures').fetchone()[0]
+                payload = json.loads(conn.execute(
+                    'SELECT payload FROM jiuyou_captures WHERE id = ?',
+                    (existing['id'],),
+                ).fetchone()[0])
+                metadata = conn.execute('''
+                    SELECT status, published_at FROM jiuyou_captures WHERE id = ?
+                ''', (existing['id'],)).fetchone()
+            finally:
+                conn.close()
+            self.assertEqual(row_count, 1)
+            self.assertEqual(metadata, ('confirmed', existing['publishedAt']))
+            self.assertEqual(payload['status'], 'confirmed')
+            self.assertEqual(payload['reviewedAt'], existing['reviewedAt'])
+            self.assertEqual(payload['publishedAt'], existing['publishedAt'])
+            self.assertEqual(payload['groups'][0]['factions'], existing['groups'][0]['factions'])
+            self.assertEqual(
+                [row['score'] for row in payload['groups'][0]['alliances']],
+                list(range(1, 13)),
+            )
+
+    def test_sqlite_targeted_settlement_persists_final_rank_and_weekly_points(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ['XDDQ_JIUYOU_DB'] = str(pathlib.Path(tmp) / 'jiuyou.sqlite3')
+            path = pathlib.Path(tmp) / 'legacy-captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            self._seed_sqlite_capture(pathlib.Path(os.environ['XDDQ_JIUYOU_DB']), target)
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            self.assertTrue(summary['updated'])
+            self.assertEqual(summary['settledGroupCount'], 1)
+            self.assertFalse(path.exists())
+            conn = sqlite3.connect(os.environ['XDDQ_JIUYOU_DB'])
+            try:
+                payload = json.loads(conn.execute(
+                    'SELECT payload FROM jiuyou_captures WHERE id = ?',
+                    (target['id'],),
+                ).fetchone()[0])
+            finally:
+                conn.close()
+            rows = payload['groups'][0]['alliances']
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+
+    def test_missing_or_blank_sqlite_env_keeps_legacy_json_store(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ['XDDQ_JIUYOU_DB'] = ''
+            path = pathlib.Path(tmp) / 'captures.json'
+            capture = self._capture(week=1, result_week=0)
+
+            self.assertEqual(collector.save_capture(capture, path), (True, None))
+
+            self.assertTrue(path.is_file())
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['captures'][0]['id'], capture['id'])
+            self.assertFalse((path.parent / 'jiuyou.sqlite3').exists())
+
     def test_legacy_second_week_label_is_deduplicated_as_first_week(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'
@@ -959,6 +1125,81 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual(saved['captures'][0]['status'], 'confirmed')
             self.assertTrue(all(row.get('finalRank') for row in saved['captures'][0]['groups'][0]['alliances']))
 
+    def test_duplicate_partial_group_appends_safe_row_and_settles_first_week(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            target_group = target['groups'][0]
+            target_group['alliances'] = target_group['alliances'][:11]
+            target_group['alliances'][0]['name'] = '审核时的旧名称'
+            target_group['alliances'][0]['leaderName'] = '审核时的旧盟主'
+            target_group['alliances'][0]['power'] = None
+            target_group['factions'] = [{
+                'label': '已审核阵营',
+                'unionIds': [target_group['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            incoming = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            incoming['groups'][0]['alliances'][0]['name'] = '采集时的新名称'
+            incoming['groups'][0]['alliances'][0]['leaderName'] = '采集时的新盟主'
+            incoming['groups'][0]['alliances'][0]['power'] = '补充战力'
+
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+            created, duplicate_id, summary = collector.save_capture(
+                incoming, path, detailed=True,
+            )
+
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, target['id'])
+            self.assertEqual(summary['scoreUpdateCount'], 12)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            saved_capture = saved['captures'][0]
+            saved_group = saved_capture['groups'][0]
+            self.assertEqual(len(saved_group['alliances']), 12)
+            self.assertEqual(
+                [row['score'] for row in saved_group['alliances']],
+                list(range(1, 13)),
+            )
+            self.assertEqual(
+                [row['weeklyPoints'] for row in saved_group['alliances']],
+                list(range(1, 13)),
+            )
+            self.assertEqual(
+                [row['finalRank'] for row in saved_group['alliances']],
+                list(range(12, 0, -1)),
+            )
+            self.assertEqual(saved_group['alliances'][0]['name'], '审核时的旧名称')
+            self.assertEqual(saved_group['alliances'][0]['leaderName'], '审核时的旧盟主')
+            self.assertEqual(saved_group['alliances'][0]['power'], '补充战力')
+            self.assertEqual(saved_group['factions'], target_group['factions'])
+            self.assertEqual(saved_capture['status'], 'confirmed')
+            self.assertEqual(saved_capture['publishedAt'], target['publishedAt'])
+
+    def test_conflicting_seed_keeps_old_row_and_blocks_settlement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            incoming = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            # The same union is now claiming another seat, which also creates
+            # an ambiguous incoming seed.  Neither row may be rewritten or
+            # used to turn the otherwise complete group into a settlement.
+            incoming['groups'][0]['alliances'][0]['seedRank'] = 2
+
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+            _, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertEqual(duplicate_id, target['id'])
+            self.assertEqual(summary['settledGroupCount'], 0)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual(len(rows), 12)
+            self.assertEqual(rows[0]['seedRank'], 1)
+            self.assertEqual(rows[0]['score'], 0)
+            self.assertEqual(rows[1]['seedRank'], 2)
+            self.assertEqual(rows[1]['score'], 0)
+            self.assertTrue(all('finalRank' not in row for row in rows))
+
     def test_targeted_settlement_updates_only_the_requested_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'
@@ -975,6 +1216,87 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             rows = saved['captures'][0]['groups'][0]['alliances']
             self.assertEqual([row['score'] for row in rows], list(range(1, 13)))
             self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+
+    def test_targeted_settlement_appends_missing_row_before_delta_settlement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            target['groups'][0]['alliances'] = target['groups'][0]['alliances'][:11]
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            self.assertTrue(summary['updated'])
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual(len(rows), 12)
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+
+    def test_complete_direct_ranks_settle_even_when_cumulative_scores_are_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            incoming = self._capture(week=2, result_week=1, scores=[0] * 12)
+            incoming['hasSettledScores'] = False
+            # The rank endpoint is authoritative even though no cumulative
+            # score is positive in this fixture.
+            direct_ranks = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+            for row, rank in zip(incoming['groups'][0]['alliances'], direct_ranks):
+                row['overallRank'] = rank
+
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target_rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual([row['score'] for row in target_rows], [0] * 12)
+            self.assertEqual([row['finalRank'] for row in target_rows], direct_ranks)
+            self.assertEqual(
+                [row['weeklyPoints'] for row in target_rows],
+                [13 - rank for rank in direct_ranks],
+            )
+
+    def test_final_direct_ranks_leave_weekly_points_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=4, result_week=0, scores=[0] * 12, status='confirmed')
+            target['half'] = 'final'
+            incoming = self._capture(week=4, result_week=0, scores=[0] * 12)
+            incoming['half'] = 'final'
+            incoming['hasSettledScores'] = False
+            for index, row in enumerate(incoming['groups'][0]['alliances'], 1):
+                row['overallRank'] = index
+
+            self.assertEqual(collector.save_capture(target, path), (True, None))
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target_rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual([row['finalRank'] for row in target_rows], list(range(1, 13)))
+            self.assertTrue(all(row['weeklyPoints'] is None for row in target_rows))
+
+    def test_new_final_capture_settles_from_a_complete_direct_rank_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            incoming = self._capture(week=4, result_week=0, scores=[0] * 12)
+            incoming['half'] = 'final'
+            incoming['hasSettledScores'] = False
+            for index, row in enumerate(incoming['groups'][0]['alliances'], 1):
+                row['overallRank'] = index
+
+            created, _duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertTrue(created)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual([row['finalRank'] for row in rows], list(range(1, 13)))
+            self.assertTrue(all(row['weeklyPoints'] is None for row in rows))
 
     def test_targeted_settlement_rejects_a_different_battlefield_scope(self):
         with tempfile.TemporaryDirectory() as tmp:

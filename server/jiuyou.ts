@@ -633,39 +633,82 @@ function importScoreSnapshot(capture: JiuyouCapture, completeGroupsOnly: boolean
   return result
 }
 
-function mergeImportedScores(existing: JiuyouCapture, incoming: JiuyouCapture): number {
-  const scores = importScoreSnapshot(incoming, false)
-  const powers = new Map<string, string>()
-  for (const group of incoming.groups) {
-    for (const row of group.alliances) {
-      if (typeof row.power === 'string' && /^\d+$/.test(row.power)) {
-        powers.set(`${groupIdentity(group)}:${row.unionId}`, row.power)
-      }
-    }
-  }
+interface ImportedGroupMergeResult {
+  scoreUpdateCount: number
+  /** Groups whose merged rows have an authoritative incoming 1-12 rank permutation. */
+  directRankGroupKeys: Set<string>
+  /** Groups containing an identity conflict are not eligible for settlement. */
+  blockedGroupKeys: Set<string>
+}
+
+function hasCompleteIncomingGroupRanks(
+  targetGroup: JiuyouGroupCapture,
+  incomingGroup: JiuyouGroupCapture | undefined,
+): boolean {
+  if (!incomingGroup || targetGroup.alliances.length !== 12 || incomingGroup.alliances.length !== 12) return false
+  const incomingByUnionId = new Map(incomingGroup.alliances.map((row) => [row.unionId, row]))
+  const ranks = targetGroup.alliances.map((row) => {
+    const incomingRow = incomingByUnionId.get(row.unionId)
+    return incomingRow && incomingRow.seedRank === row.seedRank ? incomingRow.overallRank : null
+  })
+  return ranks.length === 12
+    && ranks.every((rank) => rank != null && rank >= 1 && rank <= 12)
+    && new Set(ranks).size === 12
+}
+
+/**
+ * Merge a repeated import without replacing any reviewed data.  The game API
+ * can return a group in several pages, so a later package may contain rows
+ * which were absent from the first package.  A row is appended only when both
+ * its union id and seed rank are unused by the stored group.  A mismatch on
+ * either identity field is ambiguous and is deliberately ignored.
+ */
+function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): ImportedGroupMergeResult {
+  const incomingGroups = new Map(incoming.groups.map((group) => [groupIdentity(group), group]))
   const changedIds = new Set<string>()
+  const directRankGroupKeys = new Set<string>()
+  const blockedGroupKeys = new Set<string>()
   for (const group of existing.groups) {
-    for (const row of group.alliances) {
-      const incomingRow = scores.get(row.unionId)
-      const incomingPower = powers.get(`${groupIdentity(group)}:${row.unionId}`)
-      let scoreChanged = false
-      if (incomingRow) {
-        if (incomingRow.score != null && row.score !== incomingRow.score) {
-          row.score = incomingRow.score
-          scoreChanged = true
+    const incomingGroup = incomingGroups.get(groupIdentity(group))
+    if (!incomingGroup) continue
+    const existingByUnionId = new Map(group.alliances.map((row) => [row.unionId, row]))
+    const existingSeedRanks = new Set(group.alliances.map((row) => row.seedRank))
+    for (const incomingRow of incomingGroup.alliances) {
+      const row = existingByUnionId.get(incomingRow.unionId)
+      if (!row) {
+        // Never guess whether a changed id or seed rank is a replacement.
+        if (existingSeedRanks.has(incomingRow.seedRank)) {
+          blockedGroupKeys.add(groupIdentity(group))
+          continue
         }
-        if (incomingRow.overallRank != null && row.overallRank !== incomingRow.overallRank) {
-          row.overallRank = incomingRow.overallRank
-          scoreChanged = true
-        }
+        group.alliances.push({ ...incomingRow })
+        existingByUnionId.set(incomingRow.unionId, group.alliances[group.alliances.length - 1])
+        existingSeedRanks.add(incomingRow.seedRank)
+        continue
       }
-      if (row.power == null && incomingPower != null) row.power = incomingPower
+      if (row.seedRank !== incomingRow.seedRank) {
+        blockedGroupKeys.add(groupIdentity(group))
+        continue
+      }
+      let scoreChanged = false
+      if (incomingRow.score != null && row.score !== incomingRow.score) {
+        row.score = incomingRow.score
+        scoreChanged = true
+      }
+      if (incomingRow.overallRank != null && row.overallRank !== incomingRow.overallRank) {
+        row.overallRank = incomingRow.overallRank
+        scoreChanged = true
+      }
+      if (row.power == null && incomingRow.power != null) row.power = incomingRow.power
       if (scoreChanged) changedIds.add(row.unionId)
+    }
+    if (!blockedGroupKeys.has(groupIdentity(group)) && hasCompleteIncomingGroupRanks(group, incomingGroup)) {
+      directRankGroupKeys.add(groupIdentity(group))
     }
   }
   if (incoming.hasSettledScores) existing.hasSettledScores = true
   existing.resultWeekIndex = Math.max(existing.resultWeekIndex, incoming.resultWeekIndex)
-  return changedIds.size
+  return { scoreUpdateCount: changedIds.size, directRankGroupKeys, blockedGroupKeys }
 }
 
 function baselineScores(
@@ -793,6 +836,8 @@ function autoSettleImportedCapture(
   targetId?: string,
   baselineOverrides = new Map<string, number | null>(),
   allowIncomingDirectRankSettlement = false,
+  directRankGroupKeys = new Set<string>(),
+  blockedGroupKeys = new Set<string>(),
 ): { settledGroupCount: number; scoreUpdateCount: number } {
   const isFinal = incoming.half === 'final'
   if (!isFinal && (!incoming.hasSettledScores || incoming.resultWeekIndex < 1)) {
@@ -819,6 +864,7 @@ function autoSettleImportedCapture(
       ? new Map(target.groups.flatMap((group) => group.alliances.map((row) => [`${groupIdentity(group)}:${row.unionId}`, 0] as const)))
       : baselineOverrides
     for (const group of target.groups) {
+      if (blockedGroupKeys.has(groupIdentity(group))) continue
       const result = settleImportedGroup(
         captures,
         target,
@@ -829,8 +875,8 @@ function autoSettleImportedCapture(
           && target.half === 'final'
           && target.weekIndex === incoming.weekIndex)
         || (allowIncomingDirectRankSettlement
-          && target.id === incoming.id
-          && target.weekIndex === incoming.resultWeekIndex),
+          && target.weekIndex === incoming.resultWeekIndex
+          && (target.id === incoming.id || directRankGroupKeys.has(groupIdentity(group)))),
       )
       if (result.settled) settledGroupCount += 1
       scoreUpdateCount += result.scoreUpdateCount
@@ -935,8 +981,9 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
 
 /**
  * Validate a locally collected, credential-free package and merge it into the
- * server store. A repeated grouping can refresh only scores and settlement;
- * review, faction, and publication state are never replaced by the upload.
+ * server store. A repeated grouping can append only unambiguous missing rows,
+ * refresh scores, and settle authoritative results; review, faction, and
+ * publication state are never replaced by the upload.
  */
 export function importJiuyouLocalPackage(
   store: JiuyouCaptureStore,
@@ -947,6 +994,9 @@ export function importJiuyouLocalPackage(
   const incoming = normalizeJiuyouLocalImport(input, options.id)
   const incomingKeys = captureImportKeys(incoming)
   const matches = next.captures.filter((capture) => [...incomingKeys].some((key) => captureImportKeys(capture).has(key)))
+  if (matches.some((capture) => !sameJiuyouScope(capture, incoming))) {
+    throw new Error('导入分组与已有记录战区或半区不一致，未写入')
+  }
   if (matches.length > 1) throw new Error('导入分组与多份已有记录冲突，未写入')
   if (!matches.length) {
     next.captures.push(incoming)
@@ -966,8 +1016,16 @@ export function importJiuyouLocalPackage(
   for (const group of existing.groups) {
     for (const row of group.alliances) beforeScores.set(`${groupIdentity(group)}:${row.unionId}`, row.score)
   }
-  const mergedScores = mergeImportedScores(existing, incoming)
-  const settlement = autoSettleImportedCapture(next.captures, incoming, existing.id, beforeScores)
+  const merged = mergeImportedGroups(existing, incoming)
+  const settlement = autoSettleImportedCapture(
+    next.captures,
+    incoming,
+    existing.id,
+    beforeScores,
+    true,
+    merged.directRankGroupKeys,
+    merged.blockedGroupKeys,
+  )
   const status: JiuyouImportStatus = JSON.stringify(existing) !== JSON.stringify(before)
     ? 'updated'
     : 'duplicate'
@@ -975,7 +1033,7 @@ export function importJiuyouLocalPackage(
     store: next,
     capture: existing,
     status,
-    scoreUpdateCount: mergedScores + settlement.scoreUpdateCount,
+    scoreUpdateCount: merged.scoreUpdateCount + settlement.scoreUpdateCount,
     settledGroupCount: settlement.settledGroupCount,
   }
 }

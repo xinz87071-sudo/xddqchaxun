@@ -683,7 +683,7 @@ describe('miniapp project', () => {
     expect(instance.data.resultView).toBe('settled')
     expect((instance.data.visibleGroups as Array<{ alliances: Array<{ finalRank: number; settlementStatusText: string }> }>)[0]?.alliances[0]).toMatchObject({
       finalRank: 1,
-      settlementStatusText: '当前前 6',
+      settlementStatusText: '已读取结果',
     })
 
     instance.selectGroup({ detail: { value: 1 } })
@@ -695,7 +695,10 @@ describe('miniapp project', () => {
     instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
     expect(instance.data.resultView).toBe('settled')
     expect((instance.data.visibleGroups as Array<{ alliances: Array<{ name: string; finalRank?: number }> }>)[0].alliances)
-      .toMatchObject([{ name: '已知结果', finalRank: 1 }, { name: '未知结果' }])
+      .toMatchObject([
+        { name: '已知结果', finalRank: 1, settlementStatusText: '已读取结果' },
+        { name: '未知结果', settlementStatusText: '结果待补采' },
+      ])
 
     instance.changeView({ currentTarget: { dataset: { view: 'monthly' } } })
     expect(instance.data.monthlyRows).toHaveLength(1)

@@ -129,6 +129,15 @@ describe('JiuyouPage', () => {
     expect(source).toContain("capture.half === 'final'")
   })
 
+  it('uses explicit result-read status in settled rows instead of monthly ranking progress', () => {
+    const settledStatusCell = source.match(/<td data-label="当前状态">[\s\S]*?<\/td>\s*<\/tr>/)?.[0]
+    expect(settledStatusCell).toBeDefined()
+    expect(settledStatusCell).toContain('alliance.finalRank != null || alliance.weeklyPoints != null')
+    expect(settledStatusCell).toContain('已读取结果')
+    expect(settledStatusCell).toContain('结果待补采')
+    expect(settledStatusCell).not.toContain('排名累计中')
+  })
+
   it('renders a settled Jiuyou final as final rankings without weekly score fields', () => {
     expect(source).toContain("const isFinalSettlement = capture?.half === 'final' && resultView === 'settled'")
     expect(source).toContain("is-final-settlement")

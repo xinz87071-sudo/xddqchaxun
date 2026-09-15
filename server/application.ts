@@ -201,7 +201,11 @@ const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin',
 const LOCAL_JIUYOU_DATABASE = process.env.XDDQ_JIUYOU_DB || path.join(RUNTIME_ROOT, 'data', 'jiuyou.sqlite3')
 const LOCAL_JIUYOU_EXPORTS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'exports')
 const LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT = path.join(RUNTIME_ROOT, 'backups')
-const LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES = 64 * 1024
+// A full cross-zone Jiuyou package can legitimately contain far more than the
+// historical 60 KiB browser threshold. Keep the download limit bounded, but
+// make it consistent with the authenticated import route below.
+const LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES = 512 * 1024
+const JIUYOU_IMPORT_MAX_BODY_BYTES = 1_048_576
 const JIUYOU_CHAINED_NETWORK_PROFILE_ID = cleanText(process.env.XDDQ_JIUYOU_CHAINED_NETWORK_PROFILE_ID)
   || 'zhizhu-vpn-socks5'
 const JIUYOU_CHAINED_NETWORK_PROFILES_FILE = process.env.XDDQ_JIUYOU_CHAINED_NETWORK_PROFILES_JSON
@@ -420,8 +424,20 @@ function upstreamRouteAllowed(pathname: string, method: string | undefined) {
   return method === 'GET' && UPSTREAM_GET_ALLOWLIST.some((pattern) => pattern.test(pathname))
 }
 
-async function readRequestJson(req: IncomingMessage) {
-  return parseJsonBody(await readLimitedBody(req, SECURITY_CONFIG.maxBodyBytes))
+async function readRequestJson(req: IncomingMessage, maxBodyBytes = SECURITY_CONFIG.maxBodyBytes) {
+  return parseJsonBody(await readLimitedBody(req, maxBodyBytes))
+}
+
+function jiuyouCollectorEnvironment(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PYTHONIOENCODING: 'utf-8',
+    XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+    // SQLite is authoritative for the web application. Explicitly pass its
+    // path so a Python capture/settlement cannot write only the retired JSON
+    // mirror.
+    XDDQ_JIUYOU_DB: LOCAL_JIUYOU_DATABASE,
+  }
 }
 
 function isLocalJiuyouExportRequest(req: IncomingMessage) {
@@ -2106,11 +2122,7 @@ async function startJiuyouCaptureJob(accountId: string) {
     detached: false,
     stdio: 'ignore',
     windowsHide: true,
-    env: {
-      ...process.env,
-      PYTHONIOENCODING: 'utf-8',
-      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
-    },
+    env: jiuyouCollectorEnvironment(),
   })
   activeJiuyouJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
@@ -2170,11 +2182,7 @@ async function startJiuyouLocalExportJob(accountId: string, collectionMode: 'dir
     detached: false,
     stdio: 'ignore',
     windowsHide: true,
-    env: {
-      ...process.env,
-      PYTHONIOENCODING: 'utf-8',
-      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
-    },
+    env: jiuyouCollectorEnvironment(),
   })
   activeJiuyouJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
@@ -2393,11 +2401,7 @@ async function startJiuyouSettlementJob(captureId: string, accountId: string) {
     detached: false,
     stdio: 'ignore',
     windowsHide: true,
-    env: {
-      ...process.env,
-      PYTHONIOENCODING: 'utf-8',
-      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
-    },
+    env: jiuyouCollectorEnvironment(),
   })
   activeJiuyouJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
@@ -4086,7 +4090,7 @@ function localDataMiddleware(): HttpMiddleware {
             try {
               const result = importJiuyouLocalPackage(
                 await loadJiuyouCaptureStore(),
-                await readRequestJson(req),
+                await readRequestJson(req, JIUYOU_IMPORT_MAX_BODY_BYTES),
                 { id: randomUUID() },
               )
               if (result.status !== 'duplicate') {
