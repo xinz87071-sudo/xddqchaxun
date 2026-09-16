@@ -18,6 +18,20 @@ from account_pool_lock import pool_lock
 CHINA = timezone(timedelta(hours=8))
 DEFAULT_POOL = pathlib.Path('D:/桌面/问鼎台5199/runtime/secrets/cross_accounts.private.csv')
 
+# These failures are emitted while obtaining a proxy, before an account has
+# reached the game login flow.  Continuing the batch after one of them would
+# send the same unavailable provider request once per account.  Keep the
+# values explicit and map them to one generic, non-sensitive run reason below;
+# never put provider URLs, response bodies, or credentials in the persisted
+# state.
+PROXY_PROVIDER_STOP_CODES = frozenset({
+    'proxy_order_invalid',
+    'proxy_api_whitelist',
+    'proxy_provider_rate_limited',
+    'proxy_provider_rejected',
+})
+PROXY_PROVIDER_STOP_REASON = 'proxy_provider_unavailable'
+
 
 class WorkerInterpreterConfigError(ValueError):
     """Raised when an explicit worker Python interpreter is unusable.
@@ -174,6 +188,21 @@ def _classified(saved):
             and 1 <= saved['zone'] <= 99)
 
 
+def proxy_provider_stop_reason(result):
+    """Return a safe batch-stop reason for provider-level proxy failures.
+
+    A provider failure is deliberately different from account risk control:
+    the former makes every remaining account use the same broken dependency,
+    while the latter should still be recorded and (when requested) allow the
+    rest of the batch to run.  Only the worker's structured stage/code pair
+    can trigger this guard, and the returned reason is a fixed safe label.
+    """
+    if (result.get('stage') == 'proxy_extract'
+            and result.get('failureCode') in PROXY_PROVIDER_STOP_CODES):
+        return PROXY_PROVIDER_STOP_REASON
+    return None
+
+
 def plan_auto(accounts, state, selection=None, retry_failed=False):
     """Choose exactly one phase for a manual one-shot launcher.
 
@@ -238,6 +267,7 @@ def execute_jobs(mode, jobs, state, state_path, output_root, worker, interval=10
     run = {'id': run_id, 'mode': mode, 'startedAt': started_at.isoformat(timespec='seconds'),
            'outputDirectory': str(run_folder), 'ok': True, 'completed': False,
            'failedCount': 0, 'results': []}
+    stopped_reason = None
     for index, job in enumerate(jobs):
         key = job['accountId'] if mode == 'discover' else job['scopeKey']
         bucket = state['accounts'] if mode == 'discover' else state['collections']
@@ -279,14 +309,23 @@ def execute_jobs(mode, jobs, state, state_path, output_root, worker, interval=10
         run['ok'] = run['ok'] and saved['status'] == 'success'
         if saved['status'] != 'success':
             run['failedCount'] += 1
+        stop_reason = proxy_provider_stop_reason(saved)
+        if stop_reason:
+            stopped_reason = stop_reason
+            run['stoppedReason'] = stop_reason
         state['lastRun'] = run
         atomic_json(state_path, state)
+        if stop_reason:
+            # Do not treat this as a permanent halt.  The explicit state above
+            # is enough for a later run to retry after the provider is fixed;
+            # stopping here only prevents redundant calls in this batch.
+            break
         if not run['ok'] and not continue_on_error:
             break
         if index + 1 < len(jobs):
             time.sleep(interval)
     run['finishedAt'] = stamp()
-    run['completed'] = len(run['results']) == len(jobs)
+    run['completed'] = stopped_reason is None and len(run['results']) == len(jobs)
     state['lastRun'] = run
     atomic_json(state_path, state)
     atomic_json(run_folder / 'job.json', run)
@@ -481,7 +520,13 @@ def main(argv=None):
                                       args.interval, continue_on_error=continue_on_error)
                 print(json.dumps(result, ensure_ascii=False))
                 if not result['ok']:
-                    state['halted'] = not continue_on_error
+                    # A provider-level proxy stop is a transient dependency
+                    # guard, not an account/manual-review halt.  Leave the
+                    # month eligible for an explicit retry after the provider
+                    # is repaired; normal non-continuable failures retain the
+                    # existing halt behavior.
+                    state['halted'] = (False if result.get('stoppedReason') == PROXY_PROVIDER_STOP_REASON
+                                       else not continue_on_error)
                     atomic_json(state_path, state)
                     return 1
             return 0

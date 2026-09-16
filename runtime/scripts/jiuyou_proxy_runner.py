@@ -22,6 +22,27 @@ import network_transport
 DEFAULT_API_URL_FILE = pathlib.Path('D:/桌面/问鼎台5199/runtime/secrets/jiuyou_proxy_api.url')
 
 
+class ProxyProviderError(RuntimeError):
+    """A provider rejection represented only by a stable, safe category."""
+
+    def __init__(self, failure_code: str):
+        self.failure_code = failure_code
+        # Never include the provider response, request URL, endpoint, or
+        # account context in the exception text.  ``main`` serializes only
+        # stable metadata from this exception on the failure path.
+        super().__init__('Proxy provider rejected the extraction request')
+
+
+def provider_failure_code(provider_code: object) -> str:
+    """Map KDL response codes to credential-free, stable failure categories."""
+    return {
+        -131: 'proxy_order_invalid',
+        -102: 'proxy_order_invalid',
+        -108: 'proxy_api_whitelist',
+        -120: 'proxy_provider_rate_limited',
+    }.get(provider_code, 'proxy_provider_rejected')
+
+
 def validate_provider_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     query = urllib.parse.parse_qs(parsed.query)
@@ -59,7 +80,7 @@ def load_provider_url(api_url_env: str = 'WENDINGTAI_KDL_API_URL', api_url_file:
 
 def parse_proxy_response(response: dict) -> tuple[str, int]:
     if response.get('code') != 0:
-        raise RuntimeError('Proxy extraction rejected')
+        raise ProxyProviderError(provider_failure_code(response.get('code')))
     rows = response.get('data', {}).get('proxy_list', [])
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], str):
         raise RuntimeError('Expected exactly one proxy endpoint')
@@ -187,8 +208,12 @@ def main(argv=None) -> int:
                           'databaseImport': database_import}, ensure_ascii=False))
         return 0
     except Exception as error:
+        if stage == 'proxy_extract' and isinstance(error, ProxyProviderError):
+            failure_code = error.failure_code
+        else:
+            failure_code = collector.safe_failure_details(error)['code']
         print(json.dumps({'ok': False, 'stage': stage, 'errorType': type(error).__name__,
-                          'failureCode': collector.safe_failure_details(error)['code'],
+                          'failureCode': failure_code,
                           'retryAttempted': False, 'directFallback': False}))
         return 1
 

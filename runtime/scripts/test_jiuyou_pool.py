@@ -125,6 +125,80 @@ class PoolTests(unittest.TestCase):
         self.assertRegex(result['outputDirectory'], r'\\\d{8}_\d{6}_\d{3}(?:_\d{2})?$')
         self.assertTrue(pathlib.Path(result['outputDirectory']).is_dir())
 
+    def test_proxy_provider_failure_stops_continue_on_error_batch_safely(self):
+        state = pool.empty_state('2026-09')
+        state_path = self.root / 'proxy-stop-state.json'
+        jobs = pool.plan_discovery(pool.load_accounts(self.csv), state)
+        calls = []
+
+        def worker(job, output):
+            calls.append(job['accountId'])
+            return {
+                'ok': False,
+                'stage': 'proxy_extract',
+                'failureCode': 'proxy_order_invalid',
+                # A worker must not be able to smuggle provider response data
+                # into the persisted job record.
+                'providerUrl': 'https://secret.example.invalid/order?token=redact-me',
+            }
+
+        result = pool.execute_jobs('discover', jobs, state, state_path, self.root / 'proxy-stop-out', worker, 0,
+                                   continue_on_error=True)
+        self.assertEqual(calls, ['a0'])
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['completed'])
+        self.assertEqual(result['stoppedReason'], 'proxy_provider_unavailable')
+        self.assertEqual(result['failedCount'], 1)
+        self.assertEqual(set(state['accounts']), {'a0'})
+        self.assertEqual(state['accounts']['a0']['stage'], 'proxy_extract')
+        self.assertEqual(state['accounts']['a0']['failureCode'], 'proxy_order_invalid')
+        self.assertEqual(state['lastRun']['stoppedReason'], 'proxy_provider_unavailable')
+
+        job_path = pathlib.Path(result['outputDirectory']) / 'job.json'
+        persisted = job_path.read_text(encoding='utf-8')
+        self.assertNotIn('secret.example.invalid', persisted)
+        self.assertNotIn('redact-me', persisted)
+        self.assertNotIn('providerUrl', persisted)
+
+    def test_only_provider_proxy_codes_trigger_batch_stop(self):
+        for code in ('proxy_order_invalid', 'proxy_api_whitelist',
+                     'proxy_provider_rate_limited', 'proxy_provider_rejected'):
+            self.assertEqual(pool.proxy_provider_stop_reason({
+                'stage': 'proxy_extract', 'failureCode': code,
+            }), 'proxy_provider_unavailable')
+        self.assertIsNone(pool.proxy_provider_stop_reason({
+            'stage': 'proxy_extract', 'failureCode': 'server_verification',
+        }))
+        self.assertIsNone(pool.proxy_provider_stop_reason({
+            'stage': 'proxy_https', 'failureCode': 'proxy_order_invalid',
+        }))
+
+    def test_provider_proxy_stop_does_not_set_permanent_halt(self):
+        state_dir = self.root / 'provider-stop-main-state'
+
+        def child(command, **kwargs):
+            self.assertIn('--login-json', command)
+            from types import SimpleNamespace
+            return SimpleNamespace(returncode=1, stdout=json.dumps({
+                'ok': False,
+                'stage': 'proxy_extract',
+                'failureCode': 'proxy_provider_rejected',
+            }))
+
+        with patch.dict(pool.os.environ, {}, clear=True):
+            with patch.object(pool.subprocess, 'run', side_effect=child):
+                with patch('builtins.print'):
+                    self.assertEqual(pool.main([
+                        'discover', '--pool', str(self.csv), '--state-dir', str(state_dir),
+                        '--execute', '--limit', '3', '--interval', '0',
+                    ]), 1)
+        state_path = state_dir / f"{datetime.now(pool.CHINA):%Y-%m}.json"
+        saved = json.loads(state_path.read_text(encoding='utf-8'))
+        self.assertFalse(saved.get('halted', False))
+        self.assertEqual(saved['lastRun']['stoppedReason'], 'proxy_provider_unavailable')
+        self.assertFalse(saved['lastRun']['completed'])
+        self.assertEqual(set(saved['accounts']), {'a0'})
+
     def test_collect_result_keeps_only_safe_database_merge_summary(self):
         state = pool.empty_state('2026-09')
         state['accounts']['a0'] = {'status': 'success', 'zone': 1, 'half': 'upper'}
