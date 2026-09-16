@@ -19,6 +19,47 @@ CHINA = timezone(timedelta(hours=8))
 DEFAULT_POOL = pathlib.Path('D:/桌面/问鼎台5199/runtime/secrets/cross_accounts.private.csv')
 
 
+class WorkerInterpreterConfigError(ValueError):
+    """Raised when an explicit worker Python interpreter is unusable.
+
+    The exception deliberately contains no path or environment value.  Its
+    message may be surfaced by a caller, so configuration diagnostics must not
+    disclose filesystem layout or other process configuration.
+    """
+
+    code = 'invalid_worker_interpreter'
+
+    def __init__(self):
+        super().__init__('invalid worker interpreter configuration')
+
+
+def resolve_worker_python(environment=None):
+    """Resolve the interpreter used to launch the Jiuyou worker.
+
+    Production may invoke this coordinator with a system Python while the
+    worker dependencies are installed in a dedicated virtual environment.
+    An explicit ``XDDQ_PYTHON`` therefore takes precedence, but it must be an
+    absolute executable file.  If the variable is absent, retain the historic
+    ``sys.executable`` behavior for local and test runners.
+    """
+
+    environment = os.environ if environment is None else environment
+    configured = environment.get('XDDQ_PYTHON')
+    if configured is None:
+        return sys.executable
+    value = str(configured).strip()
+    if not value:
+        raise WorkerInterpreterConfigError()
+    try:
+        candidate = pathlib.Path(value)
+        valid = candidate.is_absolute() and candidate.is_file() and os.access(str(candidate), os.X_OK)
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        raise WorkerInterpreterConfigError()
+    return str(candidate)
+
+
 def stamp():
     return datetime.now(CHINA).isoformat(timespec='seconds')
 
@@ -376,6 +417,10 @@ def main(argv=None):
                 return 0
             if args.action == 'plan':
                 raise ValueError('Plan is read-only')
+            # Resolve and validate the worker interpreter before mutating the
+            # schedule or starting the first subprocess.  An invalid explicit
+            # setting must never be misreported as a worker JSON parse error.
+            worker_python = resolve_worker_python() if any(plans.values()) else None
             for action, jobs in plans.items():
                 if mode == 'tick' and action == 'collect':
                     jobs = plan_collection(usable, state, config.get('primaryAccounts'))
@@ -390,7 +435,7 @@ def main(argv=None):
                         state['schedule'].setdefault('collectionAttempts', []).append(now.strftime('%Y-%m-%d'))
                     atomic_json(state_path, state)
                 def worker(job, output):
-                    command = [sys.executable, str(pathlib.Path(__file__).with_name('jiuyou_proxy_runner.py')),
+                    command = [worker_python, str(pathlib.Path(__file__).with_name('jiuyou_proxy_runner.py')),
                                '--mode', action, '--output', str(output)]
                     if refresh_login:
                         if not job['hasCredentials']:
@@ -427,6 +472,10 @@ def main(argv=None):
                     atomic_json(state_path, state)
                     return 1
             return 0
+    except WorkerInterpreterConfigError as error:
+        print(json.dumps({'ok': False, 'errorType': 'configuration_error',
+                          'failureCode': error.code, 'reason': 'configuration_error'}))
+        return 1
     except Exception as error:
         print(json.dumps({'ok': False, 'errorType': type(error).__name__, 'reason': 'configuration_or_pool_busy'}))
         return 1

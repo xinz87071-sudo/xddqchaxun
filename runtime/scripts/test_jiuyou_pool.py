@@ -40,6 +40,25 @@ class PoolTests(unittest.TestCase):
         self.assertNotIn('private-value', serialized)
         self.assertEqual(len(accounts), 3)
 
+    def test_worker_interpreter_defaults_to_current_python_when_unset(self):
+        with patch.dict(pool.os.environ, {}, clear=True):
+            self.assertEqual(pool.resolve_worker_python(), pool.sys.executable)
+
+    def test_worker_interpreter_prefers_explicit_executable(self):
+        interpreter = self.root / 'worker-python'
+        interpreter.write_text('', encoding='utf-8')
+        interpreter.chmod(0o755)
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter)}, clear=True):
+            self.assertEqual(pool.resolve_worker_python(), str(interpreter))
+
+    def test_worker_interpreter_rejects_invalid_explicit_path_without_disclosing_it(self):
+        invalid = self.root / 'not-a-python'
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(invalid)}, clear=True):
+            with self.assertRaises(pool.WorkerInterpreterConfigError) as raised:
+                pool.resolve_worker_python()
+        self.assertEqual(raised.exception.code, 'invalid_worker_interpreter')
+        self.assertNotIn(str(invalid), str(raised.exception))
+
     def test_duplicate_id_is_rejected(self):
         with self.csv.open('a') as f:
             f.write('a0,x,y,valid,secrets/l0.json\n')
@@ -199,6 +218,9 @@ class PoolTests(unittest.TestCase):
 
     def test_auto_execute_refreshes_one_account_over_one_proxy_task(self):
         state_dir = self.root / 'auto-state'
+        interpreter = self.root / 'worker-python'
+        interpreter.write_text('', encoding='utf-8')
+        interpreter.chmod(0o755)
         calls = []
 
         def child(command, **kwargs):
@@ -214,12 +236,29 @@ class PoolTests(unittest.TestCase):
             from types import SimpleNamespace
             return SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'scope': scope}))
 
-        with patch.object(pool.subprocess, 'run', side_effect=child):
-            self.assertEqual(pool.main(['auto', '--pool', str(self.csv), '--state-dir', str(state_dir),
-                                        '--limit', '1', '--execute', '--interval', '0']), 0)
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter)}, clear=False):
+            with patch.object(pool.subprocess, 'run', side_effect=child):
+                self.assertEqual(pool.main(['auto', '--pool', str(self.csv), '--state-dir', str(state_dir),
+                                            '--limit', '1', '--execute', '--interval', '0']), 0)
         self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], str(interpreter))
         state = json.loads((state_dir / f"{datetime.now(pool.CHINA):%Y-%m}.json").read_text(encoding='utf-8'))
         self.assertEqual(state['accounts']['a0']['status'], 'success')
+
+    def test_invalid_worker_interpreter_fails_before_spawning_or_schedule_mutation(self):
+        state_dir = self.root / 'invalid-worker-state'
+        invalid = self.root / 'missing-python'
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(invalid)}, clear=False):
+            with patch.object(pool.subprocess, 'run') as spawn, patch('builtins.print') as output:
+                code = pool.main(['discover', '--pool', str(self.csv), '--state-dir', str(state_dir),
+                                  '--execute', '--limit', '1', '--interval', '0'])
+        self.assertEqual(code, 1)
+        spawn.assert_not_called()
+        payload = json.loads(output.call_args.args[0])
+        self.assertEqual(payload, {'ok': False, 'errorType': 'configuration_error',
+                                   'failureCode': 'invalid_worker_interpreter',
+                                   'reason': 'configuration_error'})
+        self.assertFalse((state_dir / f"{datetime.now(pool.CHINA):%Y-%m}.json").exists())
 
     def test_auto_retries_previous_failures_and_continues_the_batch(self):
         state_dir = self.root / 'auto-continue-state'
