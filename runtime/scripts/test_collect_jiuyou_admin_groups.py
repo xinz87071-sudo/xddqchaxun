@@ -117,6 +117,90 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         }
 
     @staticmethod
+    def _live_group_response(row_count, *, union_start=3100010001):
+        return {
+            'ret': 0,
+            'groupInfo': [
+                {
+                    'unionId': union_start + index,
+                    'unionName': f'采集测试盟{index + 1}',
+                    'masterName': f'采集测试盟主{index + 1}',
+                    'rank': index + 1,
+                }
+                for index in range(row_count)
+            ],
+        }
+
+    def _collect_live_with_group_responses(
+        self,
+        responses,
+        *,
+        game_type=2,
+        group_id=100001,
+        retry_sleep=0,
+    ):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+        original_rank_list = collector.holy.request_rank_list
+        original_member_list = collector.holy.request_member_list
+        group_calls = []
+
+        async def fake_reconnect(_args):
+            return FakeWs(), 99, []
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'gameType': game_type,
+                'group': group_id,
+                'gameTypeGroupDataArray': [
+                    {'gameType': game_type, 'groupIdArray': [group_id]},
+                ],
+            }
+
+        async def fake_group(_ws, _player_id, requested_game_type, requested_group_id, _timeout, _raw_frames):
+            group_calls.append((requested_game_type, requested_group_id))
+            response = responses[min(len(group_calls) - 1, len(responses) - 1)]
+            return {
+                **response,
+                'groupInfo': list(response.get('groupInfo') or []),
+            }
+
+        async def fake_rank_list(*_args):
+            return {'ret': 0, 'unionRankDataArray': []}
+
+        async def fake_member_list(*_args):
+            return {'ret': 0, 'joinMemberList': []}
+
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = fake_group
+        collector.holy.request_rank_list = fake_rank_list
+        collector.holy.request_member_list = fake_member_list
+        try:
+            capture = asyncio.run(collector.collect_live(
+                SimpleNamespace(
+                    account_id='fixture-account-id',
+                    timeout=0.1,
+                    sleep=0,
+                    retry_sleep=retry_sleep,
+                ),
+                lambda _progress, _message: None,
+            ))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+            collector.holy.request_rank_list = original_rank_list
+            collector.holy.request_member_list = original_member_list
+        return capture, group_calls
+
+    @staticmethod
     def _seed_sqlite_capture(path, capture):
         """Seed the same minimal row shape written by server/jiuyouDatabase.ts."""
         conn = sqlite3.connect(path)
@@ -475,9 +559,91 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertIsNone(capture['groups'][0]['alliances'][0]['score'])
         self.assertEqual(
             {warning['phase'] for warning in capture['collectionWarnings']},
-            {'rank_snapshot', 'member_power'},
+            {'group_info', 'rank_snapshot', 'member_power'},
         )
         self.assertEqual(collector.capture_collection_summary(capture)['missingPowerCount'], 1)
+
+    def test_collect_live_retries_a_short_expected_group_and_uses_more_rows(self):
+        capture, group_calls = self._collect_live_with_group_responses([
+            self._live_group_response(10),
+            self._live_group_response(12),
+        ])
+
+        self.assertEqual(len(group_calls), 2)
+        self.assertEqual(len(capture['groups'][0]['alliances']), 12)
+        self.assertNotIn('collectionWarnings', capture)
+
+    def test_collect_live_keeps_a_short_group_and_records_safe_warning(self):
+        capture, group_calls = self._collect_live_with_group_responses([
+            self._live_group_response(10),
+            self._live_group_response(9),
+        ])
+
+        self.assertEqual(len(group_calls), 2)
+        self.assertEqual(len(capture['groups'][0]['alliances']), 10)
+        warnings = capture['collectionWarnings']
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0], {
+            'phase': 'group_info',
+            'code': 'group_incomplete',
+            'rowCount': 10,
+            'retryAttempted': True,
+            'hasSeedRank1': True,
+            'hasSeedRank2': True,
+        })
+        serialized = json.dumps(warnings, ensure_ascii=False)
+        self.assertNotIn('groupId', serialized)
+        self.assertNotIn('unionId', serialized)
+        self.assertNotIn('fixture-account-id', serialized)
+
+    def test_collect_live_does_not_retry_a_complete_expected_group(self):
+        capture, group_calls = self._collect_live_with_group_responses([
+            self._live_group_response(12),
+        ])
+
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(len(capture['groups'][0]['alliances']), 12)
+        self.assertNotIn('collectionWarnings', capture)
+
+    def test_collect_live_does_not_retry_a_non_expected_activity_group(self):
+        capture, group_calls = self._collect_live_with_group_responses([
+            self._live_group_response(10),
+            self._live_group_response(12),
+        ], game_type=3)
+
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(len(capture['groups'][0]['alliances']), 10)
+        self.assertNotIn('collectionWarnings', capture)
+
+    def test_retry_delay_defaults_for_the_real_holy_parser_and_keeps_explicit_zero(self):
+        holy_args = collector.build_holy_args(account_id='fixture-account-id')
+
+        self.assertFalse(hasattr(holy_args, 'retry_sleep'))
+        self.assertEqual(collector.retry_delay_seconds(holy_args), 0.25)
+        self.assertEqual(
+            collector.retry_delay_seconds(SimpleNamespace(retry_sleep=0)),
+            0,
+        )
+        self.assertEqual(
+            collector.retry_delay_seconds(SimpleNamespace(retry_sleep='invalid')),
+            0.25,
+        )
+
+    def test_short_group_retry_uses_the_shared_retry_delay(self):
+        sleep_calls = []
+
+        async def fake_sleep(delay):
+            sleep_calls.append(delay)
+
+        with mock.patch.object(collector.asyncio, 'sleep', side_effect=fake_sleep):
+            capture, group_calls = self._collect_live_with_group_responses([
+                self._live_group_response(10),
+                self._live_group_response(12),
+            ], retry_sleep=0.25)
+
+        self.assertEqual(len(group_calls), 2)
+        self.assertEqual(len(capture['groups'][0]['alliances']), 12)
+        self.assertIn(0.25, sleep_calls)
 
     def test_collect_live_still_fails_when_group_request_fails(self):
         class FakeWs:
@@ -897,6 +1063,123 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             target = next(item for item in saved['captures'] if item['id'] == 'week-2-baseline')
             self.assertEqual([row['weeklyPoints'] for row in target['groups'][0]['alliances']], list(range(1, 13)))
             self.assertEqual([row['score'] for row in target['groups'][0]['alliances']], [(index + 1) * 2 for index in range(12)])
+
+    def test_second_week_post_match_uses_previous_week_baseline_without_same_week_capture(self):
+        """A first W2 result must settle its own capture from W1 totals."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous_scores = [100 + index for index in range(12)]
+            weekly_points = list(range(1, 13))
+            previous = self._capture(
+                week=1,
+                result_week=1,
+                scores=previous_scores,
+                status='confirmed',
+            )
+            post_match_scores = [
+                previous_score + points
+                for previous_score, points in zip(previous_scores, weekly_points)
+            ]
+            incoming = self._capture(
+                week=2,
+                result_week=2,
+                scores=post_match_scores,
+            )
+
+            self.assertEqual(collector.save_capture(previous, path), (True, None))
+            created, duplicate_id, summary = collector.save_capture(
+                incoming,
+                path,
+                detailed=True,
+            )
+
+            self.assertTrue(created)
+            self.assertIsNone(duplicate_id)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
+            rows = target['groups'][0]['alliances']
+            self.assertEqual([row['weeklyPoints'] for row in rows], weekly_points)
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+            self.assertEqual([row['score'] for row in rows], post_match_scores)
+            self.assertNotIn('finalRank', saved['captures'][0]['groups'][0]['alliances'][0])
+
+    def test_second_week_missing_or_non_permutation_does_not_settle(self):
+        """Missing rows and invalid deltas must remain reviewable, not guessed."""
+        previous_scores = [100 + index for index in range(12)]
+        invalid_score_sets = []
+        missing_scores = [
+            previous_score + index + 1
+            for index, previous_score in enumerate(previous_scores)
+        ]
+        missing_scores[5] = None
+        invalid_score_sets.append(missing_scores)
+        invalid_score_sets.append([previous_score + 1 for previous_score in previous_scores])
+
+        for scores in invalid_score_sets:
+            with self.subTest(scores=scores):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = pathlib.Path(tmp) / 'captures.json'
+                    previous = self._capture(
+                        week=1,
+                        result_week=1,
+                        scores=previous_scores,
+                        status='confirmed',
+                    )
+                    incoming = self._capture(
+                        week=2,
+                        result_week=2,
+                        scores=scores,
+                    )
+                    collector.save_capture(previous, path)
+                    _, _, summary = collector.save_capture(incoming, path, detailed=True)
+
+                    self.assertEqual(summary['settledGroupCount'], 0)
+                    saved = json.loads(path.read_text(encoding='utf-8'))
+                    target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
+                    self.assertTrue(all('finalRank' not in row for row in target['groups'][0]['alliances']))
+
+    def test_second_week_prefers_a_valid_same_week_pre_match_baseline(self):
+        """A precise W2 pre-match capture wins over the older W1 snapshot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous_scores = [100 + index for index in range(12)]
+            pre_match_scores = [previous_score + 5 for previous_score in previous_scores]
+            weekly_points = list(range(1, 13))
+            pre_match = self._capture(
+                week=2,
+                result_week=1,
+                scores=pre_match_scores,
+                status='confirmed',
+            )
+            incoming = self._capture(
+                week=3,
+                result_week=2,
+                scores=[
+                    baseline + points
+                    for baseline, points in zip(pre_match_scores, weekly_points)
+                ],
+            )
+
+            collector.save_capture(
+                self._capture(
+                    week=1,
+                    result_week=1,
+                    scores=previous_scores,
+                    status='confirmed',
+                ),
+                path,
+            )
+            collector.save_capture(pre_match, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == pre_match['id'])
+            self.assertEqual(
+                [row['weeklyPoints'] for row in target['groups'][0]['alliances']],
+                weekly_points,
+            )
 
     def test_duplicate_pre_match_capture_keeps_file_byte_for_byte(self):
         with tempfile.TemporaryDirectory() as tmp:

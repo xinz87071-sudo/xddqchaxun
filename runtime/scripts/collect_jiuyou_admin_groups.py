@@ -10,6 +10,7 @@ import copy
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 import pathlib
 import sqlite3
@@ -746,20 +747,31 @@ def _snapshot_baseline_scores(
 ) -> dict[str, int]:
     """Find pre-match cumulative scores for a target group.
 
-    The target week's own score is preferred.  Missing rows fall back to the
-    newest earlier capture in the same event month/zone/half, first for the
-    same group identity and then for any group containing the union id.
+    A same-week pre-match target remains the most accurate baseline.  A
+    post-match capture for week 2 or later must not use its own cumulative
+    score as the baseline: that would make every delta zero.  In that case,
+    use the newest valid earlier-week capture in the same event
+    month/zone/half, first for the same group identity and then for any group
+    containing the union id.
     """
     identity = _group_identity(target_group)
     result: dict[str, int] = {}
     target_rows = _rows_by_union(target_group)
-    for union_id, row in target_rows.items():
-        if overrides and (identity, union_id) in overrides:
-            score = overrides[(identity, union_id)]
-        else:
-            score = _row_score(row)
-        if score is not None:
-            result[union_id] = score
+    target_result_week = optional_int(target.get('resultWeekIndex')) or 0
+    # ``resultWeekIndex >= 2`` identifies a post-match snapshot after the
+    # first week.  Its rows contain the current cumulative totals, never the
+    # pre-match baseline.  A duplicate same-week capture keeps the original
+    # pre-match ``resultWeekIndex`` (normally 1), so it still follows the
+    # precise target-row path below.
+    use_target_rows = target.get('half') == 'final' or target_result_week < 2
+    if use_target_rows:
+        for union_id, row in target_rows.items():
+            if overrides and (identity, union_id) in overrides:
+                score = overrides[(identity, union_id)]
+            else:
+                score = _row_score(row)
+            if score is not None:
+                result[union_id] = score
 
     target_week = optional_int(target.get('weekIndex'))
     candidates = [
@@ -768,6 +780,17 @@ def _snapshot_baseline_scores(
         and _same_scope(capture, target)
         and (target_week is None or (optional_int(capture.get('weekIndex')) or 0) < target_week)
     ]
+    if target_result_week >= 2:
+        # Only an earlier result week can be a weekly baseline.  Keep legacy
+        # captures whose resultWeekIndex is absent, but never use another
+        # post-match snapshot from the same result week.
+        candidates = [
+            capture for capture in candidates
+            if (
+                optional_int(capture.get('resultWeekIndex')) is None
+                or (optional_int(capture.get('resultWeekIndex')) or 0) < target_result_week
+            )
+        ]
     candidates.sort(key=lambda capture: (
         optional_int(capture.get('weekIndex')) or 0,
         str(capture.get('createdAt') or ''),
@@ -1148,6 +1171,19 @@ def _auto_settle(
             if optional_int(capture.get('resultWeekIndex')) == target_week
             and (optional_int(capture.get('weekIndex')) or 0) <= (optional_int(incoming.get('weekIndex')) or 0)
         ]
+    # If no same-week pre-match capture exists, the first post-match snapshot
+    # for week 2+ is itself the only target available to receive settlement.
+    # Its baseline is resolved from the previous valid week by
+    # ``_snapshot_baseline_scores``.  Keep an existing same-week target ahead
+    # of this fallback so a precise pre-match snapshot is never replaced by a
+    # less accurate cumulative comparison.
+    if (
+        not candidates
+        and target_id is None
+        and not is_final
+        and result_week >= 2
+    ):
+        candidates = [incoming]
     candidates.sort(key=lambda capture: (
         optional_int(capture.get('weekIndex')) or 0,
         str(capture.get('createdAt') or ''),
@@ -1541,9 +1577,90 @@ def local_export_path(export_path: pathlib.Path, capture: dict[str, Any]) -> pat
     return export_path.with_name(f'{public_path.stem}-{export_path.stem}{public_path.suffix}')
 
 
+def _valid_group_info_rows(response: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return unique, identifiable rows from one 209502 response.
+
+    A short response is useful evidence, but rows with no usable union id or
+    within-group seed rank cannot safely improve it.  Counting only these
+    public identity fields keeps the retry decision conservative without
+    retaining or printing any response details.
+    """
+    raw_rows = response.get('groupInfo')
+    if not isinstance(raw_rows, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    seen_union_ids: set[int] = set()
+    seen_seed_ranks: set[int] = set()
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        union_id = clean_int(row.get('unionId'))
+        seed_rank = optional_int(row.get('rank', row.get('seedRank')))
+        if (
+            union_id <= 0
+            or seed_rank is None
+            or not 1 <= seed_rank <= 12
+            or union_id in seen_union_ids
+            or seed_rank in seen_seed_ranks
+        ):
+            continue
+        seen_union_ids.add(union_id)
+        seen_seed_ranks.add(seed_rank)
+        rows.append(row)
+    return rows
+
+
+def _is_retryable_group_response(game_type: int, response: dict[str, Any]) -> bool:
+    """Whether a 209502 response belongs to a normal 12-alliance group."""
+    # gameType 3/4 are the final activity brackets.  Their rows must not be
+    # treated as normal weekly 12-alliance groups for this retry.
+    return game_type in (1, 2) and str(response.get('half') or '').strip() != 'final'
+
+
+def _group_incomplete_warning(
+    response: dict[str, Any],
+    *,
+    retry_attempted: bool,
+) -> dict[str, Any]:
+    """Build a credential-free diagnostic for a still-short 209502 response."""
+    rows = _valid_group_info_rows(response)
+    ranks = {
+        optional_int(row.get('rank', row.get('seedRank')))
+        for row in rows
+    }
+    return {
+        'phase': 'group_info',
+        'code': 'group_incomplete',
+        'rowCount': len(rows),
+        'retryAttempted': bool(retry_attempted),
+        'hasSeedRank1': 1 in ranks,
+        'hasSeedRank2': 2 in ranks,
+    }
+
+
+def retry_delay_seconds(args: Any, *, default: float = 0.25) -> float:
+    """Resolve the shared retry delay without requiring a new CLI option.
+
+    The nested Holyland parser does not expose the collector's optional retry
+    setting.  Test fixtures may explicitly use zero, while the real CLI gets
+    a short non-zero delay when the attribute is absent or invalid.
+    """
+    value = getattr(args, 'retry_sleep', None)
+    if value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(parsed) or parsed < 0:
+        return default
+    return parsed
+
+
 async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
     update(5, '正在串行刷新登录材料')
     ws, player_id, raw_frames = await reconnect(args)
+    retry_delay = retry_delay_seconds(args)
     try:
         update(15, '正在读取九幽基础分组')
         base_info = await holy.request_base_info(ws, player_id, args.timeout, raw_frames)
@@ -1563,19 +1680,42 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
 
         groups: list[dict[str, Any]] = []
+        collection_warnings: list[dict[str, Any]] = []
         for index, (game_type, group_id) in enumerate(targets, 1):
             response = await holy.request_group(
                 ws, player_id, game_type, group_id, args.timeout, raw_frames
             )
             if response.get('ret') != 0:
                 raise RuntimeError(f'分组查询返回 ret={response.get("ret")}')
+            retry_attempted = False
+            if _is_retryable_group_response(game_type, response):
+                initial_row_count = len(_valid_group_info_rows(response))
+                if initial_row_count < 12:
+                    retry_attempted = True
+                    await asyncio.sleep(retry_delay)
+                    try:
+                        retry_response = await holy.request_group(
+                            ws, player_id, game_type, group_id, args.timeout, raw_frames
+                        )
+                    except Exception:
+                        retry_response = None
+                    if (
+                        isinstance(retry_response, dict)
+                        and retry_response.get('ret') == 0
+                        and len(_valid_group_info_rows(retry_response)) > initial_row_count
+                    ):
+                        response = retry_response
+                    if len(_valid_group_info_rows(response)) < 12:
+                        collection_warnings.append(_group_incomplete_warning(
+                            response,
+                            retry_attempted=retry_attempted,
+                        ))
             response['gameType'] = game_type
             response['groupId'] = group_id
             groups.append(response)
             update(15 + round(25 * index / len(targets)), f'已读取分组 {index}/{len(targets)}')
             await asyncio.sleep(args.sleep)
 
-        collection_warnings: list[dict[str, str]] = []
         ranks = await collect_rank_snapshots(
             ws,
             player_id,
@@ -1620,7 +1760,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                             await ws.close()
                         except Exception:
                             pass
-                        await asyncio.sleep(args.retry_sleep)
+                        await asyncio.sleep(retry_delay)
                         try:
                             ws, player_id, raw_frames = await reconnect(args)
                         except Exception as error:
