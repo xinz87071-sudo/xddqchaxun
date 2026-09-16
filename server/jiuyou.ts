@@ -589,6 +589,45 @@ function groupIdentity(group: Pick<JiuyouGroupCapture, 'gameType' | 'groupId'>):
   return `${group.gameType}:${group.groupId}`
 }
 
+/**
+ * A later retry can contain the same authoritative group membership but omit
+ * some rank fields because the leaderboard request was partial.  The retry is
+ * newer for rows it actually contains, but an absent value is not evidence
+ * that the previously read value became zero.  Keep only the last known
+ * non-null field for the same union; never re-add a union omitted from the
+ * newer group, because membership changes remain authoritative.
+ */
+function mergeLatestKnownGroup(
+  previous: JiuyouGroupCapture,
+  incoming: JiuyouGroupCapture,
+): JiuyouGroupCapture {
+  if (groupIdentity(previous) !== groupIdentity(incoming)) return incoming
+  const previousByUnion = new Map(previous.alliances.map((alliance) => [alliance.unionId, alliance]))
+  return {
+    ...incoming,
+    ...(incoming.factions?.length ? {} : previous.factions?.length ? { factions: previous.factions } : {}),
+    alliances: incoming.alliances.map((alliance) => {
+      const prior = previousByUnion.get(alliance.unionId)
+      if (!prior) return alliance
+      const result: JiuyouAllianceRow = { ...alliance }
+      if (finiteInteger(result.score) == null && finiteInteger(prior.score) != null) result.score = prior.score
+      if (finiteInteger(result.overallRank) == null && finiteInteger(prior.overallRank) != null) {
+        result.overallRank = prior.overallRank
+      }
+      if (normalizeDecimalString(result.power) == null && normalizeDecimalString(prior.power) != null) {
+        result.power = prior.power
+      }
+      if (normalizeRankForSettlement(result.finalRank) == null && normalizeRankForSettlement(prior.finalRank) != null) {
+        result.finalRank = prior.finalRank
+      }
+      if (finiteInteger(result.weeklyPoints) == null && finiteInteger(prior.weeklyPoints) != null) {
+        result.weeklyPoints = prior.weeklyPoints
+      }
+      return result
+    }),
+  }
+}
+
 function captureImportKeys(capture: JiuyouCapture): Set<string> {
   return new Set(capture.groups.map((group) => (
     `${capture.eventMonth}:${capture.weekIndex}:${groupIdentity(group)}`
@@ -1332,7 +1371,9 @@ export function buildJiuyouPublicView(
     latestByZoneHalf.set(key, capture)
     const groups = latestGroupsByZoneHalf.get(key) || new Map<string, JiuyouGroupCapture>()
     for (const group of capture.groups) {
-      groups.set(groupIdentity(group), group)
+      const identity = groupIdentity(group)
+      const previous = groups.get(identity)
+      groups.set(identity, previous ? mergeLatestKnownGroup(previous, group) : group)
     }
     latestGroupsByZoneHalf.set(key, groups)
   }
@@ -1490,23 +1531,6 @@ export function buildJiuyouPublicNavigation(
   }
 }
 
-function capturePeriodKey(capture: JiuyouCapture): string {
-  return `${capture.eventMonth}:${capture.weekIndex}:${capture.zone}:${capture.half}`
-}
-
-function latestCaptureByPeriod(captures: JiuyouCapture[]): JiuyouCapture[] {
-  const latest = new Map<string, JiuyouCapture>()
-  for (const capture of captures) {
-    const key = capturePeriodKey(capture)
-    const existing = latest.get(key)
-    if (!existing || `${capture.createdAt}`.localeCompare(`${existing.createdAt}`) > 0
-      || (`${capture.createdAt}` === `${existing.createdAt}` && capture.id > existing.id)) {
-      latest.set(key, capture)
-    }
-  }
-  return [...latest.values()]
-}
-
 interface JiuyouMonthlyProjection {
   board: JiuyouMonthlyBoard
   index: Map<string, JiuyouMonthlyIndexEntry>
@@ -1537,20 +1561,46 @@ function buildJiuyouMonthlyProjection(
   const availableMonths = [...new Set(published.map((capture) => capture.eventMonth))].sort()
   const selectedMonth = textValue(eventMonth) || availableMonths.at(-1) || ''
   if (!selectedMonth) return { board: { eventMonth: '', rows: [] }, index: new Map() }
-  const latestByScope = new Map<string, JiuyouCapture>()
-  for (const capture of latestCaptureByPeriod(published.filter((item) => item.eventMonth === selectedMonth))) {
+  // Do not reduce a period to one whole capture. A rank retry may be newer
+  // but partial: it must refresh the rows it actually returned without
+  // erasing the last known score of the other current group members.
+  const periodCaptures = published
+    .filter((item) => item.eventMonth === selectedMonth)
+    .sort((left, right) => left.weekIndex - right.weekIndex
+      || `${left.createdAt}`.localeCompare(`${right.createdAt}`)
+      || left.id.localeCompare(right.id))
+  const latestGroupsByScope = new Map<string, Map<string, JiuyouGroupCapture>>()
+  const lastScoreByScopeTierUnion = new Map<string, {
+    score: number
+    finalRank: number | null
+    weekIndex: number
+    resultWeekIndex: number
+  }>()
+  for (const capture of periodCaptures) {
     const scope = `${capture.zone}:${capture.half}`
-    const existing = latestByScope.get(scope)
-    if (!existing || capture.weekIndex > existing.weekIndex
-      || (capture.weekIndex === existing.weekIndex
-        && (`${capture.createdAt}`.localeCompare(`${existing.createdAt}`) > 0
-          || (`${capture.createdAt}` === `${existing.createdAt}` && capture.id > existing.id)))) {
-      latestByScope.set(scope, capture)
+    const groups = latestGroupsByScope.get(scope) || new Map<string, JiuyouGroupCapture>()
+    const seenInCapture = new Set<string>()
+    for (const group of capture.groups) {
+      if (group.tier !== 'divine' && group.tier !== 'elite') continue
+      const identity = groupIdentity(group)
+      const previous = groups.get(identity)
+      groups.set(identity, previous ? mergeLatestKnownGroup(previous, group) : group)
+      for (const alliance of group.alliances) {
+        const unionId = textValue(alliance.unionId)
+        const score = finiteInteger(alliance.score)
+        const scoreKey = `${scope}:${group.tier}:${unionId}`
+        if (!unionId || score == null || score < 0 || seenInCapture.has(scoreKey)) continue
+        seenInCapture.add(scoreKey)
+        lastScoreByScopeTierUnion.set(scoreKey, {
+          score,
+          finalRank: normalizeRankForSettlement(alliance.finalRank),
+          weekIndex: capture.weekIndex,
+          resultWeekIndex: capture.resultWeekIndex,
+        })
+      }
     }
+    latestGroupsByScope.set(scope, groups)
   }
-  const periodCaptures = [...latestByScope.values()]
-    .sort((left, right) => left.zone - right.zone
-      || jiuyouHalfSortOrder(left.half) - jiuyouHalfSortOrder(right.half))
   const aggregates = new Map<string, {
     zone: number
     half: JiuyouHalf
@@ -1564,44 +1614,35 @@ function buildJiuyouMonthlyProjection(
     latestWeekIndex: number
     latestResultWeekIndex: number
   }>()
-  for (const capture of periodCaptures) {
-    const seenInPeriod = new Set<string>()
-    const rankedGroups = capture.groups
-      .filter((group) => group.tier === 'divine' || group.tier === 'elite')
+  for (const [scope, groupMap] of latestGroupsByScope) {
+    const [zoneText, halfText] = scope.split(':')
+    const zone = Number(zoneText)
+    const half = isJiuyouHalf(halfText) ? halfText : null
+    if (!Number.isSafeInteger(zone) || zone <= 0 || !half) continue
+    const rankedGroups = [...groupMap.values()]
       .sort((left, right) => textValue(left.groupLabel).localeCompare(textValue(right.groupLabel), 'zh-CN'))
+    const seenCurrent = new Set<string>()
     for (const group of rankedGroups) {
       for (const alliance of group.alliances) {
         const unionId = textValue(alliance.unionId)
-        const score = finiteInteger(alliance.score)
-        const finalRank = normalizeRankForSettlement(alliance.finalRank)
-        const periodKey = `${group.tier}:${unionId}`
-        if (!unionId || score == null || score < 0 || seenInPeriod.has(periodKey)) continue
-        seenInPeriod.add(periodKey)
-        const key = `${capture.zone}:${capture.half}:${group.tier}:${unionId}`
-        const existing = aggregates.get(key)
-        if (!existing) {
-          aggregates.set(key, {
-            zone: capture.zone,
-            half: capture.half,
-            tier: group.tier,
-            unionId,
-            name: textValue(alliance.name),
-            leaderName: textValue(alliance.leaderName),
-            power: normalizeDecimalString(alliance.power),
-            monthlyPoints: score,
-            ...(finalRank == null ? {} : { latestFinalRank: finalRank }),
-            latestWeekIndex: capture.weekIndex,
-            latestResultWeekIndex: capture.resultWeekIndex,
-          })
-        } else if (capture.weekIndex >= existing.latestWeekIndex) {
-          existing.monthlyPoints = score
-          existing.latestFinalRank = finalRank ?? undefined
-          existing.latestWeekIndex = capture.weekIndex
-          existing.latestResultWeekIndex = capture.resultWeekIndex
-          existing.name = textValue(alliance.name)
-          existing.leaderName = textValue(alliance.leaderName)
-          existing.power = normalizeDecimalString(alliance.power)
-        }
+        const key = `${scope}:${group.tier}:${unionId}`
+        if (!unionId || seenCurrent.has(key)) continue
+        seenCurrent.add(key)
+        const score = lastScoreByScopeTierUnion.get(key)
+        if (!score) continue
+        aggregates.set(key, {
+          zone,
+          half,
+          tier: group.tier,
+          unionId,
+          name: textValue(alliance.name),
+          leaderName: textValue(alliance.leaderName),
+          power: normalizeDecimalString(alliance.power),
+          monthlyPoints: score.score,
+          ...(score.finalRank == null ? {} : { latestFinalRank: score.finalRank }),
+          latestWeekIndex: score.weekIndex,
+          latestResultWeekIndex: score.resultWeekIndex,
+        })
       }
     }
   }

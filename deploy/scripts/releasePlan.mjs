@@ -151,6 +151,8 @@ if [ "$install_service" = '1' ]; then
   sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai.service" /etc/systemd/system/wendingtai.service </dev/null
   sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.service" /etc/systemd/system/wendingtai-daily-collection.service </dev/null
   sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-daily-collection.timer" /etc/systemd/system/wendingtai-daily-collection.timer </dev/null
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-jiuyou-pool.service" /etc/systemd/system/wendingtai-jiuyou-pool.service </dev/null
+  sudo -n install -m 0644 "$release_dir/deploy/systemd/wendingtai-jiuyou-pool.timer" /etc/systemd/system/wendingtai-jiuyou-pool.timer </dev/null
   sudo -n systemctl daemon-reload </dev/null >/dev/null 2>&1
 fi
 

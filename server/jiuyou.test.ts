@@ -959,6 +959,48 @@ describe('jiuyou result projection', () => {
       ?.alliances.filter((alliance) => alliance.qualified)).toHaveLength(6)
     expect(JSON.stringify(board)).not.toMatch(/unionId|gameType|groupId|captureId/)
   })
+
+  it('keeps the last known non-empty scores when a newer same-week capture is partial', () => {
+    const capture = (id: string, createdAt: string, values: Array<number | null>): JiuyouCapture => ({
+      ...captureFixture(),
+      id,
+      weekIndex: 2,
+      resultWeekIndex: 1,
+      createdAt,
+      status: 'confirmed',
+      publishedAt: createdAt,
+      groups: [{
+        gameType: 2,
+        groupId: 100001,
+        groupLabel: '神威A',
+        tier: 'divine',
+        alliances: values.map((score, index) => ({
+          seedRank: index + 1,
+          unionId: `partial-${index + 1}`,
+          name: `部分采样妖盟${index + 1}`,
+          leaderName: `盟主${index + 1}`,
+          power: String(100 - index),
+          score,
+          overallRank: score == null ? null : index + 1,
+        })),
+      }],
+    })
+    const full = capture('week-two-complete', '2026-08-08T00:00:00Z', [24, 22])
+    const partial = capture('week-two-partial', '2026-08-08T01:00:00Z', [24, null])
+
+    const board = buildJiuyouMonthlyBoard([full, partial], '2026-08')
+    const divine = board.rows.find((row) => row.zone === 1 && row.half === 'upper' && row.tier === 'divine')
+    expect(divine?.alliances).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: '部分采样妖盟1', monthlyPoints: 24, latestWeekIndex: 2 }),
+      expect.objectContaining({ name: '部分采样妖盟2', monthlyPoints: 22, latestWeekIndex: 2 }),
+    ]))
+
+    const view = buildJiuyouPublicCapture([full, partial], { eventMonth: '2026-08', weekIndex: 2 })
+    expect(view?.groups[0]?.alliances).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: '部分采样妖盟2', score: 22, overallRank: 2 }),
+    ]))
+    expect(view?.groups[0]?.alliances.find((alliance) => alliance.name === '部分采样妖盟2')).not.toHaveProperty('weeklyPoints')
+  })
 })
 
 describe('jiuyou public projection', () => {

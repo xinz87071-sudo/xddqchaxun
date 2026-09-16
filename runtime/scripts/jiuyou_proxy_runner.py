@@ -73,6 +73,31 @@ def parse_proxy_response(response: dict) -> tuple[str, int]:
     return host, port
 
 
+def persist_collection_capture(capture: dict) -> dict | None:
+    """Persist a completed pool capture only when an explicit DB is configured.
+
+    Pool collectors still write a credential-free import package first.  On
+    the production scheduler, ``XDDQ_JIUYOU_DB`` makes the existing collector
+    transaction merge the valid score fields into the authoritative SQLite
+    store.  This uses the exact same Node-compatible schema and merge rules as
+    normal admin capture, and intentionally returns aggregate metadata only.
+    """
+    if not os.environ.get('XDDQ_JIUYOU_DB', '').strip():
+        return None
+    created, _duplicate_id, summary = collector.save_capture(capture, detailed=True)
+    if created:
+        status = 'created'
+    elif summary.get('updated'):
+        status = 'updated'
+    else:
+        status = 'duplicate'
+    return {
+        'status': status,
+        'scoreUpdateCount': int(summary.get('scoreUpdateCount') or 0),
+        'settledGroupCount': int(summary.get('settledGroupCount') or 0),
+    }
+
+
 async def discover(args: argparse.Namespace) -> dict:
     ws = None
     try:
@@ -155,9 +180,11 @@ def main(argv=None) -> int:
         cli.output.parent.mkdir(parents=True, exist_ok=True)
         with cli.output.open('x', encoding='utf-8') as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)
+        database_import = persist_collection_capture(capture) if cli.mode == 'collect' else None
         print(json.dumps({'ok': True, 'mode': cli.mode, 'proxyUsed': True,
                           'accountId': cli.account_id, 'output': str(cli.output),
-                          'scope': data if cli.mode == 'discover' else None}, ensure_ascii=False))
+                          'scope': data if cli.mode == 'discover' else None,
+                          'databaseImport': database_import}, ensure_ascii=False))
         return 0
     except Exception as error:
         print(json.dumps({'ok': False, 'stage': stage, 'errorType': type(error).__name__,

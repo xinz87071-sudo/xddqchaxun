@@ -255,6 +255,19 @@ def execute_jobs(mode, jobs, state, state_path, output_root, worker, interval=10
                 scope_fields = {k: scope[k] for k in ('zone', 'half', 'groupCount') if k in scope}
                 saved = {'status': 'success', 'accountId': job['accountId'], 'finishedAt': stamp(),
                          'output': str(output), **scope_fields}
+                database_import = response.get('databaseImport')
+                if mode == 'collect' and isinstance(database_import, dict):
+                    status = database_import.get('status')
+                    score_updates = database_import.get('scoreUpdateCount')
+                    settled_groups = database_import.get('settledGroupCount')
+                    if (status in ('created', 'updated', 'duplicate')
+                            and isinstance(score_updates, int) and score_updates >= 0
+                            and isinstance(settled_groups, int) and settled_groups >= 0):
+                        saved['databaseImport'] = {
+                            'status': status,
+                            'scoreUpdateCount': score_updates,
+                            'settledGroupCount': settled_groups,
+                        }
             else:
                 saved = {'status': 'failed', 'accountId': job['accountId'], 'finishedAt': stamp(),
                          'failureCode': str(response.get('failureCode', 'worker_failed'))[:80],

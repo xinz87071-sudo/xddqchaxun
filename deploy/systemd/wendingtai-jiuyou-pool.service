@@ -1,0 +1,41 @@
+[Unit]
+Description=Run the gated Wendingtai Jiuyou account-pool scheduler tick
+After=network-online.target wendingtai.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wendingtai
+Group=wendingtai
+WorkingDirectory=/srv/wendingtai/runtime
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONIOENCODING=utf-8
+EnvironmentFile=/etc/wendingtai/wendingtai.env
+Environment=XDDQ_RUNTIME_ROOT=/srv/wendingtai/runtime
+Environment=XDDQ_SCRIPTS_ROOT=/srv/wendingtai/current/runtime/scripts
+Environment=XDDQ_PYTHON=/srv/wendingtai/venv/bin/python
+Environment=XDDQ_JIUYOU_DB=/srv/wendingtai/runtime/data/jiuyou.sqlite3
+ExecStart=/usr/bin/bash /srv/wendingtai/current/deploy/scripts/run_jiuyou_pool.sh
+TimeoutStartSec=22h
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/srv/wendingtai/runtime
+UMask=0077

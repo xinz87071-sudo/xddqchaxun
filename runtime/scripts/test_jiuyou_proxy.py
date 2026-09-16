@@ -35,6 +35,22 @@ class JiuyouProxyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '^Proxy extraction rejected$'):
             runner.parse_proxy_response({'code': -1, 'msg': 'secret-value'})
 
+    def test_collection_capture_only_merges_into_sqlite_when_explicitly_configured(self):
+        capture = {'id': 'capture-test'}
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(runner.persist_collection_capture(capture))
+
+        summary = {'updated': True, 'scoreUpdateCount': 7, 'settledGroupCount': 2}
+        with patch.dict(os.environ, {'XDDQ_JIUYOU_DB': '/private/runtime/data/jiuyou.sqlite3'}, clear=True), patch.object(
+            runner.collector, 'save_capture', return_value=(False, 'internal-id', summary)
+        ) as save:
+            result = runner.persist_collection_capture(capture)
+
+        save.assert_called_once_with(capture, detailed=True)
+        self.assertEqual(result, {'status': 'updated', 'scoreUpdateCount': 7, 'settledGroupCount': 2})
+        self.assertNotIn('internal-id', str(result))
+        self.assertNotIn('jiuyou.sqlite3', str(result))
+
     def test_provider_url_rejects_non_provider_and_wrong_count(self):
         for url in ['http://dps.kdlapi.com/api/getdps/?num=1',
                     'https://example.com/api/getdps/?num=1',

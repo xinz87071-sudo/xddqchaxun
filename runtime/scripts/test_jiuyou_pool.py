@@ -125,6 +125,28 @@ class PoolTests(unittest.TestCase):
         self.assertRegex(result['outputDirectory'], r'\\\d{8}_\d{6}_\d{3}(?:_\d{2})?$')
         self.assertTrue(pathlib.Path(result['outputDirectory']).is_dir())
 
+    def test_collect_result_keeps_only_safe_database_merge_summary(self):
+        state = pool.empty_state('2026-09')
+        state['accounts']['a0'] = {'status': 'success', 'zone': 1, 'half': 'upper'}
+        jobs = pool.plan_collection(pool.load_accounts(self.csv), state)
+        self.assertEqual(len(jobs), 1)
+        result = pool.execute_jobs(
+            'collect', jobs, state, self.root / 'collect-state.json', self.root / 'collect-out',
+            lambda *_: {
+                'ok': True,
+                'databaseImport': {
+                    'status': 'updated', 'scoreUpdateCount': 7, 'settledGroupCount': 2,
+                    'internalCaptureId': 'must-not-persist',
+                },
+            },
+            0,
+        )
+        saved = result['results'][0]
+        self.assertEqual(saved['databaseImport'], {
+            'status': 'updated', 'scoreUpdateCount': 7, 'settledGroupCount': 2,
+        })
+        self.assertNotIn('internalCaptureId', json.dumps(saved))
+
     def test_scope_mismatch_is_not_saved_as_success(self):
         state = pool.empty_state('2026-09')
         jobs = pool.plan_discovery(pool.load_accounts(self.csv), state)[:1]

@@ -67,12 +67,15 @@ describe('release plan', () => {
     expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-backup.service')
     expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-daily-collection.service')
     expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-daily-collection.timer')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-jiuyou-pool.service')
+    expect(REMOTE_RELEASE_SCRIPT).toContain('wendingtai-jiuyou-pool.timer')
     expect(REMOTE_RELEASE_SCRIPT).toContain(
       'install -m 0644 "$release_dir/deploy/systemd/wendingtai-backup.service" /etc/systemd/system/wendingtai-backup.service',
     )
     expect(REMOTE_RELEASE_SCRIPT.indexOf('install -m 0644 "$release_dir/deploy/systemd/wendingtai-backup.service"'))
       .toBeLessThan(REMOTE_RELEASE_SCRIPT.indexOf('systemctl start wendingtai-backup.service'))
     expect(REMOTE_RELEASE_SCRIPT).toContain('systemctl enable --now wendingtai-daily-collection.timer')
+    expect(REMOTE_RELEASE_SCRIPT).not.toContain('systemctl enable --now wendingtai-jiuyou-pool.timer')
     expect(REMOTE_RELEASE_SCRIPT.indexOf('systemctl enable --now wendingtai-daily-collection.timer'))
       .toBeGreaterThan(REMOTE_RELEASE_SCRIPT.indexOf('if ! wait_for_health; then'))
     expect(REMOTE_RELEASE_SCRIPT.indexOf('systemctl daemon-reload'))
