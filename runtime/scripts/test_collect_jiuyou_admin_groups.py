@@ -461,6 +461,31 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertIsNone(package['capture']['groups'][0]['alliances'][0]['power'])
         self.assertIsNone(package['capture']['groups'][0]['alliances'][0]['score'])
 
+    def test_complete_short_groups_keep_diagnostics_without_marking_export_partial(self):
+        capture = self._capture(week=2, result_week=2)
+        capture['groups'][0]['alliances'].pop()
+        for index, row in enumerate(capture['groups'][0]['alliances']):
+            row['overallRank'] = index + 1
+        capture['collectionWarnings'] = [
+            {
+                'phase': 'group_info',
+                'code': 'group_incomplete',
+                'rowCount': 11,
+                'retryAttempted': True,
+            },
+        ]
+
+        summary = collector.capture_collection_summary(capture)
+
+        self.assertFalse(summary['partial'])
+        self.assertEqual(summary['missingRankCount'], 0)
+        self.assertEqual(summary['missingPowerCount'], 0)
+        self.assertEqual(summary['collectionWarnings'], capture['collectionWarnings'])
+        self.assertEqual(
+            collector.partial_export_message(summary),
+            '本地九幽采集包已导出，可在管理页导入审核',
+        )
+
     def test_local_export_job_keeps_account_id_for_internal_usage_history_only(self):
         jobs = []
 

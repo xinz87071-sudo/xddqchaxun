@@ -1453,7 +1453,6 @@ export function JiuyouPage() {
                           <th className="num">本周加分</th>
                           <th className="num">{selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}</th>
                           <th className="num">{selectedGroup.tier === 'divine' ? '月榜' : '周榜'}</th>
-                          <th>当前状态</th>
                         </tr>
                       ) : (
                         <tr>
@@ -1509,11 +1508,6 @@ export function JiuyouPage() {
                             data-label={selectedGroup.tier === 'divine' ? '月榜' : '周榜'}
                           >
                             {alliance.monthlyRank ?? '—'}
-                          </td>
-                          <td data-label="当前状态">
-                            {alliance.finalRank != null || alliance.weeklyPoints != null ? (
-                              <span className="jiuyou-qualified">已读取结果</span>
-                            ) : <span className="muted">结果待补采</span>}
                           </td>
                         </tr>
                       ) : (

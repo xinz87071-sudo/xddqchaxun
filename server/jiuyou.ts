@@ -696,11 +696,13 @@ function hasCompleteIncomingGroupRanks(
 }
 
 /**
- * Merge a repeated import without replacing any reviewed data.  The game API
+ * Merge a repeated import without replacing any reviewed data. The game API
  * can return a group in several pages, so a later package may contain rows
- * which were absent from the first package.  A row is appended only when both
- * its union id and seed rank are unused by the stored group.  A mismatch on
- * either identity field is ambiguous and is deliberately ignored.
+ * which were absent from the first package. When both packages contain the
+ * exact same unique member set, seed positions are treated as a display order
+ * that may be refreshed; scores and ranks are then matched by union id. For a
+ * partial or otherwise conflicting member set, a changed seed position stays
+ * ambiguous and is deliberately ignored.
  */
 function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): ImportedGroupMergeResult {
   const incomingGroups = new Map(incoming.groups.map((group) => [groupIdentity(group), group]))
@@ -712,6 +714,11 @@ function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): 
     if (!incomingGroup) continue
     const existingByUnionId = new Map(group.alliances.map((row) => [row.unionId, row]))
     const existingSeedRanks = new Set(group.alliances.map((row) => row.seedRank))
+    const incomingUnionIds = incomingGroup.alliances.map((row) => row.unionId)
+    const sameMembership = group.alliances.length === incomingGroup.alliances.length
+      && existingByUnionId.size === group.alliances.length
+      && new Set(incomingUnionIds).size === incomingUnionIds.length
+      && incomingUnionIds.every((unionId) => existingByUnionId.has(unionId))
     for (const incomingRow of incomingGroup.alliances) {
       const row = existingByUnionId.get(incomingRow.unionId)
       if (!row) {
@@ -725,7 +732,7 @@ function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): 
         existingSeedRanks.add(incomingRow.seedRank)
         continue
       }
-      if (row.seedRank !== incomingRow.seedRank) {
+      if (row.seedRank !== incomingRow.seedRank && !sameMembership) {
         blockedGroupKeys.add(groupIdentity(group))
         continue
       }
@@ -745,8 +752,6 @@ function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): 
       directRankGroupKeys.add(groupIdentity(group))
     }
   }
-  if (incoming.hasSettledScores) existing.hasSettledScores = true
-  existing.resultWeekIndex = Math.max(existing.resultWeekIndex, incoming.resultWeekIndex)
   return { scoreUpdateCount: changedIds.size, directRankGroupKeys, blockedGroupKeys }
 }
 
@@ -757,7 +762,9 @@ function baselineScores(
   overrides: Map<string, number | null>,
 ): Map<string, number> {
   const result = new Map<string, number>()
-  for (const row of targetGroup.alliances) {
+  // A post-match total cannot also be its own pre-match baseline.
+  const useTargetScores = target.half === 'final' || target.resultWeekIndex < 2
+  for (const row of useTargetScores ? targetGroup.alliances : []) {
     const score = overrides.has(`${groupIdentity(targetGroup)}:${row.unionId}`)
       ? overrides.get(`${groupIdentity(targetGroup)}:${row.unionId}`)
       : row.score
@@ -766,7 +773,8 @@ function baselineScores(
   if (result.size === targetGroup.alliances.length) return result
 
   const candidates = captures
-    .filter((capture) => capture.id !== target.id && sameJiuyouScope(capture, target) && capture.weekIndex < target.weekIndex)
+    .filter((capture) => capture.id !== target.id && sameJiuyouScope(capture, target) && capture.weekIndex < target.weekIndex
+      && (target.resultWeekIndex < 2 || capture.resultWeekIndex < target.resultWeekIndex))
     .sort((left, right) => (
       right.weekIndex - left.weekIndex
       || right.createdAt.localeCompare(left.createdAt)
@@ -1065,6 +1073,9 @@ export function importJiuyouLocalPackage(
     merged.directRankGroupKeys,
     merged.blockedGroupKeys,
   )
+  // Preserve the original result week while selecting the pre-merge baseline.
+  if (incoming.hasSettledScores) existing.hasSettledScores = true
+  existing.resultWeekIndex = Math.max(existing.resultWeekIndex, incoming.resultWeekIndex)
   const status: JiuyouImportStatus = JSON.stringify(existing) !== JSON.stringify(before)
     ? 'updated'
     : 'duplicate'

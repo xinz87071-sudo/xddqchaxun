@@ -94,6 +94,13 @@ describe('AdminJiuyouPanel', () => {
     expect(source).not.toContain('failureType')
   })
 
+  it('does not render an empty supplemental-data label when missing counts are zero', () => {
+    expect(source).toContain('displayJiuyouJobMessage(job)')
+    expect(source).toContain("return '本地九幽采集包已导出，可在管理页导入审核'")
+    expect(source).toContain('job.partial && Boolean(job.missingRankCount || job.missingPowerCount)')
+    expect(source).not.toContain('{job.partial && (')
+  })
+
   it('renders a Jiuyou final as ending ranks without weekly score columns', () => {
     expect(source).toContain("const isFinalCapture = capture.half === 'final'")
     expect(source).toContain('已读取九幽决赛结束排名，结算状态已解锁')

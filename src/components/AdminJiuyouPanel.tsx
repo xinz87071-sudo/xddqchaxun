@@ -77,6 +77,16 @@ function displayJiuyouJobFailure(message: string) {
   return message
 }
 
+function displayJiuyouJobMessage(job: JiuyouCaptureJob) {
+  if (job.type === 'jiuyou-local-export'
+    && job.status === 'success'
+    && !job.missingRankCount
+    && !job.missingPowerCount) {
+    return '本地九幽采集包已导出，可在管理页导入审核'
+  }
+  return job.message
+}
+
 function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage']) {
   switch (stage) {
     case 'session': return '登录会话'
@@ -731,8 +741,8 @@ export function AdminJiuyouPanel() {
 
       {job && (
         <div className={`jiuyou-job-status is-${job.status}`} aria-live="polite">
-          <span>{job.message}</span>
-          {job.partial && (
+          <span>{displayJiuyouJobMessage(job)}</span>
+          {job.partial && Boolean(job.missingRankCount || job.missingPowerCount) && (
             <small>
               待补充：{job.missingRankCount ? `积分/排名 ${job.missingRankCount} 项` : ''}
               {job.missingRankCount && job.missingPowerCount ? '；' : ''}

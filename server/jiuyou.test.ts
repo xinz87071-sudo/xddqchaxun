@@ -707,6 +707,78 @@ describe('local Jiuyou import packages', () => {
     )
   })
 
+  it('settles a first second-week post-match import against previous-week scores', () => {
+    const baseline = localImportFixture({ scores: Array(12).fill(10), resultWeekIndex: 1 })
+    baseline.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const first = importJiuyouLocalPackage({ version: 1, captures: [] }, baseline, { id: 'baseline' })
+    const incoming = localImportFixture({
+      weekIndex: 2, resultWeekIndex: 2, createdAt: '2026-08-08T14:00:00Z',
+      scores: Array.from({ length: 12 }, (_, index) => 11 + index),
+    })
+    incoming.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const imported = importJiuyouLocalPackage(first.store, incoming, { id: 'post-match' })
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+    const again = importJiuyouLocalPackage(imported.store, incoming, { id: 'repeat' })
+    expect(again.status).toBe('duplicate')
+    expect(again.capture.groups[0].alliances.map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => 12 - index),
+    )
+  })
+
+  it('uses the pre-merge baseline when importing a second-week result into a pre-match capture', () => {
+    const before = localImportFixture({
+      weekIndex: 2, resultWeekIndex: 1, createdAt: '2026-08-08T04:00:00Z', scores: Array(12).fill(10),
+    })
+    before.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const first = importJiuyouLocalPackage({ version: 1, captures: [] }, before, { id: 'pre-match' })
+    const incoming = localImportFixture({
+      weekIndex: 2, resultWeekIndex: 2, createdAt: '2026-08-08T14:00:00Z',
+      scores: Array.from({ length: 12 }, (_, index) => 11 + index),
+    })
+    incoming.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const imported = importJiuyouLocalPackage(first.store, incoming, { id: 'refresh' })
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.resultWeekIndex).toBe(2)
+    expect(imported.capture.groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+  })
+
+  it('merges reordered members of the same group by union id without replacing reviewed seats', () => {
+    const baseline = localImportFixture({ scores: Array(12).fill(10), resultWeekIndex: 1 })
+    baseline.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const first = importJiuyouLocalPackage({ version: 1, captures: [] }, baseline, { id: 'previous-week' })
+    const before = localImportFixture({
+      weekIndex: 2, resultWeekIndex: 1, createdAt: '2026-08-08T04:00:00Z', scores: Array(12).fill(10),
+    })
+    before.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const saved = importJiuyouLocalPackage(first.store, before, { id: 'reviewed-group' })
+    saved.capture.status = 'confirmed'
+    saved.capture.publishedAt = '2026-08-08T05:00:00Z'
+    saved.capture.groups[0].factions = [{ label: 'fixture', neutral: false, unionIds: [before.capture.groups[0].alliances[0].unionId] }]
+    const incoming = localImportFixture({
+      weekIndex: 2, resultWeekIndex: 2, createdAt: '2026-08-08T14:00:00Z',
+      scores: Array.from({ length: 12 }, (_, index) => 11 + index),
+    })
+    incoming.capture.groups[0].alliances.forEach((row, index) => {
+      row.seedRank = 12 - index
+      row.overallRank = index + 20
+    })
+    const imported = importJiuyouLocalPackage(saved.store, incoming, { id: 'reordered' })
+    expect(imported.scoreUpdateCount).toBe(12)
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances.map((row) => row.seedRank)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1))
+    expect(imported.capture.groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1))
+    expect(imported.capture.status).toBe('confirmed')
+    expect(imported.capture.publishedAt).toBe('2026-08-08T05:00:00Z')
+    expect(imported.capture.groups[0].factions).toEqual(saved.capture.groups[0].factions)
+    const repeat = importJiuyouLocalPackage(imported.store, incoming, { id: 'repeat-reordered' })
+    expect(repeat.status).toBe('duplicate')
+  })
+
   it('rejects account or session-shaped fields instead of accepting a raw collector state file', () => {
     const packageWithAccount = localImportFixture() as { capture: Record<string, unknown> }
     packageWithAccount.capture.accountId = 'must-not-upload'

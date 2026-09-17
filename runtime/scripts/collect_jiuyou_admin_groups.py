@@ -1534,14 +1534,18 @@ def capture_collection_summary(capture: dict[str, Any]) -> dict[str, Any]:
         if isinstance(row, dict)
     ]
     warnings = capture.get('collectionWarnings') or []
+    missing_power_count = sum(1 for row in rows if row.get('power') is None)
+    missing_rank_count = sum(
+        1 for row in rows
+        if row.get('score') is None or row.get('overallRank') is None
+    )
     return {
-        'partial': bool(warnings),
+        # A short but otherwise complete group is valid game data. Keep its
+        # warning for diagnostics without presenting the export as incomplete.
+        'partial': missing_power_count > 0 or missing_rank_count > 0,
         'collectionWarnings': warnings,
-        'missingPowerCount': sum(1 for row in rows if row.get('power') is None),
-        'missingRankCount': sum(
-            1 for row in rows
-            if row.get('score') is None or row.get('overallRank') is None
-        ),
+        'missingPowerCount': missing_power_count,
+        'missingRankCount': missing_rank_count,
     }
 
 
