@@ -8004,7 +8004,6 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   justify-content: space-between;
   gap: 1rem;
   padding-bottom: 0.85rem;
-  border-bottom: 1px solid var(--border);
 }
 
 .jiuyou-capture-record__header strong,
@@ -8015,6 +8014,90 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 .jiuyou-capture-record__header small {
   margin-top: 0.25rem;
   color: var(--fg-tertiary);
+}
+
+.jiuyou-review-details {
+  min-width: 0;
+}
+
+.jiuyou-review-details__toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.82rem;
+  user-select: none;
+}
+
+.jiuyou-review-details__toggle::-webkit-details-marker {
+  display: none;
+}
+
+.jiuyou-review-details__toggle::marker {
+  content: '';
+}
+
+.jiuyou-review-details__toggle::before,
+.jiuyou-review-details__toggle::after {
+  content: '';
+  height: 1px;
+  background: var(--border);
+}
+
+.jiuyou-review-details__label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-s2);
+  white-space: nowrap;
+}
+
+.jiuyou-review-details__label svg {
+  transition: transform 160ms ease;
+}
+
+.jiuyou-review-details__toggle:hover .jiuyou-review-details__label {
+  color: var(--fg-primary);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-s2));
+}
+
+.jiuyou-review-details__toggle:focus-visible {
+  outline: none;
+}
+
+.jiuyou-review-details__toggle:focus-visible .jiuyou-review-details__label {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 2px;
+}
+
+.jiuyou-review-details__label .is-expanded {
+  display: none;
+}
+
+.jiuyou-review-details[open] .jiuyou-review-details__label svg {
+  transform: rotate(180deg);
+}
+
+.jiuyou-review-details[open] .jiuyou-review-details__label .is-collapsed {
+  display: none;
+}
+
+.jiuyou-review-details[open] .jiuyou-review-details__label .is-expanded {
+  display: inline;
+}
+
+.jiuyou-review-details__content {
+  min-width: 0;
 }
 
 .jiuyou-review-state {

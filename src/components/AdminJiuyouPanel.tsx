@@ -1,5 +1,5 @@
-import { Check, Download, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Check, ChevronDown, Download, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   confirmJiuyouCapture,
   deleteAdminJiuyouDiscussionEntry,
@@ -96,6 +96,27 @@ function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage']) {
     case 'finalize': return '结果整理'
     default: return null
   }
+}
+
+export function AdminJiuyouReviewDisclosure({ captureId, children }: {
+  captureId: string
+  children: ReactNode
+}) {
+  const contentId = `jiuyou-review-${captureId}`
+  return (
+    <details className="jiuyou-review-details">
+      <summary className="jiuyou-review-details__toggle" aria-controls={contentId}>
+        <span className="jiuyou-review-details__label">
+          <ChevronDown size={16} aria-hidden="true" />
+          <span className="is-collapsed">展开战区审核</span>
+          <span className="is-expanded">收起战区审核</span>
+        </span>
+      </summary>
+      <div className="jiuyou-review-details__content" id={contentId}>
+        {children}
+      </div>
+    </details>
+  )
 }
 
 export function AdminJiuyouPanel() {
@@ -822,6 +843,7 @@ export function AdminJiuyouPanel() {
                 </div>
               </header>
 
+              <AdminJiuyouReviewDisclosure captureId={capture.id}>
               <div className="jiuyou-classification-row">
                 <label>
                   <span>战区</span>
@@ -1058,6 +1080,7 @@ export function AdminJiuyouPanel() {
                 </div>
                 </>
               ) : <div className="empty">本次采集没有可审核的分组</div>}
+              </AdminJiuyouReviewDisclosure>
             </article>
           )
         })}
