@@ -1302,6 +1302,23 @@ def save_capture(
             )
             summary['settledGroupCount'] = settled_count
             summary['scoreUpdateCount'] += settlement_score_updates
+            # Keep the reviewed capture's identity and publication fields
+            # untouched, but remember that a later duplicate response reached
+            # a newer result week.  This happens after settlement deliberately:
+            # the target's original resultWeekIndex is what distinguishes a
+            # same-week pre-match baseline from a post-match cumulative total.
+            incoming_result_week = optional_int(capture.get('resultWeekIndex'))
+            existing_result_week = optional_int(duplicate.get('resultWeekIndex'))
+            if incoming_result_week is not None and (
+                existing_result_week is None
+                or incoming_result_week > existing_result_week
+            ):
+                duplicate['resultWeekIndex'] = incoming_result_week
+            if (
+                duplicate.get('hasSettledScores') is True
+                or capture.get('hasSettledScores') is True
+            ):
+                duplicate['hasSettledScores'] = True
             summary['updated'] = duplicate != before
             if summary['updated']:
                 next_store = dict(store) if isinstance(store, dict) else {'version': 1}
