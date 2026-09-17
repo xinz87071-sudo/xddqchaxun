@@ -3,8 +3,8 @@
 
 This is intentionally a narrow, offline reconciliation tool.  It only considers
 non-final captures whose ``weekIndex`` equals ``resultWeekIndex`` and that result
-week is at least two.  A target group is changed only when it has exactly twelve
-unique alliances and the cumulative-score deltas are exactly ``1..12``.
+week is at least two. A target group must have 1-12 unique alliances; only
+members whose cumulative-score delta is unique and within ``1..12`` are derived.
 
 The authoritative database is selected *only* through ``XDDQ_JIUYOU_DB``.  A
 normal invocation is a dry run; ``--apply`` is required before any payload is
@@ -153,7 +153,7 @@ def _rows_by_union(group: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _valid_target_group(group: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     rows = group.get("alliances") or []
     by_union = _rows_by_union(group)
-    if len(rows) != 12 or len(by_union) != 12:
+    if not 1 <= len(rows) <= 12 or len(by_union) != len(rows):
         return None
     return by_union
 
@@ -163,32 +163,35 @@ def _valid_delta_settlement(
     target: dict[str, Any],
     target_group: dict[str, Any],
 ) -> tuple[dict[str, int], dict[str, int]] | None:
-    """Return (current scores, deltas) when the existing collector rule passes."""
+    """Return current scores and a unique, bounded delta subset when valid."""
     target_rows = _valid_target_group(target_group)
     if target_rows is None:
         return None
 
-    # This mirrors the collector's complete rank-map requirement while keeping
-    # the reconciliation rule stricter: only a valid 1..12 score delta settles.
-    current_map = collector._build_rank_map(target, complete_groups_only=True)
+    current_map = collector._build_rank_map(target, complete_groups_only=False)
     current_scores: dict[str, int] = {}
     for union_id in target_rows:
         current = current_map.get(union_id)
         score = current.get("score") if current is not None else None
-        if score is None:
-            return None
-        current_scores[union_id] = score
+        if score is not None:
+            current_scores[union_id] = score
 
     baseline = collector._snapshot_baseline_scores(captures, target, target_group)
-    if len(baseline) != 12:
-        return None
     deltas = {
         union_id: current_scores[union_id] - baseline[union_id]
         for union_id in target_rows
+        if union_id in current_scores and union_id in baseline
     }
-    if any(delta < 1 for delta in deltas.values()):
-        return None
-    if set(deltas.values()) != set(range(1, 13)):
+    delta_counts = {
+        delta: list(deltas.values()).count(delta)
+        for delta in set(deltas.values())
+    }
+    deltas = {
+        union_id: delta
+        for union_id, delta in deltas.items()
+        if 1 <= delta <= 12 and delta_counts[delta] == 1
+    }
+    if not deltas:
         return None
     return current_scores, deltas
 
@@ -205,14 +208,19 @@ def _reconcile_capture(
     for group in target.get("groups") or []:
         if not isinstance(group, dict):
             continue
-        result = _valid_delta_settlement(captures, target, group)
-        if result is None:
-            continue
-        current_scores, deltas = result
         rows = _rows_by_union(group)
+        result = _valid_delta_settlement(captures, target, group)
+        current_scores, deltas = result if result is not None else ({}, {})
+        current_map = collector._build_rank_map(target, complete_groups_only=False)
         group_changed = False
         for union_id, row in rows.items():
-            current = collector._build_rank_map(target, complete_groups_only=True).get(union_id) or {}
+            if union_id not in deltas:
+                if "weeklyPoints" in row or "finalRank" in row:
+                    row.pop("weeklyPoints", None)
+                    row.pop("finalRank", None)
+                    group_changed = True
+                continue
+            current = current_map.get(union_id) or {}
             current_rank = current.get("overallRank")
             if row.get("score") != current_scores[union_id]:
                 row["score"] = current_scores[union_id]
@@ -228,7 +236,7 @@ def _reconcile_capture(
                 row["weeklyPoints"] = weekly_points
                 row["finalRank"] = final_rank
                 group_changed = True
-        if group_changed:
+        if result is not None and group_changed:
             settled_group_count += 1
 
     return target != before, settled_group_count, score_update_count

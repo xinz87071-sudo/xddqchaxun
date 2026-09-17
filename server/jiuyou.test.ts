@@ -314,7 +314,7 @@ describe('local Jiuyou import packages', () => {
     expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
   })
 
-  it('directly settles a completed imported group from its verified group rank list', () => {
+  it('does not treat an ordinary-week overall leaderboard as group placement', () => {
     const imported = importJiuyouLocalPackage(
       { version: 1, captures: [] },
       localImportFixture({
@@ -327,17 +327,12 @@ describe('local Jiuyou import packages', () => {
     )
 
     expect(imported.status).toBe('created')
-    expect(imported.settledGroupCount).toBe(1)
-    expect(imported.capture.groups[0].alliances[0]).toMatchObject({
-      overallRank: 1,
-      weeklyPoints: 12,
-      finalRank: 1,
-    })
-    expect(imported.capture.groups[0].alliances[11]).toMatchObject({
-      overallRank: 12,
-      weeklyPoints: 1,
-      finalRank: 12,
-    })
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.map((row) => row.overallRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+    expect(imported.capture.groups[0].alliances.every((row) => row.weeklyPoints == null)).toBe(true)
   })
 
   it('settles a final from its unique end ranks without requiring weekly points', () => {
@@ -505,10 +500,10 @@ describe('local Jiuyou import packages', () => {
     })
     expect(imported.capture.groups[0].factions).toEqual(existing.groups[0].factions)
     expect(imported.capture.groups[0].alliances[0]).toMatchObject({
-      score: 1, weeklyPoints: 12, finalRank: 1,
+      score: 1, weeklyPoints: 1, finalRank: 12,
     })
     expect(imported.capture.groups[0].alliances[11]).toMatchObject({
-      score: 12, weeklyPoints: 1, finalRank: 12,
+      score: 12, weeklyPoints: 12, finalRank: 1,
     })
     expect(imported.settledGroupCount).toBe(1)
   })
@@ -608,7 +603,7 @@ describe('local Jiuyou import packages', () => {
     expect(imported.settledGroupCount).toBe(0)
   })
 
-  it('directly settles a duplicate complete group only from a unique incoming 1-12 rank permutation', () => {
+  it('does not settle an ordinary-week duplicate from its overall-rank permutation', () => {
     const initial = localImportFixture({ weekIndex: 2, createdAt: '2026-08-08T04:30:00Z' }) as {
       capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> }
     }
@@ -628,9 +623,9 @@ describe('local Jiuyou import packages', () => {
     const imported = importJiuyouLocalPackage(first.store, result, { id: 'duplicate-direct-result' })
 
     expect(imported.status).toBe('updated')
-    expect(imported.settledGroupCount).toBe(1)
-    expect(imported.capture.groups[0].alliances[0]).toMatchObject({ finalRank: 1, weeklyPoints: 12 })
-    expect(imported.capture.groups[0].alliances[11]).toMatchObject({ finalRank: 12, weeklyPoints: 1 })
+    expect(imported.settledGroupCount).toBe(0)
+    expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+    expect(imported.capture.groups[0].alliances.every((row) => row.weeklyPoints == null)).toBe(true)
   })
 
   it('does not settle a duplicate group when its incoming ranks are incomplete', () => {
@@ -726,6 +721,36 @@ describe('local Jiuyou import packages', () => {
     expect(again.capture.groups[0].alliances.map((row) => row.finalRank)).toEqual(
       Array.from({ length: 12 }, (_, index) => 12 - index),
     )
+  })
+
+  it('settles every returned member of an underfilled group from a unique score-delta subset', () => {
+    const baseline = localImportFixture({ scores: Array(12).fill(10), resultWeekIndex: 1 })
+    baseline.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+    const first = importJiuyouLocalPackage({ version: 1, captures: [] }, baseline, { id: 'partial-baseline' })
+    const incoming = localImportFixture({
+      weekIndex: 2,
+      resultWeekIndex: 2,
+      createdAt: '2026-08-08T14:00:00Z',
+      scores: Array.from({ length: 12 }, (_, index) => 11 + index),
+    })
+    incoming.capture.groups[0].alliances.pop()
+    incoming.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })
+
+    const imported = importJiuyouLocalPackage(first.store, incoming, { id: 'partial-post-match' })
+
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances).toHaveLength(11)
+    expect(imported.capture.groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 11 }, (_, index) => index + 1),
+    )
+    expect(imported.capture.groups[0].alliances.map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 11 }, (_, index) => 12 - index),
+    )
+    const result = buildJiuyouPublicView([
+      publishJiuyouCapture(confirmJiuyouCapture(imported.capture, '2026-08-08T14:05:00Z'), '2026-08-08T14:10:00Z'),
+    ]).rows[0].groups[0]
+    expect(result.resultAvailable).toBe(true)
+    expect(result.settled).not.toBe(true)
   })
 
   it('uses the pre-merge baseline when importing a second-week result into a pre-match capture', () => {
@@ -867,8 +892,8 @@ describe('jiuyou result projection', () => {
     expect(store.captures[0].weekIndex).toBe(2)
     expect(store.captures[0]).toMatchObject({ detectedZone: 1, detectedHalf: 'upper' })
     expect(alliance.power).toBe('42')
-    expect(alliance.finalRank).toBe(2)
-    expect(alliance.weeklyPoints).toBe(11)
+    expect(alliance.finalRank).toBeNull()
+    expect(alliance.weeklyPoints).toBeNull()
   })
 
   it('corrects legacy week numbers from the China-time capture date', () => {
@@ -930,19 +955,49 @@ describe('jiuyou result projection', () => {
     }
   })
 
-  it.each([0, 2])('does not infer elite results from pre-match or later-week scores (%i)', (resultWeekIndex) => {
+  it('does not expose elite pre-match scores as results', () => {
     const group = divineGroup()
     group.tier = 'elite'
     group.gameType = 1
     group.alliances = group.alliances.slice(0, 11).map((row, index) => ({ ...row, score: 12 - index }))
     const store = normalizeJiuyouCaptureStore({ captures: [{
-      ...captureFixture(), status: 'confirmed', publishedAt: '2026-08-08T12:00:00Z', weekIndex: resultWeekIndex || 1, resultWeekIndex,
-      createdAt: resultWeekIndex === 2 ? '2026-08-08T12:00:00Z' : '2026-08-01T04:00:00Z', groups: [group],
+      ...captureFixture(), status: 'confirmed', publishedAt: '2026-08-01T04:00:00Z', weekIndex: 1, resultWeekIndex: 0,
+      createdAt: '2026-08-01T04:00:00Z', groups: [group],
     }] })
     expect(buildJiuyouPublicView(store.captures).rows[0].groups[0].resultAvailable).not.toBe(true)
   })
 
-  it('backfills a historical same-week settlement from a complete imported group rank list', () => {
+  it('exposes same-week raw divine results when group placement cannot be derived', () => {
+    const group = divineGroup()
+    group.alliances = group.alliances.map((row, index) => ({
+      ...row,
+      power: String(1000 - index),
+      score: 20 - index,
+      overallRank: 20 + index,
+      finalRank: null,
+      weeklyPoints: null,
+    }))
+    const store = normalizeJiuyouCaptureStore({ captures: [{
+      ...captureFixture(),
+      status: 'confirmed',
+      publishedAt: '2026-08-08T12:00:00Z',
+      weekIndex: 2,
+      resultWeekIndex: 2,
+      createdAt: '2026-08-08T12:00:00Z',
+      hasSettledScores: true,
+      groups: [group],
+    }] })
+
+    const result = buildJiuyouPublicView(store.captures).rows[0].groups[0]
+
+    expect(result.resultAvailable).toBe(true)
+    expect(result.settled).not.toBe(true)
+    expect(result.alliances[0]).toMatchObject({ power: '1000', score: 20, overallRank: 20 })
+    expect(result.alliances[0].finalRank).toBeUndefined()
+    expect(result.alliances[0].weeklyPoints).toBeUndefined()
+  })
+
+  it('keeps historical ordinary-week overall ranks separate from group placement', () => {
     const group = divineGroup()
     group.alliances = group.alliances.map((alliance, index) => ({
       ...alliance,
@@ -961,8 +1016,110 @@ describe('jiuyou result projection', () => {
       }],
     })
 
-    expect(store.captures[0].groups[0].alliances[0]).toMatchObject({ weeklyPoints: 12, finalRank: 1 })
-    expect(store.captures[0].groups[0].alliances[11]).toMatchObject({ weeklyPoints: 1, finalRank: 12 })
+    expect(store.captures[0].groups[0].alliances.map((row) => row.overallRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+    expect(store.captures[0].groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+    expect(store.captures[0].groups[0].alliances.every((row) => row.weeklyPoints == null)).toBe(true)
+  })
+
+  it('discards stale ordinary-week settlement fields without a valid score delta', () => {
+    const baselineGroup = divineGroup()
+    baselineGroup.alliances = baselineGroup.alliances.map((row) => ({ ...row, score: 100 }))
+    const resultGroup = divineGroup()
+    resultGroup.alliances = resultGroup.alliances.map((row, index) => ({
+      ...row,
+      score: 100,
+      overallRank: index + 1,
+      finalRank: index + 1,
+      weeklyPoints: 12 - index,
+    }))
+    const store = normalizeJiuyouCaptureStore({ captures: [
+      {
+        ...captureFixture(), id: 'stale-baseline', weekIndex: 1, resultWeekIndex: 1,
+        createdAt: '2026-08-01T04:00:00Z', hasSettledScores: true, groups: [baselineGroup],
+      },
+      {
+        ...captureFixture(), id: 'stale-result', weekIndex: 2, resultWeekIndex: 2,
+        createdAt: '2026-08-08T12:00:00Z', hasSettledScores: true, groups: [resultGroup],
+      },
+    ] })
+    const result = store.captures.find((capture) => capture.id === 'stale-result')!
+
+    expect(result.groups[0].alliances.map((row) => row.overallRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+    expect(result.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
+    expect(result.groups[0].alliances.every((row) => row.weeklyPoints == null)).toBe(true)
+  })
+
+  it('rebuilds a historical short-group settlement from its valid score-delta subset', () => {
+    const baselineGroup = divineGroup()
+    baselineGroup.alliances = baselineGroup.alliances.map((row) => ({ ...row, score: 100 }))
+    const resultGroup = divineGroup()
+    resultGroup.alliances = resultGroup.alliances.slice(0, 11).map((row, index) => ({
+      ...row,
+      score: 102 + index,
+      overallRank: 20 + index,
+      finalRank: null,
+      weeklyPoints: null,
+    }))
+    const store = normalizeJiuyouCaptureStore({ captures: [
+      {
+        ...captureFixture(), id: 'partial-baseline', weekIndex: 1, resultWeekIndex: 1,
+        createdAt: '2026-08-01T04:00:00Z', hasSettledScores: true, groups: [baselineGroup],
+      },
+      {
+        ...captureFixture(), id: 'partial-result', weekIndex: 2, resultWeekIndex: 2,
+        createdAt: '2026-08-08T12:00:00Z', hasSettledScores: true,
+        status: 'confirmed', publishedAt: '2026-08-08T12:30:00Z', groups: [resultGroup],
+      },
+    ] })
+    const result = store.captures.find((capture) => capture.id === 'partial-result')!
+
+    expect(result.groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 11 }, (_, index) => index + 2),
+    )
+    expect(result.groups[0].alliances.map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 11 }, (_, index) => 11 - index),
+    )
+    const publicGroup = buildJiuyouPublicView(store.captures).rows[0].groups[0]
+    expect(publicGroup.resultAvailable).toBe(true)
+    expect(publicGroup.settled).not.toBe(true)
+  })
+
+  it('keeps valid member deltas when one group member has an invalid delta', () => {
+    const baselineGroup = divineGroup()
+    baselineGroup.alliances = baselineGroup.alliances.map((row) => ({ ...row, score: 100 }))
+    const resultGroup = divineGroup()
+    resultGroup.alliances = resultGroup.alliances.map((row, index) => ({
+      ...row,
+      score: index === 0 ? 90 : 101 + index,
+      overallRank: 20 + index,
+      finalRank: index + 1,
+      weeklyPoints: 12 - index,
+    }))
+    const store = normalizeJiuyouCaptureStore({ captures: [
+      {
+        ...captureFixture(), id: 'member-subset-baseline', weekIndex: 1, resultWeekIndex: 1,
+        createdAt: '2026-08-01T04:00:00Z', hasSettledScores: true, groups: [baselineGroup],
+      },
+      {
+        ...captureFixture(), id: 'member-subset-result', weekIndex: 2, resultWeekIndex: 2,
+        createdAt: '2026-08-08T12:00:00Z', hasSettledScores: true, groups: [resultGroup],
+      },
+    ] })
+    const rows = store.captures.find((capture) => capture.id === 'member-subset-result')!
+      .groups[0].alliances
+
+    expect(rows[0].weeklyPoints).toBeNull()
+    expect(rows[0].finalRank).toBeNull()
+    expect(rows.slice(1).map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 11 }, (_, index) => index + 2),
+    )
+    expect(rows.slice(1).map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 11 }, (_, index) => 11 - index),
+    )
   })
 
   it('ranks both tiers by latest cumulative score, breaking ties by decimal power', () => {

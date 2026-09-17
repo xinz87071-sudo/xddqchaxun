@@ -216,7 +216,7 @@ class ReconcileJiuyouSettlementsTests(unittest.TestCase):
         self.assertEqual(updated["reviewedAt"], "2026-08-03T12:00:00Z")
         self.assertEqual(updated["publishedAt"], "2026-08-03T12:30:00Z")
 
-    def test_incomplete_group_is_not_written(self):
+    def test_apply_backfills_partial_unique_delta_subset(self):
         baseline = self._capture(
             "baseline-w1",
             week=1,
@@ -233,6 +233,36 @@ class ReconcileJiuyouSettlementsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "jiuyou.sqlite3"
             self._create_db(path, [baseline, target])
+            code, result, error = self._run(path, apply=True)
+            after = self._payload(path, "target-w2")
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(result["examinedCaptureCount"], 1)
+        self.assertEqual(result["changedCaptureCount"], 1)
+        self.assertEqual(result["settledGroupCount"], 1)
+        self.assertEqual(result["scoreUpdateCount"], 0)
+        rows = after["groups"][0]["alliances"]
+        self.assertEqual([row["weeklyPoints"] for row in rows], list(range(1, 12)))
+        self.assertEqual([row["finalRank"] for row in rows], list(range(12, 1, -1)))
+
+    def test_ordinary_overall_rank_permutation_does_not_settle_zero_deltas(self):
+        baseline = self._capture(
+            "baseline-w1",
+            week=1,
+            result_week=1,
+            scores=[100] * 12,
+        )
+        target = self._capture(
+            "target-w2",
+            week=2,
+            result_week=2,
+            scores=[100] * 12,
+        )
+        for index, row in enumerate(target["groups"][0]["alliances"], 1):
+            row["overallRank"] = index
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "jiuyou.sqlite3"
+            self._create_db(path, [baseline, target])
             before = self._payload(path, "target-w2")
             code, result, error = self._run(path, apply=True)
             after = self._payload(path, "target-w2")
@@ -241,8 +271,67 @@ class ReconcileJiuyouSettlementsTests(unittest.TestCase):
         self.assertEqual(result["examinedCaptureCount"], 1)
         self.assertEqual(result["changedCaptureCount"], 0)
         self.assertEqual(result["settledGroupCount"], 0)
-        self.assertEqual(result["scoreUpdateCount"], 0)
         self.assertEqual(after, before)
+
+    def test_apply_removes_stale_ordinary_settlement_without_valid_delta(self):
+        baseline = self._capture(
+            "baseline-w1",
+            week=1,
+            result_week=1,
+            scores=[100] * 12,
+        )
+        target = self._capture(
+            "target-w2",
+            week=2,
+            result_week=2,
+            scores=[100] * 12,
+        )
+        for index, row in enumerate(target["groups"][0]["alliances"], 1):
+            row["overallRank"] = index
+            row["finalRank"] = index
+            row["weeklyPoints"] = 13 - index
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "jiuyou.sqlite3"
+            self._create_db(path, [baseline, target])
+            code, result, error = self._run(path, apply=True)
+            after = self._payload(path, "target-w2")
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(result["examinedCaptureCount"], 1)
+        self.assertEqual(result["changedCaptureCount"], 1)
+        self.assertEqual(result["settledGroupCount"], 0)
+        self.assertTrue(all(
+            "finalRank" not in row and "weeklyPoints" not in row
+            for row in after["groups"][0]["alliances"]
+        ))
+
+    def test_apply_keeps_valid_members_when_one_delta_is_invalid(self):
+        baseline = self._capture(
+            "baseline-w1",
+            week=1,
+            result_week=1,
+            scores=[100] * 12,
+        )
+        target = self._capture(
+            "target-w2",
+            week=2,
+            result_week=2,
+            scores=[90] + list(range(102, 113)),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "jiuyou.sqlite3"
+            self._create_db(path, [baseline, target])
+            code, result, error = self._run(path, apply=True)
+            after = self._payload(path, "target-w2")
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(result["changedCaptureCount"], 1)
+        self.assertEqual(result["settledGroupCount"], 1)
+        rows = after["groups"][0]["alliances"]
+        self.assertNotIn("weeklyPoints", rows[0])
+        self.assertNotIn("finalRank", rows[0])
+        self.assertEqual([row["weeklyPoints"] for row in rows[1:]], list(range(2, 13)))
+        self.assertEqual([row["finalRank"] for row in rows[1:]], list(range(11, 0, -1)))
 
     def test_invalid_delta_permutation_is_not_written(self):
         baseline = self._capture(
@@ -255,8 +344,8 @@ class ReconcileJiuyouSettlementsTests(unittest.TestCase):
             "target-w2",
             week=2,
             result_week=2,
-            # 1..11 plus a duplicate 11: not the required 1..12 permutation.
-            scores=[100 + index for index in range(1, 12)] + [111],
+            # Every row has the same delta, so no member is uniquely supported.
+            scores=[101] * 12,
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "jiuyou.sqlite3"

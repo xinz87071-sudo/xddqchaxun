@@ -398,6 +398,13 @@ export function normalizeJiuyouCaptureStore(value: unknown): JiuyouCaptureStore 
       && textValue((capture as { id: unknown }).id).length > 0
     ))
     .map(normalizeJiuyouCapture)
+  const resultSnapshots = [...captures].sort((left, right) => (
+    left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)
+  ))
+  for (const snapshot of resultSnapshots) {
+    if (snapshot.half === 'final' || !snapshot.hasSettledScores || snapshot.resultWeekIndex < 1) continue
+    autoSettleImportedCapture(captures, snapshot)
+  }
   return { version: 1, captures }
 }
 
@@ -500,10 +507,21 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const resultWeekIndex = finiteInteger(value.resultWeekIndex) ?? 0
   if (half === 'final') {
     groups = groups.map(inferFinalGroupSettlement)
-  } else if (weekIndex === 1 && resultWeekIndex >= 1) {
-    groups = groups.map(inferFirstWeekGroupSettlement)
-  } else if (value.hasSettledScores === true && resultWeekIndex >= 1 && weekIndex === resultWeekIndex) {
-    groups = groups.map(inferImportedGroupSettlement)
+  } else {
+    // Ordinary-week placement is derived data. Discard persisted values first
+    // so a historical build that copied the tier-wide overallRank into
+    // finalRank cannot keep a group falsely settled after an upgrade.
+    groups = groups.map((group) => ({
+      ...group,
+      alliances: group.alliances.map((alliance) => ({
+        ...alliance,
+        finalRank: null,
+        weeklyPoints: null,
+      })),
+    }))
+    if (weekIndex === 1 && resultWeekIndex >= 1) {
+      groups = groups.map(inferFirstWeekGroupSettlement)
+    }
   }
   return {
     id: textValue(value.id),
@@ -674,25 +692,8 @@ function importScoreSnapshot(capture: JiuyouCapture, completeGroupsOnly: boolean
 
 interface ImportedGroupMergeResult {
   scoreUpdateCount: number
-  /** Groups whose merged rows have an authoritative incoming 1-12 rank permutation. */
-  directRankGroupKeys: Set<string>
   /** Groups containing an identity conflict are not eligible for settlement. */
   blockedGroupKeys: Set<string>
-}
-
-function hasCompleteIncomingGroupRanks(
-  targetGroup: JiuyouGroupCapture,
-  incomingGroup: JiuyouGroupCapture | undefined,
-): boolean {
-  if (!incomingGroup || targetGroup.alliances.length !== 12 || incomingGroup.alliances.length !== 12) return false
-  const incomingByUnionId = new Map(incomingGroup.alliances.map((row) => [row.unionId, row]))
-  const ranks = targetGroup.alliances.map((row) => {
-    const incomingRow = incomingByUnionId.get(row.unionId)
-    return incomingRow && incomingRow.seedRank === row.seedRank ? incomingRow.overallRank : null
-  })
-  return ranks.length === 12
-    && ranks.every((rank) => rank != null && rank >= 1 && rank <= 12)
-    && new Set(ranks).size === 12
 }
 
 /**
@@ -707,7 +708,6 @@ function hasCompleteIncomingGroupRanks(
 function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): ImportedGroupMergeResult {
   const incomingGroups = new Map(incoming.groups.map((group) => [groupIdentity(group), group]))
   const changedIds = new Set<string>()
-  const directRankGroupKeys = new Set<string>()
   const blockedGroupKeys = new Set<string>()
   for (const group of existing.groups) {
     const incomingGroup = incomingGroups.get(groupIdentity(group))
@@ -748,11 +748,8 @@ function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): 
       if (row.power == null && incomingRow.power != null) row.power = incomingRow.power
       if (scoreChanged) changedIds.add(row.unionId)
     }
-    if (!blockedGroupKeys.has(groupIdentity(group)) && hasCompleteIncomingGroupRanks(group, incomingGroup)) {
-      directRankGroupKeys.add(groupIdentity(group))
-    }
   }
-  return { scoreUpdateCount: changedIds.size, directRankGroupKeys, blockedGroupKeys }
+  return { scoreUpdateCount: changedIds.size, blockedGroupKeys }
 }
 
 function baselineScores(
@@ -804,9 +801,13 @@ function settleImportedGroup(
   overrides: Map<string, number | null>,
   allowDirectRankSettlement: boolean,
 ): { settled: boolean; scoreUpdateCount: number } {
-  if (targetGroup.alliances.length !== 12) return { settled: false, scoreUpdateCount: 0 }
+  if (!targetGroup.alliances.length || targetGroup.alliances.length > 12) {
+    return { settled: false, scoreUpdateCount: 0 }
+  }
   const unionIds = new Set(targetGroup.alliances.map((row) => row.unionId))
-  if (unionIds.size !== 12 || [...unionIds].some((unionId) => !unionId)) return { settled: false, scoreUpdateCount: 0 }
+  if (unionIds.size !== targetGroup.alliances.length || [...unionIds].some((unionId) => !unionId)) {
+    return { settled: false, scoreUpdateCount: 0 }
+  }
 
   // Capture the pre-match cumulative score before refreshing this row with
   // the just-imported post-match snapshot.
@@ -825,11 +826,14 @@ function settleImportedGroup(
     }
   }
 
-  // The rank endpoint is requested for this exact game type and group.  When
-  // all twelve current group ranks form an unambiguous 1..12 permutation, it
-  // is sufficient evidence to settle an imported post-match group directly.
+  // Only a final bracket exposes direct group placement. During ordinary
+  // weeks overallRank belongs to the tier-wide leaderboard and must never be
+  // reinterpreted as a 1..12 group rank.
   const directRanks = targetGroup.alliances.map((row) => currentScores.get(row.unionId)?.overallRank)
   if (
+    target.half === 'final'
+    && targetGroup.alliances.length === 12
+    &&
     allowDirectRankSettlement
     &&
     directRanks.every((rank) => rank != null && rank >= 1 && rank <= 12)
@@ -851,22 +855,27 @@ function settleImportedGroup(
   // point delta to infer from cumulative scores.
   if (target.half === 'final') return { settled: false, scoreUpdateCount: changedIds.size }
 
-  if (baseline.size !== 12) return { settled: false, scoreUpdateCount: changedIds.size }
   const deltas = new Map<string, number>()
   for (const row of targetGroup.alliances) {
     const current = currentScores.get(row.unionId)?.score
     const previous = baseline.get(row.unionId)
-    if (current == null || previous == null) return { settled: false, scoreUpdateCount: changedIds.size }
-    deltas.set(row.unionId, current - previous)
+    if (current == null || previous == null) continue
+    const delta = current - previous
+    if (delta >= 1 && delta <= 12) deltas.set(row.unionId, delta)
   }
-  if ([...deltas.values()].some((score) => score < 1) || new Set(deltas.values()).size !== 12
-    || ![...deltas.values()].every((score) => score >= 1 && score <= 12)) {
+  const deltaCounts = new Map<number, number>()
+  for (const delta of deltas.values()) deltaCounts.set(delta, (deltaCounts.get(delta) || 0) + 1)
+  const supportedDeltas = new Map(
+    [...deltas].filter(([, delta]) => deltaCounts.get(delta) === 1),
+  )
+  if (!supportedDeltas.size) {
     return { settled: false, scoreUpdateCount: changedIds.size }
   }
 
   let settled = false
   for (const row of targetGroup.alliances) {
-    const weeklyPoints = deltas.get(row.unionId) as number
+    const weeklyPoints = supportedDeltas.get(row.unionId)
+    if (weeklyPoints == null) continue
     const finalRank = 13 - weeklyPoints
     if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
       row.weeklyPoints = weeklyPoints
@@ -882,15 +891,13 @@ function autoSettleImportedCapture(
   incoming: JiuyouCapture,
   targetId?: string,
   baselineOverrides = new Map<string, number | null>(),
-  allowIncomingDirectRankSettlement = false,
-  directRankGroupKeys = new Set<string>(),
   blockedGroupKeys = new Set<string>(),
 ): { settledGroupCount: number; scoreUpdateCount: number } {
   const isFinal = incoming.half === 'final'
   if (!isFinal && (!incoming.hasSettledScores || incoming.resultWeekIndex < 1)) {
     return { settledGroupCount: 0, scoreUpdateCount: 0 }
   }
-  const currentScores = importScoreSnapshot(incoming, true)
+  const currentScores = importScoreSnapshot(incoming, false)
   if (!currentScores.size) return { settledGroupCount: 0, scoreUpdateCount: 0 }
   let candidates = captures.filter((capture) => (
     (!targetId || capture.id === targetId) && sameJiuyouScope(capture, incoming)
@@ -918,12 +925,7 @@ function autoSettleImportedCapture(
         group,
         currentScores,
         overrides,
-        (isFinal
-          && target.half === 'final'
-          && target.weekIndex === incoming.weekIndex)
-        || (allowIncomingDirectRankSettlement
-          && target.weekIndex === incoming.resultWeekIndex
-          && (target.id === incoming.id || directRankGroupKeys.has(groupIdentity(group)))),
+        isFinal && target.half === 'final' && target.weekIndex === incoming.weekIndex,
       )
       if (result.settled) settledGroupCount += 1
       scoreUpdateCount += result.scoreUpdateCount
@@ -975,7 +977,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     seenGroups.add(key)
     if (!Array.isArray(group.alliances)) throw new Error('分组妖盟列表格式无效')
     // 游戏侧在分组阶段可能已返回少于 12 个妖盟（例如部分精锐组）。
-    // 保留其真实名单供审核/发布；只有完整 12 盟分组才能参与赛后结算。
+    // 保留真实名单供审核/发布；成员结果逐行验证，完整结算仍要求 12 盟。
     if (group.alliances.length < 1) throw new Error('每个分组至少包含 1 个妖盟')
     if (group.alliances.length > 12) throw new Error('每个分组最多包含 12 个妖盟')
     const seedRanks = new Set<number>()
@@ -1047,7 +1049,7 @@ export function importJiuyouLocalPackage(
   if (matches.length > 1) throw new Error('导入分组与多份已有记录冲突，未写入')
   if (!matches.length) {
     next.captures.push(incoming)
-    const settlement = autoSettleImportedCapture(next.captures, incoming, undefined, new Map(), true)
+    const settlement = autoSettleImportedCapture(next.captures, incoming)
     return {
       store: next,
       capture: incoming,
@@ -1069,8 +1071,6 @@ export function importJiuyouLocalPackage(
     incoming,
     existing.id,
     beforeScores,
-    true,
-    merged.directRankGroupKeys,
     merged.blockedGroupKeys,
   )
   // Preserve the original result week while selecting the pre-merge baseline.
@@ -1156,32 +1156,6 @@ function inferFinalGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCaptur
         : {}),
       weeklyPoints: null,
     })),
-  }
-}
-
-/**
- * Backfill historical imports that already contain the exact post-match group
- * ranking but were stored before direct rank settlement was introduced.
- */
-function inferImportedGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCapture {
-  if (isJiuyouGroupSettled(group) || group.alliances.length !== 12) return group
-  const unionIds = new Set<string>()
-  const ranks = new Set<number>()
-  for (const alliance of group.alliances) {
-    const unionId = textValue(alliance.unionId)
-    const rank = normalizeRankForSettlement(alliance.overallRank)
-    if (!unionId || unionIds.has(unionId) || rank == null || ranks.has(rank)) return group
-    if (alliance.finalRank != null && alliance.finalRank !== rank) return group
-    unionIds.add(unionId)
-    ranks.add(rank)
-  }
-  if (ranks.size !== 12 || ![...ranks].every((rank) => rank >= 1 && rank <= 12)) return group
-  return {
-    ...group,
-    alliances: group.alliances.map((alliance) => {
-      const finalRank = normalizeRankForSettlement(alliance.overallRank) as number
-      return { ...alliance, finalRank, weeklyPoints: 13 - finalRank }
-    }),
   }
 }
 
@@ -1278,7 +1252,7 @@ function normalizeRankForSettlement(value: unknown): number | null {
   return rank != null && rank >= 1 && rank <= 12 ? rank : null
 }
 
-/** A divine group is settled only when all twelve rows have unique 1-12 ranks. */
+/** A group is fully settled only when all twelve rows have unique 1-12 ranks. */
 export function isJiuyouGroupSettled(group: JiuyouGroupCapture): boolean {
   if (group.alliances.length !== 12) return false
   const unionIds = new Set<string>()
@@ -1439,8 +1413,15 @@ export function buildJiuyouPublicView(
             }))
           }
           if (isJiuyouGroupSettled(group)) result.settled = true
-          if (result.settled || (capture.half !== 'final' && tier === 'elite'
-            && group.alliances.some((alliance) => normalizeRankForSettlement(alliance.finalRank) != null))) {
+          const hasPublishedResultSnapshot = capture.half !== 'final'
+            && capture.hasSettledScores
+            && capture.resultWeekIndex >= capture.weekIndex
+            && group.alliances.some((alliance) => (
+              finiteInteger(alliance.score) != null || finiteInteger(alliance.overallRank) != null
+            ))
+          if (result.settled || hasPublishedResultSnapshot
+            || (capture.half !== 'final' && tier === 'elite'
+              && group.alliances.some((alliance) => normalizeRankForSettlement(alliance.finalRank) != null))) {
             result.resultAvailable = true
           }
           return result

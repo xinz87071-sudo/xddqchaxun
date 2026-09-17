@@ -7174,13 +7174,13 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 .jiuyou-public-table.is-final-settlement th:nth-child(2) { width: 36%; }
 .jiuyou-public-table.is-final-settlement th:nth-child(3) { width: 13rem; }
 .jiuyou-public-table.is-final-settlement th:nth-child(4) { width: auto; }
+.jiuyou-public-table.is-settled table { min-width: 860px; }
 .jiuyou-public-table.is-settled th:nth-child(1) { width: 6.5rem; }
-.jiuyou-public-table.is-settled th:nth-child(2) { width: 27%; }
-.jiuyou-public-table.is-settled th:nth-child(3),
+.jiuyou-public-table.is-settled th:nth-child(2) { width: 25%; }
+.jiuyou-public-table.is-settled th:nth-child(3) { width: 11rem; }
 .jiuyou-public-table.is-settled th:nth-child(4),
 .jiuyou-public-table.is-settled th:nth-child(5),
 .jiuyou-public-table.is-settled th:nth-child(6) { width: 7rem; }
-.jiuyou-public-table.is-settled th:nth-child(7) { width: 9.5rem; }
 
 .jiuyou-guild-link {
   color: var(--fg);
@@ -8336,7 +8336,7 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-public-table.is-settled td:first-child::before {
     content: '排名';
   }
-  .jiuyou-public-table.is-settled td:nth-child(-n + 4) {
+  .jiuyou-public-table.is-settled td:nth-child(-n + 2) {
     padding-bottom: 0.55rem;
     border-bottom: 1px solid var(--border);
   }

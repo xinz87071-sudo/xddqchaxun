@@ -97,6 +97,15 @@ function tierLabel(value: JiuyouPublicGroup['tier']) {
   return value === 'divine' ? '神威' : '精锐'
 }
 
+function compareJiuyouResultRows(
+  left: JiuyouPublicGroup['alliances'][number],
+  right: JiuyouPublicGroup['alliances'][number],
+) {
+  return (left.finalRank ?? Number.MAX_SAFE_INTEGER) - (right.finalRank ?? Number.MAX_SAFE_INTEGER)
+    || (left.overallRank ?? Number.MAX_SAFE_INTEGER) - (right.overallRank ?? Number.MAX_SAFE_INTEGER)
+    || left.seedRank - right.seedRank
+}
+
 function formatPredictionCloseAt(value: string) {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return '—'
@@ -1214,7 +1223,7 @@ export function JiuyouPage() {
   const visibleAlliances = useMemo(() => {
     const alliances = [...(selectedGroup?.alliances || [])]
     return resultView === 'settled'
-      ? alliances.sort((left, right) => (left.finalRank ?? 99) - (right.finalRank ?? 99))
+      ? alliances.sort(compareJiuyouResultRows)
       : alliances
   }, [resultView, selectedGroup])
   const isFinalSettlement = capture?.half === 'final' && resultView === 'settled'
@@ -1450,9 +1459,10 @@ export function JiuyouPage() {
                         <tr>
                           <th className="num">结束排名</th>
                           <th>妖盟</th>
+                          <th className="num">战力</th>
                           <th className="num">本周加分</th>
-                          <th className="num">{selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}</th>
-                          <th className="num">{selectedGroup.tier === 'divine' ? '月榜' : '周榜'}</th>
+                          <th className="num">累计积分</th>
+                          <th className="num">总榜</th>
                         </tr>
                       ) : (
                         <tr>
@@ -1494,20 +1504,15 @@ export function JiuyouPage() {
                               )}
                             </div>
                           </td>
+                          <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
                           <td className="num jiuyou-weekly-points" data-label="本周加分">
                             {alliance.weeklyPoints == null ? '—' : `+${alliance.weeklyPoints}`}
                           </td>
-                          <td
-                            className="num"
-                            data-label={selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}
-                          >
-                            {alliance.monthlyPoints == null ? '—' : `${alliance.monthlyPoints} 分`}
+                          <td className="num" data-label="累计积分">
+                            {alliance.score == null ? '—' : `${alliance.score} 分`}
                           </td>
-                          <td
-                            className="num"
-                            data-label={selectedGroup.tier === 'divine' ? '月榜' : '周榜'}
-                          >
-                            {alliance.monthlyRank ?? '—'}
+                          <td className="num" data-label="总榜">
+                            {alliance.overallRank ?? '—'}
                           </td>
                         </tr>
                       ) : (

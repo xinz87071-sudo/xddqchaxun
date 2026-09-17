@@ -699,13 +699,12 @@ def _incoming_group_rank_map(
     target_group: dict[str, Any],
     incoming_group: dict[str, Any] | None,
 ) -> dict[str, int] | None:
-    """Return authoritative 1..12 ranks when both group identities match.
+    """Return authoritative final-bracket 1..12 ranks when identities match.
 
-    The rank endpoint is independent of cumulative score.  A complete,
-    duplicate-free response for the exact group can therefore settle a group
-    even when every score is zero or unavailable.  Seed ranks must still match
-    the saved row so a reordered/reassigned union cannot be attached by id
-    alone.
+    Ordinary-week ranks belong to the tier-wide leaderboard and callers must
+    not use this map as group placement.  A final-bracket response still has to
+    be complete and duplicate-free. Seed ranks must match the saved row so a
+    reordered/reassigned union cannot be attached by id alone.
     """
     if incoming_group is None:
         return None
@@ -826,9 +825,9 @@ def _build_rank_map(
 ) -> dict[str, dict[str, int | None]]:
     """Build a union-id keyed rank snapshot from one capture.
 
-    Settlement uses only complete 12-alliance groups. Duplicate union ids are
-    removed from the map because their score provenance is ambiguous; ordinary
-    duplicate merges may use incomplete groups as well.
+    Duplicate union ids are removed because their score provenance is
+    ambiguous. Callers may require complete groups or retain a valid short
+    response so only its returned members participate in settlement.
     """
     rank_map: dict[str, dict[str, int | None]] = {}
     ambiguous: set[str] = set()
@@ -1044,12 +1043,10 @@ def _settle_group_from_rank_map(
     overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
     direct_rank_map: dict[str, int] | None = None,
 ) -> tuple[bool, int]:
-    """Apply a validated 1..12 delta settlement to one saved weekly group."""
+    """Apply an evidence-backed 1..12 delta subset to one saved weekly group."""
     target_rows = _rows_by_union(target_group)
-    if (
-        len(target_group.get('alliances') or []) != 12
-        or len(target_rows) != 12
-    ):
+    row_count = len(target_group.get('alliances') or [])
+    if row_count < 1 or row_count > 12 or len(target_rows) != row_count:
         return False, 0
     baseline = _snapshot_baseline_scores(captures, target, target_group, overrides)
     score_update_ids: set[str] = set()
@@ -1070,7 +1067,7 @@ def _settle_group_from_rank_map(
             score_update_ids.add(union_id)
     score_update_count = len(score_update_ids)
 
-    if direct_rank_map is not None:
+    if direct_rank_map is not None and target.get('half') == 'final' and row_count == 12:
         settled_changed = False
         for union_id, target_row in target_rows.items():
             final_rank = direct_rank_map[union_id]
@@ -1087,22 +1084,37 @@ def _settle_group_from_rank_map(
     if target.get('half') == 'final':
         return False, score_update_count
 
-    if len(baseline) != 12:
-        return False, score_update_count
     current_scores: dict[str, int] = {}
     for union_id in target_rows:
         current = current_map.get(union_id)
         score = current.get('score') if current is not None else None
-        if score is None:
-            return False, score_update_count
-        current_scores[union_id] = score
-    deltas = {union_id: current_scores[union_id] - baseline[union_id] for union_id in target_rows}
-    if any(delta < 1 for delta in deltas.values()) or set(deltas.values()) != set(range(1, 13)):
+        if score is not None:
+            current_scores[union_id] = score
+    deltas = {
+        union_id: current_scores[union_id] - baseline[union_id]
+        for union_id in target_rows
+        if union_id in current_scores and union_id in baseline
+    }
+    delta_counts = {
+        delta: list(deltas.values()).count(delta)
+        for delta in set(deltas.values())
+    }
+    supported_deltas = {
+        union_id: delta
+        for union_id, delta in deltas.items()
+        if 1 <= delta <= 12 and delta_counts[delta] == 1
+    }
+    if not supported_deltas:
         return False, score_update_count
 
     settled_changed = False
     for union_id, target_row in target_rows.items():
-        weekly_points = deltas[union_id]
+        weekly_points = supported_deltas.get(union_id)
+        if weekly_points is None:
+            if union_id in deltas:
+                target_row.pop('weeklyPoints', None)
+                target_row.pop('finalRank', None)
+            continue
         final_rank = 13 - weekly_points
         if target_row.get('finalRank') != final_rank or target_row.get('weeklyPoints') != weekly_points:
             target_row['finalRank'] = final_rank
@@ -1123,28 +1135,14 @@ def _auto_settle(
     """Automatically settle every eligible weekly group from one rank snapshot."""
     is_final = incoming.get('half') == 'final'
     result_week = optional_int(incoming.get('resultWeekIndex')) or 0
-    if not is_final and result_week <= 0:
+    if not is_final and (result_week <= 0 or incoming.get('hasSettledScores') is not True):
         return 0, 0
     incoming_groups_by_identity = {
         _group_identity(group): group
         for group in incoming.get('groups') or []
         if isinstance(group, dict)
     }
-    # A complete exact rank permutation is authoritative even if the source
-    # marks ``hasSettledScores`` false because all cumulative scores are zero.
-    # Other score-less/partial responses must not enter settlement at all.
-    if not is_final and incoming.get('hasSettledScores') is not True:
-        has_direct_rank_group = any(
-            _incoming_group_rank_map(
-                group,
-                incoming_groups_by_identity.get(_group_identity(group)),
-            )
-            for group in incoming.get('groups') or []
-            if isinstance(group, dict)
-        )
-        if not has_direct_rank_group:
-            return 0, 0
-    current_map = _build_rank_map(incoming, complete_groups_only=True)
+    current_map = _build_rank_map(incoming, complete_groups_only=False)
     if not current_map:
         return 0, 0
 
@@ -1220,10 +1218,12 @@ def _auto_settle(
                 # snapshots, so also carry the conflict by union id.
                 continue
             incoming_group = incoming_groups_by_identity.get(_group_identity(target_group))
-            direct_rank_map = _incoming_group_rank_map(target_group, incoming_group)
+            direct_rank_map = (
+                _incoming_group_rank_map(target_group, incoming_group)
+                if is_final
+                else None
+            )
             if direct_rank_map is not None:
-                if not is_final and optional_int(target.get('weekIndex')) != result_week and target is not incoming:
-                    direct_rank_map = None
                 if is_final and (
                     target.get('half') != 'final'
                     or optional_int(target.get('weekIndex')) != optional_int(incoming.get('weekIndex'))

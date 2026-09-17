@@ -56,10 +56,11 @@ describe('JiuyouPage', () => {
     expect(source).toContain('data-label="战力"')
     expect(source).toContain('data-label="盟主"')
     expect(source).toContain('data-label="结束排名"')
+    expect(source).toContain('data-label="累计积分"')
+    expect(source).toContain('data-label="总榜"')
     expect(source).toContain('data-label="本周加分"')
     expect(source).not.toContain('结束累计积分')
     expect(source).toContain('data-label={pointsLabel}')
-    expect(source).toContain("data-label={selectedGroup.tier === 'divine' ? '月度积分' : '本周积分'}")
   })
 
   it('keeps the initial table focused on the four pre-match fields', () => {
@@ -75,6 +76,27 @@ describe('JiuyouPage', () => {
     expect(initialRow).toBeDefined()
     expect(initialRow).not.toContain('data-label="累计积分"')
     expect(initialRow).not.toContain('data-label="总榜"')
+  })
+
+  it('shows collected power and raw leaderboard fields in the settled view', () => {
+    const headerStart = source.indexOf(") : resultView === 'settled' ? (", source.indexOf('<thead>'))
+    const headerEnd = source.indexOf(') : (', headerStart)
+    const rowStart = source.indexOf(") : resultView === 'settled' ? (", source.indexOf('{visibleAlliances.map'))
+    const rowEnd = source.indexOf(') : (', rowStart)
+    const settledHeader = source.slice(headerStart, headerEnd)
+    const settledRow = source.slice(rowStart, rowEnd)
+
+    expect(settledHeader).toContain('<th className="num">战力</th>')
+    expect(settledHeader).toContain('<th className="num">累计积分</th>')
+    expect(settledHeader).toContain('<th className="num">总榜</th>')
+    expect(settledRow).toContain('data-label="战力"')
+    expect(settledRow).toContain('formatPower(alliance.power)')
+    expect(settledRow).toContain('data-label="累计积分"')
+    expect(settledRow).toContain("alliance.score == null ? '—' : `${alliance.score} 分`")
+    expect(settledRow).toContain('data-label="总榜"')
+    expect(settledRow).toContain("alliance.overallRank ?? '—'")
+    expect(settledRow).not.toContain('alliance.monthlyPoints')
+    expect(settledRow).not.toContain('alliance.monthlyRank')
   })
 
   it('uses one typographic baseline for Jiuyou table headers', () => {
@@ -107,7 +129,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('selectedGroup.settled')
     expect(source).toContain('settled={Boolean(selectedGroup.settled || selectedGroup.resultAvailable)}')
     expect(source).toContain('disabled={!settled}')
-    expect(source).toContain("alliances.sort((left, right) => (left.finalRank ?? 99) - (right.finalRank ?? 99))")
+    expect(source).toContain('alliances.sort(compareJiuyouResultRows)')
     expect(source).toContain('晋级巅峰对决')
     expect(source).toContain('晋级神威')
     expect(source).toContain('qualificationZone')
@@ -124,7 +146,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('九幽决赛')
     expect(source).toContain('finalWeeks')
     expect(source).toContain("pageView === 'weekly' && !isFinalScope && (")
-    expect(source).toContain("pageView === 'weekly' && (\n              <SidebarSelect\n                label=\"分组\"")
+    expect(source).toMatch(/pageView === 'weekly' && \(\s*<SidebarSelect\s*label="分组"/)
     expect(source).toContain('monthlyHalves.map')
     expect(source).toContain("capture.half === 'final'")
   })

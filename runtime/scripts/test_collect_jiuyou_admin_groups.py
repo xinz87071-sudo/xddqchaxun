@@ -1129,40 +1129,124 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual([row['score'] for row in rows], post_match_scores)
             self.assertNotIn('finalRank', saved['captures'][0]['groups'][0]['alliances'][0])
 
-    def test_second_week_missing_or_non_permutation_does_not_settle(self):
-        """Missing rows and invalid deltas must remain reviewable, not guessed."""
+    def test_second_week_partial_unique_delta_subset_settles_returned_members(self):
+        """A short game response can settle only the members it actually returned."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous_scores = [100] * 12
+            previous = self._capture(
+                week=1,
+                result_week=1,
+                scores=previous_scores,
+                status='confirmed',
+            )
+            incoming = self._capture(
+                week=2,
+                result_week=2,
+                scores=[100 + index for index in range(1, 13)],
+            )
+            incoming['groups'][0]['alliances'].pop()
+
+            self.assertEqual(collector.save_capture(previous, path), (True, None))
+            created, duplicate_id, summary = collector.save_capture(
+                incoming,
+                path,
+                detailed=True,
+            )
+
+            self.assertTrue(created)
+            self.assertIsNone(duplicate_id)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
+            rows = target['groups'][0]['alliances']
+            self.assertEqual(len(rows), 11)
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 12)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 1, -1)))
+
+    def test_second_week_settles_valid_members_when_one_delta_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous = self._capture(
+                week=1,
+                result_week=1,
+                scores=[100] * 12,
+                status='confirmed',
+            )
+            incoming_scores = [90] + list(range(102, 113))
+            incoming = self._capture(
+                week=2,
+                result_week=2,
+                scores=incoming_scores,
+            )
+
+            self.assertEqual(collector.save_capture(previous, path), (True, None))
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
+            rows = target['groups'][0]['alliances']
+            self.assertNotIn('weeklyPoints', rows[0])
+            self.assertNotIn('finalRank', rows[0])
+            self.assertEqual([row['weeklyPoints'] for row in rows[1:]], list(range(2, 13)))
+            self.assertEqual([row['finalRank'] for row in rows[1:]], list(range(11, 0, -1)))
+
+    def test_second_week_missing_score_settles_only_other_unique_members(self):
         previous_scores = [100 + index for index in range(12)]
-        invalid_score_sets = []
         missing_scores = [
             previous_score + index + 1
             for index, previous_score in enumerate(previous_scores)
         ]
         missing_scores[5] = None
-        invalid_score_sets.append(missing_scores)
-        invalid_score_sets.append([previous_score + 1 for previous_score in previous_scores])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous = self._capture(
+                week=1,
+                result_week=1,
+                scores=previous_scores,
+                status='confirmed',
+            )
+            incoming = self._capture(
+                week=2,
+                result_week=2,
+                scores=missing_scores,
+            )
+            collector.save_capture(previous, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
 
-        for scores in invalid_score_sets:
-            with self.subTest(scores=scores):
-                with tempfile.TemporaryDirectory() as tmp:
-                    path = pathlib.Path(tmp) / 'captures.json'
-                    previous = self._capture(
-                        week=1,
-                        result_week=1,
-                        scores=previous_scores,
-                        status='confirmed',
-                    )
-                    incoming = self._capture(
-                        week=2,
-                        result_week=2,
-                        scores=scores,
-                    )
-                    collector.save_capture(previous, path)
-                    _, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
+            rows = target['groups'][0]['alliances']
+            self.assertNotIn('finalRank', rows[5])
+            self.assertEqual(
+                [row.get('weeklyPoints') for row in rows],
+                [1, 2, 3, 4, 5, None, 7, 8, 9, 10, 11, 12],
+            )
 
-                    self.assertEqual(summary['settledGroupCount'], 0)
-                    saved = json.loads(path.read_text(encoding='utf-8'))
-                    target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
-                    self.assertTrue(all('finalRank' not in row for row in target['groups'][0]['alliances']))
+    def test_second_week_duplicate_deltas_do_not_settle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            previous_scores = [100 + index for index in range(12)]
+            previous = self._capture(
+                week=1,
+                result_week=1,
+                scores=previous_scores,
+                status='confirmed',
+            )
+            incoming = self._capture(
+                week=2,
+                result_week=2,
+                scores=[previous_score + 1 for previous_score in previous_scores],
+            )
+            collector.save_capture(previous, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertEqual(summary['settledGroupCount'], 0)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            target = next(item for item in saved['captures'] if item['id'] == incoming['id'])
+            self.assertTrue(all('finalRank' not in row for row in target['groups'][0]['alliances']))
 
     def test_second_week_prefers_a_valid_same_week_pre_match_baseline(self):
         """A precise W2 pre-match capture wins over the older W1 snapshot."""
@@ -1326,18 +1410,16 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual(saved['captures'][0]['weekIndex'], 1)
             self.assertEqual(saved['captures'][0]['status'], 'confirmed')
 
-    def test_invalid_score_delta_does_not_settle(self):
-        for scores in ([1] * 12, list(range(0, 12)), list(range(1, 12)) + [14]):
-            with self.subTest(scores=scores):
-                with tempfile.TemporaryDirectory() as tmp:
-                    path = pathlib.Path(tmp) / 'captures.json'
-                    baseline = self._capture(week=1, result_week=0, scores=[0] * 12)
-                    incoming = self._capture(week=2, result_week=1, scores=scores)
-                    collector.save_capture(baseline, path)
-                    _, _, summary = collector.save_capture(incoming, path, detailed=True)
-                    self.assertEqual(summary['settledGroupCount'], 0)
-                    saved = json.loads(path.read_text(encoding='utf-8'))
-                    self.assertNotIn('finalRank', saved['captures'][0]['groups'][0]['alliances'][0])
+    def test_duplicate_score_delta_does_not_settle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            baseline = self._capture(week=1, result_week=0, scores=[0] * 12)
+            incoming = self._capture(week=2, result_week=1, scores=[1] * 12)
+            collector.save_capture(baseline, path)
+            _, _, summary = collector.save_capture(incoming, path, detailed=True)
+            self.assertEqual(summary['settledGroupCount'], 0)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertNotIn('finalRank', saved['captures'][0]['groups'][0]['alliances'][0])
 
     def test_divine_and_elite_groups_are_both_settled(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1562,14 +1644,13 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
             self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
 
-    def test_complete_direct_ranks_settle_even_when_cumulative_scores_are_zero(self):
+    def test_ordinary_week_does_not_treat_overall_ranks_as_group_placement(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'
             target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
             incoming = self._capture(week=2, result_week=1, scores=[0] * 12)
             incoming['hasSettledScores'] = False
-            # The rank endpoint is authoritative even though no cumulative
-            # score is positive in this fixture.
+            # This is the tier-wide leaderboard, not the group's end order.
             direct_ranks = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
             for row, rank in zip(incoming['groups'][0]['alliances'], direct_ranks):
                 row['overallRank'] = rank
@@ -1577,15 +1658,18 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual(collector.save_capture(target, path), (True, None))
             _, _, summary = collector.save_capture(incoming, path, detailed=True)
 
-            self.assertEqual(summary['settledGroupCount'], 1)
+            self.assertEqual(summary['settledGroupCount'], 0)
             saved = json.loads(path.read_text(encoding='utf-8'))
-            target_rows = saved['captures'][0]['groups'][0]['alliances']
-            self.assertEqual([row['score'] for row in target_rows], [0] * 12)
-            self.assertEqual([row['finalRank'] for row in target_rows], direct_ranks)
-            self.assertEqual(
-                [row['weeklyPoints'] for row in target_rows],
-                [13 - rank for rank in direct_ranks],
-            )
+            incoming_rows = next(
+                item for item in saved['captures'] if item['id'] == incoming['id']
+            )['groups'][0]['alliances']
+            self.assertEqual([row['score'] for row in incoming_rows], [0] * 12)
+            self.assertEqual([row['overallRank'] for row in incoming_rows], direct_ranks)
+            self.assertTrue(all(
+                'finalRank' not in row and 'weeklyPoints' not in row
+                for item in saved['captures']
+                for row in item['groups'][0]['alliances']
+            ))
 
     def test_final_direct_ranks_leave_weekly_points_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
