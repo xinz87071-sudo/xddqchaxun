@@ -8,9 +8,12 @@ import {
   buildMemberBonusChartData,
   buildLevelAxisDomain,
   buildPowerAxisDomain,
+  buildMemberBonusComparison,
+  nextMemberBonusSelection,
 } from './memberDetailData'
 
 const memberDetailStyles = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+const memberDetailSource = readFileSync(new URL('./MemberDetailDrawer.tsx', import.meta.url), 'utf8')
 
 const member: Member = {
   id: 'member-public-id',
@@ -27,6 +30,86 @@ const member: Member = {
 }
 
 describe('MemberDetailDrawer', () => {
+  it('calculates relative bonus growth and percentage-point changes between two dates', () => {
+    const points = buildMemberChartData([
+      {
+        power: '1000000000000',
+        role_level: 10,
+        recorded_at: '2026-08-01T08:00:00+08:00',
+        damage_buff: '1001',
+        damage_reduction: '2000',
+      },
+      {
+        power: '2000000000000',
+        role_level: 11,
+        recorded_at: '2026-08-02T08:00:00+08:00',
+        damage_buff: '1101',
+        damage_reduction: '1800',
+      },
+    ])
+
+    const comparison = buildMemberBonusComparison(points[0], points[1])
+
+    expect(comparison.damageBuff).toMatchObject({ startValue: 100.1, endValue: 110.1, delta: 10 })
+    expect(comparison.damageBuff.relativePercent).toBeCloseTo(9.99000999, 6)
+    expect(comparison.damageReduction).toMatchObject({ startValue: 200, endValue: 180, delta: -20 })
+    expect(comparison.damageReduction.relativePercent).toBe(-10)
+  })
+
+  it('keeps a missing metric unavailable instead of treating it as zero', () => {
+    const points = buildMemberChartData([
+      {
+        power: '1000000000000',
+        role_level: 10,
+        recorded_at: '2026-08-01T08:00:00+08:00',
+        damage_buff: '1001',
+        damage_reduction: null,
+      },
+      {
+        power: '2000000000000',
+        role_level: 11,
+        recorded_at: '2026-08-02T08:00:00+08:00',
+        damage_buff: null,
+        damage_reduction: '1800',
+      },
+    ])
+
+    const comparison = buildMemberBonusComparison(points[0], points[1])
+
+    expect(comparison.damageBuff).toEqual({ startValue: 100.1, endValue: null, delta: null, relativePercent: null })
+    expect(comparison.damageReduction).toEqual({ startValue: null, endValue: 180, delta: null, relativePercent: null })
+  })
+
+  it('only accepts a later point as the comparison end', () => {
+    expect(nextMemberBonusSelection({ startIndex: null, endIndex: null }, 2)).toEqual({ startIndex: 2, endIndex: null })
+    expect(nextMemberBonusSelection({ startIndex: 2, endIndex: null }, 2)).toEqual({ startIndex: 2, endIndex: null })
+    expect(nextMemberBonusSelection({ startIndex: 2, endIndex: null }, 1)).toEqual({ startIndex: 2, endIndex: null })
+    expect(nextMemberBonusSelection({ startIndex: 2, endIndex: null }, 5)).toEqual({ startIndex: 2, endIndex: 5 })
+    expect(nextMemberBonusSelection({ startIndex: 2, endIndex: 5 }, 7)).toEqual({ startIndex: 7, endIndex: null })
+  })
+
+  it('places one direct-delta summary row above the bonus chart legend', () => {
+    expect(memberDetailSource).not.toContain("label={{ value: '起点'")
+    expect(memberDetailSource).not.toContain("label={{ value: '终点'")
+    expect(memberDetailSource).not.toContain('member-bonus-comparison__dates')
+    expect(memberDetailSource).not.toContain('formatBonusMetricValue')
+    expect(memberDetailSource).toContain('aria-label="清除选点"')
+    expect(memberDetailSource).not.toContain('个百分点')
+    expect(memberDetailSource).not.toContain('metric.relativePercent')
+    expect(memberDetailSource.indexOf('className="member-bonus-comparison"')).toBeLessThan(
+      memberDetailSource.indexOf('className="member-history-legend member-history-bonus-legend"'),
+    )
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison\s*\{[^}]*display:\s*inline-flex/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison\s*\{[^}]*width:\s*fit-content/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison\s*\{[^}]*margin-left:\s*1\.06rem/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison__metrics\s*\{[^}]*display:\s*flex/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison__metrics\s*\{[^}]*justify-content:\s*flex-start/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison__clear\s*\{[^}]*position:\s*static/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison__clear\s*\{[^}]*border:\s*0/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison__clear\s*\{[^}]*background:\s*transparent/s)
+    expect(memberDetailStyles).toMatch(/\.member-bonus-comparison__metric\s*\{[^}]*display:\s*inline-flex/s)
+  })
+
   it('stacks member history charts vertically on desktop', () => {
     expect(memberDetailStyles).toMatch(
       /\.member-history-charts\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,

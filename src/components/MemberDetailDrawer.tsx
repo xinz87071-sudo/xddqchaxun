@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Droplets,
   Flower2,
@@ -15,6 +15,7 @@ import {
   ComposedChart,
   Line,
   ResponsiveContainer,
+  ReferenceLine,
   Tooltip,
   XAxis,
   YAxis,
@@ -25,12 +26,30 @@ import { getRealmForLevel } from '../utils/realm'
 import { BrandLockup } from './Logo'
 import {
   buildMemberBonusChartData,
+  buildMemberBonusComparison,
   buildMemberChartData,
   buildLevelAxisDomain,
   buildPowerAxisDomain,
   MEMBER_HISTORY_RANGES,
+  nextMemberBonusSelection,
+  type MemberBonusSelection,
   type MemberChartPoint,
 } from './memberDetailData'
+
+const EMPTY_BONUS_SELECTION: MemberBonusSelection = { startIndex: null, endIndex: null }
+
+function formatSignedBonusValue(value: number | null) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const sign = value > 0 ? '+' : ''
+  return `${sign}${value.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%`
+}
+
+function extractBonusChartIndex(state: unknown): number | null {
+  if (!state || typeof state !== 'object') return null
+  const raw = (state as { activeTooltipIndex?: unknown }).activeTooltipIndex
+  const index = typeof raw === 'number' ? raw : Number(raw)
+  return Number.isInteger(index) && index >= 0 ? index : null
+}
 
 const ATTRIBUTES = [
   { key: 'damage_buff', label: '增伤', icon: Swords, tone: 'gold' },
@@ -61,6 +80,7 @@ export function MemberDetailDrawer({
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const chartData = useMemo(() => buildMemberChartData(history), [history])
   const bonusChartData = useMemo(() => buildMemberBonusChartData(history), [history])
+  const [bonusSelection, setBonusSelection] = useState<MemberBonusSelection>(EMPTY_BONUS_SELECTION)
   const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
   const levelAxisDomain = useMemo(
     () => buildLevelAxisDomain(chartData, powerAxisDomain),
@@ -69,6 +89,23 @@ export function MemberDetailDrawer({
   const ratingTone = rateTone(member.rate)
   const lastUpdatedAt = chartData.at(-1)?.recordedAt
   const currentRealm = getRealmForLevel(member.role_level)
+  const bonusComparison = useMemo(() => {
+    const { startIndex, endIndex } = bonusSelection
+    if (startIndex == null || endIndex == null) return null
+    const start = bonusChartData[startIndex]
+    const end = bonusChartData[endIndex]
+    return start && end ? buildMemberBonusComparison(start, end) : null
+  }, [bonusChartData, bonusSelection])
+
+  useEffect(() => {
+    setBonusSelection(EMPTY_BONUS_SELECTION)
+  }, [bonusChartData])
+
+  function handleBonusChartClick(state: unknown) {
+    const index = extractBonusChartIndex(state)
+    if (index == null || index >= bonusChartData.length) return
+    setBonusSelection((current) => nextMemberBonusSelection(current, index))
+  }
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow
@@ -265,8 +302,38 @@ export function MemberDetailDrawer({
                 </div>
               </div>
 
-              <div className="member-history-chart-panel">
+              <div className="member-history-chart-panel member-history-chart-panel--bonus">
                 <div className="member-detail-section__title"><span>增伤 &amp; 减伤变化</span></div>
+                {bonusSelection.startIndex != null && (
+                  <div className="member-bonus-comparison" aria-live="polite">
+                    <div className="member-bonus-comparison__metrics">
+                      {([
+                        ['增伤', 'buff', bonusComparison?.damageBuff],
+                        ['减伤', 'reduction', bonusComparison?.damageReduction],
+                      ] as const).map(([label, tone, metric]) => (
+                        <div className="member-bonus-comparison__metric" data-tone={tone} key={label}>
+                          <span>{label}</span>
+                          <strong>
+                            {!bonusComparison
+                              ? '待选择终点'
+                              : metric?.delta == null
+                                ? '暂无完整数据'
+                                : formatSignedBonusValue(metric.delta)}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="member-bonus-comparison__clear"
+                      aria-label="清除选点"
+                      title="清除选点"
+                      onClick={() => setBonusSelection(EMPTY_BONUS_SELECTION)}
+                    >
+                      <X aria-hidden="true" size={14} strokeWidth={1.8} />
+                    </button>
+                  </div>
+                )}
                 <div className="member-history-legend member-history-bonus-legend" aria-hidden="true">
                   <span><i className="member-history-legend__buff" />增伤</span>
                   <span><i className="member-history-legend__reduction" />减伤</span>
@@ -286,6 +353,7 @@ export function MemberDetailDrawer({
                         data={bonusChartData}
                         margin={{ top: 8, right: 2, bottom: 0, left: 0 }}
                         accessibilityLayer={false}
+                        onClick={handleBonusChartClick}
                       >
                         <CartesianGrid stroke="var(--member-chart-grid)" strokeDasharray="4 4" vertical={false} />
                         <XAxis
@@ -324,6 +392,20 @@ export function MemberDetailDrawer({
                             return [value == null ? '—' : formatAttrPercent(value * 10), name === 'damageBuff' ? '增伤' : '减伤']
                           }}
                         />
+                        {bonusSelection.startIndex != null && bonusChartData[bonusSelection.startIndex] && (
+                          <ReferenceLine
+                            x={bonusChartData[bonusSelection.startIndex].label}
+                            stroke="var(--member-chart-buff)"
+                            strokeDasharray="4 4"
+                          />
+                        )}
+                        {bonusSelection.endIndex != null && bonusChartData[bonusSelection.endIndex] && (
+                          <ReferenceLine
+                            x={bonusChartData[bonusSelection.endIndex].label}
+                            stroke="var(--member-chart-reduction)"
+                            strokeDasharray="4 4"
+                          />
+                        )}
                         <Line
                           type="monotone"
                           dataKey="damageBuff"
@@ -348,6 +430,7 @@ export function MemberDetailDrawer({
                     </ResponsiveContainer>
                   )}
                 </div>
+
               </div>
             </div>
           </section>

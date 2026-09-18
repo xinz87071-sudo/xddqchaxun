@@ -1132,7 +1132,7 @@ describe('miniapp project', () => {
 
     expect(instance.data.historyDetail).toMatchObject({
       index: 1,
-      recordedAtText: '2026-08-18 02:34',
+      recordedAtText: '2026-08-18',
       levelText: '3,441',
       powerText: '61.09万亿',
       damageBuffText: '100.30%',

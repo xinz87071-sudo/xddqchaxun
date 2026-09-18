@@ -14,6 +14,25 @@ export interface MemberChartPoint {
   recordedAt: string
 }
 
+export interface MemberBonusMetricComparison {
+  startValue: number | null
+  endValue: number | null
+  delta: number | null
+  relativePercent: number | null
+}
+
+export interface MemberBonusComparison {
+  start: MemberChartPoint
+  end: MemberChartPoint
+  damageBuff: MemberBonusMetricComparison
+  damageReduction: MemberBonusMetricComparison
+}
+
+export interface MemberBonusSelection {
+  startIndex: number | null
+  endIndex: number | null
+}
+
 function parseMemberBonusPercent(value: MemberHistoryRow['damage_buff']): number | null {
   if (value == null) return null
   const text = String(value).replace(/,/g, '').trim()
@@ -109,4 +128,39 @@ export function buildMemberBonusChartData(rows: MemberHistoryRow[]): MemberChart
   return buildMemberChartData(rows).filter(
     (point) => point.damageBuff !== null || point.damageReduction !== null,
   )
+}
+
+function buildBonusMetricComparison(startValue: number | null, endValue: number | null): MemberBonusMetricComparison {
+  if (startValue == null || endValue == null || !Number.isFinite(startValue) || !Number.isFinite(endValue)) {
+    return { startValue: startValue ?? null, endValue: endValue ?? null, delta: null, relativePercent: null }
+  }
+
+  const delta = endValue - startValue
+  return {
+    startValue,
+    endValue,
+    delta,
+    relativePercent: startValue === 0 ? null : (delta / startValue) * 100,
+  }
+}
+
+export function buildMemberBonusComparison(start: MemberChartPoint, end: MemberChartPoint): MemberBonusComparison {
+  return {
+    start,
+    end,
+    damageBuff: buildBonusMetricComparison(start.damageBuff, end.damageBuff),
+    damageReduction: buildBonusMetricComparison(start.damageReduction, end.damageReduction),
+  }
+}
+
+export function nextMemberBonusSelection(
+  selection: MemberBonusSelection,
+  index: number,
+): MemberBonusSelection {
+  if (!Number.isInteger(index) || index < 0) return selection
+  if (selection.startIndex == null || selection.endIndex != null) {
+    return { startIndex: index, endIndex: null }
+  }
+  if (index <= selection.startIndex) return selection
+  return { startIndex: selection.startIndex, endIndex: index }
 }

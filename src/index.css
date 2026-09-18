@@ -4998,6 +4998,10 @@ html[data-theme='light'] .guild-compare-backdrop {
   margin-top: 0;
 }
 
+.member-history-chart-panel--bonus .member-detail-section__title {
+  margin-bottom: 0.25rem;
+}
+
 .member-history-legend {
   display: flex;
   justify-content: center;
@@ -5071,6 +5075,87 @@ html[data-theme='light'] .guild-compare-backdrop {
 
 .member-history-legend__buff { color: var(--member-chart-buff); }
 .member-history-legend__reduction { color: var(--member-chart-reduction); }
+
+.member-history-bonus-legend {
+  margin-top: 0.12rem;
+}
+
+.member-bonus-comparison {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: fit-content;
+  min-height: 26px;
+  margin: 0;
+  margin-left: 1.06rem;
+  padding: 0;
+  vertical-align: top;
+}
+
+.member-bonus-comparison__metrics {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: auto;
+  min-width: 0;
+  gap: 0.9rem;
+}
+
+.member-bonus-comparison__clear {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  flex: 0 0 20px;
+  padding: 0;
+  color: var(--fg-secondary);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.member-bonus-comparison__clear:hover,
+.member-bonus-comparison__clear:focus-visible {
+  color: var(--fg);
+}
+
+.member-bonus-comparison__clear:focus-visible {
+  outline: 1px solid var(--gold);
+  outline-offset: 1px;
+}
+
+.member-bonus-comparison__metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.38rem;
+  min-width: 0;
+}
+
+.member-bonus-comparison__metric > span {
+  flex: none;
+  color: var(--fg-secondary);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+
+.member-bonus-comparison__metric strong {
+  min-width: 0;
+  color: var(--fg);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.member-bonus-comparison__metric[data-tone='buff'] > span {
+  color: var(--member-chart-buff);
+}
+
+.member-bonus-comparison__metric[data-tone='reduction'] > span {
+  color: var(--member-chart-reduction);
+}
 
 .member-history-chart {
   width: 100%;

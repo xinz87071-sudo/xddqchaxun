@@ -30,6 +30,13 @@
       </view>
       <view class="surface member-history-card member-history-card--bonus">
         <view class="member-history-card__title">增伤 & 减伤变化</view>
+        <view wx:if="{{bonusSelection.startIndex !== null}}" class="member-bonus-comparison">
+          <view class="member-bonus-comparison__metrics">
+            <view class="member-bonus-comparison__metric member-bonus-comparison__metric--buff"><text class="member-bonus-comparison__label">增伤</text><strong>{{bonusComparison ? bonusComparison.damageBuff.deltaText : '待选择终点'}}</strong></view>
+            <view class="member-bonus-comparison__metric member-bonus-comparison__metric--reduction"><text class="member-bonus-comparison__label">减伤</text><strong>{{bonusComparison ? bonusComparison.damageReduction.deltaText : '待选择终点'}}</strong></view>
+          </view>
+          <button class="member-bonus-comparison__clear" aria-label="清除选点" bindtap="clearBonusSelection">×</button>
+        </view>
         <view class="member-history-legend"><text><i class="member-history-legend__buff"></i>增伤</text><text><i class="member-history-legend__reduction"></i>减伤</text></view>
         <canvas wx:if="{{bonusHistory.length >= 2}}" type="2d" id="memberBonusHistoryCanvas" class="member-history-chart" data-chart="member-bonus-history" bindtouchstart="onHistoryChartTouch" bindtouchmove="onHistoryChartTouch" bindtouchend="onHistoryChartTouch"></canvas>
         <view wx:else class="member-chart-empty">{{history.length ? '历史属性样本不足' : '暂无增伤/减伤历史数据'}}</view>

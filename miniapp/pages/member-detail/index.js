@@ -34,14 +34,14 @@ function dateLabel(value) {
   return `${date.getMonth() + 1}-${pad(date.getDate())}`
 }
 
-function dateTimeLabel(value) {
+function fullDateLabel(value) {
   const raw = String(value || '').trim().replace('T', ' ')
-  const matched = raw.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/)
-  if (matched) return `${matched[1]} ${matched[2]}`
+  const matched = raw.match(/^(\d{4}-\d{2}-\d{2})/)
+  if (matched) return matched[1]
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return raw
   const pad = (number) => String(number).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 function realmForLevel(value) {
@@ -97,7 +97,7 @@ function normalizeHistory(rows) {
     .map((row) => ({
     ...row,
     label: dateLabel(row.recorded_at),
-    recordedAtText: dateTimeLabel(row.recorded_at),
+    recordedAtText: fullDateLabel(row.recorded_at),
     powerText: formatPower(row.power),
     levelText: formatNumber(row.role_level),
     chartPower: numeric(row.power) / 1_000_000_000_000,
@@ -108,6 +108,72 @@ function normalizeHistory(rows) {
 
 function buildBonusHistory(points) {
   return (points || []).filter((point) => point.damageBuff != null || point.damageReduction != null)
+}
+
+const EMPTY_BONUS_SELECTION = { startIndex: null, endIndex: null }
+
+function nextBonusSelection(selection, index) {
+  if (!Number.isInteger(index) || index < 0) return selection
+  if (selection?.startIndex == null || selection?.endIndex != null) return { startIndex: index, endIndex: null }
+  if (index <= selection.startIndex) return selection
+  return { startIndex: selection.startIndex, endIndex: index }
+}
+
+function signedNumberText(value, fractionDigits = 2) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const sign = value > 0 ? '+' : value < 0 ? '-' : ''
+  const absolute = Math.abs(value).toFixed(fractionDigits)
+  const parts = absolute.split('.')
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${sign}${parts.join('.')}`
+}
+
+function signedDirectPercentText(value) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const sign = value > 0 ? '+' : value < 0 ? '-' : ''
+  const absolute = Math.abs(value).toFixed(1).replace(/\.0$/, '')
+  const parts = absolute.split('.')
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${sign}${parts.join('.')}%`
+}
+
+function buildBonusMetricComparison(startValue, endValue) {
+  const start = startValue == null || !Number.isFinite(Number(startValue)) ? null : Number(startValue)
+  const end = endValue == null || !Number.isFinite(Number(endValue)) ? null : Number(endValue)
+  if (start == null || end == null) {
+    return {
+      startValue: start,
+      endValue: end,
+      delta: null,
+      relativePercent: null,
+      relativeText: '暂无完整数据',
+      deltaText: '暂无完整数据',
+    }
+  }
+  const delta = end - start
+  const relativePercent = start === 0 ? null : delta / start * 100
+  return {
+    startValue: start,
+    endValue: end,
+    delta,
+    relativePercent,
+    relativeText: relativePercent == null ? '无法计算' : `${signedNumberText(relativePercent)}%`,
+    deltaText: signedDirectPercentText(delta / 10),
+  }
+}
+
+function buildBonusComparison(points, startIndex, endIndex) {
+  const start = points?.[startIndex]
+  const end = points?.[endIndex]
+  if (!start || !end) return null
+  const damageBuff = buildBonusMetricComparison(start.damageBuff, end.damageBuff)
+  const damageReduction = buildBonusMetricComparison(start.damageReduction, end.damageReduction)
+  return {
+    startIndex,
+    endIndex,
+    damageBuff,
+    damageReduction,
+  }
 }
 
 function nicePowerStep(value) {
@@ -305,7 +371,7 @@ function drawMemberHistory(page, points, activeIndex = -1) {
   })
 }
 
-function drawMemberBonusHistory(page, points, activeIndex = -1) {
+function drawMemberBonusHistory(page, points, activeIndex = -1, selectedIndices = []) {
   if (!Array.isArray(points) || typeof wx === 'undefined' || !wx.createSelectorQuery) return
   wx.createSelectorQuery().select('#memberBonusHistoryCanvas').fields({ node: true, size: true }).exec((result) => {
     const target = result && result[0]
@@ -333,6 +399,7 @@ function drawMemberBonusHistory(page, points, activeIndex = -1) {
       y: top + height - (value / 10 - low) / span * height,
     })
     page._memberBonusHistoryChartGeometry = { left, width, count: points.length }
+    const selectedSet = new Set((selectedIndices || []).filter((index) => Number.isInteger(index)))
     context.font = '11px sans-serif'
     context.setLineDash([4, 5])
     for (let index = 0; index < 4; index += 1) {
@@ -350,6 +417,20 @@ function drawMemberBonusHistory(page, points, activeIndex = -1) {
       context.fillText(formatAttrPercent(Math.round(value * 10)), left - 9, y)
     }
     context.setLineDash([])
+    selectedIndices.forEach((index, markerIndex) => {
+      if (!Number.isInteger(index) || index < 0 || index >= points.length) return
+      const x = left + width * index / Math.max(1, points.length - 1)
+      context.save()
+      context.setLineDash([3, 4])
+      context.strokeStyle = markerIndex === 0 ? '#bf8625' : '#3d8d7d'
+      context.lineWidth = 1.25
+      context.beginPath()
+      context.moveTo(x, top)
+      context.lineTo(x, top + height)
+      context.stroke()
+      context.setLineDash([])
+      context.restore()
+    })
     const drawSeries = (field, lineColor, pointColor) => {
       let hasPrevious = false
       context.beginPath()
@@ -372,10 +453,11 @@ function drawMemberBonusHistory(page, points, activeIndex = -1) {
         if (value == null) return
         const current = pointAt(index, value)
         context.beginPath()
-        context.arc(current.x, current.y, index === activeIndex ? 5.5 : 3.5, 0, Math.PI * 2)
-        context.fillStyle = index === activeIndex ? '#fff' : pointColor
+        const selected = selectedSet.has(index)
+        context.arc(current.x, current.y, selected || index === activeIndex ? 5.5 : 3.5, 0, Math.PI * 2)
+        context.fillStyle = selected || index === activeIndex ? '#fff' : pointColor
         context.fill()
-        context.lineWidth = index === activeIndex ? 2.5 : 1.2
+        context.lineWidth = selected || index === activeIndex ? 2.5 : 1.2
         context.strokeStyle = lineColor
         context.stroke()
       })
@@ -402,6 +484,8 @@ Page({
     history: [],
     bonusHistory: [],
     historyDetail: null,
+    bonusSelection: { ...EMPTY_BONUS_SELECTION },
+    bonusComparison: null,
     historyDays: 30,
     historyRanges: MEMBER_HISTORY_RANGES,
     theme: 'light',
@@ -460,16 +544,33 @@ Page({
       const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}`)
       const history = normalizeHistory(result.rows || [])
       const bonusHistory = buildBonusHistory(history)
-      this.setData({ historyDays: days, history, bonusHistory, historyDetail: null }, () => {
+      this.setData({ historyDays: days, history, bonusHistory, historyDetail: null, bonusSelection: { ...EMPTY_BONUS_SELECTION }, bonusComparison: null }, () => {
         drawMemberHistory(this, history)
         drawMemberBonusHistory(this, bonusHistory)
       })
     } catch {
-      this.setData({ historyDays: days, history: [], bonusHistory: [], historyDetail: null }, () => {
+      this.setData({ historyDays: days, history: [], bonusHistory: [], historyDetail: null, bonusSelection: { ...EMPTY_BONUS_SELECTION }, bonusComparison: null }, () => {
         drawMemberHistory(this, [])
         drawMemberBonusHistory(this, [])
       })
     }
+  },
+
+  selectBonusHistoryPoint(index) {
+    const points = this.data.bonusHistory || []
+    if (!Number.isInteger(index) || index < 0 || index >= points.length) return this.data.bonusSelection
+    const selection = nextBonusSelection(this.data.bonusSelection || EMPTY_BONUS_SELECTION, index)
+    const comparison = selection.endIndex == null ? null : buildBonusComparison(points, selection.startIndex, selection.endIndex)
+    this.setData({ bonusSelection: selection, bonusComparison: comparison })
+    return selection
+  },
+
+  clearBonusSelection() {
+    this.setData({ bonusSelection: { ...EMPTY_BONUS_SELECTION }, bonusComparison: null }, () => {
+      const selectedRecordedAt = String(this.data.historyDetail?.recordedAt || '')
+      const activeIndex = (this.data.bonusHistory || []).findIndex((row) => String(row.recorded_at || '') === selectedRecordedAt)
+      drawMemberBonusHistory(this, this.data.bonusHistory || [], activeIndex)
+    })
   },
 
   onHistoryChartTouch(event) {
@@ -481,12 +582,17 @@ Page({
     if (!Number.isFinite(x) || !geometry || !history.length) return
     const ratio = Math.max(0, Math.min(1, (x - geometry.left) / Math.max(1, geometry.width)))
     const index = Math.max(0, Math.min(history.length - 1, Math.round(ratio * Math.max(1, history.length - 1))))
-    if (this.data.historyDetail?.index === index) return
+    const commitsBonusSelection = !isBonusChart || !event.type || event.type === 'touchend'
+    const selectedBonusSelection = isBonusChart && commitsBonusSelection
+      ? this.selectBonusHistoryPoint(index)
+      : this.data.bonusSelection
+    if (!isBonusChart && this.data.historyDetail?.index === index) return
     const point = history[index]
     this.setData({
       historyDetail: {
         index,
-        recordedAtText: point.recordedAtText || dateTimeLabel(point.recorded_at),
+        recordedAt: String(point.recorded_at || ''),
+        recordedAtText: point.recordedAtText || fullDateLabel(point.recorded_at),
         levelText: point.levelText || formatNumber(point.role_level),
         powerText: point.powerText || formatPower(point.power),
         damageBuffText: (() => {
@@ -503,7 +609,9 @@ Page({
       const mainIndex = (this.data.history || []).findIndex((row) => String(row.recorded_at || '') === selectedRecordedAt)
       const bonusIndex = (this.data.bonusHistory || []).findIndex((row) => String(row.recorded_at || '') === selectedRecordedAt)
       drawMemberHistory(this, this.data.history || [], mainIndex)
-      drawMemberBonusHistory(this, this.data.bonusHistory || [], bonusIndex)
+      const selectedIndices = [selectedBonusSelection?.startIndex, selectedBonusSelection?.endIndex]
+        .filter((value) => Number.isInteger(value))
+      drawMemberBonusHistory(this, this.data.bonusHistory || [], bonusIndex, selectedIndices)
     })
   },
 
