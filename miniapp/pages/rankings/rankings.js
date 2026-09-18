@@ -43,6 +43,10 @@ function realmRangeText(realm) {
   return realm.max === Infinity ? `Lv.${realm.min}+` : `Lv.${realm.min}-${realm.max}`
 }
 
+function normalizeSelectedRealmKey(value) {
+  return value === 'all' || REALMS.some((realm) => realm.key === value) ? value : 'all'
+}
+
 function tagStyle(tag) {
   if (!tag || !tag.color) return ''
   const color = String(tag.color)
@@ -187,7 +191,10 @@ Page({
       const tags = Array.isArray(result.allianceTags) ? result.allianceTags : []
       const selectedTags = result.limited === true ? ['all'] : normalizeAlliances(result.selectedAllianceTags || (result.selectedAllianceTag ? [result.selectedAllianceTag] : selectedAlliances))
       const selectedTag = selectedTags[0]
-      const selectedRealmKey = result.selectedRealm || selectedRealm || 'all'
+      // Keep the user's request as the UI source of truth. Older API responses
+      // may echo `all` even when a valid realm query was applied, which used to
+      // make the picker jump back to 全部 after every reload.
+      const selectedRealmKey = normalizeSelectedRealmKey(selectedRealm)
       const hasMemberAccess = result.limited === false
       const allianceOptionCount = tags.length + 2
       const realmOptionCount = REALMS.length + 1

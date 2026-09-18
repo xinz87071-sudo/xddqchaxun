@@ -891,6 +891,45 @@ describe('miniapp project', () => {
     expect(instance.data.selectedRealmLabel).toBe('半神')
   })
 
+  it('does not let a stale all-realm response clear the divine-venerable selection', async () => {
+    const requests: string[] = []
+    const page = miniPage('pages/rankings/rankings.js', {
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/api': {
+        get: async (url: string) => {
+          requests.push(url)
+          return {
+            rows: [],
+            limited: false,
+            sort: 'sum',
+            attributeMode: 'damage',
+            // Reproduce the observed regression: an older API/client path
+            // reports the default filter while the request carries 神尊.
+            selectedRealm: 'all',
+            allianceTags: [],
+            selectedAllianceTags: ['all'],
+          }
+        },
+      },
+    }) as Record<string, any>
+    const instance: Record<string, any> = {
+      ...page,
+      data: { ...(page.data as Record<string, unknown>), memberAccess: true, board: 'leader_bonus' },
+      setData(patch: Record<string, unknown>, callback?: () => unknown) {
+        this.data = { ...this.data, ...patch }
+        this.pendingUpdate = callback?.()
+      },
+    }
+
+    const divineVenerable = instance.data.realms.find((realm: { label: string }) => realm.label === '神尊')
+    instance.selectRealm({ currentTarget: { dataset: { realm: divineVenerable.key } } })
+    await instance.pendingUpdate
+
+    expect(new URL(requests[0], 'https://mini.fixture').searchParams.get('realm')).toBe('divine-venerable')
+    expect(instance.data.selectedRealm).toBe('divine-venerable')
+    expect(instance.data.selectedRealmLabel).toBe('神尊')
+  })
+
   it('replicates the website ranking boards, metadata and filters', () => {
     const rankings = read('pages/rankings/rankings.js')
     const view = read('pages/rankings/rankings.wxml')
