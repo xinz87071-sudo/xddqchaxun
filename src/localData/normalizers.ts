@@ -152,16 +152,17 @@ export function buildLocalGuildData(
     guildId?: number
   } = {},
 ): LocalGuildData {
-  const attrByPlayer = new Map<number, Record<string, string | number | null | undefined>>()
+  const attrByPlayer = new Map<number, NonNullable<LocalMemberAttrsOutput['results']>[number]>()
   for (const result of attrsOutput.results || []) {
     const id = localMemberId(result.member || {})
-    if (id) attrByPlayer.set(id, result.selectedRaw || {})
+    if (id) attrByPlayer.set(id, result)
   }
 
   const rawMembers = [...(unionOutput.members || [])].sort(comparePowerDesc)
   const members = rawMembers.map((member, index) => {
     const id = localMemberId(member)
-    const raw = attrByPlayer.get(id)
+    const result = attrByPlayer.get(id)
+    const raw = result?.selectedRaw
     return {
       id,
       role_name: toStringValue(member.name, `成员${index + 1}`),
@@ -173,6 +174,9 @@ export function buildLocalGuildData(
       weak_heal: attrNumber(raw, '弱疗'),
       strong_spirit: attrNumber(raw, '强灵'),
       weak_spirit: attrNumber(raw, '弱灵'),
+      universe_level: toNullableNumber(result?.universe_level),
+      universe_puzzle_level: toNullableNumber(result?.universe_puzzle_level),
+      divine_spinal_level: toNullableNumber(result?.divine_spinal_level),
       latest_power: memberPower(member),
     }
   })
@@ -311,6 +315,9 @@ export function buildLocalCrossAllianceMembers(
       weakHeal: attrNumber(result.selectedRaw, '弱疗'),
       strongSpirit: attrNumber(result.selectedRaw, '强灵'),
       weakSpirit: attrNumber(result.selectedRaw, '弱灵'),
+      universeLevel: toNullableNumber(result.universe_level),
+      universePuzzleLevel: toNullableNumber(result.universe_puzzle_level),
+      divineSpinalLevel: toNullableNumber(result.divine_spinal_level),
     }
   })
   return members.sort((a, b) => comparePowerTextDesc(a.power, b.power))
@@ -357,6 +364,9 @@ export function buildLocalCrossGuildData(
     weak_heal: member.weakHeal,
     strong_spirit: member.strongSpirit,
     weak_spirit: member.weakSpirit,
+    universe_level: member.universeLevel,
+    universe_puzzle_level: member.universePuzzleLevel,
+    divine_spinal_level: member.divineSpinalLevel,
     latest_power: member.power,
   }))
   const latestAt = normalizeDate(union.queried_at || snapshot.output.createdAt)

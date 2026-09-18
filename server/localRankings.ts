@@ -1,6 +1,13 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { parseRankingAttributeMode, type RankingAttributeMode } from '../src/localData/rankingAttributes.ts'
+import {
+  isScalarRankingAttributeMode,
+  parsePairedRankingAttributeMode,
+  parseRankingAttributeMode,
+  type PairedRankingAttributeMode,
+  type RankingAttributeMode,
+  type ScalarRankingAttributeMode,
+} from '../src/localData/rankingAttributes.ts'
 import type {
   FullUnionPoolResult,
   LocalRankingBoard,
@@ -193,13 +200,13 @@ function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRa
   }))
 }
 
-function currentMemberCte(mode: RankingAttributeMode = 'damage') {
+function currentMemberCte(mode: PairedRankingAttributeMode = 'damage') {
   const columns = {
     damage: ['damage_buff', 'damage_reduction'],
     heal: ['strong_heal', 'weak_heal'],
     spirit: ['strong_spirit', 'weak_spirit'],
   } as const
-  const [first, second] = columns[parseRankingAttributeMode(mode)]
+  const [first, second] = columns[mode]
   return `
   latest_unions as (
     select region_id, union_id, union_name
@@ -237,6 +244,7 @@ function currentMemberCte(mode: RankingAttributeMode = 'damage') {
 }
 
 function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const attributeMode = parsePairedRankingAttributeMode(query.attributeMode)
   const sort = query.sort || 'sum'
   const orderColumn = sort === 'buff'
     ? 'avg_damage_buff'
@@ -247,7 +255,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
   const filter = allianceFilter(query)
   const rows = trim === 0
     ? db.prepare(`
-      with ${currentMemberCte(query.attributeMode)},
+      with ${currentMemberCte(attributeMode)},
       aggregated as (
         select region_id, union_id, max(union_name) as union_name,
                count(*) as member_count,
@@ -265,7 +273,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
       limit ?
     `).all(...filter.params, query.limit) as DatabaseRow[]
     : db.prepare(`
-    with ${currentMemberCte(query.attributeMode)},
+    with ${currentMemberCte(attributeMode)},
     valid as (
       select *, damage_buff + damage_reduction as bonus_sum,
              row_number() over (
@@ -298,7 +306,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
     avgBonusSum: number(row.avg_bonus_sum),
     avgDamageBuff: number(row.avg_damage_buff),
     avgDamageReduction: number(row.avg_damage_reduction),
-    attributeMode: parseRankingAttributeMode(query.attributeMode),
+    attributeMode,
     attributeFirst: number(row.avg_damage_buff),
     attributeSecond: number(row.avg_damage_reduction),
     attributeSum: number(row.avg_bonus_sum),
@@ -386,11 +394,15 @@ function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRank
 }
 
 function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const attributeMode = parseRankingAttributeMode(query.attributeMode)
+  if (isScalarRankingAttributeMode(attributeMode)) {
+    return queryLeaderScalarAttribute(db, query, attributeMode)
+  }
   const filter = allianceFilter(query)
   const levelFilter = memberLevelFilter(query)
   const orderColumn = query.sort === 'buff' ? 'damage_buff' : query.sort === 'reduction' ? 'damage_reduction' : 'bonus_sum'
   const rows = db.prepare(`
-    with ${currentMemberCte(query.attributeMode)}
+    with ${currentMemberCte(attributeMode)}
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, damage_buff, damage_reduction,
            damage_buff + damage_reduction as bonus_sum,
@@ -412,10 +424,77 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     damageBuff: number(row.damage_buff),
     damageReduction: number(row.damage_reduction),
     bonusSum: number(row.bonus_sum),
-    attributeMode: parseRankingAttributeMode(query.attributeMode),
+    attributeMode,
     attributeFirst: number(row.damage_buff),
     attributeSecond: number(row.damage_reduction),
     attributeSum: number(row.bonus_sum),
+  }))
+}
+
+function queryLeaderScalarAttribute(
+  db: DatabaseSync,
+  query: LocalRankingQuery,
+  attributeMode: ScalarRankingAttributeMode,
+): LocalRankingRow[] {
+  const filter = allianceFilter(query)
+  const levelFilter = memberLevelFilter(query)
+  const attributeColumn = attributeMode === 'universe'
+    ? 'universe_level'
+    : 'divine_spinal_level'
+  const rows = db.prepare(`
+    with latest_unions as (
+      select region_id, union_id, union_name
+      from (
+        select region_id, union_id, union_name,
+               row_number() over (
+                 partition by region_id, union_id
+                 order by recorded_at desc
+               ) as name_rank
+        from union_power_history
+        where union_name is not null and union_name != ''
+      )
+      where name_rank = 1
+    ),
+    current_members as (
+      select status.region_id, status.union_id, status.player_id,
+             status.player_name,
+             coalesce(latest_unions.union_name, status.union_name) as union_name,
+             status.last_power, status.realm_id,
+             case
+               when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
+                 then attrs.updated_at
+               else status.last_seen_at
+             end as last_seen_at,
+             valid_attribute(attrs.${attributeColumn}) as attribute_value
+      from member_union_status as status
+      left join member_latest_attributes as attrs on attrs.player_id = status.player_id
+      left join latest_unions
+        on latest_unions.region_id = status.region_id
+       and latest_unions.union_id = status.union_id
+      where status.departed_at is null
+    )
+    select region_id, union_id, player_id, player_name, union_name,
+           last_power, realm_id, attribute_value,
+           last_seen_at as recorded_at, 1 as member_count
+    from current_members
+    where attribute_value is not null
+    ${filter.sql}
+    ${levelFilter.sql}
+    order by attribute_value desc,
+             length(replace(coalesce(last_power, ''), ',', '')) desc,
+             replace(coalesce(last_power, ''), ',', '') desc,
+             player_id asc
+    limit ?
+  `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'leader_bonus',
+    ...common(row, query),
+    playerId: text(row.player_id),
+    playerName: text(row.player_name) || '未命名成员',
+    roleLevel: number(row.realm_id),
+    power: text(row.last_power),
+    attributeMode,
+    attributeValue: number(row.attribute_value),
   }))
 }
 

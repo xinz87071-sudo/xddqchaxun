@@ -91,6 +91,9 @@ export interface LocalAttrResult {
   ok?: boolean
   member?: LocalRawMember
   selectedRaw?: Record<string, string | number | null | undefined>
+  universe_level?: number | string | null
+  universe_puzzle_level?: number | string | null
+  divine_spinal_level?: number | string | null
 }
 
 export interface LocalMemberAttrsOutput {
@@ -294,6 +297,7 @@ interface RankingAttributeValues {
   attributeFirst?: number
   attributeSecond?: number
   attributeSum?: number
+  attributeValue?: number
 }
 
 interface LocalRankingBaseRow {
@@ -348,9 +352,9 @@ export interface LocalLeaderBonusRankingRow extends LocalRankingBaseRow, Ranking
   playerName: string
   roleLevel: number
   power: string
-  damageBuff: number
-  damageReduction: number
-  bonusSum: number
+  damageBuff?: number
+  damageReduction?: number
+  bonusSum?: number
 }
 
 export type LocalRankingRow =
@@ -390,6 +394,9 @@ export interface LocalCrossAllianceMember {
   weakHeal: number
   strongSpirit: number
   weakSpirit: number
+  universeLevel: number | null
+  universePuzzleLevel: number | null
+  divineSpinalLevel: number | null
 }
 
 export type CrossCoverageStatus = 'covered' | 'missing'

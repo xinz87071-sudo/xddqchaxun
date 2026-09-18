@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildExportGuilds, buildHistoryUnionBundle } from './exportManifest'
+import { buildLocalCrossGuildData } from './normalizers'
 
 const output = {
   topUnions: [
@@ -55,11 +56,19 @@ describe('buildExportGuilds', () => {
         weak_heal: '13',
         strong_spirit: '14',
         weak_spirit: '15',
+        universe_level: 18,
+        universe_puzzle_level: 0,
+        divine_spinal_level: 7,
         attrs_updated_at: '2026-08-04T00:00:00Z',
       },
     ])
 
     expect(bundle).not.toBeNull()
+    expect(bundle?.memberResults?.[0]).toMatchObject({
+      universe_level: 18,
+      universe_puzzle_level: 0,
+      divine_spinal_level: 7,
+    })
     expect(buildExportGuilds({ topUnions: [union], unions: bundle ? [bundle] : [] })).toEqual([
       {
         unionId: '3132739720',
@@ -75,6 +84,38 @@ describe('buildExportGuilds', () => {
         ],
       },
     ])
+
+    const detail = buildLocalCrossGuildData({
+      regionId: 407,
+      region: { id: 407, name: '测试战区' },
+      output: {
+        topUnions: [union],
+        unions: bundle ? [bundle] : [],
+      },
+    }, union.unionId)
+    expect(detail?.members[0]).toMatchObject({
+      universe_level: 18,
+      universe_puzzle_level: 0,
+      divine_spinal_level: 7,
+    })
+  })
+
+  it('keeps missing history levels null while preserving explicit zero', () => {
+    const union = { unionId: '3132739721', union_name: '零值盟' }
+    const bundle = buildHistoryUnionBundle(union, [{
+      player_id: '1002',
+      player_name: '乙',
+      universe_level: 0,
+      universe_puzzle_level: null,
+      divine_spinal_level: '',
+      attrs_updated_at: '2026-08-04T00:00:00Z',
+    }])
+
+    expect(bundle?.memberResults?.[0]).toMatchObject({
+      universe_level: 0,
+      universe_puzzle_level: null,
+      divine_spinal_level: null,
+    })
   })
 
   it('sorts mixed unit power text by its real value before exporting', () => {

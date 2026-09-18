@@ -34,6 +34,12 @@ function numericValue(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+function nullableInteger(value: unknown): number | null {
+  if (value == null || value === '') return null
+  const parsed = Number(value)
+  return Number.isInteger(parsed) ? parsed : null
+}
+
 export function buildHistoryUnionBundle(
   union: LocalCrossTopUnion,
   rows: Array<Record<string, unknown>>,
@@ -46,6 +52,9 @@ export function buildHistoryUnionBundle(
     okCount: rows.filter((row) => Boolean(row.attrs_updated_at)).length,
     memberResults: rows.map((row) => ({
       ok: Boolean(row.attrs_updated_at),
+      universe_level: nullableInteger(row.universe_level),
+      universe_puzzle_level: nullableInteger(row.universe_puzzle_level),
+      divine_spinal_level: nullableInteger(row.divine_spinal_level),
       member: {
         playerId: idText(row.player_id),
         serverId: idText(row.server_id),

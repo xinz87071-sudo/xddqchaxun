@@ -12,6 +12,10 @@ import {
   queryLocalCatalogStats,
   queryLocalRankings,
 } from './localRankings.ts'
+import {
+  parseRankingAttributeMode,
+  rankingAttributeLabels,
+} from '../src/localData/rankingAttributes.ts'
 
 const roots: string[] = []
 
@@ -65,6 +69,23 @@ afterEach(() => {
 const regionNames = new Map([[1, '一区'], [2, '二区']])
 
 describe('local rankings', () => {
+  it('describes paired and scalar member attribute modes', () => {
+    expect(parseRankingAttributeMode('universe')).toBe('universe')
+    expect(parseRankingAttributeMode('spinal')).toBe('spinal')
+    expect(parseRankingAttributeMode('unknown')).toBe('damage')
+    expect(rankingAttributeLabels('damage')).toMatchObject({ kind: 'paired', unit: '%' })
+    expect(rankingAttributeLabels('universe')).toMatchObject({
+      kind: 'scalar',
+      label: '小世界',
+      unit: '级',
+    })
+    expect(rankingAttributeLabels('spinal')).toMatchObject({
+      kind: 'scalar',
+      label: '神脊',
+      unit: '阶',
+    })
+  })
+
   it('ranks paired heal/spirit attributes, keeps zero and excludes incomplete or invalid pairs', () => {
     const dbPath = fixture()
     const db = new DatabaseSync(dbPath)
@@ -89,6 +110,96 @@ describe('local rankings', () => {
     const spirit = queryLocalRankings(dbPath, { board: 'leader_bonus', limit: 100, attributeMode: 'spirit' })
     expect(spirit.map(row => 'playerId' in row && row.playerId)).toEqual(['1', '2', '4'])
     expect(queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', limit: 100, attributeMode: 'heal', trim: 1 })).toEqual([])
+  })
+
+  it('ranks scalar levels, keeps zero, excludes null, and uses power then player id as tie breakers', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_latest_attributes add column universe_level integer;
+      alter table member_latest_attributes add column divine_spinal_level integer;
+      update member_union_status set last_power='900719925474099312345' where player_id='1';
+      update member_union_status set last_power='900719925474099412345' where player_id='2';
+      update member_latest_attributes set universe_level=18, divine_spinal_level=0 where player_id='1';
+      update member_latest_attributes set universe_level=18, divine_spinal_level=null where player_id='2';
+      update member_latest_attributes set universe_level=0, divine_spinal_level=3 where player_id='3';
+      update member_latest_attributes set universe_level=null, divine_spinal_level=3 where player_id='4';
+      insert into member_union_status values
+        (1, '100', '6', '同级甲', '甲盟', '7777', 210, '2026-08-02 20:00:00', null),
+        (1, '100', '7', '同级乙', '甲盟', '7777', 220, '2026-08-02 20:00:00', null);
+      insert into member_latest_attributes
+        (player_id, damage_buff, damage_reduction, updated_at, universe_level, divine_spinal_level)
+      values
+        ('6', '10', '20', '2026-08-02 20:00:00', 17, 2),
+        ('7', '10', '20', '2026-08-02 20:00:00', 17, 2);
+    `)
+    db.close()
+
+    const universe = queryLocalRankings(dbPath, {
+      board: 'leader_bonus',
+      limit: 100,
+      attributeMode: 'universe',
+    })
+    expect(universe.map((row) => 'playerId' in row && row.playerId)).toEqual(['2', '1', '6', '7', '3'])
+    expect(universe.map((row) => 'attributeValue' in row && row.attributeValue)).toEqual([18, 18, 17, 17, 0])
+    expect(universe[0]).not.toHaveProperty('attributeFirst')
+    expect(universe[0]).not.toHaveProperty('attributeSecond')
+    expect(universe[0]).not.toHaveProperty('attributeSum')
+
+    const spinal = queryLocalRankings(dbPath, {
+      board: 'leader_bonus',
+      limit: 100,
+      attributeMode: 'spinal',
+    })
+    expect(spinal.map((row) => 'playerId' in row && row.playerId)).toEqual(['4', '3', '6', '7', '1'])
+    expect(spinal.map((row) => 'attributeValue' in row && row.attributeValue)).toEqual([3, 3, 2, 2, 0])
+  })
+
+  it('caps scalar member rankings at 100 rows', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`alter table member_latest_attributes add column universe_level integer;
+      alter table member_latest_attributes add column divine_spinal_level integer;`)
+    const status = db.prepare(`
+      insert into member_union_status
+        (region_id, union_id, player_id, player_name, union_name, last_power, realm_id, last_seen_at, departed_at)
+      values (1, '100', ?, ?, '甲盟', ?, 100, '2026-08-02 20:00:00', null)
+    `)
+    const attrs = db.prepare(`
+      insert into member_latest_attributes
+        (player_id, damage_buff, damage_reduction, updated_at, universe_level, divine_spinal_level)
+      values (?, '1', '1', '2026-08-02 20:00:00', ?, null)
+    `)
+    for (let index = 0; index < 105; index += 1) {
+      const playerId = String(1000 + index)
+      status.run(playerId, `成员${index}`, String(1000 + index))
+      attrs.run(playerId, index)
+    }
+    db.close()
+
+    const rows = queryLocalRankings(dbPath, {
+      board: 'leader_bonus',
+      limit: 999,
+      attributeMode: 'universe',
+    })
+    expect(rows).toHaveLength(100)
+    expect(rows[0]).toMatchObject({ playerId: '1104', attributeValue: 104 })
+    expect(rows.at(-1)).toMatchObject({ playerId: '1005', attributeValue: 5 })
+  })
+
+  it('falls back to damage when a scalar mode is requested for alliance averages', () => {
+    const rows = queryLocalRankings(fixture(), {
+      board: 'alliance_avg_bonus',
+      limit: 100,
+      attributeMode: 'universe',
+    })
+
+    expect(rows[0]).toMatchObject({
+      attributeMode: 'damage',
+      attributeFirst: 800,
+      attributeSecond: 900,
+      attributeSum: 1700,
+    })
   })
 
   it('returns the latest persisted power row for every alliance as display fallback', () => {
