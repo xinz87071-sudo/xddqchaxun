@@ -34,6 +34,10 @@ const ALL_ALLIANCE_TAGS = 'all'
 const NO_ALLIANCE_TAG = 'none'
 const RANKING_REALMS = MAJOR_REALMS.filter((realm) => realm.minLevel >= 156)
 
+function formatRealmRange(minLevel: number, maxLevel: number) {
+  return maxLevel === Number.POSITIVE_INFINITY ? `Lv.${minLevel}+` : `Lv.${minLevel}-${maxLevel}`
+}
+
 function getBoard(value: string | null): LocalRankingBoard {
   return value && RANKING_BOARDS.has(value as LocalRankingBoard)
     ? value as LocalRankingBoard
@@ -325,7 +329,7 @@ export function RankingsPage() {
                         }}
                       >
                         {option.label}
-                        <small>Lv.{option.minLevel}-{option.maxLevel}</small>
+                        <small>{formatRealmRange(option.minLevel, option.maxLevel)}</small>
                       </button>
                     ))}
                   </div>

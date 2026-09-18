@@ -229,6 +229,27 @@ describe('local rankings', () => {
     expect(bonusRows.map((row) => 'roleLevel' in row && row.roleLevel)).toEqual([300, 200])
   })
 
+  it('supports an open-ended level range for the divine-venerable realm', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      insert into member_union_status values
+        (1, '100', '6', '甲神尊', '甲盟', '7000', 3501, '2026-08-02 20:00:00', null);
+      insert into member_latest_attributes values
+        ('6', '700', '800', '2026-08-02 20:00:00');
+    `)
+    db.close()
+
+    const rows = queryLocalRankings(dbPath, {
+      board: 'leader_power',
+      limit: 100,
+      levelRange: { minLevel: 3501, maxLevel: Infinity },
+    })
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ playerName: '甲神尊', roleLevel: 3501 })
+  })
+
   it('uses the latest alliance name for every member-based board', () => {
     const dbPath = fixture()
     const db = new DatabaseSync(dbPath)

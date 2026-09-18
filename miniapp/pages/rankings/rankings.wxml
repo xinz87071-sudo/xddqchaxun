@@ -38,7 +38,7 @@
         <view wx:if="{{realmFilterOpen}}" class="surface ranking-filter-panel">
           <view class="ranking-filter-options">
             <button data-realm="all" class="{{allRealmClass}}" bindtap="selectRealm">全部境界</button>
-            <button wx:for="{{realms}}" wx:key="key" data-realm="{{item.key}}" class="{{item.optionClass}}" bindtap="selectRealm">{{item.label}}<text class="ranking-filter-option__summary">Lv.{{item.min}}-{{item.max}}</text></button>
+            <button wx:for="{{realms}}" wx:key="key" data-realm="{{item.key}}" class="{{item.optionClass}}" bindtap="selectRealm">{{item.label}}<text class="ranking-filter-option__summary">{{item.rangeText}}</text></button>
           </view>
         </view>
       </view>

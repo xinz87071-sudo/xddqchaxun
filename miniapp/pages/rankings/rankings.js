@@ -34,9 +34,14 @@ const REALMS = [
   { key: 'immortal-king', label: '仙王', min: 1501, max: 1800 },
   { key: 'immortal-emperor', label: '仙帝', min: 1801, max: 2099 },
   { key: 'immortal-venerable', label: '仙尊', min: 2100, max: 2550 },
-  { key: 'demigod', label: '半神', min: 2551, max: 3000 },
+  { key: 'half-god', label: '半神', min: 2551, max: 3000 },
   { key: 'divine-lord', label: '神君', min: 3001, max: 3500 },
+  { key: 'divine-venerable', label: '神尊', min: 3501, max: Infinity },
 ]
+
+function realmRangeText(realm) {
+  return realm.max === Infinity ? `Lv.${realm.min}+` : `Lv.${realm.min}-${realm.max}`
+}
 
 function tagStyle(tag) {
   if (!tag || !tag.color) return ''
@@ -139,7 +144,7 @@ Page({
     draftAlliances: ['all'],
     selectedAllianceLabel: '全部',
     allianceFilterOpen: false,
-    realms: REALMS,
+    realms: REALMS.map((realm) => ({ ...realm, rangeText: realmRangeText(realm) })),
     selectedRealm: 'all',
     selectedRealmLabel: '全部',
     realmFilterOpen: false,
@@ -218,6 +223,7 @@ Page({
         selectedRealmLabel: selectedRealmKey === 'all' ? '全部' : REALMS.find((realm) => realm.key === selectedRealmKey)?.label || '全部',
         realms: REALMS.map((realm, index) => ({
           ...realm,
+          rangeText: realmRangeText(realm),
           optionClass: filterOptionClass(
             selectedRealmKey === realm.key,
             realmOptionCount % 2 === 1 && index === REALMS.length - 1,

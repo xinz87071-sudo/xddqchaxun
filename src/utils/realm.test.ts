@@ -12,7 +12,7 @@ describe('realm definitions', () => {
     }
   })
 
-  it('uses the confirmed immortal venerable, half-god, and divine-lord boundaries', () => {
+  it('uses the confirmed immortal venerable, half-god, divine-lord, and divine-venerable boundaries', () => {
     expect(getRealmForLevel(2099)?.displayName).toBe('仙帝·后期')
     expect(getRealmForLevel(2100)?.displayName).toBe('仙尊·前期')
     expect(getRealmForLevel(2250)?.displayName).toBe('仙尊·前期')
@@ -24,7 +24,9 @@ describe('realm definitions', () => {
     expect(getRealmForLevel(3001)?.displayName).toBe('神君·入道')
     expect(getRealmForLevel(3151)?.displayName).toBe('神君·巅峰')
     expect(getRealmForLevel(3301)?.displayName).toBe('神君·大圆满')
-    expect(getRealmForLevel(3501)).toBeNull()
+    expect(getRealmForLevel(3500)?.displayName).toBe('神君·大圆满')
+    expect(getRealmForLevel(3501)?.displayName).toBe('神尊')
+    expect(getRealmForLevel(5000)?.displayName).toBe('神尊')
   })
 
   it('normalizes filters and exposes their database ranges', () => {
@@ -33,6 +35,12 @@ describe('realm definitions', () => {
     expect(getMajorRealmDefinition('divine-lord')).toMatchObject({
       minLevel: 3001,
       maxLevel: 3500,
+    })
+    expect(getMajorRealmDefinition('divine-venerable')).toMatchObject({
+      label: '神尊',
+      minLevel: 3501,
+      maxLevel: Infinity,
+      stages: [],
     })
   })
 })

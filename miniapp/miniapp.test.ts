@@ -853,6 +853,44 @@ describe('miniapp project', () => {
     expect(styles).toContain('.jiuyou-filter-picker { display: block; width: 100%; min-height: 78rpx; }')
   })
 
+  it('keeps the half-god realm filter after the member ranking reloads', async () => {
+    const requests: string[] = []
+    const page = miniPage('pages/rankings/rankings.js', {
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/api': {
+        get: async (url: string) => {
+          requests.push(url)
+          const realm = new URL(url, 'https://mini.fixture').searchParams.get('realm')
+          return {
+            rows: [],
+            limited: false,
+            sort: 'sum',
+            attributeMode: 'damage',
+            selectedRealm: realm === 'half-god' ? 'half-god' : 'all',
+            allianceTags: [],
+            selectedAllianceTags: ['all'],
+          }
+        },
+      },
+    }) as Record<string, any>
+    const instance: Record<string, any> = {
+      ...page,
+      data: { ...(page.data as Record<string, unknown>), memberAccess: true, board: 'leader_bonus' },
+      setData(patch: Record<string, unknown>, callback?: () => unknown) {
+        this.data = { ...this.data, ...patch }
+        this.pendingUpdate = callback?.()
+      },
+    }
+
+    const halfGod = instance.data.realms.find((realm: { label: string }) => realm.label === '半神')
+    instance.selectRealm({ currentTarget: { dataset: { realm: halfGod.key } } })
+    await instance.pendingUpdate
+
+    expect(new URL(requests[0], 'https://mini.fixture').searchParams.get('realm')).toBe('half-god')
+    expect(instance.data.selectedRealm).toBe('half-god')
+    expect(instance.data.selectedRealmLabel).toBe('半神')
+  })
+
   it('replicates the website ranking boards, metadata and filters', () => {
     const rankings = read('pages/rankings/rankings.js')
     const view = read('pages/rankings/rankings.wxml')
@@ -884,6 +922,9 @@ describe('miniapp project', () => {
     expect(rankings).toContain('ranking-option--wide')
     expect(rankings).toContain('仙尊')
     expect(rankings).toContain('神君')
+    expect(rankings).toContain("{ key: 'divine-venerable', label: '神尊', min: 3501, max: Infinity }")
+    expect(rankings).toContain('rangeText')
+    expect(view).toContain('{{item.rangeText}}')
     expect(rankings).toContain("wx.switchTab({ url: '/pages/profile/index' })")
     expect(styles).toContain('.ranking-row__tag')
     expect(styles).toContain('.ranking-filter-panel')
@@ -1084,6 +1125,7 @@ describe('miniapp project', () => {
     expect(member).not.toContain('goBack()')
     expect(member).toContain("{ label: '增伤'")
     expect(member).toContain("{ label: '弱疗'")
+    expect(member).toContain("[3501, Infinity, '神尊']")
     expect(member).toContain('buildPowerAxisDomain')
     expect(member).toContain('drawMemberBonusHistory')
     expect(member).toContain('damageBuffText')

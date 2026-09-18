@@ -213,6 +213,13 @@ export const MAJOR_REALMS = [
       { label: '大圆满', minLevel: 3301, maxLevel: 3500 },
     ],
   },
+  {
+    key: 'divine-venerable',
+    label: '神尊',
+    minLevel: 3501,
+    maxLevel: Number.POSITIVE_INFINITY,
+    stages: [],
+  },
 ] as const satisfies readonly MajorRealmDefinition[]
 
 export type MajorRealmKey = typeof MAJOR_REALMS[number]['key']
@@ -236,7 +243,18 @@ export function getRealmForLevel(level: number | string | null | undefined) {
   const majorRealm = MAJOR_REALMS.find((realm) => parsed >= realm.minLevel && parsed <= realm.maxLevel)
   if (!majorRealm) return null
   const stage = majorRealm.stages.find((item) => parsed >= item.minLevel && parsed <= item.maxLevel)
-  if (!stage) return null
+  if (!stage) {
+    return {
+      key: majorRealm.key,
+      majorLabel: majorRealm.label,
+      stageLabel: null,
+      displayName: majorRealm.label,
+      minLevel: majorRealm.minLevel,
+      maxLevel: majorRealm.maxLevel,
+      stageMinLevel: null,
+      stageMaxLevel: null,
+    }
+  }
   return {
     key: majorRealm.key,
     majorLabel: majorRealm.label,

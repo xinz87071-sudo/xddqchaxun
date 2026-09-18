@@ -139,6 +139,12 @@ function allianceFilter(query: LocalRankingQuery) {
 function memberLevelFilter(query: LocalRankingQuery) {
   const range = query.levelRange
   if (!range) return { sql: '', params: [] as number[] }
+  if (range.maxLevel === Number.POSITIVE_INFINITY) {
+    return {
+      sql: 'and cast(realm_id as integer) >= ?',
+      params: [Math.trunc(range.minLevel)],
+    }
+  }
   return {
     sql: 'and cast(realm_id as integer) between ? and ?',
     params: [Math.trunc(range.minLevel), Math.trunc(range.maxLevel)],
