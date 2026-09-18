@@ -651,10 +651,16 @@ async def collect_union_shard(
 
 def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | None, error: str = "") -> bool:
     if response is None or response.get("ret") != 0:
+        member["universe_level"] = None
+        member["universe_puzzle_level"] = None
+        member["divine_spinal_level"] = None
         member["attrs_ok"] = False
         member["attr_error"] = error or f"ret={(response or {}).get('ret')}"
         return False
     detail = response.get("playerDetailDataMsg") or {}
+    member["universe_level"] = detail.get("universe_level")
+    member["universe_puzzle_level"] = detail.get("universe_puzzle_level")
+    member["divine_spinal_level"] = detail.get("divine_spinal_level")
     values = attrs.attr_map(detail.get("playerAttributeDataList") or [])
     missing: list[str] = []
     for label, attr_type in attrs.DEFAULT_SELECTED_TYPES.items():

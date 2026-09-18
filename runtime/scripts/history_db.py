@@ -29,6 +29,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = ROOT / 'data' / 'xddq_history.sqlite3'
 DEFAULT_CROSS_ROOT = ROOT / 'outputs' / 'cross_regions'
 MEMBER_DAILY_ATTR_COLUMNS = ('damage_buff', 'damage_reduction')
+MEMBER_LEVEL_COLUMNS = (
+    'universe_level',
+    'universe_puzzle_level',
+    'divine_spinal_level',
+)
 
 
 class PartialMemberAttrsError(ValueError):
@@ -98,6 +103,34 @@ def ensure_member_daily_columns(conn: sqlite3.Connection) -> None:
         columns.add(column)
 
 
+def ensure_member_level_columns(conn: sqlite3.Connection) -> None:
+    """Add nullable integer levels to every member data table idempotently."""
+    for table in (
+        'member_attr_history',
+        'member_daily_history',
+        'member_latest_attributes',
+    ):
+        columns = {
+            row[1]
+            for row in conn.execute(f'pragma table_info({table})').fetchall()
+        }
+        for column in MEMBER_LEVEL_COLUMNS:
+            if column in columns:
+                continue
+            try:
+                conn.execute(f'alter table {table} add column {column} integer')
+            except sqlite3.OperationalError as error:
+                if 'duplicate column name' not in str(error).lower():
+                    raise
+                columns = {
+                    row[1]
+                    for row in conn.execute(f'pragma table_info({table})').fetchall()
+                }
+                if column not in columns:
+                    raise
+            columns.add(column)
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.execute('pragma journal_mode=WAL')
     conn.execute('pragma foreign_keys=ON')
@@ -155,6 +188,9 @@ def init_db(conn: sqlite3.Connection) -> None:
           weak_heal text,
           strong_spirit text,
           weak_spirit text,
+          universe_level integer,
+          universe_puzzle_level integer,
+          divine_spinal_level integer,
           ok integer,
           error text,
           recorded_at text not null,
@@ -186,6 +222,9 @@ def init_db(conn: sqlite3.Connection) -> None:
           rate text,
           damage_buff text,
           damage_reduction text,
+          universe_level integer,
+          universe_puzzle_level integer,
+          divine_spinal_level integer,
           primary key (player_id, recorded_day)
         )
         '''
@@ -206,11 +245,15 @@ def init_db(conn: sqlite3.Connection) -> None:
           weak_heal text,
           strong_spirit text,
           weak_spirit text,
+          universe_level integer,
+          universe_puzzle_level integer,
+          divine_spinal_level integer,
           updated_at text not null,
           last_error text
         )
         '''
     )
+    ensure_member_level_columns(conn)
     conn.execute(
         '''
         create table if not exists member_union_status (
@@ -515,6 +558,10 @@ def _import_full_member_rows(
                 if member.get('damage_reduction') in (None, '')
                 else to_text(member.get('damage_reduction'))
             ) if attrs_ok else None
+            level_values = tuple(
+                to_int(member.get(column))
+                for column in MEMBER_LEVEL_COLUMNS
+            )
             union_name = latest_union_names.get(
                 (region_id, union_id),
                 to_text(member.get('union_name')),
@@ -536,8 +583,9 @@ def _import_full_member_rows(
                 insert into member_daily_history (
                   player_id, recorded_day, recorded_at, region_id, union_id,
                   server_id, player_name, union_name, fight_power, realm_id,
-                  position, rate, damage_buff, damage_reduction
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  position, rate, damage_buff, damage_reduction,
+                  universe_level, universe_puzzle_level, divine_spinal_level
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict(player_id, recorded_day) do update set
                   recorded_at=excluded.recorded_at,
                   region_id=excluded.region_id,
@@ -559,6 +607,18 @@ def _import_full_member_rows(
                   damage_reduction=case
                     when excluded.damage_reduction is null or excluded.damage_reduction = '' then member_daily_history.damage_reduction
                     else excluded.damage_reduction
+                  end,
+                  universe_level=case
+                    when excluded.universe_level is null then member_daily_history.universe_level
+                    else excluded.universe_level
+                  end,
+                  universe_puzzle_level=case
+                    when excluded.universe_puzzle_level is null then member_daily_history.universe_puzzle_level
+                    else excluded.universe_puzzle_level
+                  end,
+                  divine_spinal_level=case
+                    when excluded.divine_spinal_level is null then member_daily_history.divine_spinal_level
+                    else excluded.divine_spinal_level
                   end
                 where excluded.recorded_at >= member_daily_history.recorded_at
                 ''',
@@ -577,32 +637,44 @@ def _import_full_member_rows(
                     None if member.get('rate') in (None, '') else to_text(member.get('rate')),
                     daily_damage_buff,
                     daily_damage_reduction,
+                    *level_values,
                 ),
             )
             daily_rows += 1
 
-            if attrs_ok:
+            has_level_data = any(value is not None for value in level_values)
+            if attrs_ok or has_level_data:
+                attribute_values = tuple(
+                    None if not attrs_ok or member.get(column) in (None, '')
+                    else to_text(member.get(column))
+                    for column in LATEST_ATTR_COLUMNS
+                )
+                latest_error = '' if attrs_ok else to_text(member.get('attr_error'))[:500]
                 conn.execute(
                     '''
                     insert into member_latest_attributes (
                       player_id, server_id, region_id, union_id, player_name,
                       union_name, damage_buff, damage_reduction, strong_heal,
-                      weak_heal, strong_spirit, weak_spirit, updated_at, last_error
-                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+                      weak_heal, strong_spirit, weak_spirit, universe_level,
+                      universe_puzzle_level, divine_spinal_level, updated_at, last_error
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     on conflict(player_id) do update set
                       server_id=excluded.server_id,
                       region_id=excluded.region_id,
                       union_id=excluded.union_id,
                       player_name=excluded.player_name,
                       union_name=excluded.union_name,
-                      damage_buff=excluded.damage_buff,
-                      damage_reduction=excluded.damage_reduction,
-                      strong_heal=excluded.strong_heal,
-                      weak_heal=excluded.weak_heal,
-                      strong_spirit=excluded.strong_spirit,
-                      weak_spirit=excluded.weak_spirit,
+                      damage_buff=case when excluded.damage_buff is null or excluded.damage_buff = '' then member_latest_attributes.damage_buff else excluded.damage_buff end,
+                      damage_reduction=case when excluded.damage_reduction is null or excluded.damage_reduction = '' then member_latest_attributes.damage_reduction else excluded.damage_reduction end,
+                      strong_heal=case when excluded.strong_heal is null or excluded.strong_heal = '' then member_latest_attributes.strong_heal else excluded.strong_heal end,
+                      weak_heal=case when excluded.weak_heal is null or excluded.weak_heal = '' then member_latest_attributes.weak_heal else excluded.weak_heal end,
+                      strong_spirit=case when excluded.strong_spirit is null or excluded.strong_spirit = '' then member_latest_attributes.strong_spirit else excluded.strong_spirit end,
+                      weak_spirit=case when excluded.weak_spirit is null or excluded.weak_spirit = '' then member_latest_attributes.weak_spirit else excluded.weak_spirit end,
+                      universe_level=case when excluded.universe_level is null then member_latest_attributes.universe_level else excluded.universe_level end,
+                      universe_puzzle_level=case when excluded.universe_puzzle_level is null then member_latest_attributes.universe_puzzle_level else excluded.universe_puzzle_level end,
+                      divine_spinal_level=case when excluded.divine_spinal_level is null then member_latest_attributes.divine_spinal_level else excluded.divine_spinal_level end,
                       updated_at=excluded.updated_at,
-                      last_error=''
+                      last_error=excluded.last_error
                     where excluded.updated_at >= member_latest_attributes.updated_at
                     ''',
                     (
@@ -612,22 +684,25 @@ def _import_full_member_rows(
                         union_id,
                         to_text(member.get('player_name') or member.get('name')),
                         union_name,
-                        *(to_text(member.get(column)) for column in LATEST_ATTR_COLUMNS),
+                        *attribute_values,
+                        *level_values,
                         normalized_at,
+                        latest_error,
                     ),
                 )
                 latest_attr_rows += 1
-            else:
+            if not attrs_ok:
                 attr_failures += 1
                 error = to_text(member.get('attr_error'))[:500]
-                conn.execute(
-                    '''
-                    update member_latest_attributes
-                    set last_error = ?
-                    where player_id = ?
-                    ''',
-                    (error, player_id),
-                )
+                if not has_level_data:
+                    conn.execute(
+                        '''
+                        update member_latest_attributes
+                        set last_error = ?
+                        where player_id = ?
+                        ''',
+                        (error, player_id),
+                    )
         membership_result = update_union_membership_status(
             conn,
             normalized_members,
@@ -771,6 +846,8 @@ def query_current_union_members(
                        status.position, status.rate, status.last_seen_at as recorded_at,
                        attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
                        attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
+                       attrs.universe_level, attrs.universe_puzzle_level,
+                       attrs.divine_spinal_level,
                        attrs.updated_at as attrs_updated_at,
                        attrs.last_error as attr_error
                 from member_union_status as status
@@ -793,7 +870,9 @@ def query_current_union_members(
                    daily.fight_power, daily.realm_id, daily.position, daily.rate,
                    daily.recorded_at, attrs.damage_buff, attrs.damage_reduction,
                    attrs.strong_heal, attrs.weak_heal, attrs.strong_spirit,
-                   attrs.weak_spirit, attrs.updated_at as attrs_updated_at,
+                   attrs.weak_spirit, attrs.universe_level,
+                   attrs.universe_puzzle_level, attrs.divine_spinal_level,
+                   attrs.updated_at as attrs_updated_at,
                    attrs.last_error as attr_error
             from member_daily_history as daily
             inner join latest on latest.recorded_day = daily.recorded_day
@@ -983,6 +1062,9 @@ def full_member_rows_from_snapshot(
             'weak_heal': selected_raw_value(result, '弱疗'),
             'strong_spirit': selected_raw_value(result, '强灵'),
             'weak_spirit': selected_raw_value(result, '弱灵'),
+            'universe_level': to_int(result.get('universe_level')),
+            'universe_puzzle_level': to_int(result.get('universe_puzzle_level')),
+            'divine_spinal_level': to_int(result.get('divine_spinal_level')),
             'attrs_ok': result.get('ok') is True,
             'attr_error': to_text(result.get('error')),
         })
@@ -1130,8 +1212,9 @@ def import_snapshot_file(
                   region_id, union_id, player_id, server_id, player_name, union_name,
                   fight_power, position, rate, realm_id,
                   damage_buff, damage_reduction, strong_heal, weak_heal, strong_spirit, weak_spirit,
+                  universe_level, universe_puzzle_level, divine_spinal_level,
                   ok, error, recorded_at, source_path
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict(region_id, union_id, player_id, recorded_at) do update set
                   server_id=excluded.server_id,
                   player_name=excluded.player_name,
@@ -1146,6 +1229,9 @@ def import_snapshot_file(
                   weak_heal=excluded.weak_heal,
                   strong_spirit=excluded.strong_spirit,
                   weak_spirit=excluded.weak_spirit,
+                  universe_level=case when excluded.universe_level is null then member_attr_history.universe_level else excluded.universe_level end,
+                  universe_puzzle_level=case when excluded.universe_puzzle_level is null then member_attr_history.universe_puzzle_level else excluded.universe_puzzle_level end,
+                  divine_spinal_level=case when excluded.divine_spinal_level is null then member_attr_history.divine_spinal_level else excluded.divine_spinal_level end,
                   ok=excluded.ok,
                   error=excluded.error,
                   source_path=excluded.source_path
@@ -1167,6 +1253,9 @@ def import_snapshot_file(
                     selected_raw_value(result, '弱疗'),
                     selected_raw_value(result, '强灵'),
                     selected_raw_value(result, '弱灵'),
+                    to_int(result.get('universe_level')),
+                    to_int(result.get('universe_puzzle_level')),
+                    to_int(result.get('divine_spinal_level')),
                     1 if result.get('ok') else 0,
                     to_text(result.get('error')),
                     recorded_at,

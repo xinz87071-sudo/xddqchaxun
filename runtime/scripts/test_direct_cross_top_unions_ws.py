@@ -2,6 +2,7 @@ import unittest
 import asyncio
 
 from direct_cross_top_unions_ws import (
+    attach_attr,
     collect_member_attrs_with_worker_pool,
     decode_other_union,
     decode_union_grade,
@@ -11,6 +12,24 @@ from direct_cross_top_unions_ws import (
 
 
 class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_attach_attr_includes_optional_world_and_spinal_levels(self):
+        row = attach_attr(
+            {'playerId': 1, 'serverId': 2},
+            {},
+            {
+                'ret': 0,
+                'playerDetailDataMsg': {
+                    'universe_level': 12,
+                    'universe_puzzle_level': 0,
+                    'divine_spinal_level': 4,
+                },
+            },
+        )
+
+        self.assertEqual(row.get('universe_level'), 12)
+        self.assertEqual(row.get('universe_puzzle_level'), 0)
+        self.assertEqual(row.get('divine_spinal_level'), 4)
+
     async def test_decodes_game_grade_limit_record(self):
         decoded = decode_union_grade(bytes([
             0x08, 0x04,  # rate=4 (至尊)

@@ -213,6 +213,9 @@ def attach_attr(member: Dict[str, Any], selected_types: Dict[str, int], rsp: Opt
             "attrs": [],
             "selected": {k: "" for k in selected_types},
             "selectedRaw": {k: "" for k in selected_types},
+            "universe_level": None,
+            "universe_puzzle_level": None,
+            "divine_spinal_level": None,
         }
     detail = rsp.get("playerDetailDataMsg") or {}
     attr_list = detail.get("playerAttributeDataList") or []
@@ -227,6 +230,9 @@ def attach_attr(member: Dict[str, Any], selected_types: Dict[str, int], rsp: Opt
         "attrs": attr_list,
         "selected": selected,
         "selectedRaw": selected_raw,
+        "universe_level": detail.get("universe_level"),
+        "universe_puzzle_level": detail.get("universe_puzzle_level"),
+        "divine_spinal_level": detail.get("divine_spinal_level"),
         "rawFieldLens": detail.get("rawFieldLens") or {},
     }
 

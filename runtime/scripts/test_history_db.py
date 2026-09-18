@@ -530,6 +530,186 @@ class HistoryDbTests(unittest.TestCase):
             self.assertIn('damage_buff', columns)
             self.assertIn('damage_reduction', columns)
 
+    def test_init_db_creates_nullable_world_level_columns_on_all_member_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                columns_by_table = {
+                    table: {
+                        row[1]: row[3]
+                        for row in conn.execute(f'pragma table_info({table})').fetchall()
+                    }
+                    for table in (
+                        'member_attr_history',
+                        'member_daily_history',
+                        'member_latest_attributes',
+                    )
+                }
+
+            for columns in columns_by_table.values():
+                self.assertEqual(columns.get('universe_level'), 0)
+                self.assertEqual(columns.get('universe_puzzle_level'), 0)
+                self.assertEqual(columns.get('divine_spinal_level'), 0)
+
+    def test_world_level_migration_adds_columns_to_existing_member_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'legacy-history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                for table in (
+                    'member_attr_history',
+                    'member_daily_history',
+                    'member_latest_attributes',
+                ):
+                    conn.execute(f'create table {table} (legacy_id integer)')
+
+                history_db.ensure_member_level_columns(conn)
+                history_db.ensure_member_level_columns(conn)
+
+                for table in (
+                    'member_attr_history',
+                    'member_daily_history',
+                    'member_latest_attributes',
+                ):
+                    columns = {
+                        row[1]
+                        for row in conn.execute(f'pragma table_info({table})').fetchall()
+                    }
+                    self.assertTrue(set(history_db.MEMBER_LEVEL_COLUMNS).issubset(columns))
+
+    def test_level_only_response_is_saved_without_marking_six_attrs_successful(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            result = import_full_member_rows(
+                [{
+                    'region_id': 371,
+                    'union_id': '3100040043',
+                    'union_name': '劳资蜀道山',
+                    'player_id': '31000465060',
+                    'server_id': 310004,
+                    'player_name': '甲',
+                    'fight_power': '100',
+                    'realm_id': 10,
+                    'attrs_ok': False,
+                    'attr_error': 'missing: 增伤',
+                    'universe_level': 0,
+                    'divine_spinal_level': 5,
+                }],
+                recorded_at='2026-09-18 10:00:00',
+                db_path=db_path,
+            )
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                row = conn.execute(
+                    '''select damage_buff, universe_level, divine_spinal_level, last_error
+                       from member_latest_attributes where player_id = ?''',
+                    ('31000465060',),
+                ).fetchone()
+
+            self.assertEqual(result['attributeFailures'], 1)
+            self.assertEqual(row, (None, 0, 5, 'missing: 增伤'))
+
+    def test_newer_legacy_member_row_does_not_clear_known_world_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            base_row = {
+                'region_id': 371,
+                'union_id': '3100040043',
+                'union_name': '劳资蜀道山',
+                'player_id': '31000465060',
+                'server_id': 310004,
+                'player_name': '甲',
+                'fight_power': '100',
+                'realm_id': 10,
+                'attrs_ok': True,
+                'damage_buff': '101',
+                'damage_reduction': '102',
+                'strong_heal': '103',
+                'weak_heal': '104',
+                'strong_spirit': '105',
+                'weak_spirit': '106',
+                'universe_level': 18,
+                'universe_puzzle_level': 0,
+                'divine_spinal_level': 7,
+            }
+
+            import_full_member_rows(
+                [base_row],
+                recorded_at='2026-09-18 10:00:00',
+                db_path=db_path,
+            )
+            import_full_member_rows(
+                [{
+                    **base_row,
+                    'fight_power': '200',
+                    'universe_level': None,
+                    'universe_puzzle_level': None,
+                    'divine_spinal_level': None,
+                }],
+                recorded_at='2026-09-18 20:00:00',
+                db_path=db_path,
+            )
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                columns = {
+                    row[1]
+                    for row in conn.execute('pragma table_info(member_daily_history)').fetchall()
+                }
+                self.assertIn('universe_level', columns)
+                if 'universe_level' not in columns:
+                    return
+                daily = conn.execute(
+                    '''select universe_level, universe_puzzle_level, divine_spinal_level
+                       from member_daily_history where player_id = ?''',
+                    (base_row['player_id'],),
+                ).fetchone()
+                latest = conn.execute(
+                    '''select universe_level, universe_puzzle_level, divine_spinal_level
+                       from member_latest_attributes where player_id = ?''',
+                    (base_row['player_id'],),
+                ).fetchone()
+
+            self.assertEqual(daily, (18, 0, 7))
+            self.assertEqual(latest, (18, 0, 7))
+
+    def test_current_union_member_query_returns_world_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            member = {
+                'region_id': 371,
+                'union_id': '3100040043',
+                'union_name': '劳资蜀道山',
+                'player_id': '31000465060',
+                'server_id': 310004,
+                'player_name': '甲',
+                'fight_power': '100',
+                'realm_id': 10,
+                'attrs_ok': True,
+                'damage_buff': '101',
+                'damage_reduction': '102',
+                'strong_heal': '103',
+                'weak_heal': '104',
+                'strong_spirit': '105',
+                'weak_spirit': '106',
+                'universe_level': 18,
+                'universe_puzzle_level': 3,
+                'divine_spinal_level': 7,
+            }
+            import_full_member_rows(
+                [member],
+                recorded_at='2026-09-18 10:00:00',
+                successful_unions=[{'region_id': 371, 'union_id': '3100040043'}],
+                db_path=db_path,
+            )
+
+            rows = query_current_union_members(371, '3100040043', db_path=db_path)
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].get('universe_level'), 18)
+            self.assertEqual(rows[0].get('universe_puzzle_level'), 3)
+            self.assertEqual(rows[0].get('divine_spinal_level'), 7)
+
     def test_full_member_rows_store_daily_damage_values_only_for_successful_attrs(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'

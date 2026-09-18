@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from collect_full_member_pool import (
     CollectionDayExpired,
+    apply_attribute_response,
     assert_collection_day,
     normalize_member,
     rating_probe_candidates,
@@ -91,6 +92,39 @@ class FullMemberPoolRatingTests(unittest.TestCase):
     def test_rating_probe_uses_no_more_candidates_than_targets(self):
         self.assertEqual(rating_probe_candidates(["a", "b", "c", "d"], 1), ["a"])
         self.assertEqual(rating_probe_candidates(["a", "b", "c", "d"], 3), ["a", "b", "c"])
+
+    def test_attribute_response_keeps_optional_world_levels_out_of_attrs_ok(self):
+        member = {}
+        response = {
+            'ret': 0,
+            'playerDetailDataMsg': {
+                'playerAttributeDataList': [
+                    {'type': attr_type, 'value': str(attr_type * 10)}
+                    for attr_type in (21, 22, 25, 26, 27, 28)
+                ],
+                'universe_level': 18,
+                'universe_puzzle_level': 0,
+                'divine_spinal_level': 7,
+            },
+        }
+
+        self.assertTrue(apply_attribute_response(member, response))
+        self.assertTrue(member['attrs_ok'])
+        self.assertEqual(member.get('universe_level'), 18)
+        self.assertEqual(member.get('universe_puzzle_level'), 0)
+        self.assertEqual(member.get('divine_spinal_level'), 7)
+
+        without_levels = {}
+        self.assertTrue(apply_attribute_response(without_levels, {
+            'ret': 0,
+            'playerDetailDataMsg': {
+                'playerAttributeDataList': response['playerDetailDataMsg']['playerAttributeDataList'],
+            },
+        }))
+        self.assertTrue(without_levels['attrs_ok'])
+        self.assertIsNone(without_levels.get('universe_level'))
+        self.assertIsNone(without_levels.get('universe_puzzle_level'))
+        self.assertIsNone(without_levels.get('divine_spinal_level'))
 
 
 if __name__ == "__main__":
