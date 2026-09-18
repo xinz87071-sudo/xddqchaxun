@@ -113,7 +113,7 @@ import {
   findRegistrationServerForEntityId,
   mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
-  registrationCatalogNeedsRefresh,
+  registrationCatalogAutoRefreshEnabled,
   resolveRegistrationTarget,
 } from './registrationDiscovery.ts'
 import { hasPremiumAccess } from '../src/auth/access.ts'
@@ -175,7 +175,6 @@ const LOCAL_ACCOUNTS_FILE = path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.local.
 const LOCAL_CROSS_REGIONS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'cross_regions')
 const LOCAL_FULL_UNION_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'full_union_pool', 'full_union_data_latest.json')
 const LOCAL_REFERENCE_INDEX_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'reference_union_index', 'reference_union_index_latest.json')
-const LOCAL_REFERENCE_INDEX_STATUS_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'reference_union_index', 'reference_union_index_status_latest.json')
 const LOCAL_COLLECTION_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'collection_jobs')
 const LOCAL_REGISTRATION_DISCOVERY_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'registration_discovery')
 const LOCAL_REGISTRATION_DISCOVERIES_FILE = path.join(LOCAL_REGISTRATION_DISCOVERY_ROOT, 'discovered_unions.json')
@@ -190,7 +189,6 @@ const LOCAL_SITE_ADMIN_SEED = process.env.WENDINGTAI_ADMIN_SEED
   || path.join(LOCAL_SECRETS_ROOT, 'site_admin.local.json')
 const LOCAL_HISTORY_DB_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'history_db.py')
 const LOCAL_CROSS_MEMBER_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_cross_members.py')
-const LOCAL_REFERENCE_INDEX_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_reference_union_index.py')
 const LOCAL_FULL_UNION_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
 const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
 const LOCAL_JIUYOU_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_jiuyou_admin_groups.py')
@@ -250,7 +248,6 @@ let activeFullMemberUpdateJobId: string | null = null
 let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = null
 let activeJiuyouJobId: string | null = null
 let jiuyouStartPending = false
-let registrationCatalogRefreshPromise: Promise<void> | null = null
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
 const registrationDiscoveryRate = new Map<string, number[]>()
@@ -1461,32 +1458,11 @@ function runPythonCommand(args: string[], allowedExitCodes = [0]): Promise<void>
   })
 }
 
-async function ensureRegistrationCatalogFresh(force = false): Promise<void> {
-  if (registrationCatalogRefreshPromise) return registrationCatalogRefreshPromise
-  if (!force) {
-    const [indexModifiedAt, statusModifiedAt] = await Promise.all([
-      fs.stat(LOCAL_REFERENCE_INDEX_FILE)
-        .then((stat) => stat.mtime)
-        .catch(() => null),
-      fs.stat(LOCAL_REFERENCE_INDEX_STATUS_FILE)
-        .then((stat) => stat.mtime)
-        .catch(() => null),
-    ])
-    const modifiedAt = statusModifiedAt && (!indexModifiedAt || statusModifiedAt > indexModifiedAt)
-      ? statusModifiedAt
-      : indexModifiedAt
-    if (!registrationCatalogNeedsRefresh(modifiedAt)) return
-  }
-  const task = runPythonCommand([
-    LOCAL_REFERENCE_INDEX_SCRIPT,
-    '--page-size', '200',
-    '--delay', '0.05',
-    '--output-dir', path.dirname(LOCAL_REFERENCE_INDEX_FILE),
-  ])
-  registrationCatalogRefreshPromise = task.finally(() => {
-    registrationCatalogRefreshPromise = null
-  })
-  return registrationCatalogRefreshPromise
+async function ensureRegistrationCatalogFresh(): Promise<void> {
+  // The former reference-site provider is retired. Keep this call site as a
+  // no-op so registration discovery can continue from the durable local index
+  // and discovered-union artifacts until a replacement provider is installed.
+  return
 }
 
 async function writeRegistrationDiscoveryJob(job: RegistrationDiscoveryJob) {
@@ -1573,9 +1549,9 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
     await updateRegistrationDiscoveryJob(jobId, {
       status: 'running',
       phase: 'catalog',
-      message: '正在刷新今日山头与妖盟目录…',
+      message: '正在读取现有山头与妖盟目录…',
     })
-    await ensureRegistrationCatalogFresh(true).catch(() => undefined)
+    await ensureRegistrationCatalogFresh()
     const known = (await loadRegistrationAlliances()).find((row) => row.unionId === unionId)
     const storedRegions = await readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
     const knownRegion = known
@@ -5369,15 +5345,14 @@ export interface WendingtaiApplication {
  * server. Persistent runtime paths stay outside the release bundle.
  */
 export function createWendingtaiApplication(): WendingtaiApplication {
-  const registrationCatalogTimer = setInterval(() => {
-    void ensureRegistrationCatalogFresh().catch((error) => {
-      console.error('[registration-catalog]', error)
-    })
-  }, 60 * 60 * 1000)
-  registrationCatalogTimer.unref()
-  void ensureRegistrationCatalogFresh().catch((error) => {
-    console.error('[registration-catalog]', error)
-  })
+  const registrationCatalogTimer = registrationCatalogAutoRefreshEnabled()
+    ? setInterval(() => {
+      void ensureRegistrationCatalogFresh().catch((error) => {
+        console.error('[registration-catalog]', error)
+      })
+    }, 60 * 60 * 1000)
+    : null
+  registrationCatalogTimer?.unref()
 
   return {
     handler: createMiddlewareRunner(createHttpMiddlewareAssembly(
@@ -5386,7 +5361,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       apiMiddleware(),
     ), sendJson),
     close() {
-      clearInterval(registrationCatalogTimer)
+      if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
     },
   }
 }

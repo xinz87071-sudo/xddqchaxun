@@ -100,6 +100,11 @@ export function registrationCatalogNeedsRefresh(modifiedAt: Date | null, now = n
   return !modifiedAt || shanghaiDateKey(modifiedAt) !== shanghaiDateKey(now)
 }
 
+/** The former reference-site catalog provider is retired until a replacement is installed. */
+export function registrationCatalogAutoRefreshEnabled(): boolean {
+  return false
+}
+
 export interface RegistrationUnionSource {
   union_id?: string | number
   server_id?: string | number

@@ -4,6 +4,7 @@ import {
   findRegistrationServerForUnionId,
   findRegistrationRegionForServer,
   normalizeRegistrationUnionId,
+  registrationCatalogAutoRefreshEnabled,
   registrationCatalogNeedsRefresh,
   resolveRegistrationTarget,
   serverIdFromUnionId,
@@ -11,6 +12,10 @@ import {
 } from './registrationDiscovery.ts'
 
 describe('registration discovery', () => {
+  it('keeps the retired reference catalog refresh disabled', () => {
+    expect(registrationCatalogAutoRefreshEnabled()).toBe(false)
+  })
+
   it('normalizes a pasted union id and derives its server id', () => {
     expect(normalizeRegistrationUnionId(' #3114326072 ')).toBe('3114326072')
     expect(serverIdFromUnionId('3114326072')).toBe(311432)
