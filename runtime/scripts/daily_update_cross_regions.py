@@ -302,7 +302,6 @@ def select_rating_accounts(accounts: Iterable[dict[str, Any]]) -> list[dict[str,
         if (
             not region_id
             or account.get('ratingAccount') is not True
-            or account.get('ratingReviewStatus') == 'pending'
         ):
             continue
         current = by_region.get(region_id)

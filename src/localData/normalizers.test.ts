@@ -462,11 +462,13 @@ describe('local data normalizers', () => {
       token: 'secret-token',
       tokenStatus: 'valid',
       loginMaterialPath: 'D:\\private\\login.secrets.json',
+      ratingReviewStatus: 'pending',
       createdAt: '2026-07-25T00:00:00.000Z',
     })
 
     expect(account).not.toHaveProperty('token')
     expect(account).not.toHaveProperty('loginMaterialPath')
+    expect(account).not.toHaveProperty('ratingReviewStatus')
     expect(account.hasToken).toBe(true)
     expect(account.hasLoginMaterial).toBe(true)
     expect(account.serverId).toBe(311169)

@@ -829,7 +829,6 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   ))
   const ratingAccountReady = Boolean(
     ratingAccount
-    && ratingAccount.ratingReviewStatus !== 'pending'
     && (ratingAccount.token || ratingAccount.loginMaterialPath)
     && ratingAccount.tokenStatus !== 'expired'
     && ratingAccount.tokenStatus !== 'error'
@@ -1330,7 +1329,6 @@ async function upsertRuntimeCrossAccount(input: {
   serverEnd: number | null
   topN?: number | null
   ratingAccount?: boolean
-  ratingReviewStatus?: 'pending' | 'approved'
 }): Promise<{ account: StoredCrossAccount; rows: StoredCrossAccount[] }> {
   const now = new Date().toISOString()
   const accounts = await loadStoredAccounts()
@@ -1339,6 +1337,8 @@ async function upsertRuntimeCrossAccount(input: {
     : undefined
   const safeAccount = cleanText(input.accountText).replace(/[^0-9A-Za-z_-]+/g, '').slice(0, 18)
   const id = existing?.id || input.accountId || `cross-${input.regionId}-${safeAccount || randomUUID().slice(0, 8)}-${randomUUID().slice(0, 8)}`
+  const isRatingAccount = input.ratingAccount === true || existing?.ratingAccount === true
+  const ratingReviewStatus = isRatingAccount ? undefined : existing?.ratingReviewStatus
   const retainedServerId = cleanInteger(existing?.serverId)
   const serverId = retainedServerId != null
     && retainedServerId >= 100_000
@@ -1361,16 +1361,14 @@ async function upsertRuntimeCrossAccount(input: {
     serverStart: input.serverStart,
     serverEnd: input.serverEnd,
     topN: cleanTopN(input.topN ?? existing?.topN),
-    ratingAccount: input.ratingAccount === true || existing?.ratingAccount === true,
-    ratingReviewStatus: input.ratingAccount === true
-      ? (input.ratingReviewStatus || 'pending')
-      : existing?.ratingReviewStatus,
+    ratingAccount: isRatingAccount,
+    ratingReviewStatus,
     loginMaterialPath: existing?.loginMaterialPath,
     tokenStatus: existing?.tokenStatus || 'pending',
     lastVerifiedAt: existing?.lastVerifiedAt ?? null,
     lastCollectedAt: existing?.lastCollectedAt ?? null,
     lastError: existing?.lastError ?? null,
-    note: input.ratingAccount === true ? '等待管理员审核' : (existing?.note || '管理员页录入；等待处理'),
+    note: isRatingAccount ? '已加入跨服采集账号池；等待有效登录材料' : (existing?.note || '管理员页录入；等待处理'),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   }
@@ -1805,7 +1803,6 @@ async function saveCrossRegionCredential(input: {
   password: string
   topN?: number | null
   ratingAccount?: boolean
-  ratingReviewStatus?: 'pending' | 'approved'
 }) {
   const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
   const runtime = await upsertRuntimeCrossAccount({
@@ -1818,7 +1815,6 @@ async function saveCrossRegionCredential(input: {
     serverEnd: input.serverEnd,
     topN: input.topN,
     ratingAccount: input.ratingAccount,
-    ratingReviewStatus: input.ratingReviewStatus,
   })
   await upsertPrivateCrossAccount({
     accountId: runtime.account.id,
@@ -2646,14 +2642,13 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
     account: accountText,
     password: passwordText,
     ratingAccount: true,
-    ratingReviewStatus: 'pending',
   })
   return {
     statusCode: 201,
     body: {
       ok: true,
-      status: 'pending_review',
-      message: '评级账号已提交审核，等待管理员处理',
+      status: 'saved',
+      message: '评级账号已加入跨服采集账号池；获得有效登录材料后将用于跨服和评级数据更新',
       account: sanitizeCrossAccount(account),
       rows: rows.map(sanitizeCrossAccount),
     },
@@ -4638,14 +4633,6 @@ function localDataMiddleware(): HttpMiddleware {
             if (account.ratingAccount !== true) {
               return sendJson(res, 400, { ok: false, error: 'not_rating_account', message: '该账号未配置为评级账号' })
             }
-            const reviewedAccount = {
-              ...account,
-              ratingReviewStatus: 'approved' as const,
-              updatedAt: new Date().toISOString(),
-            }
-            await writeJson(LOCAL_ACCOUNTS_FILE, accounts.map((row) => (
-              row.id === accountId ? reviewedAccount : row
-            )))
             const jobId = startRatingCollectionJob(accountId)
             return sendJson(res, 202, { jobId, status: 'running' })
           }

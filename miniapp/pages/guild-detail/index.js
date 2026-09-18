@@ -726,7 +726,7 @@ Page({
     try {
       const result = await api.post(`/api/mini/data/cross/${this._regionId}/union/${this._unionId}/rating-account`, { account, password })
       this.setData({ ratingDialogOpen: false, ratingAccount: '', ratingPassword: '', ratingSubmitting: false, chartDetail: null }, () => this.drawCharts())
-      wx.showToast({ title: result.message || '已提交审核', icon: 'none' })
+      wx.showToast({ title: result.message || '已加入采集账号池', icon: 'none' })
       this.load()
     } catch {
       this.setData({ ratingSubmitting: false, ratingPassword: '' })

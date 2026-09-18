@@ -431,8 +431,8 @@ describe('local data client', () => {
         })
         return new Response(JSON.stringify({
           ok: true,
-          status: 'pending_review',
-          message: '评级账号已提交审核，等待管理员处理',
+          status: 'saved',
+          message: '评级账号已加入跨服采集账号池',
           account: { id: 'rating-408', hasToken: false },
         }), {
           status: 201,
@@ -441,10 +441,13 @@ describe('local data client', () => {
       }),
     )
 
-    await configureCrossRegionRatingAccount(408, '4081001', {
+    const result = await configureCrossRegionRatingAccount(408, '4081001', {
       account: 'test-user',
       password: 'test-pass',
     })
+
+    expect(result.status).toBe('saved')
+    expect(result.message).toContain('加入跨服采集账号池')
 
     expect(requests).toEqual([{
       url: '/local-data/cross/408/union/4081001/rating-account',

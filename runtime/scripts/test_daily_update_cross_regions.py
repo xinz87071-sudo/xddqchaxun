@@ -63,11 +63,12 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
 
         pending = filter_accounts_pending_month(accounts[:2], now_text='2026-08-15T04:00:00Z')
         self.assertEqual([row['regionId'] for row in pending], [409])
-        self.assertEqual([row['regionId'] for row in select_rating_accounts(accounts)], [408, 409])
+        self.assertEqual([row['regionId'] for row in select_rating_accounts(accounts)], [408, 409, 411])
 
         with (
             patch('daily_update_cross_regions.load_accounts', return_value=accounts),
             patch('daily_update_cross_regions.write_job'),
+            patch('daily_update_cross_regions.now_iso', return_value='2026-08-15T04:00:00Z'),
         ):
             job = run_daily_update(
                 job_id='job-rating-month',
@@ -78,8 +79,8 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
 
         self.assertEqual(job['type'], 'rating-monthly-update')
         self.assertEqual(job['mode'], 'only-pending-month')
-        self.assertEqual(job['total'], 1)
-        self.assertEqual([row['regionId'] for row in job['results']], [409])
+        self.assertEqual(job['total'], 2)
+        self.assertEqual([row['regionId'] for row in job['results']], [409, 411])
     def test_daily_update_runs_existing_login_collections_with_twelve_workers_and_keeps_result_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

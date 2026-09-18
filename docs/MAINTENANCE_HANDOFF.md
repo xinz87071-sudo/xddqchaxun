@@ -106,7 +106,7 @@ git status --short
 
 ### 3.4 跨服账号池与当前 MuMu 登录 JSON
 
-- 账号池统一保存普通跨服账号和评级账号；`ratingAccount=true` 只标识该账号用于游戏评级采集，不另建第二份账号数据。
+- 账号池统一保存普通跨服账号和评级账号；`ratingAccount=true` 只标识该账号用于游戏评级采集，不另建第二份账号数据。妖盟会员提交评级账号后会直接写入运行时跨服账号池和私密凭据池，不再进入“跨服评级账号审核”队列。
 - 管理页只显示脱敏状态：登录 JSON 可用、风控拦截、登录 JSON 不可用或待获取；不得展示 Token、密码、登录 JSON 内容或完整材料路径。
 - `lastVerifiedAt` 是最后一次成功获取/验证登录 JSON 的时间，`lastCollectedAt` 是最后一次成功跨服数据采集时间，`lastError` 是最近一次脱敏失败原因。
 - “当前 MuMu 获取 JSON”只在本机 `127.0.0.1` 管理页可用。它复用 `collect_cross_region.py --capture-login-only`：读取当前已登录 MuMu、完成 `player/login` 校验、检查角色服段属于所选跨服后写入新的私密登录材料；不会继续抓取跨服榜或成员数据。
@@ -119,7 +119,7 @@ git status --short
 - 同一个 `playerId` 只保留一个候选，避免同一角色被重复分配。
 - `runtime/config/full_union_account_pool.json` 记录最近成功会话的顺序和池大小；全成员任务按该顺序优先选取。
 - 先复用已有登录 JSON 验证 WSS；验证失败后才串行调用渠道 SDK 刷新登录材料。验证码、防刷或 `110403` 必须停止，不得并发重复登录。
-- `ratingAccount=true` 只是评级用途标记，仍属于统一跨服账号池；月度评级任务才额外筛选评级账号。
+- `ratingAccount=true` 只是评级用途标记，仍属于统一跨服账号池；月度评级任务才额外筛选评级账号。提交时不会强制登录或立即采集，账号获得有效登录 JSON 后即可被普通跨服和月度评级任务使用；旧数据中的 `ratingReviewStatus=pending` 只作为历史字段，不再阻塞候选选择。
 - 当前 MuMu 只用于本机手动取得新的登录 JSON，不会自动加入服务器每日全成员采集流程。
 
 ## 4. 数据规则

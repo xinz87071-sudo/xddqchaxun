@@ -40,7 +40,7 @@ export function RatingAccountDialog({
     }
     setSubmitting(true)
     setError(null)
-    setMessage('正在提交审核…')
+    setMessage('正在加入采集账号池…')
     try {
       const result = await configureCrossRegionRatingAccount(regionId, unionId, {
         account: account.trim(),
@@ -51,7 +51,7 @@ export function RatingAccountDialog({
       setPassword('')
       setMessage(result.message)
     } catch {
-      setError('提交审核失败，请稍后重试')
+      setError('加入采集账号池失败，请稍后重试')
       setMessage(null)
     } finally {
       setSubmitting(false)
@@ -76,11 +76,11 @@ export function RatingAccountDialog({
             <h3 id="rating-dialog-help-title">什么时候需要配置？</h3>
             <p>
               仅当未获取到评级数据，或评级数据不完整时需要提交配置。账号使用同一数据范围内可登录的游戏小号即可，
-              不要求是本盟成员；提交后等待管理员审核，当前评级显示正常时可以不配置。
+              不要求是本盟成员；提交后会直接加入跨服采集账号池，当前评级显示正常时可以不配置。
             </p>
           </section>
           <p className="rating-dialog-security">
-            提交后将进入审核。审核通过后会用于补充评级数据，账号不会在网页或小程序公开显示。审核进度和评级结果会在
+            提交后会直接加入跨服采集账号池。获得有效登录材料后，将用于跨服和评级数据更新；账号不会在网页或小程序公开显示。评级结果会在
             <strong>{regionId} · {regionName}</strong> 的成员页面更新。
           </p>
           <label>
@@ -109,7 +109,7 @@ export function RatingAccountDialog({
           {error && <p className="error" role="alert">{error}</p>}
           <footer>
             <button type="submit" className="rating-dialog-submit" disabled={submitting}>
-              {submitting ? '提交中…' : '提交审核'}
+              {submitting ? '提交中…' : '加入采集账号池'}
             </button>
           </footer>
         </form>

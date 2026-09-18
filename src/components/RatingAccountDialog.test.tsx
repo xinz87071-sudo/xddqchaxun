@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { RatingAccountDialog } from './RatingAccountDialog'
 
 describe('RatingAccountDialog', () => {
-  it('submits credentials for administrator review without exposing internal collection details', () => {
+  it('explains that submitted credentials join the collection pool without exposing internal details', () => {
     const html = renderToStaticMarkup(
       <RatingAccountDialog
         regionId={411}
@@ -16,15 +16,19 @@ describe('RatingAccountDialog', () => {
 
     expect(html).toContain('什么时候需要配置？')
     expect(html).toContain('同一数据范围内可登录的游戏小号')
-    expect(html).toContain('等待管理员审核')
-    expect(html).toContain('提交后将进入审核')
+    expect(html).toContain('直接加入跨服采集账号池')
+    expect(html).toContain('获得有效登录材料后')
+    expect(html).not.toContain('等待管理员审核')
+    expect(html).not.toContain('提交后将进入审核')
+    expect(html).not.toContain('审核通过')
     expect(html).toContain('账号不会在网页或小程序公开显示')
     expect(html).toContain('411 · 阳华1-夸父12')
     expect(html).toContain('placeholder="游戏账号"')
     expect(html).toContain('placeholder="游戏密码"')
-    expect(html).toContain('提交审核')
+    expect(html).toContain('加入采集账号池')
+    expect(html).not.toContain('提交审核')
     expect(html).not.toContain('刷新登录材料')
     expect(html).not.toContain('采集失败')
-    expect(html).not.toContain('账号池')
+    expect(html).toContain('账号池')
   })
 })

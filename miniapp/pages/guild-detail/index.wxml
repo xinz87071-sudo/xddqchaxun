@@ -192,10 +192,10 @@
   <view wx:if="{{ratingDialogOpen}}" class="comparison-mask" bindtap="closeRatingAccount">
     <view class="rating-sheet" catchtap="noop">
       <view class="comparison-sheet__heading"><strong>配置评级账号</strong><button class="comparison-sheet__close" bindtap="closeRatingAccount">×</button></view>
-      <view class="rating-sheet__help">提交后将进入审核。审核通过后会用于补充当前妖盟的评级数据，账号不会在网页或小程序公开显示。审核进度和评级结果会在成员页面更新。</view>
+      <view class="rating-sheet__help">提交后会直接加入跨服采集账号池。获得有效登录材料后，将用于跨服和评级数据更新；账号不会在网页或小程序公开显示。评级结果会在成员页面更新。</view>
       <input class="comparison-search" value="{{ratingAccount}}" placeholder="游戏账号" bindinput="onRatingAccountInput" />
       <input class="comparison-search" password value="{{ratingPassword}}" placeholder="游戏密码" bindinput="onRatingPasswordInput" />
-      <button class="button-primary" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="submitRatingAccount">提交审核</button>
+      <button class="button-primary" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="submitRatingAccount">加入采集账号池</button>
     </view>
   </view>
 </view>

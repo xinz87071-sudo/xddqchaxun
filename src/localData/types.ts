@@ -531,6 +531,7 @@ export interface StoredCrossAccount {
   serverEnd?: number | null
   topN?: number | null
   ratingAccount?: boolean
+  /** Legacy persisted field; eligibility no longer depends on it and public responses omit it. */
   ratingReviewStatus?: 'pending' | 'approved'
   loginMaterialPath?: string
   token?: string
@@ -543,7 +544,7 @@ export interface StoredCrossAccount {
   updatedAt?: string
 }
 
-export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token' | 'loginMaterialPath'> {
+export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token' | 'loginMaterialPath' | 'ratingReviewStatus'> {
   hasToken: boolean
   hasLoginMaterial: boolean
 }

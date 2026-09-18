@@ -526,7 +526,7 @@ export async function configureCrossRegionRatingAccount(
 ) {
   return fetchJson<{
     ok: true
-    status: 'pending_review'
+    status: 'saved'
     message: string
     account: SafeCrossAccount
   }>(`/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}/rating-account`, {
