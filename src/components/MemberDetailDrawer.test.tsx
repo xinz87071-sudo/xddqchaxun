@@ -27,6 +27,9 @@ const member: Member = {
   weak_spirit: 10645,
   strong_heal: 10051,
   weak_heal: 5057,
+  universe_level: 18,
+  universe_puzzle_level: 0,
+  divine_spinal_level: 7,
 }
 
 describe('MemberDetailDrawer', () => {
@@ -138,6 +141,24 @@ describe('MemberDetailDrawer', () => {
     expect(html).toContain('aria-pressed="true"')
     expect(html).toContain('365天')
     expect(html).toContain('暂无历史数据')
+  })
+
+  it('shows world and spinal levels when present, including explicit zero, and hides null values', () => {
+    const html = renderToStaticMarkup(
+      <MemberDetailDrawer
+        member={{ ...member, universe_level: 0, universe_puzzle_level: 99, divine_spinal_level: null }}
+        history={[]}
+        loading={false}
+        days={30}
+        showRating={false}
+        onDaysChange={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('小世界：0级')
+    expect(html).not.toContain('神脊：')
+    expect(html).not.toContain('99')
   })
 
   it('keeps only the latest history row for each day', () => {

@@ -4899,6 +4899,23 @@ html[data-theme='light'] .guild-compare-backdrop {
   white-space: nowrap;
 }
 
+.member-detail-world-levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.8rem;
+  margin-top: 0.75rem;
+  color: var(--fg-secondary);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.member-detail-world-levels span {
+  padding: 0.22rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-s2);
+}
+
 .member-attribute-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

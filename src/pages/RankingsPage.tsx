@@ -10,8 +10,15 @@ import type {
   LocalRankingsResponse,
   LocalRankingSort,
 } from '../localData/types'
-import { formatAttrPercent } from '../utils/format'
-import { RANKING_ATTRIBUTE_MODES, parseRankingAttributeMode, rankingAttributeLabels, type RankingAttributeMode } from '../localData/rankingAttributes'
+import { formatAttrPercent, formatNumber } from '../utils/format'
+import {
+  PAIRED_RANKING_ATTRIBUTE_MODES,
+  RANKING_ATTRIBUTE_MODES,
+  isScalarRankingAttributeMode,
+  parseRankingAttributeMode,
+  rankingAttributeLabels,
+  type RankingAttributeMode,
+} from '../localData/rankingAttributes'
 import {
   MAJOR_REALMS,
   parseRealmFilterKey,
@@ -63,11 +70,17 @@ export function RankingsPage() {
   const board = premiumAllowed ? requestedBoard : 'alliance_power'
   const memberBoard = board === 'leader_power' || board === 'leader_bonus'
   const sort = getSort(searchParams.get('sort'))
-  const attributeMode = parseRankingAttributeMode(searchParams.get('attribute'))
-  const attributeLabels = rankingAttributeLabels(attributeMode)
   const attributeBoard = board === 'alliance_avg_bonus' || board === 'leader_bonus'
+  const requestedAttributeMode = parseRankingAttributeMode(searchParams.get('attribute'))
+  const attributeMode = board === 'alliance_avg_bonus' && isScalarRankingAttributeMode(requestedAttributeMode)
+    ? 'damage'
+    : requestedAttributeMode
+  const attributeLabels = rankingAttributeLabels(attributeMode)
+  const scalarAttribute = board === 'leader_bonus' && attributeLabels.kind === 'scalar'
   const direction = 'desc' as const
   const shouldNormalizeDirection = searchParams.get('direction') === 'asc'
+  const shouldNormalizeAttribute = board === 'alliance_avg_bonus'
+    && isScalarRankingAttributeMode(requestedAttributeMode)
   const trim = getTrim(searchParams.get('trim'))
   const requestedRealm = parseRealmFilterKey(searchParams.get('realm'))
   const rankingRealmSelected = requestedRealm === REALM_FILTER_ALL
@@ -151,6 +164,17 @@ export function RankingsPage() {
       return params
     }, { replace: true })
   }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeDirection])
+
+  useEffect(() => {
+    if (authLoading || !premiumAllowed || !shouldNormalizeAttribute) return
+    setSearchParams((current) => {
+      const params = new URLSearchParams(current)
+      params.set('attribute', 'damage')
+      params.set('direction', 'desc')
+      params.set('sort', 'sum')
+      return params
+    }, { replace: true })
+  }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeAttribute])
 
   function updateParams(next: Partial<{
     attributeMode: RankingAttributeMode
@@ -339,23 +363,23 @@ export function RankingsPage() {
           )}
         </div>
 
-        {attributeBoard && <div className="ranking-control-row">
-          <span>属性</span>
-          <div className="ranking-option-group" role="group" aria-label="属性模式">
-            {RANKING_ATTRIBUTE_MODES.map(mode => <button key={mode.key} type="button" aria-pressed={attributeMode === mode.key} className={attributeMode === mode.key ? 'active' : undefined} onClick={() => updateParams({ attributeMode: mode.key, sort: 'sum', direction: 'desc' })}>{mode.label}</button>)}
-          </div>
-        </div>}
+         {attributeBoard && <div className="ranking-control-row">
+           <span>属性</span>
+           <div className="ranking-option-group" role="group" aria-label="属性模式">
+             {(board === 'leader_bonus' ? RANKING_ATTRIBUTE_MODES : PAIRED_RANKING_ATTRIBUTE_MODES).map(mode => <button key={mode.key} type="button" aria-pressed={attributeMode === mode.key} className={attributeMode === mode.key ? 'active' : undefined} onClick={() => updateParams({ attributeMode: mode.key, sort: 'sum', direction: 'desc' })}>{mode.label}</button>)}
+           </div>
+         </div>}
 
-        {(attributeBoard || board === 'alliance_avg_level') && (
-          <>
-          {attributeBoard && (
+         {(attributeBoard || board === 'alliance_avg_level') && (
+           <>
+           {attributeBoard && !scalarAttribute && (
             <div className="ranking-control-row">
               <span>排序依据</span>
               <div className="ranking-option-group">
                 {([
-                  ['sum', attributeLabels.sum],
-                  ['buff', `${memberBoard ? '' : '平均'}${attributeLabels.first}`],
-                  ['reduction', `${memberBoard ? '' : '平均'}${attributeLabels.second}`],
+                  ['sum', attributeLabels.kind === 'paired' ? attributeLabels.sum : PAIRED_RANKING_ATTRIBUTE_MODES[0].sum],
+                  ['buff', `${memberBoard ? '' : '平均'}${attributeLabels.kind === 'paired' ? attributeLabels.first : PAIRED_RANKING_ATTRIBUTE_MODES[0].first}`],
+                  ['reduction', `${memberBoard ? '' : '平均'}${attributeLabels.kind === 'paired' ? attributeLabels.second : PAIRED_RANKING_ATTRIBUTE_MODES[0].second}`],
                 ] as Array<[LocalRankingSort, string]>).map(([value, label]) => (
                   <button
                     key={value}
@@ -468,9 +492,10 @@ function rankingPrimaryValue(row: LocalRankingRow, sort: LocalRankingSort): numb
     return row.attributeSum ?? row.avgBonusSum
   }
   if (row.board === 'leader_bonus') {
-    if (sort === 'buff') return row.attributeFirst ?? row.damageBuff
-    if (sort === 'reduction') return row.attributeSecond ?? row.damageReduction
-    return row.attributeSum ?? row.bonusSum
+    if (rankingAttributeLabels(row.attributeMode).kind === 'scalar') return row.attributeValue ?? 0
+    if (sort === 'buff') return row.attributeFirst ?? row.damageBuff ?? 0
+    if (sort === 'reduction') return row.attributeSecond ?? row.damageReduction ?? 0
+    return row.attributeSum ?? row.bonusSum ?? 0
   }
   return 0
 }
@@ -478,6 +503,7 @@ function rankingPrimaryValue(row: LocalRankingRow, sort: LocalRankingSort): numb
 function RankingRow({ index, row, sort }: { index: number; row: LocalRankingRow; sort: LocalRankingSort }) {
   const guildUrl = `/guild/cross/${row.regionId}/${row.unionId}`
   const labels = rankingAttributeLabels('attributeMode' in row ? row.attributeMode : 'damage')
+  const pairedLabels = labels.kind === 'paired' ? labels : PAIRED_RANKING_ATTRIBUTE_MODES[0]
 
   if (row.board === 'alliance_power') {
     return (
@@ -496,8 +522,8 @@ function RankingRow({ index, row, sort }: { index: number; row: LocalRankingRow;
         <GuildIdentity row={row} />
         <div className="ranking-metrics">
           <strong>{formatAttrPercent(rankingPrimaryValue(row, sort))}</strong>
-          <span className="metric-buff">平均{labels.first} {formatAttrPercent(row.attributeFirst ?? row.avgDamageBuff)}</span>
-          <span className="metric-reduction">平均{labels.second} {formatAttrPercent(row.attributeSecond ?? row.avgDamageReduction)}</span>
+           <span className="metric-buff">平均{pairedLabels.first} {formatAttrPercent(row.attributeFirst ?? row.avgDamageBuff)}</span>
+           <span className="metric-reduction">平均{pairedLabels.second} {formatAttrPercent(row.attributeSecond ?? row.avgDamageReduction)}</span>
         </div>
       </Link>
     )
@@ -535,12 +561,17 @@ function RankingRow({ index, row, sort }: { index: number; row: LocalRankingRow;
           {row.roleLevel > 0 && <span> · Lv.{row.roleLevel}</span>}
         </div>
       </div>
-      {row.board === 'leader_power' ? (
-        <PowerText value={row.power} className="ranking-power" />
-      ) : (
+       {row.board === 'leader_power' ? (
+         <PowerText value={row.power} className="ranking-power" />
+       ) : labels.kind === 'scalar' ? (
+         <div className="ranking-level">
+           <strong>{formatNumber(row.attributeValue)}{labels.unit}</strong>
+           <span>{labels.label}</span>
+         </div>
+       ) : (
         <div className="ranking-metrics">
-          <span className="metric-buff">{labels.first} {formatAttrPercent(row.attributeFirst ?? row.damageBuff)}</span>
-          <span className="metric-reduction">{labels.second} {formatAttrPercent(row.attributeSecond ?? row.damageReduction)}</span>
+           <span className="metric-buff">{pairedLabels.first} {formatAttrPercent(row.attributeFirst ?? row.damageBuff)}</span>
+           <span className="metric-reduction">{pairedLabels.second} {formatAttrPercent(row.attributeSecond ?? row.damageReduction)}</span>
           <strong>{formatAttrPercent(rankingPrimaryValue(row, sort))}</strong>
         </div>
       )}

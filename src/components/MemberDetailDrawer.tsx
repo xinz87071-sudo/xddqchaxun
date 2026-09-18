@@ -171,6 +171,16 @@ export function MemberDetailDrawer({
                 </span>
               </div>
             </div>
+            {(member.universe_level != null || member.divine_spinal_level != null) && (
+              <div className="member-detail-world-levels" aria-label="小世界与神脊等级">
+                {member.universe_level != null && (
+                  <span>小世界：{formatNumber(member.universe_level)}级</span>
+                )}
+                {member.divine_spinal_level != null && (
+                  <span>神脊：{formatNumber(member.divine_spinal_level)}阶</span>
+                )}
+              </div>
+            )}
           </section>
 
           <section className="member-detail-section">

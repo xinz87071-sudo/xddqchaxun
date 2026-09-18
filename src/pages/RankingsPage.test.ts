@@ -60,4 +60,14 @@ describe('RankingsPage', () => {
     expect(source).toContain("updateParams({ sort: value, direction: 'desc' })")
     expect(source).not.toContain("direction === 'asc' ? ' ↑'")
   })
+
+  it('keeps scalar level modes on the member board and renders them as levels', () => {
+    expect(source).toContain('PAIRED_RANKING_ATTRIBUTE_MODES')
+    expect(source).toContain("board === 'leader_bonus' ? RANKING_ATTRIBUTE_MODES : PAIRED_RANKING_ATTRIBUTE_MODES")
+    expect(source).toContain("attributeLabels.kind === 'scalar'")
+    expect(source).toContain('row.attributeValue')
+    expect(source).toContain('labels.unit')
+    expect(source).toContain('!scalarAttribute')
+    expect(source).not.toContain('formatAttrPercent(row.attributeValue)')
+  })
 })

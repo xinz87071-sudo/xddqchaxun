@@ -261,9 +261,9 @@ export interface Member {
   weak_heal: number
   strong_spirit: number
   weak_spirit: number
-  universe_level: number | null
-  universe_puzzle_level: number | null
-  divine_spinal_level: number | null
+  universe_level?: number | null
+  universe_puzzle_level?: number | null
+  divine_spinal_level?: number | null
   latest_power: string
 }
 
