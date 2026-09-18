@@ -19,6 +19,7 @@ import json
 import pathlib
 import sys
 import time
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
@@ -50,6 +51,22 @@ DEFAULT_SELECTED_TYPES: Dict[str, int] = {
     "弱灵": 28,  # 弱化灵兽百分比
 }
 
+DIVINE_INSIGHT_TYPES_PATH = (
+    pathlib.Path(__file__).resolve().parent
+    / "data"
+    / "divine_insight_build_types.v3.9.00.json"
+)
+
+
+@lru_cache(maxsize=1)
+def load_divine_insight_build_types() -> tuple[Dict[int, int], int]:
+    payload = json.loads(DIVINE_INSIGHT_TYPES_PATH.read_text(encoding="utf-8"))
+    build_types = {
+        int(build_id): int(build_type)
+        for build_id, build_type in payload.get("buildTypes", {}).items()
+    }
+    return build_types, int(payload.get("spinalBuildingType", 2))
+
 
 def payload_get_player_detail(player_id: int, server_id: int) -> bytes:
     return base.enc_int(1, int(player_id)) + base.enc_int(2, int(server_id))
@@ -65,12 +82,30 @@ def decode_attribute_data(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def decode_divine_build_data(buf: bytes) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for f in base.read_fields(buf):
+        if f.no == 1 and f.wire == 0:
+            out["build_id"] = int(f.value)
+        elif f.no == 2 and f.wire == 0:
+            out["build_level"] = int(f.value)
+    return out
+
+
 def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "playerBaseDataMsg": {},
         "playerAttributeDataList": [],
+        "universe_level": None,
+        "universe_puzzle_level": None,
+        "divine_spinal_level": None,
         "rawFieldLens": {},
     }
+    try:
+        divine_build_types, spinal_building_type = load_divine_insight_build_types()
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
+        divine_build_types, spinal_building_type = {}, 2
+        out["parseErrors"] = [f"divine insight mapping unavailable: {type(error).__name__}"]
     for f in base.read_fields(buf):
         if f.no == 1 and f.wire == 2:
             out["playerBaseDataMsg"] = base.decode_player_base(f.value)
@@ -78,6 +113,19 @@ def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
             attr = decode_attribute_data(f.value)
             if "type" in attr:
                 out["playerAttributeDataList"].append(attr)
+        elif f.no == 20 and f.wire == 0:
+            out["universe_level"] = int(f.value)
+        elif f.no == 24 and f.wire == 2:
+            build = decode_divine_build_data(f.value)
+            build_id = build.get("build_id")
+            if (
+                build_id is not None
+                and divine_build_types.get(build_id) == spinal_building_type
+                and "build_level" in build
+            ):
+                out["divine_spinal_level"] = build["build_level"]
+        elif f.no == 29 and f.wire == 0:
+            out["universe_puzzle_level"] = int(f.value)
         elif f.wire == 2:
             out["rawFieldLens"][str(f.no)] = out["rawFieldLens"].get(str(f.no), 0) + len(f.value)
         elif f.wire == 0:
@@ -220,6 +268,9 @@ async def run(args: argparse.Namespace) -> int:
                         "attrs": attrs,
                         "selected": selected,
                         "selectedRaw": selected_raw,
+                        "universe_level": detail.get("universe_level"),
+                        "universe_puzzle_level": detail.get("universe_puzzle_level"),
+                        "divine_spinal_level": detail.get("divine_spinal_level"),
                         "rawFieldLens": detail.get("rawFieldLens") or {},
                     }
                 results.append(row)
