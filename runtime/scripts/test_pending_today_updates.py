@@ -235,7 +235,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
             self.assertEqual(rows[1]['alliance_name'], '注册添加妖盟')
             self.assertEqual(rows[1]['region_label'], '新山头9')
 
-    def test_completed_union_is_persisted_before_later_unions(self):
+    def test_completed_union_is_persisted_before_later_unions_and_missing_levels_stay_pending(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
             completed_member = {
@@ -277,7 +277,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
             )
 
             self.assertEqual([row['union_id'] for row in pending_unions], ['200001'])
-            self.assertEqual(pending_members, [])
+            self.assertEqual([row['player_id'] for row in pending_members], ['11'])
 
     def test_collection_progress_exposes_only_safe_participating_account_state(self):
         progress = member_pool.CollectionProgress(
@@ -407,7 +407,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
 
             self.assertEqual(set(rows), {'1'})
 
-    def test_full_member_plan_retries_failed_unions_and_only_stale_attributes(self):
+    def test_full_member_plan_retries_failed_unions_stale_attributes_and_missing_levels_once(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
             with closing(member_pool.history_db.connect_db(db_path)) as conn:
@@ -416,7 +416,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
                        (region_id, union_id, recorded_at, member_count)
                        values (1, '100001', '2026-08-01 10:00:00', 2)'''
                 )
-                for player_id in ('11', '12'):
+                for player_id in ('11', '12', '13'):
                     conn.execute(
                         '''insert into member_union_status (
                              region_id, union_id, player_id, server_id, player_name,
@@ -430,6 +430,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
                 for player_id, updated_at in (
                     ('11', '2026-08-01 10:00:00'),
                     ('12', '2026-07-31 10:00:00'),
+                    ('13', '2026-07-31 10:00:00'),
                 ):
                     conn.execute(
                         '''insert into member_latest_attributes (
@@ -438,6 +439,20 @@ class PendingTodayUpdateTests(unittest.TestCase):
                            ) values (?, 310001, 1, '100001', ?, '测试盟', ?, '')''',
                         (player_id, f'成员{player_id}', updated_at),
                     )
+                conn.executemany(
+                    '''insert into member_daily_history (
+                         player_id, recorded_day, recorded_at, region_id, union_id,
+                         server_id, player_name, union_name, fight_power, realm_id,
+                         position, rate, universe_level, divine_spinal_level
+                       ) values (?, '2026-08-01', '2026-08-01 10:00:00', 1,
+                                 '100001', 310001, ?, '测试盟', '100', 1,
+                                 '0', '0', ?, ?)''',
+                    [
+                        ('11', '成员11', None, 7),
+                        ('12', '成员12', 0, 0),
+                        ('13', '成员13', 8, None),
+                    ],
+                )
                 conn.commit()
 
             sources = [
@@ -449,7 +464,11 @@ class PendingTodayUpdateTests(unittest.TestCase):
             )
 
             self.assertEqual([row['union_id'] for row in pending_unions], ['200001'])
-            self.assertEqual([row['player_id'] for row in pending_members], ['12'])
+            self.assertEqual(
+                [row['player_id'] for row in pending_members],
+                ['11', '12', '13'],
+            )
+            self.assertEqual(len({row['player_id'] for row in pending_members}), 3)
             self.assertEqual(pending_members[0]['fight_power'], '100')
 
 

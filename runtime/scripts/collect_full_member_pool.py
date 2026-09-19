@@ -238,6 +238,7 @@ def load_pending_today_plan(
     db_path: pathlib.Path,
     today: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return unions and members whose daily collection is still incomplete."""
     day_start = f"{today} 00:00:00"
     day_end = (
         dt.datetime.strptime(today, "%Y-%m-%d") + timedelta(days=1)
@@ -303,7 +304,19 @@ def load_pending_today_plan(
         for row in attribute_rows
         if (pool.to_int(row["region_id"]), str(row["union_id"])) in source_keys
     ]
-    return pending_sources, pending_attributes
+    successful_sources = [
+        source
+        for source in sources
+        if (pool.to_int(source.get("region_id")), str(source.get("union_id") or ""))
+        in successful_today
+    ]
+    pending_by_member = {
+        member_key(member): member
+        for member in pending_attributes
+    }
+    for member in load_pending_level_plan(successful_sources, db_path, today):
+        pending_by_member[member_key(member)] = member
+    return pending_sources, sorted(pending_by_member.values(), key=member_key)
 
 
 def load_pending_level_plan(
