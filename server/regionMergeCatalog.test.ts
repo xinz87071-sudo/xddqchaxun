@@ -224,4 +224,3 @@ describe('region merge catalog persistence', () => {
     await expect(first).resolves.toMatchObject({ state: { version: 1 } })
   })
 })
-

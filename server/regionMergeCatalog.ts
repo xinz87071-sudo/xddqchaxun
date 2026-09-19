@@ -239,4 +239,3 @@ export function refreshCurrentRegionCatalog(
   refreshes.set(key, pending)
   return pending
 }
-
