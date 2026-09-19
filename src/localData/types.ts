@@ -153,6 +153,59 @@ export interface RegionRow {
   alliance_count?: number | string | null
 }
 
+export type MergeTier = 1 | 4 | 8 | 16 | 32
+
+export type MergeBandLabel = '不合区' | '4合区' | '8合区' | '16合区' | '32合区'
+
+/** Current display grouping; source rows and persisted history keep their original IDs. */
+export interface CurrentRegionDefinition {
+  id: number
+  sourceRegionIds: number[]
+  name: string
+  displayName: string
+  sortOrder: number
+  bid: number | null
+  eid: number | null
+  minSid: number | null
+  maxSid: number | null
+  size: MergeTier
+  bandLabel: MergeBandLabel
+}
+
+export interface RegionMergeEvidence {
+  minimumSize: MergeTier
+  unionId: string
+  homeServerId: number
+  observedServerCount: number
+  observedAt: string
+}
+
+export interface RegionMergeState {
+  version: 1
+  updatedAt: string
+  regions: Record<string, RegionMergeEvidence>
+}
+
+export interface RegionMergeDiagnostics {
+  sourceRegionCount: number
+  currentRegionCount: number
+  tierCounts: Record<MergeTier, number>
+  guildEvidenceAccepted: number
+  guildsRejectedBySourceRange: number
+  serverIdsRejectedByWidth: number
+  remoteServerIdsExcluded: number
+  directlyRaisedRegions: number
+  propagatedRaisedRegions: number
+  mergeBoundariesRejected: number
+}
+
+export interface CurrentRegionCatalog {
+  regions: CurrentRegionDefinition[]
+  currentBySourceId: Map<number, CurrentRegionDefinition>
+  state: RegionMergeState
+  diagnostics: RegionMergeDiagnostics
+}
+
 export interface LocalCrossTopUnion {
   union_rank?: number
   union_name?: string
