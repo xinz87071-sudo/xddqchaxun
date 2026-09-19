@@ -580,7 +580,6 @@ class CollectionProgress:
         self,
         sessions: list[pool.Session],
         assignments: list[list[dict[str, Any]]],
-        extra_assigned_unions: list[int] | None = None,
     ) -> None:
         self.accounts = []
         self.accounts_by_id = {}
@@ -591,9 +590,7 @@ class CollectionProgress:
                 "accountId": account_id,
                 "regionId": session.candidate.region_id,
                 "sessionSource": getattr(session, "session_source", "existing"),
-                "assignedUnionCount": len(assigned) + (
-                    extra_assigned_unions[index] if extra_assigned_unions else 0
-                ),
+                "assignedUnionCount": len(assigned),
                 "completedUnionCount": 0,
                 "successfulUnionCount": 0,
                 "failedUnionCount": 0,
@@ -641,6 +638,14 @@ class CollectionProgress:
     async def discovered_members(self, count: int) -> None:
         async with self.lock:
             self.member_total += count
+
+    def initialize_pending_members(self, groups: list[list[dict[str, Any]]]) -> None:
+        self.member_total = sum(len(group) for group in groups)
+
+    def assigned_pending_union(self, session: pool.Session) -> None:
+        account = self._account(session)
+        if account:
+            account["assignedUnionCount"] += 1
 
     async def union(self, session: pool.Session, success: bool) -> None:
         async with self.lock:
@@ -1074,8 +1079,7 @@ async def collect_and_persist_union_shard(
     sessions[worker_index] = current
 
 
-async def collect_and_persist_pending_attribute_shard(
-    worker_index: int,
+async def collect_and_persist_pending_attribute_queue(
     sessions: list[pool.Session],
     groups: list[list[dict[str, Any]]],
     progress: CollectionProgress,
@@ -1091,32 +1095,47 @@ async def collect_and_persist_pending_attribute_shard(
     members_out: list[dict[str, Any]],
     collection_day: str,
 ) -> None:
+    queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue()
     for members in groups:
-        await progress.discovered_members(len(members))
-        await collect_attribute_shard(
-            worker_index,
-            sessions,
-            members,
-            progress,
-            attribute_timeout,
-            batch_size,
-            batch_sleep,
-            retry_sleep,
-            coordinator,
-            collection_day,
-        )
-        current = sessions[worker_index]
-        assert_collection_day(collection_day)
-        result = await persist_members(
-            members,
-            recorded_at=now_iso(),
-            db_path=db_path,
-            db_write_lock=db_write_lock,
-            history_writer=history_writer,
-            update_membership=False,
-        )
-        await progress.persisted(current, result, count_completed_union=True)
-        members_out.extend(members)
+        queue.put_nowait(members)
+
+    async def worker(worker_index: int) -> None:
+        while True:
+            try:
+                members = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            current = sessions[worker_index]
+            progress.assigned_pending_union(current)
+            try:
+                await collect_attribute_shard(
+                    worker_index,
+                    sessions,
+                    members,
+                    progress,
+                    attribute_timeout,
+                    batch_size,
+                    batch_sleep,
+                    retry_sleep,
+                    coordinator,
+                    collection_day,
+                )
+                current = sessions[worker_index]
+                assert_collection_day(collection_day)
+                result = await persist_members(
+                    members,
+                    recorded_at=now_iso(),
+                    db_path=db_path,
+                    db_write_lock=db_write_lock,
+                    history_writer=history_writer,
+                    update_membership=False,
+                )
+                await progress.persisted(current, result, count_completed_union=True)
+                members_out.extend(members)
+            finally:
+                queue.task_done()
+
+    await asyncio.gather(*(worker(index) for index in range(len(sessions))))
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -1241,11 +1260,10 @@ async def run(args: argparse.Namespace) -> int:
 
     union_shards = pool.assign_rows(sources, sessions)
     pending_attribute_groups = group_members_by_union(pending_attribute_members)
-    pending_attribute_shards = pool.assign_rows(pending_attribute_groups, sessions)
+    progress.initialize_pending_members(pending_attribute_groups)
     progress.configure_accounts(
         sessions,
         union_shards,
-        [len(shard) for shard in pending_attribute_shards],
     )
     write_job(
         args.job_id,
@@ -1301,11 +1319,10 @@ async def run(args: argparse.Namespace) -> int:
                 )
                 for index, shard in enumerate(union_shards)
             ))
-            await asyncio.gather(*(
-                collect_and_persist_pending_attribute_shard(
-                    index,
+            if pending_attribute_groups:
+                await collect_and_persist_pending_attribute_queue(
                     sessions,
-                    shard,
+                    pending_attribute_groups,
                     progress,
                     attribute_timeout=args.attribute_timeout,
                     batch_size=attribute_batch_size,
@@ -1318,9 +1335,6 @@ async def run(args: argparse.Namespace) -> int:
                     members_out=all_members,
                     collection_day=started_at[:10],
                 )
-                for index, shard in enumerate(pending_attribute_shards)
-                if shard
-            ))
         finally:
             history_writer.close()
     assert_collection_day(started_at[:10])

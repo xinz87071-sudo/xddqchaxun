@@ -1,10 +1,12 @@
 import json
 import gzip
+import asyncio
 import pathlib
 import tempfile
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import collect_full_member_pool as member_pool
 import collect_full_union_pool as union_pool
@@ -333,6 +335,81 @@ class PendingTodayUpdateTests(unittest.TestCase):
             },
         ])
         self.assertNotIn('loginMaterialPath', json.dumps(payload, ensure_ascii=False))
+
+    def test_pending_member_total_is_fixed_before_incremental_processing(self):
+        groups = [
+            [{'player_id': '11'}, {'player_id': '12'}],
+            [{'player_id': '21'}],
+        ]
+        progress = member_pool.CollectionProgress(
+            '', '2026-09-19T20:34:33+08:00', 1, 1, 1000,
+            mode='only-pending-today',
+        )
+
+        initialize = getattr(progress, 'initialize_pending_members', None)
+        self.assertTrue(callable(initialize), '补采任务应在开始处理前固定成员总数')
+        initialize(groups)
+
+        self.assertEqual(progress.payload('attributes', '准备补采')['memberTotal'], 3)
+
+    def test_pending_groups_are_shared_across_workers_instead_of_static_shards(self):
+        collect_queue = getattr(member_pool, 'collect_and_persist_pending_attribute_queue', None)
+        self.assertTrue(callable(collect_queue), '补采妖盟需要由空闲账号继续领取')
+
+        sessions = [
+            SimpleNamespace(candidate=SimpleNamespace(account_id=f'cross-{slot}', region_id=slot))
+            for slot in range(1, 4)
+        ]
+        groups = [
+            [{
+                'region_id': 1,
+                'union_id': str(index),
+                'player_id': str(index),
+                'server_id': 310001,
+            }]
+            for index in range(1, 10)
+        ]
+        progress = member_pool.CollectionProgress(
+            '', '2026-09-19T20:34:33+08:00', 0, 1, 1000,
+            mode='only-pending-today',
+        )
+        progress.initialize_pending_members(groups)
+        progress.configure_accounts(sessions, [[], [], []])
+
+        async def collect_attributes(worker_index, *_args, **_kwargs):
+            if worker_index == 0:
+                await asyncio.sleep(0.05)
+
+        with (
+            patch('collect_full_member_pool.collect_attribute_shard', new=collect_attributes),
+            patch('collect_full_member_pool.persist_members', new=AsyncMock(return_value={
+                'persistedUnionCount': 1,
+                'persistedMemberCount': 1,
+            })),
+        ):
+            asyncio.run(collect_queue(
+                sessions,
+                groups,
+                progress,
+                attribute_timeout=1,
+                batch_size=1,
+                batch_sleep=0,
+                retry_sleep=0,
+                coordinator=SimpleNamespace(),
+                db_path=pathlib.Path('unused.sqlite3'),
+                db_write_lock=asyncio.Lock(),
+                history_writer=SimpleNamespace(),
+                members_out=[],
+                collection_day='2026-09-19',
+            ))
+
+        payload = progress.payload('complete', '完成')
+        self.assertEqual(sum(row['assignedUnionCount'] for row in payload['participatingAccounts']), 9)
+        self.assertEqual(sum(row['completedUnionCount'] for row in payload['participatingAccounts']), 9)
+        self.assertGreater(
+            payload['participatingAccounts'][1]['completedUnionCount'],
+            payload['participatingAccounts'][0]['completedUnionCount'],
+        )
 
     def test_attribute_only_persistence_counts_the_union_without_replacing_membership(self):
         with tempfile.TemporaryDirectory() as temp_dir:
