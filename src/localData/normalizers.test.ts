@@ -7,6 +7,7 @@ import {
   buildLocalGuildData,
   sanitizeCrossAccount,
 } from './normalizers'
+import type { CurrentRegionDefinition } from './types'
 
 describe('local data normalizers', () => {
   it('merges local union members with selected raw attributes', () => {
@@ -107,6 +108,56 @@ describe('local data normalizers', () => {
 
     expect(coverage.summary).toMatchObject({ total: 2, covered: 2, missing: 0 })
     expect(coverage.rows[1]).toMatchObject({ latestAt: '2026-07-25T10:01:00+08:00' })
+  })
+
+  it('aggregates source snapshots and accounts into one current coverage row', () => {
+    const current: CurrentRegionDefinition = {
+      id: 976,
+      sourceRegionIds: [976, 977],
+      name: '归虚山1-云裔山12',
+      displayName: '归虚山1-云裔山12',
+      sortOrder: 427,
+      bid: 3113281,
+      eid: 3113312,
+      minSid: 665,
+      maxSid: 666,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const coverage = buildCrossCoverage(
+      [current],
+      [
+        {
+          regionId: 976,
+          output: {
+            createdAt: '2026-09-18T10:00:00Z',
+            topUnions: [{ unionId: 'A', union_name: '甲盟', amount: 10 }],
+          },
+        },
+        {
+          regionId: 977,
+          output: {
+            createdAt: '2026-09-18T11:00:00Z',
+            topUnions: [
+              { unionId: 'B', union_name: '乙盟', amount: 20 },
+              { unionId: 'C', union_name: '丙盟', amount: 30 },
+            ],
+          },
+        },
+      ],
+      [{ id: 'account-977', label: '源 977', regionId: 977, topN: 3, createdAt: '2026-09-18T00:00:00Z' }],
+    )
+
+    expect(coverage.summary).toEqual({ total: 1, covered: 1, missing: 0 })
+    expect(coverage.rows[0]).toMatchObject({
+      id: 976,
+      status: 'covered',
+      accountCount: 1,
+      topUnionCount: 3,
+      collectedTopN: 3,
+      memberCount: 60,
+      latestAt: '2026-09-18T11:00:00Z',
+    })
   })
 
   it('adds collected union summaries to covered cross-region rows', () => {

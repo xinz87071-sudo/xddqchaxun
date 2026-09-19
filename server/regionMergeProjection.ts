@@ -108,3 +108,21 @@ export function registrationAlliancesForCurrent<
   if (!sourceRegionIds.size) return []
   return alliances.filter((alliance) => sourceRegionIds.has(alliance.regionId))
 }
+
+/** Explicit allow-list for the administrator diagnostics response. */
+export function regionMergeStatusForAdmin(catalog: CurrentRegionCatalog) {
+  const diagnostics = catalog.diagnostics
+  return {
+    updatedAt: catalog.state.updatedAt,
+    sourceRegionCount: diagnostics.sourceRegionCount,
+    currentRegionCount: diagnostics.currentRegionCount,
+    tierCounts: { ...diagnostics.tierCounts },
+    guildEvidenceAccepted: diagnostics.guildEvidenceAccepted,
+    guildsRejectedBySourceRange: diagnostics.guildsRejectedBySourceRange,
+    serverIdsRejectedByWidth: diagnostics.serverIdsRejectedByWidth,
+    remoteServerIdsExcluded: diagnostics.remoteServerIdsExcluded,
+    directlyRaisedRegions: diagnostics.directlyRaisedRegions,
+    propagatedRaisedRegions: diagnostics.propagatedRaisedRegions,
+    mergeBoundariesRejected: diagnostics.mergeBoundariesRejected,
+  }
+}

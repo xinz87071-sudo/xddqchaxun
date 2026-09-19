@@ -10,6 +10,7 @@ import {
   currentRegionForSource,
   currentRegionNameBySource,
   registrationAlliancesForCurrent,
+  regionMergeStatusForAdmin,
   currentRegionRows,
   currentSourceRegionRows,
   sourceIdsForCurrent,
@@ -147,5 +148,39 @@ describe('current region server projections', () => {
         sortOrder: 427,
       },
     ])
+  })
+
+  it('projects only aggregate merge diagnostics for the administrator endpoint', () => {
+    const sensitiveCatalog: CurrentRegionCatalog = {
+      ...catalog,
+      state: {
+        version: 1,
+        updatedAt: '2026-09-19T08:00:00Z',
+        regions: {
+          977: {
+            minimumSize: 32,
+            unionId: 'must-not-leak',
+            homeServerId: 3113297,
+            observedServerCount: 17,
+            observedAt: '2026-09-19T08:00:00Z',
+          },
+        },
+      },
+    }
+
+    expect(regionMergeStatusForAdmin(sensitiveCatalog)).toEqual({
+      updatedAt: '2026-09-19T08:00:00Z',
+      sourceRegionCount: 3,
+      currentRegionCount: 2,
+      tierCounts: { 1: 0, 4: 0, 8: 0, 16: 1, 32: 1 },
+      guildEvidenceAccepted: 0,
+      guildsRejectedBySourceRange: 0,
+      serverIdsRejectedByWidth: 0,
+      remoteServerIdsExcluded: 0,
+      directlyRaisedRegions: 0,
+      propagatedRaisedRegions: 0,
+      mergeBoundariesRejected: 0,
+    })
+    expect(JSON.stringify(regionMergeStatusForAdmin(sensitiveCatalog))).not.toContain('must-not-leak')
   })
 })

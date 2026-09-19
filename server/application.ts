@@ -74,6 +74,7 @@ import {
   currentRegionRows,
   currentSourceRegionRows,
   registrationAlliancesForCurrent,
+  regionMergeStatusForAdmin,
 } from './regionMergeProjection.ts'
 import { optionalLocalSearchNumber } from './localSearchValues.ts'
 import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
@@ -505,17 +506,18 @@ async function loadLocalStatusBase() {
       fileVersion(LOCAL_FULL_UNION_FILE),
       fileVersion(LOCAL_REGIONS_FILE),
       fileVersion(LOCAL_ACCOUNTS_FILE),
+      fileVersion(LOCAL_REGION_MERGE_STATE_FILE),
     ])),
   ].join('|')
   return localStatusCache.getOrLoad('local-status', sourceVersion, async () => {
-    const [guildData, snapshots, regions, accounts, crossTop] = await Promise.all([
+    const [guildData, snapshots, currentCatalog, accounts, crossTop] = await Promise.all([
       loadLocalGuildData(),
       loadCrossSnapshots(),
-      loadSourceRegions(),
+      loadCurrentRegionCatalog(),
       loadStoredAccounts(),
       loadCrossTop(),
     ])
-    const coverage = buildCrossCoverage(regions, snapshots, accounts)
+    const coverage = buildCrossCoverage(currentCatalog.regions, snapshots, accounts)
     const catalog = queryLocalCatalogStats(LOCAL_HISTORY_DB, {
       allianceCount: crossTop.unionCount,
       memberCount: crossTop.memberCount,
@@ -531,7 +533,7 @@ async function loadLocalStatusBase() {
       },
       crossTop: {
         createdAt: crossTop.createdAt || null,
-        crossServerCount: crossTop.crossServerCount || crossTop.crossServers?.length || 0,
+        crossServerCount: currentCatalog.regions.length,
         unionCount: crossTop.unionCount || 0,
         topN: crossTop.topN || crossTop.topUnions?.length || 0,
         memberCount: crossTop.memberCount || 0,
@@ -3877,12 +3879,16 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross/coverage') {
-            const [regions, snapshots, accounts] = await Promise.all([
-              loadSourceRegions(),
+            const [currentCatalog, snapshots, accounts] = await Promise.all([
+              loadCurrentRegionCatalog(),
               loadCrossSnapshots(),
               loadStoredAccounts(),
             ])
-            return sendJson(res, 200, buildCrossCoverage(regions, snapshots, accounts))
+            return sendJson(res, 200, buildCrossCoverage(currentCatalog.regions, snapshots, accounts))
+          }
+
+          if (req.method === 'GET' && pathname === '/local-admin/cross/region-merge-status') {
+            return sendJson(res, 200, regionMergeStatusForAdmin(await loadCurrentRegionCatalog()))
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/daily-update-status') {

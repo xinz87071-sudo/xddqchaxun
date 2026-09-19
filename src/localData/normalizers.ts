@@ -1,6 +1,7 @@
 import type {
   CrossCoverage,
   CrossCoverageRow,
+  CurrentRegionDefinition,
   LocalCrossAllianceMember,
   LocalCrossAllianceRankingRow,
   LocalGuildData,
@@ -465,9 +466,25 @@ export function buildLocalCrossGuildData(
   }
 }
 
-function serverRange(region: RegionRow): { bid: number | null; eid: number | null } {
-  const bid = toNullableNumber(region.bid ?? region.min_sid)
-  const eid = toNullableNumber(region.eid ?? region.max_sid)
+type CoverageRegion = RegionRow | CurrentRegionDefinition
+
+function sourceRegionIds(region: CoverageRegion): number[] {
+  return 'sourceRegionIds' in region ? region.sourceRegionIds : [region.id]
+}
+
+function coverageRegionName(region: CoverageRegion): string {
+  return 'displayName' in region
+    ? region.displayName || region.name
+    : region.display_name || region.name
+}
+
+function coverageRegionSortOrder(region: CoverageRegion): number {
+  return 'sortOrder' in region ? region.sortOrder : region.sort_order ?? region.id
+}
+
+function serverRange(region: CoverageRegion): { bid: number | null; eid: number | null } {
+  const bid = toNullableNumber(region.bid ?? ('min_sid' in region ? region.min_sid : undefined))
+  const eid = toNullableNumber(region.eid ?? ('max_sid' in region ? region.max_sid : undefined))
   return { bid, eid }
 }
 
@@ -480,12 +497,12 @@ function countCoveredServers(bid: number | null, eid: number | null, captured: S
   return count
 }
 
-function configuredTopNForRegion(accounts: StoredCrossAccount[], regionId: number): number {
+function configuredTopNForRegion(accounts: StoredCrossAccount[], regionIds: Set<number>): number {
   const configured = accounts
-    .filter((account) => account.regionId === regionId)
+    .filter((account) => account.regionId != null && regionIds.has(account.regionId))
     .map((account) => toNumber(account.topN, 0))
-    .find((value) => value > 0)
-  return configured || 3
+    .filter((value) => value > 0)
+  return configured.length ? Math.max(...configured) : 3
 }
 
 function buildUnionSummaries(output: LocalCrossTopOutput | undefined): CrossCoverageUnionSummary[] {
@@ -507,7 +524,7 @@ function buildUnionSummaries(output: LocalCrossTopOutput | undefined): CrossCove
 }
 
 export function buildCrossCoverage(
-  regions: RegionRow[],
+  regions: CoverageRegion[],
   crossTopInput: LocalCrossTopOutput | LocalCrossSnapshot[] | null | undefined,
   accounts: StoredCrossAccount[] = [],
 ): CrossCoverage {
@@ -518,42 +535,80 @@ export function buildCrossCoverage(
   const captured = new Set(capturedServers)
   const rows: CrossCoverageRow[] = regions
     .map((region) => {
+      const sourceIds = new Set(sourceRegionIds(region))
       const { bid, eid } = serverRange(region)
       const totalServerCount = bid != null && eid != null && eid >= bid
         ? eid - bid + 1
         : toNumber(region.size, 0)
-      const matchingSnapshot = snapshots.find((snapshot) => snapshot.regionId === region.id)?.output
-      const fullPoolRegion = Boolean(matchingSnapshot && region.size != null && region.band_label)
-      const coveredServerCount = fullPoolRegion
-        ? toNumber(region.size, matchingSnapshot?.crossServers?.length || 0)
+      const matchingSnapshots = snapshots.filter((snapshot) => (
+        snapshot.regionId != null && sourceIds.has(snapshot.regionId)
+      ))
+      const fallbackSnapshot = matchingSnapshots.length === 0
+        && snapshots.length === 1
+        && snapshots[0].regionId == null
+        ? snapshots[0]
+        : undefined
+      const regionSnapshots = fallbackSnapshot ? [fallbackSnapshot] : matchingSnapshots
+      const regionAccounts = accounts.filter((account) => (
+        account.regionId != null && sourceIds.has(account.regionId)
+      ))
+      const hasCurrentDefinition = 'sourceRegionIds' in region
+      const hasDeclaredBand = hasCurrentDefinition
+        ? Boolean(region.bandLabel)
+        : Boolean(region.band_label)
+      const fullPoolRegion = Boolean(regionSnapshots.length && region.size != null && hasDeclaredBand)
+      const rawCoveredServerCount = fullPoolRegion
+        ? toNumber(region.size, regionSnapshots[0]?.output.crossServers?.length || 0)
         : countCoveredServers(bid, eid, captured)
       const status: CrossCoverageRow['status'] =
-        fullPoolRegion || (totalServerCount > 0 && coveredServerCount === totalServerCount)
+        regionAccounts.length > 0
+        || fullPoolRegion
+        || (totalServerCount > 0 && rawCoveredServerCount === totalServerCount)
           ? 'covered'
           : 'missing'
-      const regionAccounts = accounts.filter((a) => a.regionId === region.id).length
-      const fallbackSnapshot = snapshots.length === 1 && snapshots[0].regionId == null
-        ? snapshots[0].output
-        : undefined
-      const regionOutput = matchingSnapshot || fallbackSnapshot
-      const unionSummaries = status === 'covered' ? buildUnionSummaries(regionOutput) : []
+      const coveredServerCount = status === 'covered' && totalServerCount > 0
+        ? totalServerCount
+        : rawCoveredServerCount
+      const latestAt = regionSnapshots
+        .map((snapshot) => normalizeDate(snapshot.output.createdAt))
+        .filter(Boolean)
+        .sort()
+        .at(-1)
+      const unionById = new Map<string, CrossCoverageUnionSummary>()
+      for (const snapshot of [...regionSnapshots].sort((left, right) => (
+        toStringValue(left.output.createdAt).localeCompare(toStringValue(right.output.createdAt))
+      ))) {
+        for (const [index, summary] of buildUnionSummaries(snapshot.output).entries()) {
+          unionById.set(summary.unionId || `${snapshot.regionId ?? 'unknown'}:${index}`, summary)
+        }
+      }
+      const unionSummaries = status === 'covered'
+        ? [...unionById.values()].sort((left, right) => (
+            (left.rank ?? Number.MAX_SAFE_INTEGER) - (right.rank ?? Number.MAX_SAFE_INTEGER)
+            || left.unionId.localeCompare(right.unionId)
+          ))
+        : []
+      const memberCount = Math.max(
+        unionSummaries.reduce((sum, union) => sum + union.memberCount, 0),
+        regionSnapshots.reduce((sum, snapshot) => sum + toNumber(snapshot.output.memberCount), 0),
+      )
       return {
         id: region.id,
         name: region.name,
-        displayName: region.display_name || region.name,
+        displayName: coverageRegionName(region),
         bid,
         eid,
-        sortOrder: region.sort_order ?? region.id,
+        sortOrder: coverageRegionSortOrder(region),
         status,
         coveredServerCount,
         totalServerCount,
-        latestAt: status === 'covered' && regionOutput ? normalizeDate(regionOutput.createdAt) : undefined,
+        latestAt: status === 'covered' ? latestAt : undefined,
         topUnionCount: unionSummaries.length,
-        configuredTopN: configuredTopNForRegion(accounts, region.id),
-        collectedTopN: status === 'covered' ? toNumber(regionOutput?.topN, unionSummaries.length) : 0,
+        configuredTopN: configuredTopNForRegion(accounts, sourceIds),
+        collectedTopN: status === 'covered' ? unionSummaries.length : 0,
         unionSummaries,
-        memberCount: status === 'covered' ? regionOutput?.memberCount || 0 : 0,
-        accountCount: regionAccounts,
+        memberCount: status === 'covered' ? memberCount : 0,
+        accountCount: regionAccounts.length,
       }
     })
     .sort((a, b) => a.sortOrder - b.sortOrder)
