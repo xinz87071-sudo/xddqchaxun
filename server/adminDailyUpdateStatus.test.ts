@@ -27,7 +27,9 @@ function fixture() {
     );
     create table member_daily_history (
       region_id integer, union_id text, player_id text,
-      recorded_day text, recorded_at text
+      recorded_day text, recorded_at text,
+      fight_power text, realm_id integer,
+      universe_level integer, divine_spinal_level integer
     );
 
     insert into union_power_history values
@@ -44,10 +46,10 @@ function fixture() {
       (9, 'old', 'ignored', null, 4, '2026-08-02 12:30:00');
 
     insert into member_daily_history values
-      (1, '100', 'p1', '2026-08-02', '2026-08-02 12:10:00'),
-      (1, '100', 'p2', '2026-08-01', '2026-08-01 12:10:00'),
-      (2, '200', 'left', '2026-08-02', '2026-08-02 12:20:00'),
-      (9, 'old', 'ignored', '2026-08-02', '2026-08-02 12:30:00');
+      (1, '100', 'p1', '2026-08-02', '2026-08-02 12:10:00', '100', 1, 0, 0),
+      (1, '100', 'p2', '2026-08-01', '2026-08-01 12:10:00', '90', 1, 1, 1),
+      (2, '200', 'left', '2026-08-02', '2026-08-02 12:20:00', '80', 1, 1, 1),
+      (9, 'old', 'ignored', '2026-08-02', '2026-08-02 12:30:00', '70', 1, 1, 1);
   `)
   db.close()
   return dbPath
@@ -143,10 +145,83 @@ describe('admin daily update status', () => {
           regionId: 1,
           allianceName: '玄天盟',
           missingCount: 1,
-          reason: '今日仍有 1 名成员未写入战力与等级数据',
+          reason: expect.stringContaining('今日未写入成员记录 1 人'),
         }),
       ]),
     })
+  })
+
+  it('requires battle power, realm, universe and spinal levels while treating zero as collected', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      insert into member_daily_history values
+        (1, '100', 'p2', '2026-08-02', '2026-08-02 13:00:00', '90', 2, null, 3),
+        (2, '200', 'p3', '2026-08-02', '2026-08-02 13:01:00', '80', 3, 4, null);
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(dbPath, [
+      { regionId: 1, unionId: '100', regionName: '第一战区', allianceName: '玄天盟' },
+      { regionId: 2, unionId: '200', regionName: '第二战区', allianceName: '青云盟' },
+    ], '2026-08-02')
+
+    expect(status.members).toMatchObject({
+      updated: 1,
+      total: 3,
+      remaining: 2,
+      percent: 33.3,
+    })
+    expect(status.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        scope: 'member-data',
+        unionId: '100',
+        missingCount: 1,
+        reason: expect.stringContaining('小世界未返回 1 人'),
+      }),
+      expect.objectContaining({
+        scope: 'member-data',
+        unionId: '200',
+        missingCount: 1,
+        reason: expect.stringContaining('神脊未返回 1 人'),
+      }),
+    ]))
+  })
+
+  it('does not crash on an older member history schema and reports its records as incomplete', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wendingtai-daily-status-legacy-'))
+    roots.push(root)
+    const dbPath = path.join(root, 'history.sqlite3')
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      create table member_union_status (
+        region_id integer, union_id text, player_id text, departed_at text,
+        rate integer, last_seen_at text
+      );
+      create table member_daily_history (
+        region_id integer, union_id text, player_id text,
+        recorded_day text, recorded_at text
+      );
+      insert into member_union_status values
+        (1, '100', 'p1', null, 4, '2026-08-02 12:10:00');
+      insert into member_daily_history values
+        (1, '100', 'p1', '2026-08-02', '2026-08-02 12:10:00');
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(dbPath, [
+      { regionId: 1, unionId: '100', regionName: '第一战区', allianceName: '玄天盟' },
+    ], '2026-08-02')
+
+    expect(status.members).toMatchObject({ updated: 0, total: 1, remaining: 1, percent: 0 })
+    expect(status.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        scope: 'member-data',
+        unionId: '100',
+        missingCount: 1,
+        reason: expect.stringContaining('小世界未返回 1 人'),
+      }),
+    ]))
   })
 
   it('prefers collection evidence when an incomplete alliance has a recorded error', () => {
@@ -182,7 +257,7 @@ describe('admin daily update status', () => {
       expect.objectContaining({
         scope: 'member-data',
         unionId: '200',
-        reason: '成员清单采集失败：成员详情返回错误',
+        reason: expect.stringContaining('成员清单采集失败：成员详情返回错误'),
       }),
     ]))
   })

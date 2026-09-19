@@ -99,6 +99,11 @@ def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
         "universe_level": None,
         "universe_puzzle_level": None,
         "divine_spinal_level": None,
+        "levelDiagnostics": {
+            "field20Present": False,
+            "field24ListPresent": False,
+            "spinalMappingHit": False,
+        },
         "rawFieldLens": {},
     }
     try:
@@ -115,7 +120,9 @@ def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
                 out["playerAttributeDataList"].append(attr)
         elif f.no == 20 and f.wire == 0:
             out["universe_level"] = int(f.value)
+            out["levelDiagnostics"]["field20Present"] = True
         elif f.no == 24 and f.wire == 2:
+            out["levelDiagnostics"]["field24ListPresent"] = True
             build = decode_divine_build_data(f.value)
             build_id = build.get("build_id")
             if (
@@ -124,6 +131,7 @@ def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
                 and "build_level" in build
             ):
                 out["divine_spinal_level"] = build["build_level"]
+                out["levelDiagnostics"]["spinalMappingHit"] = True
         elif f.no == 29 and f.wire == 0:
             out["universe_puzzle_level"] = int(f.value)
         elif f.wire == 2:

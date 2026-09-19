@@ -41,7 +41,8 @@ describe('AdminDailyUpdatePanel', () => {
 
     expect(html).toContain('未完成采集')
     expect(html).toContain('妖盟总战力')
-    expect(html).toContain('成员战力与等级')
+    expect(html).toContain('个人属性完整度')
+    expect(html).toContain('战力、境界、小世界与神脊均已写入')
     expect(html).toContain('成员评级')
     expect(html).toContain('游戏接口已返回的成员评级')
     expect(html).toContain('游戏未返回 121,586')

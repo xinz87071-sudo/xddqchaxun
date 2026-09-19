@@ -48,8 +48,8 @@ export function AdminDailyUpdatePanel({ status, onRefresh }: Props) {
           metric={status?.alliances ?? null}
         />
         <DailyMetricCard
-          title="个人战力与等级"
-          description="今日已写入数据库的当前成员数据"
+          title="个人属性完整度"
+          description="战力、境界、小世界与神脊均已写入"
           metric={status?.members ?? null}
         />
         <DailyMetricCard
@@ -88,7 +88,7 @@ function DailyFailures({ failures }: { failures: AdminDailyUpdateFailure[] }) {
 
       <div className="admin-daily-failures__grid">
         <FailureGroup title="妖盟总战力" failures={allianceFailures} />
-        <FailureGroup title="成员战力与等级" failures={memberFailures} />
+        <FailureGroup title="个人属性完整度" failures={memberFailures} />
       </div>
     </section>
   )

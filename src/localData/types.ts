@@ -658,6 +658,7 @@ export interface RatingUpdateResultRow {
 }
 
 export type BulkUpdateMode = 'all-existing' | 'only-pending-today'
+export type FullMemberUpdateMode = BulkUpdateMode | 'only-pending-levels'
 
 export interface BulkUpdateStartOptions {
   onlyPendingToday?: boolean
@@ -987,7 +988,7 @@ export interface FullUnionUpdateJob {
 export interface FullMemberUpdateJob {
   id: string
   type: 'full-member-update'
-  mode?: BulkUpdateMode
+  mode?: FullMemberUpdateMode
   status: 'running' | 'success' | 'failed'
   phase: 'sessions' | 'members' | 'attributes' | 'complete' | 'failed'
   createdAt: string
@@ -1001,6 +1002,18 @@ export interface FullMemberUpdateJob {
   memberCompleted: number
   attributeSuccess: number
   attributeFailed: number
+  levelObservation?: {
+    detailResponseSuccess: number
+    detailResponseFailed: number
+    field20Present: number
+    field24ListPresent: number
+    spinalMappingHit: number
+    field24ListWithoutSpinalMapping: number
+    universeReturned: number
+    universeMissing: number
+    divineSpinalReturned: number
+    divineSpinalMissing: number
+  }
   poolSize?: number
   participatingAccountCount?: number
   participatingAccounts?: Array<{

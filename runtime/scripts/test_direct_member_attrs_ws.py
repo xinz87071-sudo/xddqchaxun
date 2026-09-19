@@ -66,6 +66,27 @@ class DirectMemberAttrsWorldSpineTests(unittest.TestCase):
         self.assertIsNone(detail.get('universe_level'))
         self.assertIsNone(detail.get('universe_puzzle_level'))
         self.assertIsNone(detail.get('divine_spinal_level'))
+        self.assertEqual(detail.get('levelDiagnostics'), {
+            'field20Present': False,
+            'field24ListPresent': True,
+            'spinalMappingHit': False,
+        })
+
+    def test_level_diagnostics_contains_only_safe_parser_presence_flags(self):
+        detail = attrs.decode_player_detail_data(b''.join([
+            attrs.base.enc_int(20, 0),
+            attrs.base.enc_msg(24, divine_build(710001, 0)),
+        ]))
+
+        self.assertEqual(detail.get('levelDiagnostics'), {
+            'field20Present': True,
+            'field24ListPresent': True,
+            'spinalMappingHit': True,
+        })
+        serialized = json.dumps(detail['levelDiagnostics']).lower()
+        self.assertNotIn('player', serialized)
+        self.assertNotIn('token', serialized)
+        self.assertNotIn('cookie', serialized)
 
 
 if __name__ == '__main__':

@@ -82,4 +82,25 @@ if ! /usr/bin/nice -n 10 "$python_command" "$member_collector" \
   result=1
 fi
 
+if [ "$(TZ=Asia/Shanghai date +%Y%m%d)" != "$today" ]; then
+  echo 'Scheduled missing-level retry was not started because the Beijing date changed.' >&2
+  exit 1
+fi
+
+# Run exactly one bounded second pass for members whose successful detail row
+# still omitted 小世界 or 神脊. The collector builds a static one-shot plan, so
+# an unlocked/missing game field is never re-queued in this process.
+echo "Starting scheduled missing-level retry for Beijing date $today."
+if ! /usr/bin/nice -n 10 "$python_command" "$member_collector" \
+  --job-id "scheduled-missing-levels-$today" \
+  --only-pending-levels \
+  --pool-size "$member_pool_size" \
+  --validation-concurrency "$validation_concurrency" \
+  --attribute-window "$member_attribute_window" \
+  --report-every-unions 200 \
+  --report-every-members 1000; then
+  echo 'Scheduled missing-level retry finished with request failures.' >&2
+  result=1
+fi
+
 exit "$result"

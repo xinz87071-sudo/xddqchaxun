@@ -38,6 +38,19 @@ ATTR_COLUMNS = {
     "弱灵": "weak_spirit",
 }
 
+LEVEL_OBSERVATION_KEYS = (
+    "detailResponseSuccess",
+    "detailResponseFailed",
+    "field20Present",
+    "field24ListPresent",
+    "spinalMappingHit",
+    "field24ListWithoutSpinalMapping",
+    "universeReturned",
+    "universeMissing",
+    "divineSpinalReturned",
+    "divineSpinalMissing",
+)
+
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 
 
@@ -65,6 +78,58 @@ def seconds_until_next_day() -> float:
 
 def now_iso() -> str:
     return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+
+
+def empty_level_observation() -> dict[str, int]:
+    return {key: 0 for key in LEVEL_OBSERVATION_KEYS}
+
+
+def level_observation_from_response(response: dict[str, Any] | None) -> dict[str, int]:
+    observation = empty_level_observation()
+    if response is None or response.get("ret") != 0:
+        observation["detailResponseFailed"] = 1
+        return observation
+
+    observation["detailResponseSuccess"] = 1
+    detail = response.get("playerDetailDataMsg") or {}
+    diagnostics = detail.get("levelDiagnostics") or {}
+    field20_present = (
+        diagnostics.get("field20Present") is True
+        if "field20Present" in diagnostics
+        else detail.get("universe_level") is not None
+    )
+    spinal_mapping_hit = (
+        diagnostics.get("spinalMappingHit") is True
+        if "spinalMappingHit" in diagnostics
+        else detail.get("divine_spinal_level") is not None
+    )
+    field24_present = (
+        diagnostics.get("field24ListPresent") is True
+        if "field24ListPresent" in diagnostics
+        else spinal_mapping_hit
+    )
+    observation["field20Present"] = int(field20_present)
+    observation["field24ListPresent"] = int(field24_present)
+    observation["spinalMappingHit"] = int(spinal_mapping_hit)
+    observation["field24ListWithoutSpinalMapping"] = int(
+        field24_present and not spinal_mapping_hit
+    )
+    universe_returned = detail.get("universe_level") is not None
+    spinal_returned = detail.get("divine_spinal_level") is not None
+    observation["universeReturned"] = int(universe_returned)
+    observation["universeMissing"] = int(not universe_returned)
+    observation["divineSpinalReturned"] = int(spinal_returned)
+    observation["divineSpinalMissing"] = int(not spinal_returned)
+    return observation
+
+
+def merge_level_observation(
+    summary: dict[str, int],
+    observation: dict[str, Any] | None,
+) -> None:
+    values = observation or {}
+    for key in LEVEL_OBSERVATION_KEYS:
+        summary[key] = int(summary.get(key) or 0) + int(values.get(key) or 0)
 
 
 def write_json(path: pathlib.Path, value: Any) -> None:
@@ -239,6 +304,67 @@ def load_pending_today_plan(
         if (pool.to_int(row["region_id"]), str(row["union_id"])) in source_keys
     ]
     return pending_sources, pending_attributes
+
+
+def load_pending_level_plan(
+    sources: list[dict[str, Any]],
+    db_path: pathlib.Path,
+    today: str,
+) -> list[dict[str, Any]]:
+    """Return today's active members whose world or spinal level is still NULL.
+
+    Explicit zero is a collected value.  A row is placed in this one-shot plan
+    once per process; a successful response that still omits a level is not
+    re-queued during the same run.
+    """
+    source_keys = {
+        (pool.to_int(source.get("region_id")), str(source.get("union_id") or ""))
+        for source in sources
+    }
+    with closing(history_db.connect_db(db_path)) as conn:
+        rows = conn.execute(
+            """
+            select status.region_id, status.union_id, status.player_id,
+                   status.server_id, status.player_name, status.union_name,
+                   daily.fight_power, daily.realm_id, daily.position,
+                   coalesce(daily.rate, status.rate) as effective_rate,
+                   daily.universe_level, daily.universe_puzzle_level,
+                   daily.divine_spinal_level
+            from member_union_status as status
+            inner join member_daily_history as daily
+              on daily.region_id = status.region_id
+             and daily.union_id = status.union_id
+             and daily.player_id = status.player_id
+             and daily.recorded_day = ?
+            where status.departed_at is null
+              and (daily.universe_level is null or daily.divine_spinal_level is null)
+            order by status.region_id, status.union_id, status.player_id
+            """,
+            (today,),
+        ).fetchall()
+
+    return [
+        {
+            "region_id": pool.to_int(row["region_id"]),
+            "region_label": "",
+            "union_id": str(row["union_id"]),
+            "union_name": str(row["union_name"] or ""),
+            "player_id": str(row["player_id"]),
+            "server_id": pool.to_int(row["server_id"]),
+            "player_name": str(row["player_name"] or ""),
+            "fight_power": str(row["fight_power"] or "0"),
+            "realm_id": pool.to_int(row["realm_id"]),
+            "position": pool.to_int(row["position"]),
+            "rate": valid_game_rate(row["effective_rate"]),
+            "universe_level": row["universe_level"],
+            "universe_puzzle_level": row["universe_puzzle_level"],
+            "divine_spinal_level": row["divine_spinal_level"],
+            "attrs_ok": False,
+            "attr_error": "level retry pending",
+        }
+        for row in rows
+        if (pool.to_int(row["region_id"]), str(row["union_id"])) in source_keys
+    ]
 
 
 def valid_game_rate(value: Any) -> int | None:
@@ -432,6 +558,7 @@ class CollectionProgress:
             "joinedEvents": 0,
             "departedEvents": 0,
         }
+        self.level_observation = empty_level_observation()
         self.accounts: list[dict[str, Any]] = []
         self.accounts_by_id: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
@@ -487,6 +614,7 @@ class CollectionProgress:
             "memberCompleted": self.member_done,
             "attributeSuccess": self.attr_success,
             "attributeFailed": self.attr_failed,
+            "levelObservation": dict(self.level_observation),
             "poolSize": len(self.accounts),
             "participatingAccountCount": len(self.accounts),
             "participatingAccounts": [dict(item) for item in self.accounts],
@@ -516,14 +644,21 @@ class CollectionProgress:
                 print(f"[progress] {message}", flush=True)
                 write_job(self.job_id, self.payload("members", message))
 
-    async def member(self, session: pool.Session, success: bool) -> None:
+    async def member(
+        self,
+        session: pool.Session,
+        success: bool,
+        level_observation: dict[str, Any] | None = None,
+    ) -> None:
         async with self.lock:
             self.member_done += 1
             self.attr_success += int(success)
             self.attr_failed += int(not success)
+            merge_level_observation(self.level_observation, level_observation)
             self._account(session)
             if self.member_done % self.member_report == 0 or self.member_done == self.member_total:
-                message = f"六维属性 {self.member_done}/{self.member_total} 名成员"
+                label = "小世界/神脊补采" if self.mode == "only-pending-levels" else "六维属性"
+                message = f"{label} {self.member_done}/{self.member_total} 名成员"
                 print(f"[progress] {message}", flush=True)
                 write_job(self.job_id, self.payload("attributes", message))
 
@@ -650,6 +785,7 @@ async def collect_union_shard(
 
 
 def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | None, error: str = "") -> bool:
+    member["_level_observation"] = level_observation_from_response(response)
     if response is None or response.get("ret") != 0:
         member["universe_level"] = None
         member["universe_puzzle_level"] = None
@@ -810,7 +946,11 @@ async def collect_attribute_shard(
                     coordinator,
                 )
                 sessions[worker_index] = current
-            await progress.member(current, success)
+            await progress.member(
+                current,
+                success,
+                member.pop("_level_observation", None),
+            )
         if batch_sleep > 0:
             await asyncio.sleep(batch_sleep)
     sessions[worker_index] = current
@@ -846,6 +986,16 @@ def group_members_by_union(members: list[dict[str, Any]]) -> list[list[dict[str,
             continue
         grouped.setdefault((region_id, union_id), []).append(member)
     return [grouped[key] for key in sorted(grouped)]
+
+
+def collection_mode(args: argparse.Namespace) -> str:
+    if getattr(args, "rating_probe", False):
+        return "rating-probe"
+    if getattr(args, "only_pending_levels", False):
+        return "only-pending-levels"
+    if getattr(args, "only_pending_today", False):
+        return "only-pending-today"
+    return "all-existing"
 
 
 async def collect_and_persist_union_shard(
@@ -958,16 +1108,19 @@ async def collect_and_persist_pending_attribute_shard(
 
 async def run(args: argparse.Namespace) -> int:
     started_at = now_iso()
+    enabled_modes = sum(bool(value) for value in (
+        getattr(args, "rating_probe", False),
+        getattr(args, "only_pending_today", False),
+        getattr(args, "only_pending_levels", False),
+    ))
+    if enabled_modes > 1:
+        raise ValueError("rating probe and pending modes are mutually exclusive")
     if args.rating_probe:
-        if args.only_pending_today:
-            raise ValueError("rating probe cannot use --only-pending-today")
         probe_pool_size = rating_probe_pool_size(args.limit_unions)
         args.pool_size = probe_pool_size
         args.validation_concurrency = probe_pool_size
         args.auto_refresh = False
-    mode = "rating-probe" if args.rating_probe else (
-        "only-pending-today" if args.only_pending_today else "all-existing"
-    )
+    mode = collection_mode(args)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = pathlib.Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -979,7 +1132,14 @@ async def run(args: argparse.Namespace) -> int:
     if not all_sources:
         raise RuntimeError("no unions to collect")
     assert_collection_day(started_at[:10])
-    if args.only_pending_today:
+    if args.only_pending_levels:
+        sources = []
+        pending_attribute_members = load_pending_level_plan(
+            all_sources,
+            pathlib.Path(args.db_path),
+            started_at[:10],
+        )
+    elif args.only_pending_today:
         sources, pending_attribute_members = load_pending_today_plan(
             all_sources,
             pathlib.Path(args.db_path),
@@ -997,7 +1157,11 @@ async def run(args: argparse.Namespace) -> int:
             args.job_id,
             progress.payload(
                 "complete",
-                "今天所有妖盟成员清单与六维均已成功更新，无需重复查询",
+                (
+                    "今天小世界与神脊缺失成员已补采完成，无需重复查询"
+                    if args.only_pending_levels
+                    else "今天所有妖盟成员清单与六维均已成功更新，无需重复查询"
+                ),
                 "success",
             ),
         )
@@ -1226,6 +1390,7 @@ async def run(args: argparse.Namespace) -> int:
         "memberTotal": len(members),
         "attributeSuccess": progress.attr_success,
         "attributeFailed": progress.attr_failed,
+        "levelObservation": dict(progress.level_observation),
         "rateObservation": rate_observation,
         "unionFailures": union_failures,
         "database": db_result,
@@ -1236,19 +1401,25 @@ async def run(args: argparse.Namespace) -> int:
     else:
         artifact["members"] = members
         write_gzip_json(artifact_path, artifact)
-    if not args.only_pending_today:
+    if not args.only_pending_today and not args.only_pending_levels:
         shutil.copyfile(artifact_path, output_dir / "full_member_data_latest.json.gz")
     summary = {key: value for key, value in artifact.items() if key != "members"}
     summary_path = output_dir / f"full_member_summary_{stamp}.json"
     write_json(summary_path, summary)
-    if not args.only_pending_today:
+    if not args.only_pending_today and not args.only_pending_levels:
         shutil.copyfile(summary_path, output_dir / "full_member_summary_latest.json")
 
     failed = bool(union_failures or progress.attr_failed)
     message = (
-        f"成员更新完成：妖盟 {progress.union_success}/{len(sources)}，"
-        f"六维 {progress.attr_success}/{len(members)}，"
-        f"已入库 {progress.persisted_unions} 个妖盟、{progress.persisted_members} 名成员"
+        (
+            f"小世界/神脊缺失补采完成：属性响应 {progress.attr_success}/{len(members)}，"
+            if args.only_pending_levels
+            else (
+                f"成员更新完成：妖盟 {progress.union_success}/{len(sources)}，"
+                f"六维 {progress.attr_success}/{len(members)}，"
+            )
+        )
+        + f"已入库 {progress.persisted_unions} 个妖盟、{progress.persisted_members} 名成员"
     )
     write_job(
         args.job_id,
@@ -1284,16 +1455,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--report-every-unions", type=int, default=200)
     parser.add_argument("--report-every-members", type=int, default=1000)
     parser.add_argument("--limit-unions", type=int, default=0)
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--rating-probe",
         action="store_true",
         help="仅验证 1-3 个妖盟的成员评级响应；不查询六维、不写入数据库",
     )
     parser.add_argument("--job-id", default="")
-    parser.add_argument(
+    mode_group.add_argument(
         "--only-pending-today",
         action="store_true",
         help="只补采今天失败的妖盟名单和六维属性",
+    )
+    mode_group.add_argument(
+        "--only-pending-levels",
+        action="store_true",
+        help="只补采今天小世界或神脊仍为空的成员；每名成员本轮只入队一次",
     )
     parser.add_argument("--auto-refresh", action="store_true", default=True)
     parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
@@ -1314,7 +1491,7 @@ def main() -> int:
             value = {
                 "id": args.job_id,
                 "type": "full-member-update",
-                "mode": "only-pending-today" if args.only_pending_today else "all-existing",
+                "mode": collection_mode(args),
                 "unionTotal": 0,
                 "unionCompleted": 0,
                 "unionSuccess": 0,
@@ -1340,7 +1517,7 @@ def main() -> int:
         write_job(args.job_id, {
             "id": args.job_id,
             "type": "full-member-update",
-            "mode": "only-pending-today" if args.only_pending_today else "all-existing",
+            "mode": collection_mode(args),
             "status": "failed",
             "phase": "failed",
             "createdAt": now_iso(),

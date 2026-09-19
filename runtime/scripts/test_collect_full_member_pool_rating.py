@@ -1,16 +1,26 @@
 import unittest
-from unittest.mock import patch
+import asyncio
+import pathlib
+import tempfile
+from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from collect_full_member_pool import (
     CollectionDayExpired,
     apply_attribute_response,
     assert_collection_day,
+    collect_attribute_shard,
+    empty_level_observation,
+    load_pending_level_plan,
+    merge_level_observation,
     normalize_member,
     rating_probe_candidates,
     rating_probe_pool_size,
     summarize_rate_observation,
 )
 import collect_full_union_pool as union_pool
+import collect_full_member_pool as member_pool
 
 
 class FullMemberPoolRatingTests(unittest.TestCase):
@@ -125,6 +135,131 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         self.assertIsNone(without_levels.get('universe_level'))
         self.assertIsNone(without_levels.get('universe_puzzle_level'))
         self.assertIsNone(without_levels.get('divine_spinal_level'))
+
+    def test_pending_level_plan_selects_only_today_null_levels_and_preserves_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                conn.executemany(
+                    '''
+                    insert into member_union_status (
+                      region_id, union_id, player_id, server_id, player_name,
+                      union_name, last_power, realm_id, position, rate,
+                      first_seen_at, last_seen_at, departed_at
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
+                    ''',
+                    [
+                        (408, '4081', '1001', 311190, '甲', '无极', '100', 10, '1', '4', '2026-09-19 02:00:00', '2026-09-19 02:00:00'),
+                        (408, '4081', '1002', 311190, '乙', '无极', '90', 10, '2', '3', '2026-09-19 02:00:00', '2026-09-19 02:00:00'),
+                        (408, '4081', '1003', 311190, '丙', '无极', '80', 10, '3', '2', '2026-09-18 02:00:00', '2026-09-18 02:00:00'),
+                    ],
+                )
+                conn.executemany(
+                    '''
+                    insert into member_daily_history (
+                      player_id, recorded_day, recorded_at, region_id, union_id,
+                      server_id, player_name, union_name, fight_power, realm_id,
+                      position, rate, universe_level, divine_spinal_level
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''',
+                    [
+                        ('1001', '2026-09-19', '2026-09-19 02:00:00', 408, '4081', 311190, '甲', '无极', '100', 10, '1', '4', None, 7),
+                        ('1002', '2026-09-19', '2026-09-19 02:00:00', 408, '4081', 311190, '乙', '无极', '90', 10, '2', '3', 0, 0),
+                        ('1003', '2026-09-18', '2026-09-18 02:00:00', 408, '4081', 311190, '丙', '无极', '80', 10, '3', '2', None, None),
+                    ],
+                )
+                conn.commit()
+
+            rows = load_pending_level_plan([self.SOURCE], db_path, '2026-09-19')
+
+            self.assertEqual([row['player_id'] for row in rows], ['1001'])
+            self.assertEqual(rows[0]['universe_level'], None)
+            self.assertEqual(rows[0]['divine_spinal_level'], 7)
+
+    def test_level_observation_is_aggregate_only_and_counts_missing_success_fields(self):
+        summary = empty_level_observation()
+        member = {}
+        response = {
+            'ret': 0,
+            'playerDetailDataMsg': {
+                'playerAttributeDataList': [
+                    {'type': attr_type, 'value': '1'}
+                    for attr_type in (21, 22, 25, 26, 27, 28)
+                ],
+                'universe_level': 0,
+                'divine_spinal_level': None,
+                'levelDiagnostics': {
+                    'field20Present': True,
+                    'field24ListPresent': True,
+                    'spinalMappingHit': False,
+                },
+            },
+        }
+
+        apply_attribute_response(member, response)
+        merge_level_observation(summary, member.pop('_level_observation'))
+
+        self.assertEqual(summary['detailResponseSuccess'], 1)
+        self.assertEqual(summary['field20Present'], 1)
+        self.assertEqual(summary['field24ListPresent'], 1)
+        self.assertEqual(summary['spinalMappingHit'], 0)
+        self.assertEqual(summary['field24ListWithoutSpinalMapping'], 1)
+        self.assertEqual(summary['universeReturned'], 1)
+        self.assertEqual(summary['universeMissing'], 0)
+        self.assertEqual(summary['divineSpinalReturned'], 0)
+        self.assertEqual(summary['divineSpinalMissing'], 1)
+        self.assertFalse(any(key.lower() in {'playerid', 'token', 'cookie', 'password'} for key in summary))
+
+    def test_successful_detail_without_levels_is_not_retried_in_the_same_run(self):
+        member = {'player_id': '1001', 'server_id': 311190}
+        response = {
+            'ret': 0,
+            'playerDetailDataMsg': {
+                'playerAttributeDataList': [
+                    {'type': attr_type, 'value': '1'}
+                    for attr_type in (21, 22, 25, 26, 27, 28)
+                ],
+                'levelDiagnostics': {
+                    'field20Present': False,
+                    'field24ListPresent': False,
+                    'spinalMappingHit': False,
+                },
+            },
+        }
+
+        class Progress:
+            def __init__(self):
+                self.rows = []
+
+            async def member(self, _session, success, observation):
+                self.rows.append((success, observation))
+
+        progress = Progress()
+        sessions = [SimpleNamespace()]
+        with (
+            patch('collect_full_member_pool.request_attribute_batch', new=AsyncMock(return_value=[(response, '')])) as request_batch,
+            patch('collect_full_member_pool.retry_attribute_member', new=AsyncMock()) as retry_member,
+            patch('collect_full_member_pool.assert_collection_day'),
+        ):
+            asyncio.run(collect_attribute_shard(
+                0,
+                sessions,
+                [member],
+                progress,
+                timeout=1,
+                batch_size=1,
+                batch_sleep=0,
+                retry_sleep=0,
+                coordinator=SimpleNamespace(),
+                collection_day='2026-09-19',
+            ))
+
+        request_batch.assert_awaited_once()
+        retry_member.assert_not_awaited()
+        self.assertEqual(len(progress.rows), 1)
+        self.assertTrue(progress.rows[0][0])
+        self.assertEqual(progress.rows[0][1]['universeMissing'], 1)
+        self.assertEqual(progress.rows[0][1]['divineSpinalMissing'], 1)
 
 
 if __name__ == "__main__":

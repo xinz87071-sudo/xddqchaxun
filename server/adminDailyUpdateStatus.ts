@@ -34,6 +34,11 @@ interface AllianceDetailRow {
 
 interface MemberDetailRow extends AllianceDetailRow {
   missing_count: number
+  missing_record_count: number
+  fight_power_missing_count: number
+  realm_missing_count: number
+  universe_missing_count: number
+  spinal_missing_count: number
 }
 
 function emptyMetric(): AdminDailyUpdateMetric {
@@ -63,6 +68,12 @@ function hasTable(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare(
     "select 1 from sqlite_master where type = 'table' and name = ? limit 1",
   ).get(table))
+}
+
+function tableColumns(db: DatabaseSync, table: string): ReadonlySet<string> {
+  if (!/^[a-z_]+$/i.test(table) || !hasTable(db, table)) return new Set()
+  const rows = db.prepare(`pragma table_info(${table})`).all() as unknown as Array<{ name?: unknown }>
+  return new Set(rows.map((row) => textValue(row.name)).filter(Boolean))
 }
 
 function targetKey(regionId: number, unionId: string) {
@@ -270,6 +281,21 @@ export function queryAdminDailyUpdateStatus(
     }
 
     if (hasTable(db, 'member_union_status') && hasTable(db, 'member_daily_history')) {
+      const dailyColumns = tableColumns(db, 'member_daily_history')
+      const dailyValue = (column: string) => dailyColumns.has(column) ? `daily.${column}` : 'null'
+      const todayFields = `
+        ${dailyValue('fight_power')} as fight_power,
+        ${dailyValue('realm_id')} as realm_id,
+        ${dailyValue('universe_level')} as universe_level,
+        ${dailyValue('divine_spinal_level')} as divine_spinal_level
+      `
+      const completeToday = `
+        today.player_id is not null
+        and today.fight_power is not null
+        and today.realm_id is not null
+        and today.universe_level is not null
+        and today.divine_spinal_level is not null
+      `
       const row = db.prepare(`
         with targets(region_id, union_id) as (
           select cast(json_extract(value, '$.regionId') as integer),
@@ -282,14 +308,15 @@ export function queryAdminDailyUpdateStatus(
             on targets.region_id = status.region_id and targets.union_id = status.union_id
           where status.departed_at is null
         ), today as (
-          select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at
+          select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at,
+                 ${todayFields}
           from member_daily_history as daily
           inner join targets
             on targets.region_id = daily.region_id and targets.union_id = daily.union_id
           where daily.recorded_day = ?
         )
         select count(*) as total,
-               count(today.player_id) as updated,
+               coalesce(sum(case when ${completeToday} then 1 else 0 end), 0) as updated,
                max(today.recorded_at) as last_updated_at
         from active_members
         left join today
@@ -310,7 +337,8 @@ export function queryAdminDailyUpdateStatus(
             on targets.region_id = status.region_id and targets.union_id = status.union_id
           where status.departed_at is null
         ), today as (
-          select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at
+          select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at,
+                 ${todayFields}
           from member_daily_history as daily
           inner join targets
             on targets.region_id = daily.region_id and targets.union_id = daily.union_id
@@ -318,7 +346,21 @@ export function queryAdminDailyUpdateStatus(
         )
         select targets.region_id,
                targets.union_id,
-               count(active_members.player_id) - count(today.player_id) as missing_count,
+               count(active_members.player_id)
+                 - coalesce(sum(case when ${completeToday} then 1 else 0 end), 0) as missing_count,
+               count(active_members.player_id) - count(today.player_id) as missing_record_count,
+               coalesce(sum(case
+                 when today.player_id is not null and today.fight_power is null then 1 else 0
+               end), 0) as fight_power_missing_count,
+               coalesce(sum(case
+                 when today.player_id is not null and today.realm_id is null then 1 else 0
+               end), 0) as realm_missing_count,
+               coalesce(sum(case
+                 when today.player_id is not null and today.universe_level is null then 1 else 0
+               end), 0) as universe_missing_count,
+               coalesce(sum(case
+                 when today.player_id is not null and today.divine_spinal_level is null then 1 else 0
+               end), 0) as spinal_missing_count,
                max(today.recorded_at) as last_updated_at
         from targets
         left join active_members
@@ -372,15 +414,26 @@ export function queryAdminDailyUpdateStatus(
       if (!target) continue
       const key = targetKey(target.regionId, target.unionId)
       reportedMemberFailureKeys.add(key)
+      const reasonParts: string[] = []
+      const missingRecordCount = Math.max(0, Number(detail.missing_record_count) || 0)
+      const fightPowerMissingCount = Math.max(0, Number(detail.fight_power_missing_count) || 0)
+      const realmMissingCount = Math.max(0, Number(detail.realm_missing_count) || 0)
+      const universeMissingCount = Math.max(0, Number(detail.universe_missing_count) || 0)
+      const spinalMissingCount = Math.max(0, Number(detail.spinal_missing_count) || 0)
+      if (missingRecordCount) reasonParts.push(`今日未写入成员记录 ${missingRecordCount} 人`)
+      if (fightPowerMissingCount) reasonParts.push(`战力未返回 ${fightPowerMissingCount} 人`)
+      if (realmMissingCount) reasonParts.push(`境界未返回 ${realmMissingCount} 人`)
+      if (universeMissingCount) reasonParts.push(`小世界未返回 ${universeMissingCount} 人`)
+      if (spinalMissingCount) reasonParts.push(`神脊未返回 ${spinalMissingCount} 人`)
+      const evidenceReason = memberReasons.get(key)
+      if (evidenceReason) reasonParts.push(evidenceReason)
       failures.push(targetFailure(
         target,
         'member-data',
         missingCount,
-        memberReasons.get(key)
-          || withReasonDetail(
-            `今日仍有 ${missingCount} 名成员未写入战力与等级数据`,
-            evidence.memberJobMessage,
-          ),
+        reasonParts.length
+          ? reasonParts.join('；')
+          : withReasonDetail(`今日仍有 ${missingCount} 名成员属性未完整`, evidence.memberJobMessage),
         detail.last_updated_at,
       ))
     }
