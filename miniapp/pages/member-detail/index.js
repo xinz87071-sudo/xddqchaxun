@@ -65,6 +65,8 @@ function validRouteId(value) {
 
 function normalizeMember(member) {
   const rate = Number(member.rate || 0)
+  const hasWorldLevel = member.universe_level != null
+  const hasSpinalLevel = member.divine_spinal_level != null
   return {
     ...member,
     powerText: formatPower(member.latest_power),
@@ -72,6 +74,10 @@ function normalizeMember(member) {
     realmText: realmForLevel(member.role_level),
     rateText: rateLabel(rate),
     hasRate: rate > 0,
+    hasWorldLevel,
+    worldLevelText: hasWorldLevel ? formatNumber(member.universe_level) : '',
+    hasSpinalLevel,
+    spinalLevelText: hasSpinalLevel ? formatNumber(member.divine_spinal_level) : '',
     attributes: [
       { label: '增伤', value: formatAttrPercent(member.damage_buff), tone: 'gold' },
       { label: '减伤', value: formatAttrPercent(member.damage_reduction), tone: 'jade' },

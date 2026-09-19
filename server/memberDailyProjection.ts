@@ -14,6 +14,12 @@ const ATTRIBUTE_COLUMNS = [
 
 type AttributeColumn = (typeof ATTRIBUTE_COLUMNS)[number]
 
+const LEVEL_COLUMNS = [
+  'universe_level',
+  'universe_puzzle_level',
+  'divine_spinal_level',
+] as const
+
 interface DailyRow {
   player_id: string
   recorded_day: string
@@ -27,6 +33,9 @@ interface DailyRow {
   realm_id: number | null
   position: string | null
   rate: string | null
+  universe_level: number | null
+  universe_puzzle_level: number | null
+  divine_spinal_level: number | null
 }
 
 interface AttributeRow extends Record<AttributeColumn, string | null> {
@@ -36,6 +45,9 @@ interface AttributeRow extends Record<AttributeColumn, string | null> {
   union_id: string
   player_name: string | null
   union_name: string | null
+  universe_level: number | null
+  universe_puzzle_level: number | null
+  divine_spinal_level: number | null
   source_at: string
   source_kind: 'member-latest-source-day' | 'member-attr-history-source-day'
 }
@@ -107,12 +119,40 @@ function tableExists(db: DatabaseSync, table: string) {
   `).get(table) !== undefined
 }
 
+function tableColumns(db: DatabaseSync, table: string) {
+  return new Set(
+    (db.prepare(`pragma table_info(${table})`).all() as unknown as Array<{ name: string }>)
+      .map((column) => column.name),
+  )
+}
+
+function optionalColumnExpressions(
+  db: DatabaseSync,
+  table: string,
+  prefix: string,
+  columns: readonly string[],
+) {
+  const available = tableColumns(db, table)
+  const qualifiedPrefix = prefix ? `${prefix}.` : ''
+  return columns
+    .map((column) => available.has(column) ? `${qualifiedPrefix}${column}` : `null as ${column}`)
+    .join(', ')
+}
+
+function normalizeLevel(value: unknown): number | null {
+  if (value === null || value === undefined || String(value).trim() === '') return null
+  const number = Number(value)
+  return Number.isInteger(number) && number >= 0 ? number : null
+}
+
 function loadDailyRows(db: DatabaseSync, day: string): DailyRow[] {
+  const levelSelect = optionalColumnExpressions(db, 'member_daily_history', 'daily', LEVEL_COLUMNS)
   return db.prepare(`
     select player_id, recorded_day, recorded_at, region_id, union_id, server_id,
-           player_name, union_name, fight_power, realm_id, position, rate
-    from member_daily_history
-    where recorded_day = ?
+           player_name, union_name, fight_power, realm_id, position, rate,
+           ${levelSelect}
+    from member_daily_history as daily
+    where daily.recorded_day = ?
     order by player_id
   `).all(day) as unknown as DailyRow[]
 }
@@ -146,6 +186,9 @@ function normalizeAttributeRow(
     weak_heal: row.weak_heal === null ? null : String(row.weak_heal),
     strong_spirit: row.strong_spirit === null ? null : String(row.strong_spirit),
     weak_spirit: row.weak_spirit === null ? null : String(row.weak_spirit),
+    universe_level: normalizeLevel(row.universe_level),
+    universe_puzzle_level: normalizeLevel(row.universe_puzzle_level),
+    divine_spinal_level: normalizeLevel(row.divine_spinal_level),
     source_at: String(row[sourceAtColumn]),
     source_kind: sourceKind,
   }
@@ -154,6 +197,7 @@ function normalizeAttributeRow(
 function loadSourceDayAttributes(db: DatabaseSync, sourceDay: string) {
   const result = new Map<string, AttributeRow>()
   if (tableExists(db, 'member_attr_history')) {
+    const historyLevelSelect = optionalColumnExpressions(db, 'member_attr_history', 'history', LEVEL_COLUMNS)
     const historyRows = db.prepare(`
       with ranked as (
         select history.player_id, history.server_id, history.region_id,
@@ -161,6 +205,7 @@ function loadSourceDayAttributes(db: DatabaseSync, sourceDay: string) {
                history.damage_buff, history.damage_reduction,
                history.strong_heal, history.weak_heal,
                history.strong_spirit, history.weak_spirit,
+               ${historyLevelSelect},
                history.recorded_at,
                row_number() over (
                  partition by history.player_id, history.region_id, history.union_id
@@ -182,7 +227,8 @@ function loadSourceDayAttributes(db: DatabaseSync, sourceDay: string) {
       )
       select player_id, server_id, region_id, union_id, player_name, union_name,
              damage_buff, damage_reduction, strong_heal, weak_heal,
-             strong_spirit, weak_spirit, recorded_at
+             strong_spirit, weak_spirit, universe_level,
+             universe_puzzle_level, divine_spinal_level, recorded_at
       from ranked
       where source_rank = 1
     `).iterate(sourceDay, sourceDay) as unknown as Iterable<Record<string, unknown>>
@@ -193,10 +239,11 @@ function loadSourceDayAttributes(db: DatabaseSync, sourceDay: string) {
     }
   }
 
+  const latestLevelSelect = optionalColumnExpressions(db, 'member_latest_attributes', 'attrs', LEVEL_COLUMNS)
   const latestRows = db.prepare(`
     select player_id, server_id, region_id, union_id, player_name, union_name,
            damage_buff, damage_reduction, strong_heal, weak_heal,
-           strong_spirit, weak_spirit, updated_at
+           strong_spirit, weak_spirit, ${latestLevelSelect}, updated_at
     from member_latest_attributes as attrs
     where substr(updated_at, 1, 10) = ? and coalesce(last_error, '') = ''
       and exists (
@@ -407,7 +454,28 @@ export function applyMemberDailyProjection(
     const attributesMissingSource = projection.filter((row) => row.attributes === null).length
 
     ensureAuditTables(db)
-      const upsertDaily = db.prepare(`
+      const dailyHasLevels = LEVEL_COLUMNS.every((column) => tableColumns(db, 'member_daily_history').has(column))
+      const upsertDaily = db.prepare(dailyHasLevels ? `
+        insert into member_daily_history (
+          player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+          player_name, union_name, fight_power, realm_id, position, rate,
+          universe_level, universe_puzzle_level, divine_spinal_level
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        on conflict(player_id, recorded_day) do update set
+          recorded_at=excluded.recorded_at,
+          region_id=excluded.region_id,
+          union_id=excluded.union_id,
+          server_id=excluded.server_id,
+          player_name=excluded.player_name,
+          union_name=excluded.union_name,
+          fight_power=excluded.fight_power,
+          realm_id=excluded.realm_id,
+          position=excluded.position,
+          rate=excluded.rate,
+          universe_level=coalesce(excluded.universe_level, member_daily_history.universe_level),
+          universe_puzzle_level=coalesce(excluded.universe_puzzle_level, member_daily_history.universe_puzzle_level),
+          divine_spinal_level=coalesce(excluded.divine_spinal_level, member_daily_history.divine_spinal_level)
+      ` : `
         insert into member_daily_history (
           player_id, recorded_day, recorded_at, region_id, union_id, server_id,
           player_name, union_name, fight_power, realm_id, position, rate
@@ -442,7 +510,32 @@ export function applyMemberDailyProjection(
         )
         on conflict(region_id, union_id, player_id) do nothing
       `)
-      const upsertAttributes = db.prepare(`
+      const latestHasLevels = LEVEL_COLUMNS.every((column) => tableColumns(db, 'member_latest_attributes').has(column))
+      const upsertAttributes = db.prepare(latestHasLevels ? `
+        insert into member_latest_attributes (
+          player_id, server_id, region_id, union_id, player_name, union_name,
+          damage_buff, damage_reduction, strong_heal, weak_heal,
+          strong_spirit, weak_spirit, universe_level, universe_puzzle_level,
+          divine_spinal_level, updated_at, last_error
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        on conflict(player_id) do update set
+          server_id=excluded.server_id,
+          region_id=excluded.region_id,
+          union_id=excluded.union_id,
+          player_name=excluded.player_name,
+          union_name=excluded.union_name,
+          damage_buff=excluded.damage_buff,
+          damage_reduction=excluded.damage_reduction,
+          strong_heal=excluded.strong_heal,
+          weak_heal=excluded.weak_heal,
+          strong_spirit=excluded.strong_spirit,
+          weak_spirit=excluded.weak_spirit,
+          universe_level=coalesce(excluded.universe_level, member_latest_attributes.universe_level),
+          universe_puzzle_level=coalesce(excluded.universe_puzzle_level, member_latest_attributes.universe_puzzle_level),
+          divine_spinal_level=coalesce(excluded.divine_spinal_level, member_latest_attributes.divine_spinal_level),
+          updated_at=excluded.updated_at,
+          last_error=''
+      ` : `
         insert into member_latest_attributes (
           player_id, server_id, region_id, union_id, player_name, union_name,
           damage_buff, damage_reduction, strong_heal, weak_heal,
@@ -475,19 +568,40 @@ export function applyMemberDailyProjection(
       let attributesRestored = 0
       for (const row of projection) {
         const source = row.source
+        const levelValues = LEVEL_COLUMNS.map((column) =>
+          row.attributes?.[column] ?? source[column] ?? null,
+        )
         upsertDaily.run(
-          source.player_id,
-          options.targetDay,
-          options.appliedAt,
-          source.region_id,
-          source.union_id,
-          source.server_id,
-          source.player_name,
-          source.union_name,
-          row.projectedPower,
-          source.realm_id,
-          source.position,
-          source.rate,
+          ...(dailyHasLevels
+            ? [
+                source.player_id,
+                options.targetDay,
+                options.appliedAt,
+                source.region_id,
+                source.union_id,
+                source.server_id,
+                source.player_name,
+                source.union_name,
+                row.projectedPower,
+                source.realm_id,
+                source.position,
+                source.rate,
+                ...levelValues,
+              ]
+            : [
+                source.player_id,
+                options.targetDay,
+                options.appliedAt,
+                source.region_id,
+                source.union_id,
+                source.server_id,
+                source.player_name,
+                source.union_name,
+                row.projectedPower,
+                source.realm_id,
+                source.position,
+                source.rate,
+              ]) as SQLInputValue[],
         )
         const statusUpdated = statementChanges(
           updateStatus,
@@ -525,19 +639,40 @@ export function applyMemberDailyProjection(
         if (row.attributes) {
           const attrs = row.attributes
           upsertAttributes.run(
-            source.player_id,
-            source.server_id,
-            source.region_id,
-            source.union_id,
-            source.player_name,
-            source.union_name,
-            attrs.damage_buff,
-            attrs.damage_reduction,
-            attrs.strong_heal,
-            attrs.weak_heal,
-            attrs.strong_spirit,
-            attrs.weak_spirit,
-            options.appliedAt,
+            ...(latestHasLevels
+              ? [
+                  source.player_id,
+                  source.server_id,
+                  source.region_id,
+                  source.union_id,
+                  source.player_name,
+                  source.union_name,
+                  attrs.damage_buff,
+                  attrs.damage_reduction,
+                  attrs.strong_heal,
+                  attrs.weak_heal,
+                  attrs.strong_spirit,
+                  attrs.weak_spirit,
+                  attrs.universe_level,
+                  attrs.universe_puzzle_level,
+                  attrs.divine_spinal_level,
+                  options.appliedAt,
+                ]
+              : [
+                  source.player_id,
+                  source.server_id,
+                  source.region_id,
+                  source.union_id,
+                  source.player_name,
+                  source.union_name,
+                  attrs.damage_buff,
+                  attrs.damage_reduction,
+                  attrs.strong_heal,
+                  attrs.weak_heal,
+                  attrs.strong_spirit,
+                  attrs.weak_spirit,
+                  options.appliedAt,
+                ]) as SQLInputValue[],
           )
           attributesRestored += 1
         }

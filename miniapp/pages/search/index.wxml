@@ -75,6 +75,7 @@
         <view class="result-main">
           <view class="result-title">{{item.name}}</view>
           <view class="muted">{{item.unionName}}<text wx:if="{{item.serverLabel}}"> · {{item.serverLabel}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
+          <view wx:if="{{item.hasWorldLevel || item.hasSpinalLevel}}" class="muted"><text wx:if="{{item.hasWorldLevel}}">小世界 {{item.worldLevelText}}级</text><text wx:if="{{item.hasWorldLevel && item.hasSpinalLevel}}"> · </text><text wx:if="{{item.hasSpinalLevel}}">神脊 {{item.spinalLevelText}}阶</text></view>
         </view>
         <view class="result-power">{{item.powerText}}</view>
       </view>

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./CrossServersPage.tsx', import.meta.url)), 'utf8')
-const styles = fs.readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8')
+const styles = fs.readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 
 describe('CrossServersPage loading copy', () => {
   it('uses user-facing loading text without exposing the storage source', () => {

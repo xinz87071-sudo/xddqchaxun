@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 const root = path.dirname(fileURLToPath(import.meta.url))
 
 function read(relative: string) {
-  return fs.readFileSync(path.join(root, relative), 'utf8')
+  return fs.readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n')
 }
 
 function miniFormatters() {
@@ -134,6 +134,28 @@ describe('miniapp project', () => {
     const source = read('pages/member-detail/index.wxml')
     expect(source).toMatch(/<view class="member-hero__identity">\s*<text>成员信息<\/text>\s*<strong>\{\{member.role_name\}\}<\/strong>\s*<view[^>]+class="muted member-server"/)
     expect(read('pages/member-detail/index.wxss')).toContain('.member-hero__identity { min-width: 0; flex: 1; }')
+  })
+
+  it('exposes world and spinal levels in the member detail without showing the puzzle level', () => {
+    const member = read('pages/member-detail/index.js')
+    const view = read('pages/member-detail/index.wxml')
+    expect(member).toContain('universe_level')
+    expect(member).toContain('divine_spinal_level')
+    expect(member).toContain('worldLevelText')
+    expect(member).toContain('spinalLevelText')
+    expect(member).toContain('!= null')
+    expect(view).toContain('小世界：{{member.worldLevelText}}级')
+    expect(view).toContain('神脊：{{member.spinalLevelText}}阶')
+    expect(view).not.toContain('universe_puzzle_level')
+  })
+
+  it('shows optional world and spinal levels in member search results', () => {
+    const search = read('pages/search/index.js')
+    const view = read('pages/search/index.wxml')
+    expect(search).toContain('row.universeLevel != null')
+    expect(search).toContain('row.divineSpinalLevel != null')
+    expect(view).toContain('小世界 {{item.worldLevelText}}级')
+    expect(view).toContain('神脊 {{item.spinalLevelText}}阶')
   })
 
   it('does not expose backend error details in miniapp page state', () => {

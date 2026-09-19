@@ -38,10 +38,16 @@ function normalizeAlliance(row) {
 }
 
 function normalizeMember(row) {
+  const hasWorldLevel = row.universeLevel != null
+  const hasSpinalLevel = row.divineSpinalLevel != null
   return {
     ...row,
     powerText: formatPower(row.power),
     roleLevelText: formatNumber(row.roleLevel),
+    hasWorldLevel,
+    worldLevelText: hasWorldLevel ? formatNumber(row.universeLevel) : '',
+    hasSpinalLevel,
+    spinalLevelText: hasSpinalLevel ? formatNumber(row.divineSpinalLevel) : '',
   }
 }
 

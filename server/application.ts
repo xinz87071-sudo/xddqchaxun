@@ -64,6 +64,7 @@ import {
   queryLocalRankings,
 } from './localRankings.ts'
 import { TtlCache } from './ttlCache.ts'
+import { optionalLocalSearchNumber } from './localSearchValues.ts'
 import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
 import { loadAdminDailyUpdateEvidence } from './adminDailyUpdateEvidence.ts'
 import {
@@ -722,6 +723,9 @@ async function loadLocalSearch(
         weakHeal: localSearchText(row.weak_heal),
         strongSpirit: localSearchText(row.strong_spirit),
         weakSpirit: localSearchText(row.weak_spirit),
+        universeLevel: optionalLocalSearchNumber(row.universe_level),
+        universePuzzleLevel: optionalLocalSearchNumber(row.universe_puzzle_level),
+        divineSpinalLevel: optionalLocalSearchNumber(row.divine_spinal_level),
         attributesUpdatedAt: localSearchText(row.attrs_updated_at),
       }
     }),

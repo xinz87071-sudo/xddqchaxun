@@ -26,8 +26,9 @@ class MemberSearchTests(unittest.TestCase):
                 values (?, ?, ?, 1, 'u', ?, ?, '妖盟', ?, 100)''',
                 (player, day, day, server, player, power))
         self.conn.execute('''insert into member_latest_attributes
-            (player_id, region_id, union_id, damage_buff, updated_at)
-            values ('b', 1, 'u', '30000', '2026-09-01')''')
+            (player_id, region_id, union_id, damage_buff, universe_level,
+             universe_puzzle_level, divine_spinal_level, updated_at)
+            values ('b', 1, 'u', '30000', 18, 0, 7, '2026-09-01')''')
 
     def test_multi_servers_and_exact_decimal_power_before_paging(self):
         result = search_members(self.conn, '', {'servers': [311099, 311100],
@@ -55,6 +56,13 @@ class MemberSearchTests(unittest.TestCase):
         result = search_members(self.conn, '', {'conditions': [
             {'field': 'damage_buff', 'op': 'lt', 'value': '1'}]})
         self.assertEqual(result['total'], 0)
+
+    def test_returns_world_and_spinal_levels_from_latest_attributes(self):
+        result = search_members(self.conn, '', {})
+        row = next(row for row in result['rows'] if row['player_id'] == 'b')
+        self.assertEqual(row['universe_level'], 18)
+        self.assertEqual(row['universe_puzzle_level'], 0)
+        self.assertEqual(row['divine_spinal_level'], 7)
 
     def test_rejects_invalid_fields_and_ranges(self):
         for condition in [{'field': 'sql', 'op': 'gt', 'value': '0'},

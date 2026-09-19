@@ -74,6 +74,51 @@ describe('miniapp attribute ranking modes', () => {
     expect(requests[0].searchParams.get('direction')).toBe('desc')
     expect(page.data.rows[0]).toMatchObject({ firstLabel: '平均强疗', secondLabel: '平均弱疗', firstText: '0%', secondText: '12%', primaryMetric: '12%' })
     expect(page.data.showBonusSort).toBe(true)
+    expect(page.data.showPairedSort).toBe(true)
+  })
+
+  it('requests and renders scalar world and spinal levels for the member attribute board', async () => {
+    const { page, requests } = fixture(url => Promise.resolve({
+      limited: false,
+      board: 'leader_bonus',
+      attributeMode: url.searchParams.get('attribute'),
+      rows: [{
+        board: 'leader_bonus',
+        attributeMode: url.searchParams.get('attribute'),
+        attributeValue: url.searchParams.get('attribute') === 'spinal' ? 7 : 0,
+        playerName: '测试成员',
+        allianceName: '测试妖盟',
+      }],
+    }))
+    page.data.memberAccess = true
+    page.data.board = 'leader_bonus'
+
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'universe' } } })
+    expect(requests[0].searchParams.get('attribute')).toBe('universe')
+    expect(page.data.rows[0]).toMatchObject({
+      isScalar: true,
+      scalarLabel: '小世界',
+      scalarText: '0级',
+      primaryMetric: '0级',
+    })
+    expect(page.data.showBonusSort).toBe(true)
+    expect(page.data.showPairedSort).toBe(false)
+    expect(page.data.visibleAttributeModes.map((mode: { key: string }) => mode.key)).toEqual(RANKING_ATTRIBUTE_MODES.map(mode => mode.key))
+
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'spinal' } } })
+    expect(requests[1].searchParams.get('attribute')).toBe('spinal')
+    expect(page.data.rows[0]).toMatchObject({ scalarLabel: '神脊', scalarText: '7阶', primaryMetric: '7阶' })
+  })
+
+  it('keeps scalar modes out of the alliance average attribute board', async () => {
+    const { page } = fixture()
+    page.data.memberAccess = true
+    page.data.board = 'alliance_avg_bonus'
+    page.data.attributeMode = 'universe'
+    await page.load()
+    expect(page.data.attributeMode).toBe('damage')
+    expect(page.data.visibleAttributeModes.map((mode: { key: string }) => mode.key)).toEqual(['damage', 'heal', 'spirit'])
+    expect(page.data.showPairedSort).toBe(true)
   })
   it('ignores older responses after a rapid mode switch', async () => {
     const pending = new Map<string, (value: unknown) => void>()

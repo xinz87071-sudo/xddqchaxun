@@ -186,7 +186,7 @@ export function SearchPage() {
               {data.members.map((member) => (
                 <tr key={member.playerId}>
                   <td><Link to={`/guild/cross/${member.regionId}/${member.unionId}?member=${encodeURIComponent(member.playerId)}`}>{member.name}</Link></td>
-                  <td><span>{member.serverLabel}</span><small>{member.unionName}</small></td>
+                  <td><span>{member.serverLabel}</span><small>{member.unionName}</small>{(member.universeLevel != null || member.divineSpinalLevel != null) && <small>{member.universeLevel != null ? `小世界 ${formatNumber(member.universeLevel)}级` : ''}{member.universeLevel != null && member.divineSpinalLevel != null ? ' · ' : ''}{member.divineSpinalLevel != null ? `神脊 ${formatNumber(member.divineSpinalLevel)}阶` : ''}</small>}</td>
                   <td><PowerText value={member.power} /></td><td>{formatNumber(member.roleLevel)}</td>
                   <td title={`属性采集：${member.attributesUpdatedAt || '未知'}`}>{formatAttrPercent(member.damageBuff)}</td>
                   <td title={`属性采集：${member.attributesUpdatedAt || '未知'}`}>{formatAttrPercent(member.damageReduction)}</td>

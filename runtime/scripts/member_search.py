@@ -87,18 +87,27 @@ def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=
         select player_id, max(recorded_day) as day from member_daily_history group by player_id
       ), source as (
         select d.*, a.damage_buff as latest_buff, a.damage_reduction as latest_reduction,
-          a.strong_heal, a.weak_heal, a.strong_spirit, a.weak_spirit, a.updated_at as attrs_updated_at
+          a.strong_heal, a.weak_heal, a.strong_spirit, a.weak_spirit,
+          a.universe_level as latest_universe_level,
+          a.universe_puzzle_level as latest_universe_puzzle_level,
+          a.divine_spinal_level as latest_divine_spinal_level,
+          a.updated_at as attrs_updated_at
         from latest_days l join member_daily_history d on d.player_id=l.player_id and d.recorded_day=l.day
         left join member_latest_attributes a on a.player_id=d.player_id
       ), members as (
         select region_id, union_id, player_id, server_id, player_name, union_name, fight_power, realm_id,
           position, rate, recorded_at, coalesce(nullif(latest_buff, ''), damage_buff) as damage_buff,
           coalesce(nullif(latest_reduction, ''), damage_reduction) as damage_reduction,
-          strong_heal, weak_heal, strong_spirit, weak_spirit, attrs_updated_at from source
+          strong_heal, weak_heal, strong_spirit, weak_spirit,
+          coalesce(latest_universe_level, universe_level) as universe_level,
+          coalesce(latest_universe_puzzle_level, universe_puzzle_level) as universe_puzzle_level,
+          coalesce(latest_divine_spinal_level, divine_spinal_level) as divine_spinal_level,
+          attrs_updated_at from source
         union all
         select h.region_id, h.union_id, h.player_id, h.server_id, h.player_name, h.union_name,
           h.fight_power, h.realm_id, h.position, h.rate, h.recorded_at,
           h.damage_buff, h.damage_reduction, h.strong_heal, h.weak_heal, h.strong_spirit, h.weak_spirit,
+          h.universe_level, h.universe_puzzle_level, h.divine_spinal_level,
           h.recorded_at as attrs_updated_at
         from latest_legacy h where h.latest_rank=1
       ) '''

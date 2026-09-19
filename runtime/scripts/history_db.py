@@ -2162,6 +2162,9 @@ def search_latest_local_data(
                     'weak_heal': row['weak_heal'] or '',
                     'strong_spirit': row['strong_spirit'] or '',
                     'weak_spirit': row['weak_spirit'] or '',
+                    'universe_level': row['universe_level'],
+                    'universe_puzzle_level': row['universe_puzzle_level'],
+                    'divine_spinal_level': row['divine_spinal_level'],
                     'attrs_updated_at': row['attrs_updated_at'] or '',
                 }
                 for row in rows

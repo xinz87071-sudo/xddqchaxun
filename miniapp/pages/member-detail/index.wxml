@@ -18,6 +18,10 @@
         <view wx:if="{{member.hasRate}}" class="member-hero__rate">{{member.rateText}}</view>
       </view>
       <view class="member-power"><view><text>当前战力</text><strong>{{member.powerText}}</strong></view><view class="member-power__level"><text>LV {{member.levelText}}</text><strong>{{member.realmText}}</strong></view></view>
+      <view wx:if="{{member.hasWorldLevel || member.hasSpinalLevel}}" class="member-world-levels">
+        <text wx:if="{{member.hasWorldLevel}}">小世界：{{member.worldLevelText}}级</text>
+        <text wx:if="{{member.hasSpinalLevel}}">神脊：{{member.spinalLevelText}}阶</text>
+      </view>
     </view>
     <view class="detail-section"><view class="detail-section__title">六维属性</view><view class="member-attribute-grid"><view wx:for="{{member.attributes}}" wx:key="label" class="surface member-attribute member-attribute--{{item.tone}}"><text>{{item.label}}</text><strong>{{item.value}}</strong></view></view></view>
     <view class="detail-section member-history-section">

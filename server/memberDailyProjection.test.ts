@@ -207,6 +207,77 @@ describe('applyMemberDailyProjection', () => {
     verify.close()
   })
 
+  test('projects world and spinal levels from the source-day attribute evidence, including explicit zero', () => {
+    const { db, dbPath } = createDatabase()
+    insertDaily(db, 'from-latest-levels', '2026-08-14', '10')
+    insertDaily(db, 'from-latest-levels', '2026-08-15', '20')
+    insertDaily(db, 'from-history-levels', '2026-08-14', '30')
+    insertDaily(db, 'from-history-levels', '2026-08-15', '40')
+    db.exec(`
+      alter table member_daily_history add column universe_level integer;
+      alter table member_daily_history add column universe_puzzle_level integer;
+      alter table member_daily_history add column divine_spinal_level integer;
+      alter table member_latest_attributes add column universe_level integer;
+      alter table member_latest_attributes add column universe_puzzle_level integer;
+      alter table member_latest_attributes add column divine_spinal_level integer;
+      alter table member_attr_history add column universe_level integer;
+      alter table member_attr_history add column universe_puzzle_level integer;
+      alter table member_attr_history add column divine_spinal_level integer;
+    `)
+    db.prepare(`
+      insert into member_latest_attributes (
+        player_id, server_id, region_id, union_id, player_name, union_name,
+        damage_buff, damage_reduction, strong_heal, weak_heal,
+        strong_spirit, weak_spirit, updated_at, last_error
+      ) values ('from-latest-levels',40801,408,'3111907704','甲','无极',
+        '1','2','3','4','5','6','2026-08-15 23:00:00','')
+    `).run()
+    db.prepare(`
+      update member_latest_attributes
+      set damage_buff='1', damage_reduction='2', strong_heal='3', weak_heal='4',
+          strong_spirit='5', weak_spirit='6', universe_level=18,
+          universe_puzzle_level=0, divine_spinal_level=7, updated_at='2026-08-15 23:00:00', last_error=''
+      where player_id='from-latest-levels'
+    `).run()
+    db.prepare(`
+      insert into member_latest_attributes (
+        player_id, server_id, region_id, union_id, player_name, union_name,
+        damage_buff, damage_reduction, strong_heal, weak_heal, strong_spirit,
+        weak_spirit, universe_level, universe_puzzle_level, divine_spinal_level,
+        updated_at, last_error
+      ) values ('from-history-levels',40801,408,'3111907704','乙','无极',
+        '90','90','90','90','90','90',99,99,99,'2026-08-15 23:00:00','')
+    `).run()
+    db.prepare(`
+      insert into member_attr_history (
+        region_id, union_id, player_id, server_id, player_name, union_name,
+        fight_power, realm_id, position, rate, damage_buff, damage_reduction,
+        strong_heal, weak_heal, strong_spirit, weak_spirit, universe_level,
+        universe_puzzle_level, divine_spinal_level, ok, error, recorded_at, source_path
+      ) values (408,'3111907704','from-history-levels',40801,'乙','无极','40',9,'2','6',
+        '11','12','13','14','15','16',19,0,8,1,'','2026-08-15 22:00:00','fixture')
+    `).run()
+    db.close()
+
+    const report = applyMemberDailyProjection(options(dbPath))
+
+    expect(report.attributesRestored).toBe(2)
+    const verify = new DatabaseSync(dbPath, { readOnly: true })
+    expect(verify.prepare(`
+      select universe_level, universe_puzzle_level, divine_spinal_level
+      from member_latest_attributes where player_id='from-latest-levels'
+    `).get()).toEqual({ universe_level: 18, universe_puzzle_level: 0, divine_spinal_level: 7 })
+    expect(verify.prepare(`
+      select universe_level, universe_puzzle_level, divine_spinal_level
+      from member_latest_attributes where player_id='from-history-levels'
+    `).get()).toEqual({ universe_level: 19, universe_puzzle_level: 0, divine_spinal_level: 8 })
+    expect(verify.prepare(`
+      select universe_level, universe_puzzle_level, divine_spinal_level
+      from member_daily_history where player_id='from-history-levels' and recorded_day='2026-08-16'
+    `).get()).toEqual({ universe_level: 19, universe_puzzle_level: 0, divine_spinal_level: 8 })
+    verify.close()
+  })
+
   test('prefers successful source-day history and does not reactivate departed members', () => {
     const { db, dbPath } = createDatabase()
     insertDaily(db, 'departed', '2026-08-14', '100')

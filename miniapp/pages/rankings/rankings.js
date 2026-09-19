@@ -16,10 +16,15 @@ const SORTS = [
   { key: 'buff', label: '平均增' },
   { key: 'reduction', label: '平均减' },
 ]
+const PAIRED_ATTRIBUTE_MODES = [
+  { key: 'damage', kind: 'paired', label: '增减', first: '增伤', second: '减伤', sum: '增减合计', unit: '%' },
+  { key: 'heal', kind: 'paired', label: '强弱疗', first: '强疗', second: '弱疗', sum: '强弱疗合计', unit: '%' },
+  { key: 'spirit', kind: 'paired', label: '强弱灵', first: '强灵', second: '弱灵', sum: '强弱灵合计', unit: '%' },
+]
 const ATTRIBUTE_MODES = [
-  { key: 'damage', label: '增减', first: '增伤', second: '减伤', sum: '增减合计' },
-  { key: 'heal', label: '强弱疗', first: '强疗', second: '弱疗', sum: '强弱疗合计' },
-  { key: 'spirit', label: '强弱灵', first: '强灵', second: '弱灵', sum: '强弱灵合计' },
+  ...PAIRED_ATTRIBUTE_MODES,
+  { key: 'universe', kind: 'scalar', label: '小世界', unit: '级' },
+  { key: 'spinal', kind: 'scalar', label: '神脊', unit: '阶' },
 ]
 const TRIMS = [0, 1, 2, 5]
 const REALMS = [
@@ -64,23 +69,32 @@ function primaryAttributeValue(first, second, sum, sort) {
   return sum
 }
 
+function attributeModesForBoard(board) {
+  return board === 'leader_bonus' ? ATTRIBUTE_MODES : PAIRED_ATTRIBUTE_MODES
+}
+
 function normalizeRow(row, index, sort = 'sum') {
   const tag = row.allianceTag || null
   const isMemberBoard = row.board === 'leader_power' || row.board === 'leader_bonus'
   const labels = ATTRIBUTE_MODES.find(mode => mode.key === row.attributeMode) || ATTRIBUTE_MODES[0]
+  const isScalar = isMemberBoard && labels.kind === 'scalar'
   const first = row.attributeFirst ?? (isMemberBoard ? row.damageBuff : row.avgDamageBuff)
   const second = row.attributeSecond ?? (isMemberBoard ? row.damageReduction : row.avgDamageReduction)
   const sum = row.attributeSum ?? (isMemberBoard ? row.bonusSum : row.avgBonusSum)
+  const scalarText = row.attributeValue == null ? '—' : `${formatNumber(row.attributeValue)}${labels.unit || ''}`
   return {
     ...row,
     rowKey: `${row.board || 'ranking'}-${row.regionId}-${row.unionId}-${row.playerId || index}`,
     rankLabel: index + 1,
     rankClass: index < 3 ? 'ranking-row__rank--top' : '',
     isMemberBoard,
-    firstLabel: `${isMemberBoard ? '' : '平均'}${labels.first}`,
-    secondLabel: `${isMemberBoard ? '' : '平均'}${labels.second}`,
-    firstText: formatAttrPercent(first),
-    secondText: formatAttrPercent(second),
+    isScalar,
+    scalarLabel: isScalar ? labels.label : '',
+    scalarText,
+    firstLabel: isScalar ? '' : `${isMemberBoard ? '' : '平均'}${labels.first}`,
+    secondLabel: isScalar ? '' : `${isMemberBoard ? '' : '平均'}${labels.second}`,
+    firstText: isScalar ? '—' : formatAttrPercent(first),
+    secondText: isScalar ? '—' : formatAttrPercent(second),
     nameClass: isMemberBoard ? 'ranking-row__name--member' : 'ranking-row__name--guild',
     displayName: isMemberBoard ? row.playerName : row.allianceName,
     subline: isMemberBoard
@@ -100,8 +114,11 @@ function normalizeRow(row, index, sort = 'sum') {
     bonusSumText: formatAttrPercent(row.bonusSum),
     showAvgBonus: row.board === 'alliance_avg_bonus',
     showAvgLevel: row.board === 'alliance_avg_level',
-    showLeaderBonus: row.board === 'leader_bonus',
-    primaryMetric: row.board === 'alliance_power' || row.board === 'leader_power'
+    showLeaderBonus: row.board === 'leader_bonus' && !isScalar,
+    showLeaderScalar: row.board === 'leader_bonus' && isScalar,
+    primaryMetric: isScalar
+      ? scalarText
+      : row.board === 'alliance_power' || row.board === 'leader_power'
       ? formatPower(row.totalPower || row.power)
       : row.board === 'alliance_avg_bonus'
         ? formatAttrPercent(primaryAttributeValue(first, second, sum, sort))
@@ -157,6 +174,8 @@ Page({
     direction: 'desc',
     attributeMode: 'damage',
     attributeModes: ATTRIBUTE_MODES,
+    visibleAttributeModes: PAIRED_ATTRIBUTE_MODES,
+    showPairedSort: false,
     trim: 0,
     trims: TRIMS,
     theme: 'light',
@@ -172,7 +191,12 @@ Page({
   },
 
   async load() {
-    const { board, selectedAlliances, selectedRealm, sort, trim, attributeMode } = this.data
+    const { board, selectedAlliances, selectedRealm, sort, trim } = this.data
+    const requestedAttributeMode = this.data.attributeMode
+    const allowedAttributeModes = attributeModesForBoard(board)
+    const attributeMode = allowedAttributeModes.some(item => item.key === requestedAttributeMode)
+      ? requestedAttributeMode
+      : 'damage'
     const direction = 'desc'
     const version = this.loadVersion = (this.loadVersion || 0) + 1
     this.setData({ loading: true, error: '', direction: 'desc' })
@@ -187,7 +211,8 @@ Page({
       const labels = ATTRIBUTE_MODES.find(mode => mode.key === attributeMode) || ATTRIBUTE_MODES[0]
       const average = board === 'alliance_avg_bonus'
       const resolvedSort = SORTS.some(item => item.key === result.sort) ? result.sort : sort
-      const sortLabels = [labels.sum, `${average ? '平均' : ''}${labels.first}`, `${average ? '平均' : ''}${labels.second}`]
+      const pairedLabels = labels.kind === 'paired' ? labels : PAIRED_ATTRIBUTE_MODES[0]
+      const sortLabels = [pairedLabels.sum, `${average ? '平均' : ''}${pairedLabels.first}`, `${average ? '平均' : ''}${pairedLabels.second}`]
       const tags = Array.isArray(result.allianceTags) ? result.allianceTags : []
       const selectedTags = result.limited === true ? ['all'] : normalizeAlliances(result.selectedAllianceTags || (result.selectedAllianceTag ? [result.selectedAllianceTag] : selectedAlliances))
       const selectedTag = selectedTags[0]
@@ -207,9 +232,10 @@ Page({
           : tags.find((tag) => tag.key === selectedTag)?.name || '全部'
       this.setData({
         loading: false,
+        attributeMode,
         direction: 'desc',
         sort: resolvedSort,
-        rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || 'damage' }, index, resolvedSort)),
+        rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || attributeMode }, index, resolvedSort)),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
         allianceTags: tags.map((tag, index) => ({
@@ -239,7 +265,9 @@ Page({
         allRealmClass: filterOptionClass(selectedRealmKey === 'all', false),
         showRealmFilter: hasMemberAccess && (board === 'leader_power' || board === 'leader_bonus'),
         showBonusSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus'),
+        showPairedSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus') && labels.kind !== 'scalar',
         attributeModes: ATTRIBUTE_MODES.map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
+        visibleAttributeModes: allowedAttributeModes.map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
         showTrimControls: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'alliance_avg_level'),
         sorts: SORTS.map((item, index) => ({
           ...item,
@@ -266,7 +294,7 @@ Page({
 
   selectAttributeMode(event) {
     const mode = event.currentTarget.dataset.mode
-    if (!this.data.memberAccess || !ATTRIBUTE_MODES.some(item => item.key === mode)) return
+    if (!this.data.memberAccess || !attributeModesForBoard(this.data.board).some(item => item.key === mode)) return
     this.setData({ attributeMode: mode, sort: 'sum', direction: 'desc', rows: [] })
     return this.load()
   },
@@ -274,7 +302,10 @@ Page({
   selectBoard(event) {
     const board = event.currentTarget.dataset.board || 'alliance_power'
     if (!this.data.memberAccess && board !== 'alliance_power') return
-    this.setData({ board, boardLabel: boardLabel(board), selectedRealm: 'all', selectedRealmLabel: '全部', allianceFilterOpen: false, realmFilterOpen: false }, () => this.load())
+    const attributeMode = attributeModesForBoard(board).some(item => item.key === this.data.attributeMode)
+      ? this.data.attributeMode
+      : 'damage'
+    this.setData({ board, attributeMode, boardLabel: boardLabel(board), selectedRealm: 'all', selectedRealmLabel: '全部', allianceFilterOpen: false, realmFilterOpen: false }, () => this.load())
   },
 
   openLogin() {

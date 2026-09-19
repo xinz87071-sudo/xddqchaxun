@@ -503,6 +503,9 @@ export interface LocalSearchMember {
   weakHeal: string
   strongSpirit: string
   weakSpirit: string
+  universeLevel: number | null
+  universePuzzleLevel: number | null
+  divineSpinalLevel: number | null
   attributesUpdatedAt: string
 }
 

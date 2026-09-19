@@ -47,10 +47,10 @@
     <view wx:if="{{showBonusSort}}" class="ranking-control-row">
       <text class="ranking-control-label">属性</text>
       <view class="ranking-option-group ranking-attribute-modes">
-        <button wx:for="{{attributeModes}}" wx:key="key" data-mode="{{item.key}}" class="{{item.optionClass}}" bindtap="selectAttributeMode">{{item.label}}</button>
+        <button wx:for="{{visibleAttributeModes}}" wx:key="key" data-mode="{{item.key}}" class="{{item.optionClass}}" bindtap="selectAttributeMode">{{item.label}}</button>
       </view>
     </view>
-    <view wx:if="{{showBonusSort}}" class="ranking-control-row">
+    <view wx:if="{{showPairedSort}}" class="ranking-control-row">
       <text class="ranking-control-label">排序依据</text>
       <view class="ranking-option-group">
         <button wx:for="{{sorts}}" wx:key="key" data-sort="{{item.key}}" class="{{item.optionClass}}" bindtap="selectSort">{{item.label}}</button>
@@ -86,6 +86,10 @@
         <view wx:elif="{{item.showAvgLevel}}" class="ranking-row__value ranking-level">
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
           <text>最高 Lv.{{item.maxLevelText}}</text>
+        </view>
+        <view wx:elif="{{item.showLeaderScalar}}" class="ranking-row__value ranking-level">
+          <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
+          <text>{{item.scalarLabel}}</text>
         </view>
         <view wx:elif="{{item.showLeaderBonus}}" class="ranking-row__value ranking-metrics">
           <text class="metric-buff">{{item.firstLabel}} {{item.firstText}}</text>
