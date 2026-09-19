@@ -64,6 +64,17 @@ import {
   queryLocalRankings,
 } from './localRankings.ts'
 import { TtlCache } from './ttlCache.ts'
+import {
+  refreshCurrentRegionCatalog,
+  regionMemberEvidenceVersion,
+} from './regionMergeCatalog.ts'
+import {
+  buildCurrentRegistrationRegions,
+  currentRegionNameBySource,
+  currentRegionRows,
+  currentSourceRegionRows,
+  registrationAlliancesForCurrent,
+} from './regionMergeProjection.ts'
 import { optionalLocalSearchNumber } from './localSearchValues.ts'
 import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
 import { loadAdminDailyUpdateEvidence } from './adminDailyUpdateEvidence.ts'
@@ -133,7 +144,6 @@ import { buildExportGuilds, buildHistoryUnionBundle } from '../src/localData/exp
 import type { ExportScope } from '../src/localData/exportScope.ts'
 import {
   buildMountainCatalog,
-  buildMountainBounds,
   buildOwnedCrossRegions,
   mergeOwnedCrossAllianceTags,
 } from '../src/localData/ownedCrossRegions.ts'
@@ -153,6 +163,7 @@ import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
+  CurrentRegionCatalog,
   ReferenceUnionIndex,
   LocalCrossTopOutput,
   LocalCrossSnapshot,
@@ -185,6 +196,8 @@ const LOCAL_PRIVATE_WORKBOOK_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'private_acc
 const LOCAL_PRIVATE_WORKBOOK_FILE = process.env.XDDQ_PRIVATE_WORKBOOK_FILE
   || path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.private.xlsx')
 const LOCAL_HISTORY_DB = process.env.XDDQ_HISTORY_DB || path.join(RUNTIME_ROOT, 'data', 'xddq_history.sqlite3')
+const LOCAL_REGION_MERGE_STATE_FILE = process.env.XDDQ_REGION_MERGE_STATE_FILE
+  || path.join(RUNTIME_ROOT, 'data', 'region_merge_inference.json')
 const LOCAL_SITE_AUTH_DB = process.env.WENDINGTAI_AUTH_DB || path.join(RUNTIME_ROOT, 'data', 'site_auth.sqlite3')
 const LOCAL_SITE_ADMIN_SEED = process.env.WENDINGTAI_ADMIN_SEED
   || path.join(LOCAL_SECRETS_ROOT, 'site_admin.local.json')
@@ -255,6 +268,7 @@ const registrationDiscoveryRate = new Map<string, number[]>()
 let privateWorkbookSyncQueue = Promise.resolve()
 const jsonFileCache = new Map<string, { version: string; value: unknown }>()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
+const currentRegionCatalogCache = new TtlCache<CurrentRegionCatalog>(60_000)
 
 function isDailyCollectionServiceActive(): boolean {
   if (process.platform === 'win32') return false
@@ -493,7 +507,7 @@ async function loadLocalStatusBase() {
     const [guildData, snapshots, regions, accounts, crossTop] = await Promise.all([
       loadLocalGuildData(),
       loadCrossSnapshots(),
-      loadRegions(),
+      loadSourceRegions(),
       loadStoredAccounts(),
       loadCrossTop(),
     ])
@@ -639,7 +653,7 @@ async function loadLocalSearch(
     if (!effectiveFilters.servers.length) effectiveFilters.servers = [1]
     memberQuery = ''
   }
-  const [rawResult, regions] = await Promise.all([
+  const [rawResult, currentCatalog] = await Promise.all([
     runPythonJson([
       LOCAL_HISTORY_DB_SCRIPT,
       '--db-path',
@@ -662,9 +676,9 @@ async function loadLocalSearch(
       regions?: Array<Record<string, unknown>>
       member_total?: number
     }>,
-    loadRegions(),
+    loadCurrentRegionCatalog(),
   ])
-  const regionById = new Map(regions.map((region) => [region.id, region]))
+  const regionNames = currentRegionNameBySource(currentCatalog)
   const capturedRegionIds = new Set((rawResult.region_ids || [])
     .map(localSearchNumber)
     .filter((id): id is number => id != null))
@@ -672,8 +686,7 @@ async function loadLocalSearch(
     .map((row) => [localSearchNumber(row.region_id), localSearchText(row.recorded_at)] as const)
     .filter((entry): entry is [number, string] => entry[0] != null))
   const regionName = (regionId: number) => {
-    const region = regionById.get(regionId)
-    return region?.display_name || region?.name || `跨服#${regionId}`
+    return regionNames.get(regionId) || `跨服#${regionId}`
   }
 
   return {
@@ -729,15 +742,23 @@ async function loadLocalSearch(
         attributesUpdatedAt: localSearchText(row.attrs_updated_at),
       }
     }),
-    regions: (scope === 'all' || scope === 'regions' ? regions : [])
-      .filter((region) => capturedRegionIds.has(region.id) && regionMatchesLocalSearch(region, query))
+    regions: (scope === 'all' || scope === 'regions' ? currentRegionRows(currentCatalog) : [])
+      .filter((region) => {
+        const current = currentCatalog.regions.find((entry) => entry.id === region.id)
+        if (!current || !current.sourceRegionIds.some((id) => capturedRegionIds.has(id))) return false
+        return regionMatchesLocalSearch(region, query)
+          || current.sourceRegionIds.some((id) => String(id).includes(query))
+      })
       .map((region) => ({
         id: region.id,
         name: region.name,
         displayName: region.display_name || region.name,
         bid: region.bid ?? region.min_sid ?? null,
         eid: region.eid ?? region.max_sid ?? null,
-        recordedAt: latestAtByRegion.get(region.id) || '',
+        recordedAt: (currentCatalog.regions.find((entry) => entry.id === region.id)?.sourceRegionIds || [])
+          .map((sourceRegionId) => latestAtByRegion.get(sourceRegionId) || '')
+          .sort()
+          .at(-1) || '',
       })),
   }
 }
@@ -754,9 +775,12 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
 }
 
 async function loadOwnedCrossRegions() {
-  const snapshots = await loadCrossSnapshots()
+  const [snapshots, catalog] = await Promise.all([
+    loadCrossSnapshots(),
+    loadCurrentRegionCatalog(),
+  ])
   const regions = buildOwnedCrossRegions(
-    await loadRegions(),
+    catalog.regions,
     snapshots.map((snapshot) => ({
       regionId: snapshot.regionId ?? 0,
       output: snapshot.output,
@@ -930,7 +954,8 @@ function parseExportScope(value: string): ExportScope {
   throw new Error('导出范围无效')
 }
 
-async function loadRegions() {
+/** Raw/source region definitions used by collection, history and identity paths. */
+async function loadSourceRegions() {
   const [stored, reference] = await Promise.all([
     readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
@@ -938,20 +963,38 @@ async function loadRegions() {
   return mergeFullUnionRegions(reference, stored)
 }
 
+/** Current user-facing grouping; source IDs remain authoritative for stored data. */
+async function loadCurrentRegionCatalog(): Promise<CurrentRegionCatalog> {
+  const version = [
+    regionMemberEvidenceVersion(LOCAL_HISTORY_DB),
+    await fileVersion(LOCAL_REGIONS_FILE),
+    await fileVersion(LOCAL_REFERENCE_INDEX_FILE),
+    await fileVersion(LOCAL_REGION_MERGE_STATE_FILE),
+  ].join('|')
+  return currentRegionCatalogCache.getOrLoad('current-regions', version, async () => (
+    refreshCurrentRegionCatalog({
+      sourceRegions: await loadSourceRegions(),
+      dbPath: LOCAL_HISTORY_DB,
+      statePath: LOCAL_REGION_MERGE_STATE_FILE,
+      observedAt: new Date().toISOString(),
+    })
+  ))
+}
+
 async function loadPlayerServerCatalog() {
   const [stored, regions] = await Promise.all([
     readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
-    loadRegions(),
+    loadSourceRegions(),
   ])
   return buildPlayerServerCatalog(stored, regions)
 }
 
 async function loadMountainCatalog() {
-  const [regions, reference] = await Promise.all([
-    loadRegions(),
+  const [catalog, reference] = await Promise.all([
+    loadCurrentRegionCatalog(),
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
   ])
-  return buildMountainCatalog(regions, reference)
+  return buildMountainCatalog(currentRegionRows(catalog), reference)
 }
 
 interface RegistrationUnionSource {
@@ -1006,13 +1049,18 @@ interface RegistrationAlliance extends SiteAllianceIdentity {
 }
 
 async function loadRegistrationAlliances(includeExcluded = false): Promise<RegistrationAlliance[]> {
-  const [reference, discovered, full, regions] = await Promise.all([
+  const [reference, discovered, full, regions, currentCatalog] = await Promise.all([
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
     readJson<{ results?: FullUnionResultRow[] }>(LOCAL_FULL_UNION_FILE, {}),
-    loadRegions(),
+    loadSourceRegions(),
+    loadCurrentRegionCatalog(),
   ])
-  const orderByRegion = new Map(regions.map((region) => [region.id, region.sort_order ?? region.id]))
+  const orderByRegion = new Map([...currentCatalog.currentBySourceId].map(([sourceRegionId, region]) => [
+    sourceRegionId,
+    region.sortOrder,
+  ]))
+  const currentNames = currentRegionNameBySource(currentCatalog)
   const latestByUnion = new Map(
     (full.results || [])
       .filter((row) => row.status === 'success')
@@ -1041,7 +1089,8 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
       allianceId: cleanNumber(row.alliance_id) ?? 0,
       allianceName: cleanText(row.alliance_name),
       regionId,
-      regionName: resolvedTarget?.region.display_name
+      regionName: currentNames.get(regionId)
+        || resolvedTarget?.region.display_name
         || resolvedTarget?.region.name
         || cleanText(row.region_label),
       unionId,
@@ -1056,25 +1105,16 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
 }
 
 async function loadRegistrationRegions(query = '') {
-  const [regions, alliances] = await Promise.all([loadRegions(), loadRegistrationAlliances()])
-  const countByRegion = new Map<number, number>()
-  for (const alliance of alliances) {
-    countByRegion.set(alliance.regionId, (countByRegion.get(alliance.regionId) || 0) + 1)
-  }
+  const [catalog, alliances] = await Promise.all([loadCurrentRegionCatalog(), loadRegistrationAlliances()])
   const normalized = query.toLocaleLowerCase()
-  return regions
-    .filter((region) => countByRegion.has(region.id))
+  return buildCurrentRegistrationRegions(catalog, alliances)
     .filter((region) => {
       if (!normalized) return true
-      return `${region.id} ${region.name} ${region.display_name}`.toLocaleLowerCase().includes(normalized)
+      const current = catalog.regions.find((entry) => entry.id === region.id)
+      return `${region.id} ${current?.sourceRegionIds.join(' ') || ''} ${region.name}`
+        .toLocaleLowerCase()
+        .includes(normalized)
     })
-    .map((region) => ({
-      id: region.id,
-      name: region.display_name || region.name,
-      allianceCount: countByRegion.get(region.id) || 0,
-      sortOrder: region.sort_order,
-    }))
-    .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id) || a.id - b.id)
 }
 
 async function findRegistrationAlliance(regionId: number, unionId: string) {
@@ -1238,7 +1278,7 @@ async function readPrivateAccountRows(): Promise<Record<string, string>[]> {
 }
 
 async function sortPrivateAccountRows(rows: Record<string, string>[]): Promise<Record<string, string>[]> {
-  const regions = await loadRegions()
+  const regions = await loadSourceRegions()
   const orderByRegion = new Map(regions.map((region) => [
     Number(region.id),
     Number(region.sort_order ?? region.id),
@@ -1823,8 +1863,8 @@ async function saveJiuyouCredential(input: {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const regions = await loadRegions()
-    const inferred = findRegistrationServerForEntityId(regions, playerIdText)
+  const regions = await loadSourceRegions()
+  const inferred = findRegistrationServerForEntityId(regions, playerIdText)
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
@@ -1880,7 +1920,7 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const regions = await loadRegions()
+  const regions = await loadSourceRegions()
   const inferred = findRegistrationServerForEntityId(regions, playerIdText)
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
@@ -2601,7 +2641,7 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
       body: { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' },
     }
   }
-  const region = (await loadRegions()).find((row) => row.id === regionId)
+  const region = (await loadSourceRegions()).find((row) => row.id === regionId)
   if (!region) {
     return {
       statusCode: 404,
@@ -2935,12 +2975,12 @@ function localDataMiddleware(): HttpMiddleware {
             const selectedAllianceTags = normalizeRankingAlliances(access.premium ? url.searchParams.getAll('alliance') : ['all'])
             const selectedAllianceTag = selectedAllianceTags.length === 1 ? selectedAllianceTags[0] : 'all'
             const limit = access.limit
-            const regions = await loadRegions()
-            const mountainBounds = buildMountainBounds(regions)
-            const regionNames = new Map(regions.map((region) => [
-              region.id,
-              region.display_name || region.name || `跨服 ${region.id}`,
-            ]))
+            const currentCatalog = await loadCurrentRegionCatalog()
+            const regionNames = currentRegionNameBySource(currentCatalog)
+            const mountainBounds = new Map([...currentCatalog.currentBySourceId].map(([
+              sourceRegionId,
+              region,
+            ]) => [sourceRegionId, { minSid: region.minSid, maxSid: region.maxSid }]))
             const allianceTags = siteAuth.allianceTagMap()
             const excludedUnionIds = siteAuth.excludedAllianceIds()
             const tagCatalog = new Map<string, {
@@ -3113,7 +3153,7 @@ function localDataMiddleware(): HttpMiddleware {
             }
             const [store, regions, snapshots] = await Promise.all([
               loadJiuyouCaptureStore(),
-              loadRegions(),
+              loadSourceRegions(),
               loadCrossSnapshots(),
             ])
             const guildPathResolver = createJiuyouGuildPathResolver(
@@ -3504,7 +3544,7 @@ function localDataMiddleware(): HttpMiddleware {
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.crossMemberExport)) return
             const scope = parseExportScope(cleanText(url.searchParams.get('scope')))
-            const regions = await loadRegions()
+            const regions = await loadSourceRegions()
             let exportRegionIds: number[]
             try {
               exportRegionIds = resolveExportRegionIds(scope, regionId, regions)
@@ -3648,7 +3688,7 @@ function localDataMiddleware(): HttpMiddleware {
             const unionId = decodeURIComponent(ownedCrossGuildMatch[2])
             const [rawData, regions] = await Promise.all([
               loadOwnedCrossGuild(regionId, unionId),
-              loadRegions(),
+              loadSourceRegions(),
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const data = protectGuildMemberIds(rawData)
@@ -3829,7 +3869,7 @@ function localDataMiddleware(): HttpMiddleware {
 
           if (req.method === 'GET' && pathname === '/local-admin/cross/coverage') {
             const [regions, snapshots, accounts] = await Promise.all([
-              loadRegions(),
+              loadSourceRegions(),
               loadCrossSnapshots(),
               loadStoredAccounts(),
             ])
@@ -3904,7 +3944,7 @@ function localDataMiddleware(): HttpMiddleware {
               const [privateRows, runtimeAccounts, regions, captureStore, localExportUsage] = await Promise.all([
                 readPrivateAccountRows(),
                 loadStoredAccounts(),
-                loadRegions(),
+                loadSourceRegions(),
                 loadJiuyouCaptureStore(),
                 loadJiuyouLocalExportUsage(),
               ])
@@ -4299,7 +4339,7 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross-regions/options') {
-            const rows = buildAdminCrossRegionOptions(await loadRegions())
+            const rows = buildAdminCrossRegionOptions(await loadSourceRegions())
             return sendJson(res, 200, { rows })
           }
 
@@ -4320,7 +4360,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' })
             }
             if (cleanText(input.source) === 'catalog') {
-              const region = (await loadRegions()).find((row) => row.id === regionId)
+              const region = (await loadSourceRegions()).find((row) => row.id === regionId)
               if (!region) {
                 return sendJson(res, 404, { ok: false, error: 'region_not_found', message: '未找到对应跨服' })
               }
@@ -4948,8 +4988,11 @@ function apiMiddleware(): HttpMiddleware {
           if (registrationAllianceMatch && req.method === 'GET') {
             const regionId = Number(registrationAllianceMatch[1])
             const query = cleanText(requestUrl.searchParams.get('q')).toLocaleLowerCase()
-            const rows = (await loadRegistrationAlliances())
-              .filter((row) => row.regionId === regionId)
+            const [catalog, alliances] = await Promise.all([
+              loadCurrentRegionCatalog(),
+              loadRegistrationAlliances(),
+            ])
+            const rows = registrationAlliancesForCurrent(catalog, regionId, alliances)
               .filter((row) => !query || `${row.allianceName} ${row.unionId}`.toLocaleLowerCase().includes(query))
             return sendJson(res, 200, {
               rows: rows.map(({ totalPower: _totalPower, memberCount: _memberCount, ...row }) => row),
@@ -5173,7 +5216,7 @@ function apiMiddleware(): HttpMiddleware {
             const tagMap = siteAuth.allianceTagMap()
             const [alliances, regions, mountains] = await Promise.all([
               loadRegistrationAlliances(),
-              loadRegions(),
+              loadCurrentRegionCatalog().then(currentSourceRegionRows),
               loadMountainCatalog(),
             ])
             const filter = normalizeAllianceTagFilter({
@@ -5209,7 +5252,7 @@ function apiMiddleware(): HttpMiddleware {
               : ''
             const [alliances, regions, mountains] = await Promise.all([
               loadRegistrationAlliances(),
-              loadRegions(),
+              loadCurrentRegionCatalog().then(currentSourceRegionRows),
               loadMountainCatalog(),
             ])
             const targets = resolveAllianceTagBatchTargets(
