@@ -448,7 +448,7 @@ function canvasDrawDistribution(selector, members, compareMembers, primaryGuildN
       const x = left + (point.x - xDomain[0]) / xSpread * width
       const y = top + height - (point.y - yDomain[0]) / ySpread * height
       context.beginPath()
-      context.arc(x, y, 3.8, 0, Math.PI * 2)
+      context.arc(x, y, 3, 0, Math.PI * 2)
       context.fillStyle = fill
       context.fill()
       context.strokeStyle = stroke

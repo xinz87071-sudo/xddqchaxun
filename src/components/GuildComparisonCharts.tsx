@@ -8,7 +8,6 @@ import {
   Tooltip,
   XAxis,
   YAxis,
-  ZAxis,
 } from 'recharts'
 import type { Member } from '../api/types'
 import { formatNumber, formatPower, rateLabel } from '../utils/format'
@@ -44,6 +43,37 @@ const PRIMARY_COLOR = '#43b992'
 const COMPARISON_COLOR = '#e1a11a'
 const PRIMARY_BORDER = '#176a56'
 const COMPARISON_BORDER = '#8a5a00'
+
+interface CompactScatterPointProps {
+  cx?: number
+  cy?: number
+  fill?: string
+  stroke?: string
+  strokeWidth?: number | string
+  isActive?: boolean
+}
+
+function CompactScatterPoint({
+  cx,
+  cy,
+  fill,
+  stroke,
+  strokeWidth,
+  isActive = false,
+}: CompactScatterPointProps) {
+  if (cx == null || cy == null) return null
+  const radius = isActive ? 4 : 3
+  return (
+    <circle
+      cx={cx}
+      cy={cy}
+      r={radius}
+      fill={fill}
+      stroke={stroke}
+      strokeWidth={isActive ? 1.2 : strokeWidth}
+    />
+  )
+}
 
 function numericPowerLabel(value: number | string) {
   const numberValue = Number(value)
@@ -164,7 +194,6 @@ export function GuildComparisonCharts({
                   fontSize={12}
                   tickFormatter={numericPowerLabel}
                 />
-                <ZAxis range={[42, 42]} />
                 <Tooltip cursor={{ stroke: 'var(--fg-tertiary)', strokeDasharray: '3 3' }} content={<DistributionTooltip mode="power" />} />
                 <Scatter
                   name={primary.name}
@@ -172,7 +201,8 @@ export function GuildComparisonCharts({
                   fill={PRIMARY_COLOR}
                   stroke={PRIMARY_BORDER}
                   strokeWidth={0.9}
-                  activeShape={{ fill: PRIMARY_COLOR, stroke: PRIMARY_BORDER, strokeWidth: 1.2 }}
+                  shape={CompactScatterPoint}
+                  activeShape={CompactScatterPoint}
                 />
                 {comparisonPower.length ? (
                   <Scatter
@@ -181,7 +211,8 @@ export function GuildComparisonCharts({
                     fill={COMPARISON_COLOR}
                     stroke={COMPARISON_BORDER}
                     strokeWidth={0.9}
-                    activeShape={{ fill: COMPARISON_COLOR, stroke: COMPARISON_BORDER, strokeWidth: 1.2 }}
+                    shape={CompactScatterPoint}
+                    activeShape={CompactScatterPoint}
                   />
                 ) : null}
               </ScatterChart>
@@ -231,7 +262,6 @@ export function GuildComparisonCharts({
                   fontSize={12}
                   tickFormatter={formatDistributionPercent}
                 />
-                <ZAxis range={[42, 42]} />
                 <Tooltip cursor={{ stroke: 'var(--fg-tertiary)', strokeDasharray: '3 3' }} content={<DistributionTooltip mode="bonus" />} />
                 <Scatter
                   name={primary.name}
@@ -239,7 +269,8 @@ export function GuildComparisonCharts({
                   fill={PRIMARY_COLOR}
                   stroke={PRIMARY_BORDER}
                   strokeWidth={0.9}
-                  activeShape={{ fill: PRIMARY_COLOR, stroke: PRIMARY_BORDER, strokeWidth: 1.2 }}
+                  shape={CompactScatterPoint}
+                  activeShape={CompactScatterPoint}
                 />
                 {comparisonBonus.length ? (
                   <Scatter
@@ -248,7 +279,8 @@ export function GuildComparisonCharts({
                     fill={COMPARISON_COLOR}
                     stroke={COMPARISON_BORDER}
                     strokeWidth={0.9}
-                    activeShape={{ fill: COMPARISON_COLOR, stroke: COMPARISON_BORDER, strokeWidth: 1.2 }}
+                    shape={CompactScatterPoint}
+                    activeShape={CompactScatterPoint}
                   />
                 ) : null}
               </ScatterChart>

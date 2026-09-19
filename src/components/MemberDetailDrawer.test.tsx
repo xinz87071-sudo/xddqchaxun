@@ -119,6 +119,19 @@ describe('MemberDetailDrawer', () => {
     )
   })
 
+  it('keeps the six attribute cards compact on desktop and mobile', () => {
+    const cardRules = [...memberDetailStyles.matchAll(/\.member-attribute-card\s*\{([^}]*)\}/g)]
+      .map((match) => match[1])
+    const labelRule = memberDetailStyles.match(/\.member-attribute-card__label\s*\{([^}]*)\}/)?.[1] || ''
+
+    expect(cardRules.some((rule) => /min-height:\s*88px/.test(rule))).toBe(true)
+    expect(cardRules.some((rule) => /min-height:\s*82px/.test(rule))).toBe(true)
+    expect(cardRules.some((rule) => /padding:\s*0\.65rem 0\.75rem 0\.6rem/.test(rule))).toBe(true)
+    expect(cardRules.some((rule) => /padding:\s*0\.6rem 0\.65rem/.test(rule))).toBe(true)
+    expect(labelRule).toMatch(/margin-bottom:\s*0\.35rem/)
+    expect(memberDetailStyles).not.toMatch(/\.member-attribute-card\s*\{[^}]*min-height:\s*(?:118|104|100|92)px/s)
+  })
+
   it('renders member identity, rating, six dimensions, level and all history ranges', () => {
     const html = renderToStaticMarkup(
       <MemberDetailDrawer

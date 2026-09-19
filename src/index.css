@@ -4924,8 +4924,8 @@ html[data-theme='light'] .guild-compare-backdrop {
 
 .member-attribute-card {
   min-width: 0;
-  min-height: 118px;
-  padding: 1rem 0.85rem 0.85rem;
+  min-height: 88px;
+  padding: 0.65rem 0.75rem 0.6rem;
   border: 1px solid color-mix(in srgb, currentColor 12%, var(--border));
   border-radius: var(--radius-control);
   background: color-mix(in srgb, currentColor 5%, var(--bg-s2));
@@ -4950,7 +4950,7 @@ html[data-theme='light'] .guild-compare-backdrop {
   display: flex;
   align-items: center;
   gap: 0.55rem;
-  margin-bottom: 0.7rem;
+  margin-bottom: 0.35rem;
 }
 
 .member-attribute-card__label span {
@@ -5360,8 +5360,8 @@ html[data-theme='light'] .member-attribute-card {
   }
 
   .member-attribute-card {
-    min-height: 104px;
-    padding: 0.85rem 0.75rem;
+    min-height: 82px;
+    padding: 0.6rem 0.65rem;
   }
 
   .member-attribute-card strong {

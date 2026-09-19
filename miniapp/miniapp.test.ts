@@ -1065,6 +1065,14 @@ describe('miniapp project', () => {
     }
   })
 
+  it('draws compact member distribution points without changing touch targets', () => {
+    const guild = read('pages/guild-detail/index.js')
+
+    expect(guild).toContain('context.arc(x, y, 3, 0, Math.PI * 2)')
+    expect(guild).not.toContain('context.arc(x, y, 3.8, 0, Math.PI * 2)')
+    expect(guild).toContain('hitTargets.push({')
+  })
+
   it('uses safe cross-detail aliases and public member identifiers in the mini detail pages', () => {
     const guild = read('pages/guild-detail/index.js')
     const guildView = read('pages/guild-detail/index.wxml')
