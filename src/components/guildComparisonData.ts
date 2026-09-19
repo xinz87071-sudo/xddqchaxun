@@ -94,7 +94,7 @@ export function buildGuildCompareCandidates(
 ): GuildCompareCandidate[] {
   return regions
     .flatMap((region) => region.alliances.map((alliance) => ({
-      regionId: region.id,
+      regionId: alliance.sourceRegionId,
       regionName: region.label,
       minSid: region.minSid,
       maxSid: region.maxSid,

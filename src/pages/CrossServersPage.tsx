@@ -11,6 +11,7 @@ import {
   buildAllianceTagFilterOptions,
   filterOwnedCrossRegions,
   NO_ALLIANCE_TAG,
+  ownedAlliancePath,
   reconcileMountainRange,
 } from './crossServersViewModel'
 
@@ -331,7 +332,7 @@ const RegionCard = memo(function RegionCard({ region }: { region: OwnedCrossRegi
           {region.alliances.map((alliance) => (
             <Link
               key={alliance.id}
-              to={`/guild/cross/${region.id}/${encodeURIComponent(alliance.unionId)}`}
+              to={ownedAlliancePath(alliance)}
               className="distribution-alliance-row"
               role="listitem"
               aria-label={`查看妖盟 ${alliance.name} 详情`}

@@ -1,9 +1,15 @@
-import type { LocalCrossTopOutput, ReferenceUnionIndex, RegionRow } from './types.ts'
+import type {
+  CurrentRegionDefinition,
+  LocalCrossTopOutput,
+  ReferenceUnionIndex,
+  RegionRow,
+} from './types.ts'
 
 export interface OwnedCrossAlliance {
   id: string
   name: string
   unionId: string
+  sourceRegionId: number
   totalPower: string
   rank: number | null
   memberCount: number
@@ -23,6 +29,7 @@ export interface OwnedAllianceTagSource {
 
 export interface OwnedCrossRegion {
   id: number
+  sourceRegionIds: number[]
   label: string
   minSid: number | null
   maxSid: number | null
@@ -158,62 +165,158 @@ export function buildMountainBounds(regions: RegionRow[]): Map<number, MountainB
   return bounds
 }
 
-function mapAlliance(output: LocalCrossTopOutput): OwnedCrossAlliance[] {
+interface OwnedAllianceCandidate {
+  alliance: OwnedCrossAlliance
+  queriedAt: string
+  sourceOrder: number
+}
+
+type RegionDefinition = RegionRow | CurrentRegionDefinition
+
+function isCurrentRegion(region: RegionDefinition): region is CurrentRegionDefinition {
+  return Array.isArray((region as CurrentRegionDefinition).sourceRegionIds)
+}
+
+function mapAlliance(
+  output: LocalCrossTopOutput,
+  sourceRegionId: number,
+  sourceOrder: number,
+): OwnedAllianceCandidate[] {
   return (output.topUnions || [])
-    .map<OwnedCrossAlliance | null>((union) => {
+    .map<OwnedAllianceCandidate | null>((union) => {
       const unionId = String(union.unionId ?? '').trim()
       if (!unionId) return null
 
       return {
-        id: unionId,
-        name: union.union_name?.trim() || `妖盟 ${unionId}`,
-        unionId,
-        totalPower: String(union.union_fight_raw ?? union.union_fight_value ?? ''),
-        rank: asFiniteNumber(union.union_rank),
-        memberCount: asFiniteNumber(union.amount) ?? 0,
-        serverText: union.server_text?.trim() || undefined,
-        allianceTag: null,
+        alliance: {
+          id: unionId,
+          name: union.union_name?.trim() || `妖盟 ${unionId}`,
+          unionId,
+          sourceRegionId,
+          totalPower: String(union.union_fight_raw ?? union.union_fight_value ?? ''),
+          rank: asFiniteNumber(union.union_rank),
+          memberCount: asFiniteNumber(union.amount) ?? 0,
+          serverText: union.server_text?.trim() || undefined,
+          allianceTag: null,
+        },
+        queriedAt: union.queried_at?.trim() || output.createdAt?.trim() || '',
+        sourceOrder,
       }
     })
-    .filter((union): union is OwnedCrossAlliance => union !== null)
-    .sort((left, right) => (left.rank ?? Number.MAX_SAFE_INTEGER) - (right.rank ?? Number.MAX_SAFE_INTEGER))
+    .filter((union): union is OwnedAllianceCandidate => union !== null)
+}
+
+function numericPower(union: Pick<OwnedCrossAlliance, 'totalPower'>): bigint {
+  try {
+    const value = union.totalPower.replace(/,/g, '').trim()
+    return /^\d+$/.test(value) ? BigInt(value) : 0n
+  } catch {
+    return 0n
+  }
+}
+
+function compareAlliancePower(left: OwnedAllianceCandidate, right: OwnedAllianceCandidate) {
+  const leftPower = numericPower(left.alliance)
+  const rightPower = numericPower(right.alliance)
+  if (leftPower !== rightPower) return leftPower > rightPower ? -1 : 1
+  return (left.alliance.rank ?? Number.MAX_SAFE_INTEGER) - (right.alliance.rank ?? Number.MAX_SAFE_INTEGER)
+    || left.sourceOrder - right.sourceOrder
+    || left.alliance.unionId.localeCompare(right.alliance.unionId)
+}
+
+function aggregateAlliances(
+  sourceRegionIds: number[],
+  outputsByRegionId: ReadonlyMap<number, LocalCrossTopOutput>,
+): OwnedCrossAlliance[] {
+  const latestByUnionId = new Map<string, OwnedAllianceCandidate>()
+  sourceRegionIds.forEach((sourceRegionId, sourceOrder) => {
+    const output = outputsByRegionId.get(sourceRegionId)
+    if (!output) return
+    for (const candidate of mapAlliance(output, sourceRegionId, sourceOrder)) {
+      const previous = latestByUnionId.get(candidate.alliance.unionId)
+      if (
+        !previous
+        || candidate.queriedAt > previous.queriedAt
+        || (candidate.queriedAt === previous.queriedAt && candidate.sourceOrder < previous.sourceOrder)
+      ) latestByUnionId.set(candidate.alliance.unionId, candidate)
+    }
+  })
+  return [...latestByUnionId.values()]
+    .sort(compareAlliancePower)
+    .map((candidate, index) => ({ ...candidate.alliance, rank: index + 1 }))
 }
 
 /** Convert the caller-provided current-plus-history snapshots into page data. */
 export function buildOwnedCrossRegions(
-  regions: RegionRow[],
+  regions: RegionDefinition[],
   outputs: OwnedCrossRegionOutput[],
 ): OwnedCrossRegion[] {
   const outputsByRegionId = new Map(outputs.map((entry) => [entry.regionId, entry.output]))
-  const mountainBounds = buildMountainBounds(regions)
+  const sourceLikeRegions: RegionRow[] = regions.map((region) => isCurrentRegion(region)
+    ? {
+        id: region.id,
+        name: region.name,
+        display_name: region.displayName,
+        sort_order: region.sortOrder,
+        min_sid: region.minSid ?? undefined,
+        max_sid: region.maxSid ?? undefined,
+        bid: region.bid ?? undefined,
+        eid: region.eid ?? undefined,
+        size: region.size,
+        band_label: region.bandLabel,
+      }
+    : region)
+  const mountainBounds = buildMountainBounds(sourceLikeRegions)
 
   return [...regions]
-    .sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))
+    .sort((left, right) => {
+      const leftOrder = isCurrentRegion(left) ? left.sortOrder : left.sort_order ?? left.id
+      const rightOrder = isCurrentRegion(right) ? right.sortOrder : right.sort_order ?? right.id
+      return leftOrder - rightOrder
+    })
     .map((region) => {
-      const output = outputsByRegionId.get(region.id)
-      if (!output) return null
-
-      const alliances = mapAlliance(output)
+      const sourceRegionIds = isCurrentRegion(region) ? region.sourceRegionIds : [region.id]
+      const regionOutputs = sourceRegionIds
+        .map((sourceRegionId) => outputsByRegionId.get(sourceRegionId))
+        .filter((output): output is LocalCrossTopOutput => output != null)
+      if (!regionOutputs.length) return null
+      const alliances = aggregateAlliances(sourceRegionIds, outputsByRegionId)
       if (alliances.length === 0) return null
 
       const derivedBounds = mountainBounds.get(region.id)
-      const minSid = asFiniteNumber(region.min_sid) ?? derivedBounds?.minSid ?? null
-      const maxSid = asFiniteNumber(region.max_sid) ?? derivedBounds?.maxSid ?? null
+      const minSid = isCurrentRegion(region)
+        ? region.minSid
+        : asFiniteNumber(region.min_sid) ?? derivedBounds?.minSid ?? null
+      const maxSid = isCurrentRegion(region)
+        ? region.maxSid
+        : asFiniteNumber(region.max_sid) ?? derivedBounds?.maxSid ?? null
       const mountainSpan = minSid != null && maxSid != null && maxSid >= minSid ? maxSid - minSid + 1 : null
-      const serverCount =
-        region.bid != null && region.eid != null && region.eid >= region.bid
-          ? region.eid - region.bid + 1
-          : null
-      const size = asFiniteNumber(region.size) ?? serverCount ?? mountainSpan
+      const bid = region.bid
+      const eid = region.eid
+      const serverCount = bid != null && eid != null && eid >= bid ? eid - bid + 1 : null
+      const size = isCurrentRegion(region)
+        ? region.size
+        : asFiniteNumber(region.size) ?? serverCount ?? mountainSpan
+      const label = isCurrentRegion(region)
+        ? region.displayName
+        : region.display_name?.trim() || region.name.trim() || `跨区#${region.id}`
+      const collectedAt = regionOutputs
+        .map((output) => output.createdAt?.trim() || '')
+        .filter(Boolean)
+        .sort()
+        .at(-1) || null
 
       return {
         id: region.id,
-        label: region.display_name?.trim() || region.name.trim() || `跨区#${region.id}`,
+        sourceRegionIds,
+        label,
         minSid,
         maxSid,
         size,
-        bandLabel: region.band_label?.trim() || formatBandLabel(size, serverCount),
-        collectedAt: output.createdAt?.trim() || null,
+        bandLabel: isCurrentRegion(region)
+          ? region.bandLabel
+          : region.band_label?.trim() || formatBandLabel(size, serverCount),
+        collectedAt,
         alliances,
       }
     })
@@ -227,7 +330,7 @@ export function mergeOwnedCrossAllianceTags(
   return regions.map((region) => ({
     ...region,
     alliances: region.alliances.map((alliance) => {
-      const tag = tags.get(`${region.id}:${alliance.unionId}`)
+      const tag = tags.get(`${alliance.sourceRegionId}:${alliance.unionId}`)
       return {
         ...alliance,
         allianceTag: tag

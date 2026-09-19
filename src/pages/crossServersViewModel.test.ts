@@ -4,12 +4,14 @@ import {
   buildAllianceTagFilterOptions,
   filterOwnedCrossRegions,
   NO_ALLIANCE_TAG,
+  ownedAlliancePath,
   reconcileMountainRange,
 } from './crossServersViewModel'
 
 const rows: OwnedCrossRegion[] = [
   {
     id: 407,
+    sourceRegionIds: [407],
     label: '番条13-东始-金星4',
     minSid: 58,
     maxSid: 60,
@@ -17,23 +19,29 @@ const rows: OwnedCrossRegion[] = [
     bandLabel: '32合区',
     collectedAt: '2026-07-31 10:00:00',
     alliances: [{
-      id: '4071', name: '蜀山', unionId: '4071', totalPower: '100', rank: 1, memberCount: 65,
+      id: '4071', name: '蜀山', unionId: '4071', sourceRegionId: 407, totalPower: '100', rank: 1, memberCount: 65,
       allianceTag: { name: '九霄联盟', color: '#49a985' },
     }],
   },
   {
     id: 408,
+    sourceRegionIds: [408],
     label: '金星5-泰威16',
     minSid: 60,
     maxSid: 61,
     size: 32,
     bandLabel: '32合区',
     collectedAt: '2026-07-31 10:00:00',
-    alliances: [{ id: '4081', name: '云游', unionId: '4081', totalPower: '99', rank: 1, memberCount: 60, allianceTag: null }],
+    alliances: [{ id: '4081', name: '云游', unionId: '4081', sourceRegionId: 408, totalPower: '99', rank: 1, memberCount: 60, allianceTag: null }],
   },
 ]
 
 describe('cross-server distribution filters', () => {
+  it('builds a guild link from its source region rather than the merged card anchor', () => {
+    expect(ownedAlliancePath({ ...rows[0].alliances[0], sourceRegionId: 977 }))
+      .toBe('/guild/cross/977/4071')
+  })
+
   it('matches a cross-server label or an owned alliance name within the inclusive mountain range', () => {
     expect(filterOwnedCrossRegions(rows, { query: '云游', minSid: 60, maxSid: 60 })).toEqual([rows[1]])
     expect(filterOwnedCrossRegions(rows, { query: '番条', minSid: 59, maxSid: 59 })).toEqual([rows[0]])

@@ -35,6 +35,7 @@ function member(
 const regions: OwnedCrossRegion[] = [
   {
     id: 10,
+    sourceRegionIds: [10],
     label: '蓬莱1-方丈12',
     minSid: 1,
     maxSid: 32,
@@ -45,6 +46,7 @@ const regions: OwnedCrossRegion[] = [
       {
         id: '100',
         unionId: '100',
+        sourceRegionId: 10,
         name: '甲盟',
         totalPower: '900',
         rank: 1,
@@ -54,6 +56,7 @@ const regions: OwnedCrossRegion[] = [
       {
         id: '101',
         unionId: '101',
+        sourceRegionId: 10,
         name: '乙盟',
         totalPower: '300',
         rank: 2,
@@ -64,6 +67,7 @@ const regions: OwnedCrossRegion[] = [
   },
   {
     id: 11,
+    sourceRegionIds: [11],
     label: '方丈13-瀛洲-泰山4',
     minSid: 33,
     maxSid: 64,
@@ -73,6 +77,7 @@ const regions: OwnedCrossRegion[] = [
     alliances: [{
       id: '200',
       unionId: '200',
+      sourceRegionId: 11,
       name: '丙盟',
       totalPower: '1200',
       rank: 1,
@@ -110,6 +115,21 @@ describe('guild comparison data', () => {
   it('flattens guilds, excludes the current guild and sorts by power descending', () => {
     const rows = buildGuildCompareCandidates(regions, { regionId: 10, unionId: '100' })
     expect(rows.map((row) => row.unionId)).toEqual(['200', '101'])
+  })
+
+  it('keeps each comparison guild source region when its card is merged', () => {
+    const merged: OwnedCrossRegion = {
+      ...regions[0],
+      id: 10,
+      sourceRegionIds: [10, 11],
+      alliances: [{
+        ...regions[0].alliances[0],
+        unionId: 'from-11',
+        sourceRegionId: 11,
+      }],
+    }
+
+    expect(buildGuildCompareCandidates([merged])[0].regionId).toBe(11)
   })
 
   it('filters comparison candidates by fuzzy text and alliance tag', () => {

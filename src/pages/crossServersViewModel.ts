@@ -1,7 +1,14 @@
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
+import type { OwnedCrossAlliance } from '../localData/ownedCrossRegions'
 
 export const ALL_ALLIANCE_TAGS = 'all'
 export const NO_ALLIANCE_TAG = 'none'
+
+export function ownedAlliancePath(
+  alliance: Pick<OwnedCrossAlliance, 'sourceRegionId' | 'unionId'>,
+) {
+  return `/guild/cross/${alliance.sourceRegionId}/${encodeURIComponent(alliance.unionId)}`
+}
 
 export interface CrossServerFilter {
   query: string

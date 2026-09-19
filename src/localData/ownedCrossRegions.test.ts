@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { CurrentRegionDefinition } from './types'
 import { buildMountainCatalog, buildOwnedCrossRegions, mergeOwnedCrossAllianceTags } from './ownedCrossRegions'
 
 describe('owned cross-region distribution', () => {
@@ -33,9 +34,82 @@ describe('owned cross-region distribution', () => {
       collectedAt: '2026-07-31T10:00:00+08:00',
     })
     expect(regions[0]?.alliances).toEqual([
-      { id: '4081', name: '无极', unionId: '4081', totalPower: '300', rank: 1, memberCount: 65, allianceTag: null },
-      { id: '4082', name: '云游', unionId: '4082', totalPower: '200', rank: 2, memberCount: 41, allianceTag: null },
+      { id: '4081', name: '无极', unionId: '4081', sourceRegionId: 408, totalPower: '300', rank: 1, memberCount: 65, allianceTag: null },
+      { id: '4082', name: '云游', unionId: '4082', sourceRegionId: 408, totalPower: '200', rank: 2, memberCount: 41, allianceTag: null },
     ])
+  })
+
+  it('combines adjacent source snapshots into one current card and retains guild source ids', () => {
+    const current: CurrentRegionDefinition = {
+      id: 976,
+      sourceRegionIds: [976, 977],
+      name: '归虚山1-云裔山12',
+      displayName: '归虚山1-云裔山12',
+      sortOrder: 427,
+      bid: 3113281,
+      eid: 3113312,
+      minSid: 665,
+      maxSid: 666,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const regions = buildOwnedCrossRegions([current], [
+      {
+        regionId: 976,
+        output: {
+          createdAt: '2026-09-18T00:00:00Z',
+          topUnions: [{ unionId: '31132810001', union_name: '甲盟', union_fight_raw: '100', queried_at: '2026-09-18T00:00:00Z' }],
+        },
+      },
+      {
+        regionId: 977,
+        output: {
+          createdAt: '2026-09-18T01:00:00Z',
+          topUnions: [{ unionId: '31132970001', union_name: '乙盟', union_fight_raw: '200', queried_at: '2026-09-18T01:00:00Z' }],
+        },
+      },
+    ])
+
+    expect(regions).toHaveLength(1)
+    expect(regions[0]).toMatchObject({
+      id: 976,
+      sourceRegionIds: [976, 977],
+      label: '归虚山1-云裔山12',
+      size: 32,
+      bandLabel: '32合区',
+      collectedAt: '2026-09-18T01:00:00Z',
+      alliances: [
+        { unionId: '31132970001', sourceRegionId: 977, rank: 1 },
+        { unionId: '31132810001', sourceRegionId: 976, rank: 2 },
+      ],
+    })
+  })
+
+  it('deduplicates a guild by newest query and keeps the winning source id', () => {
+    const current: CurrentRegionDefinition = {
+      id: 976,
+      sourceRegionIds: [976, 977],
+      name: '归虚山1-云裔山12',
+      displayName: '归虚山1-云裔山12',
+      sortOrder: 427,
+      bid: 3113281,
+      eid: 3113312,
+      minSid: 665,
+      maxSid: 666,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const regions = buildOwnedCrossRegions([current], [
+      { regionId: 976, output: { topUnions: [{ unionId: 'same', union_name: '旧名', queried_at: '2026-09-18T00:00:00Z' }] } },
+      { regionId: 977, output: { topUnions: [{ unionId: 'same', union_name: '新名', queried_at: '2026-09-18T01:00:00Z' }] } },
+    ])
+
+    expect(regions[0].alliances).toHaveLength(1)
+    expect(regions[0].alliances[0]).toMatchObject({
+      unionId: 'same',
+      name: '新名',
+      sourceRegionId: 977,
+    })
   })
 
   it('derives the reference-style mountain range from the locally maintained region names', () => {
@@ -141,5 +215,29 @@ describe('owned cross-region distribution', () => {
 
     expect(tagged[0]?.alliances[0]?.allianceTag).toBeNull()
     expect(tagged[0]?.alliances[1]?.allianceTag).toEqual({ name: '九霄联盟', color: '#49a985' })
+  })
+
+  it('looks up a merged-card guild tag by its source region id', () => {
+    const regions = buildOwnedCrossRegions(
+      [{
+        id: 976,
+        sourceRegionIds: [976, 977],
+        name: '归虚山1-云裔山12',
+        displayName: '归虚山1-云裔山12',
+        sortOrder: 427,
+        bid: 3113281,
+        eid: 3113312,
+        minSid: 665,
+        maxSid: 666,
+        size: 32,
+        bandLabel: '32合区',
+      }],
+      [{ regionId: 977, output: { topUnions: [{ unionId: 'same', union_name: '乙盟' }] } }],
+    )
+    const tagged = mergeOwnedCrossAllianceTags(regions, new Map([
+      ['977:same', { tagName: '九霄联盟', tagColor: '#49a985' }],
+    ]))
+
+    expect(tagged[0].alliances[0].allianceTag).toEqual({ name: '九霄联盟', color: '#49a985' })
   })
 })
