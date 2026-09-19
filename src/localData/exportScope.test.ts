@@ -1,13 +1,57 @@
 import { describe, expect, it } from 'vitest'
-import type { RegionRow } from './types'
-import { buildExportOptions, resolveExportRegionIds } from './exportScope'
+import type { CurrentRegionDefinition } from './types'
+import { buildExportOptions, exportScopeLabel, resolveExportRegionIds } from './exportScope'
 
-const pairedRegions: RegionRow[] = [
-  { id: 371, name: '蓬莱1-方丈12', bid: 310001, eid: 310032, sort_order: 1, size: 32 },
-  { id: 372, name: '方丈13-瀛洲-泰山4', bid: 310033, eid: 310064, sort_order: 2, size: 32 },
+function currentRegion(
+  id: number,
+  sourceRegionIds: number[],
+  size: 1 | 4 | 8 | 16 | 32,
+  sortOrder: number,
+): CurrentRegionDefinition {
+  return {
+    id,
+    sourceRegionIds,
+    name: `当前跨服 ${id}`,
+    displayName: `当前跨服 ${id}`,
+    sortOrder,
+    bid: null,
+    eid: null,
+    minSid: null,
+    maxSid: null,
+    size,
+    bandLabel: size === 1 ? '不合区' : `${size}合区`,
+  }
+}
+
+const pairedRegions = [
+  currentRegion(371, [371], 32, 1),
+  currentRegion(372, [372], 32, 2),
 ]
 
 describe('resolveExportRegionIds', () => {
+  it('keeps self on the requested source id and expands current to every merged source id', () => {
+    const regions = [
+      currentRegion(976, [976, 977], 32, 1),
+      currentRegion(978, [978, 979], 32, 2),
+    ]
+
+    expect(resolveExportRegionIds('self', 977, regions)).toEqual([977])
+    expect(resolveExportRegionIds('current', 977, regions)).toEqual([976, 977])
+    expect(resolveExportRegionIds('region32', 977, regions)).toEqual([976, 977])
+  })
+
+  it('keeps 64 as report-only aggregation across two adjacent current 32 cards', () => {
+    const regions = [
+      currentRegion(976, [976, 977], 32, 1),
+      currentRegion(978, [978, 979], 32, 2),
+    ]
+
+    expect(exportScopeLabel('current', 977, regions)).toBe('32 合区')
+    expect(exportScopeLabel('region64', 977, regions)).toBe('64 合区')
+    expect(resolveExportRegionIds('region64', 977, regions)).toEqual([976, 977, 978, 979])
+    expect(regions.every((region) => region.size <= 32)).toBe(true)
+  })
+
   it('keeps the current region for self and 32-region exports', () => {
     expect(resolveExportRegionIds('self', 371, pairedRegions)).toEqual([371])
     expect(resolveExportRegionIds('region32', 371, pairedRegions)).toEqual([371])
@@ -19,17 +63,14 @@ describe('resolveExportRegionIds', () => {
   })
 
   it('uses the fixed sort-order pair when both neighbouring 32-region ranges exist', () => {
-    const prefix = Array.from({ length: 35 }, (_, index): RegionRow => ({
-      id: index + 1,
-      name: `前置 32 合区 ${index + 1}`,
-      sort_order: index + 1,
-      size: 32,
-    }))
-    const regions: RegionRow[] = [
+    const prefix = Array.from({ length: 35 }, (_, index) => (
+      currentRegion(index + 1, [index + 1], 32, index + 1)
+    ))
+    const regions = [
       ...prefix,
-      { id: 406, name: '帝都1-番条12', bid: 311121, eid: 311152, sort_order: 36, size: 32 },
-      { id: 407, name: '番条13-东始-金星4', bid: 311153, eid: 311184, sort_order: 37, size: 32 },
-      { id: 408, name: '金星5-泰威16', bid: 311185, eid: 311216, sort_order: 38, size: 32 },
+      currentRegion(406, [406], 32, 36),
+      currentRegion(407, [407], 32, 37),
+      currentRegion(408, [408], 32, 38),
     ]
 
     expect(resolveExportRegionIds('region64', 407, regions)).toEqual([407, 408])
@@ -37,15 +78,15 @@ describe('resolveExportRegionIds', () => {
   })
 
   it('combines 16, 8 and 4-region rows into fixed 32 and 64-region groups', () => {
-    const regions: RegionRow[] = [
-      { id: 1, name: '16合区 A', sort_order: 1, size: 16 },
-      { id: 2, name: '16合区 B', sort_order: 2, size: 16 },
-      { id: 3, name: '8合区 A', sort_order: 3, size: 8 },
-      { id: 4, name: '8合区 B', sort_order: 4, size: 8 },
-      { id: 5, name: '4合区 A', sort_order: 5, size: 4 },
-      { id: 6, name: '4合区 B', sort_order: 6, size: 4 },
-      { id: 7, name: '4合区 C', sort_order: 7, size: 4 },
-      { id: 8, name: '4合区 D', sort_order: 8, size: 4 },
+    const regions = [
+      currentRegion(1, [1], 16, 1),
+      currentRegion(2, [2], 16, 2),
+      currentRegion(3, [3], 8, 3),
+      currentRegion(4, [4], 8, 4),
+      currentRegion(5, [5], 4, 5),
+      currentRegion(6, [6], 4, 6),
+      currentRegion(7, [7], 4, 7),
+      currentRegion(8, [8], 4, 8),
     ]
 
     expect(resolveExportRegionIds('region32', 1, regions)).toEqual([1, 2])
@@ -65,28 +106,26 @@ describe('resolveExportRegionIds', () => {
       [8, ['导出本盟', '8 合区', '16 合区']],
       [4, ['导出本盟', '4 合区', '8 合区']],
     ] as const) {
-      expect(buildExportOptions(99, [{ id: 99, name: `${size} 合区`, size }]).map((row) => row.label))
+      expect(buildExportOptions(99, [currentRegion(99, [99], size, 1)]).map((row) => row.label))
         .toEqual(expected)
     }
-    expect(buildExportOptions(100, [{ id: 100, name: '不合区', size: 1 }])).toEqual([
+    expect(buildExportOptions(100, [currentRegion(100, [100], 1, 1)])).toEqual([
       { scope: 'self', label: '导出本盟', size: null },
     ])
   })
 
   it('rejects an incomplete newest 32 or 64-region group', () => {
-    const regions: RegionRow[] = [
-      { id: 1, name: '32合区', sort_order: 1, size: 32 },
-      { id: 2, name: '8合区', sort_order: 2, size: 8 },
+    const regions = [
+      currentRegion(1, [1], 32, 1),
+      currentRegion(2, [2], 8, 2),
     ]
 
     expect(() => resolveExportRegionIds('region32', 2, regions)).toThrow('尚未凑齐完整 32 合区')
     expect(() => resolveExportRegionIds('region64', 1, regions)).toThrow('尚未凑齐完整 64 合区')
   })
 
-  it('rejects a neighbouring range that is not exactly a continuous 64-region', () => {
-    expect(() => resolveExportRegionIds('region64', 371, [
-      pairedRegions[0],
-      { id: 372, name: '错误区间', bid: 310034, eid: 310065 },
-    ])).toThrow('完整 64 合区')
+  it('rejects an export request for a source id outside the current catalog', () => {
+    expect(() => resolveExportRegionIds('region64', 999, pairedRegions))
+      .toThrow('未找到跨区 999')
   })
 })

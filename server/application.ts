@@ -140,7 +140,11 @@ import {
   exportScopeLabel,
   resolveExportRegionIds,
 } from '../src/localData/exportScope.ts'
-import { buildExportGuilds, buildHistoryUnionBundle } from '../src/localData/exportManifest.ts'
+import {
+  buildDeduplicatedExportRegions,
+  buildExportGuilds,
+  buildHistoryUnionBundle,
+} from '../src/localData/exportManifest.ts'
 import type { ExportScope } from '../src/localData/exportScope.ts'
 import {
   buildMountainCatalog,
@@ -3544,10 +3548,13 @@ function localDataMiddleware(): HttpMiddleware {
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.crossMemberExport)) return
             const scope = parseExportScope(cleanText(url.searchParams.get('scope')))
-            const regions = await loadSourceRegions()
+            const [currentCatalog, sourceRegions] = await Promise.all([
+              loadCurrentRegionCatalog(),
+              loadSourceRegions(),
+            ])
             let exportRegionIds: number[]
             try {
-              exportRegionIds = resolveExportRegionIds(scope, regionId, regions)
+              exportRegionIds = resolveExportRegionIds(scope, regionId, currentCatalog.regions)
             } catch (error) {
               return sendJson(res, 409, {
                 ok: false,
@@ -3555,9 +3562,8 @@ function localDataMiddleware(): HttpMiddleware {
                 message: error instanceof Error ? error.message : String(error),
               })
             }
-            const regionById = new Map(regions.map((region) => [region.id, region]))
-            const currentRegionDefinition = regionById.get(regionId) as RegionRow
-            const scopeLabel = exportScopeLabel(scope, currentRegionDefinition)
+            const regionById = new Map(sourceRegions.map((region) => [region.id, region]))
+            const scopeLabel = exportScopeLabel(scope, regionId, currentCatalog.regions)
             const loaded = await Promise.all(exportRegionIds.map(async (id) => ({
               region: regionById.get(id),
               output: await loadOwnedCrossOutput(id),
@@ -3574,17 +3580,19 @@ function localDataMiddleware(): HttpMiddleware {
                 message: `无法导出：以下跨区尚无系统采集数据：${missing.join('、')}`,
               })
             }
-            const regionPayloads = loaded.map((item) => {
+            const regionSources = loaded.map((item) => {
               const region = item.region as RegionRow
               const output = item.output as LocalCrossTopOutput
               return {
                 regionId: region.id,
                 regionName: region.display_name || region.name,
-                guilds: buildExportGuilds(output),
+                output,
               }
             })
-            const currentRegion = regionPayloads.find((item) => item.regionId === regionId)
-            const currentGuild = currentRegion?.guilds.find((guild) => guild.unionId === unionId)
+            const currentRegion = regionSources.find((item) => item.regionId === regionId)
+            const currentGuild = currentRegion
+              ? buildExportGuilds(currentRegion.output).find((guild) => guild.unionId === unionId)
+              : undefined
             if (!currentGuild) {
               return sendJson(res, 404, {
                 ok: false,
@@ -3592,7 +3600,7 @@ function localDataMiddleware(): HttpMiddleware {
                 message: '当前妖盟没有可导出的成员数据，请先完成该妖盟成员采集。',
               })
             }
-            const emptyRegions = regionPayloads.filter((item) => !item.guilds.length)
+            const emptyRegions = regionSources.filter((item) => !buildExportGuilds(item.output).length)
             if (scope !== 'self' && emptyRegions.length) {
               return sendJson(res, 409, {
                 ok: false,
@@ -3600,6 +3608,7 @@ function localDataMiddleware(): HttpMiddleware {
                 message: `无法导出 ${scopeLabel}：以下跨区没有可导出的成员数据：${emptyRegions.map((item) => `${item.regionId}（${item.regionName}）`).join('、')}`,
               })
             }
+            const regionPayloads = buildDeduplicatedExportRegions(regionSources)
             const exportRegions = scope === 'self'
               ? regionPayloads.map((item) => item.regionId === regionId
                 ? { ...item, guilds: [currentGuild] }
@@ -3686,9 +3695,9 @@ function localDataMiddleware(): HttpMiddleware {
           if (ownedCrossGuildMatch && req.method === 'GET') {
             const regionId = Number(ownedCrossGuildMatch[1])
             const unionId = decodeURIComponent(ownedCrossGuildMatch[2])
-            const [rawData, regions] = await Promise.all([
+            const [rawData, currentCatalog] = await Promise.all([
               loadOwnedCrossGuild(regionId, unionId),
-              loadSourceRegions(),
+              loadCurrentRegionCatalog(),
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const data = protectGuildMemberIds(rawData)
@@ -3707,7 +3716,7 @@ function localDataMiddleware(): HttpMiddleware {
               ownGuild,
               canConfigureRatingAccount: canConfigureGuildRatingAccount(authUser, regionId, unionId),
               canExportMembers,
-              exportOptions: canExportMembers ? buildExportOptions(regionId, regions) : [],
+              exportOptions: canExportMembers ? buildExportOptions(regionId, currentCatalog.regions) : [],
             }
             if (!premiumAllowed) {
               return sendJson(res, 200, {

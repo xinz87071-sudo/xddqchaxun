@@ -25,6 +25,18 @@ export interface ExportGuild {
   members: ExportMember[]
 }
 
+export interface ExportRegionSource {
+  regionId: number
+  regionName: string
+  output: LocalCrossTopOutput
+}
+
+export interface ExportRegionPayload {
+  regionId: number
+  regionName: string
+  guilds: ExportGuild[]
+}
+
 function idText(value: unknown): string {
   return value == null ? '' : String(value).trim()
 }
@@ -110,4 +122,43 @@ export function buildExportGuilds(output: LocalCrossTopOutput): ExportGuild[] {
     })
   }
   return guilds
+}
+
+function guildUpdatedAt(output: LocalCrossTopOutput, unionId: string): string {
+  const top = (output.topUnions || []).find((union) => idText(union.unionId) === unionId)
+  const detail = (output.unions || []).find((bundle) => idText(bundle.union?.unionId) === unionId)
+  return [top?.queried_at, detail?.union?.queried_at, output.createdAt]
+    .map(idText)
+    .filter(Boolean)
+    .sort()
+    .at(-1) || ''
+}
+
+/** Keep source-region payloads stable while retaining only the newest copy of each guild. */
+export function buildDeduplicatedExportRegions(
+  sources: readonly ExportRegionSource[],
+): ExportRegionPayload[] {
+  const projected = sources.map((source) => ({
+    regionId: source.regionId,
+    regionName: source.regionName,
+    output: source.output,
+    guilds: buildExportGuilds(source.output),
+  }))
+  const winnerByUnionId = new Map<string, { sourceIndex: number; updatedAt: string }>()
+  for (const [sourceIndex, source] of projected.entries()) {
+    for (const guild of source.guilds) {
+      const updatedAt = guildUpdatedAt(source.output, guild.unionId)
+      const current = winnerByUnionId.get(guild.unionId)
+      if (!current || updatedAt > current.updatedAt) {
+        winnerByUnionId.set(guild.unionId, { sourceIndex, updatedAt })
+      }
+    }
+  }
+  return projected.map((source, sourceIndex) => ({
+    regionId: source.regionId,
+    regionName: source.regionName,
+    guilds: source.guilds.filter((guild) => (
+      winnerByUnionId.get(guild.unionId)?.sourceIndex === sourceIndex
+    )),
+  }))
 }

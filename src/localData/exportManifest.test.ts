@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildExportGuilds, buildHistoryUnionBundle } from './exportManifest'
+import {
+  buildDeduplicatedExportRegions,
+  buildExportGuilds,
+  buildHistoryUnionBundle,
+} from './exportManifest'
 import { buildLocalCrossGuildData } from './normalizers'
 
 const output = {
@@ -21,6 +25,41 @@ const output = {
 }
 
 describe('buildExportGuilds', () => {
+  it('deduplicates a guild across source regions and keeps the newest collected record', () => {
+    const older = {
+      createdAt: '2026-09-18T00:00:00Z',
+      topUnions: [{ unionId: 'guild-a', union_name: '旧名', queried_at: '2026-09-18T00:00:00Z' }],
+      unions: [{
+        union: { unionId: 'guild-a' },
+        memberResults: [{ ok: true, member: { playerId: 1, name: '旧成员', fight_raw: '100' }, selectedRaw: {} }],
+      }],
+    }
+    const newer = {
+      createdAt: '2026-09-19T00:00:00Z',
+      topUnions: [{ unionId: 'guild-a', union_name: '新名', queried_at: '2026-09-19T00:00:00Z' }],
+      unions: [{
+        union: { unionId: 'guild-a' },
+        memberResults: [{ ok: true, member: { playerId: 1, name: '新成员', fight_raw: '200' }, selectedRaw: {} }],
+      }],
+    }
+
+    expect(buildDeduplicatedExportRegions([
+      { regionId: 976, regionName: '旧源区', output: older },
+      { regionId: 977, regionName: '新源区', output: newer },
+    ])).toEqual([
+      { regionId: 976, regionName: '旧源区', guilds: [] },
+      {
+        regionId: 977,
+        regionName: '新源区',
+        guilds: [{
+          unionId: 'guild-a',
+          name: '新名',
+          members: [expect.objectContaining({ name: '新成员', power: '200' })],
+        }],
+      },
+    ])
+  })
+
   it('keeps members from a numeric union id in a local collected output', () => {
     expect(buildExportGuilds(output)).toEqual([
       {
