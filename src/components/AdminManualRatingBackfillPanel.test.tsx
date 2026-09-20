@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   AdminManualRatingBackfillPanel,
+} from './AdminManualRatingBackfillPanel'
+import {
   buildManualRatingAccountDiagnostics,
   formatManualRatingRanges,
   isManualRatingJobActive,
-} from './AdminManualRatingBackfillPanel'
+} from './manualRatingBackfillViewModel'
 import type { ManualRatingBackfillJob } from '../localData/types'
 
 const source = fs.readFileSync(

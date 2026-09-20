@@ -5,7 +5,7 @@ import {
   filterCrossAccounts,
   formatAccountHomeMountain,
   formatManualRatingScope,
-} from './AdminGuildAccountPanel'
+} from './adminGuildAccountViewModel'
 import type { SafeCrossAccount } from '../localData/types'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./AdminGuildAccountPanel.tsx', import.meta.url)), 'utf8')

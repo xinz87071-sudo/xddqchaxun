@@ -1,10 +1,15 @@
 import asyncio
+import datetime as dt
 import hashlib
 import inspect
 import json
 import pathlib
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+
+from history_db import init_db
 
 from collect_manual_rating_backfill import (
     EligibleManualAccount,
@@ -623,6 +628,142 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('wss://', serialized)
             self.assertTrue((root / 'state.json').exists())
             self.assertTrue(all(ws_count == 0 for ws_count in active_requests.values()))
+
+    async def test_offline_end_to_end_replay_freezes_targets_persists_only_rates_and_reports_complete_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db_path = root / 'history.sqlite3'
+            today = dt.datetime.now().astimezone().date().isoformat()
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''insert into member_union_status (
+                       region_id, union_id, player_id, server_id, player_name, union_name,
+                       last_power, realm_id, position, rate, first_seen_at, last_seen_at, departed_at
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        (10, '101', '1001', 9001, '甲', '一盟', '111', 11, '1', '1', '2026-09-01 00:00:00', f'{today} 01:00:00', None),
+                        (20, '201', '2001', 9003, '乙', '二盟', '222', 22, '2', '2', '2026-09-01 00:00:00', f'{today} 01:00:00', None),
+                        (30, '301', '3001', 9004, '丙', '三盟', '333', 33, '3', '3', '2026-09-01 00:00:00', f'{today} 01:00:00', None),
+                    ],
+                )
+                conn.executemany(
+                    '''insert into member_daily_history (
+                       player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                       player_name, union_name, fight_power, realm_id, position, rate,
+                       damage_buff, damage_reduction, universe_level, divine_spinal_level
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('1001', today, f'{today} 01:00:00', 10, '101', 9001, '甲', '一盟', '111', 11, '1', '1', '120', '220', 8, 6),
+                        ('3001', today, f'{today} 01:00:00', 30, '301', 9004, '丙', '三盟', '333', 33, '3', '3', '130', '230', 9, 7),
+                    ],
+                )
+                conn.commit()
+
+            accounts = [
+                self.make_account(root, 'a', 10001, 1, 3),
+                self.make_account(root, 'b', 20001, 1, 2),
+            ]
+            targets = [
+                target(1, 10, '101', 9001, '一盟'),
+                target(1, 10, '102', 9002, '一山失败盟'),
+                target(2, 20, '201', 9003, '二盟'),
+                target(3, 30, '301', 9004, '三盟'),
+            ]
+            snapshot = {
+                'schemaVersion': 1,
+                'jobId': 'job-offline-e2e',
+                'generatedAt': '2026-09-20T08:00:00+08:00',
+                'catalogDigest': 'catalog-fixture',
+                'exclusionDigest': 'exclusion-fixture',
+                'requestedMinSid': 1,
+                'requestedMaxSid': 4,
+                'targets': targets,
+            }
+            snapshot['sha256'] = stable_snapshot_sha256(snapshot)
+            snapshot_path = root / 'target_snapshot.json'
+            atomic_write_json(snapshot_path, snapshot)
+            items = build_work_items(accounts, targets, {'minSid': 1, 'maxSid': 4})
+            job = build_initial_job(
+                snapshot['jobId'],
+                snapshot,
+                accounts,
+                items,
+                now='2026-09-20T08:00:00+08:00',
+            )
+
+            async def fake_connect(args, send_ping=False):
+                account_id = pathlib.Path(args.login_json).stem
+                ws = FakeManualRatingWs(account_id, args.login_player_id, lambda: None)
+                return ws, args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                del login_player_id, server_id, timeout, raw_frames
+                if ws.account_id == 'a' and union_id == 101:
+                    return {'ret': 0, 'memberList': [{'playerData': {'playerId': '1001'}, 'rate': 4}]}
+                if ws.account_id == 'a' and union_id == 301:
+                    return {'ret': 0, 'memberList': [{'playerData': {'playerId': '3001'}, 'rate': 0}]}
+                return {'ret': 30, 'memberList': []}
+
+            result = await run_manual_rating_backfill(
+                job=job,
+                snapshot=snapshot,
+                accounts=accounts,
+                work_items=items,
+                db_path=db_path,
+                job_path=root / 'job.json',
+                attempts_path=root / 'attempts.jsonl',
+                state_path=root / 'state.json',
+                max_account_concurrency=2,
+                request_timeout=1.0,
+                connect_and_login=fake_connect,
+                request_union_detail=fake_request,
+            )
+
+            self.assertEqual(len({(item.target['targetRegionId'], item.target['targetUnionId']) for item in items}), 4)
+            self.assertEqual(len(items), 7)
+            self.assertEqual(result['targetUnionTotal'], 4)
+            self.assertEqual(result['targetUnionSuccess'], 2)
+            self.assertEqual(result['targetUnionFailed'], 2)
+            self.assertEqual(result['completeMissingMountainRanges'], [{'minSid': 2, 'maxSid': 2}])
+            self.assertEqual(result['noTargetMountainRanges'], [{'minSid': 4, 'maxSid': 4}])
+            self.assertEqual(result['status'], 'completed_with_failures')
+            self.assertTrue(result['stateUpdated'])
+
+            stored_snapshot = json.loads(snapshot_path.read_text(encoding='utf-8'))
+            self.assertEqual(stored_snapshot['sha256'], stable_snapshot_sha256(stored_snapshot))
+            state = json.loads((root / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(
+                {sid: row['status'] for sid, row in state['mountains'].items()},
+                {'1': 'has_success', '2': 'complete_missing', '3': 'has_success', '4': 'no_target'},
+            )
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(
+                    conn.execute("select rate, last_power, realm_id, player_name from member_union_status where player_id = '1001'").fetchone(),
+                    ('4', '111', 11, '甲'),
+                )
+                self.assertEqual(
+                    conn.execute("select rate, last_power, realm_id, player_name from member_union_status where player_id = '2001'").fetchone(),
+                    ('2', '222', 22, '乙'),
+                )
+                self.assertEqual(
+                    conn.execute("select rate, last_power, realm_id, player_name from member_union_status where player_id = '3001'").fetchone(),
+                    ('0', '333', 33, '丙'),
+                )
+                self.assertEqual(
+                    conn.execute("select rate, fight_power, realm_id, damage_buff, damage_reduction, universe_level, divine_spinal_level from member_daily_history where player_id = '1001'").fetchone(),
+                    ('4', '111', 11, '120', '220', 8, 6),
+                )
+                self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 2)
+
+            public_artifacts = ''.join([
+                (root / 'job.json').read_text(encoding='utf-8'),
+                (root / 'attempts.jsonl').read_text(encoding='utf-8'),
+                (root / 'state.json').read_text(encoding='utf-8'),
+            ]).lower()
+            for forbidden in ('token-a', 'token-b', 'wss://', 'loginmaterialpath', 'cookie', 'authorization'):
+                self.assertNotIn(forbidden, public_artifacts)
 
     async def test_login_revalidation_failure_stops_only_that_account_and_other_account_finishes(self):
         with tempfile.TemporaryDirectory() as temp:
