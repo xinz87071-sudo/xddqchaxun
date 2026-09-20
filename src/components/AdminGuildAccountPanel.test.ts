@@ -1,10 +1,81 @@
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import {
+  filterCrossAccounts,
+  formatAccountHomeMountain,
+  formatManualRatingScope,
+} from './AdminGuildAccountPanel'
+import type { SafeCrossAccount } from '../localData/types'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./AdminGuildAccountPanel.tsx', import.meta.url)), 'utf8')
 
 describe('AdminGuildAccountPanel', () => {
+  const accounts: SafeCrossAccount[] = [
+    {
+      id: 'rating-001',
+      label: '蓬莱评级账号',
+      crossServerName: '蓬莱跨服',
+      ratingAccount: true,
+      tokenStatus: 'valid',
+      hasToken: true,
+      hasLoginMaterial: true,
+      homeMountainSid: 1,
+      homeMountainName: '蓬莱山',
+      manualRatingScope: { minSid: 1, maxSid: 32, updatedAt: '2026-09-20T00:00:00Z' },
+      createdAt: '2026-09-20T00:00:00Z',
+    },
+    {
+      id: 'rating-129',
+      label: '昆仑评级账号',
+      ratingAccount: true,
+      tokenStatus: 'valid',
+      hasToken: true,
+      hasLoginMaterial: true,
+      homeMountainSid: 129,
+      homeMountainName: '昆仑山',
+      createdAt: '2026-09-20T00:00:00Z',
+    },
+    {
+      id: 'unknown-account',
+      label: '待定位账号',
+      tokenStatus: 'pending',
+      hasToken: false,
+      hasLoginMaterial: false,
+      homeMountainSid: null,
+      homeMountainName: null,
+      createdAt: '2026-09-20T00:00:00Z',
+    },
+  ]
+
+  it('searches by padded mountain number or name and filters by home mountain range', () => {
+    expect(filterCrossAccounts(accounts, {
+      query: '001',
+      status: 'all',
+      range: { minSid: 1, maxSid: 1035 },
+      catalogRange: { minSid: 1, maxSid: 1035 },
+    }).map((account) => account.id)).toEqual(['rating-001'])
+    expect(filterCrossAccounts(accounts, {
+      query: '昆仑',
+      status: 'all',
+      range: { minSid: 1, maxSid: 1035 },
+      catalogRange: { minSid: 1, maxSid: 1035 },
+    }).map((account) => account.id)).toEqual(['rating-129'])
+    expect(filterCrossAccounts(accounts, {
+      query: '',
+      status: 'all',
+      range: { minSid: 100, maxSid: 160 },
+      catalogRange: { minSid: 1, maxSid: 1035 },
+    }).map((account) => account.id)).toEqual(['rating-129'])
+  })
+
+  it('formats known, unknown and unconfigured mountain scope labels', () => {
+    expect(formatAccountHomeMountain(accounts[0])).toBe('001 蓬莱山')
+    expect(formatAccountHomeMountain(accounts[2])).toBe('未知')
+    expect(formatManualRatingScope(accounts[0].manualRatingScope)).toBe('001–032 山头')
+    expect(formatManualRatingScope(accounts[1].manualRatingScope)).toBe('未配置')
+  })
+
   it('supports catalog selection with account and password while retaining manual entry', () => {
     expect(source).toContain('fetchAdminCrossRegionOptions')
     expect(source).toContain('saveCatalogCrossRegionCredential')
@@ -27,5 +98,16 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('评级账号')
     expect(source).toContain('登录 JSON 可用')
     expect(source).toContain('登录 JSON 不可用')
+  })
+
+  it('keeps home-mountain filtering separate from persisted manual rating scope editing', () => {
+    expect(source).toContain('heading="所在山头范围"')
+    expect(source).toContain('accountMountainRange')
+    expect(source).toContain('manualRatingScopeDrafts')
+    expect(source).toContain('所在山头：')
+    expect(source).toContain('手动补评级范围：')
+    expect(source).toContain('updateCrossAccountManualRatingScope')
+    expect(source).toContain('clearCrossAccountManualRatingScope')
+    expect(source).not.toContain('updateCrossAccountSettings(account.id')
   })
 })

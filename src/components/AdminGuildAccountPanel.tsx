@@ -8,6 +8,7 @@ import {
 import type { ManagedAllianceAdminRow } from '../api/types'
 import {
   captureMumuLoginMaterialCrossAccount,
+  clearCrossAccountManualRatingScope,
   collectExistingLoginCrossAccount,
   deleteCrossAccount,
   fetchAdminCrossRegionOptions,
@@ -17,15 +18,89 @@ import {
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
   startRatingAccountCollection,
+  updateCrossAccountManualRatingScope,
 } from '../localData/client'
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
-import type { AdminCrossRegionOption, SafeCrossAccount } from '../localData/types'
+import type { AdminCrossRegionOption, ManualRatingScope, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
+import { MountainRangeFilter } from './MountainRangeFilter'
+import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
 type AccountPoolStatusFilter = 'all' | 'available' | 'unavailable' | 'risk' | 'rating'
 type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data'
+
+const ACCOUNT_MOUNTAIN_FALLBACK_MAX = 1035
+
+function formatMountainSid(value: number) {
+  return String(value).padStart(3, '0')
+}
+
+export function formatAccountHomeMountain(account: Pick<SafeCrossAccount, 'homeMountainSid' | 'homeMountainName'>) {
+  const sid = account.homeMountainSid
+  if (!Number.isSafeInteger(sid) || Number(sid) <= 0) return '未知'
+  const name = String(account.homeMountainName || '').trim()
+  const mountainName = name ? (name.endsWith('山') ? name : `${name}山`) : '山头'
+  return `${formatMountainSid(Number(sid))} ${mountainName}`
+}
+
+export function formatManualRatingScope(scope: ManualRatingScope | null | undefined) {
+  if (!scope) return '未配置'
+  return `${formatMountainSid(scope.minSid)}–${formatMountainSid(scope.maxSid)} 山头`
+}
+
+export function filterCrossAccounts(
+  accounts: readonly SafeCrossAccount[],
+  options: {
+    query: string
+    status: AccountPoolStatusFilter
+    range: MountainRangeValue
+    catalogRange: MountainRangeValue
+  },
+) {
+  const normalized = options.query.trim().toLocaleLowerCase()
+  const includesFullRange = options.range.minSid <= options.catalogRange.minSid
+    && options.range.maxSid >= options.catalogRange.maxSid
+  return accounts.filter((account) => {
+    const loginState = classifyCrossAccountLoginState(account)
+    const statusMatches = options.status === 'all'
+      || (options.status === 'available' && loginState === 'available')
+      || (options.status === 'unavailable' && loginState !== 'available')
+      || (options.status === 'risk' && loginState === 'risk')
+      || (options.status === 'rating' && account.ratingAccount === true)
+    const sid = account.homeMountainSid
+    const rangeMatches = Number.isSafeInteger(sid) && Number(sid) > 0
+      ? Number(sid) >= options.range.minSid && Number(sid) <= options.range.maxSid
+      : includesFullRange
+    const queryMatches = !normalized || [
+      account.id,
+      account.label,
+      account.crossServerName,
+      account.regionId,
+      account.serverRange,
+      account.lastError,
+      formatAccountHomeMountain(account),
+      Number.isSafeInteger(sid) && Number(sid) > 0 ? formatMountainSid(Number(sid)) : '',
+    ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized))
+    return statusMatches && rangeMatches && queryMatches
+  })
+}
+
+function buildAccountMountainCatalog(accounts: readonly SafeCrossAccount[]): MountainRangeCatalog {
+  const maxSid = Math.max(
+    ACCOUNT_MOUNTAIN_FALLBACK_MAX,
+    ...accounts.flatMap((account) => [account.homeMountainSid, account.manualRatingScope?.maxSid])
+      .filter((value): value is number => Number.isSafeInteger(value) && Number(value) > 0),
+  )
+  const names = Array.from({ length: maxSid }, () => '')
+  for (const account of accounts) {
+    const sid = account.homeMountainSid
+    if (!Number.isSafeInteger(sid) || Number(sid) <= 0 || !account.homeMountainName) continue
+    names[Number(sid) - 1] = account.homeMountainName
+  }
+  return { minSid: 1, maxSid, names }
+}
 
 const EMPTY_ACCOUNT_FORM = {
   regionId: '',
@@ -52,6 +127,8 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [selectedRegionId, setSelectedRegionId] = useState('')
   const [accountPoolQuery, setAccountPoolQuery] = useState('')
   const [accountPoolStatus, setAccountPoolStatus] = useState<AccountPoolStatusFilter>('all')
+  const [accountMountainRange, setAccountMountainRange] = useState<MountainRangeValue | null>(null)
+  const [manualRatingScopeDrafts, setManualRatingScopeDrafts] = useState<Record<string, { minSid: string; maxSid: string }>>({})
   const [activeAccountJob, setActiveAccountJob] = useState<{
     accountId: string
     jobId: string
@@ -180,25 +257,23 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     [accounts],
   )
 
+  const accountMountainCatalog = useMemo(
+    () => buildAccountMountainCatalog(accounts),
+    [accounts],
+  )
+  const effectiveAccountMountainRange = accountMountainRange || {
+    minSid: accountMountainCatalog.minSid,
+    maxSid: accountMountainCatalog.maxSid,
+  }
+
   const visibleAccounts = useMemo(() => {
-    const normalized = accountPoolQuery.trim().toLocaleLowerCase()
-    return sortedAccounts.filter((account) => {
-      const loginState = classifyCrossAccountLoginState(account)
-      return (accountPoolStatus === 'all'
-        || (accountPoolStatus === 'available' && loginState === 'available')
-        || (accountPoolStatus === 'unavailable' && loginState !== 'available')
-        || (accountPoolStatus === 'risk' && loginState === 'risk')
-        || (accountPoolStatus === 'rating' && account.ratingAccount === true))
-        && (!normalized || [
-          account.id,
-          account.label,
-          account.crossServerName,
-          account.regionId,
-          account.serverRange,
-          account.lastError,
-        ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized)))
+    return filterCrossAccounts(sortedAccounts, {
+      query: accountPoolQuery,
+      status: accountPoolStatus,
+      range: effectiveAccountMountainRange,
+      catalogRange: accountMountainCatalog,
     })
-  }, [accountPoolQuery, accountPoolStatus, sortedAccounts])
+  }, [accountMountainCatalog, accountPoolQuery, accountPoolStatus, effectiveAccountMountainRange, sortedAccounts])
 
   const filteredCrossRegions = useMemo(() => {
     const normalized = crossRegionQuery.trim().toLocaleLowerCase()
@@ -345,6 +420,59 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
+  function manualRatingScopeDraft(account: SafeCrossAccount) {
+    return manualRatingScopeDrafts[account.id] || {
+      minSid: account.manualRatingScope ? String(account.manualRatingScope.minSid) : '',
+      maxSid: account.manualRatingScope ? String(account.manualRatingScope.maxSid) : '',
+    }
+  }
+
+  async function saveManualRatingScope(account: SafeCrossAccount) {
+    const draft = manualRatingScopeDraft(account)
+    const minSid = Number(draft.minSid)
+    const maxSid = Number(draft.maxSid)
+    if (!Number.isSafeInteger(minSid) || !Number.isSafeInteger(maxSid)
+      || minSid < accountMountainCatalog.minSid || maxSid > accountMountainCatalog.maxSid || minSid > maxSid) {
+      setError(`请输入 ${accountMountainCatalog.minSid}–${accountMountainCatalog.maxSid} 内有效的责任山头范围`)
+      return
+    }
+    setBusyKey(`scope:${account.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await updateCrossAccountManualRatingScope(account.id, { minSid, maxSid })
+      setAccounts(result.rows)
+      setManualRatingScopeDrafts((current) => ({
+        ...current,
+        [account.id]: { minSid: String(minSid), maxSid: String(maxSid) },
+      }))
+      setMessage(`${account.label} 的手动补评级范围已保存`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存手动补评级范围失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function clearManualRatingScope(account: SafeCrossAccount) {
+    setBusyKey(`scope:${account.id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await clearCrossAccountManualRatingScope(account.id)
+      setAccounts(result.rows)
+      setManualRatingScopeDrafts((current) => ({
+        ...current,
+        [account.id]: { minSid: '', maxSid: '' },
+      }))
+      setMessage(`${account.label} 的手动补评级范围已清除`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '清除手动补评级范围失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
   return (
     <section className="section admin-resource-management">
       <div className="toolbar admin-resource-management__heading">
@@ -470,7 +598,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               type="search"
               value={accountPoolQuery}
               onChange={(event) => setAccountPoolQuery(event.target.value)}
-              placeholder="跨服、编号、服段或采集账号"
+              placeholder="跨服、编号、服段、采集账号或山头"
             />
             <select value={accountPoolStatus} onChange={(event) => setAccountPoolStatus(event.target.value as AccountPoolStatusFilter)} aria-label="账号状态">
               <option value="all">全部状态</option>
@@ -481,20 +609,68 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
             </select>
           </div>
 
+          <div className="admin-account-mountain-filter">
+            <MountainRangeFilter
+              heading="所在山头范围"
+              catalog={accountMountainCatalog}
+              value={effectiveAccountMountainRange}
+              onChange={setAccountMountainRange}
+              onReset={() => setAccountMountainRange(null)}
+            />
+          </div>
+
           <div className="admin-managed-list admin-account-list">
             {visibleAccounts.map((account) => {
               const loginState = classifyCrossAccountLoginState(account)
               const collecting = activeAccountJob?.accountId === account.id
               const canUseLoginMaterial = loginState === 'available'
+              const scopeDraft = manualRatingScopeDraft(account)
+              const savingScope = busyKey === `scope:${account.id}`
               return (
                 <div className={`admin-managed-row admin-account-row is-${loginState}`} key={account.id}>
                   <span>
                     <strong>{account.crossServerName || account.label}</strong>
                     <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
                     <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}</small>
+                    <small>所在山头：{formatAccountHomeMountain(account)}</small>
+                    <small>手动补评级范围：{formatManualRatingScope(account.manualRatingScope)}</small>
                     <small>登录 JSON 采集：{account.lastVerifiedAt ? formatDate(account.lastVerifiedAt, true) : '尚未获取'}</small>
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
                     {account.lastError ? <small className="admin-account-error">最近采集失败原因：{account.lastError}</small> : null}
+                    <span className="admin-account-scope-editor" aria-label={`${account.label} 手动补评级范围`}>
+                      <label>
+                        <span>起始山头</span>
+                        <input
+                          type="number"
+                          min={accountMountainCatalog.minSid}
+                          max={accountMountainCatalog.maxSid}
+                          value={scopeDraft.minSid}
+                          onChange={(event) => setManualRatingScopeDrafts((current) => ({
+                            ...current,
+                            [account.id]: { ...scopeDraft, minSid: event.target.value },
+                          }))}
+                        />
+                      </label>
+                      <label>
+                        <span>结束山头</span>
+                        <input
+                          type="number"
+                          min={accountMountainCatalog.minSid}
+                          max={accountMountainCatalog.maxSid}
+                          value={scopeDraft.maxSid}
+                          onChange={(event) => setManualRatingScopeDrafts((current) => ({
+                            ...current,
+                            [account.id]: { ...scopeDraft, maxSid: event.target.value },
+                          }))}
+                        />
+                      </label>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope} onClick={() => void saveManualRatingScope(account)}>
+                        {savingScope ? '保存中…' : '保存范围'}
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
+                        清除范围
+                      </button>
+                    </span>
                   </span>
                   <span className="admin-managed-actions">
                     <em className={`admin-cross-account-status is-${loginState}`}>{crossAccountLoginStateLabel(loginState)}</em>

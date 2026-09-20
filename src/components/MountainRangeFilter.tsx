@@ -2,12 +2,14 @@ import { mountainLabel, updateMountainRange } from './mountainRange'
 import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
 
 export function MountainRangeFilter({
+  heading = '山头范围',
   catalog,
   value,
   onChange,
   onReset,
   disabled = false,
 }: {
+  heading?: string
   catalog: MountainRangeCatalog
   value: MountainRangeValue
   onChange: (value: MountainRangeValue) => void
@@ -22,9 +24,9 @@ export function MountainRangeFilter({
   }
 
   return (
-    <div className="distribution-range" aria-label="山头范围" aria-disabled={disabled || undefined}>
+    <div className="distribution-range" aria-label={heading} aria-disabled={disabled || undefined}>
       <div className="distribution-range-heading">
-        <span>山头范围</span>
+        <span>{heading}</span>
         <button type="button" onClick={onReset} disabled={disabled}>全部</button>
       </div>
       <div className="distribution-slider-wrap">

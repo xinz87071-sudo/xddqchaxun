@@ -6667,6 +6667,14 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-account-form.is-catalog .admin-account-submit { grid-column: 1 / -1; }
 .admin-account-pool-filter,
 .admin-rating-account-filter { margin-top: 1rem; }
+.admin-account-mountain-filter {
+  margin-top: 0.8rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--bg-s2) 78%, transparent);
+}
+.admin-account-mountain-filter .distribution-range { margin: 0; }
 .admin-progress-note {
   margin: 0.75rem 0 0;
   color: var(--accent);
@@ -6712,6 +6720,23 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-cross-account-status.is-failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 44%, var(--border)); background: color-mix(in srgb, var(--danger) 9%, transparent); }
 .admin-account-purpose { margin-left: 0.45rem; color: var(--accent); font-size: 0.76rem; font-weight: 600; }
 .admin-account-error { max-width: 38rem; color: var(--danger) !important; overflow-wrap: anywhere; }
+.admin-account-scope-editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(7.2rem, 9rem)) auto auto;
+  align-items: end;
+  gap: 0.45rem;
+  margin-top: 0.7rem;
+}
+.admin-account-scope-editor label { display: grid; gap: 0.2rem; color: var(--fg-tertiary); font-size: 0.75rem; }
+.admin-account-scope-editor input {
+  width: 100%;
+  min-height: 2.15rem;
+  padding: 0.35rem 0.5rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s2);
+}
 .admin-account-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.42rem; }
 
 @media (max-width: 900px) {
@@ -6808,6 +6833,8 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .admin-account-form { grid-template-columns: 1fr; }
   .admin-managed-row { align-items: flex-start; flex-direction: column; }
   .admin-managed-actions { width: 100%; justify-content: flex-start; text-align: left; }
+  .admin-account-scope-editor { grid-template-columns: 1fr; }
+  .admin-account-scope-editor .btn { width: 100%; }
   .admin-user-filters { grid-template-columns: 1fr 1fr; }
   .admin-user-search { grid-column: 1 / -1; }
   .admin-user-filters > button { grid-column: 1 / -1; }

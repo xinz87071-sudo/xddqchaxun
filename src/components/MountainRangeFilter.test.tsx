@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MountainRangeFilter } from './MountainRangeFilter'
 import {
   mountainLabel,
   updateMountainRange,
@@ -44,5 +46,20 @@ describe('MountainRangeFilter', () => {
     expect(source).toContain('aria-label="结束山头"')
     expect(source).toContain('onReset')
     expect(crossServerSource).toContain("import { MountainRangeFilter }")
+  })
+
+  it('renders an optional heading without changing the default reset control', () => {
+    const markup = renderToStaticMarkup(
+      <MountainRangeFilter
+        heading="所在山头范围"
+        catalog={{ minSid: 1, maxSid: 1035, names: ['蓬莱'] }}
+        value={{ minSid: 1, maxSid: 32 }}
+        onChange={() => undefined}
+        onReset={() => undefined}
+      />,
+    )
+
+    expect(markup).toContain('所在山头范围')
+    expect(markup).toContain('>全部</button>')
   })
 })
