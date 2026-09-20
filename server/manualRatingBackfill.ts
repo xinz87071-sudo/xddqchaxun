@@ -80,9 +80,9 @@ export interface ManualRatingTargetSnapshot {
 export interface SafeManualAccount {
   id: string
   label?: string
-  ratingAccount?: boolean
-  tokenStatus?: string
-  hasLoginMaterial?: boolean
+  ratingAccount: boolean
+  tokenStatus: string
+  hasLoginMaterial: boolean
   manualRatingScope?: ManualRatingScope | null
   homeMountainSid?: number | null
   homeMountainName?: string | null
@@ -135,6 +135,8 @@ export interface ManualRatingAttempt {
   targetServerId?: number
   unionName?: string
   status: string
+  /** True only after the rating transaction for this attempt committed. */
+  persisted?: boolean
   finishedAt: string
   attemptSequence: number
   memberRatings?: readonly ManualRatingMemberRating[]
@@ -300,7 +302,8 @@ function mountainNameKey(value: unknown): string {
 }
 
 interface MountainSegment {
-  name: string
+  /** null is the explicit X/unknown placeholder; its span is still positional. */
+  name: string | null
   first: number
   last: number
 }
@@ -312,12 +315,12 @@ function parseMountainSegments(value: unknown): MountainSegment[] {
     const match = part.trim().match(/^([^\d]+?)(\d+)?(?:服)?$/u)
     if (!match) return null
     const name = mountainName(match[1])
-    if (!name || /^x$/iu.test(name)) return null
+    if (!name) return null
     const suffix = match[2] ? Number(match[2]) : null
     const first = index === 0 ? suffix ?? 1 : 1
     const last = index === parts.length - 1 ? suffix ?? 20 : 20
     if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return null
-    return { name, first, last }
+    return { name: /^x$/iu.test(name) ? null : name, first, last }
   }).filter((segment): segment is MountainSegment => segment != null)
 }
 
@@ -386,7 +389,7 @@ function regionMountainCandidates(
   for (const segment of segments) {
     const length = segment.last - segment.first + 1
     if (serverId >= bounds.start + offset && serverId < bounds.start + offset + length) {
-      candidates.push(...candidatesForMountainName(segment.name, mountains))
+      if (segment.name) candidates.push(...candidatesForMountainName(segment.name, mountains))
       break
     }
     offset += length
@@ -448,17 +451,28 @@ function compareTargets(left: ManualRatingTarget, right: ManualRatingTarget): nu
     || left.unionName.localeCompare(right.unionName)
 }
 
-function dedupeTargets(values: readonly unknown[]): ManualRatingTarget[] {
+function dedupeNormalizedTargets(values: readonly NormalizedTarget[]): ManualRatingTarget[] {
   const byKey = new Map<string, NormalizedTarget>()
-  for (const value of values) {
-    const target = normalizeTarget(value)
-    if (!target) continue
+  for (const target of values) {
     const previous = byKey.get(target.key)
     if (!previous || compareTargets(target, previous) < 0) byKey.set(target.key, target)
   }
   return [...byKey.values()]
     .sort(compareTargets)
     .map(({ key: _key, ...target }) => target)
+}
+
+function dedupeTargetsWithinRange(
+  values: readonly unknown[],
+  minSid: number,
+  maxSid: number,
+): ManualRatingTarget[] {
+  // Normalize/filter first so an out-of-range duplicate cannot evict a valid target.
+  const inRange = values.flatMap((value) => {
+    const target = normalizeTarget(value)
+    return target && target.targetSid >= minSid && target.targetSid <= maxSid ? [target] : []
+  })
+  return dedupeNormalizedTargets(inRange)
 }
 
 function stableValue(value: unknown): unknown {
@@ -497,9 +511,7 @@ export function buildManualRatingTargetSnapshot(input: SnapshotInput): ManualRat
       : Array.isArray((raw.targetSnapshot as Record<string, unknown> | undefined)?.targets)
         ? ((raw.targetSnapshot as Record<string, unknown>).targets as unknown[])
         : []
-  const targets = dedupeTargets(rawTargets).filter((target) => (
-    target.targetSid >= requestedMinSid && target.targetSid <= requestedMaxSid
-  ))
+  const targets = dedupeTargetsWithinRange(rawTargets, requestedMinSid, requestedMaxSid)
   const schemaVersion = integer(raw.schemaVersion) ?? 1
   const jobId = text(raw.jobId)
   const generatedAt = text(raw.generatedAt)
@@ -536,9 +548,9 @@ export function selectManualRatingAccounts(
   assertRange(minSid, maxSid, '目标山头范围')
   return accounts
     .filter((account) => (
-      (account.ratingAccount === undefined || account.ratingAccount === true)
-      && (account.tokenStatus === undefined || account.tokenStatus === 'valid')
-      && (account.hasLoginMaterial === undefined || account.hasLoginMaterial === true)
+      account.ratingAccount === true
+      && account.tokenStatus === 'valid'
+      && account.hasLoginMaterial === true
       && scopeIntersects(account.manualRatingScope, minSid, maxSid)
     ))
     .map(cloneAccount)
@@ -591,9 +603,7 @@ export function buildManualRatingCoverage(input: CoverageInput): ManualRatingCov
   const maxSid = integer(input.maxSid ?? input.requestedMaxSid)
   if (minSid == null || maxSid == null) throw new RangeError('目标山头范围无效')
   assertRange(minSid, maxSid, '目标山头范围')
-  const targets = dedupeTargets(input.targets || []).filter((target) => (
-    target.targetSid >= minSid && target.targetSid <= maxSid
-  ))
+  const targets = dedupeTargetsWithinRange(input.targets || [], minSid, maxSid)
   const accounts = selectManualRatingAccounts([...(input.accounts || [])], minSid, maxSid)
   const coveredSids: number[] = []
   for (const account of accounts) {
@@ -659,6 +669,11 @@ function observationWins(candidate: ManualRatingAttempt, current: ManualRatingAt
       && text(candidate.accountId) > text(current.accountId))
 }
 
+function legalRatingsForSuccessfulAttempt(attempt: ManualRatingAttempt): ManualRatingMemberRating[] {
+  if (attempt.status !== 'success' || attempt.persisted !== true) return []
+  return memberRatingsForAttempt(attempt)
+}
+
 /** Merge attempts by target key; success is monotonic and member observations are last-write-wins. */
 export function mergeManualRatingAttempts(attempts: ManualRatingAttempt[]): ManualRatingUnionResult[] {
   const grouped = new Map<string, { target: NormalizedTarget; attempts: ManualRatingAttempt[] }>()
@@ -674,14 +689,14 @@ export function mergeManualRatingAttempts(attempts: ManualRatingAttempt[]): Manu
       const ordered = [...groupedAttempts].sort(compareAttempts)
       const latestByMember = new Map<string, { attempt: ManualRatingAttempt; member: ManualRatingMemberRating }>()
       for (const attempt of ordered) {
-        if (attempt.status !== 'success' && (attempt as unknown as Record<string, unknown>).success !== true) continue
-        for (const member of memberRatingsForAttempt(attempt)) {
+        const legalRatings = legalRatingsForSuccessfulAttempt(attempt)
+        for (const member of legalRatings) {
           const key = String(member.playerId)
           const previous = latestByMember.get(key)
           if (!previous || observationWins(attempt, previous.attempt)) latestByMember.set(key, { attempt, member })
         }
       }
-      const success = ordered.some((attempt) => attempt.status === 'success' || (attempt as unknown as Record<string, unknown>).success === true)
+      const success = ordered.some((attempt) => legalRatingsForSuccessfulAttempt(attempt).length > 0)
       return {
         key: target.key,
         targetSid: target.targetSid,
@@ -711,7 +726,7 @@ export function calculateCompleteMissingRanges(
   maxSid: number,
 ): MissingSummary {
   assertRange(minSid, maxSid, '目标山头范围')
-  return targetSummary(dedupeTargets(targets), successfulKeys, minSid, maxSid)
+  return targetSummary(dedupeTargetsWithinRange(targets, minSid, maxSid), successfulKeys, minSid, maxSid)
 }
 
 function cloneMountainState(value: ManualBackfillMountainState): ManualBackfillMountainState {
@@ -735,9 +750,9 @@ function successfulKeysForJob(job: ManualRatingBackfillJob): Set<string> {
   return new Set<string>()
 }
 
-function jobTargets(job: ManualRatingBackfillJob): ManualRatingTarget[] {
-  if (Array.isArray(job.targets)) return dedupeTargets(job.targets)
-  if (Array.isArray(job.targetSnapshot?.targets)) return dedupeTargets(job.targetSnapshot.targets)
+function jobTargets(job: ManualRatingBackfillJob): readonly unknown[] {
+  if (Array.isArray(job.targets)) return job.targets
+  if (Array.isArray(job.targetSnapshot?.targets)) return job.targetSnapshot.targets
   return []
 }
 
@@ -759,7 +774,7 @@ export function updateManualBackfillState(
 ): ManualBackfillState {
   const current = cloneState(previous)
   if (!['completed', 'completed_with_failures'].includes(job.status)) return current
-  if (job.phase != null && job.phase !== 'summarizing') return current
+  if (job.phase !== 'summarizing') return current
   const jobId = jobIdentifier(job)
   const checkedAt = jobTime(job)
   if (!jobId || !checkedAt) return current
@@ -772,9 +787,14 @@ export function updateManualBackfillState(
     return current
   }
 
-  const targets = jobTargets(job)
-  const successfulKeys = successfulKeysForJob(job)
   const sha = text(job.targetSnapshotSha256 || job.targetSnapshot?.sha256)
+  if (!/^[a-f0-9]{64}$/iu.test(sha)) return current
+  const targets = dedupeTargetsWithinRange(
+    jobTargets(job),
+    minSid,
+    maxSid,
+  )
+  const successfulKeys = successfulKeysForJob(job)
   const targetBySid = new Map<number, Set<string>>()
   for (const target of targets) {
     if (target.targetSid < minSid || target.targetSid > maxSid) continue
