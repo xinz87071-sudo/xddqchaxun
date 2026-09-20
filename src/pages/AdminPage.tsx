@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
+import { AdminManualRatingBackfillPanel } from '../components/AdminManualRatingBackfillPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
@@ -574,6 +575,7 @@ export function AdminPage() {
           </div>
         )}
       </section>
+      <AdminManualRatingBackfillPanel />
       </div>}
       </div>
     </div>

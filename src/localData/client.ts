@@ -600,7 +600,8 @@ export async function fetchRatingUpdateJob(jobId: string) {
   return fetchJson<RatingUpdateJob>(`/local-admin/rating-update/jobs/${encodeURIComponent(jobId)}`)
 }
 
-export async function fetchManualRatingCoverage(input: { minSid: number; maxSid: number }) {
+export async function fetchManualRatingCoverage(input?: { minSid: number; maxSid: number }) {
+  if (!input) return fetchJson<ManualRatingCoverage>('/local-admin/manual-rating/coverage')
   const params = new URLSearchParams()
   params.set('minSid', String(input.minSid))
   params.set('maxSid', String(input.maxSid))

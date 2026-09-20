@@ -28,6 +28,16 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain("onFullMemberUpdate('only-pending-today')")
   })
 
+  it('mounts the independent manual game rating backfill panel after the legacy rating updater', () => {
+    expect(adminPageSource).toContain("import { AdminManualRatingBackfillPanel }")
+    const legacyRatingSection = adminPageSource.indexOf('成员评级更新')
+    const manualBackfillPanel = adminPageSource.indexOf('<AdminManualRatingBackfillPanel />')
+    expect(legacyRatingSection).toBeGreaterThan(-1)
+    expect(manualBackfillPanel).toBeGreaterThan(legacyRatingSection)
+    expect(adminPageSource).toContain("onRatingUpdate('only-pending-month')")
+    expect(adminPageSource).toContain("onRatingUpdate('all-rating')")
+  })
+
   it('shows the full-member collector account participation and persistence progress', () => {
     expect(adminPageSource).toContain('参与账号')
     expect(adminPageSource).toContain('participatingAccountCount')

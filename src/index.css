@@ -6739,6 +6739,57 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 }
 .admin-account-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.42rem; }
 
+.admin-manual-rating-panel {
+  display: grid;
+  gap: 1rem;
+}
+.admin-manual-rating-panel__header { align-items: flex-start; }
+.admin-manual-rating-panel__header h2,
+.admin-manual-rating-panel__header p { margin: 0; }
+.admin-manual-rating-panel__header p { margin-top: 0.3rem; }
+.admin-manual-rating-range {
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s1);
+}
+.admin-manual-rating-range .distribution-range { margin: 0; }
+.admin-manual-rating-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+.admin-manual-rating-metric {
+  min-width: 0;
+  padding: 0.72rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s1);
+}
+.admin-manual-rating-metric span { display: block; color: var(--fg-tertiary); font-size: 0.78rem; }
+.admin-manual-rating-metric strong { display: block; margin-top: 0.25rem; color: var(--fg); font-size: 1.05rem; }
+.admin-manual-rating-ranges { display: grid; gap: 0.5rem; }
+.admin-manual-rating-range-row {
+  display: grid;
+  grid-template-columns: minmax(8.5rem, auto) minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.58rem 0.72rem;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--bg-s2) 78%, transparent);
+}
+.admin-manual-rating-range-row strong { color: var(--fg-secondary); font-size: 0.82rem; }
+.admin-manual-rating-range-row span { color: var(--fg-tertiary); overflow-wrap: anywhere; }
+.admin-manual-rating-job {
+  display: grid;
+  gap: 0.85rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.admin-manual-rating-job__heading { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.admin-manual-rating-job__heading span { color: var(--fg-tertiary); font-size: 0.8rem; }
+.admin-manual-rating-job progress { width: 100%; }
+.admin-manual-rating-diagnostics { margin-top: 0; }
+
 @media (max-width: 900px) {
   .admin-account-actions { justify-content: flex-start; }
 }
@@ -6835,6 +6886,10 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .admin-managed-actions { width: 100%; justify-content: flex-start; text-align: left; }
   .admin-account-scope-editor { grid-template-columns: 1fr; }
   .admin-account-scope-editor .btn { width: 100%; }
+  .admin-manual-rating-panel__header { align-items: stretch; flex-direction: column; }
+  .admin-manual-rating-panel__header .btn { width: 100%; }
+  .admin-manual-rating-metrics { grid-template-columns: 1fr 1fr; }
+  .admin-manual-rating-range-row { grid-template-columns: 1fr; gap: 0.25rem; }
   .admin-user-filters { grid-template-columns: 1fr 1fr; }
   .admin-user-search { grid-column: 1 / -1; }
   .admin-user-filters > button { grid-column: 1 / -1; }

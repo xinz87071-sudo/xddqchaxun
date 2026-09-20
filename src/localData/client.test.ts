@@ -855,11 +855,17 @@ describe('local data client', () => {
       }),
     )
 
+    await fetchManualRatingCoverage()
     await fetchManualRatingCoverage({ minSid: 129, maxSid: 160 })
     const started = await startManualRatingBackfill({ minSid: 129, maxSid: 160 })
     await fetchManualRatingBackfillJob(started.jobId)
 
     expect(requests).toEqual([
+      {
+        url: '/local-admin/manual-rating/coverage',
+        method: undefined,
+        body: undefined,
+      },
       {
         url: '/local-admin/manual-rating/coverage?minSid=129&maxSid=160',
         method: undefined,
