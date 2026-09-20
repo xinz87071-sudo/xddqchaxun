@@ -222,6 +222,26 @@ describe('region merge inference', () => {
     expect(result.currentBySourceId.get(977)?.id).toBe(976)
   })
 
+  it('keeps distinct intermediate mountains in a current region name', () => {
+    const result = infer([
+      sourceRegion(372, 2, 32, 310033, 310064, '方丈山13-瀛洲山-泰山4'),
+    ])
+
+    expect(result.regions[0]?.displayName).toBe('方丈山13-瀛洲山-泰山4')
+  })
+
+  it('keeps intermediate mountains while removing repeated merge boundaries', () => {
+    const result = infer(
+      [
+        sourceRegion(10, 1, 16, 310001, 310016, '甲山1-乙山4'),
+        sourceRegion(11, 2, 16, 310017, 310032, '乙山5-丙山8'),
+      ],
+      members(11, '3100170001', range(310001, 310020)),
+    )
+
+    expect(result.regions[0]?.displayName).toBe('甲山1-乙山-丙山8')
+  })
+
   it.each([
     { size: 8, count: 4 },
     { size: 4, count: 8 },

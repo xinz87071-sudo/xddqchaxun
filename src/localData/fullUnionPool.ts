@@ -62,6 +62,13 @@ function formatBandLabel(size: number | null): string | undefined {
   return `${size}合区`
 }
 
+function richerRegionLabel(reference: RegionRow, stored: RegionRow): string {
+  const referenceLabel = asText(reference.display_name) || asText(reference.name)
+  const storedLabel = asText(stored.display_name) || asText(stored.name)
+  const segmentCount = (value: string) => value.split('-').filter((segment) => segment.trim()).length
+  return segmentCount(storedLabel) > segmentCount(referenceLabel) ? storedLabel : referenceLabel
+}
+
 function normalizeRegionPresentation(
   region: RegionRow,
   bounds: GameServerBounds | null,
@@ -96,10 +103,47 @@ function comparePowerDesc(left: FullUnionPoolResult, right: FullUnionPoolResult)
   }
 }
 
-function regionFromReference(region: ReferenceUnionRegion, sortOrder: number): RegionRow | null {
+function rangeEndpointSuffix(value: string): string {
+  return value.match(/\d+(?:服)?$/)?.[0] || ''
+}
+
+function fullMountainRangeLabel(
+  region: ReferenceUnionRegion,
+  mountainNameBySid: ReadonlyMap<number, string>,
+): string {
+  const label = asText(region.label)
+  const minSid = asNumber(region.min_sid)
+  const maxSid = asNumber(region.max_sid)
+  if (
+    !label
+    || minSid == null
+    || maxSid == null
+    || !Number.isInteger(minSid)
+    || !Number.isInteger(maxSid)
+    || minSid >= maxSid
+  ) return label
+
+  const mountainNames: string[] = []
+  for (let sid = minSid; sid <= maxSid; sid += 1) {
+    const name = asText(mountainNameBySid.get(sid))
+    if (!name) return label
+    mountainNames.push(name)
+  }
+  const endpoints = label.split('-').map((part) => part.trim()).filter(Boolean)
+  if (endpoints.length < 2) return label
+  mountainNames[0] += rangeEndpointSuffix(endpoints[0])
+  mountainNames[mountainNames.length - 1] += rangeEndpointSuffix(endpoints.at(-1) || '')
+  return mountainNames.join('-')
+}
+
+function regionFromReference(
+  region: ReferenceUnionRegion,
+  sortOrder: number,
+  mountainNameBySid: ReadonlyMap<number, string>,
+): RegionRow | null {
   const id = asNumber(region.id)
   if (id == null) return null
-  const label = asText(region.label) || `跨服#${id}`
+  const label = fullMountainRangeLabel(region, mountainNameBySid) || `跨服#${id}`
   return {
     id,
     name: label,
@@ -114,8 +158,14 @@ function regionFromReference(region: ReferenceUnionRegion, sortOrder: number): R
 }
 
 export function buildFullUnionRegionRows(index: ReferenceUnionIndex): RegionRow[] {
+  const mountainNameBySid = new Map<number, string>()
+  for (const mountain of index.mountains || []) {
+    const sid = asNumber(mountain.sid)
+    const name = asText(mountain.name)
+    if (sid != null && Number.isInteger(sid) && name) mountainNameBySid.set(sid, name)
+  }
   return (index.regions || [])
-    .map((region, indexValue) => regionFromReference(region, indexValue + 1))
+    .map((region, indexValue) => regionFromReference(region, indexValue + 1, mountainNameBySid))
     .filter((region): region is RegionRow => region != null)
 }
 
@@ -168,10 +218,13 @@ export function mergeFullUnionRegions(
     const stored = storedById.get(region.id)
     storedById.delete(region.id)
     const storedBounds = stored ? validGameServerBounds(stored) : null
+    const displayName = stored ? richerRegionLabel(region, stored) : asText(region.display_name) || asText(region.name)
     const mergedRegion = stored
       ? {
           ...stored,
           ...region,
+          name: displayName,
+          display_name: displayName,
           bid: storedBounds?.bid ?? region.bid,
           eid: storedBounds?.eid ?? region.eid,
         }

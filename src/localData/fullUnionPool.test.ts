@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildFullUnionRegionRows,
   buildFullUnionSnapshots,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
@@ -13,6 +14,30 @@ describe('full union pool adapter', () => {
       { id: 372, label: '瀛洲山1-昆仑山12', size: 16, bandLabel: '16合区', min_sid: 3, max_sid: 4 },
     ],
   }
+
+  it('expands every mountain between the reference range endpoints', () => {
+    const regions = buildFullUnionRegionRows({
+      mountains: [
+        { sid: 2, name: '方丈山' },
+        { sid: 3, name: '瀛洲山' },
+        { sid: 4, name: '泰山' },
+      ],
+      regions: [{
+        id: 372,
+        label: '方丈山13-泰山4',
+        min_sid: 2,
+        max_sid: 4,
+        size: 32,
+        bandLabel: '32合区',
+      }],
+    })
+
+    expect(regions).toEqual([expect.objectContaining({
+      id: 372,
+      name: '方丈山13-瀛洲山-泰山4',
+      display_name: '方丈山13-瀛洲山-泰山4',
+    })])
+  })
 
   it('fills unions missing from the current artifact with their latest historical result', () => {
     const merged = mergeFullUnionPoolHistory(
@@ -113,6 +138,30 @@ describe('full union pool adapter', () => {
       size: 32,
     })
     expect(regions[1].id).toBe(372)
+  })
+
+  it('falls back to a richer stored mountain chain when the reference catalog is incomplete', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 372,
+        label: '方丈山13-泰山4',
+        min_sid: 2,
+        max_sid: 4,
+        size: 32,
+        bandLabel: '32合区',
+      }],
+    }, [{
+      id: 372,
+      name: '方丈13-瀛洲-泰山4',
+      display_name: '方丈13-瀛洲-泰山4',
+      bid: 310033,
+      eid: 310064,
+    }])
+
+    expect(regions[0]).toMatchObject({
+      name: '方丈13-瀛洲-泰山4',
+      display_name: '方丈13-瀛洲-泰山4',
+    })
   })
 
   it('keeps maintained seven-digit bounds instead of collapsing them to six digits', () => {

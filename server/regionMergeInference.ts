@@ -225,16 +225,22 @@ function mergedEvidence(
   }
 }
 
-function sourceEndpoint(region: RegionRow, side: 'first' | 'last'): string {
-  const label = text(region.display_name) || text(region.name) || `跨服#${region.id}`
-  const parts = label.split('-').map((part) => part.trim()).filter(Boolean)
-  return side === 'first' ? (parts[0] || label) : (parts.at(-1) || label)
-}
-
 function currentName(rows: SourceRegionInfo[]): string {
-  const first = sourceEndpoint(rows[0].row, 'first')
-  const last = sourceEndpoint(rows.at(-1)!.row, 'last')
-  return first === last ? first : `${first}-${last}`
+  const segments = rows.flatMap(({ row }) => {
+    const label = text(row.display_name) || text(row.name) || `跨服#${row.id}`
+    return label.split('-').map((part) => part.trim()).filter(Boolean)
+  })
+  if (!segments.length) return `跨服#${rows[0].row.id}`
+
+  const mountainNames: string[] = []
+  for (const segment of segments) {
+    const mountainName = segment.replace(/\d+(?:服)?$/, '').trim() || segment
+    if (mountainNames.at(-1) !== mountainName) mountainNames.push(mountainName)
+  }
+  const first = segments[0]
+  const last = segments.at(-1)!
+  if (mountainNames.length === 1) return first === last ? first : `${first}-${last}`
+  return [first, ...mountainNames.slice(1, -1), last].join('-')
 }
 
 function canJoin(previous: SourceRegionInfo, next: SourceRegionInfo): boolean {
