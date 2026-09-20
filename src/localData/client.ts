@@ -29,6 +29,8 @@ import type {
   LocalStatus,
   LoginCollectInput,
   ManualGuildRating,
+  ManualRatingBackfillJob,
+  ManualRatingCoverage,
   PrivateCrossCredential,
   RatingUpdateJob,
   RatingUpdateStartOptions,
@@ -552,6 +554,26 @@ export async function updateCrossAccountSettings(id: string, input: { topN: numb
   )
 }
 
+export async function updateCrossAccountManualRatingScope(
+  accountId: string,
+  input: { minSid: number; maxSid: number },
+) {
+  return fetchJson<{ ok: true; account: SafeCrossAccount; rows: SafeCrossAccount[] }>(
+    `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/manual-rating-scope`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+export async function clearCrossAccountManualRatingScope(accountId: string) {
+  return fetchJson<{ ok: true; account: SafeCrossAccount; rows: SafeCrossAccount[] }>(
+    `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/manual-rating-scope`,
+    { method: 'DELETE' },
+  )
+}
+
 export async function updateCrossRegionSettings(regionId: number, input: { topN: number }) {
   return fetchJson<{ ok: true; rows: SafeCrossAccount[] }>(
     `/local-admin/cross-regions/${encodeURIComponent(String(regionId))}/settings`,
@@ -576,6 +598,26 @@ export async function startMonthlyRatingUpdate(options: RatingUpdateStartOptions
 
 export async function fetchRatingUpdateJob(jobId: string) {
   return fetchJson<RatingUpdateJob>(`/local-admin/rating-update/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export async function fetchManualRatingCoverage(input: { minSid: number; maxSid: number }) {
+  const params = new URLSearchParams()
+  params.set('minSid', String(input.minSid))
+  params.set('maxSid', String(input.maxSid))
+  return fetchJson<ManualRatingCoverage>(`/local-admin/manual-rating/coverage?${params.toString()}`)
+}
+
+export async function startManualRatingBackfill(input: { minSid: number; maxSid: number }) {
+  return fetchJson<{ jobId: string; status: 'pending' }>('/local-admin/manual-rating/jobs', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function fetchManualRatingBackfillJob(jobId: string) {
+  return fetchJson<ManualRatingBackfillJob>(
+    `/local-admin/manual-rating/jobs/${encodeURIComponent(jobId)}`,
+  )
 }
 
 export async function fetchJiuyouCaptures() {

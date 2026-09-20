@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
+  clearCrossAccountManualRatingScope,
   collectExistingLoginCrossAccount,
   captureMumuLoginMaterialCrossAccount,
   clearLocalDataRequestCache,
@@ -26,6 +27,8 @@ import {
   fetchLocalJiuyou,
   fetchLocalJiuyouPage,
   fetchLocalCrossCoverage,
+  fetchManualRatingBackfillJob,
+  fetchManualRatingCoverage,
   refreshLoginMaterialCrossAccount,
   fetchLocalCrossMemberHistory,
   fetchLocalCrossPowerHistory,
@@ -40,10 +43,12 @@ import {
   setCrossGuildManualRatings,
   startJiuyouLocalExport,
   startMonthlyRatingUpdate,
+  startManualRatingBackfill,
   startJiuyouCapture,
   startFullMemberUpdate,
   startFullUnionUpdate,
   updateCrossAccountSettings,
+  updateCrossAccountManualRatingScope,
   updateCrossRegionSettings,
   updateJiuyouCaptureClassification,
   updateJiuyouGroupFactions,
@@ -51,6 +56,7 @@ import {
   revokeJiuyouPublication,
   settleJiuyouCapture,
 } from './client'
+import type { ManualRatingBackfillJob, RatingUpdateJob } from './types'
 
 describe('local data client', () => {
   it('encodes exact alliance keys as repeated parameters with a canonical cache key', async () => {
@@ -790,6 +796,105 @@ describe('local data client', () => {
         body: { topN: 2 },
       },
     ])
+  })
+
+  it('uses dedicated administrator routes for manual rating scopes and encodes account ids', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push({
+          url: typeof input === 'string' ? input : input.toString(),
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        })
+        return new Response(JSON.stringify({ ok: true, account: { id: 'account/a' }, rows: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await updateCrossAccountManualRatingScope('account/a', { minSid: 129, maxSid: 160 })
+    await clearCrossAccountManualRatingScope('account/a')
+
+    expect(requests).toEqual([
+      {
+        url: '/local-admin/cross-accounts/account%2Fa/manual-rating-scope',
+        method: 'POST',
+        body: { minSid: 129, maxSid: 160 },
+      },
+      {
+        url: '/local-admin/cross-accounts/account%2Fa/manual-rating-scope',
+        method: 'DELETE',
+        body: undefined,
+      },
+    ])
+  })
+
+  it('uses dedicated coverage and manual rating job routes with exact range payloads', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        requests.push({
+          url,
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        })
+        const payload = url.includes('/coverage')
+          ? { schemaVersion: 1, requestedMinSid: 129, requestedMaxSid: 160 }
+          : url.endsWith('/jobs')
+            ? { jobId: 'job/one', status: 'pending' }
+            : { schemaVersion: 1, type: 'manual-rating-backfill', jobId: 'job/one', status: 'running' }
+        return new Response(JSON.stringify(payload), {
+          status: url.endsWith('/jobs') ? 202 : 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    await fetchManualRatingCoverage({ minSid: 129, maxSid: 160 })
+    const started = await startManualRatingBackfill({ minSid: 129, maxSid: 160 })
+    await fetchManualRatingBackfillJob(started.jobId)
+
+    expect(requests).toEqual([
+      {
+        url: '/local-admin/manual-rating/coverage?minSid=129&maxSid=160',
+        method: undefined,
+        body: undefined,
+      },
+      {
+        url: '/local-admin/manual-rating/jobs',
+        method: 'POST',
+        body: { minSid: 129, maxSid: 160 },
+      },
+      {
+        url: '/local-admin/manual-rating/jobs/job%2Fone',
+        method: undefined,
+        body: undefined,
+      },
+    ])
+  })
+
+  it('propagates manual rating endpoint error messages and HTTP status', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ message: '目标山头范围无效' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })),
+    )
+
+    const error = await fetchManualRatingCoverage({ minSid: 160, maxSid: 129 }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).toMatchObject({ message: '目标山头范围无效', status: 400 })
+  })
+
+  it('keeps manual backfill jobs structurally independent from legacy monthly rating jobs', () => {
+    expectTypeOf<ManualRatingBackfillJob>().not.toMatchTypeOf<RatingUpdateJob>()
   })
 
   it('starts rating update in only-pending-month mode when requested', async () => {

@@ -724,6 +724,106 @@ export interface RatingUpdateJob {
   results: RatingUpdateResultRow[]
 }
 
+export interface ManualRatingMissingRange {
+  minSid: number
+  maxSid: number
+}
+
+export interface ManualRatingCoverageAccount {
+  id: string
+  label: string
+  homeMountainSid: number | null
+  homeMountainName: string | null
+  manualRatingScope: ManualRatingScope
+}
+
+export interface ManualRatingCoverage {
+  schemaVersion: 1
+  requestedMinSid: number
+  requestedMaxSid: number
+  catalogMaxSid: number
+  targetMountainTotal: number
+  targetUnionTotal: number
+  participatingAccountCount: number
+  unconfiguredAccountCount: number
+  accounts: ManualRatingCoverageAccount[]
+  coveredRanges: ManualRatingMissingRange[]
+  unassignedRanges: ManualRatingMissingRange[]
+  noTargetRanges: ManualRatingMissingRange[]
+  currentCompleteMissingRanges: ManualRatingMissingRange[]
+  currentNoTargetRanges: ManualRatingMissingRange[]
+  uncheckedRanges: ManualRatingMissingRange[]
+  lastCheckedAt: string | null
+}
+
+export interface ManualRatingBackfillAttempt {
+  attemptSequence: number
+  accountId: string
+  accountLabel: string
+  homeMountainSid: number | null
+  responsibilityMinSid?: number
+  responsibilityMaxSid?: number
+  targetSid?: number
+  targetRegionId?: number
+  targetUnionId: string
+  status: string
+  errorCategory: string | null
+  message: string
+  memberCount: number
+  validRateCount: number
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface ManualRatingBackfillParticipatingAccount {
+  accountId: string
+  accountLabel: string
+  homeMountainSid: number | null
+  responsibilityMinSid?: number
+  responsibilityMaxSid?: number
+  targetUnionCount: number
+  attemptCount: number
+}
+
+export type ManualRatingBackfillStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'completed_with_failures'
+  | 'failed'
+
+export interface ManualRatingBackfillJob {
+  schemaVersion: 1
+  type: 'manual-rating-backfill'
+  jobId: string
+  status: ManualRatingBackfillStatus
+  phase: 'planning' | 'collecting' | 'persisting' | 'summarizing'
+  createdAt: string | null
+  updatedAt: string | null
+  finishedAt: string | null
+  message: string | null
+  requestedMinSid: number
+  requestedMaxSid: number
+  targetSnapshotSha256: string
+  targetMountainTotal: number
+  targetUnionTotal: number
+  targetUnionCompleted: number
+  targetUnionSuccess: number
+  targetUnionFailed: number
+  attemptTotal: number
+  attemptCompleted: number
+  validMemberRatingCount: number
+  persistedMemberRatingCount: number
+  completeMissingMountainRanges: ManualRatingMissingRange[]
+  noTargetMountainRanges: ManualRatingMissingRange[]
+  unassignedMountainRanges: ManualRatingMissingRange[]
+  participatingAccountCount: number
+  participatingAccounts: ManualRatingBackfillParticipatingAccount[]
+  stateUpdated: boolean
+  stateUpdateError: string | null
+  attempts: ManualRatingBackfillAttempt[]
+}
+
 export type JiuyouHalf = 'upper' | 'lower' | 'final'
 export type JiuyouTier = 'elite' | 'divine'
 
