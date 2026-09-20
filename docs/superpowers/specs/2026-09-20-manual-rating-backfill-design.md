@@ -230,7 +230,7 @@ catalogDigest
 exclusionDigest
 requestedMinSid
 requestedMaxSid
-targets[]: { targetSid, targetRegionId, targetUnionId }
+targets[]: { targetSid, targetRegionId, targetUnionId, targetServerId, unionName }
 sha256
 ```
 
@@ -246,8 +246,8 @@ sha256
    - 责任范围与本次目标范围有交集；
    - 是现有评级账号；
    - `ratingAccount === true`；
-   - `token` 或 `loginMaterialPath` 至少一个非空；
-   - `tokenStatus` 既不是 `expired` 也不是 `error`。
+   - `tokenStatus === 'valid'`；
+   - `loginMaterialPath` 非空且任务执行时文件真实存在，文件内包含 `ret=0` 的 `playerId`、`token` 和 `wsAddress`。
 5. 对每个账号计算：`本次目标范围 ∩ 账号责任范围`。
 6. 将交集中的已知目标妖盟分配给该账号。重叠范围不去除其他账号对同一目标的尝试。
 7. 每次尝试使用现有 `201604/1604` 请求与响应解析能力，保存脱敏诊断。
@@ -255,7 +255,7 @@ sha256
 9. 所有计划尝试结束后，按冻结的目标快照计算目标成功、目标失败和完全缺失山头。
 10. 原子更新任务 JSON 为最终状态；不修改旧评级任务 JSON。
 
-上述登录资格与当前服务端评级账号就绪判断保持一致，但新代码不得改变旧调用方语义。实现可以提取经回归测试证明等价的共享纯函数，也可以由新模块精确复用相同判定；无论哪种方式，旧接口结果必须保持不变。
+旧页面目前允许仅有缓存 Token 的账号被视作“评级可展示”，但 `201604` 实际建立 WSS 还需要 `wsAddress`；因此新手动补采以完整有效登录 JSON 为执行资格，不能拿仅有 Token 的账号冒充可执行账号。这个更严格的条件仅用于新任务，不修改旧页面、旧月度评级或单账号评级链路。启动后的文件缺失、无法读取或内容无效统一记为 `login_unavailable`。
 
 手动补采任务继续遵守现有采集互斥约束：九幽、全妖盟、全成员或旧评级写任务运行时不得并发启动，避免共用登录材料、数据库和上游限流状态互相干扰。服务端新增 `activeManualRatingJobId`，启动新任务时检查全部旧活动任务；所有旧任务启动函数也增加对该活动 ID 的反向检查。这个改动只增加并发保护，不改变旧任务在无手动任务时的行为。子进程 `exit/error` 两条路径都必须释放活动 ID，并在没有最终任务文件时落一个 `failed` 结果。
 
