@@ -276,6 +276,20 @@ def init_db(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         '''
+        create table if not exists member_rating_observations (
+          job_id text not null,
+          attempt_sequence integer not null,
+          region_id integer not null,
+          union_id text not null,
+          player_id text not null,
+          rate integer not null check(rate between 0 and 4),
+          recorded_at text not null,
+          primary key (job_id, attempt_sequence, player_id)
+        )
+        '''
+    )
+    conn.execute(
+        '''
         create table if not exists member_union_events (
           region_id integer not null,
           union_id text not null,
@@ -951,6 +965,150 @@ def connect_db(
     conn.row_factory = sqlite3.Row
     init_db(conn)
     return conn
+
+
+def persist_game_ratings(
+    rows: Iterable[dict[str, Any]],
+    *,
+    region_id: int,
+    union_id: str | int,
+    recorded_at: str,
+    job_id: str,
+    attempt_sequence: int,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    connection: sqlite3.Connection | None = None,
+) -> dict[str, int]:
+    """Persist one game's member-rating observation without member-snapshot side effects.
+
+    Only active members already present in ``member_union_status`` are eligible.
+    Replaying the same ``(job_id, attempt_sequence, player_id)`` is a no-op.
+    A caller-owned connection is never committed by this function.
+    """
+    materialized_rows = list(rows)
+    if isinstance(region_id, bool) or not isinstance(region_id, int) or region_id <= 0:
+        raise ValueError('region_id must be a positive integer')
+    normalized_union_id = to_text(union_id).strip()
+    if not normalized_union_id:
+        raise ValueError('union_id is required')
+    normalized_job_id = to_text(job_id).strip()
+    if not normalized_job_id:
+        raise ValueError('job_id is required')
+    if (
+        isinstance(attempt_sequence, bool)
+        or not isinstance(attempt_sequence, int)
+        or attempt_sequence <= 0
+    ):
+        raise ValueError('attempt_sequence must be a positive integer')
+    normalized_at = normalize_recorded_at(recorded_at)
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', normalized_at):
+        raise ValueError('recorded_at must include a valid date and time')
+    recorded_day = normalized_at[:10]
+
+    valid_rows: list[tuple[str, int]] = []
+    for row in materialized_rows:
+        if not isinstance(row, dict):
+            continue
+        player_value = row.get('player_id')
+        if player_value in (None, ''):
+            player_value = row.get('playerId')
+        player_id = to_text(player_value).strip()
+        rate = row.get('rate')
+        if (
+            not player_id
+            or isinstance(rate, bool)
+            or not isinstance(rate, int)
+            or rate < 0
+            or rate > 4
+        ):
+            continue
+        valid_rows.append((player_id, rate))
+
+    owns_connection = connection is None
+    conn = connect_db(db_path) if owns_connection else connection
+    assert conn is not None
+    started_transaction = False
+    savepoint = f'manual_rating_{id(conn):x}'
+    savepoint_started = False
+    observed = 0
+    status_updated = 0
+    daily_updated = 0
+    try:
+        if not conn.in_transaction:
+            conn.execute('begin immediate' if owns_connection else 'begin')
+            started_transaction = True
+        conn.execute(f'savepoint {savepoint}')
+        savepoint_started = True
+
+        for player_id, rate in valid_rows:
+            inserted = conn.execute(
+                '''
+                insert or ignore into member_rating_observations (
+                  job_id, attempt_sequence, region_id, union_id,
+                  player_id, rate, recorded_at
+                )
+                select ?, ?, ?, ?, ?, ?, ?
+                from member_union_status
+                where region_id = ? and union_id = ? and player_id = ?
+                  and departed_at is null
+                limit 1
+                ''',
+                (
+                    normalized_job_id,
+                    attempt_sequence,
+                    region_id,
+                    normalized_union_id,
+                    player_id,
+                    rate,
+                    normalized_at,
+                    region_id,
+                    normalized_union_id,
+                    player_id,
+                ),
+            )
+            if inserted.rowcount != 1:
+                continue
+            observed += 1
+            status_updated += max(0, conn.execute(
+                '''
+                update member_union_status
+                set rate = ?
+                where region_id = ? and union_id = ? and player_id = ?
+                  and departed_at is null
+                ''',
+                (str(rate), region_id, normalized_union_id, player_id),
+            ).rowcount)
+            daily_updated += max(0, conn.execute(
+                '''
+                update member_daily_history
+                set rate = ?
+                where player_id = ? and recorded_day = ?
+                  and region_id = ? and union_id = ?
+                ''',
+                (str(rate), player_id, recorded_day, region_id, normalized_union_id),
+            ).rowcount)
+
+        conn.execute(f'release savepoint {savepoint}')
+        savepoint_started = False
+        if owns_connection:
+            conn.commit()
+        return {
+            'received': len(materialized_rows),
+            'valid': len(valid_rows),
+            'observed': observed,
+            'statusUpdated': status_updated,
+            'dailyUpdated': daily_updated,
+            'skipped': len(materialized_rows) - observed,
+        }
+    except Exception:
+        if savepoint_started:
+            conn.execute(f'rollback to savepoint {savepoint}')
+            conn.execute(f'release savepoint {savepoint}')
+        if owns_connection or started_transaction:
+            conn.rollback()
+        raise
+    finally:
+        if owns_connection:
+            conn.close()
 
 
 def load_snapshot(path: pathlib.Path) -> dict[str, Any]:

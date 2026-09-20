@@ -15,6 +15,7 @@ from history_db import (
     import_full_member_rows,
     import_snapshot_file,
     init_db,
+    persist_game_ratings,
     query_member_power_history,
     query_current_union_members,
     query_departed_union_members,
@@ -154,6 +155,184 @@ class _DailyColumnsConnection:
 
 
 class HistoryDbTests(unittest.TestCase):
+    def _seed_manual_rating_db(self, db_path: pathlib.Path) -> None:
+        with closing(sqlite3.connect(db_path)) as conn:
+            init_db(conn)
+            conn.executemany(
+                '''insert into member_union_status (
+                   region_id, union_id, player_id, server_id, player_name, union_name,
+                   last_power, realm_id, position, rate, first_seen_at, last_seen_at, departed_at
+                 ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                [
+                    (408, '4081', 'p1', 311190, '甲', '测试盟', '1000', 101, '1', '1', '2026-09-01 00:00:00', '2026-09-20 01:00:00', None),
+                    (408, '4081', 'p2', 311191, '乙', '测试盟', '2000', 102, '2', '2', '2026-09-01 00:00:00', '2026-09-19 01:00:00', '2026-09-19 01:00:00'),
+                    (408, '4082', 'p3', 311192, '丙', '其他盟', '3000', 103, '3', '3', '2026-09-01 00:00:00', '2026-09-20 01:00:00', None),
+                    (408, '4081', 'p4', 311193, '丁', '测试盟', '4000', 104, '4', '4', '2026-09-01 00:00:00', '2026-09-20 01:00:00', None),
+                ],
+            )
+            conn.executemany(
+                '''insert into member_daily_history (
+                   player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                   player_name, union_name, fight_power, realm_id, position, rate,
+                   damage_buff, damage_reduction, universe_level, divine_spinal_level
+                 ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                [
+                    ('p1', '2026-09-20', '2026-09-20 01:00:00', 408, '4081', 311190, '甲', '测试盟', '1000', 101, '1', '1', '120', '220', 8, 6),
+                    ('p1', '2026-09-19', '2026-09-19 01:00:00', 408, '4081', 311190, '甲', '测试盟', '900', 100, '1', '0', '110', '210', 7, 5),
+                    ('p2', '2026-09-20', '2026-09-20 01:00:00', 408, '4081', 311191, '乙', '测试盟', '2000', 102, '2', '2', '130', '230', 9, 7),
+                ],
+            )
+            conn.execute(
+                '''insert into collection_runs (
+                   region_id, recorded_at, source_path, top_n, cross_server_count,
+                   union_count, member_count, ok_count
+                 ) values (408, '2026-09-20 01:00:00', 'seed.json', 3, 32, 2, 3, 3)'''
+            )
+            conn.commit()
+
+    def test_persist_game_ratings_updates_only_active_existing_members_and_daily_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            self._seed_manual_rating_db(db_path)
+
+            result = persist_game_ratings(
+                [
+                    {'player_id': 'p1', 'rate': 4},
+                    {'playerId': 'p2', 'rate': 3},
+                    {'player_id': 'p3', 'rate': 2},
+                    {'player_id': 'missing', 'rate': 1},
+                    {'player_id': 'p4', 'rate': 0},
+                    {'player_id': 'bad-string', 'rate': '4'},
+                    {'player_id': 'bad-bool', 'rate': True},
+                ],
+                region_id=408,
+                union_id='4081',
+                recorded_at='2026-09-20 12:34:56',
+                job_id='job-1',
+                attempt_sequence=1,
+                db_path=db_path,
+            )
+
+            self.assertEqual(result, {
+                'received': 7,
+                'valid': 5,
+                'observed': 2,
+                'statusUpdated': 2,
+                'dailyUpdated': 1,
+                'skipped': 5,
+            })
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(
+                    conn.execute(
+                        "select rate, last_power, realm_id, departed_at from member_union_status where player_id = 'p1'"
+                    ).fetchone(),
+                    ('4', '1000', 101, None),
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "select rate, fight_power, realm_id, damage_buff, damage_reduction, universe_level, divine_spinal_level from member_daily_history where player_id = 'p1' and recorded_day = '2026-09-20'"
+                    ).fetchone(),
+                    ('4', '1000', 101, '120', '220', 8, 6),
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "select rate from member_daily_history where player_id = 'p1' and recorded_day = '2026-09-19'"
+                    ).fetchone()[0],
+                    '0',
+                )
+                self.assertEqual(
+                    conn.execute("select rate from member_union_status where player_id = 'p2'").fetchone()[0],
+                    '2',
+                )
+                self.assertEqual(
+                    conn.execute("select rate from member_union_status where player_id = 'p4'").fetchone()[0],
+                    '0',
+                )
+                self.assertEqual(conn.execute('select count(*) from member_daily_history').fetchone()[0], 3)
+                self.assertEqual(conn.execute('select count(*) from collection_runs').fetchone()[0], 1)
+                self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 2)
+
+    def test_persist_game_ratings_is_idempotent_per_job_attempt_and_player(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            self._seed_manual_rating_db(db_path)
+            kwargs = {
+                'region_id': 408,
+                'union_id': '4081',
+                'recorded_at': '2026-09-20 12:34:56',
+                'job_id': 'job-replay',
+                'attempt_sequence': 7,
+                'db_path': db_path,
+            }
+
+            first = persist_game_ratings([{'player_id': 'p1', 'rate': 4}], **kwargs)
+            replay = persist_game_ratings([{'player_id': 'p1', 'rate': 2}], **kwargs)
+
+            self.assertEqual(first['observed'], 1)
+            self.assertEqual(replay['observed'], 0)
+            self.assertEqual(replay['statusUpdated'], 0)
+            self.assertEqual(replay['dailyUpdated'], 0)
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(conn.execute("select rate from member_union_status where player_id = 'p1'").fetchone()[0], '4')
+                self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 1)
+
+    def test_persist_game_ratings_does_not_commit_a_caller_owned_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            self._seed_manual_rating_db(db_path)
+            conn = sqlite3.connect(db_path)
+            try:
+                result = persist_game_ratings(
+                    [{'player_id': 'p1', 'rate': 4}],
+                    region_id=408,
+                    union_id='4081',
+                    recorded_at='2026-09-20 12:34:56',
+                    job_id='job-external',
+                    attempt_sequence=1,
+                    connection=conn,
+                )
+                self.assertEqual(result['observed'], 1)
+                self.assertTrue(conn.in_transaction)
+                with closing(sqlite3.connect(db_path)) as observer:
+                    self.assertEqual(observer.execute("select rate from member_union_status where player_id = 'p1'").fetchone()[0], '1')
+                    self.assertEqual(observer.execute('select count(*) from member_rating_observations').fetchone()[0], 0)
+                conn.rollback()
+            finally:
+                conn.close()
+
+            with closing(sqlite3.connect(db_path)) as observer:
+                self.assertEqual(observer.execute("select rate from member_union_status where player_id = 'p1'").fetchone()[0], '1')
+                self.assertEqual(observer.execute('select count(*) from member_rating_observations').fetchone()[0], 0)
+
+    def test_persist_game_ratings_rolls_back_observation_and_status_when_daily_update_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            self._seed_manual_rating_db(db_path)
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute(
+                    '''create trigger reject_manual_daily_rating
+                       before update of rate on member_daily_history
+                       begin
+                         select raise(abort, 'reject daily rating');
+                       end'''
+                )
+                conn.commit()
+
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'reject daily rating'):
+                persist_game_ratings(
+                    [{'player_id': 'p1', 'rate': 4}],
+                    region_id=408,
+                    union_id='4081',
+                    recorded_at='2026-09-20 12:34:56',
+                    job_id='job-rollback',
+                    attempt_sequence=1,
+                    db_path=db_path,
+                )
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(conn.execute("select rate from member_union_status where player_id = 'p1'").fetchone()[0], '1')
+                self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 0)
+
     def test_query_union_monthly_trends_defaults_to_the_current_month_through_today(self):
         class FixedDate(history_db.dt.date):
             @classmethod
@@ -1245,6 +1424,7 @@ class HistoryDbTests(unittest.TestCase):
             self.assertIn('member_union_status', tables)
             self.assertIn('member_union_events', tables)
             self.assertIn('member_union_collection_runs', tables)
+            self.assertIn('member_rating_observations', tables)
 
 
 if __name__ == '__main__':
