@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+import inspect
 import json
 import pathlib
 import tempfile
@@ -17,9 +19,12 @@ from collect_manual_rating_backfill import (
     eligible_manual_accounts,
     intersect_scope,
     merge_target_attempts,
+    mark_job_failed,
     normalize_rating_members,
+    collect_account_targets,
     parse_manual_scope,
     stable_snapshot_sha256,
+    run_manual_rating_backfill,
     update_manual_rating_backfill_state,
     valid_game_rate,
 )
@@ -303,6 +308,33 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['status'], 'completed')
             self.assertEqual([entry.name for entry in path.parent.iterdir()], ['job.json'])
 
+    def test_mark_job_failed_preserves_completed_progress_and_redacts_exception_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / 'job.json'
+            atomic_write_json(path, {
+                'schemaVersion': 1,
+                'type': 'manual-rating-backfill',
+                'jobId': 'job-1',
+                'status': 'running',
+                'phase': 'persisting',
+                'attemptTotal': 4,
+                'attemptCompleted': 2,
+                'persistedMemberRatingCount': 8,
+            })
+            failed = mark_job_failed(
+                path,
+                'job-1',
+                RuntimeError('token=private-token D:\\secret\\login.json'),
+                now='2026-09-20T09:00:00+08:00',
+            )
+            self.assertEqual(failed['status'], 'failed')
+            self.assertEqual(failed['phase'], 'persisting')
+            self.assertEqual(failed['attemptCompleted'], 2)
+            self.assertEqual(failed['persistedMemberRatingCount'], 8)
+            serialized = path.read_text(encoding='utf-8')
+            self.assertNotIn('private-token', serialized)
+            self.assertNotIn('login.json', serialized)
+
     def test_cli_exposes_only_the_independent_manual_backfill_arguments(self):
         parser = build_arg_parser()
         args = parser.parse_args([
@@ -442,6 +474,281 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
             path.write_text(json.dumps(unknown), encoding='utf-8')
             self.assertFalse(update_manual_rating_backfill_state(path, job, rows))
             self.assertEqual(json.loads(path.read_text(encoding='utf-8')), unknown)
+
+
+class FakeManualRatingWs:
+    def __init__(self, account_id, player_id, on_close):
+        self.account_id = account_id
+        self.player_id = player_id
+        self.closed = False
+        self._on_close = on_close
+
+    async def close(self):
+        if not self.closed:
+            self.closed = True
+            self._on_close()
+
+
+class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
+    def write_login(self, root, account_id, player_id):
+        path = pathlib.Path(root) / f'{account_id}.json'
+        path.write_text(json.dumps({
+            'results': [{
+                'parsed': {
+                    'ret': 0,
+                    'playerId': player_id,
+                    'token': f'token-{account_id}',
+                    'wsAddress': f'wss://{account_id}.invalid/ws',
+                },
+            }],
+        }), encoding='utf-8')
+        return path
+
+    def make_account(self, root, account_id, player_id, min_sid, max_sid):
+        return EligibleManualAccount(
+            account_id=account_id,
+            account_label=f'账号-{account_id}',
+            home_mountain_sid=min_sid,
+            responsibility_min_sid=min_sid,
+            responsibility_max_sid=max_sid,
+            login_material_path=self.write_login(root, account_id, player_id),
+            login_player_id=player_id,
+            token=f'token-{account_id}',
+            ws_address=f'wss://{account_id}.invalid/ws',
+        )
+
+    async def test_bounded_account_concurrency_serial_account_requests_and_single_ordered_writer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            accounts = [
+                self.make_account(root, 'a', 10001, 1, 2),
+                self.make_account(root, 'b', 20001, 1, 1),
+            ]
+            targets = [target(1, 10, '101', 9001), target(2, 20, '102', 9002)]
+            requested = {'minSid': 1, 'maxSid': 2}
+            items = build_work_items(accounts, targets, requested)
+            snapshot = {
+                'requestedMinSid': 1,
+                'requestedMaxSid': 2,
+                'targets': targets,
+                'sha256': 'a' * 64,
+            }
+            job = build_initial_job('job-async', snapshot, accounts, items, now='2026-09-20T08:00:00+08:00')
+
+            active_accounts = 0
+            max_active_accounts = 0
+            active_requests = {}
+            max_requests_by_account = {}
+            request_calls = []
+            persisted_sequences = []
+
+            async def fake_connect(args, send_ping=False):
+                nonlocal active_accounts, max_active_accounts
+                self.assertFalse(send_ping)
+                account_id = pathlib.Path(args.login_json).stem
+                active_accounts += 1
+                max_active_accounts = max(max_active_accounts, active_accounts)
+
+                def on_close():
+                    nonlocal active_accounts
+                    active_accounts -= 1
+
+                ws = FakeManualRatingWs(account_id, args.login_player_id, on_close)
+                return ws, args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                self.assertEqual(login_player_id, ws.player_id)
+                self.assertGreater(timeout, 0)
+                self.assertEqual(raw_frames, [])
+                request_calls.append((ws.account_id, union_id, server_id, 201604, 1604))
+                active_requests[ws.account_id] = active_requests.get(ws.account_id, 0) + 1
+                max_requests_by_account[ws.account_id] = max(
+                    max_requests_by_account.get(ws.account_id, 0),
+                    active_requests[ws.account_id],
+                )
+                await asyncio.sleep(0.03 if ws.account_id == 'a' else 0.001)
+                active_requests[ws.account_id] -= 1
+                return {
+                    'ret': 0,
+                    'memberList': [{
+                        'playerData': {'playerId': int(f'{union_id}01')},
+                        'rate': 3 if ws.account_id == 'a' else 4,
+                    }],
+                }
+
+            def fake_persist(rows, **kwargs):
+                persisted_sequences.append(kwargs['attempt_sequence'])
+                return {
+                    'received': len(rows),
+                    'valid': len(rows),
+                    'observed': len(rows),
+                    'statusUpdated': len(rows),
+                    'dailyUpdated': 0,
+                    'skipped': 0,
+                }
+
+            result = await run_manual_rating_backfill(
+                job=job,
+                snapshot=snapshot,
+                accounts=accounts,
+                work_items=items,
+                db_path=root / 'history.sqlite3',
+                job_path=root / 'job.json',
+                attempts_path=root / 'attempts.jsonl',
+                state_path=root / 'state.json',
+                max_account_concurrency=2,
+                request_timeout=1.0,
+                connect_and_login=fake_connect,
+                request_union_detail=fake_request,
+                persist_ratings=fake_persist,
+            )
+
+            self.assertEqual(max_active_accounts, 2)
+            self.assertEqual(max_requests_by_account, {'a': 1, 'b': 1})
+            self.assertEqual(request_calls, [
+                ('a', 101, 9001, 201604, 1604),
+                ('b', 101, 9001, 201604, 1604),
+                ('a', 102, 9002, 201604, 1604),
+            ])
+            self.assertEqual(persisted_sequences, [1, 2, 3])
+            self.assertEqual(result['attemptCompleted'], 3)
+            self.assertEqual(result['targetUnionSuccess'], 2)
+            self.assertEqual(result['targetUnionFailed'], 0)
+            self.assertEqual(result['status'], 'completed')
+            attempts = [json.loads(line) for line in (root / 'attempts.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([row['attemptSequence'] for row in attempts], [1, 2, 3])
+            self.assertTrue(all(row['requestId'] == 201604 and row['responseId'] == 1604 for row in attempts))
+            serialized = json.dumps(attempts)
+            self.assertNotIn('token-a', serialized)
+            self.assertNotIn('wss://', serialized)
+            self.assertTrue((root / 'state.json').exists())
+            self.assertTrue(all(ws_count == 0 for ws_count in active_requests.values()))
+
+    async def test_login_revalidation_failure_stops_only_that_account_and_other_account_finishes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            accounts = [
+                self.make_account(root, 'bad', 10001, 1, 1),
+                self.make_account(root, 'good', 20001, 2, 2),
+            ]
+            targets = [target(1, 10, '101', 9001), target(2, 20, '102', 9002)]
+            requested = {'minSid': 1, 'maxSid': 2}
+            items = build_work_items(accounts, targets, requested)
+            snapshot = {'requestedMinSid': 1, 'requestedMaxSid': 2, 'targets': targets, 'sha256': 'b' * 64}
+            job = build_initial_job('job-login', snapshot, accounts, items)
+            accounts[0].login_material_path.write_text('{broken', encoding='utf-8')
+            connected = []
+
+            async def fake_connect(args, send_ping=False):
+                account_id = pathlib.Path(args.login_json).stem
+                connected.append(account_id)
+                ws = FakeManualRatingWs(account_id, args.login_player_id, lambda: None)
+                return ws, args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 5001}, 'rate': 2}]}
+
+            def fake_persist(rows, **kwargs):
+                return {'observed': len(rows), 'valid': len(rows), 'received': len(rows), 'statusUpdated': len(rows), 'dailyUpdated': 0, 'skipped': 0}
+
+            result = await run_manual_rating_backfill(
+                job=job,
+                snapshot=snapshot,
+                accounts=accounts,
+                work_items=items,
+                db_path=root / 'db.sqlite3',
+                job_path=root / 'job.json',
+                attempts_path=root / 'attempts.jsonl',
+                state_path=root / 'state.json',
+                max_account_concurrency=2,
+                request_timeout=1,
+                connect_and_login=fake_connect,
+                request_union_detail=fake_request,
+                persist_ratings=fake_persist,
+            )
+
+            self.assertEqual(connected, ['good'])
+            attempts = [json.loads(line) for line in (root / 'attempts.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([(row['accountId'], row['status']) for row in attempts], [
+                ('bad', 'login_unavailable'),
+                ('good', 'success'),
+            ])
+            self.assertEqual(result['targetUnionSuccess'], 1)
+            self.assertEqual(result['targetUnionFailed'], 1)
+            self.assertEqual(result['completeMissingMountainRanges'], [{'minSid': 1, 'maxSid': 1}])
+            self.assertEqual(result['status'], 'completed_with_failures')
+
+    async def test_persist_failure_never_marks_target_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1)
+            targets = [target(1, 10, '101', 9001)]
+            requested = {'minSid': 1, 'maxSid': 1}
+            items = build_work_items([account], targets, requested)
+            snapshot = {'requestedMinSid': 1, 'requestedMaxSid': 1, 'targets': targets, 'sha256': 'c' * 64}
+            job = build_initial_job('job-persist', snapshot, [account], items)
+
+            async def fake_connect(args, send_ping=False):
+                ws = FakeManualRatingWs('a', args.login_player_id, lambda: None)
+                return ws, args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 5001}, 'rate': 2}]}
+
+            def failed_persist(rows, **kwargs):
+                raise RuntimeError('sqlite transaction failed token=must-not-leak')
+
+            result = await run_manual_rating_backfill(
+                job=job,
+                snapshot=snapshot,
+                accounts=[account],
+                work_items=items,
+                db_path=root / 'db.sqlite3',
+                job_path=root / 'job.json',
+                attempts_path=root / 'attempts.jsonl',
+                state_path=root / 'state.json',
+                max_account_concurrency=1,
+                request_timeout=1,
+                connect_and_login=fake_connect,
+                request_union_detail=fake_request,
+                persist_ratings=failed_persist,
+            )
+
+            attempt = json.loads((root / 'attempts.jsonl').read_text(encoding='utf-8').strip())
+            self.assertEqual((attempt['status'], attempt['errorCategory']), ('unknown_error', 'persist_failed'))
+            self.assertNotIn('must-not-leak', json.dumps(attempt))
+            self.assertEqual(result['targetUnionSuccess'], 0)
+            self.assertEqual(result['targetUnionFailed'], 1)
+            self.assertEqual(result['completeMissingMountainRanges'], [{'minSid': 1, 'maxSid': 1}])
+
+    async def test_external_cancellation_is_not_converted_into_an_account_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1)
+            items = build_work_items([account], [target(1, 10, '101', 9001)], {'minSid': 1, 'maxSid': 1})
+
+            async def cancelled_connect(args, send_ping=False):
+                raise asyncio.CancelledError()
+
+            async def unused_request(*args, **kwargs):
+                self.fail('request must not run after cancellation')
+
+            with self.assertRaises(asyncio.CancelledError):
+                await collect_account_targets(
+                    account,
+                    items,
+                    job_id='job-cancel',
+                    request_timeout=1,
+                    connect_and_login=cancelled_connect,
+                    request_union_detail=unused_request,
+                )
+
+    def test_account_collector_source_has_no_discovery_or_union_list_requests(self):
+        source = inspect.getsource(collect_account_targets)
+        self.assertNotIn('request_cross_servers', source)
+        self.assertNotIn('request_union_list', source)
+        self.assertNotIn('201651', source)
+        self.assertNotIn('22103', source)
 
 
 if __name__ == '__main__':

@@ -10,6 +10,7 @@ helpers in this file are intentionally deterministic and offline-testable.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 import datetime as dt
 import hashlib
@@ -17,8 +18,9 @@ import json
 import os
 import pathlib
 import re
+import sys
 import tempfile
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 
 SCHEMA_VERSION = 1
@@ -86,6 +88,11 @@ class ManualRatingWorkItem:
     attempt_sequence: int
     account: EligibleManualAccount
     target: dict[str, Any]
+
+
+ConnectAndLogin = Callable[[argparse.Namespace, bool], Awaitable[tuple[Any, int, str, dict[str, Any], list[dict[str, Any]]]]]
+RequestUnionDetail = Callable[[Any, int, int, int, float, list[dict[str, Any]]], Awaitable[dict[str, Any]]]
+PersistRatings = Callable[..., dict[str, int]]
 
 
 def _is_int(value: Any) -> bool:
@@ -557,6 +564,193 @@ def classify_rating_response(
     }
 
 
+def _now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec='seconds')
+
+
+def _attempt_payload(
+    *,
+    job_id: str,
+    item: ManualRatingWorkItem,
+    started_at: str,
+    finished_at: str,
+    classification: Mapping[str, Any],
+) -> dict[str, Any]:
+    target = item.target
+    account = item.account
+    return {
+        'jobId': job_id,
+        'attemptSequence': item.attempt_sequence,
+        'accountId': account.account_id,
+        'accountLabel': account.account_label,
+        'homeMountainSid': account.home_mountain_sid,
+        'responsibilityMinSid': account.responsibility_min_sid,
+        'responsibilityMaxSid': account.responsibility_max_sid,
+        'targetSid': target['targetSid'],
+        'targetRegionId': target['targetRegionId'],
+        'targetUnionId': target['targetUnionId'],
+        'targetServerId': target['targetServerId'],
+        'unionName': target['unionName'],
+        'requestId': REQUEST_ID,
+        'responseId': RESPONSE_ID,
+        'ret': classification.get('ret'),
+        'memberCount': classification.get('memberCount', 0),
+        'validRateCount': classification.get('validRateCount', 0),
+        'startedAt': started_at,
+        'finishedAt': finished_at,
+        'status': classification.get('status', 'unknown_error'),
+        'errorCategory': classification.get('errorCategory', 'unknown_error'),
+        'message': classification.get('message', ''),
+        'members': list(classification.get('members') or []),
+        'persisted': False,
+        'persistedMemberRatingCount': 0,
+    }
+
+
+def _exception_category(error: BaseException, *, login_stage: bool) -> str:
+    message = f'{type(error).__name__}: {error}'.lower()
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError)) or 'timeout' in message or '超时' in message:
+        return 'timeout'
+    if login_stage:
+        return 'login_unavailable'
+    if isinstance(error, (ValueError, TypeError, RuntimeError)):
+        return 'protocol_error'
+    return 'unknown_error'
+
+
+def _failure_attempts(
+    job_id: str,
+    items: Sequence[ManualRatingWorkItem],
+    *,
+    error: str,
+    error_category: str,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        now = _now_iso()
+        classification = classify_rating_response(error=error, error_category=error_category)
+        rows.append(_attempt_payload(
+            job_id=job_id,
+            item=item,
+            started_at=now,
+            finished_at=now,
+            classification=classification,
+        ))
+    return rows
+
+
+async def collect_account_targets(
+    account: EligibleManualAccount,
+    work_items: Sequence[ManualRatingWorkItem],
+    *,
+    job_id: str,
+    request_timeout: float,
+    connect_and_login: ConnectAndLogin,
+    request_union_detail: RequestUnionDetail,
+) -> list[dict[str, Any]]:
+    """Collect one account's frozen targets over one serial WSS session."""
+
+    items = sorted(
+        [item for item in work_items if item.account.account_id == account.account_id],
+        key=lambda item: item.attempt_sequence,
+    )
+    if not items:
+        return []
+    # The file can disappear or be replaced after planning, so validate it at
+    # execution time instead of trusting the in-memory eligibility projection.
+    login = _load_login_material(account.login_material_path)
+    if login is None:
+        return _failure_attempts(
+            job_id,
+            items,
+            error='登录材料在任务执行时不可用',
+            error_category='login_unavailable',
+        )
+
+    connection_args = argparse.Namespace(
+        login_json=str(account.login_material_path),
+        login_player_id=login['playerId'],
+        token=login['token'],
+        ws_url=login['wsAddress'],
+        language='zh_cn',
+        login_timeout=max(1.0, float(request_timeout)),
+        ping_wait=1.0,
+        send_ping=False,
+    )
+    ws: Any = None
+    try:
+        ws, login_player_id, _ws_url, _login_rsp, raw_frames = await connect_and_login(
+            connection_args,
+            False,
+        )
+    except BaseException as error:  # account-level failure must not cancel peers
+        if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+            raise
+        category = _exception_category(error, login_stage=True)
+        return _failure_attempts(
+            job_id,
+            items,
+            error=f'{type(error).__name__}: {error}',
+            error_category=category,
+        )
+
+    results: list[dict[str, Any]] = []
+    try:
+        for index, item in enumerate(items):
+            started_at = _now_iso()
+            try:
+                union_id = int(item.target['targetUnionId'])
+                server_id = int(item.target['targetServerId'])
+                response = await request_union_detail(
+                    ws,
+                    login_player_id,
+                    union_id,
+                    server_id,
+                    float(request_timeout),
+                    raw_frames,
+                )
+                classification = classify_rating_response(response)
+            except BaseException as error:  # a broken session ends only this account
+                if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                    raise
+                category = _exception_category(error, login_stage=False)
+                classification = classify_rating_response(
+                    error=f'{type(error).__name__}: {error}',
+                    error_category=category,
+                )
+                finished_at = _now_iso()
+                results.append(_attempt_payload(
+                    job_id=job_id,
+                    item=item,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    classification=classification,
+                ))
+                remaining = items[index + 1:]
+                if remaining:
+                    results.extend(_failure_attempts(
+                        job_id,
+                        remaining,
+                        error='账号会话在前一目标异常后停止，未继续发送请求',
+                        error_category=category,
+                    ))
+                break
+            results.append(_attempt_payload(
+                job_id=job_id,
+                item=item,
+                started_at=started_at,
+                finished_at=_now_iso(),
+                classification=classification,
+            ))
+    finally:
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+    return results
+
+
 def compact_sid_ranges(sids: Iterable[int]) -> list[dict[str, int]]:
     values = sorted({sid for sid in sids if _is_int(sid) and sid > 0})
     ranges: list[dict[str, int]] = []
@@ -677,6 +871,41 @@ def _sanitize_message(value: Any) -> str:
     for pattern, replacement in patterns:
         message = re.sub(pattern, replacement, message)
     return message[:500]
+
+
+def mark_job_failed(
+    path: pathlib.Path | str,
+    job_id: str,
+    error: BaseException,
+    *,
+    now: str | None = None,
+) -> dict[str, Any]:
+    """Preserve durable progress while transitioning an interrupted job."""
+
+    destination = pathlib.Path(path)
+    current: dict[str, Any] = {}
+    try:
+        loaded = json.loads(destination.read_text(encoding='utf-8-sig'))
+        if isinstance(loaded, dict) and _text(loaded.get('jobId')) == _text(job_id):
+            current = loaded
+    except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
+        pass
+    finished_at = now or _now_iso()
+    failed = {
+        'schemaVersion': SCHEMA_VERSION,
+        'type': 'manual-rating-backfill',
+        **current,
+        'jobId': _text(job_id),
+        'status': 'failed',
+        'phase': _text(current.get('phase')) or 'planning',
+        'updatedAt': finished_at,
+        'finishedAt': finished_at,
+        # Persist only the exception class. Raw exception text may contain a
+        # token, URL, cookie, login path, or decoded protocol material.
+        'message': f'采集器异常退出：{type(error).__name__}',
+    }
+    atomic_write_json(destination, failed)
+    return failed
 
 
 def append_attempt_record(path: pathlib.Path | str, record: Mapping[str, Any]) -> dict[str, Any]:
@@ -827,6 +1056,252 @@ def update_manual_rating_backfill_state(
     return True
 
 
+def _unassigned_ranges(
+    accounts: Sequence[EligibleManualAccount],
+    requested: Mapping[str, Any],
+) -> list[dict[str, int]]:
+    requested_range = _range(requested)
+    if requested_range is None:
+        return []
+    assigned: set[int] = set()
+    for account in accounts:
+        start = max(requested_range['minSid'], account.responsibility_min_sid)
+        end = min(requested_range['maxSid'], account.responsibility_max_sid)
+        if start <= end:
+            assigned.update(range(start, end + 1))
+    return compact_sid_ranges(
+        sid
+        for sid in range(requested_range['minSid'], requested_range['maxSid'] + 1)
+        if sid not in assigned
+    )
+
+
+def _safe_persist_count(result: Mapping[str, Any], key: str) -> int:
+    value = result.get(key)
+    return value if _is_int(value) and value >= 0 else 0
+
+
+async def run_manual_rating_backfill(
+    *,
+    job: Mapping[str, Any],
+    snapshot: Mapping[str, Any],
+    accounts: Sequence[EligibleManualAccount],
+    work_items: Sequence[ManualRatingWorkItem],
+    db_path: pathlib.Path | str,
+    job_path: pathlib.Path | str,
+    attempts_path: pathlib.Path | str,
+    state_path: pathlib.Path | str,
+    max_account_concurrency: int,
+    request_timeout: float,
+    connect_and_login: ConnectAndLogin | None = None,
+    request_union_detail: RequestUnionDetail | None = None,
+    persist_ratings: PersistRatings | None = None,
+) -> dict[str, Any]:
+    """Execute account workers and serialize every database write by sequence."""
+
+    if max_account_concurrency < 1 or request_timeout <= 0:
+        raise ValueError('concurrency and timeout must be positive')
+    if connect_and_login is None or request_union_detail is None:
+        from direct_cross_top_unions_ws import (  # local verified protocol module
+            request_union_detail_in_group as protocol_request_union_detail,
+            ws_connect_and_login as protocol_connect_and_login,
+        )
+        connect_and_login = connect_and_login or protocol_connect_and_login
+        request_union_detail = request_union_detail or protocol_request_union_detail
+    if persist_ratings is None:
+        from history_db import persist_game_ratings
+        persist_ratings = persist_game_ratings
+
+    mutable_job = dict(job)
+    job_id = _text(mutable_job.get('jobId'))
+    if not job_id:
+        raise ValueError('jobId is required')
+    expected_sequences = sorted(item.attempt_sequence for item in work_items)
+    if expected_sequences != list(range(1, len(work_items) + 1)):
+        raise ValueError('work item attemptSequence must be contiguous from 1')
+    requested = {
+        'minSid': snapshot.get('requestedMinSid'),
+        'maxSid': snapshot.get('requestedMaxSid'),
+    }
+    if _range(requested) is None:
+        raise ValueError('snapshot requested range is invalid')
+
+    mutable_job.update({
+        'status': 'running',
+        'phase': 'collecting',
+        'updatedAt': _now_iso(),
+        'attemptTotal': len(work_items),
+    })
+    atomic_write_json(job_path, mutable_job)
+
+    items_by_account: dict[str, list[ManualRatingWorkItem]] = {}
+    account_by_id = {account.account_id: account for account in accounts}
+    for item in work_items:
+        items_by_account.setdefault(item.account.account_id, []).append(item)
+    semaphore = asyncio.Semaphore(max_account_concurrency)
+
+    async def account_worker(account_id: str) -> list[dict[str, Any]]:
+        account = account_by_id.get(account_id)
+        items = items_by_account[account_id]
+        if account is None:
+            return _failure_attempts(
+                job_id,
+                items,
+                error='规划账号在执行账号集合中不存在',
+                error_category='login_unavailable',
+            )
+        async with semaphore:
+            try:
+                return await collect_account_targets(
+                    account,
+                    items,
+                    job_id=job_id,
+                    request_timeout=request_timeout,
+                    connect_and_login=connect_and_login,
+                    request_union_detail=request_union_detail,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                return _failure_attempts(
+                    job_id,
+                    items,
+                    error=f'{type(error).__name__}: {error}',
+                    error_category='unknown_error',
+                )
+
+    collected_groups = await asyncio.gather(*(
+        account_worker(account_id)
+        for account_id in sorted(items_by_account)
+    ))
+    collected = sorted(
+        [row for group in collected_groups for row in group],
+        key=lambda row: row.get('attemptSequence', 0),
+    )
+    by_sequence = {
+        row.get('attemptSequence'): row
+        for row in collected
+        if _is_int(row.get('attemptSequence'))
+    }
+    for item in work_items:
+        if item.attempt_sequence not in by_sequence:
+            by_sequence[item.attempt_sequence] = _failure_attempts(
+                job_id,
+                [item],
+                error='账号 worker 未返回本次计划尝试',
+                error_category='unknown_error',
+            )[0]
+    collected = [by_sequence[sequence] for sequence in expected_sequences]
+
+    mutable_job.update({'phase': 'persisting', 'updatedAt': _now_iso()})
+    atomic_write_json(job_path, mutable_job)
+    processed: list[dict[str, Any]] = []
+    valid_member_count = 0
+    persisted_member_count = 0
+    for row in collected:
+        valid_member_count += max(0, int(row.get('validRateCount') or 0))
+        if row.get('status') == 'success' and row.get('members'):
+            try:
+                persist_result = persist_ratings(
+                    row['members'],
+                    region_id=int(row['targetRegionId']),
+                    union_id=str(row['targetUnionId']),
+                    recorded_at=str(row['finishedAt']),
+                    job_id=job_id,
+                    attempt_sequence=int(row['attemptSequence']),
+                    db_path=db_path,
+                )
+                observed = _safe_persist_count(persist_result, 'observed')
+                if observed < 1:
+                    failure = classify_rating_response(
+                        error='评级事务已完成，但没有匹配到当前在盟成员',
+                        error_category='persist_failed',
+                    )
+                    row.update({
+                        'status': failure['status'],
+                        'errorCategory': failure['errorCategory'],
+                        'message': failure['message'],
+                        'persisted': False,
+                        'persistedMemberRatingCount': 0,
+                    })
+                else:
+                    row['persisted'] = True
+                    row['persistedMemberRatingCount'] = observed
+                    persisted_member_count += observed
+            except Exception as error:
+                failure = classify_rating_response(
+                    error=f'{type(error).__name__}: {error}',
+                    error_category='persist_failed',
+                )
+                row.update({
+                    'status': failure['status'],
+                    'errorCategory': failure['errorCategory'],
+                    'message': failure['message'],
+                    'persisted': False,
+                    'persistedMemberRatingCount': 0,
+                })
+        processed.append(row)
+        append_attempt_record(attempts_path, row)
+        mutable_job.update({
+            'attemptCompleted': len(processed),
+            'validMemberRatingCount': valid_member_count,
+            'persistedMemberRatingCount': persisted_member_count,
+            'updatedAt': _now_iso(),
+        })
+        atomic_write_json(job_path, mutable_job)
+
+    merged = merge_target_attempts(processed)
+    successful_keys = {
+        (row['targetRegionId'], row['targetUnionId'])
+        for row in merged
+        if row['status'] == 'success'
+    }
+    missing = calculate_complete_missing_ranges(
+        snapshot.get('targets') or [],
+        successful_keys,
+        requested,
+    )
+    target_total = len(_targets_in_range(snapshot.get('targets') or [], requested))
+    success_total = len(successful_keys)
+    attempt_had_failure = any(
+        row.get('status') != 'success' or row.get('persisted') is not True
+        for row in processed
+    )
+    final_status = (
+        'completed'
+        if target_total == success_total and not attempt_had_failure
+        else 'completed_with_failures'
+    )
+    finished_at = _now_iso()
+    mutable_job.update({
+        'status': final_status,
+        'phase': 'summarizing',
+        'updatedAt': finished_at,
+        'finishedAt': finished_at,
+        'targetUnionCompleted': target_total,
+        'targetUnionSuccess': success_total,
+        'targetUnionFailed': max(0, target_total - success_total),
+        'attemptCompleted': len(processed),
+        'validMemberRatingCount': valid_member_count,
+        'persistedMemberRatingCount': persisted_member_count,
+        'completeMissingMountainRanges': missing['completeMissingMountainRanges'],
+        'noTargetMountainRanges': missing['noTargetMountainRanges'],
+        'unassignedMountainRanges': _unassigned_ranges(accounts, requested),
+    })
+    atomic_write_json(job_path, mutable_job)
+    try:
+        mutable_job['stateUpdated'] = update_manual_rating_backfill_state(
+            state_path,
+            mutable_job,
+            missing['mountains'],
+        )
+    except Exception:
+        mutable_job['stateUpdated'] = False
+        mutable_job['stateUpdateError'] = '长期评级核查状态写入失败'
+    atomic_write_json(job_path, mutable_job)
+    return mutable_job
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='手动补采指定山头范围内的游戏评级')
     parser.add_argument('--job-id', required=True)
@@ -844,14 +1319,17 @@ def _read_json(path: pathlib.Path) -> Any:
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
-def prepare_offline_job(args: argparse.Namespace) -> dict[str, Any]:
-    """Validate immutable inputs and write the initial independent job file."""
-
+def _load_cli_plan(args: argparse.Namespace) -> tuple[
+    dict[str, Any],
+    list[EligibleManualAccount],
+    list[ManualRatingWorkItem],
+    dict[str, Any],
+]:
     if args.max_account_concurrency < 1 or args.request_timeout <= 0:
         raise ValueError('concurrency and timeout must be positive')
     snapshot = _read_json(args.target_snapshot)
-    accounts = _read_json(args.accounts_file)
-    if not isinstance(snapshot, dict) or not isinstance(accounts, list):
+    raw_accounts = _read_json(args.accounts_file)
+    if not isinstance(snapshot, dict) or not isinstance(raw_accounts, list):
         raise ValueError('snapshot must be an object and accounts must be an array')
     if _text(snapshot.get('jobId')) != _text(args.job_id):
         raise ValueError('snapshot jobId does not match --job-id')
@@ -863,23 +1341,63 @@ def prepare_offline_job(args: argparse.Namespace) -> dict[str, Any]:
         'maxSid': snapshot.get('requestedMaxSid'),
     }
     eligible = eligible_manual_accounts(
-        accounts,
+        raw_accounts,
         requested,
         accounts_base_dir=args.accounts_file.parent,
     )
     work_items = build_work_items(eligible, snapshot.get('targets') or [], requested)
     job = build_initial_job(args.job_id, snapshot, eligible, work_items)
+    return snapshot, eligible, work_items, job
+
+
+def prepare_offline_job(args: argparse.Namespace) -> dict[str, Any]:
+    """Validate immutable inputs and write the initial independent job file."""
+
+    _snapshot, _eligible, _work_items, job = _load_cli_plan(args)
     job_dir = args.output_root / args.job_id
     atomic_write_json(job_dir / 'job.json', job)
     return job
 
 
+async def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    snapshot, accounts, work_items, job = _load_cli_plan(args)
+    job_dir = args.output_root / args.job_id
+    atomic_write_json(job_dir / 'job.json', job)
+    return await run_manual_rating_backfill(
+        job=job,
+        snapshot=snapshot,
+        accounts=accounts,
+        work_items=work_items,
+        db_path=args.db,
+        job_path=job_dir / 'job.json',
+        attempts_path=job_dir / 'attempts.jsonl',
+        state_path=args.state_file,
+        max_account_concurrency=args.max_account_concurrency,
+        request_timeout=args.request_timeout,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    job = prepare_offline_job(args)
+    try:
+        job = asyncio.run(run_from_args(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        try:
+            mark_job_failed(
+                args.output_root / args.job_id / 'job.json',
+                args.job_id,
+                error,
+            )
+        except Exception:
+            pass
+        print(json.dumps({'ok': False, 'jobId': _text(args.job_id), 'status': 'failed'}, ensure_ascii=False), file=sys.stderr)
+        return 1
     print(json.dumps({
-        'ok': True,
+        'ok': job['status'] in FINAL_STATUSES,
         'jobId': job['jobId'],
+        'status': job['status'],
         'targetUnionTotal': job['targetUnionTotal'],
         'attemptTotal': job['attemptTotal'],
     }, ensure_ascii=False))
