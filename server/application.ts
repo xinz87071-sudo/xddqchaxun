@@ -164,8 +164,19 @@ import {
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
 import {
+  buildFailedManualRatingBackfillJob,
+  buildManualRatingCoverage,
+  buildManualRatingCurrentStateSummary,
+  buildManualRatingTargets,
+  buildManualRatingTargetSnapshot,
+  buildPendingManualRatingBackfillJob,
+  isManualRatingBackfillTerminalStatus,
   normalizeManualRatingScope,
+  parseManualRatingQueryRange,
+  projectManualRatingBackfillJob,
+  projectManualRatingCoverage,
   resolveAccountHomeMountain,
+  type ManualRatingCatalogTargetRow,
   type MountainCatalogRow,
   type SourceRegion,
 } from './manualRatingBackfill.ts'
@@ -224,6 +235,9 @@ const LOCAL_JIUYOU_CAPTURES_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin',
 const LOCAL_JIUYOU_DATABASE = process.env.XDDQ_JIUYOU_DB || path.join(RUNTIME_ROOT, 'data', 'jiuyou.sqlite3')
 const LOCAL_JIUYOU_EXPORTS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_admin', 'exports')
 const LOCAL_JIUYOU_SETTLEMENT_BACKUPS_ROOT = path.join(RUNTIME_ROOT, 'backups')
+const LOCAL_MANUAL_RATING_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_manual_rating_backfill.py')
+const LOCAL_MANUAL_RATING_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'manual_rating_backfill')
+const LOCAL_MANUAL_RATING_STATE_FILE = path.join(RUNTIME_ROOT, 'data', 'manual_rating_backfill_state.json')
 // A full cross-zone Jiuyou package can legitimately contain far more than the
 // historical 60 KiB browser threshold. Keep the download limit bounded, but
 // make it consistent with the authenticated import route below.
@@ -252,6 +266,14 @@ const FULL_MEMBER_ATTRIBUTE_WINDOW = Math.min(
   4,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_ATTRIBUTE_WINDOW) ?? 3)),
 )
+const MANUAL_RATING_ACCOUNT_CONCURRENCY = Math.min(
+  8,
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_MANUAL_RATING_ACCOUNT_CONCURRENCY) ?? 3)),
+)
+const MANUAL_RATING_REQUEST_TIMEOUT = Math.min(
+  60,
+  Math.max(5, cleanNumber(process.env.XDDQ_MANUAL_RATING_REQUEST_TIMEOUT) ?? 15),
+)
 const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'
 const MEMBER_PUBLIC_ID_SECRET = process.env.WENDINGTAI_MEMBER_ID_SECRET
@@ -273,6 +295,7 @@ let activeFullMemberUpdateJobId: string | null = null
 let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = null
 let activeJiuyouJobId: string | null = null
 let jiuyouStartPending = false
+let activeManualRatingJobId: string | null = null
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
 const registrationDiscoveryRate = new Map<string, number[]>()
@@ -1027,6 +1050,83 @@ async function sanitizeStoredCrossAccounts(accounts: StoredCrossAccount[]): Prom
     account,
     resolveAccountHomeMountain(account, regions as unknown as SourceRegion[], mountains),
   ))
+}
+
+async function hasUsableManualRatingLoginMaterial(account: StoredCrossAccount): Promise<boolean> {
+  const rawPath = cleanText(account.loginMaterialPath)
+  if (account.tokenStatus !== 'valid' || !rawPath) return false
+  const materialPath = path.isAbsolute(rawPath)
+    ? rawPath
+    : path.resolve(path.dirname(LOCAL_ACCOUNTS_FILE), rawPath)
+  try {
+    const stat = await fs.stat(materialPath)
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return false
+    const rawDocument = await fs.readFile(materialPath, 'utf8')
+    const document = JSON.parse(rawDocument.replace(/^\uFEFF/u, '')) as Record<string, unknown>
+    if (!document || typeof document !== 'object' || !Array.isArray(document.results)) return false
+    return document.results.some((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+      const parsed = (entry as Record<string, unknown>).parsed
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+      const row = parsed as Record<string, unknown>
+      const playerId = cleanNumber(row.playerId)
+      return row.ret === 0
+        && playerId != null
+        && Number.isSafeInteger(playerId)
+        && playerId > 0
+        && Boolean(cleanText(row.token))
+        && Boolean(cleanText(row.wsAddress))
+    })
+  } catch {
+    return false
+  }
+}
+
+async function loadManualRatingBackfillPlanningContext() {
+  const [{ regions, catalog, mountains }, alliances, storedAccounts] = await Promise.all([
+    loadManualRatingProjectionContext(),
+    loadRegistrationAlliances(true),
+    loadStoredAccounts(),
+  ])
+  const canonicalCatalog: ManualRatingCatalogTargetRow[] = alliances.flatMap((alliance) => {
+    const unionId = normalizeRegistrationUnionId(alliance.unionId)
+    if (!unionId) return []
+    const knownRegion = regions.find((region) => region.id === alliance.regionId) || null
+    const resolved = resolveRegistrationTarget(regions, unionId, knownRegion)
+    return resolved ? [{
+      unionId,
+      regionId: alliance.regionId,
+      serverId: resolved.serverId,
+      unionName: alliance.allianceName,
+    }] : []
+  })
+  const exclusions = [...siteAuth.excludedAllianceIds()].sort()
+  const excludedIds = new Set(exclusions)
+  const targets = buildManualRatingTargets({
+    catalog: canonicalCatalog.filter((row) => !excludedIds.has(row.unionId)),
+    regions: regions as unknown as SourceRegion[],
+    mountains,
+  })
+  const safeRows = await sanitizeStoredCrossAccounts(storedAccounts)
+  const safeAccounts = await Promise.all(safeRows.map(async (account, index) => ({
+    id: account.id,
+    label: account.label,
+    ratingAccount: account.ratingAccount === true,
+    tokenStatus: account.tokenStatus || 'pending',
+    hasLoginMaterial: await hasUsableManualRatingLoginMaterial(storedAccounts[index]),
+    manualRatingScope: account.manualRatingScope,
+    homeMountainSid: account.homeMountainSid,
+    homeMountainName: account.homeMountainName,
+  })))
+  return {
+    catalog,
+    regions,
+    mountains,
+    canonicalCatalog,
+    targets,
+    safeAccounts,
+    exclusions,
+  }
 }
 
 interface RegistrationUnionSource {
@@ -2114,6 +2214,7 @@ async function updateJiuyouCapture(
 }
 
 function ensureJiuyouCollectionAvailable() {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId) throw new Error('已有九幽分组采集任务正在执行')
   if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
     throw new Error('账号登录或评级采集正在执行，请稍后重试')
@@ -2488,6 +2589,7 @@ async function readCollectionJob(jobId: string) {
 }
 
 function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
@@ -2519,6 +2621,7 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
 }
 
 function startMumuLoginMaterialJob(accountId: string) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
@@ -2560,6 +2663,7 @@ function startMumuLoginMaterialJob(accountId: string) {
 }
 
 function startLoginCollectJob(accountId: string) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
@@ -2589,6 +2693,7 @@ function startLoginCollectJob(accountId: string) {
 }
 
 function startRefreshLoginMaterialJob(accountId: string) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
@@ -2623,6 +2728,7 @@ function startRefreshLoginMaterialJob(accountId: string) {
 }
 
 function startRatingCollectionJob(accountId: string) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
@@ -2708,6 +2814,7 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
 }
 
 function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeRatingUpdateJobId) {
     throw new Error('已有成员评级更新任务正在执行')
@@ -2766,6 +2873,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
 }
 
 function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再手动启动')
   if (activeFullUnionUpdateJobId) {
@@ -2853,6 +2961,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 }
 
 function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再手动启动')
   if (activeFullMemberUpdateJobId) {
@@ -2945,6 +3054,156 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
     })
   })
   return jobId
+}
+
+async function readManualRatingBackfillJob(jobId: string): Promise<{
+  job: Record<string, unknown>
+  attempts: unknown[]
+} | null> {
+  if (!/^[A-Za-z0-9_-]{1,128}$/u.test(jobId)) return null
+  const jobDirectory = path.join(LOCAL_MANUAL_RATING_ROOT, jobId)
+  let job: Record<string, unknown>
+  try {
+    const jobFile = path.join(jobDirectory, 'job.json')
+    const stat = await fs.stat(jobFile)
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null
+    const parsed = JSON.parse(await fs.readFile(jobFile, 'utf8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    job = parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+  if (!job || job.type !== 'manual-rating-backfill' || cleanText(job.jobId) !== jobId) return null
+  const attemptsFile = path.join(jobDirectory, 'attempts.jsonl')
+  const attempts: unknown[] = []
+  try {
+    const stat = await fs.stat(attemptsFile)
+    if (stat.size <= 8 * 1024 * 1024) {
+      const lines = (await fs.readFile(attemptsFile, 'utf8'))
+        .split(/\r?\n/u)
+        .filter(Boolean)
+        .slice(-5_000)
+      for (const line of lines) {
+        try {
+          attempts.push(JSON.parse(line) as unknown)
+        } catch {
+          // Keep the task readable even if one append-only diagnostic line is damaged.
+        }
+      }
+    }
+  } catch {
+    // A pending task legitimately has no attempts file yet.
+  }
+  return { job, attempts }
+}
+
+async function startManualRatingBackfillJob(input: unknown) {
+  if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+  if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
+    throw new Error('账号登录或评级采集正在执行，请稍后重试')
+  }
+  if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
+    throw new Error('全量采集正在执行，请完成后再手动补评级')
+  }
+  if (isDailyCollectionServiceActive()) {
+    throw new Error('每日全量采集正在执行，请完成后再手动补评级')
+  }
+
+  const jobId = randomUUID()
+  activeManualRatingJobId = jobId
+  try {
+    const context = await loadManualRatingBackfillPlanningContext()
+    const requested = normalizeManualRatingScope(input, context.catalog.maxSid)
+    const staleAccount = context.safeAccounts.find((account) => {
+      const scope = account.manualRatingScope
+      return Boolean(
+        scope
+        && account.ratingAccount
+        && account.hasLoginMaterial
+        && scope.maxSid > context.catalog.maxSid
+        && scope.minSid <= requested.maxSid
+        && scope.maxSid >= requested.minSid,
+      )
+    })
+    if (staleAccount) throw new RangeError(`账号「${staleAccount.label}」的手动补评级范围已超出当前山头目录，请先重新保存`)
+
+    const generatedAt = new Date().toISOString()
+    const snapshot = buildManualRatingTargetSnapshot({
+      schemaVersion: 1,
+      jobId,
+      generatedAt,
+      requestedMinSid: requested.minSid,
+      requestedMaxSid: requested.maxSid,
+      catalog: {
+        maxSid: context.catalog.maxSid,
+        names: context.catalog.names,
+        targets: context.canonicalCatalog,
+      },
+      exclusions: context.exclusions,
+      targets: context.targets,
+    })
+    const pendingJob = buildPendingManualRatingBackfillJob(snapshot)
+    const jobDirectory = path.join(LOCAL_MANUAL_RATING_ROOT, jobId)
+    const targetSnapshotFile = path.join(jobDirectory, 'target_snapshot.json')
+    const jobFile = path.join(jobDirectory, 'job.json')
+    await writeJsonAtomic(targetSnapshotFile, snapshot)
+    await writeJsonAtomic(jobFile, pendingJob)
+
+    const settleManualRatingBackfillProcess = async (message: string) => {
+      if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
+      const artifact = await readManualRatingBackfillJob(jobId)
+      const current = artifact?.job || pendingJob
+      if (isManualRatingBackfillTerminalStatus(current.status)) return
+      await writeJsonAtomic(jobFile, buildFailedManualRatingBackfillJob(
+        current,
+        jobId,
+        new Date().toISOString(),
+        message,
+      ))
+    }
+
+    const args = [
+      LOCAL_MANUAL_RATING_SCRIPT,
+      '--job-id', jobId,
+      '--target-snapshot', targetSnapshotFile,
+      '--accounts-file', LOCAL_ACCOUNTS_FILE,
+      '--db', LOCAL_HISTORY_DB,
+      '--output-root', LOCAL_MANUAL_RATING_ROOT,
+      '--state-file', LOCAL_MANUAL_RATING_STATE_FILE,
+      '--max-account-concurrency', String(MANUAL_RATING_ACCOUNT_CONCURRENCY),
+      '--request-timeout', String(MANUAL_RATING_REQUEST_TIMEOUT),
+    ]
+    let child: ReturnType<typeof spawnLockedCollection>
+    try {
+      child = spawnLockedCollection(PYTHON_COMMAND, args, {
+        cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+        detached: false,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+        },
+      })
+    } catch {
+      await settleManualRatingBackfillProcess('无法启动手动补评级采集器')
+      return jobId
+    }
+    child.once('exit', (code) => {
+      void settleManualRatingBackfillProcess(
+        code === 0 ? '手动补评级采集器未生成最终任务结果' : `手动补评级采集器异常退出（代码 ${code ?? 'unknown'}）`,
+      ).catch((error) => console.error('[manual-rating-backfill]', error instanceof Error ? error.name : 'Error'))
+    })
+    child.once('error', () => {
+      void settleManualRatingBackfillProcess('无法启动手动补评级采集器')
+        .catch((error) => console.error('[manual-rating-backfill]', error instanceof Error ? error.name : 'Error'))
+    })
+    return jobId
+  } catch (error) {
+    if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
+    throw error
+  }
 }
 
 function localDataMiddleware(): HttpMiddleware {
@@ -4651,6 +4910,75 @@ function localDataMiddleware(): HttpMiddleware {
               })
             }
             return sendJson(res, 404, { ok: false, error: 'rating_update_job_not_found', message: '未找到成员评级更新任务' })
+          }
+
+          if (pathname === '/local-admin/manual-rating/coverage' && req.method === 'GET') {
+            const context = await loadManualRatingBackfillPlanningContext()
+            let requested: { minSid: number; maxSid: number }
+            try {
+              requested = parseManualRatingQueryRange(
+                url.searchParams.get('minSid'),
+                url.searchParams.get('maxSid'),
+                context.catalog.maxSid,
+              )
+            } catch {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_manual_rating_range',
+                message: '目标山头范围无效或超出当前山头目录',
+              })
+            }
+            const coverage = buildManualRatingCoverage({
+              ...requested,
+              targets: context.targets,
+              accounts: context.safeAccounts,
+            })
+            const currentState = buildManualRatingCurrentStateSummary(
+              await readJson<unknown>(LOCAL_MANUAL_RATING_STATE_FILE, null),
+              requested.minSid,
+              requested.maxSid,
+            )
+            return sendJson(res, 200, projectManualRatingCoverage(coverage, context.catalog.maxSid, {
+              unconfiguredAccountCount: context.safeAccounts.filter((account) => !account.manualRatingScope).length,
+              currentState,
+            }))
+          }
+
+          if (pathname === '/local-admin/manual-rating/jobs' && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            try {
+              const jobId = await startManualRatingBackfillJob(input)
+              auditRequest(req, 'admin_manual_rating_backfill_started', true, {
+                jobId,
+                minSid: cleanInteger(input.minSid),
+                maxSid: cleanInteger(input.maxSid),
+              }, authUser)
+              return sendJson(res, 202, { jobId, status: 'pending' })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : '无法启动手动补评级任务'
+              if (error instanceof RangeError) {
+                return sendJson(res, 400, { ok: false, error: 'invalid_manual_rating_range', message })
+              }
+              if (message.includes('正在执行')) {
+                return sendJson(res, 409, { ok: false, error: 'manual_rating_job_conflict', message })
+              }
+              throw error
+            }
+          }
+
+          const manualRatingJobMatch = pathname.match(/^\/local-admin\/manual-rating\/jobs\/([^/]+)$/)
+          if (manualRatingJobMatch && req.method === 'GET') {
+            const jobId = manualRatingJobMatch[1]
+            const artifact = await readManualRatingBackfillJob(jobId)
+            const job = artifact
+              ? projectManualRatingBackfillJob(artifact.job, artifact.attempts)
+              : null
+            if (job) return sendJson(res, 200, job)
+            return sendJson(res, 404, {
+              ok: false,
+              error: 'manual_rating_job_not_found',
+              message: '未找到手动补评级任务',
+            })
           }
 
           const manualRatingScopePostMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)

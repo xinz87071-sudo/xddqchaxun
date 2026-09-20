@@ -48,6 +48,20 @@ export interface ManualRatingTarget {
   unionName: string
 }
 
+/** Canonical server integration row. Aliases are deliberately not accepted. */
+export interface ManualRatingCatalogTargetRow {
+  unionId: string
+  regionId: number
+  serverId: number
+  unionName: string
+}
+
+export interface BuildManualRatingTargetsInput {
+  catalog: readonly unknown[]
+  regions: readonly SourceRegion[]
+  mountains: readonly MountainCatalogRow[]
+}
+
 export interface SnapshotInput {
   schemaVersion?: number
   jobId: string
@@ -117,6 +131,38 @@ export interface ManualRatingCoverage {
   targetMountainTotal: number
   targetUnionTotal: number
   participatingAccountCount: number
+}
+
+export interface ManualRatingCoverageProjection {
+  schemaVersion: 1
+  requestedMinSid: number
+  requestedMaxSid: number
+  catalogMaxSid: number
+  targetMountainTotal: number
+  targetUnionTotal: number
+  participatingAccountCount: number
+  unconfiguredAccountCount: number
+  accounts: Array<{
+    id: string
+    label: string
+    homeMountainSid: number | null
+    homeMountainName: string | null
+    manualRatingScope: ManualRatingScope
+  }>
+  coveredRanges: ManualRatingRange[]
+  unassignedRanges: ManualRatingRange[]
+  noTargetRanges: ManualRatingRange[]
+  currentCompleteMissingRanges: ManualRatingRange[]
+  currentNoTargetRanges: ManualRatingRange[]
+  uncheckedRanges: ManualRatingRange[]
+  lastCheckedAt: string | null
+}
+
+export interface ManualRatingCurrentStateSummary {
+  currentCompleteMissingRanges: ManualRatingRange[]
+  currentNoTargetRanges: ManualRatingRange[]
+  uncheckedRanges: ManualRatingRange[]
+  lastCheckedAt: string | null
 }
 
 export interface ManualRatingMemberRating {
@@ -202,6 +248,22 @@ export interface ManualRatingBackfillJob {
   [key: string]: unknown
 }
 
+export type ManualRatingBackfillStatus = 'pending' | 'running' | 'completed' | 'completed_with_failures' | 'failed'
+
+const MANUAL_RATING_BACKFILL_STATUSES = new Set<ManualRatingBackfillStatus>([
+  'pending',
+  'running',
+  'completed',
+  'completed_with_failures',
+  'failed',
+])
+
+const MANUAL_RATING_BACKFILL_TERMINAL_STATUSES = new Set<ManualRatingBackfillStatus>([
+  'completed',
+  'completed_with_failures',
+  'failed',
+])
+
 interface NormalizedTarget extends ManualRatingTarget {
   key: string
 }
@@ -266,6 +328,18 @@ export function normalizeManualRatingScope(input: unknown, catalogMaxSid: number
     throw new RangeError('手动补评级范围超出当前山头目录')
   }
   return { minSid, maxSid }
+}
+
+/** Strict query parser; decimals, signs, whitespace and leading zeroes are rejected. */
+export function parseManualRatingQueryRange(
+  minSidRaw: string | null,
+  maxSidRaw: string | null,
+  catalogMaxSid: number,
+): { minSid: number; maxSid: number } {
+  if (!minSidRaw || !maxSidRaw || !/^[1-9]\d*$/.test(minSidRaw) || !/^[1-9]\d*$/.test(maxSidRaw)) {
+    throw new RangeError('目标山头范围端点必须是正整数')
+  }
+  return normalizeManualRatingScope({ minSid: Number(minSidRaw), maxSid: Number(maxSidRaw) }, catalogMaxSid)
 }
 
 function serverBounds(value: Record<string, unknown>): ServerBounds | null {
@@ -424,6 +498,41 @@ export function resolveAccountHomeMountain(
   return candidate ? { sid: candidate.sid, name: candidate.name } : null
 }
 
+/** Convert the application's explicit catalog DTO into deterministic collector targets. */
+export function buildManualRatingTargets(input: BuildManualRatingTargetsInput): ManualRatingTarget[] {
+  const normalized: NormalizedTarget[] = []
+  for (const value of input.catalog) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const row = value as Partial<ManualRatingCatalogTargetRow>
+    if (
+      typeof row.unionId !== 'string'
+      || !/^[1-9]\d*$/u.test(row.unionId.trim())
+      || !Number.isSafeInteger(row.regionId)
+      || Number(row.regionId) < 1
+      || !Number.isSafeInteger(row.serverId)
+      || Number(row.serverId) < 1
+      || typeof row.unionName !== 'string'
+    ) continue
+    const home = resolveAccountHomeMountain(
+      { serverId: Number(row.serverId) },
+      [...input.regions],
+      [...input.mountains],
+    )
+    if (!home) continue
+    const targetRegionId = Number(row.regionId)
+    const targetUnionId = row.unionId.trim()
+    normalized.push({
+      key: `${targetRegionId}:${targetUnionId}`,
+      targetSid: home.sid,
+      targetRegionId,
+      targetUnionId,
+      targetServerId: Number(row.serverId),
+      unionName: row.unionName.trim(),
+    })
+  }
+  return dedupeNormalizedTargets(normalized)
+}
+
 function normalizeTarget(value: unknown): NormalizedTarget | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const row = value as Record<string, unknown>
@@ -575,6 +684,60 @@ function rangesWithin(minSid: number, maxSid: number, covered: readonly ManualRa
   return rangesFromSids(missing)
 }
 
+/** Project long-lived evidence without treating absent or malformed rows as success. */
+export function buildManualRatingCurrentStateSummary(
+  value: unknown,
+  minSid: number,
+  maxSid: number,
+): ManualRatingCurrentStateSummary {
+  assertRange(minSid, maxSid, '目标山头范围')
+  const root = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+  const mountains = root.schemaVersion === 1
+    && root.mountains
+    && typeof root.mountains === 'object'
+    && !Array.isArray(root.mountains)
+    ? root.mountains as Record<string, unknown>
+    : {}
+  const completeMissing: number[] = []
+  const noTarget: number[] = []
+  const unchecked: number[] = []
+  let lastCheckedAt = ''
+  let lastCheckedAtMillis = Number.NEGATIVE_INFINITY
+  for (let sid = minSid; sid <= maxSid; sid += 1) {
+    const valueForSid = mountains[String(sid)]
+    const row = valueForSid && typeof valueForSid === 'object' && !Array.isArray(valueForSid)
+      ? valueForSid as Record<string, unknown>
+      : null
+    const checkedAt = text(row?.checkedAt)
+    const status = text(row?.status)
+    const checkedAtMillis = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/u.test(checkedAt)
+      ? Date.parse(checkedAt)
+      : Number.NaN
+    if (
+      integer(row?.sid) !== sid
+      || !Number.isFinite(checkedAtMillis)
+      || !['complete_missing', 'has_success', 'no_target'].includes(status)
+    ) {
+      unchecked.push(sid)
+      continue
+    }
+    if (checkedAtMillis > lastCheckedAtMillis) {
+      lastCheckedAtMillis = checkedAtMillis
+      lastCheckedAt = checkedAt
+    }
+    if (status === 'complete_missing') completeMissing.push(sid)
+    else if (status === 'no_target') noTarget.push(sid)
+  }
+  return {
+    currentCompleteMissingRanges: rangesFromSids(completeMissing),
+    currentNoTargetRanges: rangesFromSids(noTarget),
+    uncheckedRanges: rangesFromSids(unchecked),
+    lastCheckedAt: lastCheckedAt || null,
+  }
+}
+
 function targetSummary(targets: readonly ManualRatingTarget[], successfulKeys: ReadonlySet<string>, minSid: number, maxSid: number): MissingSummary {
   const targetsBySid = new Map<number, Set<string>>()
   for (const target of targets) {
@@ -628,6 +791,250 @@ export function buildManualRatingCoverage(input: CoverageInput): ManualRatingCov
     targetMountainTotal: new Set(targets.map((target) => target.targetSid)).size,
     targetUnionTotal: targets.length,
     participatingAccountCount: accounts.length,
+  }
+}
+
+/** Public preflight DTO. Targets and credential-derived fields stay server-side. */
+export function projectManualRatingCoverage(
+  coverage: ManualRatingCoverage,
+  catalogMaxSid: number,
+  extras: {
+    unconfiguredAccountCount?: number
+    currentState?: ManualRatingCurrentStateSummary
+  } = {},
+): ManualRatingCoverageProjection {
+  if (!Number.isSafeInteger(catalogMaxSid) || catalogMaxSid < coverage.maxSid) {
+    throw new RangeError('当前最大山头号无效')
+  }
+  return {
+    schemaVersion: 1,
+    requestedMinSid: coverage.requestedMinSid,
+    requestedMaxSid: coverage.requestedMaxSid,
+    catalogMaxSid,
+    targetMountainTotal: coverage.targetMountainTotal,
+    targetUnionTotal: coverage.targetUnionTotal,
+    participatingAccountCount: coverage.participatingAccountCount,
+    unconfiguredAccountCount: nonNegativeInteger(extras.unconfiguredAccountCount),
+    accounts: coverage.accounts.flatMap((account) => {
+      const scope = account.manualRatingScope
+      if (!scope) return []
+      return [{
+        id: text(account.id),
+        label: text(account.label) || text(account.id),
+        homeMountainSid: positiveInteger(account.homeMountainSid) ?? null,
+        homeMountainName: text(account.homeMountainName) || null,
+        manualRatingScope: cloneScope(scope),
+      }]
+    }),
+    coveredRanges: coverage.coveredRanges.map((range) => ({ ...range })),
+    unassignedRanges: coverage.unassignedRanges.map((range) => ({ ...range })),
+    noTargetRanges: coverage.noTargetRanges.map((range) => ({ ...range })),
+    currentCompleteMissingRanges: (extras.currentState?.currentCompleteMissingRanges || []).map((range) => ({ ...range })),
+    currentNoTargetRanges: (extras.currentState?.currentNoTargetRanges || []).map((range) => ({ ...range })),
+    uncheckedRanges: (extras.currentState?.uncheckedRanges || [{
+      minSid: coverage.requestedMinSid,
+      maxSid: coverage.requestedMaxSid,
+    }]).map((range) => ({ ...range })),
+    lastCheckedAt: extras.currentState?.lastCheckedAt || null,
+  }
+}
+
+function publicDiagnosticText(value: unknown): string {
+  return text(value)
+    .slice(0, 300)
+    .replace(/\b(token|cookie|authorization)\s*[:=]\s*\S+/giu, '$1=[redacted]')
+    .replace(/\b(?:wss?|https?):\/\/\S+/giu, '[endpoint]')
+    .replace(/\b[A-Za-z]:[\\/][^\s]+/gu, '[path]')
+    .replace(/\/(?:srv|home|root|tmp|Users)\/[^\s]+/gu, '[path]')
+}
+
+function publicTimestamp(value: unknown): string | null {
+  const raw = text(value)
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/u.test(raw)) return null
+  return Number.isFinite(Date.parse(raw)) ? raw : null
+}
+
+function nonNegativeInteger(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+function publicRangeList(value: unknown): ManualRatingRange[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+    const row = entry as Record<string, unknown>
+    const minSid = positiveInteger(row.minSid)
+    const maxSid = positiveInteger(row.maxSid)
+    return minSid != null && maxSid != null && minSid <= maxSid ? [{ minSid, maxSid }] : []
+  })
+}
+
+function publicParticipatingAccounts(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+    const row = entry as Record<string, unknown>
+    const accountId = text(row.accountId)
+    if (!accountId) return []
+    return [{
+      accountId,
+      accountLabel: text(row.accountLabel) || accountId,
+      homeMountainSid: positiveInteger(row.homeMountainSid) ?? null,
+      responsibilityMinSid: positiveInteger(row.responsibilityMinSid),
+      responsibilityMaxSid: positiveInteger(row.responsibilityMaxSid),
+      targetUnionCount: nonNegativeInteger(row.targetUnionCount),
+      attemptCount: nonNegativeInteger(row.attemptCount),
+    }]
+  })
+}
+
+/** Only the safe append-only attempt fields are exposed to the administrator. */
+export function projectManualRatingAttempt(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const attemptSequence = positiveInteger(row.attemptSequence)
+  const accountId = text(row.accountId)
+  if (attemptSequence == null || !accountId) return null
+  return {
+    attemptSequence,
+    accountId,
+    accountLabel: text(row.accountLabel) || accountId,
+    homeMountainSid: positiveInteger(row.homeMountainSid) ?? null,
+    responsibilityMinSid: positiveInteger(row.responsibilityMinSid),
+    responsibilityMaxSid: positiveInteger(row.responsibilityMaxSid),
+    targetSid: positiveInteger(row.targetSid),
+    targetRegionId: positiveInteger(row.targetRegionId),
+    targetUnionId: text(row.targetUnionId),
+    status: text(row.status) || 'unknown_error',
+    errorCategory: text(row.errorCategory) || null,
+    message: publicDiagnosticText(row.message),
+    memberCount: nonNegativeInteger(row.memberCount),
+    validRateCount: nonNegativeInteger(row.validRateCount),
+    startedAt: publicTimestamp(row.startedAt),
+    finishedAt: publicTimestamp(row.finishedAt),
+  }
+}
+
+export function isManualRatingBackfillTerminalStatus(value: unknown): boolean {
+  return MANUAL_RATING_BACKFILL_TERMINAL_STATUSES.has(value as ManualRatingBackfillStatus)
+}
+
+export function buildPendingManualRatingBackfillJob(snapshot: ManualRatingTargetSnapshot) {
+  const createdAt = text(snapshot.generatedAt)
+  const jobId = text(snapshot.jobId)
+  if (!jobId || !createdAt || !/^[a-f0-9]{64}$/u.test(snapshot.sha256)) {
+    throw new Error('手动补评级目标快照无效')
+  }
+  return {
+    schemaVersion: 1 as const,
+    type: 'manual-rating-backfill' as const,
+    jobId,
+    status: 'pending' as const,
+    phase: 'planning',
+    createdAt,
+    updatedAt: createdAt,
+    finishedAt: null,
+    requestedMinSid: snapshot.requestedMinSid,
+    requestedMaxSid: snapshot.requestedMaxSid,
+    targetSnapshot: 'target_snapshot.json',
+    targetSnapshotSha256: snapshot.sha256,
+    targetMountainTotal: new Set(snapshot.targets.map((target) => target.targetSid)).size,
+    targetUnionTotal: snapshot.targets.length,
+    targetUnionCompleted: 0,
+    targetUnionSuccess: 0,
+    targetUnionFailed: 0,
+    attemptTotal: 0,
+    attemptCompleted: 0,
+    validMemberRatingCount: 0,
+    persistedMemberRatingCount: 0,
+    completeMissingMountainRanges: [] as ManualRatingRange[],
+    noTargetMountainRanges: [] as ManualRatingRange[],
+    unassignedMountainRanges: [] as ManualRatingRange[],
+    participatingAccountCount: 0,
+    participatingAccounts: [],
+  }
+}
+
+/** Whitelist projection for a task artifact plus already-sanitized attempt records. */
+export function projectManualRatingBackfillJob(value: unknown, attempts: readonly unknown[] = []) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const jobId = text(row.jobId)
+  const status = text(row.status) as ManualRatingBackfillStatus
+  if (row.type !== 'manual-rating-backfill' || !jobId || !MANUAL_RATING_BACKFILL_STATUSES.has(status)) return null
+  const requestedMinSid = positiveInteger(row.requestedMinSid)
+  const requestedMaxSid = positiveInteger(row.requestedMaxSid)
+  if (requestedMinSid == null || requestedMaxSid == null || requestedMinSid > requestedMaxSid) return null
+  const projectedAttempts = attempts
+    .map(projectManualRatingAttempt)
+    .filter((attempt): attempt is NonNullable<typeof attempt> => attempt != null)
+    .sort((left, right) => left.attemptSequence - right.attemptSequence)
+  const phaseText = text(row.phase)
+  const phase = ['planning', 'collecting', 'persisting', 'summarizing'].includes(phaseText)
+    ? phaseText
+    : 'planning'
+  return {
+    schemaVersion: 1 as const,
+    type: 'manual-rating-backfill' as const,
+    jobId,
+    status,
+    phase,
+    createdAt: publicTimestamp(row.createdAt),
+    updatedAt: publicTimestamp(row.updatedAt),
+    finishedAt: publicTimestamp(row.finishedAt),
+    message: publicDiagnosticText(row.message) || null,
+    requestedMinSid,
+    requestedMaxSid,
+    targetSnapshotSha256: /^[a-f0-9]{64}$/u.test(text(row.targetSnapshotSha256))
+      ? text(row.targetSnapshotSha256)
+      : '',
+    targetMountainTotal: nonNegativeInteger(row.targetMountainTotal),
+    targetUnionTotal: nonNegativeInteger(row.targetUnionTotal),
+    targetUnionCompleted: nonNegativeInteger(row.targetUnionCompleted),
+    targetUnionSuccess: nonNegativeInteger(row.targetUnionSuccess),
+    targetUnionFailed: nonNegativeInteger(row.targetUnionFailed),
+    attemptTotal: nonNegativeInteger(row.attemptTotal),
+    attemptCompleted: nonNegativeInteger(row.attemptCompleted),
+    validMemberRatingCount: nonNegativeInteger(row.validMemberRatingCount),
+    persistedMemberRatingCount: nonNegativeInteger(row.persistedMemberRatingCount),
+    completeMissingMountainRanges: publicRangeList(row.completeMissingMountainRanges),
+    noTargetMountainRanges: publicRangeList(row.noTargetMountainRanges),
+    unassignedMountainRanges: publicRangeList(row.unassignedMountainRanges),
+    participatingAccountCount: nonNegativeInteger(row.participatingAccountCount),
+    participatingAccounts: publicParticipatingAccounts(row.participatingAccounts),
+    stateUpdated: row.stateUpdated === true,
+    stateUpdateError: publicDiagnosticText(row.stateUpdateError) || null,
+    attempts: projectedAttempts,
+  }
+}
+
+/** Server-side terminal fallback that cannot persist arbitrary child-process details. */
+export function buildFailedManualRatingBackfillJob(
+  current: unknown,
+  jobId: string,
+  finishedAt: string,
+  message: string,
+) {
+  const projected = projectManualRatingBackfillJob(current)
+  const base = projected && projected.jobId === jobId
+    ? projected
+    : {
+        schemaVersion: 1 as const,
+        type: 'manual-rating-backfill' as const,
+        jobId,
+        phase: 'planning',
+        createdAt: finishedAt,
+        requestedMinSid: 1,
+        requestedMaxSid: 1,
+      }
+  const { attempts: _attempts, ...safeBase } = base as typeof base & { attempts?: unknown }
+  return {
+    ...safeBase,
+    status: 'failed' as const,
+    targetSnapshot: 'target_snapshot.json',
+    updatedAt: finishedAt,
+    finishedAt,
+    message: publicDiagnosticText(message) || '手动补评级采集器异常退出',
   }
 }
 
