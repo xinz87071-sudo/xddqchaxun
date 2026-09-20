@@ -582,6 +582,12 @@ export interface LocalSearchResponse {
   limit?: number
 }
 
+export interface ManualRatingScope {
+  minSid: number
+  maxSid: number
+  updatedAt: string
+}
+
 export interface StoredCrossAccount {
   id: string
   label: string
@@ -603,6 +609,7 @@ export interface StoredCrossAccount {
   lastCollectedAt?: string | null
   lastError?: string | null
   note?: string
+  manualRatingScope?: ManualRatingScope | null
   createdAt: string
   updatedAt?: string
 }
@@ -610,6 +617,8 @@ export interface StoredCrossAccount {
 export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token' | 'loginMaterialPath' | 'ratingReviewStatus'> {
   hasToken: boolean
   hasLoginMaterial: boolean
+  homeMountainSid?: number | null
+  homeMountainName?: string | null
 }
 
 export interface PrivateCrossCredential {

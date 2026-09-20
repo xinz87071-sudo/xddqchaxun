@@ -45,4 +45,13 @@ describe('cross-server rating account pool', () => {
     expect(block).not.toContain('ratingReviewStatus')
     expect(block).not.toContain('writeJson(LOCAL_ACCOUNTS_FILE')
   })
+
+  it('keeps manual responsibility scope separate from legacy rating-account setup', () => {
+    const block = sourceBlock(
+      'async function configureRatingAccountForRegion',
+      '\nfunction startRatingMonthlyUpdateJob',
+    )
+    expect(block).not.toContain('manualRatingScope')
+    expect(block).not.toContain('manual-rating-scope')
+  })
 })

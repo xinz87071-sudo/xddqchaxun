@@ -634,11 +634,21 @@ function normalizeCrossSnapshots(
   return input ? [{ output: input }] : []
 }
 
-export function sanitizeCrossAccount(account: StoredCrossAccount): SafeCrossAccount {
+export function sanitizeCrossAccount(
+  account: StoredCrossAccount,
+  homeMountain?: { sid: number; name: string } | null | number,
+): SafeCrossAccount {
   const { token, loginMaterialPath, ratingReviewStatus: _legacyReviewStatus, ...safe } = account
+  const projection = typeof homeMountain === 'number' ? undefined : homeMountain
   return {
     ...safe,
     hasToken: Boolean(token),
     hasLoginMaterial: safe.tokenStatus === 'valid' && Boolean(loginMaterialPath),
+    ...(projection === undefined
+      ? {}
+      : {
+          homeMountainSid: projection?.sid ?? null,
+          homeMountainName: projection?.name ?? null,
+        }),
   }
 }

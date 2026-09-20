@@ -163,6 +163,12 @@ import {
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
+import {
+  normalizeManualRatingScope,
+  resolveAccountHomeMountain,
+  type MountainCatalogRow,
+  type SourceRegion,
+} from './manualRatingBackfill.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
@@ -1001,6 +1007,26 @@ async function loadMountainCatalog() {
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
   ])
   return buildMountainCatalog(currentRegionRows(catalog), reference)
+}
+
+async function loadManualRatingProjectionContext() {
+  const [regions, reference] = await Promise.all([
+    loadSourceRegions(),
+    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+  ])
+  const catalog = buildMountainCatalog(regions, reference)
+  const mountains: MountainCatalogRow[] = catalog.names.flatMap((name, index) => (
+    name.trim() ? [{ sid: index + 1, name }] : []
+  ))
+  return { regions, catalog, mountains }
+}
+
+async function sanitizeStoredCrossAccounts(accounts: StoredCrossAccount[]): Promise<ReturnType<typeof sanitizeCrossAccount>[]> {
+  const { regions, mountains } = await loadManualRatingProjectionContext()
+  return accounts.map((account) => sanitizeCrossAccount(
+    account,
+    resolveAccountHomeMountain(account, regions as unknown as SourceRegion[], mountains),
+  ))
 }
 
 interface RegistrationUnionSource {
@@ -4627,6 +4653,68 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 404, { ok: false, error: 'rating_update_job_not_found', message: '未找到成员评级更新任务' })
           }
 
+          const manualRatingScopePostMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
+          if (manualRatingScopePostMatch && req.method === 'POST') {
+            const accountId = decodeURIComponent(manualRatingScopePostMatch[1])
+            const input = await readRequestJson(req)
+            const accounts = await loadStoredAccounts()
+            const account = accounts.find((row) => row.id === accountId)
+            if (!account) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            let scope: { minSid: number; maxSid: number }
+            try {
+              const { catalog } = await loadManualRatingProjectionContext()
+              scope = normalizeManualRatingScope(input, catalog.maxSid)
+            } catch {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_manual_rating_scope',
+                message: '手动补评级范围无效或超出当前山头目录',
+              })
+            }
+            const updatedAt = new Date().toISOString()
+            const updated: StoredCrossAccount = {
+              ...account,
+              manualRatingScope: {
+                ...scope,
+                updatedAt,
+              },
+              updatedAt,
+            }
+            const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+            await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+            const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+            const safeAccount = safeRows.find((row) => row.id === accountId)
+            auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
+              accountId,
+              minSid: scope.minSid,
+              maxSid: scope.maxSid,
+            }, authUser)
+            return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
+          }
+
+          const manualRatingScopeDeleteMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
+          if (manualRatingScopeDeleteMatch && req.method === 'DELETE') {
+            const accountId = decodeURIComponent(manualRatingScopeDeleteMatch[1])
+            const accounts = await loadStoredAccounts()
+            const account = accounts.find((row) => row.id === accountId)
+            if (!account) {
+              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            }
+            const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
+            const updated: StoredCrossAccount = {
+              ...accountWithoutScope,
+              updatedAt: new Date().toISOString(),
+            }
+            const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+            await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+            const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+            const safeAccount = safeRows.find((row) => row.id === accountId)
+            auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
+            return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
+          }
+
           const collectMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/collect$/)
           if (collectMatch && req.method === 'POST') {
             const accountId = decodeURIComponent(collectMatch[1])
@@ -4769,16 +4857,17 @@ function localDataMiddleware(): HttpMiddleware {
           if (pathname === '/local-admin/cross-accounts') {
             const accounts = await loadStoredAccounts()
             if (req.method === 'GET') {
-              return sendJson(res, 200, { rows: accounts.map(sanitizeCrossAccount) })
+              return sendJson(res, 200, { rows: await sanitizeStoredCrossAccounts(accounts) })
             }
             if (req.method === 'POST') {
               const input = await readRequestJson(req)
               const account = makeStoredAccount(input)
               const nextAccounts = [account, ...accounts]
               await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
               return sendJson(res, 201, {
-                account: sanitizeCrossAccount(account),
-                rows: nextAccounts.map(sanitizeCrossAccount),
+                account: safeRows.find((row) => row.id === account.id),
+                rows: safeRows,
               })
             }
           }
