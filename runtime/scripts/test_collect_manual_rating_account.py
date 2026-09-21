@@ -54,6 +54,7 @@ class CollectManualRatingAccountTests(unittest.TestCase):
                     jobs_dir=jobs_dir,
                     max_account_concurrency=1,
                     request_timeout=15,
+                    request_sleep=8,
                 )
 
         self.assertEqual(result['status'], 'success')
@@ -61,6 +62,7 @@ class CollectManualRatingAccountTests(unittest.TestCase):
         self.assertIn('refresh_login_material_from_credentials.py', calls[0][1])
         self.assertIn('collect_manual_rating_backfill.py', calls[1][1])
         self.assertEqual(calls[1][calls[1].index('--account-id') + 1], 'account-one')
+        self.assertEqual(calls[1][calls[1].index('--request-sleep') + 1], '8')
         self.assertEqual(result['requestedMinSid'], 300)
         self.assertEqual(result['requestedMaxSid'], 400)
         self.assertEqual(result['targetUnionSuccess'], 7)

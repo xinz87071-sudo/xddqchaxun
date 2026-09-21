@@ -198,14 +198,19 @@ export function AdminManualRatingBackfillPanel() {
           </div>
           <div className="admin-manual-rating-metrics">
             <ManualRatingMetric
-              label="目标妖盟数"
-              value={`${formatNumber(job.targetUnionCompleted)}/${formatNumber(job.targetUnionTotal)}`}
+              label="计划目标"
+              value={formatNumber(job.attemptTotal)}
             />
             <ManualRatingMetric
-              label="账号尝试数"
-              value={`${formatNumber(job.attemptCompleted)}/${formatNumber(job.attemptTotal)}`}
+              label="实际请求数"
+              value={formatNumber(job.requestSentCount)}
             />
-            <ManualRatingMetric label="成功目标" value={formatNumber(job.targetUnionSuccess)} />
+            <ManualRatingMetric label="评级成功" value={formatNumber(job.targetUnionSuccess)} />
+            <ManualRatingMetric label="有成员但无评级" value={formatNumber(job.successWithoutRateCount)} />
+            <ManualRatingMetric label="服务端拒绝" value={formatNumber(job.serverRejectedCount)} />
+            <ManualRatingMetric label="疑似限流" value={formatNumber(job.suspectedRateLimitCount)} />
+            <ManualRatingMetric label="停止后未执行" value={formatNumber(job.notExecutedAfterStopCount)} />
+            <ManualRatingMetric label="登录失败" value={formatNumber(job.loginUnavailableCount)} />
             <ManualRatingMetric label="已入库评级" value={formatNumber(job.persistedMemberRatingCount)} />
           </div>
           <progress

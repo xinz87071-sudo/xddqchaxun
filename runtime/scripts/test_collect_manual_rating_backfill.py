@@ -66,6 +66,7 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
         row = {
             'id': account_id,
             'label': f'账号-{account_id}',
+            'regionId': 77,
             'ratingAccount': True,
             'tokenStatus': 'valid',
             'loginMaterialPath': str(login_path),
@@ -112,6 +113,7 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
             self.assertEqual(selected[0].responsibility_max_sid, 5)
             self.assertEqual(selected[0].login_player_id, 31100112345)
             self.assertEqual(selected[0].token, 'private-token')
+            self.assertEqual(selected[0].home_region_id, 77)
 
     def test_explicit_account_mode_selects_only_that_scoped_account(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -369,10 +371,12 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
             '--state-file', 'state.json',
             '--max-account-concurrency', '3',
             '--request-timeout', '12.5',
+            '--request-sleep', '8',
         ])
         self.assertEqual(args.job_id, 'job-1')
         self.assertEqual(args.max_account_concurrency, 3)
         self.assertEqual(args.request_timeout, 12.5)
+        self.assertEqual(args.request_sleep, 8)
 
     def test_explicit_account_plan_rejects_account_that_is_still_ineligible_after_refresh(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -627,7 +631,7 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
         }), encoding='utf-8')
         return path
 
-    def make_account(self, root, account_id, player_id, min_sid, max_sid):
+    def make_account(self, root, account_id, player_id, min_sid, max_sid, *, home_region_id=None):
         return EligibleManualAccount(
             account_id=account_id,
             account_label=f'账号-{account_id}',
@@ -638,7 +642,187 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             login_player_id=player_id,
             token=f'token-{account_id}',
             ws_address=f'wss://{account_id}.invalid/ws',
+            home_region_id=home_region_id,
         )
+
+    async def test_cross_protocol_is_primary_and_external_no_rate_never_uses_group_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 740, 800, home_region_id=1091)
+            items = build_work_items(
+                [account],
+                [target(740, 1070, '101', 9001), target(800, 1145, '102', 9002)],
+                {'minSid': 740, 'maxSid': 800},
+            )
+            calls = []
+            sleeps = []
+
+            async def fake_connect(args, send_ping=False):
+                return FakeManualRatingWs('a', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def cross_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                calls.append(('22106', union_id))
+                if union_id == 101:
+                    return {'ret': 0, 'memberList': [{'playerData': {'playerId': 5001}, 'rate': 4}]}
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 5002}}]}
+
+            async def group_request(*args):
+                self.fail('external target must not use 201604 fallback')
+
+            async def fake_sleep(seconds):
+                sleeps.append(seconds)
+
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-cross-primary',
+                request_timeout=1,
+                request_sleep=8,
+                connect_and_login=fake_connect,
+                request_union_detail_cross=cross_request,
+                request_union_detail_in_group=group_request,
+                sleep=fake_sleep,
+            )
+
+            self.assertEqual(calls, [('22106', 101), ('22106', 102)])
+            self.assertEqual(sleeps, [8])
+            self.assertEqual([row['status'] for row in rows], ['success', 'success_without_rate'])
+            self.assertEqual([(row['requestId'], row['responseId']) for row in rows], [(22106, 2106), (22106, 2106)])
+            self.assertTrue(all(row['requestSent'] is True and row['requestCount'] == 1 for row in rows))
+
+    async def test_home_region_can_fallback_to_group_protocol_after_cross_response_has_no_rate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 757, 757, home_region_id=1091)
+            items = build_work_items([account], [target(757, 1091, '101', 9001)], {'minSid': 757, 'maxSid': 757})
+            calls = []
+            sleeps = []
+
+            async def fake_connect(args, send_ping=False):
+                return FakeManualRatingWs('a', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def cross_request(*args):
+                calls.append('22106')
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 5001}}]}
+
+            async def group_request(*args):
+                calls.append('201604')
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 5001}, 'rate': 3}]}
+
+            async def fake_sleep(seconds):
+                sleeps.append(seconds)
+
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-home-fallback',
+                request_timeout=1,
+                request_sleep=8,
+                connect_and_login=fake_connect,
+                request_union_detail_cross=cross_request,
+                request_union_detail_in_group=group_request,
+                sleep=fake_sleep,
+            )
+
+            self.assertEqual(calls, ['22106', '201604'])
+            self.assertEqual(sleeps, [8])
+            self.assertEqual(rows[0]['status'], 'success')
+            self.assertEqual((rows[0]['requestId'], rows[0]['responseId']), (201604, 1604))
+            self.assertEqual(rows[0]['queryMethod'], 'union_detail_in_group_fallback')
+            self.assertEqual(rows[0]['requestCount'], 2)
+
+    async def test_rate_limit_stops_account_and_marks_remaining_targets_not_sent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 3)
+            items = build_work_items(
+                [account],
+                [target(1, 10, '101'), target(2, 20, '102'), target(3, 30, '103')],
+                {'minSid': 1, 'maxSid': 3},
+            )
+            request_calls = []
+
+            async def fake_connect(args, send_ping=False):
+                return FakeManualRatingWs('a', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def limited_request(*args):
+                request_calls.append(1)
+                return {'ret': 1654, 'memberList': []}
+
+            async def unused_group(*args):
+                self.fail('rate limit must not fall back to 201604')
+
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-rate-limit',
+                request_timeout=1,
+                request_sleep=0,
+                connect_and_login=fake_connect,
+                request_union_detail_cross=limited_request,
+                request_union_detail_in_group=unused_group,
+            )
+
+            self.assertEqual(len(request_calls), 1)
+            self.assertEqual([row['status'] for row in rows], [
+                'suspected_rate_limit',
+                'not_executed_after_stop',
+                'not_executed_after_stop',
+            ])
+            self.assertEqual([row['requestSent'] for row in rows], [True, False, False])
+            self.assertEqual([row['requestCount'] for row in rows], [1, 0, 0])
+
+    async def test_ret_30_reconnects_once_then_stops_but_ret_36_continues_without_retry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 3)
+            items = build_work_items(
+                [account],
+                [target(1, 10, '101'), target(2, 20, '102'), target(3, 30, '103')],
+                {'minSid': 1, 'maxSid': 3},
+            )
+            connect_count = 0
+            request_calls = []
+            sleeps = []
+
+            async def fake_connect(args, send_ping=False):
+                nonlocal connect_count
+                connect_count += 1
+                return FakeManualRatingWs(f'a-{connect_count}', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def mixed_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                request_calls.append((ws.account_id, union_id))
+                if union_id == 101:
+                    return {'ret': 36, 'memberList': []}
+                return {'ret': 30, 'memberList': []}
+
+            async def unused_group(*args):
+                self.fail('rejected responses must not fall back to 201604')
+
+            async def fake_sleep(seconds):
+                sleeps.append(seconds)
+
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-reconnect',
+                request_timeout=1,
+                request_sleep=8,
+                connect_and_login=fake_connect,
+                request_union_detail_cross=mixed_request,
+                request_union_detail_in_group=unused_group,
+                sleep=fake_sleep,
+            )
+
+            self.assertEqual(connect_count, 2)
+            self.assertEqual(request_calls, [('a-1', 101), ('a-1', 102), ('a-2', 102)])
+            self.assertEqual([row['status'] for row in rows], [
+                'server_rejected',
+                'server_rejected',
+                'not_executed_after_stop',
+            ])
+            self.assertEqual([row['requestCount'] for row in rows], [1, 2, 0])
+            self.assertEqual(sleeps, [8, 8])
 
     async def test_bounded_account_concurrency_serial_account_requests_and_single_ordered_writer(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -735,12 +919,18 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             ])
             self.assertEqual(persisted_sequences, [1, 2, 3])
             self.assertEqual(result['attemptCompleted'], 3)
+            self.assertEqual(result['requestSentCount'], 3)
+            self.assertEqual(result['successWithoutRateCount'], 0)
+            self.assertEqual(result['serverRejectedCount'], 0)
+            self.assertEqual(result['suspectedRateLimitCount'], 0)
+            self.assertEqual(result['notExecutedAfterStopCount'], 0)
+            self.assertEqual(result['loginUnavailableCount'], 0)
             self.assertEqual(result['targetUnionSuccess'], 2)
             self.assertEqual(result['targetUnionFailed'], 0)
             self.assertEqual(result['status'], 'completed')
             attempts = [json.loads(line) for line in (root / 'attempts.jsonl').read_text(encoding='utf-8').splitlines()]
             self.assertEqual([row['attemptSequence'] for row in attempts], [1, 2, 3])
-            self.assertTrue(all(row['requestId'] == 201604 and row['responseId'] == 1604 for row in attempts))
+            self.assertTrue(all(row['requestId'] == 22106 and row['responseId'] == 2106 for row in attempts))
             serialized = json.dumps(attempts)
             self.assertNotIn('token-a', serialized)
             self.assertNotIn('wss://', serialized)
@@ -821,7 +1011,7 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                     return {'ret': 0, 'memberList': [{'playerData': {'playerId': '1001'}, 'rate': 4}]}
                 if ws.account_id == 'a' and union_id == 301:
                     return {'ret': 0, 'memberList': [{'playerData': {'playerId': '3001'}, 'rate': 0}]}
-                return {'ret': 30, 'memberList': []}
+                return {'ret': 36, 'memberList': []}
 
             result = await run_manual_rating_backfill(
                 job=job,

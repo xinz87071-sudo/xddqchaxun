@@ -24,8 +24,10 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 
 SCHEMA_VERSION = 1
-REQUEST_ID = 201604
-RESPONSE_ID = 1604
+CROSS_REQUEST_ID = 22106
+CROSS_RESPONSE_ID = 2106
+GROUP_REQUEST_ID = 201604
+GROUP_RESPONSE_ID = 1604
 FINAL_STATUSES = frozenset({'completed', 'completed_with_failures'})
 MOUNTAIN_STATUSES = frozenset({'complete_missing', 'has_success', 'no_target'})
 
@@ -40,6 +42,9 @@ ATTEMPT_FIELDS = (
     'targetUnionId',
     'requestId',
     'responseId',
+    'queryMethod',
+    'requestSent',
+    'requestCount',
     'ret',
     'memberCount',
     'validRateCount',
@@ -70,6 +75,7 @@ class EligibleManualAccount:
     login_player_id: int
     token: str
     ws_address: str
+    home_region_id: int | None = None
 
     def public_summary(self, *, target_count: int = 0, attempt_count: int = 0) -> dict[str, Any]:
         return {
@@ -93,6 +99,7 @@ class ManualRatingWorkItem:
 ConnectAndLogin = Callable[[argparse.Namespace, bool], Awaitable[tuple[Any, int, str, dict[str, Any], list[dict[str, Any]]]]]
 RequestUnionDetail = Callable[[Any, int, int, int, float, list[dict[str, Any]]], Awaitable[dict[str, Any]]]
 PersistRatings = Callable[..., dict[str, int]]
+Sleep = Callable[[float], Awaitable[None]]
 
 
 def _is_int(value: Any) -> bool:
@@ -211,6 +218,9 @@ def eligible_manual_accounts(
         home_sid = account.get('homeMountainSid')
         if not _is_int(home_sid) or home_sid < 1:
             home_sid = None
+        home_region_id = account.get('regionId')
+        if not _is_int(home_region_id) or home_region_id < 1:
+            home_region_id = None
         selected.append(EligibleManualAccount(
             account_id=account_id,
             account_label=_text(account.get('label')) or account_id,
@@ -221,6 +231,7 @@ def eligible_manual_accounts(
             login_player_id=login['playerId'],
             token=login['token'],
             ws_address=login['wsAddress'],
+            home_region_id=home_region_id,
         ))
         seen_ids.add(account_id)
     return sorted(selected, key=lambda row: row.account_id)
@@ -364,6 +375,12 @@ def build_initial_job(
         'targetUnionFailed': 0,
         'attemptTotal': len(work_items),
         'attemptCompleted': 0,
+        'requestSentCount': 0,
+        'successWithoutRateCount': 0,
+        'serverRejectedCount': 0,
+        'suspectedRateLimitCount': 0,
+        'notExecutedAfterStopCount': 0,
+        'loginUnavailableCount': 0,
         'validMemberRatingCount': 0,
         'persistedMemberRatingCount': 0,
         'completeMissingMountainRanges': [],
@@ -577,6 +594,11 @@ def _attempt_payload(
     started_at: str,
     finished_at: str,
     classification: Mapping[str, Any],
+    request_id: int | None = None,
+    response_id: int | None = None,
+    query_method: str = '',
+    request_sent: bool = False,
+    request_count: int = 0,
 ) -> dict[str, Any]:
     target = item.target
     account = item.account
@@ -593,8 +615,11 @@ def _attempt_payload(
         'targetUnionId': target['targetUnionId'],
         'targetServerId': target['targetServerId'],
         'unionName': target['unionName'],
-        'requestId': REQUEST_ID,
-        'responseId': RESPONSE_ID,
+        'requestId': request_id,
+        'responseId': response_id,
+        'queryMethod': query_method,
+        'requestSent': request_sent,
+        'requestCount': max(0, int(request_count)),
         'ret': classification.get('ret'),
         'memberCount': classification.get('memberCount', 0),
         'validRateCount': classification.get('validRateCount', 0),
@@ -641,6 +666,33 @@ def _failure_attempts(
     return rows
 
 
+def _not_executed_attempts(
+    job_id: str,
+    items: Sequence[ManualRatingWorkItem],
+    *,
+    message: str,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        now = _now_iso()
+        rows.append(_attempt_payload(
+            job_id=job_id,
+            item=item,
+            started_at=now,
+            finished_at=now,
+            classification={
+                'status': 'not_executed_after_stop',
+                'errorCategory': 'account_stopped',
+                'message': message,
+                'ret': None,
+                'memberCount': 0,
+                'validRateCount': 0,
+                'members': [],
+            },
+        ))
+    return rows
+
+
 async def collect_account_targets(
     account: EligibleManualAccount,
     work_items: Sequence[ManualRatingWorkItem],
@@ -648,7 +700,11 @@ async def collect_account_targets(
     job_id: str,
     request_timeout: float,
     connect_and_login: ConnectAndLogin,
-    request_union_detail: RequestUnionDetail,
+    request_union_detail: RequestUnionDetail | None = None,
+    request_union_detail_cross: RequestUnionDetail | None = None,
+    request_union_detail_in_group: RequestUnionDetail | None = None,
+    request_sleep: float = 0,
+    sleep: Sleep = asyncio.sleep,
 ) -> list[dict[str, Any]]:
     """Collect one account's frozen targets over one serial WSS session."""
 
@@ -658,6 +714,12 @@ async def collect_account_targets(
     )
     if not items:
         return []
+    cross_request = request_union_detail_cross or request_union_detail
+    group_request = request_union_detail_in_group or request_union_detail
+    if cross_request is None or group_request is None:
+        raise ValueError('both union-detail requesters are required')
+    if request_sleep < 0:
+        raise ValueError('request_sleep must not be negative')
     # The file can disappear or be replaced after planning, so validate it at
     # execution time instead of trusting the in-memory eligibility projection.
     login = _load_login_material(account.login_material_path)
@@ -680,11 +742,23 @@ async def collect_account_targets(
         send_ping=False,
     )
     ws: Any = None
-    try:
-        ws, login_player_id, _ws_url, _login_rsp, raw_frames = await connect_and_login(
-            connection_args,
-            False,
+
+    async def connect_session() -> tuple[Any, int, list[dict[str, Any]]]:
+        connected_ws, connected_player_id, _ws_url, _login_rsp, connected_frames = await connect_and_login(
+            connection_args, False,
         )
+        return connected_ws, connected_player_id, connected_frames
+
+    async def close_session(current_ws: Any) -> None:
+        if current_ws is None:
+            return
+        try:
+            await current_ws.close()
+        except Exception:
+            pass
+
+    try:
+        ws, login_player_id, raw_frames = await connect_session()
     except BaseException as error:  # account-level failure must not cancel peers
         if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise
@@ -697,21 +771,58 @@ async def collect_account_targets(
         )
 
     results: list[dict[str, Any]] = []
+    sent_request_count = 0
+
+    async def send_request(
+        requester: RequestUnionDetail,
+        item: ManualRatingWorkItem,
+        *,
+        pace: bool = True,
+    ) -> dict[str, Any]:
+        nonlocal sent_request_count
+        if pace and sent_request_count > 0 and request_sleep > 0:
+            await sleep(float(request_sleep))
+        sent_request_count += 1
+        return await requester(
+            ws,
+            login_player_id,
+            int(item.target['targetUnionId']),
+            int(item.target['targetServerId']),
+            float(request_timeout),
+            raw_frames,
+        )
+
     try:
         for index, item in enumerate(items):
             started_at = _now_iso()
+            item_request_count = 0
+            request_id = CROSS_REQUEST_ID
+            response_id = CROSS_RESPONSE_ID
+            query_method = 'union_detail'
             try:
-                union_id = int(item.target['targetUnionId'])
-                server_id = int(item.target['targetServerId'])
-                response = await request_union_detail(
-                    ws,
-                    login_player_id,
-                    union_id,
-                    server_id,
-                    float(request_timeout),
-                    raw_frames,
-                )
+                item_request_count += 1
+                response = await send_request(cross_request, item)
                 classification = classify_rating_response(response)
+                if classification.get('ret') == 30:
+                    await close_session(ws)
+                    ws = None
+                    if request_sleep > 0:
+                        await sleep(float(request_sleep))
+                    ws, login_player_id, raw_frames = await connect_session()
+                    item_request_count += 1
+                    response = await send_request(cross_request, item, pace=False)
+                    classification = classify_rating_response(response)
+                if (
+                    classification.get('status') == 'success_without_rate'
+                    and account.home_region_id is not None
+                    and item.target.get('targetRegionId') == account.home_region_id
+                ):
+                    request_id = GROUP_REQUEST_ID
+                    response_id = GROUP_RESPONSE_ID
+                    query_method = 'union_detail_in_group_fallback'
+                    item_request_count += 1
+                    response = await send_request(group_request, item)
+                    classification = classify_rating_response(response)
             except BaseException as error:  # a broken session ends only this account
                 if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                     raise
@@ -727,14 +838,18 @@ async def collect_account_targets(
                     started_at=started_at,
                     finished_at=finished_at,
                     classification=classification,
+                    request_id=request_id if item_request_count else None,
+                    response_id=response_id if item_request_count else None,
+                    query_method=query_method if item_request_count else '',
+                    request_sent=item_request_count > 0,
+                    request_count=item_request_count,
                 ))
                 remaining = items[index + 1:]
                 if remaining:
-                    results.extend(_failure_attempts(
+                    results.extend(_not_executed_attempts(
                         job_id,
                         remaining,
-                        error='账号会话在前一目标异常后停止，未继续发送请求',
-                        error_category=category,
+                        message='账号会话在前一目标异常后停止，未继续发送请求',
                     ))
                 break
             results.append(_attempt_payload(
@@ -743,13 +858,28 @@ async def collect_account_targets(
                 started_at=started_at,
                 finished_at=_now_iso(),
                 classification=classification,
+                request_id=request_id,
+                response_id=response_id,
+                query_method=query_method,
+                request_sent=True,
+                request_count=item_request_count,
             ))
+            ret = classification.get('ret')
+            if ret == 1654 or (ret == 30 and item_request_count >= 2):
+                remaining = items[index + 1:]
+                if remaining:
+                    results.extend(_not_executed_attempts(
+                        job_id,
+                        remaining,
+                        message=(
+                            '触发疑似限流，当前账号已停止，后续目标未发送'
+                            if ret == 1654
+                            else '重建会话后仍返回 ret=30，当前账号已停止，后续目标未发送'
+                        ),
+                    ))
+                break
     finally:
-        if ws is not None:
-            try:
-                await ws.close()
-            except Exception:
-                pass
+        await close_session(ws)
     return results
 
 
@@ -914,8 +1044,6 @@ def append_attempt_record(path: pathlib.Path | str, record: Mapping[str, Any]) -
     destination = pathlib.Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     payload = {field: record.get(field) for field in ATTEMPT_FIELDS if field in record}
-    payload['requestId'] = REQUEST_ID
-    payload['responseId'] = RESPONSE_ID
     payload['message'] = _sanitize_message(payload.get('message'))
     line = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
     with destination.open('a', encoding='utf-8', newline='\n') as stream:
@@ -1083,6 +1211,21 @@ def _safe_persist_count(result: Mapping[str, Any], key: str) -> int:
     return value if _is_int(value) and value >= 0 else 0
 
 
+def _attempt_statistics(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    materialized = list(rows)
+    return {
+        'requestSentCount': sum(
+            max(0, int(row.get('requestCount') or 0))
+            for row in materialized
+        ),
+        'successWithoutRateCount': sum(row.get('status') == 'success_without_rate' for row in materialized),
+        'serverRejectedCount': sum(row.get('status') == 'server_rejected' for row in materialized),
+        'suspectedRateLimitCount': sum(row.get('status') == 'suspected_rate_limit' for row in materialized),
+        'notExecutedAfterStopCount': sum(row.get('status') == 'not_executed_after_stop' for row in materialized),
+        'loginUnavailableCount': sum(row.get('status') == 'login_unavailable' for row in materialized),
+    }
+
+
 async def run_manual_rating_backfill(
     *,
     job: Mapping[str, Any],
@@ -1095,21 +1238,42 @@ async def run_manual_rating_backfill(
     state_path: pathlib.Path | str,
     max_account_concurrency: int,
     request_timeout: float,
+    request_sleep: float = 0,
     connect_and_login: ConnectAndLogin | None = None,
     request_union_detail: RequestUnionDetail | None = None,
+    request_union_detail_cross: RequestUnionDetail | None = None,
+    request_union_detail_in_group: RequestUnionDetail | None = None,
     persist_ratings: PersistRatings | None = None,
+    sleep: Sleep = asyncio.sleep,
 ) -> dict[str, Any]:
     """Execute account workers and serialize every database write by sequence."""
 
-    if max_account_concurrency < 1 or request_timeout <= 0:
-        raise ValueError('concurrency and timeout must be positive')
-    if connect_and_login is None or request_union_detail is None:
+    if max_account_concurrency < 1 or request_timeout <= 0 or request_sleep < 0:
+        raise ValueError('concurrency and timeout must be positive; request sleep must not be negative')
+    if (
+        connect_and_login is None
+        or (request_union_detail is None and request_union_detail_cross is None)
+        or (request_union_detail is None and request_union_detail_in_group is None)
+    ):
         from direct_cross_top_unions_ws import (  # local verified protocol module
-            request_union_detail_in_group as protocol_request_union_detail,
+            request_union_detail_cross as protocol_request_union_detail_cross,
+            request_union_detail_in_group as protocol_request_union_detail_in_group,
             ws_connect_and_login as protocol_connect_and_login,
         )
         connect_and_login = connect_and_login or protocol_connect_and_login
-        request_union_detail = request_union_detail or protocol_request_union_detail
+        request_union_detail_cross = (
+            request_union_detail_cross
+            or request_union_detail
+            or protocol_request_union_detail_cross
+        )
+        request_union_detail_in_group = (
+            request_union_detail_in_group
+            or request_union_detail
+            or protocol_request_union_detail_in_group
+        )
+    else:
+        request_union_detail_cross = request_union_detail_cross or request_union_detail
+        request_union_detail_in_group = request_union_detail_in_group or request_union_detail
     if persist_ratings is None:
         from history_db import persist_game_ratings
         persist_ratings = persist_game_ratings
@@ -1159,8 +1323,11 @@ async def run_manual_rating_backfill(
                     items,
                     job_id=job_id,
                     request_timeout=request_timeout,
+                    request_sleep=request_sleep,
                     connect_and_login=connect_and_login,
-                    request_union_detail=request_union_detail,
+                    request_union_detail_cross=request_union_detail_cross,
+                    request_union_detail_in_group=request_union_detail_in_group,
+                    sleep=sleep,
                 )
             except asyncio.CancelledError:
                 raise
@@ -1246,6 +1413,7 @@ async def run_manual_rating_backfill(
         append_attempt_record(attempts_path, row)
         mutable_job.update({
             'attemptCompleted': len(processed),
+            **_attempt_statistics(processed),
             'validMemberRatingCount': valid_member_count,
             'persistedMemberRatingCount': persisted_member_count,
             'updatedAt': _now_iso(),
@@ -1284,6 +1452,7 @@ async def run_manual_rating_backfill(
         'targetUnionSuccess': success_total,
         'targetUnionFailed': max(0, target_total - success_total),
         'attemptCompleted': len(processed),
+        **_attempt_statistics(processed),
         'validMemberRatingCount': valid_member_count,
         'persistedMemberRatingCount': persisted_member_count,
         'completeMissingMountainRanges': missing['completeMissingMountainRanges'],
@@ -1314,6 +1483,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--state-file', type=pathlib.Path, required=True)
     parser.add_argument('--max-account-concurrency', type=int, default=3)
     parser.add_argument('--request-timeout', type=float, default=15.0)
+    parser.add_argument('--request-sleep', type=float, default=8.0)
     parser.add_argument('--account-id', default='')
     return parser
 
@@ -1328,8 +1498,8 @@ def _load_cli_plan(args: argparse.Namespace) -> tuple[
     list[ManualRatingWorkItem],
     dict[str, Any],
 ]:
-    if args.max_account_concurrency < 1 or args.request_timeout <= 0:
-        raise ValueError('concurrency and timeout must be positive')
+    if args.max_account_concurrency < 1 or args.request_timeout <= 0 or args.request_sleep < 0:
+        raise ValueError('concurrency and timeout must be positive; request sleep must not be negative')
     snapshot = _read_json(args.target_snapshot)
     raw_accounts = _read_json(args.accounts_file)
     if not isinstance(snapshot, dict) or not isinstance(raw_accounts, list):
@@ -1385,6 +1555,7 @@ async def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         state_path=args.state_file,
         max_account_concurrency=args.max_account_concurrency,
         request_timeout=args.request_timeout,
+        request_sleep=args.request_sleep,
     )
 
 

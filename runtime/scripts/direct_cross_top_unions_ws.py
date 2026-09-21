@@ -358,6 +358,34 @@ async def request_union_detail_in_group(
     return base.decode_rsp_union_detail(payload)
 
 
+async def request_union_detail_cross(
+    ws: Any,
+    login_player_id: int,
+    union_id: int,
+    server_id: int,
+    timeout: float,
+    raw_frames: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Request a union detail through the cross-region-capable 22106 route."""
+
+    await ws.send(base.build_packet(
+        base.S_UNION_DETAIL,
+        login_player_id,
+        base.payload_union_detail(union_id, server_id),
+    ))
+    msg_id, payload, seen = await base.recv_until(
+        ws,
+        [base.R_UNION_DETAIL],
+        timeout,
+        raw_frames,
+    )
+    if msg_id != base.R_UNION_DETAIL or payload is None:
+        raise RuntimeError(
+            f"跨服妖盟详情超时 unionId={union_id} serverId={server_id}；seen={seen[-20:]}"
+        )
+    return base.decode_rsp_union_detail(payload)
+
+
 async def request_member_attr(
     ws: Any,
     login_player_id: int,

@@ -143,6 +143,7 @@ def collect_manual_rating_account(
     jobs_dir: pathlib.Path = JOBS_DIR,
     max_account_concurrency: int = 1,
     request_timeout: float = 15.0,
+    request_sleep: float = 8.0,
 ) -> dict[str, Any]:
     snapshot = read_json(pathlib.Path(target_snapshot), {})
     min_sid = positive_int(snapshot.get('requestedMinSid')) if isinstance(snapshot, Mapping) else None
@@ -157,6 +158,7 @@ def collect_manual_rating_account(
         or min_sid > max_sid
         or max_account_concurrency < 1
         or request_timeout <= 0
+        or request_sleep < 0
     ):
         raise ValueError('single-account manual rating inputs are invalid')
 
@@ -224,6 +226,7 @@ def collect_manual_rating_account(
             '--state-file', str(state_file),
             '--max-account-concurrency', str(max_account_concurrency),
             '--request-timeout', str(request_timeout),
+            '--request-sleep', str(request_sleep),
             '--account-id', account_id,
         ])
         manual_job_path = pathlib.Path(output_root) / job_id / 'job.json'
@@ -269,6 +272,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--jobs-dir', type=pathlib.Path, default=JOBS_DIR)
     parser.add_argument('--max-account-concurrency', type=int, default=1)
     parser.add_argument('--request-timeout', type=float, default=15.0)
+    parser.add_argument('--request-sleep', type=float, default=8.0)
     return parser
 
 
@@ -286,6 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             jobs_dir=args.jobs_dir,
             max_account_concurrency=args.max_account_concurrency,
             request_timeout=args.request_timeout,
+            request_sleep=args.request_sleep,
         )
     except (KeyboardInterrupt, SystemExit):
         raise

@@ -81,6 +81,7 @@ describe('manual rating backfill administrator routes', () => {
       '--state-file',
       '--max-account-concurrency',
       '--request-timeout',
+      '--request-sleep',
     ]) expect(block).toContain(`'${flag}'`)
     expect(block).toContain('spawnLockedCollection(')
     expect(block).not.toContain('daily_update_cross_regions.py')

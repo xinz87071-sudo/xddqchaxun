@@ -269,11 +269,15 @@ const FULL_MEMBER_ATTRIBUTE_WINDOW = Math.min(
 )
 const MANUAL_RATING_ACCOUNT_CONCURRENCY = Math.min(
   8,
-  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_MANUAL_RATING_ACCOUNT_CONCURRENCY) ?? 3)),
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_MANUAL_RATING_ACCOUNT_CONCURRENCY) ?? 1)),
 )
 const MANUAL_RATING_REQUEST_TIMEOUT = Math.min(
   60,
   Math.max(5, cleanNumber(process.env.XDDQ_MANUAL_RATING_REQUEST_TIMEOUT) ?? 15),
+)
+const MANUAL_RATING_REQUEST_SLEEP = Math.min(
+  60,
+  Math.max(0, cleanNumber(process.env.XDDQ_MANUAL_RATING_REQUEST_SLEEP) ?? 8),
 )
 const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'
@@ -3185,6 +3189,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
       '--jobs-dir', LOCAL_COLLECTION_JOBS_ROOT,
       '--max-account-concurrency', '1',
       '--request-timeout', String(MANUAL_RATING_REQUEST_TIMEOUT),
+      '--request-sleep', String(MANUAL_RATING_REQUEST_SLEEP),
     ]
     let child: ReturnType<typeof spawnLockedCollection>
     try {
@@ -3297,6 +3302,7 @@ async function startManualRatingBackfillJob(input: unknown) {
       '--state-file', LOCAL_MANUAL_RATING_STATE_FILE,
       '--max-account-concurrency', String(MANUAL_RATING_ACCOUNT_CONCURRENCY),
       '--request-timeout', String(MANUAL_RATING_REQUEST_TIMEOUT),
+      '--request-sleep', String(MANUAL_RATING_REQUEST_SLEEP),
     ]
     let child: ReturnType<typeof spawnLockedCollection>
     try {

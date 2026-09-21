@@ -775,6 +775,11 @@ export interface ManualRatingBackfillAttempt {
   targetSid?: number
   targetRegionId?: number
   targetUnionId: string
+  requestId?: number
+  responseId?: number
+  queryMethod: string | null
+  requestSent: boolean
+  requestCount: number
   status: string
   errorCategory: string | null
   message: string
@@ -821,6 +826,12 @@ export interface ManualRatingBackfillJob {
   targetUnionFailed: number
   attemptTotal: number
   attemptCompleted: number
+  requestSentCount: number
+  successWithoutRateCount: number
+  serverRejectedCount: number
+  suspectedRateLimitCount: number
+  notExecutedAfterStopCount: number
+  loginUnavailableCount: number
   validMemberRatingCount: number
   persistedMemberRatingCount: number
   completeMissingMountainRanges: ManualRatingMissingRange[]

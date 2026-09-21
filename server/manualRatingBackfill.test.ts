@@ -210,6 +210,12 @@ describe('manual rating backfill domain model', () => {
       createdAt: 'C:/secret/job.json',
       token: 'must-not-leak',
       loginMaterialPath: 'C:/secret/login.json',
+      requestSentCount: 3,
+      successWithoutRateCount: 1,
+      serverRejectedCount: 2,
+      suspectedRateLimitCount: 1,
+      notExecutedAfterStopCount: 4,
+      loginUnavailableCount: 0,
       participatingAccounts: [{
         accountId: 'account-1',
         accountLabel: '一号',
@@ -230,6 +236,11 @@ describe('manual rating backfill domain model', () => {
       errorCategory: '',
       message: '完成',
       attemptSequence: 1,
+      requestId: 22106,
+      responseId: 2106,
+      queryMethod: 'union_detail',
+      requestSent: true,
+      requestCount: 1,
       token: 'attempt-secret',
       loginMaterialPath: 'C:/secret/login.json',
       members: [{ playerId: 'p', rate: 4 }],
@@ -241,6 +252,19 @@ describe('manual rating backfill domain model', () => {
       createdAt: null,
       participatingAccounts: [{ accountId: 'account-1', accountLabel: '一号' }],
       attempts: [{ accountId: 'account-1', targetUnionId: 'u', status: 'success' }],
+      requestSentCount: 3,
+      successWithoutRateCount: 1,
+      serverRejectedCount: 2,
+      suspectedRateLimitCount: 1,
+      notExecutedAfterStopCount: 4,
+      loginUnavailableCount: 0,
+    })
+    expect(projected?.attempts[0]).toMatchObject({
+      requestId: 22106,
+      responseId: 2106,
+      queryMethod: 'union_detail',
+      requestSent: true,
+      requestCount: 1,
     })
     expect(JSON.stringify(projected)).not.toMatch(/token|loginMaterialPath|members|C:\/secret/i)
   })

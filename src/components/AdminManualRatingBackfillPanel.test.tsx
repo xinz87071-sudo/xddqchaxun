@@ -37,6 +37,12 @@ const runningJob: ManualRatingBackfillJob = {
   targetUnionFailed: 1,
   attemptTotal: 4,
   attemptCompleted: 3,
+  requestSentCount: 4,
+  successWithoutRateCount: 1,
+  serverRejectedCount: 1,
+  suspectedRateLimitCount: 1,
+  notExecutedAfterStopCount: 2,
+  loginUnavailableCount: 0,
   validMemberRatingCount: 10,
   persistedMemberRatingCount: 10,
   completeMissingMountainRanges: [{ minSid: 160, maxSid: 160 }],
@@ -65,6 +71,11 @@ const runningJob: ManualRatingBackfillJob = {
       targetSid: 129,
       targetRegionId: 88,
       targetUnionId: '10001',
+      requestId: 22106,
+      responseId: 2106,
+      queryMethod: 'union_detail',
+      requestSent: true,
+      requestCount: 1,
       status: 'success',
       errorCategory: null,
       message: '',
@@ -83,6 +94,11 @@ const runningJob: ManualRatingBackfillJob = {
       targetSid: 160,
       targetRegionId: 89,
       targetUnionId: '10002',
+      requestId: 22106,
+      responseId: 2106,
+      queryMethod: 'union_detail',
+      requestSent: true,
+      requestCount: 1,
       status: 'server_rejected',
       errorCategory: 'ret_error',
       message: '上游拒绝',
@@ -125,7 +141,12 @@ describe('AdminManualRatingBackfillPanel', () => {
     const markup = renderToStaticMarkup(<AdminManualRatingBackfillPanel />)
     expect(markup).toContain('手动补采游戏评级')
     expect(markup).toContain('目标妖盟数')
-    expect(markup).toContain('账号尝试数')
+    expect(source).toContain('实际请求数')
+    expect(source).toContain('有成员但无评级')
+    expect(source).toContain('服务端拒绝')
+    expect(source).toContain('疑似限流')
+    expect(source).toContain('停止后未执行')
+    expect(source).toContain('登录失败')
     expect(markup).not.toContain('部分缺失')
   })
 

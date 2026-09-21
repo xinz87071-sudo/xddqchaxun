@@ -1,6 +1,8 @@
 import unittest
 import asyncio
+from unittest.mock import patch
 
+import direct_cross_top_unions_ws as cross_module
 from direct_cross_top_unions_ws import (
     attach_attr,
     collect_member_attrs_with_worker_pool,
@@ -8,10 +10,34 @@ from direct_cross_top_unions_ws import (
     decode_union_grade,
     member_attr_completion_error,
     request_member_attr_with_retries,
+    request_union_detail_cross,
 )
 
 
 class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cross_union_detail_uses_22106_and_decodes_2106(self):
+        class FakeWs:
+            def __init__(self):
+                self.sent = []
+
+            async def send(self, packet):
+                self.sent.append(packet)
+
+        async def fake_recv_until(ws, expected, timeout, raw_frames):
+            self.assertEqual(expected, [2106])
+            return 2106, b'payload', [2106]
+
+        ws = FakeWs()
+        with (
+            patch.object(cross_module.base, 'recv_until', fake_recv_until),
+            patch.object(cross_module.base, 'decode_rsp_union_detail', return_value={'ret': 0, 'memberList': []}),
+        ):
+            result = await request_union_detail_cross(ws, 123, 456, 789, 5, [])
+
+        self.assertEqual(result, {'ret': 0, 'memberList': []})
+        self.assertEqual(len(ws.sent), 1)
+        self.assertEqual(int.from_bytes(ws.sent[0][6:10], 'big'), 22106)
+
     async def test_attach_attr_includes_optional_world_and_spinal_levels(self):
         row = attach_attr(
             {'playerId': 1, 'serverId': 2},
