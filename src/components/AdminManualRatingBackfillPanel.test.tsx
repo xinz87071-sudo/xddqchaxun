@@ -139,6 +139,8 @@ describe('AdminManualRatingBackfillPanel', () => {
     expect(source).toContain('currentNoTargetRanges')
     expect(source).toContain('uncheckedRanges')
     expect(source).toContain('unassignedRanges')
+    expect(source).toContain('!coverage?.targetUnionTotal')
+    expect(source).toContain('所选山头范围没有可采集的妖盟目标，任务不会启动')
     expect(source).not.toContain('部分缺失')
   })
 })

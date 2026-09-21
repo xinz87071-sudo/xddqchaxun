@@ -282,6 +282,13 @@ interface MountainCandidateRange extends ServerBounds {
   candidates: MountainCandidate[]
 }
 
+interface ExplicitMountainLayout {
+  bounds: ServerBounds
+  segments: Array<MountainSegment & { candidate: MountainCandidate }>
+  offsetMin: number
+  offsetMax: number
+}
+
 export type AccountHomeMountainResolver = (
   account: Pick<StoredCrossAccount, 'serverId'>,
 ) => { sid: number; name: string } | null
@@ -393,16 +400,30 @@ interface MountainSegment {
 function parseMountainSegments(value: unknown): MountainSegment[] {
   const raw = text(value)
   if (!raw) return []
-  return raw.split('-').map((part, index, parts) => {
+  const parsed = raw.split('-').map((part) => {
     const match = part.trim().match(/^([^\d]+?)(\d+)?(?:服)?$/u)
     if (!match) return null
     const name = mountainName(match[1])
     if (!name) return null
     const suffix = match[2] ? Number(match[2]) : null
-    const first = index === 0 ? suffix ?? 1 : 1
-    const last = index === parts.length - 1 ? suffix ?? 20 : 20
+    return { name: /^x$/iu.test(name) ? null : name, suffix }
+  }).filter((segment): segment is { name: string | null; suffix: number | null } => segment != null)
+  if (!parsed.length) return []
+  if (
+    parsed.length === 2
+    && parsed[0].name === parsed[1].name
+    && parsed[0].name != null
+  ) {
+    const first = parsed[0].suffix ?? 1
+    const last = parsed[1].suffix ?? 20
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return []
+    return [{ name: parsed[0].name, first, last }]
+  }
+  return parsed.map((segment, index) => {
+    const first = index === 0 ? segment.suffix ?? 1 : 1
+    const last = index === parsed.length - 1 ? segment.suffix ?? 20 : 20
     if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return null
-    return { name: /^x$/iu.test(name) ? null : name, first, last }
+    return { name: segment.name, first, last }
   }).filter((segment): segment is MountainSegment => segment != null)
 }
 
@@ -423,6 +444,65 @@ function pushCandidateRange(
     end: bounds.end,
     candidates: candidates.map((candidate) => ({ ...candidate })),
   })
+}
+
+function explicitMountainSidBounds(region: SourceRegion): { minSid: number; maxSid: number } | null {
+  const minSid = positiveInteger(region.minSid ?? region.min_sid)
+  const maxSid = positiveInteger(region.maxSid ?? region.max_sid)
+  return minSid != null && maxSid != null && maxSid >= minSid ? { minSid, maxSid } : null
+}
+
+function buildExplicitMountainLayout(
+  region: SourceRegion,
+  candidatesByName: ReadonlyMap<string, MountainCandidate[]>,
+): ExplicitMountainLayout | null {
+  const sidBounds = explicitMountainSidBounds(region)
+  const bounds = serverBounds(region as unknown as Record<string, unknown>)
+  if (!sidBounds || !bounds || String(bounds.start).length !== String(bounds.end).length) return null
+
+  const parsed = parseMountainSegments(region.name ?? region.displayName ?? region.display_name)
+  if (parsed.length !== sidBounds.maxSid - sidBounds.minSid + 1) return null
+  const segments: ExplicitMountainLayout['segments'] = []
+  for (let index = 0; index < parsed.length; index += 1) {
+    const segment = parsed[index]
+    if (!segment.name) return null
+    const expectedSid = sidBounds.minSid + index
+    const matches = (candidatesByName.get(mountainNameKey(segment.name)) || [])
+      .filter((candidate) => candidate.sid === expectedSid)
+    if (matches.length !== 1) return null
+    segments.push({ ...segment, candidate: matches[0] })
+  }
+
+  const first = segments[0]
+  const last = segments.at(-1)
+  if (!first || !last) return null
+  const absoluteStart = (first.candidate.sid - 1) * 20 + first.first
+  const absoluteEnd = (last.candidate.sid - 1) * 20 + last.last
+  const offsetMin = bounds.end - absoluteEnd
+  const offsetMax = bounds.start - absoluteStart
+  if (offsetMin > offsetMax || offsetMax - offsetMin > 128) return null
+  return { bounds, segments, offsetMin, offsetMax }
+}
+
+function inferredLayoutOffset(
+  layout: ExplicitMountainLayout,
+  support: ReadonlyMap<number, number>,
+): number | null {
+  let bestOffset: number | null = null
+  let bestSupport = 0
+  let tied = false
+  for (let offset = layout.offsetMin; offset <= layout.offsetMax; offset += 1) {
+    const count = support.get(offset) || 0
+    if (count > bestSupport) {
+      bestOffset = offset
+      bestSupport = count
+      tied = false
+    } else if (count === bestSupport && count > 0) {
+      tied = true
+    }
+  }
+  if (layout.offsetMin === layout.offsetMax) return layout.offsetMin
+  return bestSupport >= 2 && !tied ? bestOffset : null
 }
 
 /**
@@ -458,6 +538,7 @@ export function createAccountHomeMountainResolver(
   }
 
   const ranges: MountainCandidateRange[] = []
+  const explicitLayouts: ExplicitMountainLayout[] = []
   // The legacy resolver considered global explicit mountain bounds while
   // walking regions.  Keep that behavior when a region catalog is present,
   // but index each bound only once instead of once per region.
@@ -474,6 +555,8 @@ export function createAccountHomeMountainResolver(
   }
 
   for (const region of regions) {
+    const explicitLayout = buildExplicitMountainLayout(region, candidatesByName)
+    if (explicitLayout) explicitLayouts.push(explicitLayout)
     const regionMountains = Array.isArray(region.mountains) ? region.mountains : []
     for (const row of regionMountains) {
       const candidate = normalizedMountainCandidate(row.sid, row.name)
@@ -510,6 +593,31 @@ export function createAccountHomeMountainResolver(
         end: bounds.start + offset + length - 1,
       }, candidates)
       offset += length
+    }
+  }
+
+  // Reference catalogs often know the exact mountain span but only contain a
+  // sparse set of alliance server ids.  Infer the stable server-id offset from
+  // all compatible rows, then rebuild the complete per-mountain bands.  This
+  // keeps cross-mountain rows precise instead of assigning them wholesale to
+  // min_sid, while refusing an offset that is not uniquely supported.
+  const offsetSupport = new Map<number, number>()
+  for (const layout of explicitLayouts) {
+    for (let offset = layout.offsetMin; offset <= layout.offsetMax; offset += 1) {
+      offsetSupport.set(offset, (offsetSupport.get(offset) || 0) + 1)
+    }
+    if (layout.segments.length === 1) {
+      pushCandidateRange(ranges, layout.bounds, [layout.segments[0].candidate])
+    }
+  }
+  for (const layout of explicitLayouts) {
+    const offset = inferredLayoutOffset(layout, offsetSupport)
+    if (offset == null) continue
+    for (const segment of layout.segments) {
+      pushCandidateRange(ranges, {
+        start: offset + (segment.candidate.sid - 1) * 20 + segment.first,
+        end: offset + (segment.candidate.sid - 1) * 20 + segment.last,
+      }, [segment.candidate])
     }
   }
 
@@ -956,6 +1064,9 @@ export function buildPendingManualRatingBackfillJob(snapshot: ManualRatingTarget
   if (!jobId || !createdAt || !/^[a-f0-9]{64}$/u.test(snapshot.sha256)) {
     throw new Error('手动补评级目标快照无效')
   }
+  if (!snapshot.targets.length) {
+    throw new RangeError('所选山头范围没有可采集的妖盟目标，任务未启动')
+  }
   return {
     schemaVersion: 1 as const,
     type: 'manual-rating-backfill' as const,
@@ -1004,23 +1115,28 @@ export function projectManualRatingBackfillJob(value: unknown, attempts: readonl
   const phase = ['planning', 'collecting', 'persisting', 'summarizing'].includes(phaseText)
     ? phaseText
     : 'planning'
+  const targetUnionTotal = nonNegativeInteger(row.targetUnionTotal)
+  const emptyCompleted = targetUnionTotal === 0
+    && (status === 'completed' || status === 'completed_with_failures')
   return {
     schemaVersion: 1 as const,
     type: 'manual-rating-backfill' as const,
     jobId,
-    status,
+    status: emptyCompleted ? 'failed' as const : status,
     phase,
     createdAt: publicTimestamp(row.createdAt),
     updatedAt: publicTimestamp(row.updatedAt),
     finishedAt: publicTimestamp(row.finishedAt),
-    message: publicDiagnosticText(row.message) || null,
+    message: emptyCompleted
+      ? '无有效目标，任务未执行'
+      : publicDiagnosticText(row.message) || null,
     requestedMinSid,
     requestedMaxSid,
     targetSnapshotSha256: /^[a-f0-9]{64}$/u.test(text(row.targetSnapshotSha256))
       ? text(row.targetSnapshotSha256)
       : '',
     targetMountainTotal: nonNegativeInteger(row.targetMountainTotal),
-    targetUnionTotal: nonNegativeInteger(row.targetUnionTotal),
+    targetUnionTotal,
     targetUnionCompleted: nonNegativeInteger(row.targetUnionCompleted),
     targetUnionSuccess: nonNegativeInteger(row.targetUnionSuccess),
     targetUnionFailed: nonNegativeInteger(row.targetUnionFailed),

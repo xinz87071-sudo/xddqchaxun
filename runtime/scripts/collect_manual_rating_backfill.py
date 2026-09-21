@@ -1343,6 +1343,9 @@ def _load_cli_plan(args: argparse.Namespace) -> tuple[
         'minSid': snapshot.get('requestedMinSid'),
         'maxSid': snapshot.get('requestedMaxSid'),
     }
+    normalized_targets = _targets_in_range(snapshot.get('targets') or [], requested)
+    if not normalized_targets:
+        raise ValueError('目标快照没有可采集妖盟，任务未执行')
     eligible = eligible_manual_accounts(
         raw_accounts,
         requested,
@@ -1351,7 +1354,9 @@ def _load_cli_plan(args: argparse.Namespace) -> tuple[
     )
     if _text(args.account_id) and not eligible:
         raise ValueError('指定账号刷新后仍没有可用登录材料或有效责任范围')
-    work_items = build_work_items(eligible, snapshot.get('targets') or [], requested)
+    work_items = build_work_items(eligible, normalized_targets, requested)
+    if not work_items:
+        raise ValueError('没有可用账号覆盖目标妖盟，任务未执行')
     job = build_initial_job(args.job_id, snapshot, eligible, work_items)
     return snapshot, eligible, work_items, job
 

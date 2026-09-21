@@ -406,6 +406,74 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
 
             self.assertFalse((root / 'outputs' / snapshot['jobId'] / 'job.json').exists())
 
+    def test_cli_plan_rejects_an_empty_target_snapshot_before_writing_a_job(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            login = self.write_login(root)
+            snapshot = {
+                'schemaVersion': 1,
+                'jobId': 'job-empty-targets',
+                'requestedMinSid': 740,
+                'requestedMaxSid': 800,
+                'targets': [],
+            }
+            snapshot['sha256'] = stable_snapshot_sha256(snapshot)
+            snapshot_path = root / 'target_snapshot.json'
+            accounts_path = root / 'accounts.json'
+            atomic_write_json(snapshot_path, snapshot)
+            atomic_write_json(accounts_path, [self.account(
+                'selected',
+                login,
+                manualRatingScope={'minSid': 740, 'maxSid': 800},
+            )])
+            args = build_arg_parser().parse_args([
+                '--job-id', snapshot['jobId'],
+                '--target-snapshot', str(snapshot_path),
+                '--accounts-file', str(accounts_path),
+                '--db', str(root / 'history.sqlite3'),
+                '--output-root', str(root / 'outputs'),
+                '--state-file', str(root / 'state.json'),
+            ])
+
+            with self.assertRaisesRegex(ValueError, '目标快照没有可采集妖盟'):
+                prepare_offline_job(args)
+
+            self.assertFalse((root / 'outputs' / snapshot['jobId'] / 'job.json').exists())
+
+    def test_cli_plan_rejects_targets_without_any_account_work_item(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            login = self.write_login(root)
+            snapshot = {
+                'schemaVersion': 1,
+                'jobId': 'job-no-work-items',
+                'requestedMinSid': 1,
+                'requestedMaxSid': 10,
+                'targets': [target(10, 100, 'u10')],
+            }
+            snapshot['sha256'] = stable_snapshot_sha256(snapshot)
+            snapshot_path = root / 'target_snapshot.json'
+            accounts_path = root / 'accounts.json'
+            atomic_write_json(snapshot_path, snapshot)
+            atomic_write_json(accounts_path, [self.account(
+                'selected',
+                login,
+                manualRatingScope={'minSid': 1, 'maxSid': 5},
+            )])
+            args = build_arg_parser().parse_args([
+                '--job-id', snapshot['jobId'],
+                '--target-snapshot', str(snapshot_path),
+                '--accounts-file', str(accounts_path),
+                '--db', str(root / 'history.sqlite3'),
+                '--output-root', str(root / 'outputs'),
+                '--state-file', str(root / 'state.json'),
+            ])
+
+            with self.assertRaisesRegex(ValueError, '没有可用账号覆盖目标妖盟'):
+                prepare_offline_job(args)
+
+            self.assertFalse((root / 'outputs' / snapshot['jobId'] / 'job.json').exists())
+
     def test_attempt_jsonl_is_allowlisted_and_redacts_diagnostic_secrets(self):
         with tempfile.TemporaryDirectory() as temp:
             path = pathlib.Path(temp) / 'attempts.jsonl'

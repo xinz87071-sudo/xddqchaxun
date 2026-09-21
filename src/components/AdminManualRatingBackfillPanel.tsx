@@ -146,7 +146,7 @@ export function AdminManualRatingBackfillPanel() {
         <button
           type="button"
           className="btn"
-          disabled={running || starting || loadingCoverage || !coverage?.participatingAccountCount}
+          disabled={running || starting || loadingCoverage || !coverage?.participatingAccountCount || !coverage?.targetUnionTotal}
           onClick={() => void start()}
         >
           {running || starting ? '补采中…' : '开始手动补评级'}
@@ -179,6 +179,9 @@ export function AdminManualRatingBackfillPanel() {
         <ManualRatingMetric label="未配置范围账号数" value={formatNumber(coverage?.unconfiguredAccountCount ?? 0)} />
       </div>
       <p className="hint admin-manual-rating-count-note">目标妖盟数按唯一妖盟统计；账号尝试数按责任范围重叠的账号分别统计。</p>
+      {coverage && coverage.targetUnionTotal === 0 && !loadingCoverage && (
+        <p className="error" role="alert">所选山头范围没有可采集的妖盟目标，任务不会启动。</p>
+      )}
 
       <div className="admin-manual-rating-ranges">
         <ManualRatingRangeRow label="无人负责范围" ranges={coverage?.unassignedRanges || []} />

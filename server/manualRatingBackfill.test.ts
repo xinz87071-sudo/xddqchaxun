@@ -98,6 +98,28 @@ describe('manual rating backfill domain model', () => {
     expect(resolve({ serverId: 310001 })).toEqual({ sid: 1, name: '蓬莱山' })
   })
 
+  it('infers exact high-mountain server bands from sparse reference regions', () => {
+    const regions = [
+      // These bid/eid values are observed alliance servers, not the complete
+      // 16-server region bounds.  The old resolver discarded every row whose
+      // observed span did not equal the label span.
+      { id: 1069, name: '玄竹山9-镜花山4', bid: 3114770, eid: 3114778, min_sid: 739, max_sid: 740 },
+      { id: 1070, name: '镜花山5-镜花山20', bid: 3114785, eid: 3114785, min_sid: 740, max_sid: 740 },
+      { id: 1071, name: '泛灵山1-泛灵山16', bid: 3114816, eid: 3114816, min_sid: 741, max_sid: 741 },
+    ]
+    const mountains = [
+      { sid: 739, name: '玄竹山' },
+      { sid: 740, name: '镜花山' },
+      { sid: 741, name: '泛灵山' },
+    ]
+    const resolve = createAccountHomeMountainResolver(regions, mountains)
+
+    expect(resolve({ serverId: 3114770 })).toEqual({ sid: 739, name: '玄竹山' })
+    expect(resolve({ serverId: 3114782 })).toEqual({ sid: 740, name: '镜花山' })
+    expect(resolve({ serverId: 3114795 })).toEqual({ sid: 740, name: '镜花山' })
+    expect(resolve({ serverId: 3114805 })).toEqual({ sid: 741, name: '泛灵山' })
+  })
+
   it('deduplicates target snapshot keys and keeps a stable sorted digest', () => {
     const first: ManualRatingTarget = {
       targetSid: 2, targetRegionId: 20, targetUnionId: 'b', targetServerId: 310021, unionName: '乙盟',
@@ -221,6 +243,43 @@ describe('manual rating backfill domain model', () => {
       attempts: [{ accountId: 'account-1', targetUnionId: 'u', status: 'success' }],
     })
     expect(JSON.stringify(projected)).not.toMatch(/token|loginMaterialPath|members|C:\/secret/i)
+  })
+
+  it('refuses to create a pending task from an empty target snapshot', () => {
+    const snapshot = buildManualRatingTargetSnapshot({
+      jobId: 'job-empty',
+      generatedAt: '2026-09-21T00:00:00.000Z',
+      requestedMinSid: 740,
+      requestedMaxSid: 800,
+      targets: [],
+    })
+
+    expect(() => buildPendingManualRatingBackfillJob(snapshot))
+      .toThrowError(new RangeError('所选山头范围没有可采集的妖盟目标，任务未启动'))
+  })
+
+  it('projects historical completed 0/0 artifacts as not executed', () => {
+    expect(projectManualRatingBackfillJob({
+      schemaVersion: 1,
+      type: 'manual-rating-backfill',
+      jobId: 'job-old-empty',
+      status: 'completed',
+      phase: 'summarizing',
+      createdAt: '2026-09-21T00:00:00.000Z',
+      updatedAt: '2026-09-21T00:01:00.000Z',
+      finishedAt: '2026-09-21T00:01:00.000Z',
+      requestedMinSid: 740,
+      requestedMaxSid: 800,
+      targetUnionTotal: 0,
+      targetUnionCompleted: 0,
+      attemptTotal: 0,
+      attemptCompleted: 0,
+    })).toMatchObject({
+      status: 'failed',
+      message: '无有效目标，任务未执行',
+      targetUnionTotal: 0,
+      attemptTotal: 0,
+    })
   })
 
   it('marks an unfinished job failed while preserving public progress only', () => {
