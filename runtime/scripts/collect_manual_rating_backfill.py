@@ -1483,7 +1483,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--state-file', type=pathlib.Path, required=True)
     parser.add_argument('--max-account-concurrency', type=int, default=3)
     parser.add_argument('--request-timeout', type=float, default=15.0)
-    parser.add_argument('--request-sleep', type=float, default=8.0)
+    parser.add_argument('--request-sleep', type=float, default=0.0)
     parser.add_argument('--account-id', default='')
     return parser
 

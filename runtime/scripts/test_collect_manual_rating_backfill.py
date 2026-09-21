@@ -378,6 +378,19 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
         self.assertEqual(args.request_timeout, 12.5)
         self.assertEqual(args.request_sleep, 8)
 
+    def test_cli_defaults_to_the_original_unthrottled_request_speed(self):
+        parser = build_arg_parser()
+        args = parser.parse_args([
+            '--job-id', 'job-default-speed',
+            '--target-snapshot', 'target_snapshot.json',
+            '--accounts-file', 'accounts.json',
+            '--db', 'history.sqlite3',
+            '--output-root', 'outputs',
+            '--state-file', 'state.json',
+        ])
+
+        self.assertEqual(args.request_sleep, 0)
+
     def test_explicit_account_plan_rejects_account_that_is_still_ineligible_after_refresh(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

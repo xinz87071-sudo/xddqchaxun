@@ -277,7 +277,7 @@ const MANUAL_RATING_REQUEST_TIMEOUT = Math.min(
 )
 const MANUAL_RATING_REQUEST_SLEEP = Math.min(
   60,
-  Math.max(0, cleanNumber(process.env.XDDQ_MANUAL_RATING_REQUEST_SLEEP) ?? 8),
+  Math.max(0, cleanNumber(process.env.XDDQ_MANUAL_RATING_REQUEST_SLEEP) ?? 0),
 )
 const LOCAL_GUILD_NAME = '蜀山'
 const LOCAL_GUILD_REGION_NAME = '番条13-东始-金星4'

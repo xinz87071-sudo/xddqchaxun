@@ -17,6 +17,17 @@ function sourceBlock(startMarker: string, endMarker: string) {
 }
 
 describe('manual rating backfill administrator routes', () => {
+  it('restores the original unthrottled request interval by default', () => {
+    const start = source.indexOf('const MANUAL_RATING_REQUEST_SLEEP')
+    const end = source.indexOf('\nconst ', start + 1)
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(end).toBeGreaterThan(start)
+    const block = source.slice(start, end)
+    expect(block).toContain('XDDQ_MANUAL_RATING_REQUEST_SLEEP')
+    expect(block).toContain('?? 0')
+    expect(block).not.toContain('?? 8')
+  })
+
   it('keeps all three endpoints behind the existing browser-admin gate', () => {
     const adminGate = source.indexOf("if (pathname.startsWith('/local-admin')")
     const coverage = source.indexOf("pathname === '/local-admin/manual-rating/coverage'")

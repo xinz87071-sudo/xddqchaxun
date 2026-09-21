@@ -9,6 +9,15 @@ import collect_manual_rating_account as collector
 
 
 class CollectManualRatingAccountTests(unittest.TestCase):
+    def test_cli_defaults_to_the_original_unthrottled_request_speed(self):
+        args = collector.build_arg_parser().parse_args([
+            '--account-id', 'account-one',
+            '--job-id', 'job-one',
+            '--target-snapshot', 'target_snapshot.json',
+        ])
+
+        self.assertEqual(args.request_sleep, 0)
+
     def test_refreshes_login_then_runs_only_the_explicit_account_scope(self):
         calls: list[list[str]] = []
 
