@@ -115,6 +115,33 @@ describe('manual rating backfill administrator routes', () => {
     expect(block).not.toContain('LOCAL_MANUAL_RATING_ROOT')
   })
 
+  it('starts one account refresh-and-saved-scope job without changing the old rating route', () => {
+    const starter = sourceBlock(
+      'async function startCrossAccountManualRatingCollectionJob',
+      '\nasync function startManualRatingBackfillJob',
+    )
+    expect(starter).toContain('manualRatingScope')
+    expect(starter).toContain('LOCAL_MANUAL_RATING_ACCOUNT_SCRIPT')
+    expect(starter).toContain("'--account-id'")
+    expect(starter).toContain('activeCollectionAccounts.set(accountId, jobId)')
+    expect(starter).toContain('activeManualRatingJobId = jobId')
+
+    const route = sourceBlock(
+      'const manualRatingCollectionMatch = pathname.match(',
+      'const collectMatch = pathname.match(',
+    )
+    expect(route).toContain('/manual-rating-collection')
+    expect(route).toContain('startCrossAccountManualRatingCollectionJob(accountId)')
+    expect(route).toContain("error: 'manual_rating_scope_missing'")
+
+    const oldRoute = sourceBlock(
+      'const ratingCollectMatch = pathname.match(',
+      'const collectExistingMatch = pathname.match(',
+    )
+    expect(oldRoute).toContain('startRatingCollectionJob(accountId)')
+    expect(oldRoute).toContain("account.ratingAccount !== true")
+  })
+
   it('adds bidirectional exclusion without changing the old rating command contract', () => {
     const manual = sourceBlock(
       'async function startManualRatingBackfillJob',

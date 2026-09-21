@@ -28,6 +28,7 @@ from collect_manual_rating_backfill import (
     normalize_rating_members,
     collect_account_targets,
     parse_manual_scope,
+    prepare_offline_job,
     stable_snapshot_sha256,
     run_manual_rating_backfill,
     update_manual_rating_backfill_state,
@@ -92,7 +93,7 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
             missing = root / 'missing.json'
             rows = [
                 self.account('good', good),
-                self.account('wrong-purpose', good, ratingAccount=False),
+                self.account('ordinary-scoped-account', good, ratingAccount=False),
                 self.account('expired', good, tokenStatus='expired'),
                 self.account('no-scope', good, manualRatingScope=None),
                 self.account('outside', good, manualRatingScope={'minSid': 20, 'maxSid': 30}),
@@ -105,12 +106,29 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
 
             selected = eligible_manual_accounts(rows, {'minSid': 1, 'maxSid': 10})
 
-            self.assertEqual([row.account_id for row in selected], ['good'])
+            self.assertEqual([row.account_id for row in selected], ['good', 'ordinary-scoped-account'])
             self.assertIsInstance(selected[0], EligibleManualAccount)
             self.assertEqual(selected[0].responsibility_min_sid, 2)
             self.assertEqual(selected[0].responsibility_max_sid, 5)
             self.assertEqual(selected[0].login_player_id, 31100112345)
             self.assertEqual(selected[0].token, 'private-token')
+
+    def test_explicit_account_mode_selects_only_that_scoped_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            login = self.write_login(root, 'login.json')
+            rows = [
+                self.account('selected', login, ratingAccount=False),
+                self.account('other', login),
+            ]
+
+            selected = eligible_manual_accounts(
+                rows,
+                {'minSid': 1, 'maxSid': 10},
+                account_id='selected',
+            )
+
+            self.assertEqual([row.account_id for row in selected], ['selected'])
 
     def test_relative_login_path_is_resolved_from_accounts_file_directory(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -355,6 +373,38 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
         self.assertEqual(args.job_id, 'job-1')
         self.assertEqual(args.max_account_concurrency, 3)
         self.assertEqual(args.request_timeout, 12.5)
+
+    def test_explicit_account_plan_rejects_account_that_is_still_ineligible_after_refresh(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            snapshot = {
+                'schemaVersion': 1,
+                'jobId': 'job-explicit-ineligible',
+                'requestedMinSid': 2,
+                'requestedMaxSid': 5,
+                'targets': [target(3, 30, 'u3')],
+            }
+            snapshot['sha256'] = stable_snapshot_sha256(snapshot)
+            snapshot_path = root / 'target_snapshot.json'
+            accounts_path = root / 'accounts.json'
+            atomic_write_json(snapshot_path, snapshot)
+            atomic_write_json(accounts_path, [
+                self.account('selected', root / 'missing-login.json', ratingAccount=False),
+            ])
+            args = build_arg_parser().parse_args([
+                '--job-id', snapshot['jobId'],
+                '--target-snapshot', str(snapshot_path),
+                '--accounts-file', str(accounts_path),
+                '--db', str(root / 'history.sqlite3'),
+                '--output-root', str(root / 'outputs'),
+                '--state-file', str(root / 'state.json'),
+                '--account-id', 'selected',
+            ])
+
+            with self.assertRaisesRegex(ValueError, '指定账号刷新后仍没有可用登录材料或有效责任范围'):
+                prepare_offline_job(args)
+
+            self.assertFalse((root / 'outputs' / snapshot['jobId'] / 'job.json').exists())
 
     def test_attempt_jsonl_is_allowlisted_and_redacts_diagnostic_secrets(self):
         with tempfile.TemporaryDirectory() as temp:

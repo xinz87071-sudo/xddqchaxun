@@ -7,6 +7,7 @@ import {
   buildPendingManualRatingBackfillJob,
   buildManualRatingCurrentStateSummary,
   calculateCompleteMissingRanges,
+  createAccountHomeMountainResolver,
   mergeManualRatingAttempts,
   normalizeManualRatingScope,
   parseManualRatingQueryRange,
@@ -75,6 +76,26 @@ describe('manual rating backfill domain model', () => {
       { id: 1, name: '蓬莱山1-方丈山12', bid: 310001, eid: 310032, minSid: 1, maxSid: 2 },
       { id: 2, name: '方丈山1-蓬莱山12', bid: 310001, eid: 310032, minSid: 1, maxSid: 2 },
     ], mountains)).toBeNull()
+  })
+
+  it('builds one reusable server-to-mountain resolver without rereading mutated catalogs', () => {
+    const regions = [
+      { id: 1, name: '蓬莱山1-方丈山12', bid: 310001, eid: 310032 },
+      { id: 2, name: '方丈山1-蓬莱山12', bid: 399001, eid: 399032 },
+    ]
+    const mountains = [
+      { sid: 1, name: '蓬莱山' },
+      { sid: 2, name: '方丈山' },
+    ]
+    const resolve = createAccountHomeMountainResolver(regions, mountains)
+
+    regions.splice(0, regions.length)
+    mountains.splice(0, mountains.length)
+
+    expect(resolve({ serverId: 310001 })).toEqual({ sid: 1, name: '蓬莱山' })
+    expect(resolve({ serverId: 310032 })).toEqual({ sid: 2, name: '方丈山' })
+    expect(resolve({ serverId: 399005 })).toEqual({ sid: 2, name: '方丈山' })
+    expect(resolve({ serverId: 310001 })).toEqual({ sid: 1, name: '蓬莱山' })
   })
 
   it('deduplicates target snapshot keys and keeps a stable sorted digest', () => {
@@ -279,7 +300,7 @@ describe('manual rating backfill domain model', () => {
       { id: 'g', label: '庚', ratingAccount: true, tokenStatus: 'valid' as const, hasLoginMaterial: false, manualRatingScope: { minSid: 1, maxSid: 8, updatedAt: 'g' } },
     ]
 
-    expect(selectManualRatingAccounts(accounts, 4, 5).map((account) => account.id)).toEqual(['a', 'b'])
+    expect(selectManualRatingAccounts(accounts, 4, 5).map((account) => account.id)).toEqual(['a', 'b', 'e'])
   })
 
   it('reports target, account-covered, unassigned, and no-target mountain ranges', () => {

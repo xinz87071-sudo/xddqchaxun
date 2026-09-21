@@ -44,6 +44,7 @@ import {
   startJiuyouLocalExport,
   startMonthlyRatingUpdate,
   startManualRatingBackfill,
+  startCrossAccountManualRatingCollection,
   startJiuyouCapture,
   startFullMemberUpdate,
   startFullUnionUpdate,
@@ -830,6 +831,27 @@ describe('local data client', () => {
         body: undefined,
       },
     ])
+  })
+
+  it('starts one saved-scope rating job from the account card route', async () => {
+    const requests: Array<{ url: string; method?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+      })
+      return new Response(JSON.stringify({ jobId: 'manual-account-job', status: 'running' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await startCrossAccountManualRatingCollection('account/a')
+
+    expect(requests).toEqual([{
+      url: '/local-admin/cross-accounts/account%2Fa/manual-rating-collection',
+      method: 'POST',
+    }])
   })
 
   it('uses dedicated coverage and manual rating job routes with exact range payloads', async () => {

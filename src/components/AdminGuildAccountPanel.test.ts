@@ -110,4 +110,13 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('clearCrossAccountManualRatingScope')
     expect(source).not.toContain('updateCrossAccountSettings(account.id')
   })
+
+  it('starts a refresh-then-saved-scope rating job from each configured account card', () => {
+    expect(source).toContain('startCrossAccountManualRatingCollection')
+    expect(source).toContain("'manual-rating'")
+    expect(source).toContain('刷新 JSON 并采集范围')
+    expect(source).toContain('请先保存手动补评级范围')
+    expect(source).toContain('completeMissingMountainRanges')
+    expect(source).toContain('persistedMemberRatingCount')
+  })
 })

@@ -92,7 +92,7 @@ describe('manual rating account scope', () => {
     expect(post).toContain('account: safeAccount')
     expect(post).toContain('rows: safeRows')
     expect(remove).toContain('rows: safeRows')
-    expect(source).toContain('resolveAccountHomeMountain')
+    expect(source).toContain('createAccountHomeMountainResolver')
     expect(source).toContain('sanitizeStoredCrossAccounts')
   })
 })

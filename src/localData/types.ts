@@ -647,6 +647,15 @@ export interface CollectionJob {
   finishedAt: string | null
   message: string
   requiresAdminAttention?: boolean
+  requestedMinSid?: number
+  requestedMaxSid?: number
+  targetUnionTotal?: number
+  targetUnionCompleted?: number
+  targetUnionSuccess?: number
+  targetUnionFailed?: number
+  persistedMemberRatingCount?: number
+  completeMissingMountainRanges?: ManualRatingMissingRange[]
+  noTargetMountainRanges?: ManualRatingMissingRange[]
   progress?: {
     phase: string
     current: number

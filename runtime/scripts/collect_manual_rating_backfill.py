@@ -172,6 +172,7 @@ def eligible_manual_accounts(
     requested: Mapping[str, Any],
     *,
     accounts_base_dir: pathlib.Path | str | None = None,
+    account_id: str = '',
 ) -> list[EligibleManualAccount]:
     """Return only accounts that can execute the new manual job right now."""
 
@@ -181,6 +182,7 @@ def eligible_manual_accounts(
     base_dir = pathlib.Path(accounts_base_dir) if accounts_base_dir is not None else None
     selected: list[EligibleManualAccount] = []
     seen_ids: set[str] = set()
+    explicit_account_id = _text(account_id)
     for account in accounts:
         if not isinstance(account, Mapping):
             continue
@@ -191,7 +193,7 @@ def eligible_manual_accounts(
         if (
             not account_id
             or account_id in seen_ids
-            or account.get('ratingAccount') is not True
+            or (explicit_account_id and account_id != explicit_account_id)
             or account.get('tokenStatus') != 'valid'
             or responsibility is None
             or not raw_path
@@ -1312,6 +1314,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--state-file', type=pathlib.Path, required=True)
     parser.add_argument('--max-account-concurrency', type=int, default=3)
     parser.add_argument('--request-timeout', type=float, default=15.0)
+    parser.add_argument('--account-id', default='')
     return parser
 
 
@@ -1344,7 +1347,10 @@ def _load_cli_plan(args: argparse.Namespace) -> tuple[
         raw_accounts,
         requested,
         accounts_base_dir=args.accounts_file.parent,
+        account_id=args.account_id,
     )
+    if _text(args.account_id) and not eligible:
+        raise ValueError('指定账号刷新后仍没有可用登录材料或有效责任范围')
     work_items = build_work_items(eligible, snapshot.get('targets') or [], requested)
     job = build_initial_job(args.job_id, snapshot, eligible, work_items)
     return snapshot, eligible, work_items, job

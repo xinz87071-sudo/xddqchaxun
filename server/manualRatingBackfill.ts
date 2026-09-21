@@ -278,6 +278,14 @@ interface MountainCandidate {
   name: string
 }
 
+interface MountainCandidateRange extends ServerBounds {
+  candidates: MountainCandidate[]
+}
+
+export type AccountHomeMountainResolver = (
+  account: Pick<StoredCrossAccount, 'serverId'>,
+) => { sid: number; name: string } | null
+
 function text(value: unknown): string {
   return value == null ? '' : String(value).trim()
 }
@@ -398,77 +406,23 @@ function parseMountainSegments(value: unknown): MountainSegment[] {
   }).filter((segment): segment is MountainSegment => segment != null)
 }
 
-function candidatesForMountainName(
-  name: string,
-  mountains: readonly MountainCatalogRow[],
-): MountainCandidate[] {
-  const key = mountainNameKey(name)
-  return mountains
-    .filter((mountain) => mountainNameKey(mountain.name) === key)
-    .map((mountain) => ({ sid: mountain.sid, name: mountain.name }))
+function normalizedMountainCandidate(sidValue: unknown, nameValue: unknown): MountainCandidate | null {
+  const sid = positiveInteger(sidValue)
+  const name = mountainName(nameValue)
+  return sid != null && name ? { sid, name } : null
 }
 
-function explicitMountainCandidates(
-  region: SourceRegion,
-  serverId: number,
-  mountains: readonly MountainCatalogRow[],
-): MountainCandidate[] {
-  const candidates: MountainCandidate[] = []
-  const regionMountains = Array.isArray(region.mountains) ? region.mountains : []
-  for (const row of regionMountains) {
-    const sid = positiveInteger(row.sid)
-    const name = mountainName(row.name)
-    const bounds = serverBounds(row as unknown as Record<string, unknown>)
-    if (sid != null && name && bounds && serverId >= bounds.start && serverId <= bounds.end) {
-      candidates.push({ sid, name })
-    }
-  }
-
-  const regionRecord = region as unknown as Record<string, unknown>
-  const regionSid = positiveInteger(regionRecord.sid ?? regionRecord.mountainSid ?? regionRecord.mountain_sid)
-  const bounds = serverBounds(regionRecord)
-  const name = mountainName(regionRecord.mountainName ?? regionRecord.mountain_name)
-  if (regionSid != null && name && bounds && serverId >= bounds.start && serverId <= bounds.end) {
-    candidates.push({ sid: regionSid, name })
-  }
-
-  for (const mountain of mountains) {
-    const mountainBounds = serverBounds(mountain as unknown as Record<string, unknown>)
-    const sid = positiveInteger(mountain.sid)
-    const mountainLabel = mountainName(mountain.name)
-    if (sid != null && mountainLabel && mountainBounds && serverId >= mountainBounds.start && serverId <= mountainBounds.end) {
-      candidates.push({ sid, name: mountainLabel })
-    }
-  }
-  return candidates
-}
-
-function regionMountainCandidates(
-  region: SourceRegion,
-  serverId: number,
-  mountains: readonly MountainCatalogRow[],
-): MountainCandidate[] {
-  const bounds = serverBounds(region as unknown as Record<string, unknown>)
-  if (!bounds || serverId < bounds.start || serverId > bounds.end) return []
-
-  const label = region.name ?? region.displayName ?? region.display_name
-  const segments = parseMountainSegments(label)
-  if (!segments.length) return []
-  const totalServers = bounds.end - bounds.start + 1
-  const segmentLength = segments.reduce((sum, segment) => sum + segment.last - segment.first + 1, 0)
-  if (segmentLength !== totalServers) return []
-
-  let offset = 0
-  const candidates: MountainCandidate[] = []
-  for (const segment of segments) {
-    const length = segment.last - segment.first + 1
-    if (serverId >= bounds.start + offset && serverId < bounds.start + offset + length) {
-      if (segment.name) candidates.push(...candidatesForMountainName(segment.name, mountains))
-      break
-    }
-    offset += length
-  }
-  return candidates
+function pushCandidateRange(
+  ranges: MountainCandidateRange[],
+  bounds: ServerBounds | null,
+  candidates: readonly MountainCandidate[],
+): void {
+  if (!bounds || !candidates.length) return
+  ranges.push({
+    start: bounds.start,
+    end: bounds.end,
+    candidates: candidates.map((candidate) => ({ ...candidate })),
+  })
 }
 
 /**
@@ -480,27 +434,109 @@ export function resolveAccountHomeMountain(
   regions: SourceRegion[],
   mountains: MountainCatalogRow[],
 ): { sid: number; name: string } | null {
-  const serverId = positiveInteger(account.serverId)
-  if (serverId == null || !/^\d{6,7}$/.test(String(serverId))) return null
+  return createAccountHomeMountainResolver(regions, mountains)(account)
+}
 
-  const candidates: MountainCandidate[] = []
+/**
+ * Compile catalog rows once and memoize complete server-id lookups.  Account
+ * lists and registration catalogs may contain thousands of repeated server
+ * ids; rebuilding and rescanning both catalogs for every row blocks the Node
+ * event loop.
+ */
+export function createAccountHomeMountainResolver(
+  regions: readonly SourceRegion[],
+  mountains: readonly MountainCatalogRow[],
+): AccountHomeMountainResolver {
+  const candidatesByName = new Map<string, MountainCandidate[]>()
+  for (const mountain of mountains) {
+    const candidate = normalizedMountainCandidate(mountain.sid, mountain.name)
+    if (!candidate) continue
+    const key = mountainNameKey(candidate.name)
+    const values = candidatesByName.get(key) || []
+    values.push(candidate)
+    candidatesByName.set(key, values)
+  }
+
+  const ranges: MountainCandidateRange[] = []
+  // The legacy resolver considered global explicit mountain bounds while
+  // walking regions.  Keep that behavior when a region catalog is present,
+  // but index each bound only once instead of once per region.
+  if (regions.length) {
+    for (const mountain of mountains) {
+      const candidate = normalizedMountainCandidate(mountain.sid, mountain.name)
+      if (!candidate) continue
+      pushCandidateRange(
+        ranges,
+        serverBounds(mountain as unknown as Record<string, unknown>),
+        [candidate],
+      )
+    }
+  }
+
   for (const region of regions) {
-    candidates.push(...explicitMountainCandidates(region, serverId, mountains))
-    candidates.push(...regionMountainCandidates(region, serverId, mountains))
+    const regionMountains = Array.isArray(region.mountains) ? region.mountains : []
+    for (const row of regionMountains) {
+      const candidate = normalizedMountainCandidate(row.sid, row.name)
+      if (!candidate) continue
+      pushCandidateRange(
+        ranges,
+        serverBounds(row as unknown as Record<string, unknown>),
+        [candidate],
+      )
+    }
+
+    const regionRecord = region as unknown as Record<string, unknown>
+    const explicitCandidate = normalizedMountainCandidate(
+      regionRecord.sid ?? regionRecord.mountainSid ?? regionRecord.mountain_sid,
+      regionRecord.mountainName ?? regionRecord.mountain_name,
+    )
+    if (explicitCandidate) {
+      pushCandidateRange(ranges, serverBounds(regionRecord), [explicitCandidate])
+    }
+
+    const bounds = serverBounds(regionRecord)
+    if (!bounds) continue
+    const segments = parseMountainSegments(region.name ?? region.displayName ?? region.display_name)
+    const segmentLength = segments.reduce((sum, segment) => sum + segment.last - segment.first + 1, 0)
+    if (!segments.length || segmentLength !== bounds.end - bounds.start + 1) continue
+    let offset = 0
+    for (const segment of segments) {
+      const length = segment.last - segment.first + 1
+      const candidates = segment.name
+        ? candidatesByName.get(mountainNameKey(segment.name)) || []
+        : []
+      pushCandidateRange(ranges, {
+        start: bounds.start + offset,
+        end: bounds.start + offset + length - 1,
+      }, candidates)
+      offset += length
+    }
   }
-  const unique = new Map<string, MountainCandidate>()
-  for (const candidate of candidates) {
-    if (!Number.isSafeInteger(candidate.sid) || candidate.sid < 1 || !candidate.name) continue
-    unique.set(`${candidate.sid}:${mountainNameKey(candidate.name)}`, candidate)
+
+  const cache = new Map<number, { sid: number; name: string } | null>()
+  return (account) => {
+    const serverId = positiveInteger(account.serverId)
+    if (serverId == null || !/^\d{6,7}$/.test(String(serverId))) return null
+    if (cache.has(serverId)) return cache.get(serverId) || null
+
+    const unique = new Map<string, MountainCandidate>()
+    for (const range of ranges) {
+      if (serverId < range.start || serverId > range.end) continue
+      for (const candidate of range.candidates) {
+        unique.set(`${candidate.sid}:${mountainNameKey(candidate.name)}`, candidate)
+      }
+    }
+    const only = unique.size === 1 ? [...unique.values()][0] : null
+    const resolved = only ? { sid: only.sid, name: only.name } : null
+    cache.set(serverId, resolved)
+    return resolved
   }
-  if (unique.size !== 1) return null
-  const candidate = [...unique.values()][0]
-  return candidate ? { sid: candidate.sid, name: candidate.name } : null
 }
 
 /** Convert the application's explicit catalog DTO into deterministic collector targets. */
 export function buildManualRatingTargets(input: BuildManualRatingTargetsInput): ManualRatingTarget[] {
   const normalized: NormalizedTarget[] = []
+  const resolveHomeMountain = createAccountHomeMountainResolver(input.regions, input.mountains)
   for (const value of input.catalog) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const row = value as Partial<ManualRatingCatalogTargetRow>
@@ -513,11 +549,7 @@ export function buildManualRatingTargets(input: BuildManualRatingTargetsInput): 
       || Number(row.serverId) < 1
       || typeof row.unionName !== 'string'
     ) continue
-    const home = resolveAccountHomeMountain(
-      { serverId: Number(row.serverId) },
-      [...input.regions],
-      [...input.mountains],
-    )
+    const home = resolveHomeMountain({ serverId: Number(row.serverId) })
     if (!home) continue
     const targetRegionId = Number(row.regionId)
     const targetUnionId = row.unionId.trim()
@@ -657,8 +689,7 @@ export function selectManualRatingAccounts(
   assertRange(minSid, maxSid, '目标山头范围')
   return accounts
     .filter((account) => (
-      account.ratingAccount === true
-      && account.tokenStatus === 'valid'
+      account.tokenStatus === 'valid'
       && account.hasLoginMaterial === true
       && scopeIntersects(account.manualRatingScope, minSid, maxSid)
     ))

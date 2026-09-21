@@ -17,6 +17,7 @@ import {
   refreshLoginMaterialCrossAccount,
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
+  startCrossAccountManualRatingCollection,
   startRatingAccountCollection,
   updateCrossAccountManualRatingScope,
 } from '../localData/client'
@@ -34,9 +35,16 @@ import {
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
-type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data'
+type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data' | 'manual-rating'
 
 const ACCOUNT_MOUNTAIN_FALLBACK_MAX = 1035
+
+function formatJobRanges(ranges: Array<{ minSid: number; maxSid: number }> | undefined) {
+  if (!ranges?.length) return '无'
+  return ranges.map((range) => (
+    range.minSid === range.maxSid ? String(range.minSid) : `${range.minSid}–${range.maxSid}`
+  )).join('、')
+}
 
 function buildAccountMountainCatalog(accounts: readonly SafeCrossAccount[]): MountainRangeCatalog {
   const maxSid = Math.max(
@@ -85,6 +93,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     jobId: string
     action: AccountJobAction
   } | null>(null)
+  const [activeAccountJobPhase, setActiveAccountJobPhase] = useState('')
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -172,11 +181,27 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     const poll = async () => {
       try {
         const job = await fetchCollectionJob(jobId)
-        if (cancelled || job.status === 'running') return
+        if (cancelled) return
+        if (job.status === 'running') {
+          if (action === 'manual-rating') {
+            setActiveAccountJobPhase(job.progress?.phase || '')
+            setMessage(job.message || '正在执行单账号手动补评级任务…')
+          }
+          return
+        }
         setActiveAccountJob(null)
+        setActiveAccountJobPhase('')
         await load(query, status)
         if (job.status === 'success') {
-          const label = action === 'mumu-login'
+          const label = action === 'manual-rating'
+            ? [
+                `采集范围：山头 ${job.requestedMinSid || '—'}–${job.requestedMaxSid || '—'}`,
+                `成功妖盟 ${job.targetUnionSuccess || 0}`,
+                `失败妖盟 ${job.targetUnionFailed || 0}`,
+                `已入库评级 ${job.persistedMemberRatingCount || 0}`,
+                `完全缺失山头 ${formatJobRanges(job.completeMissingMountainRanges)}`,
+              ].join('；')
+            : action === 'mumu-login'
             ? '当前 MuMu 登录 JSON 已获取'
             : action === 'refresh-login'
               ? '登录 JSON 已重新获取'
@@ -356,14 +381,19 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
         ? await captureMumuLoginMaterialCrossAccount(account.id)
         : action === 'refresh-login'
           ? await refreshLoginMaterialCrossAccount(account.id)
+          : action === 'manual-rating'
+            ? await startCrossAccountManualRatingCollection(account.id)
           : account.ratingAccount
             ? await startRatingAccountCollection(account.id)
             : await collectExistingLoginCrossAccount(account.id)
       setActiveAccountJob({ accountId: account.id, jobId: result.jobId, action })
+      setActiveAccountJobPhase(action === 'manual-rating' ? 'refresh-login' : '')
       setMessage(action === 'mumu-login'
         ? '正在从当前 MuMu 获取登录 JSON…'
         : action === 'refresh-login'
           ? '正在重新获取登录 JSON…'
+          : action === 'manual-rating'
+            ? `正在刷新 JSON，随后采集山头 ${account.manualRatingScope?.minSid}–${account.manualRatingScope?.maxSid}…`
           : account.ratingAccount
             ? '正在重新采集游戏评级…'
             : '正在使用现有登录 JSON 采集跨服…')
@@ -639,6 +669,21 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         {collecting && activeAccountJob?.action === 'collect-data'
                           ? '采集中…'
                           : account.ratingAccount ? '重新采集评级' : '使用 JSON 采集跨服'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={!account.manualRatingScope || Boolean(activeAccountJob) || busyKey === `collect:${account.id}`}
+                        title={account.manualRatingScope ? '先刷新登录 JSON，再只采集已保存的山头范围' : '请先保存手动补评级范围'}
+                        onClick={() => void startAccountJob(account, 'manual-rating')}
+                      >
+                        {collecting && activeAccountJob?.action === 'manual-rating'
+                          ? activeAccountJobPhase === 'refresh-login'
+                            ? '正在刷新 JSON…'
+                            : `正在采集 ${account.manualRatingScope?.minSid}–${account.manualRatingScope?.maxSid}…`
+                          : account.manualRatingScope
+                            ? '刷新 JSON 并采集范围'
+                            : '请先保存手动补评级范围'}
                       </button>
                       <button type="button" className="btn btn-danger btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
                     </div>
