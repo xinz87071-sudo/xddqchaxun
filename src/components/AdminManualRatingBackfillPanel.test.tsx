@@ -9,6 +9,7 @@ import {
   buildManualRatingAccountDiagnostics,
   formatManualRatingRanges,
   isManualRatingJobActive,
+  mergeManualRatingRanges,
 } from './manualRatingBackfillViewModel'
 import type { ManualRatingBackfillJob } from '../localData/types'
 
@@ -113,8 +114,15 @@ const runningJob: ManualRatingBackfillJob = {
 describe('AdminManualRatingBackfillPanel', () => {
   it('formats compact mountain ranges without inventing a partial state', () => {
     expect(formatManualRatingRanges([{ minSid: 129, maxSid: 149 }, { minSid: 210, maxSid: 210 }]))
-      .toBe('129–149 山头、210 山头')
+      .toBe('129–149、210 山头')
     expect(formatManualRatingRanges([])).toBe('无')
+  })
+
+  it('does not visually split a pending span at a no-target mountain', () => {
+    expect(formatManualRatingRanges(mergeManualRatingRanges(
+      [{ minSid: 700, maxSid: 701 }, { minSid: 703, maxSid: 703 }],
+      [{ minSid: 702, maxSid: 702 }],
+    ))).toBe('700–703 山头')
   })
 
   it('polls only pending or running jobs', () => {

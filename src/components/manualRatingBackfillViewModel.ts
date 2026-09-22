@@ -6,11 +6,26 @@ import type {
 
 export function formatManualRatingRanges(ranges: readonly ManualRatingMissingRange[]) {
   if (!ranges.length) return '无'
-  return ranges.map((range) => (
+  const compact = ranges.map((range) => (
     range.minSid === range.maxSid
-      ? `${range.minSid} 山头`
-      : `${range.minSid}–${range.maxSid} 山头`
+      ? `${range.minSid}`
+      : `${range.minSid}–${range.maxSid}`
   )).join('、')
+  return `${compact} 山头`
+}
+
+/** Merge display ranges so a no-target gap does not visually split one pending span. */
+export function mergeManualRatingRanges(...groups: readonly ManualRatingMissingRange[][]) {
+  const values = groups.flat()
+    .filter((range) => Number.isSafeInteger(range.minSid) && Number.isSafeInteger(range.maxSid) && range.minSid <= range.maxSid)
+    .sort((left, right) => left.minSid - right.minSid || left.maxSid - right.maxSid)
+  const merged: ManualRatingMissingRange[] = []
+  for (const range of values) {
+    const last = merged.at(-1)
+    if (last && range.minSid <= last.maxSid + 1) last.maxSid = Math.max(last.maxSid, range.maxSid)
+    else merged.push({ ...range })
+  }
+  return merged
 }
 
 export function isManualRatingJobActive(status: ManualRatingBackfillStatus) {

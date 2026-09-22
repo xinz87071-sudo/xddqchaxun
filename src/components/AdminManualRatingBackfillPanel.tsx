@@ -16,6 +16,7 @@ import {
   buildManualRatingAccountDiagnostics,
   formatManualRatingRanges,
   isManualRatingJobActive,
+  mergeManualRatingRanges,
 } from './manualRatingBackfillViewModel'
 
 const FALLBACK_CATALOG_MAX_SID = 1035
@@ -63,6 +64,11 @@ export function AdminManualRatingBackfillPanel() {
     maxSid: coverage?.catalogMaxSid || FALLBACK_CATALOG_MAX_SID,
     names: [] as string[],
   }), [coverage?.catalogMaxSid])
+  const pendingRatingRanges = useMemo(() => mergeManualRatingRanges(
+    coverage?.currentCompleteMissingRanges || [],
+    coverage?.currentNoTargetRanges || [],
+    coverage?.uncheckedRanges || [],
+  ), [coverage?.currentCompleteMissingRanges, coverage?.currentNoTargetRanges, coverage?.uncheckedRanges])
 
   useEffect(() => {
     let active = true
@@ -185,6 +191,7 @@ export function AdminManualRatingBackfillPanel() {
 
       <div className="admin-manual-rating-ranges">
         <ManualRatingRangeRow label="无人负责范围" ranges={coverage?.unassignedRanges || []} />
+        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 未完成评级范围`} ranges={pendingRatingRanges} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 完全缺失评级山头`} ranges={coverage?.currentCompleteMissingRanges || []} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 无目标山头`} ranges={coverage?.currentNoTargetRanges || []} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 尚未核查山头`} ranges={coverage?.uncheckedRanges || []} />
