@@ -53,10 +53,10 @@ export function AdminDailyUpdatePanel({ status, onRefresh }: Props) {
           metric={status?.members ?? null}
         />
         <DailyMetricCard
-          title="成员评级"
-          description="游戏接口已返回的成员评级"
+          title="成员评级（当月）"
+          description="本月游戏接口已返回的成员评级"
           metric={status?.ratings ?? null}
-          remainingLabel="游戏未返回"
+          remainingLabel="本月未返回"
         />
       </div>
 
