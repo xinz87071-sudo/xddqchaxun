@@ -302,7 +302,7 @@ export function queryAdminDailyUpdateStatus(
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)
         ), active_members as (
-          select status.region_id, status.union_id, status.player_id
+          select distinct status.region_id, status.union_id, status.player_id
           from member_union_status as status
           inner join targets
             on targets.region_id = status.region_id and targets.union_id = status.union_id
@@ -331,7 +331,7 @@ export function queryAdminDailyUpdateStatus(
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)
         ), active_members as (
-          select status.region_id, status.union_id, status.player_id
+          select distinct status.region_id, status.union_id, status.player_id
           from member_union_status as status
           inner join targets
             on targets.region_id = status.region_id and targets.union_id = status.union_id
@@ -382,13 +382,17 @@ export function queryAdminDailyUpdateStatus(
             select cast(json_extract(value, '$.regionId') as integer),
                    cast(json_extract(value, '$.unionId') as text)
             from json_each(?)
+          ), active_members as (
+            select distinct status.region_id, status.union_id, status.player_id, status.rate, status.last_seen_at
+            from member_union_status as status
+            inner join targets on targets.region_id = status.region_id and targets.union_id = status.union_id
+            where status.departed_at is null
           )
           select count(*) as total,
-                 coalesce(sum(case when status.rate is not null and trim(cast(status.rate as text)) <> '' then 1 else 0 end), 0) as updated,
-                 max(status.last_seen_at) as last_updated_at
-          from member_union_status as status
-          inner join targets on targets.region_id = status.region_id and targets.union_id = status.union_id
-          where status.departed_at is null and substr(status.last_seen_at, 1, 10) = ?
+                 coalesce(sum(case when active_members.rate is not null and trim(cast(active_members.rate as text)) <> '' then 1 else 0 end), 0) as updated,
+                 max(active_members.last_seen_at) as last_updated_at
+          from active_members
+          where substr(active_members.last_seen_at, 1, 10) = ?
         `).get(targetsJson, day) as CountRow | undefined
         ratings = metric(legacyRow)
       }
@@ -421,7 +425,7 @@ export function queryAdminDailyUpdateStatus(
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)
         ), active_members as (
-          select status.region_id, status.union_id, status.player_id
+          select distinct status.region_id, status.union_id, status.player_id
           from member_union_status as status
           inner join targets on targets.region_id = status.region_id and targets.union_id = status.union_id
           where status.departed_at is null

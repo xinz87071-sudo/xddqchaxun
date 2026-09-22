@@ -42,6 +42,8 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('本地采集包')
     expect(source).toContain('MAX_LOCAL_IMPORT_BYTES')
     expect(source).toContain('const MAX_LOCAL_IMPORT_BYTES = 512 * 1024')
+    expect(source).toContain('multiple')
+    expect(source).toContain('MAX_LOCAL_IMPORT_FILES')
     expect(source).toContain('displayJiuyouJobFailure')
     expect(source).toContain('setMessage(null)')
     expect(source).toContain('账号密码')

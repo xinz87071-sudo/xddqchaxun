@@ -117,6 +117,24 @@ describe('admin daily update status', () => {
     })
   })
 
+  it('deduplicates repeated active member rows in the coverage denominator', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      insert into member_union_status values
+        (1, '100', 'p1', null, 4, '2026-08-02 12:10:00'),
+        (1, '100', 'p2', null, null, '2026-08-02 12:10:00');
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(dbPath, [
+      { regionId: 1, unionId: '100' },
+    ], '2026-08-02')
+
+    expect(status.members.total).toBe(2)
+    expect(status.ratings.total).toBe(2)
+  })
+
   it('returns each incomplete alliance with an evidence-based reason', () => {
     const status = queryAdminDailyUpdateStatus(fixture(), [
       { regionId: 1, unionId: '100', regionName: '第一战区', allianceName: '玄天盟' },

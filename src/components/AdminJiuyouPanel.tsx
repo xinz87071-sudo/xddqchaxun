@@ -38,6 +38,7 @@ type LocalAccountSource = 'catalog' | 'credentials'
 // The server accepts a bounded 1 MiB administrative import. Keep the browser
 // preflight lower while allowing a complete multi-group Jiuyou package.
 const MAX_LOCAL_IMPORT_BYTES = 512 * 1024
+const MAX_LOCAL_IMPORT_FILES = 50
 
 function isLocalJiuyouExportHost() {
   if (typeof window === 'undefined') return false
@@ -135,7 +136,7 @@ export function AdminJiuyouPanel() {
   const [accountQuery, setAccountQuery] = useState('')
   const [selectedAccountId, setSelectedAccountId] = useState('')
   const [form, setForm] = useState(EMPTY_FORM)
-  const [localImportFile, setLocalImportFile] = useState<File | null>(null)
+  const [localImportFiles, setLocalImportFiles] = useState<File[]>([])
   const localImportInputRef = useRef<HTMLInputElement>(null)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [job, setJob] = useState<JiuyouCaptureJob | null>(null)
@@ -222,7 +223,7 @@ export function AdminJiuyouPanel() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (mode === 'local_import' && !localImportFile) {
+    if (mode === 'local_import' && !localImportFiles.length) {
       setError('请选择本地采集包')
       return
     }
@@ -239,22 +240,29 @@ export function AdminJiuyouPanel() {
     setMessage(null)
     try {
       if (mode === 'local_import') {
-        const file = localImportFile
-        if (!file) throw new Error('请选择本地采集包')
-        if (file.size > MAX_LOCAL_IMPORT_BYTES) {
-          throw new Error('本地采集包过大，请重新导出')
+        if (localImportFiles.length > MAX_LOCAL_IMPORT_FILES) {
+          throw new Error(`一次最多导入 ${MAX_LOCAL_IMPORT_FILES} 个本地采集包`)
         }
-        const text = await file.text()
-        let input: unknown
-        try {
-          input = JSON.parse(text)
-        } catch {
-          throw new Error('本地采集包不是有效的 JSON 文件')
+        const inputs: unknown[] = []
+        for (const file of localImportFiles) {
+          if (file.size > MAX_LOCAL_IMPORT_BYTES) {
+            throw new Error(`本地采集包过大：${file.name}`)
+          }
+          let input: unknown
+          try {
+            input = JSON.parse(await file.text())
+          } catch {
+            throw new Error(`本地采集包不是有效的 JSON 文件：${file.name}`)
+          }
+          inputs.push(input)
         }
-        const result = await importJiuyouLocalPackage(input)
-        setLocalImportFile(null)
+        const results = []
+        for (const input of inputs) results.push(await importJiuyouLocalPackage(input))
+        setLocalImportFiles([])
         if (localImportInputRef.current) localImportInputRef.current.value = ''
-        setMessage(result.message)
+        setMessage(results.length === 1
+          ? results[0].message
+          : `已依次导入 ${results.length} 个本地采集包`)
         await load()
         return
       }
@@ -633,9 +641,14 @@ export function AdminJiuyouPanel() {
               required
               type="file"
               accept="application/json,.json"
-              onChange={(event) => setLocalImportFile(event.target.files?.[0] || null)}
+              multiple
+              onChange={(event) => setLocalImportFiles(Array.from(event.target.files || []))}
             />
-            <small>{localImportFile ? localImportFile.name : '请选择 JSON 文件'}</small>
+            <small>
+              {localImportFiles.length
+                ? `已选择 ${localImportFiles.length} 个文件：${localImportFiles.map((file) => file.name).join('、')}`
+                : '可多选 JSON 文件'}
+            </small>
           </label>
         ) : mode === 'local_mumu_export' ? (
           <p className="jiuyou-mumu-capture-note">
