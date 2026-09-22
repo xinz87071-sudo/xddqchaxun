@@ -125,6 +125,16 @@ describe('AdminManualRatingBackfillPanel', () => {
     ))).toBe('700–703 山头')
   })
 
+  it('does not count an unchecked range as missing ratings', () => {
+    const pending = mergeManualRatingRanges(
+      [{ minSid: 700, maxSid: 701 }, { minSid: 703, maxSid: 703 }],
+      [{ minSid: 702, maxSid: 702 }],
+    )
+    const unchecked = [{ minSid: 1, maxSid: 699 }]
+    expect(formatManualRatingRanges(pending)).toBe('700–703 山头')
+    expect(formatManualRatingRanges(unchecked)).toBe('1–699 山头')
+  })
+
   it('polls only pending or running jobs', () => {
     expect(isManualRatingJobActive('pending')).toBe(true)
     expect(isManualRatingJobActive('running')).toBe(true)

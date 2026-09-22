@@ -67,8 +67,7 @@ export function AdminManualRatingBackfillPanel() {
   const pendingRatingRanges = useMemo(() => mergeManualRatingRanges(
     coverage?.currentCompleteMissingRanges || [],
     coverage?.currentNoTargetRanges || [],
-    coverage?.uncheckedRanges || [],
-  ), [coverage?.currentCompleteMissingRanges, coverage?.currentNoTargetRanges, coverage?.uncheckedRanges])
+  ), [coverage?.currentCompleteMissingRanges, coverage?.currentNoTargetRanges])
 
   useEffect(() => {
     let active = true
