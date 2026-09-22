@@ -195,6 +195,13 @@ export function chinaCalendarDay(date = new Date()): string {
   return `${values.get('year')}-${values.get('month')}-${values.get('day')}`
 }
 
+function nextMonthStart(month: string) {
+  const [year, monthNumber] = month.split('-').map(Number)
+  const nextYear = monthNumber === 12 ? year + 1 : year
+  const nextNumber = monthNumber === 12 ? 1 : monthNumber + 1
+  return `${nextYear}-${String(nextNumber).padStart(2, '0')}-01`
+}
+
 export function queryAdminDailyUpdateStatus(
   dbPath: string,
   targets: readonly AdminAllianceTarget[],
@@ -399,11 +406,15 @@ export function queryAdminDailyUpdateStatus(
       if (!hasDailyRatings && !hasRatingObservations) {
         // Legacy databases have no monthly rating source; retain the old daily metric.
       } else {
+      const month = day.slice(0, 7)
+      const monthStart = `${month}-01`
+      const monthEnd = nextMonthStart(month)
       const monthlyDailySource = hasDailyRatings ? `
           select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at
           from member_daily_history as daily
           inner join targets on targets.region_id = daily.region_id and targets.union_id = daily.union_id
-          where substr(daily.recorded_at, 1, 7) = ? and daily.rate is not null and trim(cast(daily.rate as text)) <> ''
+          where daily.recorded_at >= ? and daily.recorded_at < ?
+            and daily.rate is not null and trim(cast(daily.rate as text)) <> ''
       ` : `
           select cast(null as integer) as region_id, cast(null as text) as union_id,
                  cast(null as text) as player_id, cast(null as text) as recorded_at
@@ -414,11 +425,11 @@ export function queryAdminDailyUpdateStatus(
           select observations.region_id, observations.union_id, observations.player_id, observations.recorded_at
           from member_rating_observations as observations
           inner join targets on targets.region_id = observations.region_id and targets.union_id = observations.union_id
-          where substr(observations.recorded_at, 1, 7) = ?
+          where observations.recorded_at >= ? and observations.recorded_at < ?
       ` : ''
       const ratingParams: Array<string> = [targetsJson]
-      if (hasDailyRatings) ratingParams.push(day.slice(0, 7))
-      if (hasRatingObservations) ratingParams.push(day.slice(0, 7))
+      if (hasDailyRatings) ratingParams.push(monthStart, monthEnd)
+      if (hasRatingObservations) ratingParams.push(monthStart, monthEnd)
       const row = db.prepare(`
         with targets(region_id, union_id) as (
           select cast(json_extract(value, '$.regionId') as integer),
