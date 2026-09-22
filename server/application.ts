@@ -167,6 +167,7 @@ import {
   buildFailedManualRatingBackfillJob,
   buildManualRatingCoverage,
   buildManualRatingCurrentStateSummary,
+  buildManualRatingObservedStateSummary,
   currentManualRatingMonth,
   buildManualRatingTargets,
   buildManualRatingTargetSnapshot,
@@ -5066,12 +5067,33 @@ function localDataMiddleware(): HttpMiddleware {
               targets: context.targets,
               accounts: context.safeAccounts,
             })
-            const currentState = buildManualRatingCurrentStateSummary(
-              await readJson<unknown>(LOCAL_MANUAL_RATING_STATE_FILE, null),
-              requested.minSid,
-              requested.maxSid,
-              currentManualRatingMonth(),
-            )
+            const ratingMonth = currentManualRatingMonth()
+            let currentState: ReturnType<typeof buildManualRatingCurrentStateSummary>
+            try {
+              const observed = await runPythonJson([
+                LOCAL_HISTORY_DB_SCRIPT,
+                '--db-path', LOCAL_HISTORY_DB,
+                'query-rating-keys',
+                '--rating-month', ratingMonth,
+              ]) as { keys?: unknown }
+              const successfulKeys = new Set(
+                Array.isArray(observed.keys) ? observed.keys.filter((key): key is string => typeof key === 'string') : [],
+              )
+              currentState = buildManualRatingObservedStateSummary(
+                context.targets,
+                successfulKeys,
+                requested.minSid,
+                requested.maxSid,
+                ratingMonth,
+              )
+            } catch {
+              currentState = buildManualRatingCurrentStateSummary(
+                await readJson<unknown>(LOCAL_MANUAL_RATING_STATE_FILE, null),
+                requested.minSid,
+                requested.maxSid,
+                ratingMonth,
+              )
+            }
             return sendJson(res, 200, projectManualRatingCoverage(coverage, context.catalog.maxSid, {
               unconfiguredAccountCount: context.safeAccounts.filter((account) => !account.manualRatingScope).length,
               currentState,

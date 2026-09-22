@@ -864,10 +864,19 @@ def query_current_union_members(
                          ) as rn
                   from member_rating_observations
                   where substr(recorded_at, 1, 7) = ?
+                ), latest_daily as (
+                  select region_id, union_id, player_id, rate, recorded_at,
+                         row_number() over (
+                           partition by region_id, union_id, player_id
+                           order by recorded_at desc, rowid desc
+                         ) as rn
+                  from member_daily_history
+                  where substr(recorded_at, 1, 7) = ?
                 )
                 select status.player_id, status.server_id, status.player_name,
                        status.last_power as fight_power, status.realm_id,
-                       status.position, latest_rating.rate, latest_rating.recorded_at,
+                       status.position, coalesce(latest_rating.rate, latest_daily.rate) as rate,
+                       coalesce(latest_rating.recorded_at, latest_daily.recorded_at) as recorded_at,
                        attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
                        attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
                        attrs.universe_level, attrs.universe_puzzle_level,
@@ -878,10 +887,14 @@ def query_current_union_members(
                   and latest_rating.union_id = status.union_id
                   and latest_rating.player_id = status.player_id
                   and latest_rating.rn = 1
+                left join latest_daily on latest_daily.region_id = status.region_id
+                  and latest_daily.union_id = status.union_id
+                  and latest_daily.player_id = status.player_id
+                  and latest_daily.rn = 1
                 left join member_latest_attributes as attrs on attrs.player_id = status.player_id
                 where status.region_id = ? and status.union_id = ? and status.departed_at is null
                 order by length(status.last_power) desc, status.last_power desc, status.player_id
-                ''', (rating_month, int(region_id), to_text(union_id)),
+                ''', (rating_month, rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
             return [dict(row) for row in rows]
         if has_membership_run:
@@ -910,7 +923,7 @@ def query_current_union_members(
                 '''
                 with latest as (
                   select max(recorded_day) as recorded_day from member_daily_history
-                  where region_id = ? and union_id = ?
+                  where region_id = ? and union_id = ? and substr(recorded_day, 1, 7) = ?
                 ), latest_rating as (
                   select region_id, union_id, player_id, rate, recorded_at,
                          row_number() over (
@@ -921,7 +934,8 @@ def query_current_union_members(
                 )
                 select daily.player_id, daily.server_id, daily.player_name,
                        daily.fight_power, daily.realm_id, daily.position,
-                       latest_rating.rate, latest_rating.recorded_at,
+                       coalesce(latest_rating.rate, daily.rate) as rate,
+                       coalesce(latest_rating.recorded_at, daily.recorded_at) as recorded_at,
                        attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
                        attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
                        attrs.universe_level, attrs.universe_puzzle_level,
@@ -936,7 +950,7 @@ def query_current_union_members(
                 left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
                 where daily.region_id = ? and daily.union_id = ?
                 order by length(daily.fight_power) desc, daily.fight_power desc, daily.player_id
-                ''', (int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id)),
+                ''', (int(region_id), to_text(union_id), rating_month, rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -2453,6 +2467,9 @@ def parse_args() -> argparse.Namespace:
     query_union_members.add_argument('--union-id', required=True)
     query_union_members.add_argument('--rating-month', default='')
 
+    query_rating_keys = sub.add_parser('query-rating-keys')
+    query_rating_keys.add_argument('--rating-month', required=True)
+
     query_departed = sub.add_parser('query-union-departed')
     query_departed.add_argument('--region-id', type=int, required=True)
     query_departed.add_argument('--union-id', required=True)
@@ -2528,6 +2545,22 @@ def main() -> int:
             db_path=db_path,
             rating_month=args.rating_month or None,
         )})
+        return 0
+    if args.cmd == 'query-rating-keys':
+        with closing(connect_db(db_path)) as conn:
+            rows = conn.execute(
+                '''
+                select distinct region_id, union_id
+                from member_rating_observations
+                where substr(recorded_at, 1, 7) = ?
+                union
+                select distinct region_id, union_id
+                from member_daily_history
+                where substr(recorded_at, 1, 7) = ? and rate is not null and rate != ''
+                order by region_id, union_id
+                ''', (args.rating_month, args.rating_month),
+            ).fetchall()
+        print_json({'keys': [f'{row[0]}:{row[1]}' for row in rows]})
         return 0
     if args.cmd == 'query-union-departed':
         print_json({'rows': query_departed_union_members(

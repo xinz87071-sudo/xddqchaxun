@@ -889,6 +889,24 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(rows[0].get('universe_puzzle_level'), 3)
             self.assertEqual(rows[0].get('divine_spinal_level'), 7)
 
+    def test_current_month_query_keeps_rating_collected_by_full_member_pool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            member = {
+                'region_id': 371, 'union_id': 'monthly', 'union_name': '月度评级',
+                'player_id': 'monthly-player', 'server_id': 310004, 'player_name': '甲',
+                'fight_power': '100', 'realm_id': 10, 'rate': 4,
+                'attrs_ok': True, 'damage_buff': '1', 'damage_reduction': '2',
+            }
+            import_full_member_rows(
+                [member], recorded_at='2026-09-18 10:00:00',
+                successful_unions=[{'region_id': 371, 'union_id': 'monthly'}], db_path=db_path,
+            )
+            current = query_current_union_members(371, 'monthly', rating_month='2026-09', db_path=db_path)
+            previous = query_current_union_members(371, 'monthly', rating_month='2026-10', db_path=db_path)
+            self.assertEqual(current[0]['rate'], '4')
+            self.assertIsNone(previous[0]['rate'])
+
     def test_full_member_rows_store_daily_damage_values_only_for_successful_attrs(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'

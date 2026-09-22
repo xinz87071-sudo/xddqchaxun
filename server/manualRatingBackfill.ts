@@ -167,6 +167,38 @@ export interface ManualRatingCurrentStateSummary {
   ratingMonth: string
 }
 
+/** Derive the current month's mountain state from actual stored rating observations. */
+export function buildManualRatingObservedStateSummary(
+  targets: readonly ManualRatingTarget[],
+  successfulKeys: ReadonlySet<string>,
+  minSid: number,
+  maxSid: number,
+  ratingMonth = currentManualRatingMonth(),
+): ManualRatingCurrentStateSummary {
+  assertRange(minSid, maxSid, '目标山头范围')
+  const bySid = new Map<number, Set<string>>()
+  for (const target of targets) {
+    if (target.targetSid < minSid || target.targetSid > maxSid) continue
+    const keys = bySid.get(target.targetSid) || new Set<string>()
+    keys.add(`${target.targetRegionId}:${target.targetUnionId}`)
+    bySid.set(target.targetSid, keys)
+  }
+  const completeMissing: number[] = []
+  const noTarget: number[] = []
+  for (let sid = minSid; sid <= maxSid; sid += 1) {
+    const keys = bySid.get(sid)
+    if (!keys || keys.size === 0) noTarget.push(sid)
+    else if (![...keys].some((key) => successfulKeys.has(key))) completeMissing.push(sid)
+  }
+  return {
+    currentCompleteMissingRanges: rangesFromSids(completeMissing),
+    currentNoTargetRanges: rangesFromSids(noTarget),
+    uncheckedRanges: [],
+    lastCheckedAt: null,
+    ratingMonth,
+  }
+}
+
 /** Beijing calendar month used by the monthly rating cycle. */
 export function currentManualRatingMonth(now = new Date()): string {
   if (Number.isNaN(now.getTime())) return ''
