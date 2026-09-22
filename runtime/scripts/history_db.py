@@ -321,6 +321,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         'create index if not exists idx_member_daily_player on member_daily_history(player_id, recorded_day)'
     )
     conn.execute(
+        'create index if not exists idx_member_rating_union_recorded on member_rating_observations(region_id, union_id, recorded_at, player_id)'
+    )
+    conn.execute(
         'create index if not exists idx_member_union_departed on member_union_status(region_id, union_id, departed_at)'
     )
     conn.execute(
@@ -863,7 +866,7 @@ def query_current_union_members(
                            order by recorded_at desc, rowid desc
                          ) as rn
                   from member_rating_observations
-                  where substr(recorded_at, 1, 7) = ?
+                  where region_id = ? and union_id = ? and substr(recorded_at, 1, 7) = ?
                 ), latest_daily as (
                   select region_id, union_id, player_id, rate, recorded_at,
                          row_number() over (
@@ -871,7 +874,7 @@ def query_current_union_members(
                            order by recorded_at desc, rowid desc
                          ) as rn
                   from member_daily_history
-                  where substr(recorded_at, 1, 7) = ?
+                  where region_id = ? and union_id = ? and substr(recorded_at, 1, 7) = ?
                 )
                 select status.player_id, status.server_id, status.player_name,
                        status.last_power as fight_power, status.realm_id,
@@ -894,7 +897,7 @@ def query_current_union_members(
                 left join member_latest_attributes as attrs on attrs.player_id = status.player_id
                 where status.region_id = ? and status.union_id = ? and status.departed_at is null
                 order by length(status.last_power) desc, status.last_power desc, status.player_id
-                ''', (rating_month, rating_month, int(region_id), to_text(union_id)),
+                ''', (int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
             return [dict(row) for row in rows]
         if has_membership_run:
@@ -930,7 +933,8 @@ def query_current_union_members(
                            partition by region_id, union_id, player_id
                            order by recorded_at desc, rowid desc
                          ) as rn
-                  from member_rating_observations where substr(recorded_at, 1, 7) = ?
+                  from member_rating_observations
+                  where region_id = ? and union_id = ? and substr(recorded_at, 1, 7) = ?
                 )
                 select daily.player_id, daily.server_id, daily.player_name,
                        daily.fight_power, daily.realm_id, daily.position,
@@ -950,7 +954,7 @@ def query_current_union_members(
                 left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
                 where daily.region_id = ? and daily.union_id = ?
                 order by length(daily.fight_power) desc, daily.fight_power desc, daily.player_id
-                ''', (int(region_id), to_text(union_id), rating_month, rating_month, int(region_id), to_text(union_id)),
+                ''', (int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
         else:
             rows = conn.execute(
