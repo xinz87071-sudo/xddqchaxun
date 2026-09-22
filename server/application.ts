@@ -167,6 +167,7 @@ import {
   buildFailedManualRatingBackfillJob,
   buildManualRatingCoverage,
   buildManualRatingCurrentStateSummary,
+  currentManualRatingMonth,
   buildManualRatingTargets,
   buildManualRatingTargetSnapshot,
   buildPendingManualRatingBackfillJob,
@@ -950,6 +951,8 @@ async function loadHistoryUnionMembers(regionId: number, unionId: string) {
     String(regionId),
     '--union-id',
     unionId,
+    '--rating-month',
+    currentManualRatingMonth(),
   ]) as Promise<{ rows?: Array<Record<string, unknown>> }>
 }
 
@@ -5067,6 +5070,7 @@ function localDataMiddleware(): HttpMiddleware {
               await readJson<unknown>(LOCAL_MANUAL_RATING_STATE_FILE, null),
               requested.minSid,
               requested.maxSid,
+              currentManualRatingMonth(),
             )
             return sendJson(res, 200, projectManualRatingCoverage(coverage, context.catalog.maxSid, {
               unconfiguredAccountCount: context.safeAccounts.filter((account) => !account.manualRatingScope).length,

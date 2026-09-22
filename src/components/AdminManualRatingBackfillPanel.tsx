@@ -185,9 +185,9 @@ export function AdminManualRatingBackfillPanel() {
 
       <div className="admin-manual-rating-ranges">
         <ManualRatingRangeRow label="无人负责范围" ranges={coverage?.unassignedRanges || []} />
-        <ManualRatingRangeRow label="当前完全缺失范围" ranges={coverage?.currentCompleteMissingRanges || []} />
-        <ManualRatingRangeRow label="当前无目标范围" ranges={coverage?.currentNoTargetRanges || []} />
-        <ManualRatingRangeRow label="尚未核查范围" ranges={coverage?.uncheckedRanges || []} />
+        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 完全缺失评级山头`} ranges={coverage?.currentCompleteMissingRanges || []} />
+        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 无目标山头`} ranges={coverage?.currentNoTargetRanges || []} />
+        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 尚未核查山头`} ranges={coverage?.uncheckedRanges || []} />
       </div>
 
       {job && (

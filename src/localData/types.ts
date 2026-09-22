@@ -763,6 +763,7 @@ export interface ManualRatingCoverage {
   currentNoTargetRanges: ManualRatingMissingRange[]
   uncheckedRanges: ManualRatingMissingRange[]
   lastCheckedAt: string | null
+  ratingMonth: string
 }
 
 export interface ManualRatingBackfillAttempt {

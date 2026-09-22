@@ -355,6 +355,23 @@ describe('manual rating backfill domain model', () => {
       currentNoTargetRanges: [{ minSid: 4, maxSid: 4 }],
       uncheckedRanges: [{ minSid: 5, maxSid: 7 }],
       lastCheckedAt: '2026-09-20T04:00:00.000Z',
+      ratingMonth: expect.any(String),
+    })
+  })
+
+  it('isolates current-month missing ranges from the previous month', () => {
+    expect(buildManualRatingCurrentStateSummary({
+      schemaVersion: 2,
+      months: {
+        '2026-09': { mountains: { '7': { sid: 7, status: 'complete_missing', checkedAt: '2026-09-20T00:00:00.000Z' } } },
+        '2026-10': { mountains: { '8': { sid: 8, status: 'complete_missing', checkedAt: '2026-10-02T00:00:00.000Z' } } },
+      },
+    }, 7, 8, '2026-10')).toEqual({
+      currentCompleteMissingRanges: [{ minSid: 8, maxSid: 8 }],
+      currentNoTargetRanges: [],
+      uncheckedRanges: [{ minSid: 7, maxSid: 7 }],
+      lastCheckedAt: '2026-10-02T00:00:00.000Z',
+      ratingMonth: '2026-10',
     })
   })
 

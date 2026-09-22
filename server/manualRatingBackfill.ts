@@ -156,6 +156,7 @@ export interface ManualRatingCoverageProjection {
   currentNoTargetRanges: ManualRatingRange[]
   uncheckedRanges: ManualRatingRange[]
   lastCheckedAt: string | null
+  ratingMonth: string
 }
 
 export interface ManualRatingCurrentStateSummary {
@@ -163,6 +164,18 @@ export interface ManualRatingCurrentStateSummary {
   currentNoTargetRanges: ManualRatingRange[]
   uncheckedRanges: ManualRatingRange[]
   lastCheckedAt: string | null
+  ratingMonth: string
+}
+
+/** Beijing calendar month used by the monthly rating cycle. */
+export function currentManualRatingMonth(now = new Date()): string {
+  if (Number.isNaN(now.getTime())) return ''
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
+  }).formatToParts(now)
+  const year = parts.find((part) => part.type === 'year')?.value || '1970'
+  const month = parts.find((part) => part.type === 'month')?.value || '01'
+  return `${year}-${month}`
 }
 
 export interface ManualRatingMemberRating {
@@ -828,12 +841,23 @@ export function buildManualRatingCurrentStateSummary(
   value: unknown,
   minSid: number,
   maxSid: number,
+  ratingMonth = currentManualRatingMonth(),
 ): ManualRatingCurrentStateSummary {
   assertRange(minSid, maxSid, '目标山头范围')
   const root = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {}
-  const mountains = root.schemaVersion === 1
+  const monthStore = root.schemaVersion === 2 && root.months && typeof root.months === 'object' && !Array.isArray(root.months)
+    ? (root.months as Record<string, unknown>)[ratingMonth]
+    : null
+  const mountains = root.schemaVersion === 2 && monthStore && typeof monthStore === 'object' && !Array.isArray(monthStore)
+    && (monthStore as Record<string, unknown>).mountains && typeof (monthStore as Record<string, unknown>).mountains === 'object'
+    ? (monthStore as Record<string, unknown>).mountains as Record<string, unknown>
+    : root.schemaVersion === 1 && (() => {
+      const updatedAt = text(root.updatedAt)
+      if (!updatedAt) return false
+      return currentManualRatingMonth(new Date(updatedAt)) === ratingMonth
+    })()
     && root.mountains
     && typeof root.mountains === 'object'
     && !Array.isArray(root.mountains)
@@ -874,6 +898,7 @@ export function buildManualRatingCurrentStateSummary(
     currentNoTargetRanges: rangesFromSids(noTarget),
     uncheckedRanges: rangesFromSids(unchecked),
     lastCheckedAt: lastCheckedAt || null,
+    ratingMonth,
   }
 }
 
@@ -975,6 +1000,7 @@ export function projectManualRatingCoverage(
       maxSid: coverage.requestedMaxSid,
     }]).map((range) => ({ ...range })),
     lastCheckedAt: extras.currentState?.lastCheckedAt || null,
+    ratingMonth: extras.currentState?.ratingMonth || currentManualRatingMonth(),
   }
 }
 

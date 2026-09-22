@@ -23,7 +23,7 @@ import tempfile
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CROSS_REQUEST_ID = 22106
 CROSS_RESPONSE_ID = 2106
 GROUP_REQUEST_ID = 201604
@@ -1067,6 +1067,13 @@ def _parse_checked_at(value: Any) -> dt.datetime | None:
     return parsed.astimezone(dt.timezone.utc)
 
 
+def _rating_month(value: Any) -> str:
+    parsed = _parse_checked_at(value)
+    if parsed is None:
+        return ''
+    return parsed.astimezone(dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m')
+
+
 def _valid_mountain_row(value: Mapping[str, Any], min_sid: int, max_sid: int) -> dict[str, Any] | None:
     sid = value.get('sid')
     status = value.get('status')
@@ -1140,15 +1147,27 @@ def update_manual_rating_backfill_state(
             current = json.loads(destination.read_text(encoding='utf-8-sig'))
         except (OSError, UnicodeError, json.JSONDecodeError):
             return False
-        if (
-            not isinstance(current, dict)
-            or current.get('schemaVersion') != SCHEMA_VERSION
-            or not isinstance(current.get('mountains'), dict)
-        ):
+        if not isinstance(current, dict) or current.get('schemaVersion') not in (1, SCHEMA_VERSION):
             return False
     else:
-        current = {'schemaVersion': SCHEMA_VERSION, 'updatedAt': '', 'mountains': {}}
-    mountains = current['mountains']
+        current = {'schemaVersion': SCHEMA_VERSION, 'updatedAt': '', 'currentMonth': '', 'months': {}, 'mountains': {}}
+    month = _rating_month(checked_at)
+    if not month:
+        return False
+    if current.get('schemaVersion') == 1:
+        # Migrate each legacy row into its Beijing month instead of carrying it
+        # into every future month.
+        migrated: dict[str, dict[str, Any]] = {}
+        for sid, row in (current.get('mountains') or {}).items():
+            if not isinstance(row, dict):
+                continue
+            legacy_month = _rating_month(row.get('checkedAt'))
+            if legacy_month:
+                migrated.setdefault(legacy_month, {'updatedAt': '', 'mountains': {}})['mountains'][sid] = row
+        current = {'schemaVersion': SCHEMA_VERSION, 'updatedAt': _text(current.get('updatedAt')), 'currentMonth': '', 'months': migrated, 'mountains': {}}
+    months = current.get('months') if isinstance(current.get('months'), dict) else {}
+    month_entry = months.get(month) if isinstance(months.get(month), dict) else {}
+    mountains = month_entry.get('mountains') if isinstance(month_entry.get('mountains'), dict) else {}
     next_mountains = dict(mountains)
     changed = False
     for sid in sorted(normalized_rows):
@@ -1178,9 +1197,14 @@ def update_manual_rating_backfill_state(
         return False
     current_updated_dt = _parse_checked_at(current.get('updatedAt'))
     updated_at = checked_at if current_updated_dt is None or checked_dt >= current_updated_dt else _text(current.get('updatedAt'))
+    next_months = dict(months)
+    next_months[month] = {'updatedAt': updated_at, 'mountains': next_mountains}
     atomic_write_json(destination, {
         'schemaVersion': SCHEMA_VERSION,
         'updatedAt': updated_at,
+        'currentMonth': month,
+        'months': next_months,
+        # Compatibility for older local tooling; monthly readers use months.
         'mountains': next_mountains,
     })
     return True
