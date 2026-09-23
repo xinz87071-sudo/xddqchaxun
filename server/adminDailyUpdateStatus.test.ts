@@ -135,6 +135,27 @@ describe('admin daily update status', () => {
     expect(status.ratings.total).toBe(2)
   })
 
+  it('uses the monthly rating snapshot when it is available', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      create table member_monthly_ratings (
+        rating_month text not null, region_id integer not null, union_id text not null,
+        player_id text not null, rate integer not null, first_success_at text not null,
+        source text, primary key (rating_month, region_id, union_id, player_id)
+      );
+      insert into member_monthly_ratings values
+        ('2026-08', 1, '100', 'p1', 4, '2026-08-02 12:10:00', 'game');
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(dbPath, [
+      { regionId: 1, unionId: '100' },
+    ], '2026-08-02')
+
+    expect(status.ratings).toMatchObject({ updated: 1, total: 2, remaining: 1 })
+  })
+
   it('returns each incomplete alliance with an evidence-based reason', () => {
     const status = queryAdminDailyUpdateStatus(fixture(), [
       { regionId: 1, unionId: '100', regionName: '第一战区', allianceName: '玄天盟' },

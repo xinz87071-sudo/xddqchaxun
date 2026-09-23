@@ -290,6 +290,20 @@ def init_db(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         '''
+        create table if not exists member_monthly_ratings (
+          rating_month text not null,
+          region_id integer not null,
+          union_id text not null,
+          player_id text not null,
+          rate integer not null check(rate between 0 and 4),
+          first_success_at text not null,
+          source text,
+          primary key (rating_month, region_id, union_id, player_id)
+        )
+        '''
+    )
+    conn.execute(
+        '''
         create table if not exists member_union_events (
           region_id integer not null,
           union_id text not null,
@@ -322,6 +336,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         'create index if not exists idx_member_rating_union_recorded on member_rating_observations(region_id, union_id, recorded_at, player_id)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_monthly_ratings_union on member_monthly_ratings(rating_month, region_id, union_id, player_id)'
     )
     conn.execute(
         'create index if not exists idx_member_union_departed on member_union_status(region_id, union_id, departed_at)'
@@ -659,6 +676,28 @@ def _import_full_member_rows(
             )
             daily_rows += 1
 
+            # Ratings are a monthly snapshot: keep the first valid result for
+            # the month and let later collections fill only previously missing
+            # members without changing an existing rating.
+            raw_rate = member.get('rate')
+            try:
+                monthly_rate = int(raw_rate) if raw_rate not in (None, '') else None
+            except (TypeError, ValueError):
+                monthly_rate = None
+            if monthly_rate is not None and 0 <= monthly_rate <= 4:
+                conn.execute(
+                    '''
+                    insert or ignore into member_monthly_ratings (
+                      rating_month, region_id, union_id, player_id,
+                      rate, first_success_at, source
+                    ) values (?, ?, ?, ?, ?, ?, ?)
+                    ''',
+                    (
+                        normalized_at[:7], region_id, union_id, player_id,
+                        monthly_rate, normalized_at, 'full-member',
+                    ),
+                )
+
             has_level_data = any(value is not None for value in level_values)
             if attrs_ok or has_level_data:
                 attribute_values = tuple(
@@ -859,45 +898,23 @@ def query_current_union_members(
         if has_membership_run and rating_month:
             rows = conn.execute(
                 '''
-                with latest_rating as (
-                  select region_id, union_id, player_id, rate, recorded_at,
-                         row_number() over (
-                           partition by region_id, union_id, player_id
-                           order by recorded_at desc, rowid desc
-                         ) as rn
-                  from member_rating_observations
-                  where region_id = ? and union_id = ? and substr(recorded_at, 1, 7) = ?
-                ), latest_daily as (
-                  select region_id, union_id, player_id, rate, recorded_at,
-                         row_number() over (
-                           partition by region_id, union_id, player_id
-                           order by recorded_at desc, rowid desc
-                         ) as rn
-                  from member_daily_history
-                  where region_id = ? and union_id = ? and substr(recorded_at, 1, 7) = ?
-                )
                 select status.player_id, status.server_id, status.player_name,
                        status.last_power as fight_power, status.realm_id,
-                       status.position, coalesce(latest_rating.rate, latest_daily.rate) as rate,
-                       coalesce(latest_rating.recorded_at, latest_daily.recorded_at) as recorded_at,
+                       status.position, cast(monthly.rate as text) as rate,
+                       monthly.first_success_at as recorded_at,
                        attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
                        attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
                        attrs.universe_level, attrs.universe_puzzle_level,
                        attrs.divine_spinal_level, attrs.updated_at as attrs_updated_at,
                        attrs.last_error as attr_error
                 from member_union_status as status
-                left join latest_rating on latest_rating.region_id = status.region_id
-                  and latest_rating.union_id = status.union_id
-                  and latest_rating.player_id = status.player_id
-                  and latest_rating.rn = 1
-                left join latest_daily on latest_daily.region_id = status.region_id
-                  and latest_daily.union_id = status.union_id
-                  and latest_daily.player_id = status.player_id
-                  and latest_daily.rn = 1
+                left join member_monthly_ratings as monthly
+                  on monthly.rating_month = ? and monthly.region_id = status.region_id
+                 and monthly.union_id = status.union_id and monthly.player_id = status.player_id
                 left join member_latest_attributes as attrs on attrs.player_id = status.player_id
                 where status.region_id = ? and status.union_id = ? and status.departed_at is null
                 order by length(status.last_power) desc, status.last_power desc, status.player_id
-                ''', (int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id)),
+                ''', (rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
             return [dict(row) for row in rows]
         if has_membership_run:
@@ -927,19 +944,11 @@ def query_current_union_members(
                 with latest as (
                   select max(recorded_day) as recorded_day from member_daily_history
                   where region_id = ? and union_id = ? and substr(recorded_day, 1, 7) = ?
-                ), latest_rating as (
-                  select region_id, union_id, player_id, rate, recorded_at,
-                         row_number() over (
-                           partition by region_id, union_id, player_id
-                           order by recorded_at desc, rowid desc
-                         ) as rn
-                  from member_rating_observations
-                  where region_id = ? and union_id = ? and substr(recorded_at, 1, 7) = ?
                 )
                 select daily.player_id, daily.server_id, daily.player_name,
                        daily.fight_power, daily.realm_id, daily.position,
-                       coalesce(latest_rating.rate, daily.rate) as rate,
-                       coalesce(latest_rating.recorded_at, daily.recorded_at) as recorded_at,
+                       cast(monthly.rate as text) as rate,
+                       coalesce(monthly.first_success_at, daily.recorded_at) as recorded_at,
                        attrs.damage_buff, attrs.damage_reduction, attrs.strong_heal,
                        attrs.weak_heal, attrs.strong_spirit, attrs.weak_spirit,
                        attrs.universe_level, attrs.universe_puzzle_level,
@@ -947,14 +956,13 @@ def query_current_union_members(
                        attrs.last_error as attr_error
                 from member_daily_history as daily inner join latest
                   on latest.recorded_day = daily.recorded_day
-                left join latest_rating on latest_rating.region_id = daily.region_id
-                  and latest_rating.union_id = daily.union_id
-                  and latest_rating.player_id = daily.player_id
-                  and latest_rating.rn = 1
+                left join member_monthly_ratings as monthly
+                  on monthly.rating_month = ? and monthly.region_id = daily.region_id
+                 and monthly.union_id = daily.union_id and monthly.player_id = daily.player_id
                 left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
                 where daily.region_id = ? and daily.union_id = ?
                 order by length(daily.fight_power) desc, daily.fight_power desc, daily.player_id
-                ''', (int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id), rating_month, int(region_id), to_text(union_id)),
+                ''', (int(region_id), to_text(union_id), rating_month, rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -1114,6 +1122,7 @@ def persist_game_ratings(
     savepoint = f'manual_rating_{id(conn):x}'
     savepoint_started = False
     observed = 0
+    monthly_updated = 0
     status_updated = 0
     daily_updated = 0
     try:
@@ -1152,6 +1161,18 @@ def persist_game_ratings(
             if inserted.rowcount != 1:
                 continue
             observed += 1
+            monthly_updated += max(0, conn.execute(
+                '''
+                insert or ignore into member_monthly_ratings (
+                  rating_month, region_id, union_id, player_id,
+                  rate, first_success_at, source
+                ) values (?, ?, ?, ?, ?, ?, ?)
+                ''',
+                (
+                    normalized_at[:7], region_id, normalized_union_id,
+                    player_id, rate, normalized_at, 'game',
+                ),
+            ).rowcount)
             status_updated += max(0, conn.execute(
                 '''
                 update member_union_status
@@ -1179,6 +1200,7 @@ def persist_game_ratings(
             'received': len(materialized_rows),
             'valid': len(valid_rows),
             'observed': observed,
+            'monthlyUpdated': monthly_updated,
             'statusUpdated': status_updated,
             'dailyUpdated': daily_updated,
             'skipped': len(materialized_rows) - observed,
@@ -1193,6 +1215,68 @@ def persist_game_ratings(
     finally:
         if owns_connection:
             conn.close()
+
+
+def backfill_monthly_ratings(
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> dict[str, int]:
+    """Backfill immutable monthly rating snapshots from legacy rating history.
+
+    The operation is idempotent. Observation rows are preferred, then daily
+    history fills only members that have no observation-derived snapshot.
+    Existing monthly rows are never changed.
+    """
+    with closing(connect_db(db_path)) as conn:
+        before = conn.execute('select count(*) from member_monthly_ratings').fetchone()[0]
+        conn.execute(
+            '''
+            insert or ignore into member_monthly_ratings (
+              rating_month, region_id, union_id, player_id, rate,
+              first_success_at, source
+            )
+            with ranked as (
+              select substr(recorded_at, 1, 7) as rating_month,
+                     region_id, union_id, player_id, rate, recorded_at,
+                     row_number() over (
+                       partition by substr(recorded_at, 1, 7), region_id, union_id, player_id
+                       order by recorded_at asc, rowid asc
+                     ) as rn
+              from member_rating_observations
+              where rate between 0 and 4
+            )
+            select rating_month, region_id, union_id, player_id,
+                   rate, recorded_at, 'legacy-observation'
+            from ranked
+            where rn = 1
+            ''',
+        )
+        conn.execute(
+            '''
+            insert or ignore into member_monthly_ratings (
+              rating_month, region_id, union_id, player_id, rate,
+              first_success_at, source
+            )
+            with ranked as (
+              select substr(recorded_at, 1, 7) as rating_month,
+                     region_id, union_id, player_id,
+                     cast(rate as integer) as rate, recorded_at,
+                     row_number() over (
+                       partition by substr(recorded_at, 1, 7), region_id, union_id, player_id
+                       order by recorded_at asc, rowid asc
+                     ) as rn
+              from member_daily_history
+              where trim(cast(rate as text)) in ('0', '1', '2', '3', '4')
+            )
+            select rating_month, region_id, union_id, player_id,
+                   rate, recorded_at, 'legacy-daily'
+            from ranked
+            where rn = 1
+            ''',
+        )
+        conn.commit()
+        after = conn.execute('select count(*) from member_monthly_ratings').fetchone()[0]
+    return {'before': int(before), 'inserted': int(after - before), 'total': int(after)}
 
 
 def load_snapshot(path: pathlib.Path) -> dict[str, Any]:
@@ -2436,6 +2520,7 @@ def parse_args() -> argparse.Namespace:
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     sub.add_parser('init')
+    sub.add_parser('backfill-monthly-ratings')
 
     import_one = sub.add_parser('import-snapshot')
     import_one.add_argument('--snapshot', required=True)
@@ -2549,6 +2634,9 @@ def main() -> int:
             db_path=db_path,
             rating_month=args.rating_month or None,
         )})
+        return 0
+    if args.cmd == 'backfill-monthly-ratings':
+        print_json(backfill_monthly_ratings(db_path=db_path))
         return 0
     if args.cmd == 'query-rating-keys':
         with closing(connect_db(db_path)) as conn:

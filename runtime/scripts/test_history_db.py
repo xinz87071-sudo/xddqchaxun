@@ -16,6 +16,7 @@ from history_db import (
     import_snapshot_file,
     init_db,
     persist_game_ratings,
+    backfill_monthly_ratings,
     query_member_power_history,
     query_current_union_members,
     query_departed_union_members,
@@ -217,6 +218,7 @@ class HistoryDbTests(unittest.TestCase):
                 'received': 7,
                 'valid': 5,
                 'observed': 2,
+                'monthlyUpdated': 2,
                 'statusUpdated': 2,
                 'dailyUpdated': 1,
                 'skipped': 5,
@@ -251,6 +253,7 @@ class HistoryDbTests(unittest.TestCase):
                 self.assertEqual(conn.execute('select count(*) from member_daily_history').fetchone()[0], 3)
                 self.assertEqual(conn.execute('select count(*) from collection_runs').fetchone()[0], 1)
                 self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 2)
+                self.assertEqual(conn.execute('select count(*) from member_monthly_ratings').fetchone()[0], 2)
 
     def test_persist_game_ratings_is_idempotent_per_job_attempt_and_player(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -269,12 +272,15 @@ class HistoryDbTests(unittest.TestCase):
             replay = persist_game_ratings([{'player_id': 'p1', 'rate': 2}], **kwargs)
 
             self.assertEqual(first['observed'], 1)
+            self.assertEqual(first['monthlyUpdated'], 1)
             self.assertEqual(replay['observed'], 0)
+            self.assertEqual(replay['monthlyUpdated'], 0)
             self.assertEqual(replay['statusUpdated'], 0)
             self.assertEqual(replay['dailyUpdated'], 0)
             with closing(sqlite3.connect(db_path)) as conn:
                 self.assertEqual(conn.execute("select rate from member_union_status where player_id = 'p1'").fetchone()[0], '4')
                 self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 1)
+                self.assertEqual(conn.execute('select count(*) from member_monthly_ratings').fetchone()[0], 1)
 
     def test_persist_game_ratings_does_not_commit_a_caller_owned_connection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -906,6 +912,32 @@ class HistoryDbTests(unittest.TestCase):
             previous = query_current_union_members(371, 'monthly', rating_month='2026-10', db_path=db_path)
             self.assertEqual(current[0]['rate'], '4')
             self.assertIsNone(previous[0]['rate'])
+
+    def test_monthly_rating_snapshot_is_immutable_and_backfill_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''insert into member_rating_observations
+                       (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+                       values (?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('old-1', 1, 1, 'u', 'p', 2, '2026-09-03 01:00:00'),
+                        ('old-2', 1, 1, 'u', 'p', 4, '2026-09-05 01:00:00'),
+                        ('old-3', 1, 1, 'u', 'q', 1, '2026-10-01 01:00:00'),
+                    ],
+                )
+                conn.commit()
+            self.assertEqual(backfill_monthly_ratings(db_path=db_path), {'before': 0, 'inserted': 2, 'total': 2})
+            self.assertEqual(backfill_monthly_ratings(db_path=db_path), {'before': 2, 'inserted': 0, 'total': 2})
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(
+                    conn.execute(
+                        "select rating_month, player_id, rate, source from member_monthly_ratings order by rating_month"
+                    ).fetchall(),
+                    [('2026-09', 'p', 2, 'legacy-observation'), ('2026-10', 'q', 1, 'legacy-observation')],
+                )
 
     def test_full_member_rows_store_daily_damage_values_only_for_successful_attrs(self):
         with tempfile.TemporaryDirectory() as tmp:
