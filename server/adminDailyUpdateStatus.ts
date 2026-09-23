@@ -76,6 +76,19 @@ function tableColumns(db: DatabaseSync, table: string): ReadonlySet<string> {
   return new Set(rows.map((row) => textValue(row.name)).filter(Boolean))
 }
 
+function memberStatusHasUniquePrimaryKey(db: DatabaseSync): boolean {
+  if (!hasTable(db, 'member_union_status')) return false
+  const rows = db.prepare('pragma table_info(member_union_status)').all() as unknown as Array<{ name?: unknown; pk?: unknown }>
+  const primaryKey = rows
+    .filter((row) => Number(row.pk) > 0)
+    .sort((a, b) => Number(a.pk) - Number(b.pk))
+    .map((row) => textValue(row.name))
+  return primaryKey.length === 3
+    && primaryKey[0] === 'region_id'
+    && primaryKey[1] === 'union_id'
+    && primaryKey[2] === 'player_id'
+}
+
 function targetKey(regionId: number, unionId: string) {
   return `${regionId}:${unionId}`
 }
@@ -287,6 +300,7 @@ export function queryAdminDailyUpdateStatus(
       }))
     }
 
+    const activeMemberSelect = memberStatusHasUniquePrimaryKey(db) ? 'select' : 'select distinct'
     if (hasTable(db, 'member_union_status') && hasTable(db, 'member_daily_history')) {
       const dailyColumns = tableColumns(db, 'member_daily_history')
       const dailyValue = (column: string) => dailyColumns.has(column) ? `daily.${column}` : 'null'
@@ -309,7 +323,7 @@ export function queryAdminDailyUpdateStatus(
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)
         ), active_members as (
-          select distinct status.region_id, status.union_id, status.player_id
+          ${activeMemberSelect} status.region_id, status.union_id, status.player_id
           from member_union_status as status
           inner join targets
             on targets.region_id = status.region_id and targets.union_id = status.union_id
@@ -338,7 +352,7 @@ export function queryAdminDailyUpdateStatus(
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)
         ), active_members as (
-          select distinct status.region_id, status.union_id, status.player_id
+          ${activeMemberSelect} status.region_id, status.union_id, status.player_id
           from member_union_status as status
           inner join targets
             on targets.region_id = status.region_id and targets.union_id = status.union_id
@@ -391,7 +405,7 @@ export function queryAdminDailyUpdateStatus(
                    cast(json_extract(value, '$.unionId') as text)
             from json_each(?)
           ), active_members as (
-            select distinct status.region_id, status.union_id, status.player_id, status.rate, status.last_seen_at
+            ${activeMemberSelect} status.region_id, status.union_id, status.player_id, status.rate, status.last_seen_at
             from member_union_status as status
             inner join targets on targets.region_id = status.region_id and targets.union_id = status.union_id
             where status.departed_at is null
@@ -447,7 +461,7 @@ export function queryAdminDailyUpdateStatus(
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)
         ), active_members as (
-          select distinct status.region_id, status.union_id, status.player_id
+          ${activeMemberSelect} status.region_id, status.union_id, status.player_id
           from member_union_status as status
           inner join targets on targets.region_id = status.region_id and targets.union_id = status.union_id
           where status.departed_at is null
