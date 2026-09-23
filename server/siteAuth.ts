@@ -1056,12 +1056,16 @@ export class SiteAuthService {
     const siteUser = row.site_user_id && row.bound_at && siteUserRow && !siteUserRow.disabled
       ? this.publicUser(siteUserRow)
       : null
+    const rebindAvailableAt = row.rebind_available_at
+      && new Date(row.rebind_available_at).getTime() > this.miniNow().getTime()
+      ? row.rebind_available_at
+      : null
     return {
       identityId: row.id,
       bound: Boolean(row.site_user_id && row.bound_at),
       miniBoundAt: row.bound_at,
       unboundAt: row.unbound_at,
-      rebindAvailableAt: row.rebind_available_at,
+      rebindAvailableAt,
       siteUsername: siteUser?.username || null,
       expiresAt: row.session_expires_at,
       siteUser,

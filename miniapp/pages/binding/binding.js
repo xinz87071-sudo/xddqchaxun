@@ -5,6 +5,12 @@ const share = require('../../services/share')
 
 const WEBSITE_LOGIN_URL = 'https://xddqhub.xyz/login'
 
+function normalizeRebindAvailableAt(value) {
+  if (!value) return null
+  const timestamp = new Date(value).getTime()
+  return Number.isFinite(timestamp) && timestamp > Date.now() ? value : null
+}
+
 function displayDate(value) {
   if (!value) return ''
   const date = new Date(value)
@@ -47,11 +53,12 @@ Page({
     this.setData({ loading: true, error: '', message: '' })
     try {
       await auth.ensureLogin()
-      const identity = await auth.refreshIdentity()
+      const identityResponse = await auth.refreshIdentity()
+      const identity = { ...identityResponse, rebindAvailableAt: normalizeRebindAvailableAt(identityResponse.rebindAvailableAt) }
       this.setData({
         loading: false,
         identity,
-        rebindAtText: displayDate(identity.rebindAvailableAt),
+        rebindAtText: displayDate(normalizeRebindAvailableAt(identity.rebindAvailableAt)),
       })
     } catch (error) {
       this.setData({ loading: false, error: '暂无可展示内容' })
@@ -76,7 +83,8 @@ Page({
     this.setData({ submitting: true, error: '', message: '' })
     try {
       await api.post('/api/mini/binding/claim', { code })
-      const identity = await auth.refreshIdentity()
+      const identityResponse = await auth.refreshIdentity()
+      const identity = { ...identityResponse, rebindAvailableAt: normalizeRebindAvailableAt(identityResponse.rebindAvailableAt) }
       this.setData({
         submitting: false,
         identity,
@@ -84,7 +92,7 @@ Page({
         codeSlots: codeSlots(''),
         codeFocus: false,
         message: '绑定成功，已建立网站账号关联',
-        rebindAtText: displayDate(identity.rebindAvailableAt),
+        rebindAtText: displayDate(normalizeRebindAvailableAt(identity.rebindAvailableAt)),
       })
     } catch (error) {
       this.setData({ submitting: false, error: '绑定未完成，请核对绑定码后重试' })
@@ -119,7 +127,7 @@ Page({
       this.setData({
         unbinding: false,
         identity,
-        rebindAtText: displayDate(identity.rebindAvailableAt),
+        rebindAtText: displayDate(normalizeRebindAvailableAt(identity.rebindAvailableAt)),
         message: '已解除绑定，7 天后可以重新绑定网站账号',
       })
     } catch (error) {

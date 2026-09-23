@@ -9,7 +9,7 @@ const roots: string[] = []
 const services: SiteAuthService[] = []
 let nextRoleId = 0
 
-function fixture() {
+function fixture(nowRef = { value: new Date('2026-08-18T00:00:00.000Z') }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wendingtai-mini-binding-'))
   roots.push(root)
   const historyPath = path.join(root, 'history.sqlite3')
@@ -25,7 +25,7 @@ function fixture() {
     historyDbPath: historyPath,
     adminSeedPath: seedPath,
     miniIdentitySecret: 'test-mini-identity-secret',
-    now: () => new Date('2026-08-18T00:00:00.000Z'),
+    now: () => nowRef.value,
   })
   services.push(service)
   return service
@@ -118,6 +118,20 @@ describe('mini binding domain', () => {
     )
   })
 
+  it('hides an expired cooldown from the mini identity projection', () => {
+    const nowRef = { value: new Date('2026-08-18T00:00:00.000Z') }
+    const service = fixture(nowRef)
+    const user = registerUser(service, 'expired_cooldown_user')
+    const code = service.createMiniBindingCode(user)
+    service.claimMiniBindingCode(code.code, 'openid-expired-cooldown')
+    service.unbindMiniIdentity(user)
+
+    nowRef.value = new Date('2026-08-26T00:00:00.000Z')
+    expect(service.issueMiniToken('openid-expired-cooldown').identity).toMatchObject({
+      bound: false,
+      rebindAvailableAt: null,
+    })
+  })
   it('allows the bound mini token to initiate the same seven-day unbind flow', () => {
     const service = fixture()
     const user = registerUser(service, 'mini_unbind_user')

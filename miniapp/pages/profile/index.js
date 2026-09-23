@@ -3,6 +3,12 @@ const auth = require('../../services/auth')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 
+function normalizeRebindAvailableAt(value) {
+  if (!value) return null
+  const timestamp = new Date(value).getTime()
+  return Number.isFinite(timestamp) && timestamp > Date.now() ? value : null
+}
+
 function displayDate(value) {
   if (!value) return '—'
   const date = new Date(value)
@@ -69,7 +75,8 @@ Page({
         })
         return
       }
-      const identity = await auth.refreshIdentity().catch(() => existing)
+      const identityResponse = await auth.refreshIdentity().catch(() => existing)
+      const identity = identityResponse ? { ...identityResponse, rebindAvailableAt: normalizeRebindAvailableAt(identityResponse.rebindAvailableAt) } : identityResponse
       const user = normalizeUser(identity?.siteUser || null)
       this.setData({
         loading: false,
@@ -78,7 +85,7 @@ Page({
         roleLabel: roleLabel(user?.role),
         boundAtText: displayDate(identity?.miniBoundAt),
         expiresAtText: displayDate(user?.flagship_expires_at),
-        rebindAtText: displayDate(identity?.rebindAvailableAt),
+        rebindAtText: displayDate(normalizeRebindAvailableAt(identity?.rebindAvailableAt)),
       })
     } catch (error) {
       this.setData({
@@ -123,7 +130,7 @@ Page({
         user: null,
         roleLabel: '',
         boundAtText: '',
-        rebindAtText: displayDate(identity.rebindAvailableAt),
+        rebindAtText: displayDate(normalizeRebindAvailableAt(identity.rebindAvailableAt)),
         message: '已解除绑定，7 天后可以重新绑定网站账号',
       })
     } catch (error) {
