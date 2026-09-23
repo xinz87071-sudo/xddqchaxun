@@ -30,6 +30,7 @@ import {
   filterCrossAccounts,
   formatAccountHomeMountain,
   formatManualRatingScope,
+  getPlayerSubmittedAt,
   type AccountPoolStatusFilter,
 } from './adminGuildAccountViewModel'
 
@@ -590,6 +591,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               <option value="unavailable">采集未成功（登录 JSON 不可用）</option>
               <option value="risk">风控拦截</option>
               <option value="rating">评级账号</option>
+              <option value="player-submitted">玩家提交</option>
             </select>
           </div>
 
@@ -606,6 +608,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           <div className="admin-managed-list admin-account-list">
             {visibleAccounts.map((account) => {
               const loginState = classifyCrossAccountLoginState(account)
+              const playerSubmittedAt = getPlayerSubmittedAt(account)
               const collecting = activeAccountJob?.accountId === account.id
               const canUseLoginMaterial = loginState === 'available'
               const scopeDraft = manualRatingScopeDraft(account)
@@ -615,9 +618,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                   <span>
                     <strong>{account.crossServerName || account.label}</strong>
                     <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
-                    <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}</small>
+                    <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}{playerSubmittedAt ? <b className="admin-account-purpose">玩家提交</b> : null}</small>
                     <small>所在山头：{formatAccountHomeMountain(account)}</small>
                     <small>手动补评级范围：{formatManualRatingScope(account.manualRatingScope)}</small>
+                    {playerSubmittedAt ? <small>玩家提交时间：{formatDate(playerSubmittedAt, true)}</small> : null}
                     <small>登录 JSON 采集：{account.lastVerifiedAt ? formatDate(account.lastVerifiedAt, true) : '尚未获取'}</small>
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
                     {account.lastError ? <small className="admin-account-error">最近采集失败原因：{account.lastError}</small> : null}

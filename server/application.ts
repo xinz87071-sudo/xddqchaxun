@@ -1512,6 +1512,7 @@ async function upsertRuntimeCrossAccount(input: {
   serverEnd: number | null
   topN?: number | null
   ratingAccount?: boolean
+  playerSubmitted?: boolean
 }): Promise<{ account: StoredCrossAccount; rows: StoredCrossAccount[] }> {
   const now = new Date().toISOString()
   const accounts = await loadStoredAccounts()
@@ -1545,6 +1546,7 @@ async function upsertRuntimeCrossAccount(input: {
     serverEnd: input.serverEnd,
     topN: cleanTopN(input.topN ?? existing?.topN),
     ratingAccount: isRatingAccount,
+    playerSubmittedAt: input.playerSubmitted === true ? now : (existing?.playerSubmittedAt ?? null),
     ratingReviewStatus,
     loginMaterialPath: existing?.loginMaterialPath,
     tokenStatus: existing?.tokenStatus || 'pending',
@@ -1965,6 +1967,7 @@ async function saveCrossRegionCredential(input: {
   password: string
   topN?: number | null
   ratingAccount?: boolean
+  playerSubmitted?: boolean
 }) {
   const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
   const runtime = await upsertRuntimeCrossAccount({
@@ -1977,6 +1980,7 @@ async function saveCrossRegionCredential(input: {
     serverEnd: input.serverEnd,
     topN: input.topN,
     ratingAccount: input.ratingAccount,
+    playerSubmitted: input.playerSubmitted,
   })
   await upsertPrivateCrossAccount({
     accountId: runtime.account.id,
@@ -2774,7 +2778,11 @@ function startRatingCollectionJob(accountId: string) {
   return jobId
 }
 
-async function configureRatingAccountForRegion(regionId: number, input: Record<string, unknown>) {
+async function configureRatingAccountForRegion(
+  regionId: number,
+  input: Record<string, unknown>,
+  options: { playerSubmitted?: boolean } = {},
+) {
   const accountText = cleanText(input.account)
   const passwordText = cleanText(input.password)
   if (!Number.isFinite(regionId) || regionId <= 0) {
@@ -2810,6 +2818,7 @@ async function configureRatingAccountForRegion(regionId: number, input: Record<s
     account: accountText,
     password: passwordText,
     ratingAccount: true,
+    playerSubmitted: options.playerSubmitted === true,
   })
   return {
     statusCode: 201,
@@ -4190,7 +4199,7 @@ function localDataMiddleware(): HttpMiddleware {
                 message: '未找到本机采集的妖盟详情',
               })
             }
-            const result = await configureRatingAccountForRegion(regionId, await readRequestJson(req))
+            const result = await configureRatingAccountForRegion(regionId, await readRequestJson(req), { playerSubmitted: true })
             return sendJson(res, result.statusCode, result.body)
           }
 

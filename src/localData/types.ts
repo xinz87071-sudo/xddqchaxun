@@ -600,6 +600,8 @@ export interface StoredCrossAccount {
   serverEnd?: number | null
   topN?: number | null
   ratingAccount?: boolean
+  /** Most recent submission through a guild member's rating-account form. */
+  playerSubmittedAt?: string | null
   /** Legacy persisted field; eligibility no longer depends on it and public responses omit it. */
   ratingReviewStatus?: 'pending' | 'approved'
   loginMaterialPath?: string

@@ -2,7 +2,33 @@ import { classifyCrossAccountLoginState } from '../localData/crossAccountState'
 import type { ManualRatingScope, SafeCrossAccount } from '../localData/types'
 import type { MountainRangeValue } from './mountainRange'
 
-export type AccountPoolStatusFilter = 'all' | 'available' | 'unavailable' | 'risk' | 'rating'
+export type AccountPoolStatusFilter = 'all' | 'available' | 'unavailable' | 'risk' | 'rating' | 'player-submitted'
+
+type PlayerSubmittedAccount = SafeCrossAccount & {
+  playerSubmittedAt?: string | null
+}
+
+/**
+ * Player-submitted accounts are identified by the submission timestamp.  Keep
+ * this small compatibility projection here so the view model remains usable
+ * while older API responses (and older local type declarations) omit the
+ * optional field.
+ */
+export function getPlayerSubmittedAt(account: SafeCrossAccount): string | null {
+  const value = (account as PlayerSubmittedAccount).playerSubmittedAt
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
+export function isPlayerSubmittedAccount(account: SafeCrossAccount): boolean {
+  return getPlayerSubmittedAt(account) !== null
+}
+
+function playerSubmissionSortValue(account: SafeCrossAccount): number {
+  const value = getPlayerSubmittedAt(account)
+  if (!value) return Number.NEGATIVE_INFINITY
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY
+}
 
 function formatMountainSid(value: number) {
   return String(value).padStart(3, '0')
@@ -33,13 +59,14 @@ export function filterCrossAccounts(
   const normalized = options.query.trim().toLocaleLowerCase()
   const includesFullRange = options.range.minSid <= options.catalogRange.minSid
     && options.range.maxSid >= options.catalogRange.maxSid
-  return accounts.filter((account) => {
+  const filtered = accounts.filter((account) => {
     const loginState = classifyCrossAccountLoginState(account)
     const statusMatches = options.status === 'all'
       || (options.status === 'available' && loginState === 'available')
       || (options.status === 'unavailable' && loginState !== 'available')
       || (options.status === 'risk' && loginState === 'risk')
       || (options.status === 'rating' && account.ratingAccount === true)
+      || (options.status === 'player-submitted' && isPlayerSubmittedAccount(account))
     const sid = account.homeMountainSid
     const rangeMatches = Number.isSafeInteger(sid) && Number(sid) > 0
       ? Number(sid) >= options.range.minSid && Number(sid) <= options.range.maxSid
@@ -56,4 +83,10 @@ export function filterCrossAccounts(
     ].some((value) => String(value || '').toLocaleLowerCase().includes(normalized))
     return statusMatches && rangeMatches && queryMatches
   })
+
+  if (options.status !== 'player-submitted') return filtered
+  return [...filtered].sort((left, right) => (
+    playerSubmissionSortValue(right) - playerSubmissionSortValue(left)
+    || left.id.localeCompare(right.id)
+  ))
 }

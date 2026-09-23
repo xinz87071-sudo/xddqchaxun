@@ -5,18 +5,22 @@ import {
   filterCrossAccounts,
   formatAccountHomeMountain,
   formatManualRatingScope,
+  getPlayerSubmittedAt,
+  isPlayerSubmittedAccount,
 } from './adminGuildAccountViewModel'
 import type { SafeCrossAccount } from '../localData/types'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./AdminGuildAccountPanel.tsx', import.meta.url)), 'utf8')
 
 describe('AdminGuildAccountPanel', () => {
-  const accounts: SafeCrossAccount[] = [
+  type FixtureAccount = SafeCrossAccount & { playerSubmittedAt?: string | null }
+  const accounts: FixtureAccount[] = [
     {
       id: 'rating-001',
       label: '蓬莱评级账号',
       crossServerName: '蓬莱跨服',
       ratingAccount: true,
+      playerSubmittedAt: '2026-09-20T08:30:00Z',
       tokenStatus: 'valid',
       hasToken: true,
       hasLoginMaterial: true,
@@ -39,6 +43,7 @@ describe('AdminGuildAccountPanel', () => {
     {
       id: 'unknown-account',
       label: '待定位账号',
+      playerSubmittedAt: '2026-09-21T08:30:00Z',
       tokenStatus: 'pending',
       hasToken: false,
       hasLoginMaterial: false,
@@ -76,6 +81,18 @@ describe('AdminGuildAccountPanel', () => {
     expect(formatManualRatingScope(accounts[1].manualRatingScope)).toBe('未配置')
   })
 
+  it('filters player-submitted accounts and sorts the newest submission first', () => {
+    expect(filterCrossAccounts(accounts, {
+      query: '',
+      status: 'player-submitted',
+      range: { minSid: 1, maxSid: 1035 },
+      catalogRange: { minSid: 1, maxSid: 1035 },
+    }).map((account) => account.id)).toEqual(['unknown-account', 'rating-001'])
+    expect(isPlayerSubmittedAccount(accounts[0])).toBe(true)
+    expect(getPlayerSubmittedAt(accounts[0])).toBe('2026-09-20T08:30:00Z')
+    expect(isPlayerSubmittedAccount(accounts[1])).toBe(false)
+  })
+
   it('supports catalog selection with account and password while retaining manual entry', () => {
     expect(source).toContain('fetchAdminCrossRegionOptions')
     expect(source).toContain('saveCatalogCrossRegionCredential')
@@ -98,6 +115,8 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('评级账号')
     expect(source).toContain('登录 JSON 可用')
     expect(source).toContain('登录 JSON 不可用')
+    expect(source).toContain('玩家提交')
+    expect(source).toContain('玩家提交时间')
   })
 
   it('keeps home-mountain filtering separate from persisted manual rating scope editing', () => {
