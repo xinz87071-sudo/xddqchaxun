@@ -424,12 +424,12 @@ export function queryAdminDailyUpdateStatus(
       const month = day.slice(0, 7)
       const monthStart = `${month}-01`
       const monthEnd = nextMonthStart(month)
-      const monthlySnapshotSource = hasMonthlyRatings ? `
-          select monthly.region_id, monthly.union_id, monthly.player_id,
-                 monthly.first_success_at as recorded_at
-          from member_monthly_ratings as monthly
-          inner join targets on targets.region_id = monthly.region_id and targets.union_id = monthly.union_id
-          where monthly.rating_month = ?
+      const monthlySnapshotJoin = hasMonthlyRatings ? `
+          left join member_monthly_ratings as monthly
+            on monthly.rating_month = ?
+           and monthly.region_id = active_members.region_id
+           and monthly.union_id = active_members.union_id
+           and monthly.player_id = active_members.player_id
       ` : ''
       const monthlyDailySource = !hasMonthlyRatings && hasDailyRatings ? `
           select daily.region_id, daily.union_id, daily.player_id, daily.recorded_at
@@ -448,13 +448,17 @@ export function queryAdminDailyUpdateStatus(
           inner join targets on targets.region_id = observations.region_id and targets.union_id = observations.union_id
           where observations.recorded_at >= ? and observations.recorded_at < ?
       ` : ''
-      const ratingParams: Array<string> = [targetsJson]
-      if (hasMonthlyRatings) ratingParams.push(month)
-      if (!hasMonthlyRatings && hasDailyRatings) ratingParams.push(monthStart, monthEnd)
-      if (!hasMonthlyRatings && hasRatingObservations) ratingParams.push(monthStart, monthEnd)
-      const monthlySources = [monthlySnapshotSource, monthlyDailySource, monthlyObservationUnion]
+      const monthlySources = [monthlyDailySource, monthlyObservationUnion]
         .filter(Boolean)
         .join('\n          union all\n')
+      const monthlyCte = hasMonthlyRatings ? '' : `, monthly_ratings as (
+          ${monthlySources}
+        )`
+      const ratingParams: Array<string> = hasMonthlyRatings
+        ? [targetsJson, month]
+        : [targetsJson]
+      if (!hasMonthlyRatings && hasDailyRatings) ratingParams.push(monthStart, monthEnd)
+      if (!hasMonthlyRatings && hasRatingObservations) ratingParams.push(monthStart, monthEnd)
       const row = db.prepare(`
         with targets(region_id, union_id) as (
           select cast(json_extract(value, '$.regionId') as integer),
@@ -465,18 +469,17 @@ export function queryAdminDailyUpdateStatus(
           from member_union_status as status
           inner join targets on targets.region_id = status.region_id and targets.union_id = status.union_id
           where status.departed_at is null
-        ), monthly_ratings as (
-          ${monthlySources}
-        )
+        )${monthlyCte}
         select count(*) as total,
-               count(distinct case when monthly_ratings.player_id is not null then
+               count(distinct case when ${hasMonthlyRatings ? 'monthly.player_id' : 'monthly_ratings.player_id'} is not null then
                  active_members.region_id || ':' || active_members.union_id || ':' || active_members.player_id end) as updated,
-               max(monthly_ratings.recorded_at) as last_updated_at
+               max(${hasMonthlyRatings ? 'monthly.first_success_at' : 'monthly_ratings.recorded_at'}) as last_updated_at
         from active_members
-        left join monthly_ratings
+        ${monthlySnapshotJoin}
+        ${hasMonthlyRatings ? '' : `left join monthly_ratings
           on monthly_ratings.region_id = active_members.region_id
          and monthly_ratings.union_id = active_members.union_id
-         and monthly_ratings.player_id = active_members.player_id
+         and monthly_ratings.player_id = active_members.player_id`}
       `).get(...ratingParams) as CountRow | undefined
       ratings = metric(row)
       }

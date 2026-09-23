@@ -341,6 +341,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         'create index if not exists idx_member_monthly_ratings_union on member_monthly_ratings(rating_month, region_id, union_id, player_id)'
     )
     conn.execute(
+        'create index if not exists idx_member_monthly_ratings_member on member_monthly_ratings(region_id, union_id, player_id, rating_month)'
+    )
+    conn.execute(
         'create index if not exists idx_member_union_departed on member_union_status(region_id, union_id, departed_at)'
     )
     conn.execute(
