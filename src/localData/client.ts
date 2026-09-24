@@ -414,8 +414,11 @@ export async function fetchAdminDailyUpdateStatus() {
   return fetchJson<AdminDailyUpdateStatus>('/local-admin/daily-update-status')
 }
 
-export async function fetchPrivateCrossCredentials() {
-  const data = await fetchJson<{ rows: PrivateCrossCredential[] }>('/local-admin/cross-accounts/private')
+export async function fetchPrivateCrossCredentials(secondaryPassword: string) {
+  const data = await fetchJson<{ rows: PrivateCrossCredential[] }>('/local-admin/cross-accounts/private', {
+    method: 'POST',
+    body: JSON.stringify({ secondaryPassword }),
+  })
   return data.rows
 }
 

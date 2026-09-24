@@ -6667,6 +6667,18 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-account-form.is-catalog .admin-account-submit { grid-column: 1 / -1; }
 .admin-account-pool-filter,
 .admin-rating-account-filter { margin-top: 1rem; }
+.admin-private-credentials {
+  margin-top: 0.8rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--bg-s2) 78%, transparent);
+}
+.admin-private-credentials > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.admin-private-credentials__form { display: flex; align-items: end; gap: 0.7rem; margin-top: 0.7rem; }
+.admin-private-credentials__form label { flex: 1; }
+.admin-private-credentials .table-wrap { margin-top: 0.75rem; max-height: 360px; overflow: auto; }
+.admin-private-credentials code { user-select: text; }
 .admin-account-mountain-filter {
   margin-top: 0.8rem;
   padding: 0.75rem;

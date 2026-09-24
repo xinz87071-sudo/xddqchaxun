@@ -14,6 +14,7 @@ import {
   fetchAdminCrossRegionOptions,
   fetchCollectionJob,
   fetchCrossAccounts,
+  fetchPrivateCrossCredentials,
   refreshLoginMaterialCrossAccount,
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
@@ -22,7 +23,7 @@ import {
   updateCrossAccountManualRatingScope,
 } from '../localData/client'
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
-import type { AdminCrossRegionOption, SafeCrossAccount } from '../localData/types'
+import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
 import { MountainRangeFilter } from './MountainRangeFilter'
 import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
@@ -100,6 +101,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [busyKey, setBusyKey] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [credentialPassword, setCredentialPassword] = useState('')
+  const [privateCredentials, setPrivateCredentials] = useState<PrivateCrossCredential[] | null>(null)
+  const [credentialError, setCredentialError] = useState<string | null>(null)
 
   const load = useCallback(async (nextQuery: string, nextStatus: AllianceStatusFilter) => {
     setLoading(true)
@@ -357,6 +361,22 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
+  async function revealPrivateCredentials(event: FormEvent) {
+    event.preventDefault()
+    if (!credentialPassword) return
+    setCredentialError(null)
+    setBusyKey('private-credentials')
+    try {
+      setPrivateCredentials(await fetchPrivateCrossCredentials(credentialPassword))
+      setCredentialPassword('')
+    } catch (reason) {
+      setPrivateCredentials(null)
+      setCredentialError(reason instanceof Error ? reason.message : '读取私密凭据失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
   async function removeAccount(account: SafeCrossAccount) {
     if (!window.confirm(`确定移除“${account.crossServerName || account.label}”的这个账号吗？`)) return
     setBusyKey(`account:${account.id}`)
@@ -594,6 +614,43 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               <option value="player-submitted">玩家提交</option>
             </select>
           </div>
+
+          <details className="admin-private-credentials">
+            <summary>查看玩家提交账号凭据（需要二级密码）</summary>
+            <form className="admin-private-credentials__form" onSubmit={revealPrivateCredentials}>
+              <label>
+                <span>二级密码</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={credentialPassword}
+                  onChange={(event) => setCredentialPassword(event.target.value)}
+                  placeholder="输入管理员专用二级密码"
+                />
+              </label>
+              <button type="submit" className="btn btn-ghost btn-sm" disabled={!credentialPassword || busyKey === 'private-credentials'}>
+                {busyKey === 'private-credentials' ? '验证中…' : '验证并查看'}
+              </button>
+            </form>
+            {credentialError ? <p className="error" role="alert">{credentialError}</p> : null}
+            {privateCredentials ? (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>账号</th><th>密码</th><th>跨服</th><th>提交账号</th></tr></thead>
+                  <tbody>
+                    {privateCredentials.filter((credential) => accounts.some((account) => account.id === credential.accountId && getPlayerSubmittedAt(account))).map((credential) => (
+                      <tr key={credential.accountId || `${credential.regionId}:${credential.account}`}>
+                        <td><code>{credential.account}</code></td>
+                        <td><code>{credential.password}</code></td>
+                        <td>{credential.crossServerName || `跨服 ${credential.regionId}`}</td>
+                        <td>玩家提交</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </details>
 
           <div className="admin-account-mountain-filter">
             <MountainRangeFilter

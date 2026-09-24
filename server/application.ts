@@ -4,7 +4,7 @@ import { parseRankingAttributeMode } from '../src/localData/rankingAttributes.ts
 import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
 import { buildRankingAllianceFilter } from './rankingAccess.ts'
 import { parseMemberSearchFilters, type MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -1459,6 +1459,19 @@ function privateAccountPayloadRow(row: Record<string, string>, runtimeAccount?: 
     tokenStatus: cleanText(runtimeAccount?.tokenStatus) || cleanText(row.token_status),
     lastVerifiedAt: cleanText(runtimeAccount?.lastVerifiedAt) || cleanText(row.last_verified_at),
     note: cleanText(row.note) || cleanText(runtimeAccount?.note),
+  }
+}
+
+function credentialViewPasswordMatches(password: string) {
+  const stored = cleanText(process.env.WENDINGTAI_CREDENTIAL_VIEW_PASSWORD_HASH)
+  const [algorithm, saltHex, hashHex] = stored.split('$')
+  if (algorithm !== 'scrypt' || !saltHex || !hashHex || !password) return false
+  try {
+    const expected = Buffer.from(hashHex, 'hex')
+    const actual = scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length)
+    return expected.length > 0 && expected.length === actual.length && timingSafeEqual(expected, actual)
+  } catch {
+    return false
   }
 }
 
@@ -4910,7 +4923,23 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
-          if (pathname === '/local-admin/cross-accounts/private' && req.method === 'GET') {
+          if (pathname === '/local-admin/cross-accounts/private' && req.method === 'POST') {
+            const input = await readRequestJson(req)
+            if (!cleanText(process.env.WENDINGTAI_CREDENTIAL_VIEW_PASSWORD_HASH)) {
+              return sendJson(res, 503, {
+                ok: false,
+                error: 'credential_view_not_configured',
+                message: '私密凭据查看功能尚未配置二级密码',
+              })
+            }
+            if (!credentialViewPasswordMatches(cleanText(input.secondaryPassword))) {
+              auditRequest(req, 'admin_private_credentials_viewed', false, { reason: 'invalid_secondary_password' }, authUser)
+              return sendJson(res, 403, {
+                ok: false,
+                error: 'invalid_secondary_password',
+                message: '二级密码错误',
+              })
+            }
             const [privateRows, runtimeAccounts] = await Promise.all([
               readPrivateAccountRows(),
               loadStoredAccounts(),
