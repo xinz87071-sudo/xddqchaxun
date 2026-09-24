@@ -46,6 +46,9 @@ const DEFAULT_ZONE = 1
 const DEFAULT_HALF: JiuyouHalf = 'upper'
 const DEFAULT_GROUP = '神威A'
 const SIDEBAR_STORAGE_KEY = 'wendingtai:jiuyou-sidebar-collapsed-v1'
+// The discussion implementation and its data routes remain available, but the
+// player-facing panel is temporarily hidden until the feature is needed again.
+const JIUYOU_DISCUSSION_ENABLED = false
 type JiuyouPageView = 'weekly' | 'monthly'
 type JiuyouResultView = 'seed' | 'settled'
 type JiuyouDiscussionFeedView = 'all' | 'hot' | 'mine'
@@ -1544,7 +1547,7 @@ export function JiuyouPage() {
                   alliances={selectedGroup.alliances}
                 />
               )}
-              {discussionScope && <JiuyouDiscussionPanel scope={discussionScope} />}
+              {JIUYOU_DISCUSSION_ENABLED && discussionScope && <JiuyouDiscussionPanel scope={discussionScope} />}
               </>
             )}
           </div>

@@ -199,6 +199,8 @@ describe('JiuyouPage', () => {
   })
 
   it('renders a group-scoped forum discussion below the weekly roster', () => {
+    expect(source).toContain('const JIUYOU_DISCUSSION_ENABLED = false')
+    expect(source).toContain('JIUYOU_DISCUSSION_ENABLED && discussionScope')
     expect(source).toContain('JiuyouDiscussionPanel')
     expect(source).toContain('fetchJiuyouDiscussion')
     expect(source).toContain('createJiuyouDiscussionTopic')
