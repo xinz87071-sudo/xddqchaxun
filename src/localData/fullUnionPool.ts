@@ -30,7 +30,10 @@ function canonicalSourceRegionId(
   sourceRegionId: number,
   result: FullUnionPoolResult,
 ): number {
-  const serverId = asNumber(result.server_id) ?? serverIdFromUnionId(result.union_id)
+  // The API's server_id is six digits even for the newer eleven-digit union
+  // format. For routing, the union id's format-aware prefix is authoritative;
+  // use server_id only for non-standard ids where no prefix can be derived.
+  const serverId = serverIdFromUnionId(result.union_id) ?? asNumber(result.server_id)
   if (serverId == null) return sourceRegionId
 
   const submittedRegion = regions.find((region) => region.id === sourceRegionId)

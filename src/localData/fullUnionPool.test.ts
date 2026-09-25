@@ -141,6 +141,25 @@ describe('full union pool adapter', () => {
     expect(snapshots[0]?.regionId).toBe(100)
   })
 
+  it('uses the seven-digit prefix for eleven-digit ids when server_id is only six digits', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [
+        { id: 386, label: '早期范围', alliances: [{ union_id: '31050285333' }] },
+        { id: 426, label: '正确范围', alliances: [{ union_id: '31050285333' }] },
+      ],
+    }, { results: [{
+      status: 'success', union_id: '31050285333', server_id: 310502,
+      source_region_id: 426, total_power_raw: '1',
+    }] }, [
+      { id: 386, name: '早期范围', bid: 310481, eid: 310512 },
+      { id: 426, name: '正确范围', bid: 3105025, eid: 3105056 },
+    ])
+    expect(snapshots.find((snapshot) => snapshot.regionId === 426)?.output.topUnions)
+      .toEqual([expect.objectContaining({ unionId: '31050285333' })])
+    expect(snapshots.find((snapshot) => snapshot.regionId === 386)?.output.topUnions || [])
+      .toHaveLength(0)
+  })
+
   it('preserves the game-collected grade limits in the full union snapshot', () => {
     const snapshots = buildFullUnionSnapshots(index, {
       completedAt: '2026-08-17T22:30:00+08:00',
