@@ -68,21 +68,23 @@ export function findRegistrationServerForUnionId(
 }
 
 /**
- * Resolve a pasted game entity against maintained server ranges.
- * The entity prefix is authoritative when it maps to a known range; the
- * supplied region is only a compatibility fallback for legacy catalog rows.
+ * Resolve a game entity against the maintained catalog.
+ *
+ * A supplied region comes from the current cross-region catalog and is the
+ * authoritative current assignment. The union-id prefix is only a historical
+ * source-server hint; old data can contain prefixes from a previous or
+ * incorrectly inferred range.
  */
 export function resolveRegistrationTarget(
   regions: readonly RegistrationRegionRange[],
   unionId: unknown,
   knownRegion: RegistrationRegionRange | null = null,
 ): { serverId: number; region: RegistrationRegionRange } | null {
-  const inferred = findRegistrationServerForUnionId(regions, unionId)
-  if (inferred) return inferred
   const fallbackServerId = serverIdFromUnionId(String(unionId ?? ''))
-  return knownRegion && fallbackServerId != null
-    ? { serverId: fallbackServerId, region: knownRegion }
-    : null
+  if (knownRegion && fallbackServerId != null) {
+    return { serverId: fallbackServerId, region: knownRegion }
+  }
+  return findRegistrationServerForUnionId(regions, unionId)
 }
 
 export function shanghaiDateKey(value: Date): string {
