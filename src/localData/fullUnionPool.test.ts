@@ -128,6 +128,19 @@ describe('full union pool adapter', () => {
     ])
   })
 
+  it('does not collapse valid source rows into overlapping maintained ranges', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{ id: 100, label: '来源山1', alliances: [{ union_id: '3100010001' }] }],
+    }, { results: [{
+      status: 'success', union_id: '3100010001', source_region_id: 100,
+      server_id: 310001, total_power_raw: '1',
+    }] }, [
+      { id: 100, name: '来源山1', bid: 310001, eid: 310001 },
+      { id: 371, name: '蓬莱1-方丈12', bid: 310001, eid: 310032 },
+    ])
+    expect(snapshots[0]?.regionId).toBe(100)
+  })
+
   it('preserves the game-collected grade limits in the full union snapshot', () => {
     const snapshots = buildFullUnionSnapshots(index, {
       completedAt: '2026-08-17T22:30:00+08:00',
