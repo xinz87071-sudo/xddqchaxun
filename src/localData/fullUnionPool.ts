@@ -25,6 +25,32 @@ function serverIdFromUnionId(value: unknown): number | null {
   return asNumber(unionId.slice(0, prefixLength))
 }
 
+function canonicalSourceRegionId(
+  regions: readonly RegionRow[],
+  sourceRegionId: number,
+  result: FullUnionPoolResult,
+): number {
+  const serverId = asNumber(result.server_id) ?? serverIdFromUnionId(result.union_id)
+  if (serverId == null) return sourceRegionId
+
+  const matches = regions.filter((region) => {
+    const bounds = validGameServerBounds(region)
+    return bounds != null && serverId >= bounds.bid && serverId <= bounds.eid
+  })
+  if (!matches.length) return sourceRegionId
+
+  // Historical discovery rows can carry the region they were submitted under
+  // rather than the server's actual source region. Use the maintained server
+  // range as the canonical identity so a union cannot appear in a wrong
+  // cross-region page (for example 310168/310341 under region 425).
+  return matches.sort((left, right) => {
+    const leftBounds = validGameServerBounds(left)!
+    const rightBounds = validGameServerBounds(right)!
+    return (leftBounds.eid - leftBounds.bid) - (rightBounds.eid - rightBounds.bid)
+      || (left.sort_order ?? left.id) - (right.sort_order ?? right.id)
+  })[0].id
+}
+
 type GameServerBounds = { bid: number; eid: number }
 
 function serverBoundsFromReference(region: ReferenceUnionRegion): Partial<GameServerBounds> {
@@ -266,18 +292,26 @@ function mapResult(result: FullUnionPoolResult, rank: number): LocalCrossTopUnio
 export function buildFullUnionSnapshots(
   index: ReferenceUnionIndex,
   artifact: FullUnionPoolArtifact,
+  maintainedRegions: readonly RegionRow[] = [],
 ): LocalCrossSnapshot[] {
   const regions = buildFullUnionRegionRows(index)
+  const canonicalRegions = maintainedRegions.length ? maintainedRegions : regions
   const regionById = new Map(regions.map((region) => [region.id, region]))
   const rowsByRegion = new Map<number, FullUnionPoolResult[]>()
 
   for (const result of artifact.results || []) {
     if (result.status !== 'success') continue
-    const regionId = asNumber(result.source_region_id)
+    const sourceRegionId = asNumber(result.source_region_id)
     const unionId = asText(result.union_id)
-    if (regionId == null || !unionId) continue
+    if (sourceRegionId == null || !unionId) continue
+    const regionId = canonicalSourceRegionId(canonicalRegions, sourceRegionId, result)
     const rows = rowsByRegion.get(regionId) || []
-    rows.push(result)
+    const existingIndex = rows.findIndex((row) => asText(row.union_id) === unionId)
+    if (existingIndex < 0) {
+      rows.push(result)
+    } else if (unionResultTimestamp(result) >= unionResultTimestamp(rows[existingIndex])) {
+      rows[existingIndex] = result
+    }
     rowsByRegion.set(regionId, rows)
     if (!regionById.has(regionId)) {
       const label = asText(result.source_region_label) || `跨服#${regionId}`

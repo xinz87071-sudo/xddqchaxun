@@ -806,13 +806,15 @@ async function loadLocalSearch(
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
-  const [index, artifact] = await Promise.all([
+  const [index, artifact, maintainedRegions] = await Promise.all([
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
+    loadSourceRegions(),
   ])
   return buildFullUnionSnapshots(
     index,
     mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+    maintainedRegions,
   )
 }
 

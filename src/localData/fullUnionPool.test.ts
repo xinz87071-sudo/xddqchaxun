@@ -98,6 +98,36 @@ describe('full union pool adapter', () => {
     expect(snapshots[0].output.memberCount).toBe(32)
   })
 
+  it('moves historical rows to the maintained source range instead of their stale submitted region', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [
+        { id: 376, label: '狱法1-涿光12', alliances: [{ union_id: '3101688276' }] },
+        { id: 381, label: '招摇1-昆仑12', alliances: [{ union_id: '3103413455' }] },
+        { id: 425, label: '孟章13-南陆-龙翼4', alliances: [{ union_id: '31050122868' }] },
+      ],
+    }, {
+      results: [
+        // Both rows were historically stored under 425 by discovery, but the
+        // six-digit home-server prefix identifies their real source ranges.
+        { status: 'success', union_id: '3101688276', source_region_id: 425, total_power_raw: '100', queried_at: '2026-09-08T00:40:00Z' },
+        { status: 'success', union_id: '3101688276', source_region_id: 376, total_power_raw: '110', queried_at: '2026-09-08T13:27:00Z' },
+        { status: 'success', union_id: '3103413455', source_region_id: 425, total_power_raw: '90', queried_at: '2026-09-07T23:50:00Z' },
+      ],
+    }, [
+      { id: 376, name: '狱法1-涿光12', bid: 310161, eid: 310192 },
+      { id: 381, name: '招摇1-昆仑12', bid: 310321, eid: 310352 },
+      { id: 425, name: '孟章13-南陆-龙翼4', bid: 3104993, eid: 3105024 },
+    ])
+
+    expect(snapshots.map((snapshot) => [
+      snapshot.regionId,
+      snapshot.output.topUnions?.map((row) => row.unionId),
+    ])).toEqual([
+      [376, ['3101688276']],
+      [381, ['3103413455']],
+    ])
+  })
+
   it('preserves the game-collected grade limits in the full union snapshot', () => {
     const snapshots = buildFullUnionSnapshots(index, {
       completedAt: '2026-08-17T22:30:00+08:00',

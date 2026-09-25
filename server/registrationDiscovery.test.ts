@@ -51,7 +51,7 @@ describe('registration discovery', () => {
     })
   })
 
-  it('preserves the current catalog region when a legacy union prefix points elsewhere', () => {
+  it('prefers the server-derived region over a stale known region', () => {
     expect(resolveRegistrationTarget([
       { id: 376, name: '狱法1-涿光12', bid: 310161, eid: 310192 },
       { id: 425, name: '孟章13-南陆-龙翼4', bid: 3104993, eid: 3105024 },
@@ -62,20 +62,21 @@ describe('registration discovery', () => {
       eid: 3105024,
     })).toEqual({
       serverId: 310168,
-      region: { id: 425, name: '孟章13-南陆-龙翼4', bid: 3104993, eid: 3105024 },
+      region: { id: 376, name: '狱法1-涿光12', bid: 310161, eid: 310192 },
     })
   })
 
-  it('keeps the current catalog region for another confirmed legacy prefix', () => {
+  it('maps another legacy prefix to its maintained source range', () => {
     expect(resolveRegistrationTarget([
       { id: 376, name: '狱法1-涿光12', bid: 310161, eid: 310192 },
+      { id: 381, name: '招摇1-昆仑12', bid: 310321, eid: 310352 },
       { id: 425, name: '孟章13-南陆-龙翼4', bid: 3104993, eid: 3105024 },
     ], '3103413455', {
       id: 425,
       name: '孟章13-南陆-龙翼4',
       bid: 3104993,
       eid: 3105024,
-    })).toMatchObject({ serverId: 310341, region: { id: 425 } })
+    })).toMatchObject({ serverId: 310341, region: { id: 381 } })
   })
 
   it('refreshes the directory once per Shanghai calendar day', () => {
