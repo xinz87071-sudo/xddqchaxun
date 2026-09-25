@@ -21,7 +21,7 @@ const example = fs.readFileSync(
 
 describe('Jiuyou pool systemd deployment', () => {
   it('uses a low-frequency persistent wake-up and leaves the timer disabled until explicitly enabled', () => {
-    expect(timer).toContain('OnCalendar=*-*-* *:00:00 Asia/Shanghai')
+    expect(timer).toContain('OnCalendar=*-*-* *:*:00 Asia/Shanghai')
     expect(timer).toContain('Persistent=true')
     expect(timer).toContain('AccuracySec=1min')
     expect(timer).toContain('Unit=wendingtai-jiuyou-pool.service')

@@ -1,11 +1,11 @@
 [Unit]
-Description=Check the Wendingtai Jiuyou pool schedule hourly
+Description=Check the Wendingtai Jiuyou pool schedule every minute
 
 [Timer]
 # The coordinator gates the actual monthly discovery and per-date collection
-# using runtime/config/jiuyou_schedule.json.  An hourly wake-up avoids a
-# tight retry loop while still noticing a configured time without a daemon.
-OnCalendar=*-*-* *:00:00 Asia/Shanghai
+# using runtime/config/jiuyou_schedule.json.  A one-minute wake-up preserves
+# the administrator-selected HH:mm instead of delaying it to the next hour.
+OnCalendar=*-*-* *:*:00 Asia/Shanghai
 Persistent=true
 AccuracySec=1min
 Unit=wendingtai-jiuyou-pool.service

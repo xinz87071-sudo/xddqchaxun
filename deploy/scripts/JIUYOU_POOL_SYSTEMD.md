@@ -3,7 +3,7 @@
 这两个 unit 只负责**定时唤醒一次协调器**，不会把账号、密码、登录 JSON
 或代理提取链接写入 unit 或 Git：
 
-- `wendingtai-jiuyou-pool.timer`：每小时唤醒一次，`Persistent=true`；
+- `wendingtai-jiuyou-pool.timer`：每分钟唤醒一次，按配置精确到 `HH:mm`，`Persistent=true`；
 - `wendingtai-jiuyou-pool.service`：以 `wendingtai` 用户、生产 venv
   `/srv/wendingtai/venv/bin/python` 执行
   `runtime/scripts/jiuyou_pool.py tick --execute`，并显式指向权威
@@ -22,7 +22,7 @@
 缺少配置或 `enabled` 不是 `true` 时，service 直接退出成功，不读账号池，
 也不会发起登录。`tick` 的持久化标记负责避免重复动作：当月首次发现只记一次
 `discoveryAttempted`，每个计划日的采集只记一次 `collectionAttempts`。失败会写入
-运行记录，`--continue-on-error` 只让同一轮剩余账号继续，不会在下一次小时唤醒时
+运行记录，`--continue-on-error` 只让同一轮剩余账号继续，不会在下一次分钟唤醒时
 无条件重复登录。
 
 ## 安装（不启用）

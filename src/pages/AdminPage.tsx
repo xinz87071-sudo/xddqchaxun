@@ -8,6 +8,7 @@ import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
 import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
 import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
+import { AdminJiuyouSchedulePanel } from '../components/AdminJiuyouSchedulePanel'
 import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
 import { AdminUserPanel } from '../components/AdminUserPanel'
@@ -372,7 +373,10 @@ export function AdminPage() {
       )}
 
       {activeSection === 'admin-jiuyou' && (
-        <AdminJiuyouPanel />
+        <>
+          <AdminJiuyouSchedulePanel />
+          <AdminJiuyouPanel />
+        </>
       )}
       {activeSection === 'admin-release-notes' && (
         <AdminReleaseNotesPanel />

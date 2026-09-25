@@ -10,6 +10,8 @@ import type {
   JiuyouCapture,
   JiuyouCaptureList,
   JiuyouCaptureJob,
+  JiuyouScheduleConfig,
+  JiuyouScheduleView,
   JiuyouDiscussionAdminEntry,
   JiuyouDiscussionPage,
   JiuyouDiscussionScope,
@@ -642,6 +644,17 @@ export async function fetchJiuyouAccounts() {
     rows: JiuyouAccountOption[]
     recentAccountIds: string[]
   }>('/local-admin/jiuyou/accounts')
+}
+
+export async function fetchJiuyouSchedule() {
+  return fetchJson<JiuyouScheduleView>('/local-admin/jiuyou/schedule')
+}
+
+export async function updateJiuyouSchedule(config: JiuyouScheduleConfig) {
+  return fetchJson<JiuyouScheduleView>('/local-admin/jiuyou/schedule', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  })
 }
 
 export async function importJiuyouLocalPackage(input: unknown) {

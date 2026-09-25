@@ -919,6 +919,30 @@ export interface JiuyouAccountOption {
   lastCaptureAt: string | null
 }
 
+export interface JiuyouScheduleConfig {
+  enabled: boolean
+  discoveryDay: number
+  discoveryTime: string
+  collectionWeekdays: number[]
+  collectionTime: string
+  disabledAccounts: string[]
+  primaryAccounts: Record<string, string>
+  refreshLogin: boolean
+}
+
+export interface JiuyouScheduleView {
+  config: JiuyouScheduleConfig
+  eventMonth: string
+  scopes: string[]
+  accounts: Array<{
+    accountId: string
+    scopeKey: string | null
+    status: string
+    disabled: boolean
+    primaryScopes: string[]
+  }>
+}
+
 /** Public Jiuyou data. It must not grow storage/protocol identifiers. */
 export interface JiuyouPublicAllianceRow {
   seedRank: number

@@ -92,7 +92,7 @@ if /usr/bin/pgrep -f "$collector_pattern" >/dev/null 2>&1; then
   exit 0
 fi
 
-# One hourly timer event can only cause one discovery attempt per month and
+# One timer event can only cause one discovery attempt per month and
 # one collection attempt per scheduled date: those markers are persisted by
 # jiuyou_pool.py.  The fixed inter-job delay is intentionally conservative;
 # failures are recorded and are not retried by this service on every tick.
