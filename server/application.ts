@@ -160,6 +160,7 @@ import {
 } from '../src/utils/realm.ts'
 import {
   buildFullUnionSnapshots,
+  mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
@@ -816,14 +817,18 @@ async function loadLocalSearch(
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
-  const [index, artifact, maintainedRegions] = await Promise.all([
+  const [index, artifact, discoveries, maintainedRegions] = await Promise.all([
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
+    readJson<{ unions?: Array<Record<string, unknown>> }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
     loadSourceRegions(),
   ])
   return buildFullUnionSnapshots(
     index,
-    mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+    mergeFullUnionPoolHistory(
+      mergeRegistrationDiscoveryResults(artifact, discoveries.unions || []),
+      queryLatestAlliancePowerRows(LOCAL_HISTORY_DB),
+    ),
     maintainedRegions,
   )
 }
@@ -833,8 +838,15 @@ async function loadOwnedCrossRegions() {
     loadCrossSnapshots(),
     loadCurrentRegionCatalog(),
   ])
+  const knownRegionIds = new Set(catalog.regions.map((region) => region.id))
+  const snapshotOnlyRegions = snapshots
+    .map((snapshot) => snapshot.region)
+    .filter((region): region is RegionRow => {
+      if (!region) return false
+      return !knownRegionIds.has(region.id)
+    })
   const regions = buildOwnedCrossRegions(
-    catalog.regions,
+    [...catalog.regions, ...snapshotOnlyRegions],
     snapshots.map((snapshot) => ({
       regionId: snapshot.regionId ?? 0,
       output: snapshot.output,

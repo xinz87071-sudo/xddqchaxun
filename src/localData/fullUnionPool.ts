@@ -217,6 +217,61 @@ function unionResultTimestamp(result: FullUnionPoolResult, fallback = ''): strin
   return asText(result.queried_at) || fallback
 }
 
+function isFallbackAllianceName(value: unknown, unionId: string): boolean {
+  const name = asText(value)
+  return !name || name === `妖盟 #${unionId}` || name === `妖盟 ${unionId}`
+}
+
+/**
+ * Promote successful one-off registration discoveries into the same result
+ * stream consumed by the cross-server page. Registration discovery is stored
+ * separately from the scheduled full-union artifact, so without this bridge a
+ * successfully discovered alliance is invisible to cross-server browsing.
+ */
+export function mergeRegistrationDiscoveryResults(
+  artifact: FullUnionPoolArtifact,
+  discoveries: readonly Record<string, unknown>[],
+): FullUnionPoolArtifact {
+  const resultByKey = new Map<string, FullUnionPoolResult>()
+  for (const result of artifact.results || []) {
+    const unionId = asText(result.union_id)
+    const regionId = asText(result.source_region_id)
+    if (result.status !== 'success' || !unionId || !regionId) continue
+    resultByKey.set(`${regionId}:${unionId}`, result)
+  }
+
+  for (const discovery of discoveries) {
+    const unionId = asText(discovery.union_id)
+    const regionId = asText(discovery.region_id)
+    if (!unionId || !regionId) continue
+    const capturedAt = asText(discovery.captured_at)
+    const result: FullUnionPoolResult = {
+      status: 'success',
+      union_id: unionId,
+      server_id: discovery.server_id == null ? serverIdFromUnionId(unionId) ?? undefined : discovery.server_id as number | string,
+      alliance_name: asText(discovery.alliance_name),
+      total_power: discovery.total_power as number | string | undefined,
+      total_power_raw: asText(discovery.total_power) || undefined,
+      member_count: asNumber(discovery.member_count) ?? undefined,
+      source_region_id: regionId,
+      source_region_label: asText(discovery.region_label),
+      queried_at: capturedAt,
+      stale: true,
+    }
+    const key = `${regionId}:${unionId}`
+    const previous = resultByKey.get(key)
+    if (previous && isFallbackAllianceName(result.alliance_name, unionId)
+      && !isFallbackAllianceName(previous.alliance_name, unionId)) {
+      result.alliance_name = previous.alliance_name
+    }
+    if (!previous || unionResultTimestamp(result) >= unionResultTimestamp(previous)) {
+      resultByKey.set(key, result)
+    }
+  }
+
+  return { ...artifact, results: [...resultByKey.values()] }
+}
+
 /**
  * Keep the current collection result when present and fill missing alliances
  * from their latest persisted history row so display does not lose old data
@@ -239,7 +294,14 @@ export function mergeFullUnionPoolHistory(
     const previous = resultByKey.get(key)
     const currentTimestamp = unionResultTimestamp(result, currentFallback)
     const previousTimestamp = previous ? unionResultTimestamp(previous) : ''
-    if (!previous || currentTimestamp >= previousTimestamp) resultByKey.set(key, result)
+    if (!previous || currentTimestamp >= previousTimestamp) {
+      if (previous && isFallbackAllianceName(result.alliance_name, asText(result.union_id))
+        && !isFallbackAllianceName(previous.alliance_name, asText(previous.union_id))) {
+        resultByKey.set(key, { ...result, alliance_name: previous.alliance_name })
+      } else {
+        resultByKey.set(key, result)
+      }
+    }
   }
 
   return {

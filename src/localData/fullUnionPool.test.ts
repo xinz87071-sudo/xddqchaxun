@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildFullUnionRegionRows,
   buildFullUnionSnapshots,
+  mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from './fullUnionPool'
@@ -78,6 +79,51 @@ describe('full union pool adapter', () => {
       union_name: '历史妖盟',
       queried_at: '2026-09-08T10:00:00+08:00',
     })
+  })
+
+  it('promotes a successful registration discovery into the cross-server result set', () => {
+    const merged = mergeRegistrationDiscoveryResults({
+      completedAt: '2026-09-25T10:00:00+08:00',
+      results: [],
+    }, [{
+      union_id: '31201379940',
+      region_id: 900,
+      server_id: 3120137,
+      alliance_name: '真实妖盟名',
+      total_power: '617569643806',
+      member_count: 53,
+      captured_at: '2026-09-26T21:38:55+08:00',
+    }])
+
+    expect(merged.results).toEqual([
+      expect.objectContaining({
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: '900',
+        alliance_name: '真实妖盟名',
+        total_power_raw: '617569643806',
+        member_count: 53,
+      }),
+    ])
+  })
+
+  it('does not let a discovery fallback name overwrite a known real name', () => {
+    const merged = mergeRegistrationDiscoveryResults({
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 900,
+        alliance_name: '真实妖盟名',
+        queried_at: '2026-09-25T10:00:00+08:00',
+      }],
+    }, [{
+      union_id: '31201379940',
+      region_id: 900,
+      alliance_name: '妖盟 #31201379940',
+      captured_at: '2026-09-26T21:38:55+08:00',
+    }])
+
+    expect(merged.results?.[0]?.alliance_name).toBe('真实妖盟名')
   })
 
   it('groups successful live results and ranks them by current power', () => {
