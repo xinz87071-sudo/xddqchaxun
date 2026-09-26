@@ -248,6 +248,29 @@ describe('full union pool adapter', () => {
     expect(regions[1].id).toBe(372)
   })
 
+  it('keeps valid stored-only source regions instead of dropping them', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{ id: 371, label: '蓬莱山1-方丈山12', size: 32, bandLabel: '32合区' }],
+    }, [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      display_name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
+      sort_order: 630,
+    }])
+
+    expect(regions).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 900,
+        size: 32,
+        band_label: '32合区',
+        bid: 3120129,
+        eid: 3120160,
+      }),
+    ]))
+  })
+
   it('falls back to a richer stored mountain chain when the reference catalog is incomplete', () => {
     const regions = mergeFullUnionRegions({
       regions: [{

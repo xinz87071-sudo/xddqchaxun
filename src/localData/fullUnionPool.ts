@@ -337,7 +337,17 @@ export function mergeFullUnionRegions(
       ...normalizeRegionPresentation(mergedRegion, bounds, Boolean(storedBounds)),
     }
   })
-  const rows = referenceRegions.length ? merged : [...storedById.values()]
+  const storedOnly = [...storedById.values()].map((stored) => {
+    const bounds = validGameServerBounds(stored)
+    const presentation = normalizeRegionPresentation(stored, bounds, true)
+    return {
+      ...stored,
+      ...presentation,
+      bid: bounds?.bid ?? stored.bid,
+      eid: bounds?.eid ?? stored.eid,
+    }
+  })
+  const rows = referenceRegions.length ? [...merged, ...storedOnly] : storedOnly
   return rows.sort(
     (left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id),
   )
