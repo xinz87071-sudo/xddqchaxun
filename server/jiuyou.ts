@@ -506,7 +506,10 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const detectedHalf = primaryLocation?.half ?? persistedDetectedHalf ?? half
   const resultWeekIndex = finiteInteger(value.resultWeekIndex) ?? 0
   if (half === 'final') {
-    groups = groups.map(inferFinalGroupSettlement)
+    groups = groups.map((group) => inferFinalGroupSettlement(
+      group,
+      isJiuyouFinalSettlementReady(eventMonth, createdAt),
+    ))
   } else {
     // Ordinary-week placement is derived data. Discard persisted values first
     // so a historical build that copied the tier-wide overallRank into
@@ -894,6 +897,9 @@ function autoSettleImportedCapture(
   blockedGroupKeys = new Set<string>(),
 ): { settledGroupCount: number; scoreUpdateCount: number } {
   const isFinal = incoming.half === 'final'
+  if (isFinal && !isJiuyouFinalSettlementReady(incoming.eventMonth, incoming.createdAt)) {
+    return { settledGroupCount: 0, scoreUpdateCount: 0 }
+  }
   if (!isFinal && (!incoming.hasSettledScores || incoming.resultWeekIndex < 1)) {
     return { settledGroupCount: 0, scoreUpdateCount: 0 }
   }
@@ -1137,7 +1143,17 @@ function inferFirstWeekGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCa
  * authoritative, including for captures imported before final settlement was
  * handled separately from normal weekly score deltas.
  */
-function inferFinalGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCapture {
+function inferFinalGroupSettlement(group: JiuyouGroupCapture, ready: boolean): JiuyouGroupCapture {
+  if (!ready) {
+    return {
+      ...group,
+      alliances: group.alliances.map((alliance) => ({
+        ...alliance,
+        finalRank: null,
+        weeklyPoints: null,
+      })),
+    }
+  }
   const ranks = new Set<number>()
   const unionIds = new Set<string>()
   const valid = group.alliances.length === 12 && group.alliances.every((alliance) => {
@@ -1243,6 +1259,14 @@ function isJiuyouFinalSchedule(eventMonth: string, createdAt: string): boolean {
     if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() === 6) saturdayCount += 1
   }
   return saturdayCount === 4
+}
+
+/** Final ranks are not authoritative until the Sunday 21:00 match cutoff. */
+function isJiuyouFinalSettlementReady(eventMonth: string, createdAt: string): boolean {
+  if (!isJiuyouFinalSchedule(eventMonth, createdAt)) return false
+  const parsed = new Date(createdAt)
+  const chinaTime = new Date(parsed.getTime() + 8 * 60 * 60 * 1000)
+  return chinaTime.getUTCHours() >= 21
 }
 
 function jiuyouHalfSortOrder(value: JiuyouHalf): number {

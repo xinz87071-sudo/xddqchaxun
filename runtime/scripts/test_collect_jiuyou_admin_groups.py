@@ -1676,8 +1676,10 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             path = pathlib.Path(tmp) / 'captures.json'
             target = self._capture(week=4, result_week=0, scores=[0] * 12, status='confirmed')
             target['half'] = 'final'
+            target['createdAt'] = '2026-08-23T13:00:00Z'
             incoming = self._capture(week=4, result_week=0, scores=[0] * 12)
             incoming['half'] = 'final'
+            incoming['createdAt'] = '2026-08-23T13:00:00Z'
             incoming['hasSettledScores'] = False
             for index, row in enumerate(incoming['groups'][0]['alliances'], 1):
                 row['overallRank'] = index
@@ -1696,6 +1698,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             path = pathlib.Path(tmp) / 'captures.json'
             incoming = self._capture(week=4, result_week=0, scores=[0] * 12)
             incoming['half'] = 'final'
+            incoming['createdAt'] = '2026-08-23T13:00:00Z'
             incoming['hasSettledScores'] = False
             for index, row in enumerate(incoming['groups'][0]['alliances'], 1):
                 row['overallRank'] = index
