@@ -646,8 +646,10 @@ export async function fetchJiuyouAccounts() {
   }>('/local-admin/jiuyou/accounts')
 }
 
-export async function fetchJiuyouSchedule() {
-  return fetchJson<JiuyouScheduleView>('/local-admin/jiuyou/schedule')
+export async function fetchJiuyouSchedule(query?: string) {
+  const normalized = query?.trim() || ''
+  const suffix = normalized ? `?accountQuery=${encodeURIComponent(normalized)}` : ''
+  return fetchJson<JiuyouScheduleView>(`/local-admin/jiuyou/schedule${suffix}`)
 }
 
 export async function updateJiuyouSchedule(config: JiuyouScheduleConfig) {

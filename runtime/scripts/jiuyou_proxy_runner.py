@@ -129,9 +129,11 @@ async def discover(args: argparse.Namespace) -> dict:
         targets = collector.group_targets(info)
         if not targets:
             raise RuntimeError('No active Jiuyou groups')
-        if any(kind in (3, 4) for kind, _ in targets):
-            raise RuntimeError('Final brackets cannot identify monthly upper/lower coverage')
-        locations = [collector.classify_group_id(group) for _, group in targets]
+        locations = [
+            ({'zone': collector.classify_group_id(group)['zone'],
+              'half': 'final' if kind in (3, 4) else collector.classify_group_id(group)['half']})
+            for kind, group in targets
+        ]
         scopes = {(location['zone'], location['half']) for location in locations}
         if len(scopes) != 1:
             raise RuntimeError('Ambiguous Jiuyou zone/half; no assignment saved')
@@ -155,7 +157,7 @@ def main(argv=None) -> int:
     parser.add_argument('--output', type=pathlib.Path, required=True)
     parser.add_argument('--expected-month')
     parser.add_argument('--expected-zone', type=int)
-    parser.add_argument('--expected-half', choices=['upper', 'lower'])
+    parser.add_argument('--expected-half', choices=['upper', 'lower', 'final'])
     parser.add_argument('--private-csv', type=pathlib.Path)
     cli = parser.parse_args(argv)
     stage = 'configuration'

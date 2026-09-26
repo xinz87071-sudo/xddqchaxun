@@ -951,7 +951,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
   const half = rawCapture.half
   const detectedZone = assertImportInteger(rawCapture.detectedZone, '识别战区', 1, 99)
   const detectedHalf = rawCapture.detectedHalf
-  if (!isJiuyouSplitHalf(half) || !isJiuyouSplitHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
+  if (!isJiuyouHalf(half) || !isJiuyouSplitHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
     throw new Error('采集数据格式无效')
   }
   const primaryGameType = assertImportInteger(rawCapture.primaryGameType, '分组类型', 1, 4)
@@ -999,8 +999,10 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     return { gameType, groupId, groupLabel: '', tier: classification.tier, alliances }
   })
   const primaryLocation = classifyJiuyouGroupId(primaryGroupId)
-  if (!primaryLocation || primaryLocation.zone !== zone || primaryLocation.half !== half
-    || zone !== detectedZone || half !== detectedHalf || !seenGroups.has(`${primaryGameType}:${primaryGroupId}`)) {
+  const expectedPrimaryHalf = half === 'final' ? detectedHalf : half
+  if (!primaryLocation || primaryLocation.zone !== zone || primaryLocation.half !== expectedPrimaryHalf
+    || zone !== detectedZone || (half !== 'final' && half !== detectedHalf)
+    || !seenGroups.has(`${primaryGameType}:${primaryGroupId}`)) {
     throw new Error('战区或主分组与导入数据不一致')
   }
   const labels = buildJiuyouGroupLabels(groups)

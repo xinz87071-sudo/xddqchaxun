@@ -186,6 +186,8 @@ import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionO
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
 import {
   DEFAULT_JIUYOU_SCHEDULE,
+  listManualJiuyouScopeKeys,
+  matchesJiuyouAccountQuery,
   normalizeJiuyouSchedule,
   validateJiuyouSchedule,
   type JiuyouScheduleConfig,
@@ -1476,8 +1478,20 @@ async function readJiuyouSchedule(): Promise<JiuyouScheduleConfig> {
   return normalizeJiuyouSchedule(await readJson(LOCAL_JIUYOU_SCHEDULE_FILE, DEFAULT_JIUYOU_SCHEDULE))
 }
 
-async function jiuyouScheduleView() {
-  const [config, rows] = await Promise.all([readJiuyouSchedule(), readPrivateAccountRows()])
+async function jiuyouScheduleView(accountQuery = '') {
+  const [config, privateRows, runtimeAccounts, mountainContext] = await Promise.all([
+    readJiuyouSchedule(),
+    readPrivateAccountRows(),
+    loadStoredAccounts(),
+    loadManualRatingProjectionContext(),
+  ])
+  const { regions, mountains } = mountainContext
+  const accountOptions = buildJiuyouAccountOptions(
+    privateRows,
+    runtimeAccounts,
+    regions,
+    [],
+  )
   const period = currentJiuyouPeriod()
   const state = await readJson<Record<string, unknown>>(
     path.join(LOCAL_JIUYOU_POOL_STATE_ROOT, `${period.eventMonth}.json`),
@@ -1486,25 +1500,53 @@ async function jiuyouScheduleView() {
   const accountState = state.accounts && typeof state.accounts === 'object'
     ? state.accounts as Record<string, Record<string, unknown>>
     : {}
-  const accountIds = new Set(rows.map((row) => String(row.account_id || '').trim()).filter(Boolean))
+  const regionById = new Map(regions.map((region) => [Number(region.id), region]))
+  const accountRowsById = new Map(privateRows.map((row) => [String(row.account_id || '').trim(), row]))
+  const runtimeById = new Map(runtimeAccounts.map((account) => [account.id, account]))
+  const resolveHomeMountain = createAccountHomeMountainResolver(regions as unknown as SourceRegion[], mountains)
+  const query = accountQuery.trim()
+  const matchingAccountIds = new Set(privateRows
+    .filter((row) => {
+      const accountId = String(row.account_id || '').trim()
+      const region = regionById.get(Number(row.region_id))
+      const home = resolveHomeMountain(runtimeById.get(accountId) || { serverId: null })
+      return matchesJiuyouAccountQuery({
+        accountId,
+        account: row.account,
+        mountainName: home?.name || region?.name || region?.display_name,
+        crossServerName: row.cross_server_name || region?.name || region?.display_name,
+        serverRange: row.server_range,
+      }, query)
+    })
+    .map((row) => String(row.account_id || '').trim())
+    .filter(Boolean))
   const scopes = new Set<string>()
   for (const saved of Object.values(accountState)) {
-    if (saved?.status === 'success' && (saved.half === 'upper' || saved.half === 'lower') && Number.isInteger(saved.zone)) {
+    if (saved?.status === 'success' && (saved.half === 'upper' || saved.half === 'lower' || saved.half === 'final') && Number.isInteger(saved.zone)) {
       scopes.add(`${saved.zone}:${saved.half}`)
     }
   }
-  const accounts = [...accountIds].sort().map((accountId) => {
+  const visibleAccountOptions = accountOptions.filter((option) => !query || matchingAccountIds.has(option.accountId))
+  const accounts = visibleAccountOptions.map((option) => {
+    const accountId = option.accountId
+    const privateRow = accountRowsById.get(accountId)
     const saved = accountState[accountId] || {}
+    const region = regionById.get(Number(privateRow?.region_id))
+    const home = resolveHomeMountain(runtimeById.get(accountId) || { serverId: null })
+    const mountainName = cleanText(home?.name || region?.name || region?.display_name) || null
     return {
-      accountId,
-      scopeKey: saved.status === 'success' && (saved.half === 'upper' || saved.half === 'lower') && Number.isInteger(saved.zone)
+      ...option,
+      mountainName,
+      mountainSid: home?.sid || null,
+      scopeKey: saved.status === 'success' && (saved.half === 'upper' || saved.half === 'lower' || saved.half === 'final') && Number.isInteger(saved.zone)
         ? `${saved.zone}:${saved.half}` : null,
-      status: String(saved.status || 'unverified'),
+      status: String(saved.status || option.status || 'unverified'),
       disabled: config.disabledAccounts.includes(accountId),
       primaryScopes: Object.entries(config.primaryAccounts).filter(([, selected]) => selected === accountId).map(([scope]) => scope),
     }
   })
-  return { config, eventMonth: period.eventMonth, scopes: [...scopes].sort(), accounts }
+  const scopeKeys = config.scheduleMode === 'manual' ? listManualJiuyouScopeKeys() : [...scopes].sort()
+  return { config, eventMonth: period.eventMonth, scopes: scopeKeys, accounts }
 }
 
 function credentialViewPasswordMatches(password: string) {
@@ -4425,13 +4467,22 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/schedule') {
-            return sendJson(res, 200, { ok: true, ...(await jiuyouScheduleView()) })
+            return sendJson(res, 200, { ok: true, ...(await jiuyouScheduleView(url.searchParams.get('accountQuery') || '')) })
           }
 
           if (req.method === 'PUT' && pathname === '/local-admin/jiuyou/schedule') {
+            let input: JiuyouScheduleConfig
             try {
-              const input = normalizeJiuyouSchedule(await readRequestJson(req))
-              const rows = await readPrivateAccountRows()
+              input = normalizeJiuyouSchedule(await readRequestJson(req))
+            } catch {
+              auditRequest(req, 'admin_jiuyou_schedule_updated', false, { reason: 'invalid_config' }, authUser)
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_schedule', message: '九幽计划配置无效' })
+            }
+
+            let rows: Record<string, string>[]
+            let scopes: Set<string>
+            try {
+              rows = await readPrivateAccountRows()
               const period = currentJiuyouPeriod()
               const state = await readJson<Record<string, unknown>>(
                 path.join(LOCAL_JIUYOU_POOL_STATE_ROOT, `${period.eventMonth}.json`),
@@ -4439,23 +4490,35 @@ function localDataMiddleware(): HttpMiddleware {
               )
               const accountState = state.accounts && typeof state.accounts === 'object'
                 ? state.accounts as Record<string, Record<string, unknown>> : {}
-              const scopes = new Set(Object.values(accountState)
-                .filter((saved) => saved?.status === 'success' && (saved.half === 'upper' || saved.half === 'lower') && Number.isInteger(saved.zone))
+              scopes = new Set(Object.values(accountState)
+                .filter((saved) => saved?.status === 'success' && (saved.half === 'upper' || saved.half === 'lower' || saved.half === 'final') && Number.isInteger(saved.zone))
                 .map((saved) => `${saved.zone}:${saved.half}`))
+            } catch {
+              auditRequest(req, 'admin_jiuyou_schedule_updated', false, { reason: 'storage_unavailable' }, authUser)
+              return sendJson(res, 503, { ok: false, error: 'jiuyou_schedule_unavailable', message: '九幽计划存储暂不可用，请稍后重试' })
+            }
+
+            try {
               validateJiuyouSchedule(input, new Set(rows.map((row) => String(row.account_id || '').trim())), scopes)
-              await writeJsonAtomic(LOCAL_JIUYOU_SCHEDULE_FILE, input)
-              auditRequest(req, 'admin_jiuyou_schedule_updated', true, {
-                enabled: input.enabled,
-                discoveryTime: input.discoveryTime,
-                collectionTime: input.collectionTime,
-                primaryCount: Object.keys(input.primaryAccounts).length,
-              }, authUser)
-              return sendJson(res, 200, { ok: true, ...(await jiuyouScheduleView()) })
             } catch (error) {
               const message = error instanceof Error ? error.message : '九幽计划配置无效'
               auditRequest(req, 'admin_jiuyou_schedule_updated', false, { reason: 'invalid_config' }, authUser)
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_schedule', message })
             }
+
+            try {
+              await writeJsonAtomic(LOCAL_JIUYOU_SCHEDULE_FILE, input)
+            } catch {
+              auditRequest(req, 'admin_jiuyou_schedule_updated', false, { reason: 'write_failed' }, authUser)
+              return sendJson(res, 503, { ok: false, error: 'jiuyou_schedule_write_failed', message: '九幽计划保存失败，请稍后重试' })
+            }
+            auditRequest(req, 'admin_jiuyou_schedule_updated', true, {
+              enabled: input.enabled,
+              scheduleMode: input.scheduleMode,
+              collectionAt: input.collectionAt,
+              primaryCount: Object.keys(input.primaryAccounts).length,
+            }, authUser)
+            return sendJson(res, 200, { ok: true, ...(await jiuyouScheduleView()) })
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/discussions') {

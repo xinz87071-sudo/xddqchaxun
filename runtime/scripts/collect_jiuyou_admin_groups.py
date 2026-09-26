@@ -518,8 +518,10 @@ def build_capture(
         'reviewedAt': None,
         'status': 'pending_review',
         'zone': primary['zone'],
-        'half': primary['half'],
+        'half': 'final' if primary_game_type in (3, 4) else primary['half'],
         'detectedZone': primary['zone'],
+        # Final brackets are an activity scope, while detectedHalf remains
+        # the historical group-id half used by the import consistency checks.
         'detectedHalf': primary['half'],
         'primaryGameType': primary_game_type,
         'primaryGroupId': primary_group_id,
@@ -1573,9 +1575,9 @@ def local_export_filename(capture: dict[str, Any]) -> str:
     week_index = clean_int(capture.get('weekIndex'))
     zone = clean_int(capture.get('zone'))
     half = str(capture.get('half') or '').strip()
-    if not event_month or week_index < 1 or zone < 1 or half not in ('upper', 'lower'):
+    if not event_month or week_index < 1 or zone < 1 or half not in ('upper', 'lower', 'final'):
         raise LocalExportWriteError('本地采集包缺少可用的活动范围')
-    half_label = '上半区' if half == 'upper' else '下半区'
+    half_label = {'upper': '上半区', 'lower': '下半区', 'final': '决赛'}[half]
     return f'问鼎台-九幽分组-{event_month}-第{week_index}周-第{zone}战区{half_label}.json'
 
 
@@ -1694,10 +1696,12 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         expected = getattr(args, 'expected_jiuyou_scope', (None, None, None))
         if any(value is not None for value in expected):
             month, _ = event_schedule()
-            locations = [classify_group_id(group_id) for _, group_id in targets]
-            if any(game_type in (3, 4) for game_type, _ in targets) or any(
-                (month, location['zone'], location['half']) != expected for location in locations
-            ):
+            locations = [
+                {'zone': classify_group_id(group_id)['zone'],
+                 'half': 'final' if game_type in (3, 4) else classify_group_id(group_id)['half']}
+                for game_type, group_id in targets
+            ]
+            if any((month, location['zone'], location['half']) != expected for location in locations):
                 raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
 
         groups: list[dict[str, Any]] = []

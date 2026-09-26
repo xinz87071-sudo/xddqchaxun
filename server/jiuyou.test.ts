@@ -1462,6 +1462,29 @@ describe('jiuyou public projection', () => {
     })
   })
 
+  it('accepts an explicitly marked final package while retaining its detected split half', () => {
+    const finalImport = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 0,
+      createdAt: '2026-08-22T04:30:00Z',
+    })
+    finalImport.capture.half = 'final'
+    finalImport.capture.detectedHalf = 'lower'
+    finalImport.capture.primaryGameType = 4
+    finalImport.capture.primaryGroupId = 200001
+    finalImport.capture.groups[0].gameType = 4
+    finalImport.capture.groups[0].groupId = 200001
+    finalImport.capture.groups[0].tier = 'divine'
+
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      finalImport,
+      { id: 'local-import-explicit-final' },
+    )
+
+    expect(imported.capture).toMatchObject({ half: 'final', detectedHalf: 'lower', zone: 1 })
+  })
+
   it('keeps a manually classified final as one no-half public period', () => {
     const finalCapture = captureFixture()
     finalCapture.id = 'final-capture'

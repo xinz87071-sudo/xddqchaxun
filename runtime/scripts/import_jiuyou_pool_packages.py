@@ -211,7 +211,7 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
     half = _text(capture.get("half"), 1, 8)
     detected_zone = _integer(capture.get("detectedZone"), 1, 99)
     detected_half = _text(capture.get("detectedHalf"), 1, 8)
-    if half not in ("upper", "lower") or detected_half not in ("upper", "lower"):
+    if half not in ("upper", "lower", "final") or detected_half not in ("upper", "lower"):
         raise ImportBridgeError("invalid_scope")
     if (zone, half) != (detected_zone, detected_half):
         raise ImportBridgeError("scope_mismatch")

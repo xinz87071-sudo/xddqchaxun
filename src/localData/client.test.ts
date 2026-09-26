@@ -8,6 +8,7 @@ import {
   fetchAdminCrossRegionOptions,
   startRatingAccountCollection,
   fetchJiuyouAccounts,
+  fetchJiuyouSchedule,
   fetchJiuyouDiscussion,
   fetchJiuyouPredictions,
   createJiuyouDiscussionTopic,
@@ -1057,6 +1058,21 @@ describe('local data client', () => {
       { url: '/local-admin/jiuyou/accounts', method: undefined, body: undefined },
       { url: '/local-admin/jiuyou/captures', method: 'POST', body: { accountId: 'private-1' } },
     ])
+  })
+
+  it('passes schedule account searches to the server without exposing credentials', async () => {
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(typeof input === 'string' ? input : input.toString())
+      return new Response(JSON.stringify({ config: {}, eventMonth: '2026-09', scopes: [], accounts: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await fetchJiuyouSchedule('蓬莱山 13')
+
+    expect(requests).toEqual(['/local-admin/jiuyou/schedule?accountQuery=%E8%93%AC%E8%8E%B1%E5%B1%B1%2013'])
   })
 
   it('uses scoped member and administrator routes for Jiuyou forum discussions', async () => {

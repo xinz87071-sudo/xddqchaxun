@@ -19,6 +19,13 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(pool.eligible_accounts(rows)[0], [])
         self.assertEqual([a['accountId'] for a in pool.eligible_accounts(rows, True)[0]], ['error', 'expired'])
 
+    def test_missing_login_json_refreshes_when_credentials_exist(self):
+        rows = [dict(accountId='missing', tokenStatus='valid', hasCredentials=True, loginMaterialPath=None)]
+        usable, excluded = pool.eligible_accounts(rows)
+        self.assertEqual([a['accountId'] for a in usable], ['missing'])
+        self.assertTrue(usable[0]['needsRefresh'])
+        self.assertEqual(excluded['missingMaterial'], 0)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -246,6 +253,124 @@ class PoolTests(unittest.TestCase):
         state = pool.empty_state('2026-09')
         state['schedule'] = {'discoveryAttempted': 'done', 'collectionAttempts': ['2026-09-05']}
         self.assertEqual(pool.due_actions(config, state, datetime.fromisoformat('2026-09-05T14:00:00+00:00')), [])
+
+    def test_one_shot_collection_datetime_uses_full_slot_marker(self):
+        config = {'enabled': True, 'discoveryDay': 5, 'discoveryTime': '10:00',
+                  'collectionWeekdays': [6], 'collectionTime': '21:30',
+                  'collectionAt': '2026-09-26T21:30'}
+        state = pool.empty_state('2026-09')
+        state['schedule']['discoveryAttempted'] = 'done'
+        now = datetime.fromisoformat('2026-09-26T14:31:00+00:00')
+        self.assertEqual(pool.due_actions(config, state, now), ['collect'])
+        state['schedule']['collectionAttempts'] = ['2026-09-26T21:30']
+        self.assertEqual(pool.due_actions(config, state, now), [])
+
+    def test_manual_schedule_runs_selected_scope_without_discovery_history(self):
+        accounts = pool.load_accounts(self.csv)
+        state = pool.empty_state('2026-09')
+        selection = {'1:upper': 'a0', '1:lower': 'a1', '1:final': 'a2'}
+        jobs = pool.plan_manual_collection(accounts, selection, event_month=state['eventMonth'])
+        self.assertEqual([(job['scopeKey'], job['accountId']) for job in jobs], [
+            ('1:upper', 'a0'), ('1:lower', 'a1'), ('1:final', 'a2'),
+        ])
+        self.assertEqual([job['zone'] for job in jobs], [1, 1, 1])
+        self.assertTrue(all('backups' not in job for job in jobs))
+
+    def test_manual_schedule_does_not_replay_a_past_month_slot_after_state_reset(self):
+        config = {'enabled': True, 'scheduleMode': 'manual',
+                  'collectionAt': '2026-09-26T21:30', 'primaryAccounts': {'1:upper': 'a0'}}
+        september = pool.empty_state('2026-09')
+        now = datetime.fromisoformat('2026-09-26T14:31:00+00:00')
+        self.assertEqual(pool.due_actions(config, september, now), ['collect'])
+        september['schedule']['collectionAttempts'] = ['2026-09-26T21:30']
+        self.assertEqual(pool.due_actions(config, september, now), [])
+        october = pool.empty_state('2026-10')
+        october_now = datetime.fromisoformat('2026-10-01T00:00:00+00:00')
+        self.assertEqual(pool.due_actions(config, october, october_now), [])
+
+    def test_disabled_manual_schedule_does_not_require_legacy_fields_or_datetime(self):
+        config = {'enabled': False, 'scheduleMode': 'manual', 'primaryAccounts': {}}
+        self.assertEqual(pool.validate_config(config), config)
+
+    def test_enabled_manual_schedule_requires_datetime_and_selected_scope(self):
+        with self.assertRaisesRegex(ValueError, 'collection datetime'):
+            pool.validate_config({'enabled': True, 'scheduleMode': 'manual', 'primaryAccounts': {}})
+        with self.assertRaisesRegex(ValueError, 'selected scope'):
+            pool.validate_config({'enabled': True, 'scheduleMode': 'manual',
+                                  'collectionAt': '2026-09-26T21:30', 'primaryAccounts': {}})
+
+    def test_manual_missing_json_with_credentials_dispatches_account_id(self):
+        rows = list(csv.DictReader(self.csv.read_text(encoding='utf-8').splitlines()))
+        rows[0]['token_status'] = ''
+        rows[0]['login_material_path'] = ''
+        with self.csv.open('w', newline='', encoding='utf-8') as handle:
+            writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+        config_path = self.root / 'manual-config.json'
+        config_path.write_text(json.dumps({
+            'enabled': True, 'scheduleMode': 'manual',
+            'discoveryDay': 5, 'discoveryTime': '10:00',
+            'collectionWeekdays': [6], 'collectionTime': '21:30',
+            'collectionAt': datetime.now(pool.CHINA).strftime('%Y-%m-%dT%H:%M'),
+            'disabledAccounts': [], 'primaryAccounts': {'1:upper': 'a0'},
+            'refreshLogin': False,
+        }), encoding='utf-8')
+        state_dir = self.root / 'manual-missing-json-state'
+        interpreter = self.root / 'worker-python'
+        interpreter.write_text('', encoding='utf-8')
+        interpreter.chmod(0o755)
+        calls = []
+
+        def child(command, **kwargs):
+            calls.append(command)
+            self.assertIn('--account-id', command)
+            self.assertEqual(command[command.index('--account-id') + 1], 'a0')
+            self.assertNotIn('--login-json', command)
+            output = pathlib.Path(command[command.index('--output') + 1])
+            month = datetime.now(pool.CHINA).strftime('%Y-%m')
+            scope = {'eventMonth': month, 'zone': 1, 'half': 'upper', 'groupCount': 1}
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps({'format': 'wendingtai-jiuyou-import', 'capture': scope}), encoding='utf-8')
+            return type('Result', (), {'returncode': 0, 'stdout': json.dumps({'ok': True, 'scope': scope})})()
+
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter)}, clear=False):
+            with patch.object(pool.subprocess, 'run', side_effect=child):
+                self.assertEqual(pool.main(['tick', '--pool', str(self.csv), '--config', str(config_path),
+                                            '--state-dir', str(state_dir), '--execute', '--interval', '0']), 0)
+        self.assertEqual(len(calls), 1)
+
+    def test_manual_disabled_selected_account_is_explicit_failure(self):
+        accounts = pool.load_accounts(self.csv)
+        with self.assertRaisesRegex(ValueError, 'Selected primary account is disabled'):
+            pool.plan_manual_collection(accounts, {'1:upper': 'a0'}, {'a0'}, event_month='2026-09')
+
+    def test_manual_collect_rejects_selected_scope_mismatch(self):
+        config_path = self.root / 'manual-mismatch-config.json'
+        config_path.write_text(json.dumps({
+            'enabled': True, 'scheduleMode': 'manual',
+            'discoveryDay': 5, 'discoveryTime': '10:00',
+            'collectionWeekdays': [6], 'collectionTime': '21:30',
+            'collectionAt': datetime.now(pool.CHINA).strftime('%Y-%m-%dT%H:%M'),
+            'disabledAccounts': [], 'primaryAccounts': {'1:upper': 'a0'},
+            'refreshLogin': False,
+        }), encoding='utf-8')
+        state_dir = self.root / 'manual-mismatch-state'
+        interpreter = self.root / 'worker-python'
+        interpreter.write_text('', encoding='utf-8')
+        interpreter.chmod(0o755)
+
+        def child(command, **kwargs):
+            output = pathlib.Path(command[command.index('--output') + 1])
+            wrong = {'eventMonth': datetime.now(pool.CHINA).strftime('%Y-%m'), 'zone': 2, 'half': 'upper'}
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps({'format': 'wendingtai-jiuyou-import', 'capture': wrong}), encoding='utf-8')
+            return type('Result', (), {'returncode': 0, 'stdout': json.dumps({'ok': True, 'scope': wrong})})()
+
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter)}, clear=False):
+            with patch.object(pool.subprocess, 'run', side_effect=child):
+                self.assertEqual(pool.main(['tick', '--pool', str(self.csv), '--config', str(config_path),
+                                            '--state-dir', str(state_dir), '--execute', '--interval', '0']), 1)
 
     def test_primary_must_belong_to_scope(self):
         state = pool.empty_state('2026-09')

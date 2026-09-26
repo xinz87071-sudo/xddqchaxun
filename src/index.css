@@ -8024,6 +8024,180 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   min-height: 2.75rem;
 }
 
+.jiuyou-schedule-panel__header {
+  align-items: center;
+  gap: 1.25rem;
+  padding-bottom: 0.2rem;
+}
+
+.jiuyou-schedule-panel__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.jiuyou-schedule-status {
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.jiuyou-schedule-status.is-enabled {
+  color: var(--success, #167b62);
+  font-weight: 600;
+}
+
+.jiuyou-schedule-panel__actions .btn-secondary {
+  background: var(--bg-s2);
+  color: var(--fg-secondary);
+  border-color: var(--border-strong, var(--border));
+}
+
+.jiuyou-schedule-panel__actions .btn-secondary:hover:not(:disabled) {
+  color: var(--fg-primary);
+  border-color: var(--accent);
+}
+
+.jiuyou-schedule-panel__header h3,
+.jiuyou-schedule-panel__header p {
+  margin: 0;
+}
+
+.jiuyou-schedule-settings {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.4fr) minmax(18rem, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-schedule-settings label,
+.jiuyou-schedule-search,
+.jiuyou-schedule-row label {
+  display: grid;
+  min-width: 0;
+  gap: 0.35rem;
+  color: var(--fg-tertiary);
+  font-size: 0.82rem;
+}
+
+.jiuyou-schedule-settings > label:first-child {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+
+.jiuyou-schedule-settings > label:first-child input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.jiuyou-schedule-settings input[type='datetime-local'],
+.jiuyou-schedule-settings__datetime input,
+.jiuyou-schedule-search input,
+.jiuyou-schedule-row select {
+  width: 100%;
+  min-height: 2.75rem;
+}
+
+.jiuyou-schedule-settings small {
+  color: var(--fg-secondary);
+  font-size: 0.75rem;
+}
+
+.jiuyou-schedule-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin-top: 1.15rem;
+}
+
+.jiuyou-schedule-search {
+  flex: 1 1 20rem;
+}
+
+.jiuyou-schedule-toolbar > .hint {
+  align-self: center;
+  white-space: nowrap;
+}
+
+.jiuyou-schedule-toolbar .btn {
+  flex: 0 0 auto;
+}
+
+.jiuyou-schedule-rows {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 0.85rem;
+}
+
+.jiuyou-schedule-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 0.7fr) minmax(8rem, 0.8fr) minmax(14rem, 2fr) auto;
+  align-items: end;
+  gap: 0.75rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+.jiuyou-schedule-row__account select {
+  min-width: 0;
+}
+
+.jiuyou-schedule-row__remove {
+  min-height: 2.75rem;
+}
+
+.jiuyou-schedule-empty {
+  margin: 0;
+  padding: 1rem;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+}
+
+@media (max-width: 760px) {
+  .jiuyou-schedule-panel__header {
+    align-items: stretch;
+  }
+
+  .jiuyou-schedule-panel__actions {
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+
+  .jiuyou-schedule-settings {
+    grid-template-columns: 1fr;
+  }
+
+  .jiuyou-schedule-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .jiuyou-schedule-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .jiuyou-schedule-row__account,
+  .jiuyou-schedule-row__remove {
+    grid-column: 1 / -1;
+  }
+}
+
 .jiuyou-capture-form {
   display: grid;
   grid-template-columns: minmax(10rem, 0.75fr) minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -8485,6 +8659,9 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-capture-form { grid-template-columns: 1fr 1fr; }
   .jiuyou-classification-row { grid-template-columns: 1fr 1fr; }
   .jiuyou-admin-filters { grid-template-columns: 1fr 1fr; }
+  .jiuyou-schedule-row { grid-template-columns: 1fr 1fr; }
+  .jiuyou-schedule-row__account { grid-column: 1 / -1; }
+  .jiuyou-schedule-row__remove { justify-self: start; }
 }
 
 @media (max-width: 780px) {
@@ -8655,6 +8832,12 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-capture-form,
   .jiuyou-classification-row,
   .jiuyou-admin-filters { grid-template-columns: 1fr; }
+  .jiuyou-schedule-settings,
+  .jiuyou-schedule-row { grid-template-columns: 1fr; }
+  .jiuyou-schedule-row__account { grid-column: auto; }
+  .jiuyou-schedule-toolbar { align-items: stretch; flex-direction: column; }
+  .jiuyou-schedule-toolbar .btn { width: 100%; }
+  .jiuyou-schedule-toolbar > .hint { align-self: flex-start; }
   .jiuyou-group-toolbar,
   .jiuyou-match-export,
   .jiuyou-capture-record__header,

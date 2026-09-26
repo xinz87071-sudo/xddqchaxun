@@ -913,6 +913,7 @@ export interface JiuyouAccountOption {
   crossServerName: string
   regionId: number | null
   maskedAccount: string
+  mountainName?: string | null
   ready: boolean
   lastVerifiedAt: string | null
   captureCount: number
@@ -920,27 +921,38 @@ export interface JiuyouAccountOption {
 }
 
 export interface JiuyouScheduleConfig {
+  /** Manual plan is the current UI mode; omitted by older saved configs. */
+  scheduleMode?: 'manual' | 'legacy'
   enabled: boolean
   discoveryDay: number
   discoveryTime: string
   collectionWeekdays: number[]
   collectionTime: string
+  collectionAt: string
   disabledAccounts: string[]
   primaryAccounts: Record<string, string>
   refreshLogin: boolean
+}
+
+export interface JiuyouScheduleAccount {
+  accountId: string
+  label?: string
+  maskedAccount?: string
+  mountainName?: string | null
+  crossServerName?: string
+  regionId?: number | null
+  ready?: boolean
+  scopeKey: string | null
+  status: string
+  disabled: boolean
+  primaryScopes: string[]
 }
 
 export interface JiuyouScheduleView {
   config: JiuyouScheduleConfig
   eventMonth: string
   scopes: string[]
-  accounts: Array<{
-    accountId: string
-    scopeKey: string | null
-    status: string
-    disabled: boolean
-    primaryScopes: string[]
-  }>
+  accounts: JiuyouScheduleAccount[]
 }
 
 /** Public Jiuyou data. It must not grow storage/protocol identifiers. */
