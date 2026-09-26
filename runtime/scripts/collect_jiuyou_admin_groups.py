@@ -142,6 +142,25 @@ def completed_week_index(now: dt.datetime | None = None) -> int:
     return completed
 
 
+def final_settlement_ready(capture: dict[str, Any]) -> bool:
+    """Final rank snapshots become authoritative after Sunday 21:00 China time."""
+    created_at = str(capture.get('createdAt') or '').strip()
+    event_month = str(capture.get('eventMonth') or '').strip()
+    try:
+        captured_at = dt.datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    china = _as_china_time(captured_at)
+    if china.weekday() != 6 or f'{china.year:04d}-{china.month:02d}' != event_month:
+        return False
+    if len(month_competition_saturdays(china.year, china.month)) < 4:
+        return False
+    fourth_saturday = month_competition_saturdays(china.year, china.month)[3]
+    if china.date() <= fourth_saturday:
+        return False
+    return china.hour >= 21
+
+
 def atomic_write_json(path: pathlib.Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path: pathlib.Path | None = None
@@ -1137,6 +1156,8 @@ def _auto_settle(
     """Automatically settle every eligible weekly group from one rank snapshot."""
     is_final = incoming.get('half') == 'final'
     result_week = optional_int(incoming.get('resultWeekIndex')) or 0
+    if is_final and not final_settlement_ready(incoming):
+        return 0, 0
     if not is_final and (result_week <= 0 or incoming.get('hasSettledScores') is not True):
         return 0, 0
     incoming_groups_by_identity = {
