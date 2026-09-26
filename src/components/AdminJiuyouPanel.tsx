@@ -1081,7 +1081,7 @@ export function AdminJiuyouPanel() {
                           <td className="num">{selected.groupId}</td>
                           {selectedSettled && <td className="num">
                             {alliance.finalRank}
-                            {isFinalCapture && alliance.finalRank === 1 && <span className="jiuyou-final-champion">九幽冠军</span>}
+                            {isFinalCapture && selected.gameType === 4 && alliance.finalRank === 1 && <span className="jiuyou-final-champion">九幽冠军</span>}
                           </td>}
                           {selectedSettled && !isFinalCapture && (
                             <td className="num jiuyou-weekly-points">+{alliance.weeklyPoints}</td>
