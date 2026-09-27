@@ -233,7 +233,7 @@ def decode_player_base(buf: bytes) -> Dict[str, Any]:
         elif f.no in str_fields and f.wire == 2:
             out[str_fields[f.no]] = as_utf8(f.value)
         elif f.no == 6 and f.wire == 2:
-            out["unionData_raw_len"] = len(f.value)
+            out["unionData_raw"] = f.value
         elif f.no == 18 and f.wire == 2:
             out["artifactData_raw_len"] = len(f.value)
     return out
@@ -285,6 +285,20 @@ def union_name_from_members(members: list[Dict[str, Any]]) -> str:
         name = str(player_data.get("playerBelong") or "").strip()
         if name:
             return name
+        raw = player_data.get("unionData_raw")
+        if isinstance(raw, (bytes, bytearray)):
+            # The playerData unionData message uses the same base layout as
+            # union-list responses (field 4 is the display name). Keep a
+            # small recursive fallback for protocol variants that wrap it.
+            pending = [bytes(raw)]
+            while pending:
+                for field in read_fields(pending.pop()):
+                    if field.wire != 2:
+                        continue
+                    value = as_utf8(field.value).strip()
+                    if field.no == 4 and value:
+                        return value
+                    pending.append(field.value)
     return ""
 
 
