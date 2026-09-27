@@ -515,6 +515,9 @@ async def query_union_members(
     decoded = pool.base.decode_rsp_union_detail(payload)
     if pool.to_int(decoded.get("ret"), -1) != 0:
         return [], f"union detail ret={decoded.get('ret')}"
+    detail_name = pool.base.union_name_from_members(decoded.get("memberList") or [])
+    if detail_name and not str(source.get("alliance_name") or "").strip():
+        source = {**source, "alliance_name": detail_name}
     members = [
         member
         for raw in decoded.get("memberList") or []
