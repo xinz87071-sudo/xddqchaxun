@@ -273,6 +273,21 @@ def decode_rsp_union_detail(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def union_name_from_members(members: list[Dict[str, Any]]) -> str:
+    """Recover the alliance name exposed on a member's playerData.
+
+    The union-detail response does not repeat an alliance summary.  Its
+    playerData field does carry playerBelong, however, and registration
+    discovery must use that value instead of persisting an ID-only fallback.
+    """
+    for member in members:
+        player_data = member.get("playerData") or {}
+        name = str(player_data.get("playerBelong") or "").strip()
+        if name:
+            return name
+    return ""
+
+
 def load_login_material(path: pathlib.Path) -> Dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     results = data.get("results") or []

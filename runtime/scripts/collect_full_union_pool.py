@@ -699,6 +699,7 @@ async def query_union_detail_summary(
             "error": f"union detail ret={decoded.get('ret')}",
         }
     members = decoded.get("memberList") or []
+    alliance_name = base.union_name_from_members(members)
     fight_values = [
         base.fight_to_int((member.get("playerData") or {}).get("fightValue"))
         for member in members
@@ -723,7 +724,7 @@ async def query_union_detail_summary(
         "status": "success",
         "union_id": str(union_id),
         "server_id": server_id,
-        "alliance_name": source.get("alliance_name", ""),
+        "alliance_name": alliance_name or source.get("alliance_name", ""),
         "total_power": total_power,
         "total_power_raw": str(total_power),
         "total_power_text": base.fmt_fight(total_power),
@@ -732,7 +733,7 @@ async def query_union_detail_summary(
         "cross": "",
         "query_method": "union_detail_sum",
         "source_alliance_id": source.get("alliance_id", ""),
-        "source_alliance_name": source.get("alliance_name", ""),
+        "source_alliance_name": alliance_name or source.get("alliance_name", ""),
         "source_total_power": source.get("total_power", ""),
         "source_region_id": source.get("region_id", ""),
         "source_region_label": source.get("region_label", ""),
