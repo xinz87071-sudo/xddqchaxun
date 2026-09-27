@@ -128,7 +128,7 @@ function directEvidenceByRegion(
     const unionId = text(row.unionId)
     const serverId = finiteInteger(row.serverId)
     if (regionId == null || !unionId || serverId == null || !infoById.has(regionId)) continue
-    const key = unionId
+    const key = `${regionId}:${unionId}`
     const guildRows = rowsByGuild.get(key) || []
     guildRows.push({ ...row, regionId, unionId, serverId })
     rowsByGuild.set(key, guildRows)
@@ -136,9 +136,17 @@ function directEvidenceByRegion(
 
   const direct = new Map<number, RegionMergeEvidence>()
   for (const guildRows of rowsByGuild.values()) {
-    const unionId = guildRows[0].unionId
+    const { regionId, unionId } = guildRows[0]
+    const info = infoById.get(regionId)
     const homeServerId = unionHomeServerId(unionId)
-    if (homeServerId == null) continue
+    if (!info || homeServerId == null) continue
+    if (
+      info.trustedBounds
+      && (homeServerId < info.trustedBounds.bid || homeServerId > info.trustedBounds.eid)
+    ) {
+      diagnostics.guildsRejectedBySourceRange += 1
+      continue
+    }
 
     const expectedWidth = String(homeServerId).length
     const sameWidth = guildRows
@@ -159,24 +167,20 @@ function directEvidenceByRegion(
       observedAt: newestTimestamp(guildRows, observedAt),
     }
     if (candidate.minimumSize === 1) continue
-    // Apply one guild footprint to every source row where it appears. The
-    // old directory is only a topology hint; live server IDs decide the tier.
-    for (const regionId of new Set(guildRows.map((row) => row.regionId))) {
-      const current = direct.get(regionId)
-      if (
-        !current
-        || candidate.minimumSize > current.minimumSize
-        || (
-          candidate.minimumSize === current.minimumSize
-          && candidate.observedServerCount > current.observedServerCount
-        )
-        || (
-          candidate.minimumSize === current.minimumSize
-          && candidate.observedServerCount === current.observedServerCount
-          && candidate.observedAt > current.observedAt
-        )
-      ) direct.set(regionId, candidate)
-    }
+    const current = direct.get(regionId)
+    if (
+      !current
+      || candidate.minimumSize > current.minimumSize
+      || (
+        candidate.minimumSize === current.minimumSize
+        && candidate.observedServerCount > current.observedServerCount
+      )
+      || (
+        candidate.minimumSize === current.minimumSize
+        && candidate.observedServerCount === current.observedServerCount
+        && candidate.observedAt > current.observedAt
+      )
+    ) direct.set(regionId, candidate)
   }
   return direct
 }
@@ -207,8 +211,6 @@ function mergedEvidence(
     const candidate = direct.get(info.row.id) || null
     let selected: RegionMergeEvidence | null = null
     if (previous && candidate) {
-      // Merge evidence is monotonic: once a live observation proves a tier,
-      // a later partial collection cannot downgrade it.
       selected = candidate.minimumSize > previous.minimumSize ? candidate : previous
     } else {
       selected = previous || candidate
@@ -271,12 +273,6 @@ function foldCurrentRegions(
   while (index < infos.length) {
     const first = infos[index]
     const target = first.effectiveTier
-    if (target < first.declaredTier) {
-      // A live footprint corrects an obsolete directory tier.
-      definitions.push(makeDefinition([{ ...first, trustedBounds: null }], target))
-      index += 1
-      continue
-    }
     let total = first.declaredTier
     const selected = [first]
     let cursor = index + 1
@@ -339,11 +335,8 @@ export function inferCurrentRegionCatalog(
   let running: MergeTier = 1
   for (let index = infos.length - 1; index >= 0; index -= 1) {
     const info = infos[index]
-    const evidence = nextState.regions[String(info.row.id)]?.minimumSize ?? 1
-    // A measured merge tier wins. When no usable guild evidence exists, keep
-    // the source row's topology tier so rolling propagation still spans the
-    // known layout; a stale row with live evidence is corrected above.
-    const local = evidence > 1 ? evidence : info.declaredTier
+    const persisted = nextState.regions[String(info.row.id)]?.minimumSize ?? 1
+    const local = maxTier(info.declaredTier, persisted)
     running = maxTier(running, local)
     info.effectiveTier = running
     if (running > local) diagnostics.propagatedRaisedRegions += 1
