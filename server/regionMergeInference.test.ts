@@ -130,14 +130,37 @@ describe('region merge inference', () => {
     expect(result.diagnostics.remoteServerIdsExcluded).toBe(1)
   })
 
-  it('rejects an entire guild whose home server is outside a trustworthy source range', () => {
+  it('uses live guild evidence even when the stored source range is stale', () => {
     const result = infer(
       [sourceRegion(10, 1, 4, 310100, 310103)],
-      members(10, '3100010001', range(310001, 310017)),
+      members(10, '3100010001', range(310001, 310016)),
     )
 
-    expect(result.nextState.regions).toEqual({})
-    expect(result.diagnostics.guildsRejectedBySourceRange).toBe(1)
+    expect(result.nextState.regions['10']?.minimumSize).toBe(16)
+    expect(result.diagnostics.guildsRejectedBySourceRange).toBe(0)
+  })
+
+  it('counts one guild across multiple stale source rows before choosing its tier', () => {
+    const result = infer(
+      [sourceRegion(10, 1, 1), sourceRegion(11, 2, 1)],
+      [
+        ...members(10, '3100010001', range(310001, 310005)),
+        ...members(11, '3100010001', range(310005, 310010)),
+      ],
+    )
+
+    expect(result.nextState.regions['10']?.minimumSize).toBe(16)
+    expect(result.nextState.regions['11']?.minimumSize).toBe(16)
+  })
+
+  it('does not let a stale 32-server directory override nine live servers', () => {
+    const result = infer(
+      [sourceRegion(10, 1, 32, 310001, 310032)],
+      members(10, '3100010001', range(310001, 310009)),
+    )
+
+    expect(result.nextState.regions['10']?.minimumSize).toBe(16)
+    expect(result.regions).toMatchObject([{ id: 10, size: 16, bandLabel: '16合区' }])
   })
 
   it('does not combine separate guild member sets to cross a threshold', () => {

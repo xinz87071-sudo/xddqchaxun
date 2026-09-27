@@ -833,18 +833,36 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
   )
 }
 
+/**
+ * Keep snapshot rows that are not represented by the current display catalog.
+ *
+ * A current card may use its first source region as its own id while retaining
+ * the rest of the source ids in `sourceRegionIds`.  Treating only the card id
+ * as known would append those source rows again as legacy snapshot-only cards.
+ */
+export function snapshotOnlyRegionsForCatalog(
+  catalogRegions: CurrentRegionCatalog['regions'],
+  snapshots: readonly LocalCrossSnapshot[],
+): RegionRow[] {
+  const knownRegionIds = new Set(
+    catalogRegions.flatMap((region) => [region.id, ...region.sourceRegionIds]),
+  )
+  const seen = new Set<number>()
+  return snapshots
+    .map((snapshot) => snapshot.region)
+    .filter((region): region is RegionRow => {
+      if (!region || knownRegionIds.has(region.id) || seen.has(region.id)) return false
+      seen.add(region.id)
+      return true
+    })
+}
+
 async function loadOwnedCrossRegions() {
   const [snapshots, catalog] = await Promise.all([
     loadCrossSnapshots(),
     loadCurrentRegionCatalog(),
   ])
-  const knownRegionIds = new Set(catalog.regions.map((region) => region.id))
-  const snapshotOnlyRegions = snapshots
-    .map((snapshot) => snapshot.region)
-    .filter((region): region is RegionRow => {
-      if (!region) return false
-      return !knownRegionIds.has(region.id)
-    })
+  const snapshotOnlyRegions = snapshotOnlyRegionsForCatalog(catalog.regions, snapshots)
   const regions = buildOwnedCrossRegions(
     [...catalog.regions, ...snapshotOnlyRegions],
     snapshots.map((snapshot) => ({
