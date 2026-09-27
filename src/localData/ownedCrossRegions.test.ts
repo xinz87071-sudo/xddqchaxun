@@ -85,6 +85,29 @@ describe('owned cross-region distribution', () => {
     })
   })
 
+  it('keeps maintained cards visible when their explicit mountain bounds are absent', () => {
+    const current: CurrentRegionDefinition = {
+      id: 853,
+      sourceRegionIds: [853],
+      name: '仙聆9-真元20',
+      displayName: '仙聆9-真元20',
+      sortOrder: 500,
+      bid: 3118689,
+      eid: 3118720,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+
+    const rows = buildOwnedCrossRegions([current], [{
+      regionId: 853,
+      output: { topUnions: [{ unionId: '31187101899', union_name: '测试盟' }] },
+    }])
+
+    expect(rows[0]).toMatchObject({ id: 853, minSid: 1, maxSid: 2 })
+  })
+
   it('deduplicates a guild by newest query and keeps the winning source id', () => {
     const current: CurrentRegionDefinition = {
       id: 976,
