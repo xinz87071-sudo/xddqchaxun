@@ -122,9 +122,6 @@ function directEvidenceByRegion(
   diagnostics: RegionMergeDiagnostics,
 ): Map<number, RegionMergeEvidence> {
   const infoById = new Map(infos.map((info) => [info.row.id, info]))
-  // A guild can span multiple stored source-region rows. Group by guild only
-  // so the observed cross-server footprint is measured across the whole
-  // alliance rather than reset for every stale directory row.
   const rowsByGuild = new Map<string, RegionMemberEvidenceRow[]>()
   for (const row of rows) {
     const regionId = finiteInteger(row.regionId)
@@ -154,29 +151,30 @@ function directEvidenceByRegion(
     const window = bestServerWindowCount(homeServerId, sameWidth)
     diagnostics.remoteServerIdsExcluded += window.excluded
     diagnostics.guildEvidenceAccepted += 1
-    const minimumSize = mergeTierForObservedCount(window.count)
-    if (minimumSize === 1) continue
     const candidate: RegionMergeEvidence = {
-      minimumSize,
+      minimumSize: mergeTierForObservedCount(window.count),
       unionId,
       homeServerId,
       observedServerCount: window.count,
       observedAt: newestTimestamp(guildRows, observedAt),
     }
-    // Apply one guild-wide footprint to every source row where that guild
-    // was observed. This is the rule used by the live cross-region data:
-    // >=9 servers means at least a 16-server merge, independent of the
-    // stale directory's old source-region boundaries.
+    if (candidate.minimumSize === 1) continue
+    // Apply one guild footprint to every source row where it appears. The
+    // old directory is only a topology hint; live server IDs decide the tier.
     for (const regionId of new Set(guildRows.map((row) => row.regionId))) {
       const current = direct.get(regionId)
       if (
         !current
         || candidate.minimumSize > current.minimumSize
-        || (candidate.minimumSize === current.minimumSize
-          && candidate.observedServerCount > current.observedServerCount)
-        || (candidate.minimumSize === current.minimumSize
+        || (
+          candidate.minimumSize === current.minimumSize
+          && candidate.observedServerCount > current.observedServerCount
+        )
+        || (
+          candidate.minimumSize === current.minimumSize
           && candidate.observedServerCount === current.observedServerCount
-          && candidate.observedAt > current.observedAt)
+          && candidate.observedAt > current.observedAt
+        )
       ) direct.set(regionId, candidate)
     }
   }
@@ -209,6 +207,8 @@ function mergedEvidence(
     const candidate = direct.get(info.row.id) || null
     let selected: RegionMergeEvidence | null = null
     if (previous && candidate) {
+      // Merge evidence is monotonic: once a live observation proves a tier,
+      // a later partial collection cannot downgrade it.
       selected = candidate.minimumSize > previous.minimumSize ? candidate : previous
     } else {
       selected = previous || candidate
@@ -223,22 +223,16 @@ function mergedEvidence(
   }
 }
 
-function currentName(rows: SourceRegionInfo[]): string {
-  const segments = rows.flatMap(({ row }) => {
-    const label = text(row.display_name) || text(row.name) || `跨服#${row.id}`
-    return label.split('-').map((part) => part.trim()).filter(Boolean)
-  })
-  if (!segments.length) return `跨服#${rows[0].row.id}`
+function sourceEndpoint(region: RegionRow, side: 'first' | 'last'): string {
+  const label = text(region.display_name) || text(region.name) || `跨服#${region.id}`
+  const parts = label.split('-').map((part) => part.trim()).filter(Boolean)
+  return side === 'first' ? (parts[0] || label) : (parts.at(-1) || label)
+}
 
-  const mountainNames: string[] = []
-  for (const segment of segments) {
-    const mountainName = segment.replace(/\d+(?:服)?$/, '').trim() || segment
-    if (mountainNames.at(-1) !== mountainName) mountainNames.push(mountainName)
-  }
-  const first = segments[0]
-  const last = segments.at(-1)!
-  if (mountainNames.length === 1) return first === last ? first : `${first}-${last}`
-  return [first, ...mountainNames.slice(1, -1), last].join('-')
+function currentName(rows: SourceRegionInfo[]): string {
+  const first = sourceEndpoint(rows[0].row, 'first')
+  const last = sourceEndpoint(rows.at(-1)!.row, 'last')
+  return first === last ? first : `${first}-${last}`
 }
 
 function canJoin(previous: SourceRegionInfo, next: SourceRegionInfo): boolean {
@@ -278,9 +272,7 @@ function foldCurrentRegions(
     const first = infos[index]
     const target = first.effectiveTier
     if (target < first.declaredTier) {
-      // A complete live guild observation can correct a stale directory
-      // overstatement. Keep this source as one current card instead of
-      // folding by the directory's obsolete 32-server span.
+      // A live footprint corrects an obsolete directory tier.
       definitions.push(makeDefinition([{ ...first, trustedBounds: null }], target))
       index += 1
       continue
@@ -347,11 +339,11 @@ export function inferCurrentRegionCatalog(
   let running: MergeTier = 1
   for (let index = infos.length - 1; index >= 0; index -= 1) {
     const info = infos[index]
-    const evidence = nextState.regions[String(info.row.id)]?.minimumSize
-    // Live guild evidence is authoritative. The directory tier is only a
-    // fallback for source rows with no usable observation; it must not pin a
-    // stale 32-server directory row above a measured 16-server footprint.
-    const local = evidence ?? info.declaredTier
+    const evidence = nextState.regions[String(info.row.id)]?.minimumSize ?? 1
+    // A measured merge tier wins. When no usable guild evidence exists, keep
+    // the source row's topology tier so rolling propagation still spans the
+    // known layout; a stale row with live evidence is corrected above.
+    const local = evidence > 1 ? evidence : info.declaredTier
     running = maxTier(running, local)
     info.effectiveTier = running
     if (running > local) diagnostics.propagatedRaisedRegions += 1

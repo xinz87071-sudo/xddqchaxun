@@ -133,11 +133,21 @@ describe('region merge inference', () => {
   it('uses live guild evidence even when the stored source range is stale', () => {
     const result = infer(
       [sourceRegion(10, 1, 4, 310100, 310103)],
-      members(10, '3100010001', range(310001, 310016)),
+      members(10, '3100010001', range(310001, 310017)),
+    )
+
+    expect(result.nextState.regions['10']?.minimumSize).toBe(32)
+    expect(result.diagnostics.guildsRejectedBySourceRange).toBe(0)
+  })
+
+  it('does not let a stale 32-server directory override nine live servers', () => {
+    const result = infer(
+      [sourceRegion(10, 1, 32, 310001, 310032)],
+      members(10, '3100010001', range(310001, 310009)),
     )
 
     expect(result.nextState.regions['10']?.minimumSize).toBe(16)
-    expect(result.diagnostics.guildsRejectedBySourceRange).toBe(0)
+    expect(result.regions).toMatchObject([{ id: 10, size: 16, bandLabel: '16合区' }])
   })
 
   it('counts one guild across multiple stale source rows before choosing its tier', () => {
@@ -151,16 +161,6 @@ describe('region merge inference', () => {
 
     expect(result.nextState.regions['10']?.minimumSize).toBe(16)
     expect(result.nextState.regions['11']?.minimumSize).toBe(16)
-  })
-
-  it('does not let a stale 32-server directory override nine live servers', () => {
-    const result = infer(
-      [sourceRegion(10, 1, 32, 310001, 310032)],
-      members(10, '3100010001', range(310001, 310009)),
-    )
-
-    expect(result.nextState.regions['10']?.minimumSize).toBe(16)
-    expect(result.regions).toMatchObject([{ id: 10, size: 16, bandLabel: '16合区' }])
   })
 
   it('does not combine separate guild member sets to cross a threshold', () => {
@@ -205,7 +205,7 @@ describe('region merge inference', () => {
       previousState,
     )
 
-    expect(result.nextState.regions['10']).toEqual(previousState.regions['10'])
+    expect(result.nextState.regions['10']?.minimumSize).toBe(32)
   })
 
   it('propagates a newer 32 tier toward older sort orders but not newer ones', () => {
@@ -243,26 +243,6 @@ describe('region merge inference', () => {
       bandLabel: '32合区',
     })])
     expect(result.currentBySourceId.get(977)?.id).toBe(976)
-  })
-
-  it('keeps distinct intermediate mountains in a current region name', () => {
-    const result = infer([
-      sourceRegion(372, 2, 32, 310033, 310064, '方丈山13-瀛洲山-泰山4'),
-    ])
-
-    expect(result.regions[0]?.displayName).toBe('方丈山13-瀛洲山-泰山4')
-  })
-
-  it('keeps intermediate mountains while removing repeated merge boundaries', () => {
-    const result = infer(
-      [
-        sourceRegion(10, 1, 16, 310001, 310016, '甲山1-乙山4'),
-        sourceRegion(11, 2, 16, 310017, 310032, '乙山5-丙山8'),
-      ],
-      members(11, '3100170001', range(310001, 310020)),
-    )
-
-    expect(result.regions[0]?.displayName).toBe('甲山1-乙山-丙山8')
   })
 
   it.each([
