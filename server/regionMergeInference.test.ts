@@ -24,7 +24,7 @@ function range(first: number, last: number) {
 function sourceRegion(
   id: number,
   sortOrder: number,
-  size: number,
+  size?: number,
   bid?: number,
   eid?: number,
   name = '测试山1-测试山4',
@@ -34,8 +34,7 @@ function sourceRegion(
     name,
     display_name: name,
     sort_order: sortOrder,
-    size,
-    band_label: size <= 1 ? '不合区' : size + '合区',
+    ...(size == null ? {} : { size, band_label: size <= 1 ? '不合区' : size + '合区' }),
     bid,
     eid,
   }
@@ -220,6 +219,30 @@ describe('region merge inference', () => {
       bandLabel: '32合区',
     })])
     expect(result.currentBySourceId.get(977)?.id).toBe(976)
+  })
+
+  it('uses live alliance evidence instead of treating an unlabelled 32-server range as 32-tier', () => {
+    const rows = Array.from({ length: 16 }, (_, index) => {
+      const bid = 3110001 + index * 32
+      return sourceRegion(
+        700 + index,
+        index + 1,
+        undefined,
+        bid,
+        bid + 31,
+        `山${index + 1}服-山${index + 2}服`,
+      )
+    })
+    const result = infer(
+      rows,
+      members(715, '31104890001', range(3110480, 3110493)),
+    )
+
+    expect(result.regions[0]).toMatchObject({
+      sourceRegionIds: rows.map((row) => row.id),
+      size: 16,
+      bandLabel: '16合区',
+    })
   })
 
   it.each([

@@ -64,18 +64,19 @@ function declaredTier(region: RegionRow): MergeTier {
   if (label === '不合区') return 1
   const match = label.match(/^(4|8|16|32)合区$/)
   if (match) return Number(match[1]) as MergeTier
-  const bid = finiteInteger(region.bid)
-  const eid = finiteInteger(region.eid)
-  const span = bid != null && eid != null && eid >= bid ? eid - bid + 1 : null
-  return isMergeTier(span) ? span : 1
+  // A maintained source row's bid/eid is a server-number range, not evidence
+  // of the current cross-server tier. In particular, the directory contains
+  // 32-server ranges whose actual tier is 16/8/4 according to live alliance
+  // observations. Never promote an unlabelled row to 32 merely because its
+  // numeric range happens to contain 32 server IDs.
+  return 1
 }
 
-function trustedBounds(region: RegionRow, tier: MergeTier) {
+function trustedBounds(region: RegionRow) {
   const bid = finiteInteger(region.bid)
   const eid = finiteInteger(region.eid)
   if (bid == null || eid == null || bid < 100_000 || eid < bid || eid > 9_999_999) return null
-  if (String(bid).length !== String(eid).length) return null
-  if (eid - bid + 1 !== tier) return null
+  if (String(bid).length !== String(eid).length || eid - bid > 128) return null
   return { bid, eid }
 }
 
@@ -326,7 +327,7 @@ export function inferCurrentRegionCatalog(
       row,
       declaredTier: tier,
       effectiveTier: tier,
-      trustedBounds: trustedBounds(row, tier),
+      trustedBounds: trustedBounds(row),
     }
   })
   const direct = directEvidenceByRegion(infos, input.members, input.observedAt, diagnostics)
