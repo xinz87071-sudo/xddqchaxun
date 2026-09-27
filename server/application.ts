@@ -821,7 +821,10 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
     readJson<{ unions?: Array<Record<string, unknown>> }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
-    loadSourceRegions(),
+    // Snapshot routing must use the maintained server-range directory only.
+    // Reference rows can derive narrow pseudo-bounds from alliance home IDs;
+    // those are presentation data, not authoritative source-region bounds.
+    readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
   ])
   return buildFullUnionSnapshots(
     index,

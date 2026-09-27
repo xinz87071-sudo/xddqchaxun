@@ -38,7 +38,6 @@ function canonicalSourceRegionId(
 
   const submittedRegion = regions.find((region) => region.id === sourceRegionId)
   const submittedBounds = submittedRegion ? validGameServerBounds(submittedRegion) : null
-  if (!submittedRegion) return sourceRegionId
   // A current source row is authoritative when its maintained range already
   // contains the union's home server. Only repair rows whose stored source
   // region is demonstrably incompatible; otherwise broad/overlapping catalog

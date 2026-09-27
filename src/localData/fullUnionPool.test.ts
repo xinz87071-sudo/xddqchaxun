@@ -187,6 +187,29 @@ describe('full union pool adapter', () => {
     expect(snapshots[0]?.regionId).toBe(100)
   })
 
+  it('routes a reference-only row by the maintained server range', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{
+        id: 994,
+        label: '风萧山9-寒星山4',
+        size: 16,
+        bandLabel: '16合区',
+        alliances: [{ union_id: '31135791709' }],
+      }],
+    }, {
+      results: [{
+        status: 'success',
+        union_id: '31135791709',
+        source_region_id: 994,
+        total_power_raw: '1',
+      }],
+    }, [
+      { id: 693, name: '风萧山9-寒星山20', bid: 3113569, eid: 3113600, size: 32, band_label: '32合区' },
+    ])
+
+    expect(snapshots.map((snapshot) => snapshot.regionId)).toEqual([693])
+  })
+
   it('uses the seven-digit prefix for eleven-digit ids when server_id is only six digits', () => {
     const snapshots = buildFullUnionSnapshots({
       regions: [
