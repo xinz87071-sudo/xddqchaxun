@@ -3,12 +3,13 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import type {
-  CurrentRegionCatalog,
-  MergeTier,
-  RegionMergeEvidence,
-  RegionMergeState,
-  RegionRow,
+import {
+  REGION_MERGE_STATE_VERSION,
+  type CurrentRegionCatalog,
+  type MergeTier,
+  type RegionMergeEvidence,
+  type RegionMergeState,
+  type RegionRow,
 } from '../src/localData/types.ts'
 import {
   inferCurrentRegionCatalog,
@@ -16,14 +17,17 @@ import {
 } from './regionMergeInference.ts'
 
 const EMPTY_STATE: RegionMergeState = {
-  version: 1,
+  version: REGION_MERGE_STATE_VERSION,
   updatedAt: '',
   regions: {},
 }
 
+const LEGACY_REGION_MERGE_STATE_VERSION = 1
+
 interface StateReadResult {
   state: RegionMergeState
   valid: boolean
+  rewriteLegacy: boolean
 }
 
 interface RefreshCurrentRegionCatalogInput {
@@ -127,11 +131,16 @@ function normalizeEvidence(value: unknown): RegionMergeEvidence | null {
 
 function normalizeState(value: unknown): StateReadResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { state: { ...EMPTY_STATE, regions: {} }, valid: false }
+    return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
   }
   const raw = value as Record<string, unknown>
-  if (raw.version !== 1 || !raw.regions || typeof raw.regions !== 'object' || Array.isArray(raw.regions)) {
-    return { state: { ...EMPTY_STATE, regions: {} }, valid: false }
+  if (
+    (raw.version !== REGION_MERGE_STATE_VERSION && raw.version !== LEGACY_REGION_MERGE_STATE_VERSION)
+    || !raw.regions
+    || typeof raw.regions !== 'object'
+    || Array.isArray(raw.regions)
+  ) {
+    return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
   }
   const regions: RegionMergeState['regions'] = {}
   let valid = true
@@ -147,13 +156,20 @@ function normalizeState(value: unknown): StateReadResult {
     }
     regions[regionId] = evidence
   }
+  if (!valid) {
+    return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+  }
+  if (raw.version === LEGACY_REGION_MERGE_STATE_VERSION) {
+    return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: true }
+  }
   return {
     state: {
-      version: 1,
+      version: REGION_MERGE_STATE_VERSION,
       updatedAt: text(raw.updatedAt),
       regions,
     },
     valid,
+    rewriteLegacy: false,
   }
 }
 
@@ -170,6 +186,7 @@ async function readRegionMergeStateResult(file: string): Promise<StateReadResult
     return {
       state: { ...EMPTY_STATE, regions: {} },
       valid: missing,
+      rewriteLegacy: false,
     }
   }
 }
@@ -214,7 +231,7 @@ async function refreshUnlocked(
   })
   const evidenceChanged = stableRegions(previous.state) !== stableRegions(inferred.nextState)
   let state = previous.state
-  if (previous.valid && evidenceChanged) {
+  if (previous.rewriteLegacy || (previous.valid && evidenceChanged)) {
     await saveRegionMergeStateAtomic(input.statePath, inferred.nextState)
     state = inferred.nextState
   }

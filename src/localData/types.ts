@@ -180,8 +180,10 @@ export interface RegionMergeEvidence {
   observedAt: string
 }
 
+export const REGION_MERGE_STATE_VERSION = 2 as const
+
 export interface RegionMergeState {
-  version: 1
+  version: typeof REGION_MERGE_STATE_VERSION
   updatedAt: string
   regions: Record<string, RegionMergeEvidence>
 }

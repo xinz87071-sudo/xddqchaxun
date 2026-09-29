@@ -12,7 +12,7 @@ import {
 } from './regionMergeInference.ts'
 
 const EMPTY_STATE: RegionMergeState = {
-  version: 1,
+  version: 2,
   updatedAt: '',
   regions: {},
 }
@@ -164,7 +164,7 @@ describe('region merge inference', () => {
 
   it('keeps a persisted 32 tier when current evidence falls to nine servers', () => {
     const previousState: RegionMergeState = {
-      version: 1,
+      version: 2,
       updatedAt: '2026-09-18T00:00:00.000Z',
       regions: {
         '10': {

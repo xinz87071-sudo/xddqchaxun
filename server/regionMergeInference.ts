@@ -1,12 +1,13 @@
-import type {
-  CurrentRegionCatalog,
-  CurrentRegionDefinition,
-  MergeBandLabel,
-  MergeTier,
-  RegionMergeDiagnostics,
-  RegionMergeEvidence,
-  RegionMergeState,
-  RegionRow,
+import {
+  REGION_MERGE_STATE_VERSION,
+  type CurrentRegionCatalog,
+  type CurrentRegionDefinition,
+  type MergeBandLabel,
+  type MergeTier,
+  type RegionMergeDiagnostics,
+  type RegionMergeEvidence,
+  type RegionMergeState,
+  type RegionRow,
 } from '../src/localData/types.ts'
 
 export interface RegionMemberEvidenceRow {
@@ -205,7 +206,8 @@ function mergedEvidence(
   const regions: RegionMergeState['regions'] = {}
   for (const info of infos) {
     const key = String(info.row.id)
-    const previous = previousState.version === 1 && validPersistedEvidence(previousState.regions?.[key])
+    const previous = previousState.version === REGION_MERGE_STATE_VERSION
+      && validPersistedEvidence(previousState.regions?.[key])
       ? previousState.regions[key]
       : null
     const candidate = direct.get(info.row.id) || null
@@ -219,7 +221,7 @@ function mergedEvidence(
     if (candidate && candidate.minimumSize > info.declaredTier) diagnostics.directlyRaisedRegions += 1
   }
   return {
-    version: 1,
+    version: REGION_MERGE_STATE_VERSION,
     updatedAt: observedAt,
     regions,
   }

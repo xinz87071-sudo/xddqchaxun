@@ -50,7 +50,7 @@ const later: CurrentRegionDefinition = {
   bandLabel: '16合区',
 }
 
-const state: RegionMergeState = { version: 1, updatedAt: '', regions: {} }
+const state: RegionMergeState = { version: 2, updatedAt: '', regions: {} }
 const diagnostics: RegionMergeDiagnostics = {
   sourceRegionCount: 3,
   currentRegionCount: 2,
@@ -154,7 +154,7 @@ describe('current region server projections', () => {
     const sensitiveCatalog: CurrentRegionCatalog = {
       ...catalog,
       state: {
-        version: 1,
+        version: 2,
         updatedAt: '2026-09-19T08:00:00Z',
         regions: {
           977: {

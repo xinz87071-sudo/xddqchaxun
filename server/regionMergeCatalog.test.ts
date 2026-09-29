@@ -57,7 +57,7 @@ function sourceRegion(): RegionRow {
 
 function stateWithTier(tier: 4 | 8 | 16 | 32): RegionMergeState {
   return {
-    version: 1,
+    version: 2,
     updatedAt: '2026-09-18T00:00:00.000Z',
     regions: {
       '10': {
@@ -69,6 +69,11 @@ function stateWithTier(tier: 4 | 8 | 16 | 32): RegionMergeState {
       },
     },
   }
+}
+
+function legacyStateWithTier(tier: 4 | 8 | 16 | 32) {
+  const { version: _version, ...state } = stateWithTier(tier)
+  return { ...state, version: 1 }
 }
 
 afterEach(async () => {
@@ -119,13 +124,57 @@ describe('region merge catalog persistence', () => {
     expect(after).not.toBe(before)
   })
 
-  it('returns an empty version-1 state when the file is missing', async () => {
+  it('returns an empty version-2 state when the file is missing', async () => {
     const root = await temporaryRoot()
     expect(await readRegionMergeState(path.join(root, 'missing.json'))).toEqual({
-      version: 1,
+      version: 2,
       updatedAt: '',
       regions: {},
     })
+  })
+
+  it('ignores a legacy version-1 state and exposes an empty version-2 state', async () => {
+    const root = await temporaryRoot()
+    const statePath = path.join(root, 'legacy.json')
+    await fs.writeFile(statePath, JSON.stringify(legacyStateWithTier(32)), 'utf8')
+
+    expect(await readRegionMergeState(statePath)).toEqual({
+      version: 2,
+      updatedAt: '',
+      regions: {},
+    })
+  })
+
+  it('rebuilds a valid legacy version-1 state as version 2 during refresh', async () => {
+    const root = await temporaryRoot()
+    const dbPath = path.join(root, 'history.sqlite3')
+    const statePath = path.join(root, 'state.json')
+    const db = createHistoryDatabase(dbPath)
+    const insert = db.prepare("insert into member_union_status values (10, '3100010001', ?, ?, '', '', '', 0, '', '', '', ?, null)")
+    for (let serverId = 310001; serverId <= 310009; serverId += 1) {
+      insert.run('player-' + serverId, serverId, '2026-09-29T03:00:00.000Z')
+    }
+    db.close()
+    await fs.writeFile(statePath, JSON.stringify(legacyStateWithTier(32)), 'utf8')
+
+    const catalog = await refreshCurrentRegionCatalog({
+      sourceRegions: [sourceRegion()],
+      dbPath,
+      statePath,
+      observedAt: '2026-09-29T03:30:00.000Z',
+    })
+
+    expect(catalog.state).toMatchObject({
+      version: 2,
+      updatedAt: '2026-09-29T03:30:00.000Z',
+      regions: {
+        '10': {
+          minimumSize: 16,
+          observedServerCount: 9,
+        },
+      },
+    })
+    expect(JSON.parse(await fs.readFile(statePath, 'utf8'))).toEqual(catalog.state)
   })
 
   it('round trips a valid state through an atomic write', async () => {
@@ -142,11 +191,11 @@ describe('region merge catalog persistence', () => {
   it('ignores an invalid state without overwriting the corrupt file', async () => {
     const root = await temporaryRoot()
     const statePath = path.join(root, 'state.json')
-    const corrupt = '{"version":2,"token":"must-stay-untouched"}'
+    const corrupt = '{"version":999,"token":"must-stay-untouched"}'
     await fs.writeFile(statePath, corrupt, 'utf8')
 
     expect(await readRegionMergeState(statePath)).toEqual({
-      version: 1,
+      version: 2,
       updatedAt: '',
       regions: {},
     })
@@ -221,6 +270,6 @@ describe('region merge catalog persistence', () => {
     })
 
     expect(second).toBe(first)
-    await expect(first).resolves.toMatchObject({ state: { version: 1 } })
+    await expect(first).resolves.toMatchObject({ state: { version: 2 } })
   })
 })
