@@ -64,19 +64,18 @@ function declaredTier(region: RegionRow): MergeTier {
   if (label === '不合区') return 1
   const match = label.match(/^(4|8|16|32)合区$/)
   if (match) return Number(match[1]) as MergeTier
-  // A maintained source row's bid/eid is a server-number range, not evidence
-  // of the current cross-server tier. In particular, the directory contains
-  // 32-server ranges whose actual tier is 16/8/4 according to live alliance
-  // observations. Never promote an unlabelled row to 32 merely because its
-  // numeric range happens to contain 32 server IDs.
-  return 1
+  const bid = finiteInteger(region.bid)
+  const eid = finiteInteger(region.eid)
+  const span = bid != null && eid != null && eid >= bid ? eid - bid + 1 : null
+  return isMergeTier(span) ? span : 1
 }
 
-function trustedBounds(region: RegionRow) {
+function trustedBounds(region: RegionRow, tier: MergeTier) {
   const bid = finiteInteger(region.bid)
   const eid = finiteInteger(region.eid)
   if (bid == null || eid == null || bid < 100_000 || eid < bid || eid > 9_999_999) return null
-  if (String(bid).length !== String(eid).length || eid - bid > 128) return null
+  if (String(bid).length !== String(eid).length) return null
+  if (eid - bid + 1 !== tier) return null
   return { bid, eid }
 }
 
@@ -226,16 +225,22 @@ function mergedEvidence(
   }
 }
 
-function sourceEndpoint(region: RegionRow, side: 'first' | 'last'): string {
-  const label = text(region.display_name) || text(region.name) || `跨服#${region.id}`
-  const parts = label.split('-').map((part) => part.trim()).filter(Boolean)
-  return side === 'first' ? (parts[0] || label) : (parts.at(-1) || label)
-}
-
 function currentName(rows: SourceRegionInfo[]): string {
-  const first = sourceEndpoint(rows[0].row, 'first')
-  const last = sourceEndpoint(rows.at(-1)!.row, 'last')
-  return first === last ? first : `${first}-${last}`
+  const segments = rows.flatMap(({ row }) => {
+    const label = text(row.display_name) || text(row.name) || `跨服#${row.id}`
+    return label.split('-').map((part) => part.trim()).filter(Boolean)
+  })
+  if (!segments.length) return `跨服#${rows[0].row.id}`
+
+  const mountainNames: string[] = []
+  for (const segment of segments) {
+    const mountainName = segment.replace(/\d+(?:服)?$/, '').trim() || segment
+    if (mountainNames.at(-1) !== mountainName) mountainNames.push(mountainName)
+  }
+  const first = segments[0]
+  const last = segments.at(-1)!
+  if (mountainNames.length === 1) return first === last ? first : `${first}-${last}`
+  return [first, ...mountainNames.slice(1, -1), last].join('-')
 }
 
 function canJoin(previous: SourceRegionInfo, next: SourceRegionInfo): boolean {
@@ -327,7 +332,7 @@ export function inferCurrentRegionCatalog(
       row,
       declaredTier: tier,
       effectiveTier: tier,
-      trustedBounds: trustedBounds(row),
+      trustedBounds: trustedBounds(row, tier),
     }
   })
   const direct = directEvidenceByRegion(infos, input.members, input.observedAt, diagnostics)

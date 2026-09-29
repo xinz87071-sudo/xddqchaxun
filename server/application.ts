@@ -161,7 +161,6 @@ import {
 } from '../src/utils/realm.ts'
 import {
   buildFullUnionSnapshots,
-  mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
@@ -820,47 +819,16 @@ async function loadLocalSearch(
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
-  const [index, artifact, discoveries, maintainedRegions] = await Promise.all([
+  const [index, artifact, maintainedRegions] = await Promise.all([
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
-    readJson<{ unions?: Array<Record<string, unknown>> }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
-    // Snapshot routing must use the maintained server-range directory only.
-    // Reference rows can derive narrow pseudo-bounds from alliance home IDs;
-    // those are presentation data, not authoritative source-region bounds.
-    readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
+    loadSourceRegions(),
   ])
   return buildFullUnionSnapshots(
     index,
-    mergeFullUnionPoolHistory(
-      mergeRegistrationDiscoveryResults(artifact, discoveries.unions || []),
-      queryLatestAlliancePowerRows(LOCAL_HISTORY_DB),
-    ),
+    mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
     maintainedRegions,
   )
-}
-
-/**
- * Keep snapshot rows that are not represented by the current display catalog.
- *
- * A current card may use its first source region as its own id while retaining
- * the rest of the source ids in `sourceRegionIds`.  Treating only the card id
- * as known would append those source rows again as legacy snapshot-only cards.
- */
-export function snapshotOnlyRegionsForCatalog(
-  catalogRegions: CurrentRegionCatalog['regions'],
-  snapshots: readonly LocalCrossSnapshot[],
-): RegionRow[] {
-  const knownRegionIds = new Set(
-    catalogRegions.flatMap((region) => [region.id, ...region.sourceRegionIds]),
-  )
-  const seen = new Set<number>()
-  return snapshots
-    .map((snapshot) => snapshot.region)
-    .filter((region): region is RegionRow => {
-      if (!region || knownRegionIds.has(region.id) || seen.has(region.id)) return false
-      seen.add(region.id)
-      return true
-    })
 }
 
 async function loadOwnedCrossRegions() {
@@ -868,9 +836,8 @@ async function loadOwnedCrossRegions() {
     loadCrossSnapshots(),
     loadCurrentRegionCatalog(),
   ])
-  const snapshotOnlyRegions = snapshotOnlyRegionsForCatalog(catalog.regions, snapshots)
   const regions = buildOwnedCrossRegions(
-    [...catalog.regions, ...snapshotOnlyRegions],
+    catalog.regions,
     snapshots.map((snapshot) => ({
       regionId: snapshot.regionId ?? 0,
       output: snapshot.output,

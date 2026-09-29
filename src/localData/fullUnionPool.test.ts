@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   buildFullUnionRegionRows,
   buildFullUnionSnapshots,
-  mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from './fullUnionPool'
@@ -81,51 +80,6 @@ describe('full union pool adapter', () => {
     })
   })
 
-  it('promotes a successful registration discovery into the cross-server result set', () => {
-    const merged = mergeRegistrationDiscoveryResults({
-      completedAt: '2026-09-25T10:00:00+08:00',
-      results: [],
-    }, [{
-      union_id: '31201379940',
-      region_id: 900,
-      server_id: 3120137,
-      alliance_name: '真实妖盟名',
-      total_power: '617569643806',
-      member_count: 53,
-      captured_at: '2026-09-26T21:38:55+08:00',
-    }])
-
-    expect(merged.results).toEqual([
-      expect.objectContaining({
-        status: 'success',
-        union_id: '31201379940',
-        source_region_id: '900',
-        alliance_name: '真实妖盟名',
-        total_power_raw: '617569643806',
-        member_count: 53,
-      }),
-    ])
-  })
-
-  it('does not let a discovery fallback name overwrite a known real name', () => {
-    const merged = mergeRegistrationDiscoveryResults({
-      results: [{
-        status: 'success',
-        union_id: '31201379940',
-        source_region_id: 900,
-        alliance_name: '真实妖盟名',
-        queried_at: '2026-09-25T10:00:00+08:00',
-      }],
-    }, [{
-      union_id: '31201379940',
-      region_id: 900,
-      alliance_name: '妖盟 #31201379940',
-      captured_at: '2026-09-26T21:38:55+08:00',
-    }])
-
-    expect(merged.results?.[0]?.alliance_name).toBe('真实妖盟名')
-  })
-
   it('groups successful live results and ranks them by current power', () => {
     const snapshots = buildFullUnionSnapshots(index, {
       completedAt: '2026-08-01T13:00:00+08:00',
@@ -187,29 +141,6 @@ describe('full union pool adapter', () => {
     expect(snapshots[0]?.regionId).toBe(100)
   })
 
-  it('routes a reference-only row by the maintained server range', () => {
-    const snapshots = buildFullUnionSnapshots({
-      regions: [{
-        id: 994,
-        label: '风萧山9-寒星山4',
-        size: 16,
-        bandLabel: '16合区',
-        alliances: [{ union_id: '31135791709' }],
-      }],
-    }, {
-      results: [{
-        status: 'success',
-        union_id: '31135791709',
-        source_region_id: 994,
-        total_power_raw: '1',
-      }],
-    }, [
-      { id: 693, name: '风萧山9-寒星山20', bid: 3113569, eid: 3113600, size: 32, band_label: '32合区' },
-    ])
-
-    expect(snapshots.map((snapshot) => snapshot.regionId)).toEqual([693])
-  })
-
   it('uses the seven-digit prefix for eleven-digit ids when server_id is only six digits', () => {
     const snapshots = buildFullUnionSnapshots({
       regions: [
@@ -269,29 +200,6 @@ describe('full union pool adapter', () => {
       size: 32,
     })
     expect(regions[1].id).toBe(372)
-  })
-
-  it('keeps valid stored-only source regions instead of dropping them', () => {
-    const regions = mergeFullUnionRegions({
-      regions: [{ id: 371, label: '蓬莱山1-方丈山12', size: 32, bandLabel: '32合区' }],
-    }, [{
-      id: 900,
-      name: '归隐9-飞羽20',
-      display_name: '归隐9-飞羽20',
-      bid: 3120129,
-      eid: 3120160,
-      sort_order: 630,
-    }])
-
-    expect(regions).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        id: 900,
-        size: 32,
-        band_label: '32合区',
-        bid: 3120129,
-        eid: 3120160,
-      }),
-    ]))
   })
 
   it('falls back to a richer stored mountain chain when the reference catalog is incomplete', () => {

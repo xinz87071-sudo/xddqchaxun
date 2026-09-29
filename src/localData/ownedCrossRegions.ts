@@ -299,10 +299,10 @@ export function buildOwnedCrossRegions(
 
       const derivedBounds = mountainBounds.get(region.id)
       const minSid = isCurrentRegion(region)
-        ? region.minSid ?? derivedBounds?.minSid ?? null
+        ? region.minSid
         : asFiniteNumber(region.min_sid) ?? derivedBounds?.minSid ?? null
       const maxSid = isCurrentRegion(region)
-        ? region.maxSid ?? derivedBounds?.maxSid ?? null
+        ? region.maxSid
         : asFiniteNumber(region.max_sid) ?? derivedBounds?.maxSid ?? null
       const mountainSpan = minSid != null && maxSid != null && maxSid >= minSid ? maxSid - minSid + 1 : null
       const bid = region.bid

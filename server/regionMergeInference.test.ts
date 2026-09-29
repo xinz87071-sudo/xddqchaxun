@@ -24,7 +24,7 @@ function range(first: number, last: number) {
 function sourceRegion(
   id: number,
   sortOrder: number,
-  size?: number,
+  size: number,
   bid?: number,
   eid?: number,
   name = '测试山1-测试山4',
@@ -34,7 +34,8 @@ function sourceRegion(
     name,
     display_name: name,
     sort_order: sortOrder,
-    ...(size == null ? {} : { size, band_label: size <= 1 ? '不合区' : size + '合区' }),
+    size,
+    band_label: size <= 1 ? '不合区' : size + '合区',
     bid,
     eid,
   }
@@ -221,28 +222,24 @@ describe('region merge inference', () => {
     expect(result.currentBySourceId.get(977)?.id).toBe(976)
   })
 
-  it('uses live alliance evidence instead of treating an unlabelled 32-server range as 32-tier', () => {
-    const rows = Array.from({ length: 16 }, (_, index) => {
-      const bid = 3110001 + index * 32
-      return sourceRegion(
-        700 + index,
-        index + 1,
-        undefined,
-        bid,
-        bid + 31,
-        `山${index + 1}服-山${index + 2}服`,
-      )
-    })
+  it('keeps distinct intermediate mountains in a current region name', () => {
+    const result = infer([
+      sourceRegion(372, 2, 32, 310033, 310064, '方丈山13-瀛洲山-泰山4'),
+    ])
+
+    expect(result.regions[0]?.displayName).toBe('方丈山13-瀛洲山-泰山4')
+  })
+
+  it('keeps intermediate mountains while removing repeated merge boundaries', () => {
     const result = infer(
-      rows,
-      members(715, '31104890001', range(3110480, 3110493)),
+      [
+        sourceRegion(10, 1, 16, 310001, 310016, '甲山1-乙山4'),
+        sourceRegion(11, 2, 16, 310017, 310032, '乙山5-丙山8'),
+      ],
+      members(11, '3100170001', range(310001, 310020)),
     )
 
-    expect(result.regions[0]).toMatchObject({
-      sourceRegionIds: rows.map((row) => row.id),
-      size: 16,
-      bandLabel: '16合区',
-    })
+    expect(result.regions[0]?.displayName).toBe('甲山1-乙山-丙山8')
   })
 
   it.each([
