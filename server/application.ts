@@ -124,6 +124,7 @@ import {
 import { resolveRankingAccess } from './rankingAccess.ts'
 import {
   findRegistrationServerForEntityId,
+  hasResolvedRegistrationAllianceName,
   mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
   registrationCatalogAutoRefreshEnabled,
@@ -1863,6 +1864,7 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
     const resolvedTarget = resolveRegistrationTarget(storedRegions, unionId, knownRegion)
     if (
       known
+      && hasResolvedRegistrationAllianceName(known.allianceName, known.unionId)
       && siteAuth.hasCurrentAllianceMembers(known.regionId, known.unionId)
       && (!resolvedTarget || resolvedTarget.region.id === known.regionId)
     ) {

@@ -6,6 +6,7 @@ import type {
 
 export interface RegistrationProjectionRow {
   regionId: number
+  regionName?: string
   unionId: string
   allianceName: string
 }
@@ -77,23 +78,33 @@ export function buildCurrentRegistrationRegions<
   alliances: readonly T[],
 ): CurrentRegistrationRegion[] {
   const countByCurrentId = new Map<number, number>()
+  const fallbackByRegionId = new Map<number, CurrentRegistrationRegion>()
   for (const alliance of alliances) {
     const current = currentRegionForSource(catalog, alliance.regionId)
-    if (!current) continue
-    countByCurrentId.set(current.id, (countByCurrentId.get(current.id) || 0) + 1)
-  }
-  return catalog.regions
-    .flatMap((region) => {
-      const allianceCount = countByCurrentId.get(region.id) || 0
-      return allianceCount
-        ? [{
-            id: region.id,
-            name: region.displayName || region.name,
-            allianceCount,
-            sortOrder: region.sortOrder,
-          }]
-        : []
+    if (current) {
+      countByCurrentId.set(current.id, (countByCurrentId.get(current.id) || 0) + 1)
+      continue
+    }
+    const existing = fallbackByRegionId.get(alliance.regionId)
+    fallbackByRegionId.set(alliance.regionId, {
+      id: alliance.regionId,
+      name: alliance.regionName?.trim() || existing?.name || `跨服#${alliance.regionId}`,
+      allianceCount: (existing?.allianceCount || 0) + 1,
+      sortOrder: alliance.regionId,
     })
+  }
+  const currentRows = catalog.regions.flatMap((region) => {
+    const allianceCount = countByCurrentId.get(region.id) || 0
+    return allianceCount
+      ? [{
+          id: region.id,
+          name: region.displayName || region.name,
+          allianceCount,
+          sortOrder: region.sortOrder,
+        }]
+      : []
+  })
+  return [...currentRows, ...fallbackByRegionId.values()]
     .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)
 }
 
@@ -105,7 +116,9 @@ export function registrationAlliancesForCurrent<
   alliances: readonly T[],
 ): T[] {
   const sourceRegionIds = new Set(sourceIdsForCurrent(catalog, regionId))
-  if (!sourceRegionIds.size) return []
+  if (!sourceRegionIds.size) {
+    return alliances.filter((alliance) => alliance.regionId === regionId)
+  }
   return alliances.filter((alliance) => sourceRegionIds.has(alliance.regionId))
 }
 

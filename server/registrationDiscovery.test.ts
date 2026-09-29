@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   findRegistrationServerForEntityId,
   findRegistrationServerForUnionId,
+  hasResolvedRegistrationAllianceName,
   findRegistrationRegionForServer,
   normalizeRegistrationUnionId,
   registrationCatalogAutoRefreshEnabled,
@@ -21,6 +22,13 @@ describe('registration discovery', () => {
     expect(serverIdFromUnionId('3114326072')).toBe(311432)
     expect(serverIdFromUnionId('31186752806')).toBe(3118675)
     expect(normalizeRegistrationUnionId('not-an-id')).toBeNull()
+  })
+
+  it('forces placeholder alliance names through a fresh discovery', () => {
+    expect(hasResolvedRegistrationAllianceName('', '31201379940')).toBe(false)
+    expect(hasResolvedRegistrationAllianceName('妖盟 #31201379940', '31201379940')).toBe(false)
+    expect(hasResolvedRegistrationAllianceName('妖盟 31201379940', '31201379940')).toBe(false)
+    expect(hasResolvedRegistrationAllianceName('归隐', '31201379940')).toBe(true)
   })
 
   it('uses the six-digit prefix for ten-digit ids even when a seven-digit range collides', () => {

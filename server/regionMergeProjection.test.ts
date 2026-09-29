@@ -18,6 +18,7 @@ import {
 
 interface Alliance {
   regionId: number
+  regionName?: string
   unionId: string
   allianceName: string
 }
@@ -148,6 +149,23 @@ describe('current region server projections', () => {
         sortOrder: 427,
       },
     ])
+  })
+
+  it('keeps discovered alliances visible when their stored region is absent from the current catalog', () => {
+    const discovered = {
+      regionId: 900,
+      regionName: '归隐9-飞羽20',
+      unionId: '31201379940',
+      allianceName: '妖盟 #31201379940',
+    }
+
+    expect(buildCurrentRegistrationRegions(catalog, [discovered])).toEqual([{
+      id: 900,
+      name: '归隐9-飞羽20',
+      allianceCount: 1,
+      sortOrder: 900,
+    }])
+    expect(registrationAlliancesForCurrent(catalog, 900, [discovered])).toEqual([discovered])
   })
 
   it('projects only aggregate merge diagnostics for the administrator endpoint', () => {

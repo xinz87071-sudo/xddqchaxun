@@ -12,6 +12,15 @@ export function normalizeRegistrationUnionId(value: unknown): string | null {
   return /^\d{8,20}$/.test(normalized) ? normalized : null
 }
 
+export function hasResolvedRegistrationAllianceName(value: unknown, unionId: unknown): boolean {
+  const name = String(value ?? '').trim()
+  if (!name) return false
+  const normalizedUnionId = normalizeRegistrationUnionId(unionId)
+  if (!normalizedUnionId) return true
+  const compact = name.replace(/\s+/g, '')
+  return compact !== `妖盟#${normalizedUnionId}` && compact !== `妖盟${normalizedUnionId}`
+}
+
 export function serverPrefixLength(unionId: string): 6 | 7 {
   return unionId.length >= 11 ? 7 : 6
 }
