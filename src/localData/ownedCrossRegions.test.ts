@@ -53,8 +53,6 @@ describe('owned cross-region distribution', () => {
           id: 900,
           name: '归隐9-飞羽20',
           display_name: '归隐9-飞羽20',
-          min_sid: 1019,
-          max_sid: 1020,
           sort_order: 900,
         },
         output: {
@@ -67,6 +65,12 @@ describe('owned cross-region distribution', () => {
           }],
         },
       }],
+      {
+        mountains: [
+          { sid: 1007, name: '归隐山' },
+          { sid: 1008, name: '飞羽山' },
+        ],
+      },
     )
 
     expect(regions).toHaveLength(1)
@@ -74,8 +78,8 @@ describe('owned cross-region distribution', () => {
       id: 900,
       sourceRegionIds: [900],
       label: '归隐9-飞羽20',
-      minSid: 1019,
-      maxSid: 1020,
+      minSid: 1007,
+      maxSid: 1008,
       collectedAt: '2026-09-29T07:00:00Z',
       alliances: [{
         unionId: '31201379940',

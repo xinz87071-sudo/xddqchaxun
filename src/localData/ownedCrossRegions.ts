@@ -90,6 +90,10 @@ function getMountainToken(part: string): string | null {
   return token && token.toUpperCase() !== 'X' ? token : null
 }
 
+function mountainLookupKey(value: string): string {
+  return (getMountainToken(value) || value.trim()).replace(/山$/, '')
+}
+
 function buildMountainIndex(regions: RegionRow[]): Map<string, number> {
   const mountainIds = new Map<string, number>()
   let nextMountainId = 1
@@ -160,8 +164,22 @@ export function buildMountainCatalog(
   }
 }
 
-export function buildMountainBounds(regions: RegionRow[]): Map<number, MountainBounds> {
-  const mountainIds = buildMountainIndex(regions)
+export function buildMountainBounds(
+  regions: RegionRow[],
+  reference: Pick<ReferenceUnionIndex, 'mountains'> = {},
+): Map<number, MountainBounds> {
+  const referenceMountainIds = new Map<string, number>()
+  for (const mountain of reference.mountains || []) {
+    const sid = asFiniteNumber(mountain.sid)
+    const key = mountainLookupKey(mountain.name || '')
+    if (sid != null && sid > 0 && key) referenceMountainIds.set(key, sid)
+  }
+  const mountainIds = referenceMountainIds.size ? referenceMountainIds : buildMountainIndex(regions)
+  const resolveMountainId = (token: string | undefined) => {
+    if (!token) return null
+    const key = referenceMountainIds.size ? mountainLookupKey(token) : token
+    return mountainIds.get(key) ?? null
+  }
   const bounds = new Map<number, MountainBounds>()
 
   for (const region of [...regions].sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))) {
@@ -172,8 +190,8 @@ export function buildMountainBounds(regions: RegionRow[]): Map<number, MountainB
     const first = tokens.at(0)
     const last = tokens.at(-1)
     bounds.set(region.id, {
-      minSid: first ? mountainIds.get(first) ?? null : null,
-      maxSid: last ? mountainIds.get(last) ?? null : null,
+      minSid: resolveMountainId(first),
+      maxSid: resolveMountainId(last),
     })
   }
 
@@ -265,6 +283,7 @@ function aggregateAlliances(
 export function buildOwnedCrossRegions(
   regions: RegionDefinition[],
   outputs: OwnedCrossRegionOutput[],
+  mountainReference: Pick<ReferenceUnionIndex, 'mountains'> = {},
 ): OwnedCrossRegion[] {
   const outputsByRegionId = new Map(outputs.map((entry) => [entry.regionId, entry.output]))
   const coveredSourceRegionIds = new Set(regions.flatMap((region) => (
@@ -292,7 +311,7 @@ export function buildOwnedCrossRegions(
         band_label: region.bandLabel,
       }
     : region)
-  const mountainBounds = buildMountainBounds(sourceLikeRegions)
+  const mountainBounds = buildMountainBounds(sourceLikeRegions, mountainReference)
 
   return projectedRegions
     .sort((left, right) => {

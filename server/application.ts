@@ -849,9 +849,10 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
 }
 
 async function loadOwnedCrossRegions() {
-  const [snapshots, catalog] = await Promise.all([
+  const [snapshots, catalog, mountainReference] = await Promise.all([
     loadCrossSnapshots(),
     loadCurrentRegionCatalog(),
+    loadMountainReference(),
   ])
   const regions = buildOwnedCrossRegions(
     catalog.regions,
@@ -860,6 +861,7 @@ async function loadOwnedCrossRegions() {
       region: snapshot.region,
       output: snapshot.output,
     })),
+    mountainReference,
   )
   const excludedUnionIds = siteAuth.excludedAllianceIds()
   return mergeOwnedCrossAllianceTags(regions, siteAuth.allianceTagMap())
