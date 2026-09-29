@@ -21,6 +21,17 @@ export function hasResolvedRegistrationAllianceName(value: unknown, unionId: unk
   return compact !== `妖盟#${normalizedUnionId}` && compact !== `妖盟${normalizedUnionId}`
 }
 
+export function selectResolvedRegistrationAllianceName(
+  unionId: unknown,
+  candidates: readonly unknown[],
+): string {
+  for (const candidate of candidates) {
+    const name = String(candidate ?? '').trim()
+    if (hasResolvedRegistrationAllianceName(name, unionId)) return name
+  }
+  return ''
+}
+
 export function serverPrefixLength(unionId: string): 6 | 7 {
   return unionId.length >= 11 ? 7 : 6
 }

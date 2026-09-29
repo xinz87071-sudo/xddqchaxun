@@ -7,6 +7,7 @@ import {
   normalizeRegistrationUnionId,
   registrationCatalogAutoRefreshEnabled,
   registrationCatalogNeedsRefresh,
+  selectResolvedRegistrationAllianceName,
   resolveRegistrationTarget,
   serverIdFromUnionId,
   mergeRegistrationUnionSources,
@@ -29,6 +30,17 @@ describe('registration discovery', () => {
     expect(hasResolvedRegistrationAllianceName('妖盟 #31201379940', '31201379940')).toBe(false)
     expect(hasResolvedRegistrationAllianceName('妖盟 31201379940', '31201379940')).toBe(false)
     expect(hasResolvedRegistrationAllianceName('归隐', '31201379940')).toBe(true)
+  })
+
+  it('prefers a real member-detail name over discovery placeholders', () => {
+    expect(selectResolvedRegistrationAllianceName('31201379940', [
+      '',
+      '妖盟 #31201379940',
+      '云梦泽',
+    ])).toBe('云梦泽')
+    expect(selectResolvedRegistrationAllianceName('31201379940', [
+      '妖盟 #31201379940',
+    ])).toBe('')
   })
 
   it('uses the six-digit prefix for ten-digit ids even when a seven-digit range collides', () => {

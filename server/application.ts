@@ -10,6 +10,7 @@ import fs from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 import {
   SiteAuthError,
   SiteAuthService,
@@ -128,6 +129,7 @@ import {
   mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
   registrationCatalogAutoRefreshEnabled,
+  selectResolvedRegistrationAllianceName,
   resolveRegistrationTarget,
 } from './registrationDiscovery.ts'
 import { hasPremiumAccess } from '../src/auth/access.ts'
@@ -405,6 +407,14 @@ async function readJson<T>(file: string, fallback: T): Promise<T> {
     return value
   } catch {
     jsonFileCache.delete(file)
+    return fallback
+  }
+}
+
+async function readGzipJson<T>(file: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(gunzipSync(await fs.readFile(file)).toString('utf8')) as T
+  } catch {
     return fallback
   }
 }
@@ -1900,7 +1910,7 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
       union_id: unionId,
       server_id: serverId,
       alliance_id: 0,
-      alliance_name: known?.allianceName || '',
+      alliance_name: selectResolvedRegistrationAllianceName(unionId, [known?.allianceName]),
       total_power: '0',
       region_id: region.id,
       region_label: regionName,
@@ -1935,12 +1945,14 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
       (row) => cleanText(row.union_id) === unionId && row.status === 'success',
     )
     if (!unionResult) throw new Error('union unavailable')
-    const allianceName = cleanText((unionResult as RegistrationUnionSource).alliance_name)
-      || known?.allianceName
-      || `妖盟 #${unionId}`
+    const resolvedUnionName = selectResolvedRegistrationAllianceName(unionId, [
+      (unionResult as RegistrationUnionSource).alliance_name,
+      known?.allianceName,
+    ])
+    const allianceName = resolvedUnionName || `妖盟 #${unionId}`
     const collectedSource: RegistrationUnionSource = {
       ...source,
-      alliance_name: allianceName,
+      alliance_name: resolvedUnionName,
       total_power: unionResult.total_power_raw ?? unionResult.total_power ?? '0',
       member_count: unionResult.member_count ?? 0,
       captured_at: new Date().toISOString(),
@@ -1975,18 +1987,29 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
     if (!memberSummary.unionSuccess || !memberSummary.memberTotal) {
       throw new Error('union detail returned no members')
     }
+    const memberArtifact = await readGzipJson<{
+      members?: Array<{ union_name?: string }>
+    }>(path.join(memberOutput, 'full_member_data_latest.json.gz'), {})
+    const finalAllianceName = selectResolvedRegistrationAllianceName(unionId, [
+      resolvedUnionName,
+      ...(memberArtifact.members || []).map((member) => member.union_name),
+    ]) || allianceName
+    const finalSource = {
+      ...collectedSource,
+      alliance_name: finalAllianceName,
+    }
 
-    await saveDiscoveredRegistrationUnion(collectedSource)
+    await saveDiscoveredRegistrationUnion(finalSource)
     await updateRegistrationDiscoveryJob(jobId, {
       status: 'success',
       phase: 'complete',
-      message: `已成功添加 ${regionName} · ${allianceName}，请重新开始注册`,
+      message: `已成功添加 ${regionName} · ${finalAllianceName}，请重新开始注册`,
       finishedAt: new Date().toISOString(),
       result: {
         regionId: region.id,
         regionName,
         unionId,
-        allianceName,
+        allianceName: finalAllianceName,
       },
     })
   } catch (error) {
