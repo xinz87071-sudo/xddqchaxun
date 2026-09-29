@@ -11,6 +11,7 @@ import {
   resolveRegistrationTarget,
   serverIdFromUnionId,
   mergeRegistrationUnionSources,
+  managedAllianceNeedsDiscovery,
 } from './registrationDiscovery.ts'
 
 describe('registration discovery', () => {
@@ -30,6 +31,22 @@ describe('registration discovery', () => {
     expect(hasResolvedRegistrationAllianceName('妖盟 #31201379940', '31201379940')).toBe(false)
     expect(hasResolvedRegistrationAllianceName('妖盟 31201379940', '31201379940')).toBe(false)
     expect(hasResolvedRegistrationAllianceName('归隐', '31201379940')).toBe(true)
+  })
+
+  it('forces the admin add flow to discover placeholders or missing member data', () => {
+    expect(managedAllianceNeedsDiscovery(null, false)).toBe(true)
+    expect(managedAllianceNeedsDiscovery({
+      unionId: '31201379940',
+      allianceName: '妖盟 #31201379940',
+    }, true)).toBe(true)
+    expect(managedAllianceNeedsDiscovery({
+      unionId: '31201379940',
+      allianceName: '👑豪门',
+    }, false)).toBe(true)
+    expect(managedAllianceNeedsDiscovery({
+      unionId: '31201379940',
+      allianceName: '👑豪门',
+    }, true)).toBe(false)
   })
 
   it('prefers a real member-detail name over discovery placeholders', () => {

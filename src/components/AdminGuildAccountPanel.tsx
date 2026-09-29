@@ -290,7 +290,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
         setDiscoveryMessage('正在定位妖盟所属山头并采集基础数据…')
       } else {
         setUnionId('')
-        setMessage(`妖盟 #${value} 已恢复并加入采集清单`)
+        setMessage(`${result.alliance?.allianceName || `妖盟 #${value}`} 已恢复并加入采集清单`)
         await load(query, status)
       }
     } catch (reason) {

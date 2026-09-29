@@ -248,6 +248,43 @@ export function mergeFullUnionPoolHistory(
   }
 }
 
+export interface FullUnionResolvedNameSource {
+  union_id?: string | number
+  alliance_name?: string
+  source_alliance_name?: string
+}
+
+function isResolvedAllianceName(nameValue: unknown, unionIdValue: unknown): boolean {
+  const name = asText(nameValue)
+  const unionId = asText(unionIdValue)
+  if (!name) return false
+  if (!unionId) return true
+  const compact = name.replace(/\s+/g, '')
+  return compact !== `妖盟#${unionId}` && compact !== `妖盟${unionId}`
+}
+
+/** Fill stale display placeholders from the durable discovery catalog. */
+export function mergeFullUnionResolvedNames(
+  artifact: FullUnionPoolArtifact,
+  sources: readonly FullUnionResolvedNameSource[],
+): FullUnionPoolArtifact {
+  const resolvedNameByUnionId = new Map<string, string>()
+  for (const source of sources) {
+    const unionId = asText(source.union_id)
+    const name = asText(source.alliance_name) || asText(source.source_alliance_name)
+    if (unionId && isResolvedAllianceName(name, unionId)) resolvedNameByUnionId.set(unionId, name)
+  }
+  return {
+    ...artifact,
+    results: (artifact.results || []).map((result) => {
+      const unionId = asText(result.union_id)
+      if (isResolvedAllianceName(result.alliance_name, unionId)) return result
+      const resolvedName = resolvedNameByUnionId.get(unionId)
+      return resolvedName ? { ...result, alliance_name: resolvedName } : result
+    }),
+  }
+}
+
 export function mergeFullUnionRegions(
   index: ReferenceUnionIndex,
   storedRegions: RegionRow[],

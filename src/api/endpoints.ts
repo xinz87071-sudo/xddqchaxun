@@ -129,6 +129,7 @@ export async function addManagedAlliance(unionId: string) {
     ok: boolean
     status: 'active' | 'discovering'
     jobId?: string
+    alliance?: { allianceName: string }
   }>('/admin/managed-alliances', { unionId })
   return data
 }

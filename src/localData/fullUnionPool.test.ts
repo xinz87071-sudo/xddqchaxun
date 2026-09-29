@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildFullUnionRegionRows,
   buildFullUnionSnapshots,
+  mergeFullUnionResolvedNames,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
 } from './fullUnionPool'
@@ -78,6 +79,40 @@ describe('full union pool adapter', () => {
       union_name: '历史妖盟',
       queried_at: '2026-09-08T10:00:00+08:00',
     })
+  })
+
+  it('replaces a stale cross snapshot placeholder with a resolved discovered name', () => {
+    const merged = mergeFullUnionResolvedNames({
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 900,
+        alliance_name: '妖盟 #31201379940',
+        total_power_raw: '630207000000',
+        member_count: 53,
+      }],
+    }, [{
+      union_id: '31201379940',
+      alliance_name: '👑豪门',
+    }])
+
+    expect(merged.results?.[0]?.alliance_name).toBe('👑豪门')
+  })
+
+  it('keeps a fresh game-collected name instead of overwriting it from discovery', () => {
+    const merged = mergeFullUnionResolvedNames({
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 900,
+        alliance_name: '当前真实名称',
+      }],
+    }, [{
+      union_id: '31201379940',
+      alliance_name: '发现记录名称',
+    }])
+
+    expect(merged.results?.[0]?.alliance_name).toBe('当前真实名称')
   })
 
   it('groups successful live results and ranks them by current power', () => {

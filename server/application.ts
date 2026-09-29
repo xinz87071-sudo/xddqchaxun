@@ -126,6 +126,7 @@ import { resolveRankingAccess } from './rankingAccess.ts'
 import {
   findRegistrationServerForEntityId,
   hasResolvedRegistrationAllianceName,
+  managedAllianceNeedsDiscovery,
   mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
   registrationCatalogAutoRefreshEnabled,
@@ -165,6 +166,7 @@ import {
 import {
   buildFullUnionSnapshots,
   mergeFullUnionPoolHistory,
+  mergeFullUnionResolvedNames,
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
 import {
@@ -830,14 +832,18 @@ async function loadLocalSearch(
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
-  const [index, artifact, maintainedRegions] = await Promise.all([
+  const [index, artifact, maintainedRegions, discovered] = await Promise.all([
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
     loadSourceRegions(),
+    readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
   ])
   return buildFullUnionSnapshots(
     index,
-    mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+    mergeFullUnionResolvedNames(
+      mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+      discovered.unions || [],
+    ),
     maintainedRegions,
   )
 }
@@ -1264,7 +1270,11 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     const latest = latestByUnion.get(unionId)
     return [{
       allianceId: cleanNumber(row.alliance_id) ?? 0,
-      allianceName: cleanText(row.alliance_name),
+      allianceName: selectResolvedRegistrationAllianceName(unionId, [
+        row.alliance_name,
+        latest?.alliance_name,
+        latest?.source_alliance_name,
+      ]) || cleanText(row.alliance_name),
       regionId,
       regionName: currentNames.get(regionId)
         || resolvedTarget?.region.display_name
@@ -5937,7 +5947,11 @@ function apiMiddleware(): HttpMiddleware {
               return sendJson(res, 400, { error: 'invalid_union_id', message: '请输入正确的数字妖盟 ID' })
             }
             const alliance = (await loadRegistrationAlliances(true)).find((row) => row.unionId === unionId)
-            if (alliance) {
+            const needsDiscovery = managedAllianceNeedsDiscovery(
+              alliance,
+              alliance ? siteAuth.hasCurrentAllianceMembers(alliance.regionId, alliance.unionId) : false,
+            )
+            if (alliance && !needsDiscovery) {
               const managed = siteAuth.setManagedAlliance(localUser, alliance, 'active', 'admin')
               return sendJson(res, 200, { ok: true, status: 'active', alliance: managed })
             }

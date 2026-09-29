@@ -32,6 +32,20 @@ export function selectResolvedRegistrationAllianceName(
   return ''
 }
 
+export interface ManagedAllianceDiscoveryCandidate {
+  unionId: string
+  allianceName: string
+}
+
+export function managedAllianceNeedsDiscovery(
+  alliance: ManagedAllianceDiscoveryCandidate | null | undefined,
+  hasCurrentMembers: boolean,
+): boolean {
+  return !alliance
+    || !hasResolvedRegistrationAllianceName(alliance.allianceName, alliance.unionId)
+    || !hasCurrentMembers
+}
+
 export function serverPrefixLength(unionId: string): 6 | 7 {
   return unionId.length >= 11 ? 7 : 6
 }
