@@ -259,13 +259,91 @@ def decode_union_member(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def decode_union_base(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for f in read_fields(buf):
+        if f.no == 1 and f.wire == 0:
+            out["unionId"] = int(f.value)
+        elif f.no == 2 and f.wire == 0:
+            out["exp"] = int(f.value)
+        elif f.no == 3 and f.wire == 0:
+            out["flag"] = int(f.value)
+        elif f.no == 4 and f.wire == 2:
+            out["name"] = as_utf8(f.value)
+        elif f.no == 5 and f.wire == 0:
+            out["isFreedom"] = bool(f.value)
+        elif f.no == 6 and f.wire == 0:
+            out["limitRealmsId"] = int(f.value)
+        elif f.no == 7 and f.wire == 0:
+            out["serverId"] = int(f.value)
+        elif f.no == 8 and f.wire == 0:
+            out["memberNum"] = int(f.value)
+        elif f.no == 9 and f.wire == 0:
+            out["dan"] = int(f.value)
+        elif f.no == 10 and f.wire == 0:
+            out["danStar"] = int(f.value)
+        elif f.no == 11 and f.wire == 0:
+            out["cross"] = bool(f.value)
+        elif f.no == 12 and f.wire == 0:
+            out["unionNameTitleId"] = int(f.value)
+        elif f.no == 13 and f.wire == 0:
+            out["elixirStarLv"] = int(f.value)
+        elif f.no == 14 and f.wire == 0:
+            out["elixirBattleLv"] = int(f.value)
+        elif f.no == 15 and f.wire == 2:
+            out["peakTitleData_raw_len"] = len(f.value)
+    return out
+
+
+def decode_union_grade(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for f in read_fields(buf):
+        if f.wire != 0:
+            continue
+        if f.no == 1:
+            out["rate"] = int(f.value)
+        elif f.no == 2:
+            out["current"] = int(f.value)
+        elif f.no == 3:
+            out["limit"] = int(f.value)
+    return out
+
+
+def decode_other_union(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"gradeList": []}
+    for f in read_fields(buf):
+        if f.no == 1 and f.wire == 2:
+            out["baseData"] = decode_union_base(f.value)
+        elif f.no == 2 and f.wire == 2:
+            out["leaderName"] = as_utf8(f.value)
+        elif f.no == 3 and f.wire == 0:
+            out["amount"] = int(f.value)
+        elif f.no == 4 and f.wire == 2:
+            out["fightValue"] = as_utf8(f.value)
+        elif f.no == 5 and f.wire == 2:
+            out["gradeList"].append(decode_union_grade(f.value))
+        elif f.no == 6 and f.wire == 2:
+            out["unionBuildDatas_raw_len"] = len(f.value)
+        elif f.no == 7 and f.wire == 2:
+            out["unionHallData_raw_len"] = len(f.value)
+        elif f.no == 8 and f.wire == 0:
+            out["flyTime"] = int(f.value)
+        elif f.no == 9 and f.wire == 0:
+            out["useUnionHonorHallTrophyId"] = int(f.value)
+    return out
+
+
 def decode_rsp_union_detail(buf: bytes) -> Dict[str, Any]:
     out: Dict[str, Any] = {"ret": None, "memberList": []}
     for f in read_fields(buf):
         if f.no == 1 and f.wire == 0:
             out["ret"] = f.value
         elif f.no == 2 and f.wire == 2:
-            out["otherUnionData_raw_len"] = len(f.value)
+            other_union_data = decode_other_union(f.value)
+            out["otherUnionData"] = other_union_data
+            out["allianceName"] = str(
+                (other_union_data.get("baseData") or {}).get("name") or ""
+            ).strip()
         elif f.no == 3 and f.wire == 2:
             out["memberList"].append(decode_union_member(f.value))
         elif f.no == 4 and f.wire == 2:
@@ -274,17 +352,9 @@ def decode_rsp_union_detail(buf: bytes) -> Dict[str, Any]:
 
 
 def union_name_from_members(members: list[Dict[str, Any]]) -> str:
-    """Recover the alliance name exposed on a member's playerData.
-
-    The union-detail response does not repeat an alliance summary.  Its
-    playerData field does carry playerBelong, however, and registration
-    discovery must use that value instead of persisting an ID-only fallback.
-    """
+    """Recover an alliance name from nested player union data as fallback."""
     for member in members:
         player_data = member.get("playerData") or {}
-        name = str(player_data.get("playerBelong") or "").strip()
-        if name:
-            return name
         raw = player_data.get("unionData_raw")
         if isinstance(raw, (bytes, bytearray)):
             # The playerData unionData message uses the same base layout as

@@ -699,7 +699,8 @@ async def query_union_detail_summary(
             "error": f"union detail ret={decoded.get('ret')}",
         }
     members = decoded.get("memberList") or []
-    alliance_name = base.union_name_from_members(members)
+    alliance_name = str(decoded.get("allianceName") or "").strip() \
+        or base.union_name_from_members(members)
     fight_values = [
         base.fight_to_int((member.get("playerData") or {}).get("fightValue"))
         for member in members
