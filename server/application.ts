@@ -67,6 +67,7 @@ import {
 import { TtlCache } from './ttlCache.ts'
 import {
   refreshCurrentRegionCatalog,
+  queryCurrentRegionMemberEvidence,
   regionMemberEvidenceVersion,
 } from './regionMergeCatalog.ts'
 import {
@@ -155,6 +156,7 @@ import {
   buildMountainCatalog,
   buildOwnedCrossRegions,
   mergeOwnedCrossAllianceTags,
+  reprojectFallbackOwnedCrossRegions,
   selectMountainReference,
 } from '../src/localData/ownedCrossRegions.ts'
 import { sortByCrossRegionId } from '../src/localData/sort.ts'
@@ -165,10 +167,12 @@ import {
 } from '../src/utils/realm.ts'
 import {
   buildFullUnionSnapshots,
+  mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
   mergeFullUnionResolvedNames,
   mergeFullUnionRegions,
 } from '../src/localData/fullUnionPool.ts'
+import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
 import {
   buildFailedManualRatingBackfillJob,
   buildManualRatingCoverage,
@@ -328,6 +332,7 @@ let privateWorkbookSyncQueue = Promise.resolve()
 const jsonFileCache = new Map<string, { version: string; value: unknown }>()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
 const currentRegionCatalogCache = new TtlCache<CurrentRegionCatalog>(60_000)
+const currentRegionMemberEvidenceCache = new TtlCache<ReturnType<typeof queryCurrentRegionMemberEvidence>>(60_000)
 
 function isDailyCollectionServiceActive(): boolean {
   if (process.platform === 'win32') return false
@@ -841,7 +846,10 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
   return buildFullUnionSnapshots(
     index,
     mergeFullUnionResolvedNames(
-      mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+      mergeRegistrationDiscoveryResults(
+        mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
+        discovered.unions || [],
+      ),
       discovered.unions || [],
     ),
     maintainedRegions,
@@ -849,10 +857,11 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
 }
 
 async function loadOwnedCrossRegions() {
-  const [snapshots, catalog, mountainReference] = await Promise.all([
+  const [snapshots, catalog, mountainReference, memberEvidence] = await Promise.all([
     loadCrossSnapshots(),
     loadCurrentRegionCatalog(),
     loadMountainReference(),
+    loadCurrentRegionMemberEvidence(),
   ])
   const regions = buildOwnedCrossRegions(
     catalog.regions,
@@ -863,8 +872,29 @@ async function loadOwnedCrossRegions() {
     })),
     mountainReference,
   )
+  const coveredSourceRegionIds = new Set(catalog.regions.flatMap((region) => (
+    [region.id, ...region.sourceRegionIds]
+  )))
+  const fallbackTargets = snapshots
+    .filter((snapshot) => !coveredSourceRegionIds.has(snapshot.regionId ?? 0))
+    .flatMap((snapshot) => (snapshot.output.topUnions || []).flatMap((union) => {
+      const sourceRegionId = snapshot.regionId ?? 0
+      const unionId = String(union.unionId ?? '').trim()
+      if (sourceRegionId <= 0 || !unionId) return []
+      const serverId = Number(union.serverId)
+      return [{
+        sourceRegionId,
+        unionId,
+        serverId: Number.isSafeInteger(serverId) ? serverId : null,
+      }]
+    }))
+  const projectedRegions = reprojectFallbackOwnedCrossRegions(regions, buildCrossFallbackPlacements({
+    targets: fallbackTargets,
+    members: memberEvidence,
+    mountainReference,
+  }))
   const excludedUnionIds = siteAuth.excludedAllianceIds()
-  return mergeOwnedCrossAllianceTags(regions, siteAuth.allianceTagMap())
+  return mergeOwnedCrossAllianceTags(projectedRegions, siteAuth.allianceTagMap())
     .flatMap((region) => {
       const alliances = region.alliances.filter((alliance) => !excludedUnionIds.has(alliance.unionId))
       return alliances.length ? [{ ...region, alliances }] : []
@@ -1057,6 +1087,13 @@ async function loadCurrentRegionCatalog(): Promise<CurrentRegionCatalog> {
       statePath: LOCAL_REGION_MERGE_STATE_FILE,
       observedAt: new Date().toISOString(),
     })
+  ))
+}
+
+async function loadCurrentRegionMemberEvidence() {
+  const version = regionMemberEvidenceVersion(LOCAL_HISTORY_DB)
+  return currentRegionMemberEvidenceCache.getOrLoad('current-region-members', version, async () => (
+    queryCurrentRegionMemberEvidence(LOCAL_HISTORY_DB)
   ))
 }
 

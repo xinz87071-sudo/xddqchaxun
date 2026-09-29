@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildFullUnionRegionRows,
   buildFullUnionSnapshots,
+  mergeRegistrationDiscoveryResults,
   mergeFullUnionResolvedNames,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
@@ -113,6 +114,47 @@ describe('full union pool adapter', () => {
     }])
 
     expect(merged.results?.[0]?.alliance_name).toBe('当前真实名称')
+  })
+
+  it('promotes a registration-only alliance into the cross snapshot stream', () => {
+    const merged = mergeRegistrationDiscoveryResults({ completedAt: '2026-09-29T08:00:00Z', results: [] }, [{
+      union_id: '31201379940', region_id: 900, server_id: 3120137, alliance_name: '👑豪门',
+      total_power: '630207298611', member_count: 53, captured_at: '2026-09-29T08:01:22Z',
+    }])
+
+    expect(merged.results).toEqual([expect.objectContaining({
+      status: 'success', union_id: '31201379940', source_region_id: 900, server_id: 3120137,
+      alliance_name: '👑豪门', total_power_raw: '630207298611', member_count: 53, stale: true,
+    })])
+  })
+
+  it('uses discovery as a fallback without replacing fresh collected metrics', () => {
+    const merged = mergeRegistrationDiscoveryResults({ results: [{
+      status: 'success', union_id: '31201379940', source_region_id: 900,
+      alliance_name: '当前名称', total_power_raw: '700', member_count: 54,
+    }] }, [{
+      union_id: '31201379940', region_id: 900, alliance_name: '发现名称',
+      total_power: '0', member_count: 0, captured_at: '2026-09-29T08:01:22Z',
+    }])
+
+    expect(merged.results?.[0]).toMatchObject({ alliance_name: '当前名称', total_power_raw: '700', member_count: 54 })
+  })
+
+  it('does not duplicate a collected alliance when discovery kept a different source region', () => {
+    const merged = mergeRegistrationDiscoveryResults({ results: [{
+      status: 'success', union_id: '31201379940', source_region_id: 900,
+      alliance_name: '妖盟 #31201379940', total_power_raw: '700', member_count: 54,
+    }] }, [{
+      union_id: '31201379940', region_id: 2252, alliance_name: '👑豪门',
+      captured_at: '2026-09-29T08:01:22Z',
+    }])
+
+    expect(merged.results).toEqual([expect.objectContaining({
+      source_region_id: 900,
+      alliance_name: '👑豪门',
+      total_power_raw: '700',
+      member_count: 54,
+    })])
   })
 
   it('groups successful live results and ranks them by current power', () => {

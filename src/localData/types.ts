@@ -282,6 +282,9 @@ export interface ReferenceUnionRegion {
 export interface ReferenceMountain {
   sid?: number | string
   name?: string
+  bid?: number | string
+  eid?: number | string
+  serverCount?: number | string
 }
 
 export interface ReferenceUnionIndex {

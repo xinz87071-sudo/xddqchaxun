@@ -1,6 +1,8 @@
 import type {
   CurrentRegionDefinition,
   LocalCrossTopOutput,
+  MergeBandLabel,
+  MergeTier,
   ReferenceUnionIndex,
   RegionRow,
 } from './types.ts'
@@ -43,6 +45,19 @@ export interface OwnedCrossRegionOutput {
   regionId: number
   region?: RegionRow
   output: LocalCrossTopOutput
+}
+
+export interface OwnedCrossAlliancePlacement {
+  sourceRegionId: number
+  unionId: string
+  id: number
+  bid: number
+  eid: number
+  label: string
+  minSid: number
+  maxSid: number
+  size: MergeTier
+  bandLabel: MergeBandLabel
 }
 
 function asFiniteNumber(value: unknown): number | null {
@@ -257,6 +272,13 @@ function compareAlliancePower(left: OwnedAllianceCandidate, right: OwnedAlliance
     || left.alliance.unionId.localeCompare(right.alliance.unionId)
 }
 
+function rerankAlliances(alliances: OwnedCrossAlliance[]): OwnedCrossAlliance[] {
+  return alliances
+    .map((alliance, sourceOrder) => ({ alliance, queriedAt: '', sourceOrder }))
+    .sort(compareAlliancePower)
+    .map((candidate, index) => ({ ...candidate.alliance, rank: index + 1 }))
+}
+
 function aggregateAlliances(
   sourceRegionIds: number[],
   outputsByRegionId: ReadonlyMap<number, LocalCrossTopOutput>,
@@ -366,6 +388,66 @@ export function buildOwnedCrossRegions(
       }
     })
     .filter((region): region is OwnedCrossRegion => region != null)
+}
+
+/**
+ * Split snapshot-only historical cards into current server windows inferred by
+ * the server layer. Alliance detail/history identity remains the original
+ * source region id even when its display card changes.
+ */
+export function reprojectFallbackOwnedCrossRegions(
+  regions: OwnedCrossRegion[],
+  placements: ReadonlyMap<string, OwnedCrossAlliancePlacement>,
+): OwnedCrossRegion[] {
+  if (!placements.size) return regions
+
+  const projected = new Map<number, OwnedCrossRegion>()
+  const retained: OwnedCrossRegion[] = []
+  for (const region of regions) {
+    const remaining: OwnedCrossAlliance[] = []
+    for (const alliance of region.alliances) {
+      const placement = placements.get(`${alliance.sourceRegionId}:${alliance.unionId}`)
+      if (!placement) {
+        remaining.push(alliance)
+        continue
+      }
+
+      const current = projected.get(placement.id)
+      if (current) {
+        current.sourceRegionIds = [...new Set([...current.sourceRegionIds, alliance.sourceRegionId])]
+        current.collectedAt = [current.collectedAt, region.collectedAt]
+          .filter((value): value is string => Boolean(value))
+          .sort()
+          .at(-1) || null
+        if (!current.alliances.some((row) => (
+          row.sourceRegionId === alliance.sourceRegionId && row.unionId === alliance.unionId
+        ))) current.alliances.push(alliance)
+      } else {
+        projected.set(placement.id, {
+          id: placement.id,
+          sourceRegionIds: [alliance.sourceRegionId],
+          label: placement.label,
+          minSid: placement.minSid,
+          maxSid: placement.maxSid,
+          size: placement.size,
+          bandLabel: placement.bandLabel,
+          collectedAt: region.collectedAt,
+          alliances: [alliance],
+        })
+      }
+    }
+    if (remaining.length) retained.push({ ...region, alliances: rerankAlliances(remaining) })
+  }
+
+  return [...retained, ...[...projected.values()].map((region) => ({
+    ...region,
+    alliances: rerankAlliances(region.alliances),
+  }))].sort((left, right) => (
+    (left.minSid ?? Number.MAX_SAFE_INTEGER) - (right.minSid ?? Number.MAX_SAFE_INTEGER)
+    || (left.maxSid ?? Number.MAX_SAFE_INTEGER) - (right.maxSid ?? Number.MAX_SAFE_INTEGER)
+    || left.label.localeCompare(right.label, 'zh-CN', { numeric: true, sensitivity: 'base' })
+    || left.id - right.id
+  ))
 }
 
 export function mergeOwnedCrossAllianceTags(

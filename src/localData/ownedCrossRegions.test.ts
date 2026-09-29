@@ -4,6 +4,7 @@ import {
   buildMountainCatalog,
   buildOwnedCrossRegions,
   mergeOwnedCrossAllianceTags,
+  reprojectFallbackOwnedCrossRegions,
   selectMountainReference,
 } from './ownedCrossRegions'
 
@@ -114,6 +115,42 @@ describe('owned cross-region distribution', () => {
       id: 976,
       sourceRegionIds: [900, 976],
       alliances: [{ unionId: '31201379940', sourceRegionId: 900 }],
+    })
+  })
+
+  it('splits stale fallback cards by current alliance placements and preserves detail source ids', () => {
+    const projected = reprojectFallbackOwnedCrossRegions([{
+      id: 900,
+      sourceRegionIds: [900],
+      label: '归隐9-飞羽20',
+      minSid: 1007,
+      maxSid: 1008,
+      size: 32,
+      bandLabel: '32合区',
+      collectedAt: '2026-09-29T07:00:00Z',
+      alliances: [
+        { id: '31201379940', name: '👑豪门', unionId: '31201379940', sourceRegionId: 900, totalPower: '300', rank: 1, memberCount: 53, allianceTag: null },
+        { id: '31201510001', name: '飞羽盟', unionId: '31201510001', sourceRegionId: 900, totalPower: '200', rank: 2, memberCount: 50, allianceTag: null },
+      ],
+    }], new Map([
+      ['900:31201379940', {
+        sourceRegionId: 900, unionId: '31201379940', id: 312013704, bid: 3120137, eid: 3120140,
+        label: '归隐山17服-归隐山20服', minSid: 1007, maxSid: 1007, size: 4 as const, bandLabel: '4合区' as const,
+      }],
+      ['900:31201510001', {
+        sourceRegionId: 900, unionId: '31201510001', id: 312015101, bid: 3120151, eid: 3120151,
+        label: '飞羽山11服', minSid: 1008, maxSid: 1008, size: 1 as const, bandLabel: '不合区' as const,
+      }],
+    ]))
+
+    expect(projected).toHaveLength(2)
+    expect(projected[0]).toMatchObject({
+      label: '归隐山17服-归隐山20服', minSid: 1007, maxSid: 1007, bandLabel: '4合区',
+      alliances: [{ name: '👑豪门', sourceRegionId: 900 }],
+    })
+    expect(projected[1]).toMatchObject({
+      label: '飞羽山11服', minSid: 1008, maxSid: 1008, bandLabel: '不合区',
+      alliances: [{ name: '飞羽盟', sourceRegionId: 900 }],
     })
   })
 

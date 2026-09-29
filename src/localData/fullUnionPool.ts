@@ -217,6 +217,20 @@ function unionResultTimestamp(result: FullUnionPoolResult, fallback = ''): strin
   return asText(result.queried_at) || fallback
 }
 
+export interface RegistrationDiscoveryResultSource {
+  union_id?: string | number
+  server_id?: string | number
+  alliance_name?: string
+  total_power?: string | number
+  total_power_raw?: string | number
+  region_id?: string | number
+  source_region_id?: string | number
+  region_label?: string
+  source_region_label?: string
+  member_count?: string | number
+  captured_at?: string
+}
+
 /**
  * Keep the current collection result when present and fill missing alliances
  * from their latest persisted history row so display does not lose old data
@@ -261,6 +275,67 @@ function isResolvedAllianceName(nameValue: unknown, unionIdValue: unknown): bool
   if (!unionId) return true
   const compact = name.replace(/\s+/g, '')
   return compact !== `妖盟#${unionId}` && compact !== `妖盟${unionId}`
+}
+
+/**
+ * Registration discovery is durable and can be newer than the scheduled full
+ * artifact. Add discovery-only alliances to the cross stream, but treat it as
+ * fallback metadata so it cannot replace fresh collected power/member values.
+ */
+export function mergeRegistrationDiscoveryResults(
+  artifact: FullUnionPoolArtifact,
+  discoveries: readonly RegistrationDiscoveryResultSource[],
+): FullUnionPoolArtifact {
+  const results = [...(artifact.results || [])]
+  const indexByKey = new Map<string, number>()
+  const indexByUnionId = new Map<string, number>()
+  results.forEach((result, index) => {
+    const key = unionResultKey(result)
+    const unionId = asText(result.union_id)
+    if (result.status === 'success' && !key.startsWith(':') && !key.endsWith(':')) indexByKey.set(key, index)
+    if (result.status === 'success' && unionId && !indexByUnionId.has(unionId)) indexByUnionId.set(unionId, index)
+  })
+
+  for (const discovery of discoveries) {
+    const unionId = asText(discovery.union_id)
+    const regionId = asText(discovery.source_region_id ?? discovery.region_id)
+    if (!unionId || !regionId) continue
+    const key = `${regionId}:${unionId}`
+    const previousIndex = indexByKey.get(key) ?? indexByUnionId.get(unionId)
+    if (previousIndex != null) {
+      const previous = results[previousIndex]
+      const discoveredName = asText(discovery.alliance_name)
+      results[previousIndex] = {
+        ...previous,
+        server_id: previous.server_id ?? discovery.server_id,
+        source_region_label: previous.source_region_label
+          || asText(discovery.source_region_label ?? discovery.region_label)
+          || undefined,
+        alliance_name: isResolvedAllianceName(previous.alliance_name, unionId)
+          ? previous.alliance_name
+          : discoveredName || previous.alliance_name,
+      }
+      continue
+    }
+
+    const totalPower = asText(discovery.total_power_raw ?? discovery.total_power)
+    results.push({
+      status: 'success',
+      union_id: unionId,
+      server_id: discovery.server_id ?? serverIdFromUnionId(unionId) ?? undefined,
+      alliance_name: asText(discovery.alliance_name),
+      total_power: discovery.total_power,
+      total_power_raw: totalPower || undefined,
+      member_count: asNumber(discovery.member_count) ?? 0,
+      source_region_id: asNumber(regionId) ?? regionId,
+      source_region_label: asText(discovery.source_region_label ?? discovery.region_label) || undefined,
+      queried_at: asText(discovery.captured_at),
+      stale: true,
+    })
+    indexByKey.set(key, results.length - 1)
+    indexByUnionId.set(unionId, results.length - 1)
+  }
+  return { ...artifact, results }
 }
 
 /** Fill stale display placeholders from the durable discovery catalog. */
