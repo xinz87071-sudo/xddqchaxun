@@ -222,6 +222,61 @@ describe('region merge inference', () => {
     expect(result.currentBySourceId.get(977)?.id).toBe(976)
   })
 
+  it('keeps an unlabelled 32-server directory row as one 32-tier source', () => {
+    const result = infer([{
+      id: 700,
+      name: '方丈13-瀛洲-泰山4',
+      display_name: '方丈13-瀛洲-泰山4',
+      sort_order: 1,
+      bid: 3110001,
+      eid: 3110032,
+    }])
+
+    expect(result.regions).toEqual([expect.objectContaining({
+      id: 700,
+      sourceRegionIds: [700],
+      displayName: '方丈13-瀛洲-泰山4',
+      bid: 3110001,
+      eid: 3110032,
+      size: 32,
+      bandLabel: '32合区',
+    })])
+  })
+
+  it('does not fold 32 unlabelled 32-server rows into one 1024-server card', () => {
+    const rows = Array.from({ length: 40 }, (_, index): RegionRow => ({
+      id: 700 + index,
+      name: `山${index + 1}-山${index + 2}`,
+      display_name: `山${index + 1}-山${index + 2}`,
+      sort_order: index + 1,
+      bid: 3110001 + index * 32,
+      eid: 3110032 + index * 32,
+    }))
+    const last = rows.at(-1)!
+    const result = infer(rows, [], {
+      version: 2,
+      updatedAt: '2026-09-28T00:00:00.000Z',
+      regions: {
+        [last.id]: {
+          minimumSize: 32,
+          unionId: String(last.bid) + '0001',
+          homeServerId: last.bid!,
+          observedServerCount: 20,
+          observedAt: '2026-09-28T00:00:00.000Z',
+        },
+      },
+    })
+
+    expect(result.regions).toHaveLength(40)
+    expect(result.regions.every((region) => (
+      region.size === 32
+      && region.sourceRegionIds.length === 1
+      && region.bid != null
+      && region.eid != null
+      && region.eid - region.bid + 1 === 32
+    ))).toBe(true)
+  })
+
   it('keeps distinct intermediate mountains in a current region name', () => {
     const result = infer([
       sourceRegion(372, 2, 32, 310033, 310064, '方丈山13-瀛洲山-泰山4'),
