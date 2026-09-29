@@ -44,6 +44,75 @@ describe('owned cross-region distribution', () => {
     ])
   })
 
+  it('keeps a discovered alliance visible when its source region is not in the current catalog', () => {
+    const regions = buildOwnedCrossRegions(
+      [{ id: 408, name: '金星5-泰威16', min_sid: 133, max_sid: 164, sort_order: 408 }],
+      [{
+        regionId: 900,
+        region: {
+          id: 900,
+          name: '归隐9-飞羽20',
+          display_name: '归隐9-飞羽20',
+          min_sid: 1019,
+          max_sid: 1020,
+          sort_order: 900,
+        },
+        output: {
+          createdAt: '2026-09-29T07:00:00Z',
+          topUnions: [{
+            unionId: '31201379940',
+            union_name: '👑豪门',
+            union_fight_raw: '123',
+            amount: 65,
+          }],
+        },
+      }],
+    )
+
+    expect(regions).toHaveLength(1)
+    expect(regions[0]).toMatchObject({
+      id: 900,
+      sourceRegionIds: [900],
+      label: '归隐9-飞羽20',
+      minSid: 1019,
+      maxSid: 1020,
+      collectedAt: '2026-09-29T07:00:00Z',
+      alliances: [{
+        unionId: '31201379940',
+        name: '👑豪门',
+        sourceRegionId: 900,
+      }],
+    })
+  })
+
+  it('does not duplicate a snapshot fallback already covered by a current merged region', () => {
+    const current: CurrentRegionDefinition = {
+      id: 976,
+      sourceRegionIds: [900, 976],
+      name: '归隐9-云裔山12',
+      displayName: '归隐9-云裔山12',
+      sortOrder: 427,
+      bid: 3120137,
+      eid: 3120200,
+      minSid: 1019,
+      maxSid: 1022,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const regions = buildOwnedCrossRegions([current], [{
+      regionId: 900,
+      region: { id: 900, name: '归隐9-飞羽20', display_name: '归隐9-飞羽20' },
+      output: { topUnions: [{ unionId: '31201379940', union_name: '👑豪门' }] },
+    }])
+
+    expect(regions).toHaveLength(1)
+    expect(regions[0]).toMatchObject({
+      id: 976,
+      sourceRegionIds: [900, 976],
+      alliances: [{ unionId: '31201379940', sourceRegionId: 900 }],
+    })
+  })
+
   it('combines adjacent source snapshots into one current card and retains guild source ids', () => {
     const current: CurrentRegionDefinition = {
       id: 976,

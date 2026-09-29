@@ -851,6 +851,7 @@ async function loadOwnedCrossRegions() {
     catalog.regions,
     snapshots.map((snapshot) => ({
       regionId: snapshot.regionId ?? 0,
+      region: snapshot.region,
       output: snapshot.output,
     })),
   )

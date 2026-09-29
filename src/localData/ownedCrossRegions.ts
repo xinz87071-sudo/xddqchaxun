@@ -41,6 +41,7 @@ export interface OwnedCrossRegion {
 
 export interface OwnedCrossRegionOutput {
   regionId: number
+  region?: RegionRow
   output: LocalCrossTopOutput
 }
 
@@ -266,7 +267,18 @@ export function buildOwnedCrossRegions(
   outputs: OwnedCrossRegionOutput[],
 ): OwnedCrossRegion[] {
   const outputsByRegionId = new Map(outputs.map((entry) => [entry.regionId, entry.output]))
-  const sourceLikeRegions: RegionRow[] = regions.map((region) => isCurrentRegion(region)
+  const coveredSourceRegionIds = new Set(regions.flatMap((region) => (
+    isCurrentRegion(region) ? [region.id, ...region.sourceRegionIds] : [region.id]
+  )))
+  const fallbackRegions = outputs
+    .filter((entry) => (
+      entry.regionId > 0
+      && entry.region != null
+      && !coveredSourceRegionIds.has(entry.regionId)
+    ))
+    .map((entry) => ({ ...entry.region!, id: entry.regionId }))
+  const projectedRegions: RegionDefinition[] = [...regions, ...fallbackRegions]
+  const sourceLikeRegions: RegionRow[] = projectedRegions.map((region) => isCurrentRegion(region)
     ? {
         id: region.id,
         name: region.name,
@@ -282,7 +294,7 @@ export function buildOwnedCrossRegions(
     : region)
   const mountainBounds = buildMountainBounds(sourceLikeRegions)
 
-  return [...regions]
+  return projectedRegions
     .sort((left, right) => {
       const leftOrder = isCurrentRegion(left) ? left.sortOrder : left.sort_order ?? left.id
       const rightOrder = isCurrentRegion(right) ? right.sortOrder : right.sort_order ?? right.id
