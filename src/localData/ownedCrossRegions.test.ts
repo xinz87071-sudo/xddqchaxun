@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { CurrentRegionDefinition } from './types'
-import { buildMountainCatalog, buildOwnedCrossRegions, mergeOwnedCrossAllianceTags } from './ownedCrossRegions'
+import {
+  buildMountainCatalog,
+  buildOwnedCrossRegions,
+  mergeOwnedCrossAllianceTags,
+  selectMountainReference,
+} from './ownedCrossRegions'
 
 describe('owned cross-region distribution', () => {
   it('returns only locally collected regions with their own alliance rows', () => {
@@ -208,6 +213,35 @@ describe('owned cross-region distribution', () => {
 
     expect(catalog).toMatchObject({ minSid: 1, maxSid: 1035 })
     expect(catalog.names[1018]).toBe('陈伯山')
+  })
+
+  it('prefers the checked-in maintained mountain index over a stale runtime snapshot', () => {
+    const reference = selectMountainReference(
+      {
+        mountainCount: 1055,
+        mountainMaxSid: 1055,
+        mountains: [
+          { sid: 1019, name: '陈伯山' },
+          { sid: 1020, name: '逐鹿山' },
+          { sid: 1055, name: '拂云山' },
+        ],
+      },
+      {
+        mountainCount: 1051,
+        mountainMaxSid: 1051,
+        mountains: [
+          { sid: 1019, name: '丹青山' },
+          { sid: 1051, name: '拂云山' },
+        ],
+      },
+    )
+
+    expect(reference.mountainMaxSid).toBe(1055)
+    expect(reference.mountains?.map((mountain) => mountain.name)).toEqual([
+      '陈伯山',
+      '逐鹿山',
+      '拂云山',
+    ])
   })
 
   it('keeps the locally maintained sort_order instead of sorting by cross-region id', () => {

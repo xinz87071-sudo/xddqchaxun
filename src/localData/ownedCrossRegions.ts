@@ -70,6 +70,20 @@ export interface MountainCatalog {
   names: string[]
 }
 
+function hasMountainRows(reference: Pick<ReferenceUnionIndex, 'mountains'>): boolean {
+  return (reference.mountains || []).some((mountain) => {
+    const sid = asFiniteNumber(mountain.sid)
+    return sid != null && sid > 0 && Boolean(mountain.name?.trim())
+  })
+}
+
+export function selectMountainReference(
+  maintained: ReferenceUnionIndex,
+  runtime: ReferenceUnionIndex,
+): ReferenceUnionIndex {
+  return hasMountainRows(maintained) ? maintained : runtime
+}
+
 function getMountainToken(part: string): string | null {
   const token = part.trim().replace(/\d+(?:服)?$/, '')
   return token && token.toUpperCase() !== 'X' ? token : null

@@ -59,9 +59,10 @@ miniapp/**/*.log
 # never be committed with credentials or private key contents.
 LOCAL_DEPLOY_ACCESS.md
 
-# Only the mountain catalog is a checked-in runtime fixture.
+# Only maintained catalog fixtures are checked in.
 samples/*
 !samples/regions.json
+!samples/mountains.json
 
 # Editor directories and files
 .vscode/*

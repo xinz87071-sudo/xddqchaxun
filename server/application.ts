@@ -151,6 +151,7 @@ import {
   buildMountainCatalog,
   buildOwnedCrossRegions,
   mergeOwnedCrossAllianceTags,
+  selectMountainReference,
 } from '../src/localData/ownedCrossRegions.ts'
 import { sortByCrossRegionId } from '../src/localData/sort.ts'
 import {
@@ -216,6 +217,8 @@ const RUNTIME_ROOT = process.env.XDDQ_RUNTIME_ROOT || path.join(PROJECT_ROOT, 'r
 const LOCAL_OUTPUTS_ROOT = process.env.XDDQ_OUTPUTS_ROOT || path.join(RUNTIME_ROOT, 'outputs')
 const LOCAL_SECRETS_ROOT = process.env.XDDQ_SECRETS_ROOT || path.join(RUNTIME_ROOT, 'secrets')
 const LOCAL_REGIONS_FILE = process.env.XDDQ_REGIONS_FILE || path.join(PROJECT_ROOT, 'samples', 'regions.json')
+const LOCAL_MOUNTAIN_CATALOG_FILE = process.env.XDDQ_MOUNTAIN_CATALOG_FILE
+  || path.join(PROJECT_ROOT, 'samples', 'mountains.json')
 const LOCAL_ACCOUNTS_FILE = path.join(LOCAL_SECRETS_ROOT, 'cross_accounts.local.json')
 const LOCAL_CROSS_REGIONS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'cross_regions')
 const LOCAL_FULL_UNION_FILE = path.join(LOCAL_OUTPUTS_ROOT, 'full_union_pool', 'full_union_data_latest.json')
@@ -1078,10 +1081,18 @@ async function loadPlayerServerCatalog() {
   return buildPlayerServerCatalog(stored, regions)
 }
 
+async function loadMountainReference() {
+  const [maintained, runtime] = await Promise.all([
+    readJson<ReferenceUnionIndex>(LOCAL_MOUNTAIN_CATALOG_FILE, {}),
+    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+  ])
+  return selectMountainReference(maintained, runtime)
+}
+
 async function loadMountainCatalog() {
   const [catalog, reference] = await Promise.all([
     loadCurrentRegionCatalog(),
-    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+    loadMountainReference(),
   ])
   return buildMountainCatalog(currentRegionRows(catalog), reference)
 }
@@ -1089,7 +1100,7 @@ async function loadMountainCatalog() {
 async function loadManualRatingProjectionContext() {
   const [regions, reference] = await Promise.all([
     loadSourceRegions(),
-    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+    loadMountainReference(),
   ])
   const catalog = buildMountainCatalog(regions, reference)
   const mountains: MountainCatalogRow[] = catalog.names.flatMap((name, index) => (
