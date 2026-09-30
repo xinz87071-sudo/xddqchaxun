@@ -178,6 +178,144 @@ describe('full union pool adapter', () => {
     expect(snapshots[0].output.memberCount).toBe(32)
   })
 
+  it('deduplicates display and routing aliases while keeping current content', () => {
+    const unionId = '31201379940'
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{
+        id: 1000,
+        label: '归隐山17服',
+        min_sid: 1007,
+        max_sid: 1007,
+        size: 1,
+        bandLabel: '不合区',
+        alliances: [{ union_id: unionId }],
+      }],
+    }, {
+      completedAt: '2026-09-29T12:00:00Z',
+      results: [{
+        status: 'success',
+        union_id: unionId,
+        source_region_id: 1000,
+        alliance_name: '历史名称',
+        total_power_raw: '100',
+        member_count: 40,
+        queried_at: '2026-09-28T12:00:00Z',
+        stale: true,
+      }, {
+        status: 'success',
+        union_id: unionId,
+        source_region_id: 696,
+        alliance_name: '当前名称',
+        total_power_raw: '200',
+        member_count: 53,
+        queried_at: '2026-09-29T11:00:00Z',
+      }],
+    }, [
+      { id: 1000, name: '归隐山17服', bid: 3120137, eid: 3120137, sort_order: 1 },
+      { id: 696, name: '归隐9-飞羽20', bid: 3120129, eid: 3120160, sort_order: 2, size: 32, band_label: '32合区' },
+    ])
+
+    const rows = snapshots.flatMap((snapshot) => snapshot.output.topUnions || [])
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]?.regionId).toBe(1000)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      unionId,
+      union_name: '当前名称',
+      union_fight_raw: '200',
+      amount: 53,
+      stale: false,
+    })
+
+    const resolved = resolveFullUnionGuild(snapshots, 696, unionId, [
+      { regionId: 1000, unionId, serverId: 3120137, lastSeenAt: '2026-09-29T11:00:00Z' },
+      { regionId: 696, unionId, serverId: 3120137, lastSeenAt: '2026-09-29T11:00:00Z' },
+    ])
+    expect(new Set(resolved?.candidateRegionIds)).toEqual(new Set([1000, 696]))
+  })
+
+  it('keeps a routing-only union visible when no display candidate exists', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{ id: 2252, label: '历史展示山头', min_sid: 1008, max_sid: 1008 }],
+    }, {
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 900,
+        alliance_name: '👑豪门',
+        total_power_raw: '630207298611',
+        member_count: 53,
+      }],
+    }, [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
+      sort_order: 630,
+      size: 32,
+      band_label: '32合区',
+    }])
+
+    expect(snapshots).toEqual([expect.objectContaining({
+      regionId: 900,
+      region: expect.objectContaining({ id: 900, name: '归隐9-飞羽20' }),
+      output: expect.objectContaining({
+        topUnions: [expect.objectContaining({ unionId: '31201379940', union_name: '👑豪门' })],
+      }),
+    })])
+  })
+
+  it('deduplicates two historical aliases and keeps the latest content on the display region', () => {
+    const unionId = '31160393758'
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{
+        id: 1148,
+        label: '太岐山13-月溪山8',
+        min_sid: 802,
+        max_sid: 803,
+        size: 16,
+        bandLabel: '16合区',
+        alliances: [{ union_id: unionId }],
+      }],
+    }, {
+      results: [{
+        status: 'success',
+        union_id: unionId,
+        source_region_id: 1148,
+        alliance_name: '较早历史名称',
+        queried_at: '2026-09-26T22:59:59Z',
+        stale: true,
+      }, {
+        status: 'success',
+        union_id: unionId,
+        source_region_id: 770,
+        alliance_name: '最新历史名称',
+        queried_at: '2026-09-29T19:46:58Z',
+        member_count: 62,
+        stale: true,
+      }],
+    }, [{
+      id: 770,
+      name: '太岐13-月溪-翠云4',
+      bid: 3116033,
+      eid: 3116064,
+      sort_order: 1,
+    }])
+
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]).toMatchObject({
+      regionId: 1148,
+      output: {
+        topUnions: [expect.objectContaining({
+          unionId,
+          union_name: '最新历史名称',
+          amount: 62,
+          stale: true,
+        })],
+      },
+    })
+  })
+
   it('moves historical rows to the maintained source range instead of their stale submitted region', () => {
     const snapshots = buildFullUnionSnapshots({
       regions: [

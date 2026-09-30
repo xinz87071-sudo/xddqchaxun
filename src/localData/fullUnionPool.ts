@@ -244,6 +244,23 @@ function unionResultTimestamp(result: FullUnionPoolResult, fallback = ''): strin
   return asText(result.queried_at) || fallback
 }
 
+function resultIsFresh(result: FullUnionPoolResult): boolean {
+  return result.stale !== true
+}
+
+function compareUnionResultFreshness(
+  left: FullUnionPoolResult,
+  right: FullUnionPoolResult,
+  fallbackTimestamp = '',
+): number {
+  // A current collection row is more useful than a newer persisted fallback.
+  // Among rows with the same freshness, the most recently queried row wins.
+  return Number(resultIsFresh(left)) - Number(resultIsFresh(right))
+    || unionResultTimestamp(left, fallbackTimestamp).localeCompare(
+      unionResultTimestamp(right, fallbackTimestamp),
+    )
+}
+
 export interface RegistrationDiscoveryResultSource {
   union_id?: string | number
   server_id?: string | number
@@ -709,19 +726,80 @@ export function buildFullUnionSnapshots(
     ? buildFullUnionRoutingRegions(index, maintainedRegions)
     : displayRegions
   const regionById = new Map(displayRegions.map((region) => [region.id, region]))
-  const rowsByRegion = new Map<number, FullUnionPoolResult[]>()
+  const displayRegionIds = new Set(displayRegions.map((region) => region.id))
+  const referenceUnionRegionIds = new Map<string, Set<number>>()
+  for (const region of index.regions || []) {
+    const regionId = asNumber(region.id)
+    if (regionId == null) continue
+    for (const alliance of region.alliances || []) {
+      const unionId = asText(alliance.union_id)
+      if (!unionId) continue
+      const regionIds = referenceUnionRegionIds.get(unionId) || new Set<number>()
+      regionIds.add(regionId)
+      referenceUnionRegionIds.set(unionId, regionIds)
+    }
+  }
 
+  type SnapshotCandidate = {
+    regionId: number
+    result: FullUnionPoolResult
+    displayRegion: boolean
+    explicitReferenceUnion: boolean
+  }
+
+  const candidateByUnionId = new Map<string, SnapshotCandidate[]>()
+  const resultFallbackTimestamp = asText(artifact.completedAt)
+    || asText(artifact.startedAt)
   for (const result of artifact.results || []) {
     if (result.status !== 'success') continue
     const sourceRegionId = asNumber(result.source_region_id)
     const unionId = asText(result.union_id)
     if (sourceRegionId == null || !unionId) continue
     const regionId = canonicalSourceRegionId(routingRegions, sourceRegionId, result)
+    const candidates = candidateByUnionId.get(unionId) || []
+    candidates.push({
+      regionId,
+      result,
+      displayRegion: displayRegionIds.has(regionId),
+      explicitReferenceUnion: referenceUnionRegionIds.get(unionId)?.has(regionId) === true,
+    })
+    candidateByUnionId.set(unionId, candidates)
+  }
+
+  // A union can be present under both a historical/current display id and a
+  // maintained routing-only alias. Keep one identity globally: choose the
+  // display/reference location when it is valid, but take the freshest useful
+  // result so current name/power/member data is not left on the alias row.
+  const selectedCandidates: SnapshotCandidate[] = []
+  for (const candidates of candidateByUnionId.values()) {
+    const location = [...candidates].sort((left, right) => (
+      Number(right.displayRegion) - Number(left.displayRegion)
+      || Number(right.explicitReferenceUnion) - Number(left.explicitReferenceUnion)
+      || -compareUnionResultFreshness(left.result, right.result, resultFallbackTimestamp)
+      || left.regionId - right.regionId
+    ))[0]
+    const content = [...candidates].sort((left, right) => (
+      -compareUnionResultFreshness(left.result, right.result, resultFallbackTimestamp)
+      || Number(right.displayRegion) - Number(left.displayRegion)
+      || left.regionId - right.regionId
+    ))[0]
+    selectedCandidates.push({ ...location, result: content.result })
+  }
+
+  const rowsByRegion = new Map<number, FullUnionPoolResult[]>()
+
+  for (const candidate of selectedCandidates) {
+    const { regionId, result } = candidate
+    const unionId = asText(result.union_id)
     const rows = rowsByRegion.get(regionId) || []
     const existingIndex = rows.findIndex((row) => asText(row.union_id) === unionId)
     if (existingIndex < 0) {
       rows.push(result)
-    } else if (unionResultTimestamp(result) >= unionResultTimestamp(rows[existingIndex])) {
+    } else if (compareUnionResultFreshness(
+      result,
+      rows[existingIndex],
+      resultFallbackTimestamp,
+    ) >= 0) {
       rows[existingIndex] = result
     }
     rowsByRegion.set(regionId, rows)
