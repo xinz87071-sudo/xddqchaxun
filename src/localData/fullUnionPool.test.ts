@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   buildFullUnionRegionRows,
   buildFullUnionSnapshots,
+  mergeFullUnionMemberEvidenceResults,
   mergeRegistrationDiscoveryResults,
   mergeFullUnionResolvedNames,
   mergeFullUnionPoolHistory,
   mergeFullUnionRegions,
+  resolveFullUnionGuild,
 } from './fullUnionPool'
 
 describe('full union pool adapter', () => {
@@ -301,6 +303,149 @@ describe('full union pool adapter', () => {
       name: '方丈13-瀛洲-泰山4',
       display_name: '方丈13-瀛洲-泰山4',
     })
+  })
+
+  it('promotes member-only evidence when no full-union artifact exists', () => {
+    const merged = mergeFullUnionMemberEvidenceResults({ results: [] }, [{
+      regionId: 900,
+      unionId: '31201379940',
+      serverId: 3120137,
+      lastSeenAt: '2026-09-29T08:01:22Z',
+    }, {
+      regionId: 900,
+      unionId: '31201379940',
+      serverId: 3120137,
+      lastSeenAt: '2026-09-29T08:02:22Z',
+    }])
+
+    expect(merged.results).toEqual([expect.objectContaining({
+      status: 'success',
+      union_id: '31201379940',
+      source_region_id: 900,
+      server_id: 3120137,
+      member_count: 2,
+      alliance_name: '妖盟 #31201379940',
+      stale: true,
+    })])
+  })
+
+  it('keeps maintained-only regions when the reference index is stale', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 2252,
+        label: '飞羽山11服',
+        min_sid: 1008,
+        max_sid: 1008,
+        size: 1,
+        bandLabel: '不合区',
+      }],
+    }, [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      display_name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
+      sort_order: 630,
+    }])
+
+    expect(regions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 2252 }),
+      expect.objectContaining({ id: 900, display_name: '归隐9-飞羽20', bid: 3120129, eid: 3120160 }),
+    ]))
+  })
+
+  it('resolves an old detail URL by union identity and member evidence', () => {
+    const snapshots = [
+      {
+        regionId: 2252,
+        region: { id: 2252, name: '飞羽山11服' },
+        output: {
+          createdAt: '2026-09-28T00:00:00Z',
+          topUnions: [{ unionId: '31201379940', union_name: '旧名', queried_at: '2026-09-28T00:00:00Z' }],
+        },
+      },
+      {
+        regionId: 901,
+        region: { id: 901, name: '其他山头' },
+        output: {
+          createdAt: '2026-09-29T00:00:00Z',
+          topUnions: [{ unionId: 'other-union', union_name: '其他妖盟' }],
+        },
+      },
+    ]
+
+    expect(resolveFullUnionGuild(snapshots, 900, '31201379940', [{
+      regionId: 900,
+      unionId: '31201379940',
+      serverId: 3120137,
+      lastSeenAt: '2026-09-29T01:00:00Z',
+    }])).toMatchObject({
+      canonicalRegionId: 900,
+      candidateRegionIds: [900, 2252],
+      union: { union_name: '旧名' },
+    })
+  })
+
+  it('resolves a detail URL from member evidence even without a snapshot', () => {
+    expect(resolveFullUnionGuild([], 900, '31201379940', [{
+      regionId: 900,
+      unionId: '31201379940',
+      serverId: 3120137,
+      lastSeenAt: '2026-09-29T01:00:00Z',
+    }])).toMatchObject({
+      canonicalRegionId: 900,
+      candidateRegionIds: [900],
+      union: {
+        unionId: '31201379940',
+        serverId: 3120137,
+        amount: 1,
+      },
+    })
+  })
+
+  it('uses the union home server before a member evidence server', () => {
+    expect(resolveFullUnionGuild([], 900, '31201379940', [{
+      regionId: 900,
+      unionId: '31201379940',
+      serverId: 3120142,
+      lastSeenAt: '2026-09-29T01:00:00Z',
+    }])).toMatchObject({
+      union: { serverId: 3120137 },
+      snapshot: { output: { crossServers: [3120137] } },
+    })
+  })
+
+  it('routes a stale reference row to the maintained source region', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{
+        id: 2252,
+        label: '飞羽山11服',
+        min_sid: 1008,
+        max_sid: 1008,
+        size: 1,
+        bandLabel: '不合区',
+      }],
+    }, {
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 2252,
+        server_id: 3120137,
+        alliance_name: '👑豪门',
+        total_power_raw: '1',
+      }],
+    }, [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
+      sort_order: 630,
+    }])
+
+    expect(snapshots).toEqual([expect.objectContaining({
+      regionId: 900,
+      region: expect.objectContaining({ id: 900, name: '归隐9-飞羽20' }),
+    })])
   })
 
   it('keeps maintained seven-digit bounds instead of collapsing them to six digits', () => {

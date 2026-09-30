@@ -167,10 +167,13 @@ import {
 } from '../src/utils/realm.ts'
 import {
   buildFullUnionSnapshots,
+  mergeFullUnionMemberEvidenceResults,
   mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
   mergeFullUnionResolvedNames,
   mergeFullUnionRegions,
+  resolveFullUnionGuild,
+  type ResolvedFullUnionGuild,
 } from '../src/localData/fullUnionPool.ts'
 import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
 import {
@@ -274,7 +277,10 @@ const JIUYOU_CHAINED_NETWORK_PROFILES_FILE = process.env.XDDQ_JIUYOU_CHAINED_NET
   || path.join(LOCAL_SECRETS_ROOT, 'network_profiles.zhizhu_vpn_socks5.private.json')
 const COLLECTION_LOCK_FILE = process.env.XDDQ_COLLECTION_LOCK_FILE
   || path.join(RUNTIME_ROOT, 'locks', 'daily-collection.lock')
-const PYTHON_COMMAND = process.env.XDDQ_PYTHON || 'python'
+// The production host is Linux and only guarantees Python 3.  Keep the
+// explicit environment override for the release venv and Windows setups.
+const PYTHON_COMMAND = process.env.XDDQ_PYTHON
+  || (process.platform === 'win32' ? 'python' : 'python3')
 const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
   12,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_POOL_VALIDATION_CONCURRENCY) ?? 4)),
@@ -672,29 +678,39 @@ async function resolveCrossMemberPlayerId(
   regionId: number,
   unionId: string,
   memberId: string,
+  identity?: ResolvedFullUnionGuild | null,
 ) {
   if (!isMemberPublicId(memberId)) return null
-  const result = await runPythonJson([
-    LOCAL_HISTORY_DB_SCRIPT,
-    '--db-path',
-    LOCAL_HISTORY_DB,
-    'query-union-members',
-    '--region-id',
-    String(regionId),
-    '--union-id',
-    unionId,
-  ]) as { rows?: Array<Record<string, unknown>> }
-  const member = (result.rows || []).find((row) => {
-    const playerId = localSearchText(row.player_id)
-    return playerId && memberPublicIdMatches(
-      MEMBER_PUBLIC_ID_SECRET,
-      memberId,
-      regionId,
+  const resolved = identity === undefined
+    ? await resolveOwnedCrossGuildIdentity(regionId, unionId)
+    : identity
+  const candidateRegionIds = resolved
+    ? [resolved.canonicalRegionId, ...resolved.candidateRegionIds]
+    : [regionId]
+  for (const candidateRegionId of [...new Set(candidateRegionIds)]) {
+    const result = await runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'query-union-members',
+      '--region-id',
+      String(candidateRegionId),
+      '--union-id',
       unionId,
-      playerId,
-    )
-  })
-  return member ? localSearchText(member.player_id) : null
+    ]) as { rows?: Array<Record<string, unknown>> }
+    const member = (result.rows || []).find((row) => {
+      const playerId = localSearchText(row.player_id)
+      return playerId && memberPublicIdMatches(
+        MEMBER_PUBLIC_ID_SECRET,
+        memberId,
+        candidateRegionId,
+        unionId,
+        playerId,
+      )
+    })
+    if (member) return { playerId: localSearchText(member.player_id), regionId: candidateRegionId }
+  }
+  return null
 }
 
 function regionMatchesLocalSearch(region: RegionRow, query: string): boolean {
@@ -837,21 +853,19 @@ async function loadLocalSearch(
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
-  const [index, artifact, maintainedRegions, discovered] = await Promise.all([
+  const [index, artifact, maintainedRegions, discovered, memberEvidence] = await Promise.all([
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
     loadSourceRegions(),
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
+    loadCurrentRegionMemberEvidence(),
   ])
+  const withHistory = mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB))
+  const withDiscovery = mergeRegistrationDiscoveryResults(withHistory, discovered.unions || [])
+  const withResolvedNames = mergeFullUnionResolvedNames(withDiscovery, discovered.unions || [])
   return buildFullUnionSnapshots(
     index,
-    mergeFullUnionResolvedNames(
-      mergeRegistrationDiscoveryResults(
-        mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)),
-        discovered.unions || [],
-      ),
-      discovered.unions || [],
-    ),
+    mergeFullUnionMemberEvidenceResults(withResolvedNames, memberEvidence),
     maintainedRegions,
   )
 }
@@ -901,23 +915,187 @@ async function loadOwnedCrossRegions() {
     })
 }
 
-async function loadOwnedCrossGuild(regionId: number, unionId: string) {
+async function resolveOwnedCrossGuildIdentity(
+  regionId: number,
+  unionId: string,
+): Promise<ResolvedFullUnionGuild | null> {
+  const [snapshots, memberEvidence] = await Promise.all([
+    loadCrossSnapshots(),
+    loadCurrentRegionMemberEvidence(),
+  ])
+  return resolveFullUnionGuild(snapshots, regionId, unionId, memberEvidence)
+}
+
+function resolvedGuildRegionIds(
+  requestedRegionId: number,
+  identity: ResolvedFullUnionGuild | null | undefined,
+  actualRegionId?: number,
+): number[] {
+  return [
+    identity?.canonicalRegionId,
+    ...(identity?.candidateRegionIds || []),
+    actualRegionId,
+    requestedRegionId,
+  ].filter((value, index, values): value is number => (
+    Number.isFinite(value) && values.indexOf(value) === index
+  ))
+}
+
+function guildManualRatingsForRegions(regionIds: readonly number[], unionId: string) {
+  return new Map(regionIds.flatMap((regionId) => (
+    [...siteAuth.guildManualRatingMap(regionId, unionId).entries()]
+  )))
+}
+
+type HistoryUnionQueryResult = { rows?: Array<Record<string, unknown>> }
+
+async function loadHistoryUnionMembersFromRegions(
+  regionIds: readonly number[],
+  unionId: string,
+): Promise<{ regionId: number; result: HistoryUnionQueryResult }> {
+  let firstError: unknown = null
+  let lastResult: HistoryUnionQueryResult = {}
+  for (const candidateRegionId of [...new Set(regionIds)]) {
+    try {
+      const result = await loadHistoryUnionMembers(candidateRegionId, unionId)
+      lastResult = result
+      if (result.rows?.length) return { regionId: candidateRegionId, result }
+    } catch (error) {
+      firstError ??= error
+    }
+  }
+  if (firstError) throw firstError
+  return { regionId: regionIds[0] || 0, result: lastResult }
+}
+
+async function loadLegacyCrossUnionFromRegions(
+  regionIds: readonly number[],
+  unionId: string,
+): Promise<{ regionId: number; output: LocalCrossTopOutput } | null> {
+  for (const candidateRegionId of [...new Set(regionIds)]) {
+    const output = await readJson<LocalCrossTopOutput>(
+      path.join(LOCAL_CROSS_REGIONS_ROOT, String(candidateRegionId), 'cross_top3_union_member_attrs_latest.json'),
+      {},
+    )
+    if ((output.unions || []).some((bundle) => String(bundle.union?.unionId || '') === unionId)) {
+      return { regionId: candidateRegionId, output }
+    }
+  }
+  return null
+}
+
+async function loadUnionMonthlyTrendFromRegions(
+  regionIds: readonly number[],
+  unionId: string,
+  options: { month: string; startDate: string; endDate: string },
+) {
+  let fallback: Record<string, unknown> = {}
+  for (const candidateRegionId of [...new Set(regionIds)]) {
+    const result = await runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'query-union-monthly-trends',
+      '--region-id',
+      String(candidateRegionId),
+      '--union-id',
+      unionId,
+      '--month',
+      options.month,
+      '--start-date',
+      options.startDate,
+      '--end-date',
+      options.endDate,
+    ]) as Record<string, unknown>
+    fallback = result
+    const power = result.power as { rows?: unknown[]; sampleCount?: number } | undefined
+    const bonus = result.bonus as { rows?: unknown[]; sampleCount?: number } | undefined
+    if ((Number(result.memberCount) || 0) > 0
+      || (power?.rows?.length || 0) > 0
+      || (bonus?.rows?.length || 0) > 0) return result
+  }
+  return fallback
+}
+
+async function loadUnionPowerHistoryFromRegions(
+  regionIds: readonly number[],
+  unionId: string,
+  days: number,
+) {
+  let fallback: { rows?: Array<Record<string, unknown>> } = {}
+  for (const candidateRegionId of [...new Set(regionIds)]) {
+    const result = await runPythonJson([
+      LOCAL_HISTORY_DB_SCRIPT,
+      '--db-path',
+      LOCAL_HISTORY_DB,
+      'query-union-history',
+      '--region-id',
+      String(candidateRegionId),
+      '--union-id',
+      unionId,
+      '--days',
+      String(days),
+    ]) as { rows?: Array<Record<string, unknown>> }
+    fallback = result
+    if (result.rows?.length) return result
+  }
+  return fallback
+}
+
+async function loadOwnedCrossGuild(
+  regionId: number,
+  unionId: string,
+  identity?: ResolvedFullUnionGuild | null,
+) {
   if (siteAuth.excludedAllianceIds().has(unionId)) return null
-  const snapshots = await loadCrossSnapshots()
-  const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
-  if (!fullSnapshot) return null
-  const union = (fullSnapshot.output.topUnions || [])
-    .find((row) => String(row.unionId || '') === unionId)
-  if (!union) return null
-  const [currentMembers, departedMembers, memberChanges, accounts] = await Promise.all([
-    loadHistoryUnionMembers(regionId, unionId),
+  const resolved = identity === undefined
+    ? await resolveOwnedCrossGuildIdentity(regionId, unionId)
+    : identity
+  if (!resolved) return null
+  const candidateRegionIds = [
+    resolved.canonicalRegionId,
+    ...resolved.candidateRegionIds,
+  ].filter((value, index, values) => values.indexOf(value) === index)
+  const [sourceRegions, currentMembersResult, accounts] = await Promise.all([
+    loadSourceRegions(),
+    loadHistoryUnionMembersFromRegions(candidateRegionIds, unionId),
+    loadStoredAccounts(),
+  ])
+  let effectiveRegionId = currentMembersResult.regionId || resolved.canonicalRegionId
+  let legacyOutput: LocalCrossTopOutput | null = null
+  const fullSnapshot: LocalCrossSnapshot = {
+    ...resolved.snapshot,
+    regionId: effectiveRegionId,
+    region: sourceRegions.find((row) => row.id === effectiveRegionId) || resolved.snapshot.region,
+  }
+  const union = resolved.union
+  const currentMembers = currentMembersResult.result
+  let unions: LocalCrossTopOutput['unions']
+  if (currentMembers.rows?.length) {
+    const bundle = buildHistoryUnionBundle(union, currentMembers.rows)
+    unions = bundle ? [bundle] : []
+  } else {
+    const legacy = await loadLegacyCrossUnionFromRegions(candidateRegionIds, unionId)
+    if (legacy) {
+      effectiveRegionId = legacy.regionId
+      legacyOutput = legacy.output
+      unions = legacy.output.unions
+    } else {
+      const detailOutput = await readJson<LocalCrossTopOutput>(
+        path.join(LOCAL_CROSS_REGIONS_ROOT, String(effectiveRegionId), 'cross_top3_union_member_attrs_latest.json'),
+        {},
+      )
+      unions = detailOutput.unions
+    }
+  }
+  const [departedMembers, memberChanges] = await Promise.all([
     runPythonJson([
       LOCAL_HISTORY_DB_SCRIPT,
       '--db-path',
       LOCAL_HISTORY_DB,
       'query-union-departed',
       '--region-id',
-      String(regionId),
+      String(effectiveRegionId),
       '--union-id',
       unionId,
     ]) as Promise<{ rows?: Array<Record<string, unknown>> }>,
@@ -927,37 +1105,29 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
       LOCAL_HISTORY_DB,
       'query-union-member-changes',
       '--region-id',
-      String(regionId),
+      String(effectiveRegionId),
       '--union-id',
       unionId,
       '--days',
       '30',
     ]) as Promise<{ days?: unknown; joined?: unknown; left?: unknown }>,
-    loadStoredAccounts(),
   ])
-  let unions: LocalCrossTopOutput['unions']
-  if (currentMembers.rows?.length) {
-    const bundle = buildHistoryUnionBundle(union, currentMembers.rows)
-    unions = bundle ? [bundle] : []
-  } else {
-    const detailOutput = await readJson<LocalCrossTopOutput>(
-      path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
-      {},
-    )
-    unions = detailOutput.unions
-  }
+  const effectiveRegion = sourceRegions.find((row) => row.id === effectiveRegionId)
   const output: LocalCrossTopOutput = {
     ...fullSnapshot.output,
+    ...(legacyOutput || {}),
     unions,
   }
   const baseGuildData = buildLocalCrossGuildData({
-    regionId,
-    region: fullSnapshot.region,
+    regionId: effectiveRegionId,
+    region: effectiveRegion || fullSnapshot.region,
     output,
   }, unionId)
   if (!baseGuildData) return null
   const ratingAccount = accounts.find((account) => (
-    account.regionId === regionId && account.ratingAccount === true
+    account.regionId != null
+    && candidateRegionIds.includes(account.regionId)
+    && account.ratingAccount === true
   ))
   const ratingAccountReady = Boolean(
     ratingAccount
@@ -967,17 +1137,19 @@ async function loadOwnedCrossGuild(regionId: number, unionId: string) {
   )
   const gameRatingAvailable = baseGuildData.members.some((member) => normalizeManualGuildRating(member.rate) != null)
   const guildData = buildLocalCrossGuildData({
-    regionId,
-    region: fullSnapshot.region,
+    regionId: effectiveRegionId,
+    region: effectiveRegion || fullSnapshot.region,
     output,
   }, unionId, {
     ratingProjection: {
       gameRatingAvailable,
-      manualRatings: siteAuth.guildManualRatingMap(regionId, unionId),
+      manualRatings: guildManualRatingsForRegions(candidateRegionIds, unionId),
     },
   })
   if (!guildData) return null
-  const allianceTag = siteAuth.allianceTagMap().get(`${regionId}:${unionId}`)
+  const allianceTag = candidateRegionIds
+    .map((candidateRegionId) => siteAuth.allianceTagMap().get(`${candidateRegionId}:${unionId}`))
+    .find((tag) => tag != null)
   const serverCatalog = await loadPlayerServerCatalog()
   return {
     ...guildData,
@@ -1022,26 +1194,42 @@ async function loadHistoryUnionMembers(regionId: number, unionId: string) {
   ]) as Promise<{ rows?: Array<Record<string, unknown>> }>
 }
 
-async function loadOwnedCrossOutput(regionId: number): Promise<LocalCrossTopOutput | null> {
-  const [snapshots, legacyOutput] = await Promise.all([
+async function loadOwnedCrossOutput(
+  regionId: number,
+  fallbackRegionIds: readonly number[] = [regionId],
+): Promise<LocalCrossTopOutput | null> {
+  const candidateRegionIds = [regionId, ...fallbackRegionIds]
+    .filter((value, index, values) => values.indexOf(value) === index)
+  const [snapshots, legacyOutputs] = await Promise.all([
     loadCrossSnapshots(),
-    readJson<LocalCrossTopOutput>(
-      path.join(LOCAL_CROSS_REGIONS_ROOT, String(regionId), 'cross_top3_union_member_attrs_latest.json'),
-      {},
-    ),
+    Promise.all(candidateRegionIds.map(async (candidateRegionId) => ({
+      regionId: candidateRegionId,
+      output: await readJson<LocalCrossTopOutput>(
+        path.join(LOCAL_CROSS_REGIONS_ROOT, String(candidateRegionId), 'cross_top3_union_member_attrs_latest.json'),
+        {},
+      ),
+    }))),
   ])
   const fullSnapshot = snapshots.find((snapshot) => snapshot.regionId === regionId)
+    || snapshots.find((snapshot) => candidateRegionIds.includes(snapshot.regionId ?? 0))
+  const legacyOutput = legacyOutputs.find((entry) => Object.keys(entry.output).length)?.output || {}
   if (!fullSnapshot && !Object.keys(legacyOutput).length) return null
 
-  const output = fullSnapshot?.output || legacyOutput
+  const output: LocalCrossTopOutput = {
+    ...legacyOutput,
+    ...(fullSnapshot?.output || {}),
+  }
   const legacyBundles = new Map(
-    (legacyOutput.unions || []).map((bundle) => [String(bundle.union?.unionId || ''), bundle]),
+    legacyOutputs.flatMap((entry) => (entry.output.unions || []).map((bundle) => [
+      String(bundle.union?.unionId || ''),
+      bundle,
+    ] as const)),
   )
   const unions = await Promise.all((output.topUnions || []).map(async (union) => {
     const unionId = String(union.unionId || '').trim()
     if (!unionId) return null
-    const currentMembers = await loadHistoryUnionMembers(regionId, unionId)
-    return buildHistoryUnionBundle(union, currentMembers.rows || [])
+    const currentMembers = await loadHistoryUnionMembersFromRegions(candidateRegionIds, unionId)
+    return buildHistoryUnionBundle(union, currentMembers.result.rows || [])
       || legacyBundles.get(unionId)
       || null
   }))
@@ -4015,8 +4203,16 @@ function localDataMiddleware(): HttpMiddleware {
               unionId: requestedUnionId,
             })
             if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
-            const { regionId, unionId } = target
-            if (!canReadGuildTrends(authUser, regionId, unionId)) {
+            const { regionId: requestedTargetRegionId, unionId } = target
+            const targetIdentity = await resolveOwnedCrossGuildIdentity(requestedTargetRegionId, unionId)
+            if (!targetIdentity) {
+              return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
+            }
+            const regionId = targetIdentity.canonicalRegionId
+            const accessRegionIds = resolvedGuildRegionIds(requestedTargetRegionId, targetIdentity, regionId)
+            if (!accessRegionIds.some((candidateRegionId) => (
+              canReadGuildTrends(authUser, candidateRegionId, unionId)
+            ))) {
               return sendJson(res, 403, { error: 'own_guild_required', message: '仅可查看自己的妖盟趋势' })
             }
             const month = cleanText(url.searchParams.get('month'))
@@ -4044,22 +4240,11 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, { error: 'invalid_date_range', message: '开始日期不能晚于结束日期' })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
-            const result = await runPythonJson([
-              LOCAL_HISTORY_DB_SCRIPT,
-              '--db-path',
-              LOCAL_HISTORY_DB,
-              'query-union-monthly-trends',
-              '--region-id',
-              String(regionId),
-              '--union-id',
-              unionId,
-              '--month',
+            const result = await loadUnionMonthlyTrendFromRegions(accessRegionIds, unionId, {
               month,
-              '--start-date',
               startDate,
-              '--end-date',
               endDate,
-            ])
+            })
             return sendJson(res, 200, result)
           }
 
@@ -4153,9 +4338,14 @@ function localDataMiddleware(): HttpMiddleware {
           const ownedCrossExportMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/export$/)
           if (ownedCrossExportMatch && req.method === 'GET') {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可导出成员数据' })
-            const regionId = Number(ownedCrossExportMatch[1])
+            const requestedRegionId = Number(ownedCrossExportMatch[1])
             const unionId = decodeURIComponent(ownedCrossExportMatch[2])
-            if (!canExportGuildMembers(authUser, regionId, unionId)) {
+            const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
+            const regionId = identity?.canonicalRegionId || requestedRegionId
+            const accessRegionIds = resolvedGuildRegionIds(requestedRegionId, identity, regionId)
+            if (!accessRegionIds.some((candidateRegionId) => (
+              canExportGuildMembers(authUser, candidateRegionId, unionId)
+            ))) {
               return sendJson(res, 403, {
                 ok: false,
                 error: 'own_guild_required',
@@ -4180,9 +4370,15 @@ function localDataMiddleware(): HttpMiddleware {
             }
             const regionById = new Map(sourceRegions.map((region) => [region.id, region]))
             const scopeLabel = exportScopeLabel(scope, regionId, currentCatalog.regions)
+            const identityRegionIds = identity
+              ? [identity.canonicalRegionId, ...identity.candidateRegionIds]
+              : [regionId]
             const loaded = await Promise.all(exportRegionIds.map(async (id) => ({
               region: regionById.get(id),
-              output: await loadOwnedCrossOutput(id),
+              output: await loadOwnedCrossOutput(
+                id,
+                id === regionId ? identityRegionIds : [id],
+              ),
             })))
             const missing = loaded.flatMap((item, index) => {
               if (item.region && item.output) return []
@@ -4261,8 +4457,9 @@ function localDataMiddleware(): HttpMiddleware {
             if (!rawData) {
               return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
             }
+            const dataRegionId = rawData.guild.region_id
             const currentMembers = new Map(rawData.members.map((member) => [
-              publicMemberId(regionId, unionId, member.id),
+              publicMemberId(dataRegionId, unionId, member.id),
               String(member.id),
             ]))
             const seenMemberIds = new Set<string>()
@@ -4280,9 +4477,9 @@ function localDataMiddleware(): HttpMiddleware {
               assignments.push({ playerId, rating })
             }
             try {
-              const result = siteAuth.setGuildManualRatings(authUser, regionId, unionId, assignments)
+              const result = siteAuth.setGuildManualRatings(authUser, dataRegionId, unionId, assignments)
               auditRequest(req, 'admin_guild_manual_ratings_changed', true, {
-                regionId,
+                regionId: dataRegionId,
                 unionId,
                 rating,
                 matched: result.matched,
@@ -4299,7 +4496,7 @@ function localDataMiddleware(): HttpMiddleware {
               })
             } catch (error) {
               auditRequest(req, 'admin_guild_manual_ratings_changed', false, {
-                regionId,
+                regionId: dataRegionId,
                 unionId,
                 reason: 'write_failed',
               }, authUser)
@@ -4309,28 +4506,37 @@ function localDataMiddleware(): HttpMiddleware {
 
           const ownedCrossGuildMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)$/)
           if (ownedCrossGuildMatch && req.method === 'GET') {
-            const regionId = Number(ownedCrossGuildMatch[1])
+            const requestedRegionId = Number(ownedCrossGuildMatch[1])
             const unionId = decodeURIComponent(ownedCrossGuildMatch[2])
+            const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
             const [rawData, currentCatalog] = await Promise.all([
-              loadOwnedCrossGuild(regionId, unionId),
+              loadOwnedCrossGuild(requestedRegionId, unionId, identity),
               loadCurrentRegionCatalog(),
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
+            const regionId = rawData.guild.region_id
+            const accessRegionIds = resolvedGuildRegionIds(requestedRegionId, identity, regionId)
             const data = protectGuildMemberIds(rawData)
             const manualRatingManagement = browserAdmin
               ? {
                 assignments: manualGuildRatingAssignmentsForBrowser(
                   rawData,
-                  siteAuth.guildManualRatingMap(regionId, unionId),
+                  guildManualRatingsForRegions(accessRegionIds, unionId),
                 ),
               }
               : undefined
-            const ownGuild = isOwnGuild(authUser, regionId, unionId)
-            const canExportMembers = canExportGuildMembers(authUser, regionId, unionId)
+            const ownGuild = accessRegionIds.some((candidateRegionId) => (
+              isOwnGuild(authUser, candidateRegionId, unionId)
+            ))
+            const canExportMembers = accessRegionIds.some((candidateRegionId) => (
+              canExportGuildMembers(authUser, candidateRegionId, unionId)
+            ))
             const access = {
               premium: premiumAllowed,
               ownGuild,
-              canConfigureRatingAccount: canConfigureGuildRatingAccount(authUser, regionId, unionId),
+              canConfigureRatingAccount: accessRegionIds.some((candidateRegionId) => (
+                canConfigureGuildRatingAccount(authUser, candidateRegionId, unionId)
+              )),
               canExportMembers,
               exportOptions: canExportMembers ? buildExportOptions(regionId, currentCatalog.regions) : [],
             }
@@ -4369,16 +4575,21 @@ function localDataMiddleware(): HttpMiddleware {
             /^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/rating-account$/,
           )
           if (memberRatingAccountMatch && req.method === 'POST') {
-            const regionId = Number(memberRatingAccountMatch[1])
+            const requestedRegionId = Number(memberRatingAccountMatch[1])
             const unionId = decodeURIComponent(memberRatingAccountMatch[2])
-            if (!canConfigureGuildRatingAccount(authUser, regionId, unionId)) {
+            const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
+            const regionId = identity?.canonicalRegionId || requestedRegionId
+            const accessRegionIds = resolvedGuildRegionIds(requestedRegionId, identity, regionId)
+            if (!accessRegionIds.some((candidateRegionId) => (
+              canConfigureGuildRatingAccount(authUser, candidateRegionId, unionId)
+            ))) {
               return sendJson(res, 403, {
                 ok: false,
                 error: 'own_guild_membership_required',
                 message: '只有该妖盟的有效会员可以配置评级账号',
               })
             }
-            if (!(await loadOwnedCrossGuild(regionId, unionId))) {
+            if (!(await loadOwnedCrossGuild(requestedRegionId, unionId, identity))) {
               return sendJson(res, 404, {
                 ok: false,
                 error: 'guild_not_found',
@@ -4393,10 +4604,16 @@ function localDataMiddleware(): HttpMiddleware {
             /^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/rating-account\/jobs\/([^/]+)$/,
           )
           if (memberRatingJobMatch && req.method === 'GET') {
-            const regionId = Number(memberRatingJobMatch[1])
+            const requestedRegionId = Number(memberRatingJobMatch[1])
             const unionId = decodeURIComponent(memberRatingJobMatch[2])
             const jobId = decodeURIComponent(memberRatingJobMatch[3])
-            if (!canConfigureGuildRatingAccount(authUser, regionId, unionId)) {
+            const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
+            const regionId = identity?.canonicalRegionId || requestedRegionId
+            const accessRegionIds = resolvedGuildRegionIds(requestedRegionId, identity, regionId)
+            const candidateRegionIds = new Set(accessRegionIds)
+            if (!accessRegionIds.some((candidateRegionId) => (
+              canConfigureGuildRatingAccount(authUser, candidateRegionId, unionId)
+            ))) {
               return sendJson(res, 403, {
                 ok: false,
                 error: 'own_guild_membership_required',
@@ -4408,7 +4625,8 @@ function localDataMiddleware(): HttpMiddleware {
             const accountId = cleanText(job?.accountId) || runningAccountId || ''
             const account = (await loadStoredAccounts()).find((row) => row.id === accountId)
             const jobRegionId = cleanNumber(job?.regionId) ?? account?.regionId
-            if (jobRegionId !== regionId || (job && cleanText(job.type) !== 'rating-account-update')) {
+            if ((jobRegionId != null && !candidateRegionIds.has(jobRegionId))
+              || (job && cleanText(job.type) !== 'rating-account-update')) {
               return sendJson(res, 404, {
                 ok: false,
                 error: 'rating_job_not_found',
@@ -4446,34 +4664,32 @@ function localDataMiddleware(): HttpMiddleware {
           const crossPowerHistoryMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/power-history$/)
           if (crossPowerHistoryMatch && req.method === 'GET') {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
-            const regionId = Number(crossPowerHistoryMatch[1])
+            const requestedRegionId = Number(crossPowerHistoryMatch[1])
             const unionId = decodeURIComponent(crossPowerHistoryMatch[2])
+            const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
+            if (!identity) return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
+            const regionId = identity.canonicalRegionId
             const days = cleanDays(url.searchParams.get('days'))
-            const result = await runPythonJson([
-              LOCAL_HISTORY_DB_SCRIPT,
-              '--db-path',
-              LOCAL_HISTORY_DB,
-              'query-union-history',
-              '--region-id',
-              String(regionId),
-              '--union-id',
+            const result = await loadUnionPowerHistoryFromRegions(
+              resolvedGuildRegionIds(requestedRegionId, identity, regionId),
               unionId,
-              '--days',
-              String(days),
-            ])
+              days,
+            )
             return sendJson(res, 200, result)
           }
 
           const crossMemberHistoryMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/)
           if (crossMemberHistoryMatch && req.method === 'GET') {
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员历史' })
-            const regionId = Number(crossMemberHistoryMatch[1])
+            const requestedRegionId = Number(crossMemberHistoryMatch[1])
             const unionId = decodeURIComponent(crossMemberHistoryMatch[2])
             const memberId = decodeURIComponent(crossMemberHistoryMatch[3])
-            const playerId = await resolveCrossMemberPlayerId(regionId, unionId, memberId)
-            if (!playerId) {
+            const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
+            const member = await resolveCrossMemberPlayerId(requestedRegionId, unionId, memberId, identity)
+            if (!member) {
               return sendJson(res, 404, { error: 'member_not_found', message: '未找到成员' })
             }
+            const regionId = member.regionId
             const days = cleanDays(url.searchParams.get('days'))
             const result = await runPythonJson([
               LOCAL_HISTORY_DB_SCRIPT,
@@ -4485,7 +4701,7 @@ function localDataMiddleware(): HttpMiddleware {
               '--union-id',
               unionId,
               '--player-id',
-              playerId,
+              member.playerId,
               '--days',
               String(days),
             ])

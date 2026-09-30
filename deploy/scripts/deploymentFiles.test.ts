@@ -29,4 +29,12 @@ describe('deployment file formats and permissions', () => {
     )
     expect(service).toContain('Environment=XDDQ_PYTHON=/srv/wendingtai/venv/bin/python')
   })
+
+  it('runs the web service read-only Python queries through the same dependency environment', () => {
+    const service = fs.readFileSync(
+      path.join(projectRoot, 'deploy/systemd/wendingtai.service'),
+      'utf8',
+    )
+    expect(service).toContain('Environment=XDDQ_PYTHON=/srv/wendingtai/venv/bin/python')
+  })
 })

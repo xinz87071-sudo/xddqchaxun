@@ -16,6 +16,7 @@ const dailyCollectionService = fs.readFileSync(
 )
 const releasePlan = fs.readFileSync(path.join(sourceRoot, 'deploy/scripts/releasePlan.mjs'), 'utf8')
 const entrypoint = fs.readFileSync(path.join(sourceRoot, 'server/index.ts'), 'utf8')
+const application = fs.readFileSync(path.join(sourceRoot, 'server/application.ts'), 'utf8')
 const servers = new Set<http.Server>()
 
 afterEach(async () => {
@@ -54,6 +55,10 @@ describe('standalone production runtime', () => {
     )
     expect(service).toContain('ReadWritePaths=/srv/wendingtai/runtime')
     expect(dailyCollectionService).toContain('ReadWritePaths=/srv/wendingtai/runtime')
+  })
+
+  it('uses an available Python 3 interpreter for read-only local-data queries', () => {
+    expect(application).toMatch(/process\.env\.XDDQ_PYTHON\s*\|\|\s*\(process\.platform === 'win32' \? 'python' : 'python3'\)/)
   })
 
   it('returns a standalone 404 after all API middleware decline a request', async () => {

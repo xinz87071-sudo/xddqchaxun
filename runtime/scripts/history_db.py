@@ -898,7 +898,14 @@ def query_current_union_members(
             ''',
             (int(region_id), to_text(union_id)),
         ).fetchone() is not None
-        if has_membership_run and rating_month:
+        has_active_membership_status = conn.execute(
+            '''
+            select 1 from member_union_status
+            where region_id = ? and union_id = ? and departed_at is null limit 1
+            ''',
+            (int(region_id), to_text(union_id)),
+        ).fetchone() is not None
+        if (has_membership_run or has_active_membership_status) and rating_month:
             rows = conn.execute(
                 '''
                 select status.player_id, status.server_id, status.player_name,
@@ -920,7 +927,7 @@ def query_current_union_members(
                 ''', (rating_month, int(region_id), to_text(union_id)),
             ).fetchall()
             return [dict(row) for row in rows]
-        if has_membership_run:
+        if has_membership_run or has_active_membership_status:
             rows = conn.execute(
                 '''
                 select status.player_id, status.server_id, status.player_name,

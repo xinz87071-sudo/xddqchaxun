@@ -10,6 +10,7 @@ Group=wendingtai
 WorkingDirectory=/srv/wendingtai/current
 Environment=NODE_ENV=production
 Environment=NODE_OPTIONS=--max-old-space-size=384
+Environment=XDDQ_PYTHON=/srv/wendingtai/venv/bin/python
 EnvironmentFile=/etc/wendingtai/wendingtai.env
 ExecStart=/usr/bin/env XDDQ_RUNTIME_ROOT=/srv/wendingtai/runtime XDDQ_SCRIPTS_ROOT=/srv/wendingtai/current/runtime/scripts /usr/bin/node /srv/wendingtai/current/dist-server/index.mjs
 Restart=on-failure

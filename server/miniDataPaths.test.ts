@@ -44,6 +44,7 @@ describe('mini database data paths', () => {
     expect(applicationSource).toContain('const ownedCrossExportMatch = resolvedLocalDataPath.match')
     expect(applicationSource).toContain('const memberRatingAccountMatch = resolvedLocalDataPath.match')
     expect(applicationSource).toContain('if (!premiumAllowed)')
-    expect(applicationSource).toContain('if (!canExportGuildMembers(authUser, regionId, unionId))')
+    expect(applicationSource).toContain('canExportGuildMembers(authUser, candidateRegionId, unionId)')
+    expect(applicationSource).toContain('const accessRegionIds = resolvedGuildRegionIds')
   })
 })

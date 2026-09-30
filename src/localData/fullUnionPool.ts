@@ -38,7 +38,6 @@ function canonicalSourceRegionId(
 
   const submittedRegion = regions.find((region) => region.id === sourceRegionId)
   const submittedBounds = submittedRegion ? validGameServerBounds(submittedRegion) : null
-  if (!submittedRegion) return sourceRegionId
   // A current source row is authoritative when its maintained range already
   // contains the union's home server. Only repair rows whose stored source
   // region is demonstrably incompatible; otherwise broad/overlapping catalog
@@ -387,10 +386,223 @@ export function mergeFullUnionRegions(
       ...normalizeRegionPresentation(mergedRegion, bounds, Boolean(storedBounds)),
     }
   })
-  const rows = referenceRegions.length ? merged : [...storedById.values()]
-  return rows.sort(
+  // The public/reference index can lag the maintained source catalog.  It is
+  // still useful for labels and ordering, but it must not make a maintained
+  // region disappear merely because the reference snapshot has not learned it
+  // yet.  Keep both sets, with the reference row winning only when ids overlap.
+  const maintainedOnly = [...storedById.values()].map((region) => {
+    const bounds = validGameServerBounds(region)
+    return {
+      ...region,
+      ...normalizeRegionPresentation(region, bounds, true),
+    }
+  })
+  return [...merged, ...maintainedOnly].sort(
     (left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id),
   )
+}
+
+export interface FullUnionGuildEvidence {
+  regionId: number
+  unionId: string
+  serverId?: number
+  lastSeenAt?: string
+  allianceName?: string
+  totalPower?: string | number
+  leaderName?: string
+}
+
+export interface ResolvedFullUnionGuild {
+  requestedRegionId: number
+  canonicalRegionId: number
+  snapshot: LocalCrossSnapshot
+  union: LocalCrossTopUnion
+  candidateRegionIds: number[]
+}
+
+/**
+ * Promote a currently observed alliance into the cross stream when the full
+ * pool artifact has not captured it yet. Member status is authoritative for
+ * presence; power and name remain explicit fallbacks until a real collection
+ * row arrives.
+ */
+export function mergeFullUnionMemberEvidenceResults(
+  artifact: FullUnionPoolArtifact,
+  evidence: readonly FullUnionGuildEvidence[],
+): FullUnionPoolArtifact {
+  const results = [...(artifact.results || [])]
+  const existingUnionIds = new Set(
+    results
+      .filter((result) => result.status === 'success')
+      .map((result) => asText(result.union_id))
+      .filter(Boolean),
+  )
+  const grouped = new Map<string, {
+    regionId: number
+    unionId: string
+    serverId?: number
+    lastSeenAt: string
+    allianceName: string
+    totalPower?: string | number
+    memberCount: number
+    leaderName?: string
+  }>()
+
+  for (const row of evidence) {
+    const regionId = asNumber(row.regionId)
+    const unionId = asText(row.unionId)
+    if (regionId == null || regionId <= 0 || !unionId) continue
+    const key = `${regionId}:${unionId}`
+    const previous = grouped.get(key)
+    const lastSeenAt = asText(row.lastSeenAt)
+    grouped.set(key, {
+      regionId,
+      unionId,
+      serverId: previous?.serverId ?? asNumber(row.serverId) ?? undefined,
+      lastSeenAt: [previous?.lastSeenAt || '', lastSeenAt].sort().at(-1) || '',
+      allianceName: previous?.allianceName || asText(row.allianceName),
+      totalPower: previous?.totalPower ?? row.totalPower,
+      memberCount: (previous?.memberCount || 0) + 1,
+      leaderName: previous?.leaderName || asText(row.leaderName) || undefined,
+    })
+  }
+
+  for (const row of grouped.values()) {
+    // A collected/discovered row already gives the cross page a richer
+    // representation. The evidence is still passed separately to identity
+    // resolution so stale source-region history remains addressable.
+    if (existingUnionIds.has(row.unionId)) continue
+    const totalPower = asText(row.totalPower)
+    results.push({
+      status: 'success',
+      union_id: row.unionId,
+      server_id: serverIdFromUnionId(row.unionId) ?? row.serverId ?? undefined,
+      alliance_name: row.allianceName || `妖盟 #${row.unionId}`,
+      total_power_raw: totalPower || '0',
+      member_count: row.memberCount,
+      leader_name: row.leaderName,
+      source_region_id: row.regionId,
+      queried_at: row.lastSeenAt || undefined,
+      stale: true,
+    })
+    existingUnionIds.add(row.unionId)
+  }
+  return { ...artifact, results }
+}
+
+function resolvedGuildTimestamp(
+  snapshot: LocalCrossSnapshot,
+  union: LocalCrossTopUnion,
+  latestEvidence: string,
+): string {
+  return [union.queried_at, snapshot.output.createdAt, latestEvidence]
+    .map(asText)
+    .filter(Boolean)
+    .sort()
+    .at(-1) || ''
+}
+
+/**
+ * Resolve a detail URL by the stable alliance identity rather than assuming
+ * that its historical region id is still the current source id. Member
+ * evidence is preferred over stale snapshot-only rows, with freshness and the
+ * requested region used as deterministic tie breakers.
+ */
+export function resolveFullUnionGuild(
+  snapshots: readonly LocalCrossSnapshot[],
+  requestedRegionId: number,
+  unionIdValue: string | number,
+  evidence: readonly FullUnionGuildEvidence[] = [],
+): ResolvedFullUnionGuild | null {
+  const unionId = asText(unionIdValue)
+  if (!unionId) return null
+  const evidenceByRegion = new Map<number, { count: number; latest: string }>()
+  for (const row of evidence) {
+    const regionId = asNumber(row.regionId)
+    if (regionId == null || asText(row.unionId) !== unionId) continue
+    const current = evidenceByRegion.get(regionId)
+    const lastSeenAt = asText(row.lastSeenAt)
+    evidenceByRegion.set(regionId, {
+      count: (current?.count || 0) + 1,
+      latest: [current?.latest || '', lastSeenAt].sort().at(-1) || '',
+    })
+  }
+
+  const candidates = snapshots.flatMap((snapshot) => {
+    const regionId = asNumber(snapshot.regionId)
+    if (regionId == null) return []
+    const top = (snapshot.output.topUnions || []).filter((row) => asText(row.unionId) === unionId)
+    const bundles = (snapshot.output.unions || [])
+      .map((bundle) => bundle.union)
+      .filter((row): row is LocalCrossTopUnion => row != null && asText(row.unionId) === unionId)
+    const rows = top.length ? top : bundles
+    const regionEvidence = evidenceByRegion.get(regionId)
+    return rows.map((union) => ({
+      regionId,
+      snapshot,
+      union,
+      evidenceCount: regionEvidence?.count || 0,
+      timestamp: resolvedGuildTimestamp(snapshot, union, regionEvidence?.latest || ''),
+    }))
+  })
+
+  const knownUnion = candidates
+    .slice()
+    .sort((left, right) => right.timestamp.localeCompare(left.timestamp))[0]?.union
+  for (const [regionId, regionEvidence] of evidenceByRegion) {
+    if (candidates.some((candidate) => candidate.regionId === regionId)) continue
+    const serverId = evidence.find((row) => (
+      asNumber(row.regionId) === regionId && asText(row.unionId) === unionId
+    ))?.serverId
+    const union: LocalCrossTopUnion = {
+      ...(knownUnion || {}),
+      unionId,
+      union_name: knownUnion?.union_name || `妖盟 #${unionId}`,
+      serverId: serverIdFromUnionId(unionId) ?? asNumber(serverId) ?? knownUnion?.serverId ?? undefined,
+      amount: regionEvidence.count,
+      queried_at: regionEvidence.latest || knownUnion?.queried_at,
+      stale: true,
+    }
+    candidates.push({
+      regionId,
+      snapshot: {
+        regionId,
+        output: {
+          createdAt: regionEvidence.latest,
+          crossServers: union.serverId == null ? [] : [union.serverId],
+          crossServerCount: union.serverId == null ? 0 : 1,
+          unionCount: 1,
+          topN: 1,
+          topUnions: [union],
+          memberCount: regionEvidence.count,
+        },
+      },
+      union,
+      evidenceCount: regionEvidence.count,
+      timestamp: resolvedGuildTimestamp(
+        { regionId, output: { createdAt: regionEvidence.latest } },
+        union,
+        regionEvidence.latest,
+      ),
+    })
+  }
+  if (!candidates.length) return null
+
+  candidates.sort((left, right) => (
+    Number(right.evidenceCount > 0) - Number(left.evidenceCount > 0)
+    || right.evidenceCount - left.evidenceCount
+    || right.timestamp.localeCompare(left.timestamp)
+    || Number(right.regionId === requestedRegionId) - Number(left.regionId === requestedRegionId)
+    || left.regionId - right.regionId
+  ))
+  const winner = candidates[0]
+  return {
+    requestedRegionId,
+    canonicalRegionId: winner.regionId,
+    snapshot: winner.snapshot,
+    union: winner.union,
+    candidateRegionIds: [...new Set(candidates.map((candidate) => candidate.regionId))],
+  }
 }
 
 function mapResult(result: FullUnionPoolResult, rank: number): LocalCrossTopUnion {
@@ -420,8 +632,10 @@ export function buildFullUnionSnapshots(
   artifact: FullUnionPoolArtifact,
   maintainedRegions: readonly RegionRow[] = [],
 ): LocalCrossSnapshot[] {
-  const regions = buildFullUnionRegionRows(index)
-  const canonicalRegions = maintainedRegions.length ? maintainedRegions : regions
+  const regions = maintainedRegions.length
+    ? mergeFullUnionRegions(index, [...maintainedRegions])
+    : buildFullUnionRegionRows(index)
+  const canonicalRegions = regions
   const regionById = new Map(regions.map((region) => [region.id, region]))
   const rowsByRegion = new Map<number, FullUnionPoolResult[]>()
 

@@ -895,6 +895,56 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(rows[0].get('universe_puzzle_level'), 3)
             self.assertEqual(rows[0].get('divine_spinal_level'), 7)
 
+    def test_current_union_member_query_uses_active_status_without_collection_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_union_status (
+                       region_id, union_id, player_id, server_id, player_name, union_name,
+                       last_power, realm_id, position, rate, first_seen_at, last_seen_at,
+                       departed_at
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (
+                        371, 'status-only', 'active', 310004, '甲', '状态盟', '900', 10,
+                        '1', '4', '2026-09-01 00:00:00', '2026-09-20 01:00:00', None,
+                    ),
+                )
+                conn.execute(
+                    '''insert into member_union_status (
+                       region_id, union_id, player_id, server_id, player_name, union_name,
+                       last_power, realm_id, position, rate, first_seen_at, last_seen_at,
+                       departed_at
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (
+                        371, 'status-only', 'departed', 310004, '乙', '状态盟', '1000', 11,
+                        '2', '3', '2026-09-01 00:00:00', '2026-09-19 01:00:00',
+                        '2026-09-19 01:00:00',
+                    ),
+                )
+                conn.execute(
+                    '''insert into member_latest_attributes (
+                       player_id, server_id, region_id, union_id, player_name, union_name,
+                       damage_buff, damage_reduction, strong_heal, weak_heal,
+                       strong_spirit, weak_spirit, universe_level, universe_puzzle_level,
+                       divine_spinal_level, updated_at, last_error
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (
+                        'active', 310004, 371, 'status-only', '甲', '状态盟', '101', '202',
+                        '303', '404', '505', '606', 18, 3, 7, '2026-09-20 01:00:00', None,
+                    ),
+                )
+                conn.commit()
+
+            rows = query_current_union_members(371, 'status-only', db_path=db_path)
+
+            self.assertEqual([row['player_id'] for row in rows], ['active'])
+            self.assertEqual(rows[0]['fight_power'], '900')
+            self.assertEqual(rows[0]['damage_buff'], '101')
+            self.assertEqual(rows[0]['damage_reduction'], '202')
+            self.assertEqual(rows[0]['attrs_updated_at'], '2026-09-20 01:00:00')
+
     def test_current_month_query_keeps_rating_collected_by_full_member_pool(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'
