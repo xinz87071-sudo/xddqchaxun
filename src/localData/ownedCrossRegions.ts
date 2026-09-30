@@ -65,14 +65,52 @@ function asFiniteNumber(value: unknown): number | null {
   return Number.isFinite(numberValue) ? numberValue : null
 }
 
-function formatBandLabel(size: number | null, fallbackSize: number | null): string {
-  if (fallbackSize != null && fallbackSize > 1) return `${fallbackSize}合区`
-  if (size == null || size <= 1) return '不合区'
+const UNKNOWN_BAND_LABEL = '待确认'
+const MERGE_TIERS = [1, 4, 8, 16, 32] as const
 
-  const mergedCount = size / 8
-  return Number.isInteger(mergedCount) && mergedCount > 0
-    ? `${mergedCount}合区`
-    : `${size}区合并`
+function asMergeTier(value: unknown): MergeTier | null {
+  const numberValue = asFiniteNumber(value)
+  return numberValue != null && MERGE_TIERS.includes(numberValue as typeof MERGE_TIERS[number])
+    ? numberValue as MergeTier
+    : null
+}
+
+function formatBandLabel(size: number | null): string {
+  switch (asMergeTier(size)) {
+    case 1: return '不合区'
+    case 4: return '4合区'
+    case 8: return '8合区'
+    case 16: return '16合区'
+    case 32: return '32合区'
+    default: return UNKNOWN_BAND_LABEL
+  }
+}
+
+function declaredBandTier(value: unknown): MergeTier | null {
+  const label = String(value ?? '').trim()
+  switch (label) {
+    case '不合区':
+    case '1合区':
+      return 1
+    case '4合区':
+      return 4
+    case '8合区':
+      return 8
+    case '16合区':
+      return 16
+    case '32合区':
+      return 32
+    default:
+      return null
+  }
+}
+
+function resolveFallbackMerge(region: RegionRow): { size: MergeTier | null; bandLabel: string } {
+  // A source row's bid/eid span is a collection/routing window, not evidence
+  // that the current region is merged. Only an explicit, legal size or band
+  // label may determine the fallback card's merge tier.
+  const size = asMergeTier(region.size) ?? declaredBandTier(region.band_label)
+  return { size, bandLabel: formatBandLabel(size) }
 }
 
 export interface MountainBounds {
@@ -301,6 +339,14 @@ function aggregateAlliances(
     .map((candidate, index) => ({ ...candidate.alliance, rank: index + 1 }))
 }
 
+function compareOwnedCrossRegions(left: OwnedCrossRegion, right: OwnedCrossRegion): number {
+  return (left.minSid ?? Number.MAX_SAFE_INTEGER) - (right.minSid ?? Number.MAX_SAFE_INTEGER)
+    || (left.maxSid ?? Number.MAX_SAFE_INTEGER) - (right.maxSid ?? Number.MAX_SAFE_INTEGER)
+    || left.label.localeCompare(right.label, 'zh-CN', { numeric: true, sensitivity: 'base' })
+    || left.id - right.id
+    || left.sourceRegionIds.join(',').localeCompare(right.sourceRegionIds.join(','), 'en', { numeric: true })
+}
+
 /** Convert the caller-provided current-plus-history snapshots into page data. */
 export function buildOwnedCrossRegions(
   regions: RegionDefinition[],
@@ -334,14 +380,10 @@ export function buildOwnedCrossRegions(
       }
     : region)
   const mountainBounds = buildMountainBounds(sourceLikeRegions, mountainReference)
+  const hasAuthoritativeMountainReference = hasMountainRows(mountainReference)
 
-  return projectedRegions
-    .sort((left, right) => {
-      const leftOrder = isCurrentRegion(left) ? left.sortOrder : left.sort_order ?? left.id
-      const rightOrder = isCurrentRegion(right) ? right.sortOrder : right.sort_order ?? right.id
-      return leftOrder - rightOrder
-    })
-    .map((region) => {
+  const ownedRegions: Array<OwnedCrossRegion | null> = projectedRegions
+    .map((region): OwnedCrossRegion | null => {
       const sourceRegionIds = isCurrentRegion(region) ? region.sourceRegionIds : [region.id]
       const regionOutputs = sourceRegionIds
         .map((sourceRegionId) => outputsByRegionId.get(sourceRegionId))
@@ -352,18 +394,21 @@ export function buildOwnedCrossRegions(
 
       const derivedBounds = mountainBounds.get(region.id)
       const minSid = isCurrentRegion(region)
-        ? region.minSid ?? derivedBounds?.minSid ?? null
-        : asFiniteNumber(region.min_sid) ?? derivedBounds?.minSid ?? null
+        ? hasAuthoritativeMountainReference
+          ? derivedBounds?.minSid ?? region.minSid ?? null
+          : region.minSid ?? derivedBounds?.minSid ?? null
+        : hasAuthoritativeMountainReference
+          ? derivedBounds?.minSid ?? asFiniteNumber(region.min_sid) ?? null
+          : asFiniteNumber(region.min_sid) ?? derivedBounds?.minSid ?? null
       const maxSid = isCurrentRegion(region)
-        ? region.maxSid ?? derivedBounds?.maxSid ?? null
-        : asFiniteNumber(region.max_sid) ?? derivedBounds?.maxSid ?? null
-      const mountainSpan = minSid != null && maxSid != null && maxSid >= minSid ? maxSid - minSid + 1 : null
-      const bid = region.bid
-      const eid = region.eid
-      const serverCount = bid != null && eid != null && eid >= bid ? eid - bid + 1 : null
-      const size = isCurrentRegion(region)
-        ? region.size
-        : asFiniteNumber(region.size) ?? serverCount ?? mountainSpan
+        ? hasAuthoritativeMountainReference
+          ? derivedBounds?.maxSid ?? region.maxSid ?? null
+          : region.maxSid ?? derivedBounds?.maxSid ?? null
+        : hasAuthoritativeMountainReference
+          ? derivedBounds?.maxSid ?? asFiniteNumber(region.max_sid) ?? null
+          : asFiniteNumber(region.max_sid) ?? derivedBounds?.maxSid ?? null
+      const fallbackMerge = isCurrentRegion(region) ? null : resolveFallbackMerge(region)
+      const size = isCurrentRegion(region) ? region.size : fallbackMerge?.size ?? null
       const label = isCurrentRegion(region)
         ? region.displayName
         : region.display_name?.trim() || region.name.trim() || `跨区#${region.id}`
@@ -382,12 +427,14 @@ export function buildOwnedCrossRegions(
         size,
         bandLabel: isCurrentRegion(region)
           ? region.bandLabel
-          : region.band_label?.trim() || formatBandLabel(size, serverCount),
+          : fallbackMerge?.bandLabel ?? UNKNOWN_BAND_LABEL,
         collectedAt,
         alliances,
       }
     })
+  return ownedRegions
     .filter((region): region is OwnedCrossRegion => region != null)
+    .sort(compareOwnedCrossRegions)
 }
 
 /**
@@ -442,12 +489,7 @@ export function reprojectFallbackOwnedCrossRegions(
   return [...retained, ...[...projected.values()].map((region) => ({
     ...region,
     alliances: rerankAlliances(region.alliances),
-  }))].sort((left, right) => (
-    (left.minSid ?? Number.MAX_SAFE_INTEGER) - (right.minSid ?? Number.MAX_SAFE_INTEGER)
-    || (left.maxSid ?? Number.MAX_SAFE_INTEGER) - (right.maxSid ?? Number.MAX_SAFE_INTEGER)
-    || left.label.localeCompare(right.label, 'zh-CN', { numeric: true, sensitivity: 'base' })
-    || left.id - right.id
-  ))
+  }))].sort(compareOwnedCrossRegions)
 }
 
 export function mergeOwnedCrossAllianceTags(

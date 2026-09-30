@@ -38,6 +38,11 @@ function canonicalSourceRegionId(
 
   const submittedRegion = regions.find((region) => region.id === sourceRegionId)
   const submittedBounds = submittedRegion ? validGameServerBounds(submittedRegion) : null
+  // A known source row without usable bounds is not evidence that the row is
+  // stale. In particular, sparse reference rows may have no alliance-derived
+  // server range yet. Keep the submitted identity instead of guessing a
+  // match against a broad maintained routing window.
+  if (submittedRegion && !submittedBounds) return sourceRegionId
   // A current source row is authoritative when its maintained range already
   // contains the union's home server. Only repair rows whose stored source
   // region is demonstrably incompatible; otherwise broad/overlapping catalog
@@ -101,6 +106,18 @@ function formatBandLabel(size: number | null): string | undefined {
   return `${size}合区`
 }
 
+function isMergeTier(value: number | null): value is 1 | 4 | 8 | 16 | 32 {
+  return value === 1 || value === 4 || value === 8 || value === 16 || value === 32
+}
+
+function mergeTierFromBandLabel(value: unknown): 1 | 4 | 8 | 16 | 32 | null {
+  const label = asText(value)
+  if (label === '不合区') return 1
+  const number = label.match(/^(\d+)(?:服|合区)$/)?.[1]
+  const tier = number == null ? null : asNumber(number)
+  return isMergeTier(tier) ? tier : null
+}
+
 function richerRegionLabel(reference: RegionRow, stored: RegionRow): string {
   const referenceLabel = asText(reference.display_name) || asText(reference.name)
   const storedLabel = asText(stored.display_name) || asText(stored.name)
@@ -112,18 +129,29 @@ function normalizeRegionPresentation(
   region: RegionRow,
   bounds: GameServerBounds | null,
   preferBounds: boolean,
+  inferFromBounds = true,
 ): Pick<RegionRow, 'size' | 'band_label'> {
   const declaredSize = asNumber(region.size)
   const serverCount = bounds ? bounds.eid - bounds.bid + 1 : null
-  const size = preferBounds && serverCount != null && (declaredSize == null || declaredSize !== serverCount)
-    ? serverCount
-    : declaredSize ?? serverCount
   const bandLabel = asText(region.band_label)
   const bandNumber = bandLabel.match(/^(\d+)(?:服|合区)$/)?.[1]
+  const declaredBand = mergeTierFromBandLabel(bandLabel)
+  // A legal merge tier in the reference catalog is authoritative. A stored
+  // source range can be 32 servers wide simply because it is a collection
+  // window; it must not overwrite a current 1/4/8/16/32 display tier.
+  const declaredTier = isMergeTier(declaredSize)
+    ? declaredSize
+    : isMergeTier(declaredBand)
+      ? declaredBand
+      : null
+  const size = declaredTier
+    ?? (preferBounds && serverCount != null ? serverCount : declaredSize ?? (inferFromBounds ? serverCount : null))
   const bandMatchesSize = !bandNumber || size == null || Number(bandNumber) === size
   return {
     size: size ?? undefined,
-    band_label: bandMatchesSize ? bandLabel || formatBandLabel(size) : formatBandLabel(size),
+    band_label: declaredTier != null
+      ? formatBandLabel(declaredTier)
+      : bandMatchesSize ? bandLabel || formatBandLabel(size) : formatBandLabel(size),
   }
 }
 
@@ -364,10 +392,21 @@ export function mergeFullUnionRegions(
   storedRegions: RegionRow[],
 ): RegionRow[] {
   const referenceRegions = buildFullUnionRegionRows(index)
+  if (!referenceRegions.length) {
+    // With no reference topology there is no current merge layout to expose.
+    // Keep the stored rows as a last-resort catalog, but do not manufacture a
+    // merge tier from a raw collection window's server span.
+    return storedRegions
+      .map((region) => ({
+        ...region,
+        ...normalizeRegionPresentation(region, null, false, false),
+      }))
+      .sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))
+  }
+
   const storedById = new Map(storedRegions.map((region) => [region.id, region]))
-  const merged = referenceRegions.map((region) => {
+  return referenceRegions.map((region) => {
     const stored = storedById.get(region.id)
-    storedById.delete(region.id)
     const storedBounds = stored ? validGameServerBounds(stored) : null
     const displayName = stored ? richerRegionLabel(region, stored) : asText(region.display_name) || asText(region.name)
     const mergedRegion = stored
@@ -380,24 +419,55 @@ export function mergeFullUnionRegions(
           eid: storedBounds?.eid ?? region.eid,
         }
       : region
-    const bounds = validGameServerBounds(mergedRegion)
+    // Prefer the reference row's declared tier. Only an invalid/missing
+    // reference tier may be repaired from a same-id stored range; the stored
+    // range itself is not a current merge declaration.
+    // When the reference tier is invalid/missing, a same-id maintained range
+    // is the trusted repair source. Otherwise the reference-derived bounds
+    // are sufficient and the stored collection window remains metadata only.
+    const referenceBounds = validGameServerBounds(region)
+    const referenceSize = asNumber(region.size)
+    const referenceHasTier = isMergeTier(referenceSize) || mergeTierFromBandLabel(region.band_label) != null
+    const presentationBounds = referenceHasTier
+      ? referenceBounds || storedBounds
+      : storedBounds || referenceBounds
     return {
       ...mergedRegion,
-      ...normalizeRegionPresentation(mergedRegion, bounds, Boolean(storedBounds)),
+      ...normalizeRegionPresentation(
+        region,
+        presentationBounds,
+        Boolean(storedBounds),
+      ),
     }
-  })
-  // The public/reference index can lag the maintained source catalog.  It is
-  // still useful for labels and ordering, but it must not make a maintained
-  // region disappear merely because the reference snapshot has not learned it
-  // yet.  Keep both sets, with the reference row winning only when ids overlap.
-  const maintainedOnly = [...storedById.values()].map((region) => {
-    const bounds = validGameServerBounds(region)
-    return {
-      ...region,
-      ...normalizeRegionPresentation(region, bounds, true),
-    }
-  })
-  return [...merged, ...maintainedOnly].sort(
+  }).sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))
+}
+
+/**
+ * Build the source/routing catalog without promoting maintained collection
+ * windows into the current display topology. Reference rows remain the
+ * display rows; maintained-only rows are retained only with their raw server
+ * bounds so historical source ids can still resolve to a canonical source.
+ */
+export function buildFullUnionRoutingRegions(
+  index: ReferenceUnionIndex,
+  storedRegions: readonly RegionRow[],
+): RegionRow[] {
+  const displayRegions = mergeFullUnionRegions(index, [...storedRegions])
+  const referenceIds = new Set(buildFullUnionRegionRows(index).map((region) => region.id))
+  const maintainedOnly = referenceIds.size === 0
+    ? []
+    : storedRegions
+      .filter((region) => !referenceIds.has(region.id))
+      .map((region) => {
+        const routingRegion = { ...region }
+        // A maintained row's bid/eid is a source window, not a display merge
+        // tier. Explicitly remove any stale presentation fields so callers
+        // cannot accidentally infer 32合区 from this routing-only row.
+        delete routingRegion.size
+        delete routingRegion.band_label
+        return routingRegion
+      })
+  return [...displayRegions, ...maintainedOnly].sort(
     (left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id),
   )
 }
@@ -632,11 +702,13 @@ export function buildFullUnionSnapshots(
   artifact: FullUnionPoolArtifact,
   maintainedRegions: readonly RegionRow[] = [],
 ): LocalCrossSnapshot[] {
-  const regions = maintainedRegions.length
+  const displayRegions = maintainedRegions.length
     ? mergeFullUnionRegions(index, [...maintainedRegions])
     : buildFullUnionRegionRows(index)
-  const canonicalRegions = regions
-  const regionById = new Map(regions.map((region) => [region.id, region]))
+  const routingRegions = maintainedRegions.length
+    ? buildFullUnionRoutingRegions(index, maintainedRegions)
+    : displayRegions
+  const regionById = new Map(displayRegions.map((region) => [region.id, region]))
   const rowsByRegion = new Map<number, FullUnionPoolResult[]>()
 
   for (const result of artifact.results || []) {
@@ -644,7 +716,7 @@ export function buildFullUnionSnapshots(
     const sourceRegionId = asNumber(result.source_region_id)
     const unionId = asText(result.union_id)
     if (sourceRegionId == null || !unionId) continue
-    const regionId = canonicalSourceRegionId(canonicalRegions, sourceRegionId, result)
+    const regionId = canonicalSourceRegionId(routingRegions, sourceRegionId, result)
     const rows = rowsByRegion.get(regionId) || []
     const existingIndex = rows.findIndex((row) => asText(row.union_id) === unionId)
     if (existingIndex < 0) {
@@ -654,13 +726,19 @@ export function buildFullUnionSnapshots(
     }
     rowsByRegion.set(regionId, rows)
     if (!regionById.has(regionId)) {
-      const label = asText(result.source_region_label) || `跨服#${regionId}`
-      regionById.set(regionId, {
-        id: regionId,
-        name: label,
-        display_name: label,
-        sort_order: regions.length + regionById.size + 1,
-      })
+      const routingRegion = routingRegions.find((region) => region.id === regionId)
+      const label = asText(result.source_region_label)
+        || asText(routingRegion?.display_name)
+        || asText(routingRegion?.name)
+        || `跨服#${regionId}`
+      regionById.set(regionId, routingRegion
+        ? { ...routingRegion, name: label, display_name: label }
+        : {
+            id: regionId,
+            name: label,
+            display_name: label,
+            sort_order: displayRegions.length + regionById.size + 1,
+          })
     }
   }
 

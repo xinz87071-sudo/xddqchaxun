@@ -249,6 +249,38 @@ describe('region merge catalog persistence', () => {
     expect(await readRegionMergeState(statePath)).toEqual(previous)
   })
 
+  it('prunes routing-only evidence once the display catalog no longer contains that region', async () => {
+    const root = await temporaryRoot()
+    const dbPath = path.join(root, 'history.sqlite3')
+    const statePath = path.join(root, 'state.json')
+    createHistoryDatabase(dbPath).close()
+    const previous: RegionMergeState = {
+      ...stateWithTier(16),
+      regions: {
+        ...stateWithTier(16).regions,
+        '900': {
+          minimumSize: 32,
+          unionId: '31201379940',
+          homeServerId: 3120137,
+          observedServerCount: 20,
+          observedAt: '2026-09-29T03:00:00.000Z',
+        },
+      },
+    }
+    await saveRegionMergeStateAtomic(statePath, previous)
+
+    const catalog = await refreshCurrentRegionCatalog({
+      sourceRegions: [sourceRegion()],
+      dbPath,
+      statePath,
+      observedAt: '2026-09-30T03:30:00.000Z',
+    })
+
+    expect(catalog.state.regions['10']).toEqual(previous.regions['10'])
+    expect(catalog.state.regions['900']).toBeUndefined()
+    expect((await readRegionMergeState(statePath)).regions['900']).toBeUndefined()
+  })
+
   it('deduplicates concurrent refreshes for the same state path', async () => {
     const root = await temporaryRoot()
     const dbPath = path.join(root, 'history.sqlite3')

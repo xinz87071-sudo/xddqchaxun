@@ -36,7 +36,8 @@ describe('owned cross-region distribution', () => {
       label: '金星5-泰威16',
       minSid: 133,
       maxSid: 164,
-      bandLabel: '4合区',
+      size: null,
+      bandLabel: '待确认',
       collectedAt: '2026-07-31T10:00:00+08:00',
     })
     expect(regions[0]?.alliances).toEqual([
@@ -275,10 +276,94 @@ describe('owned cross-region distribution', () => {
 
     expect(regions).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: 372, minSid: 2, maxSid: 4, size: 32, bandLabel: '32合区' }),
-        expect.objectContaining({ id: 917, minSid: 5, maxSid: 6, size: 32, bandLabel: '32合区' }),
+        expect.objectContaining({ id: 372, minSid: 2, maxSid: 4, size: null, bandLabel: '待确认' }),
+        expect.objectContaining({ id: 917, minSid: 5, maxSid: 6, size: null, bandLabel: '待确认' }),
       ]),
     )
+  })
+
+  it('uses the current mountain name index instead of stale explicit SIDs', () => {
+    const regions = buildOwnedCrossRegions(
+      [{ id: 2573, name: '雨露山13服', min_sid: 1026, max_sid: 1026, sort_order: 1 }],
+      [{ regionId: 2573, output: { topUnions: [{ unionId: '2573', union_name: '欧皇奇迹' }] } }],
+      { mountains: [{ sid: 1027, name: '雨露山' }] },
+    )
+
+    expect(regions[0]).toMatchObject({ minSid: 1027, maxSid: 1027 })
+  })
+
+  it('does not turn a 32-server source window into a 32-merge fallback card', () => {
+    const regions = buildOwnedCrossRegions(
+      [
+        { id: 907, name: '青萝13-陈伯-丹青4', bid: 3120353, eid: 3120384, sort_order: 1 },
+        { id: 911, name: '云幻1-雨露12', bid: 3120481, eid: 3120512, sort_order: 2 },
+        { id: 917, name: '天机13-飞雪-X4', bid: 3120673, eid: 3120704, sort_order: 3 },
+      ],
+      [
+        { regionId: 907, output: { topUnions: [{ unionId: '907', union_name: '强盛集团' }] } },
+        { regionId: 911, output: { topUnions: [{ unionId: '911', union_name: '墨染' }] } },
+        { regionId: 917, output: { topUnions: [{ unionId: '917', union_name: '天机盟' }] } },
+      ],
+    )
+
+    expect(regions).toHaveLength(3)
+    expect(regions.map((region) => ({ id: region.id, size: region.size, bandLabel: region.bandLabel }))).toEqual([
+      { id: 907, size: null, bandLabel: '待确认' },
+      { id: 911, size: null, bandLabel: '待确认' },
+      { id: 917, size: null, bandLabel: '待确认' },
+    ])
+  })
+
+  it('maps every legal explicit merge tier to its matching label', () => {
+    const tiers = [1, 4, 8, 16, 32] as const
+    const regions = buildOwnedCrossRegions(
+      tiers.map((size, index) => ({
+        id: 700 + index,
+        name: `山头${index + 1}服`,
+        size,
+        sort_order: index + 1,
+      })),
+      tiers.map((_, index) => ({
+        regionId: 700 + index,
+        output: { topUnions: [{ unionId: `700${index}`, union_name: `盟${index}` }] },
+      })),
+    )
+
+    expect(regions.map((region) => ({ size: region.size, bandLabel: region.bandLabel }))).toEqual([
+      { size: 1, bandLabel: '不合区' },
+      { size: 4, bandLabel: '4合区' },
+      { size: 8, bandLabel: '8合区' },
+      { size: 16, bandLabel: '16合区' },
+      { size: 32, bandLabel: '32合区' },
+    ])
+  })
+
+  it('sorts cards by current mountain bounds rather than mixed source sort orders', () => {
+    const regions = buildOwnedCrossRegions(
+      [
+        { id: 1035, name: '天机山1服', min_sid: 1035, max_sid: 1035, sort_order: 1 },
+        { id: 1027, name: '雨露山13服', min_sid: 1026, max_sid: 1026, sort_order: 2 },
+        { id: 1019, name: '陈伯山1服', min_sid: 1019, max_sid: 1019, sort_order: 3 },
+        { id: 1018, name: '青萝山13服', min_sid: 1018, max_sid: 1018, sort_order: 4 },
+      ],
+      [
+        { regionId: 1035, output: { topUnions: [{ unionId: '1035', union_name: '天机盟' }] } },
+        { regionId: 1027, output: { topUnions: [{ unionId: '1027', union_name: '雨露盟' }] } },
+        { regionId: 1019, output: { topUnions: [{ unionId: '1019', union_name: '陈伯盟' }] } },
+        { regionId: 1018, output: { topUnions: [{ unionId: '1018', union_name: '青萝盟' }] } },
+      ],
+      {
+        mountains: [
+          { sid: 1018, name: '青萝山' },
+          { sid: 1019, name: '陈伯山' },
+          { sid: 1027, name: '雨露山' },
+          { sid: 1035, name: '天机山' },
+        ],
+      },
+    )
+
+    expect(regions.map((region) => region.minSid)).toEqual([1018, 1019, 1027, 1035])
+    expect(regions.map((region) => region.id)).toEqual([1018, 1019, 1027, 1035])
   })
 
   it('builds a mountain catalog from the locally maintained region order and ignores the X placeholder', () => {

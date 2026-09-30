@@ -61,6 +61,25 @@ describe('standalone production runtime', () => {
     expect(application).toMatch(/process\.env\.XDDQ_PYTHON\s*\|\|\s*\(process\.platform === 'win32' \? 'python' : 'python3'\)/)
   })
 
+  it('keeps display, maintained, and routing region loaders separate', () => {
+    expect(application).toContain('async function loadMaintainedRegions()')
+    expect(application).toContain('async function loadDisplayRegions()')
+    expect(application).toContain('async function loadRoutingRegions()')
+    expect(application).not.toContain('loadSourceRegions')
+    expect(application).toMatch(
+      /async function loadCrossSnapshots\(\): Promise<LocalCrossSnapshot\[\]> \{[\s\S]*?loadMaintainedRegions\(\)/,
+    )
+    expect(application).toMatch(
+      /async function loadCurrentRegionCatalog\(\): Promise<CurrentRegionCatalog> \{[\s\S]*?sourceRegions: await loadDisplayRegions\(\)/,
+    )
+    expect(application).toMatch(
+      /async function loadRoutingRegions\(\): Promise<RegionRow\[\]> \{[\s\S]*?buildFullUnionRoutingRegions\(/,
+    )
+    expect(application).toMatch(
+      /pathname === '\/local-admin\/cross-regions\/options'[\s\S]*?buildAdminCrossRegionOptions\(await loadMaintainedRegions\(\)\)/,
+    )
+  })
+
   it('returns a standalone 404 after all API middleware decline a request', async () => {
     const declined: HttpMiddleware = (_request, _response, next) => next()
     const handler = createMiddlewareRunner([declined], (response, status, value) => {

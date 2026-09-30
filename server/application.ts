@@ -167,6 +167,7 @@ import {
 } from '../src/utils/realm.ts'
 import {
   buildFullUnionSnapshots,
+  buildFullUnionRoutingRegions,
   mergeFullUnionMemberEvidenceResults,
   mergeRegistrationDiscoveryResults,
   mergeFullUnionPoolHistory,
@@ -856,7 +857,7 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
   const [index, artifact, maintainedRegions, discovered, memberEvidence] = await Promise.all([
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
-    loadSourceRegions(),
+    loadMaintainedRegions(),
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
     loadCurrentRegionMemberEvidence(),
   ])
@@ -1056,8 +1057,8 @@ async function loadOwnedCrossGuild(
     resolved.canonicalRegionId,
     ...resolved.candidateRegionIds,
   ].filter((value, index, values) => values.indexOf(value) === index)
-  const [sourceRegions, currentMembersResult, accounts] = await Promise.all([
-    loadSourceRegions(),
+  const [routingRegions, currentMembersResult, accounts] = await Promise.all([
+    loadRoutingRegions(),
     loadHistoryUnionMembersFromRegions(candidateRegionIds, unionId),
     loadStoredAccounts(),
   ])
@@ -1066,7 +1067,7 @@ async function loadOwnedCrossGuild(
   const fullSnapshot: LocalCrossSnapshot = {
     ...resolved.snapshot,
     regionId: effectiveRegionId,
-    region: sourceRegions.find((row) => row.id === effectiveRegionId) || resolved.snapshot.region,
+    region: routingRegions.find((row) => row.id === effectiveRegionId) || resolved.snapshot.region,
   }
   const union = resolved.union
   const currentMembers = currentMembersResult.result
@@ -1112,7 +1113,7 @@ async function loadOwnedCrossGuild(
       '30',
     ]) as Promise<{ days?: unknown; joined?: unknown; left?: unknown }>,
   ])
-  const effectiveRegion = sourceRegions.find((row) => row.id === effectiveRegionId)
+  const effectiveRegion = routingRegions.find((row) => row.id === effectiveRegionId)
   const output: LocalCrossTopOutput = {
     ...fullSnapshot.output,
     ...(legacyOutput || {}),
@@ -1251,13 +1252,30 @@ function parseExportScope(value: string): ExportScope {
   throw new Error('导出范围无效')
 }
 
-/** Raw/source region definitions used by collection, history and identity paths. */
-async function loadSourceRegions() {
+/** Raw maintained region rows used by collection and credential-source paths. */
+async function loadMaintainedRegions(): Promise<RegionRow[]> {
+  return readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
+}
+
+/** Current user-facing grouping; maintained-only source windows never enter it. */
+async function loadDisplayRegions(): Promise<RegionRow[]> {
   const [stored, reference] = await Promise.all([
-    readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
+    loadMaintainedRegions(),
     readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
   ])
+  // mergeFullUnionRegions owns the display contract: reference rows are
+  // authoritative when available, while the maintained catalog remains a
+  // last-resort display fallback if the reference artifact is absent.
   return mergeFullUnionRegions(reference, stored)
+}
+
+/** Routing catalog for source aliases and server-range identity resolution. */
+async function loadRoutingRegions(): Promise<RegionRow[]> {
+  const [stored, reference] = await Promise.all([
+    loadMaintainedRegions(),
+    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
+  ])
+  return buildFullUnionRoutingRegions(reference, stored)
 }
 
 /** Current user-facing grouping; source IDs remain authoritative for stored data. */
@@ -1270,7 +1288,7 @@ async function loadCurrentRegionCatalog(): Promise<CurrentRegionCatalog> {
   ].join('|')
   return currentRegionCatalogCache.getOrLoad('current-regions', version, async () => (
     refreshCurrentRegionCatalog({
-      sourceRegions: await loadSourceRegions(),
+      sourceRegions: await loadDisplayRegions(),
       dbPath: LOCAL_HISTORY_DB,
       statePath: LOCAL_REGION_MERGE_STATE_FILE,
       observedAt: new Date().toISOString(),
@@ -1287,8 +1305,8 @@ async function loadCurrentRegionMemberEvidence() {
 
 async function loadPlayerServerCatalog() {
   const [stored, regions] = await Promise.all([
-    readJson<RegionRow[]>(LOCAL_REGIONS_FILE, []),
-    loadSourceRegions(),
+    loadMaintainedRegions(),
+    loadRoutingRegions(),
   ])
   return buildPlayerServerCatalog(stored, regions)
 }
@@ -1311,7 +1329,7 @@ async function loadMountainCatalog() {
 
 async function loadManualRatingProjectionContext() {
   const [regions, reference] = await Promise.all([
-    loadSourceRegions(),
+    loadRoutingRegions(),
     loadMountainReference(),
   ])
   const catalog = buildMountainCatalog(regions, reference)
@@ -1463,7 +1481,7 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
     readJson<{ results?: FullUnionResultRow[] }>(LOCAL_FULL_UNION_FILE, {}),
-    loadSourceRegions(),
+    loadRoutingRegions(),
     loadCurrentRegionCatalog(),
   ])
   const orderByRegion = new Map([...currentCatalog.currentBySourceId].map(([sourceRegionId, region]) => [
@@ -1692,7 +1710,7 @@ async function readPrivateAccountRows(): Promise<Record<string, string>[]> {
 }
 
 async function sortPrivateAccountRows(rows: Record<string, string>[]): Promise<Record<string, string>[]> {
-  const regions = await loadSourceRegions()
+  const regions = await loadRoutingRegions()
   const orderByRegion = new Map(regions.map((region) => [
     Number(region.id),
     Number(region.sort_order ?? region.id),
@@ -2383,7 +2401,7 @@ async function saveJiuyouCredential(input: {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const regions = await loadSourceRegions()
+  const regions = await loadRoutingRegions()
   const inferred = findRegistrationServerForEntityId(regions, playerIdText)
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
@@ -2440,7 +2458,7 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const regions = await loadSourceRegions()
+  const regions = await loadRoutingRegions()
   const inferred = findRegistrationServerForEntityId(regions, playerIdText)
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
@@ -3171,7 +3189,7 @@ async function configureRatingAccountForRegion(
       body: { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' },
     }
   }
-  const region = (await loadSourceRegions()).find((row) => row.id === regionId)
+  const region = (await loadRoutingRegions()).find((row) => row.id === regionId)
   if (!region) {
     return {
       statusCode: 404,
@@ -3961,7 +3979,7 @@ function localDataMiddleware(): HttpMiddleware {
             }
             const [store, regions, snapshots] = await Promise.all([
               loadJiuyouCaptureStore(),
-              loadSourceRegions(),
+              loadRoutingRegions(),
               loadCrossSnapshots(),
             ])
             const guildPathResolver = createJiuyouGuildPathResolver(
@@ -4354,9 +4372,9 @@ function localDataMiddleware(): HttpMiddleware {
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.crossMemberExport)) return
             const scope = parseExportScope(cleanText(url.searchParams.get('scope')))
-            const [currentCatalog, sourceRegions] = await Promise.all([
+            const [currentCatalog, routingRegions] = await Promise.all([
               loadCurrentRegionCatalog(),
-              loadSourceRegions(),
+              loadRoutingRegions(),
             ])
             let exportRegionIds: number[]
             try {
@@ -4368,7 +4386,7 @@ function localDataMiddleware(): HttpMiddleware {
                 message: error instanceof Error ? error.message : String(error),
               })
             }
-            const regionById = new Map(sourceRegions.map((region) => [region.id, region]))
+            const regionById = new Map(routingRegions.map((region) => [region.id, region]))
             const scopeLabel = exportScopeLabel(scope, regionId, currentCatalog.regions)
             const identityRegionIds = identity
               ? [identity.canonicalRegionId, ...identity.candidateRegionIds]
@@ -4844,7 +4862,7 @@ function localDataMiddleware(): HttpMiddleware {
               const [privateRows, runtimeAccounts, regions, captureStore, localExportUsage] = await Promise.all([
                 readPrivateAccountRows(),
                 loadStoredAccounts(),
-                loadSourceRegions(),
+                loadRoutingRegions(),
                 loadJiuyouCaptureStore(),
                 loadJiuyouLocalExportUsage(),
               ])
@@ -5239,7 +5257,7 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross-regions/options') {
-            const rows = buildAdminCrossRegionOptions(await loadSourceRegions())
+            const rows = buildAdminCrossRegionOptions(await loadMaintainedRegions())
             return sendJson(res, 200, { rows })
           }
 
@@ -5260,7 +5278,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, { ok: false, error: 'missing_credentials', message: '账号和密码不能为空' })
             }
             if (cleanText(input.source) === 'catalog') {
-              const region = (await loadSourceRegions()).find((row) => row.id === regionId)
+              const region = (await loadMaintainedRegions()).find((row) => row.id === regionId)
               if (!region) {
                 return sendJson(res, 404, { ok: false, error: 'region_not_found', message: '未找到对应跨服' })
               }

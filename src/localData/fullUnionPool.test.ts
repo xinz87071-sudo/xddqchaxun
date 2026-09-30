@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildFullUnionRegionRows,
+  buildFullUnionRoutingRegions,
   buildFullUnionSnapshots,
   mergeFullUnionMemberEvidenceResults,
   mergeRegistrationDiscoveryResults,
@@ -281,6 +282,59 @@ describe('full union pool adapter', () => {
     expect(regions[1].id).toBe(372)
   })
 
+  it('keeps a legal reference tier when the same-id stored window is wider', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 907,
+        label: '陈伯山1服',
+        size: 1,
+        bandLabel: '不合区',
+        min_sid: 1019,
+        max_sid: 1019,
+        alliances: [{ union_id: '31203617867' }],
+      }],
+    }, [{
+      id: 907,
+      name: '旧32服采集窗口',
+      bid: 3120353,
+      eid: 3120384,
+      sort_order: 637,
+    }])
+
+    expect(regions).toEqual([expect.objectContaining({
+      id: 907,
+      bid: 3120353,
+      eid: 3120384,
+      size: 1,
+      band_label: '不合区',
+    })])
+  })
+
+  it('treats a reference 不合区 label as a legal single-server tier', () => {
+    const regions = mergeFullUnionRegions({
+      regions: [{
+        id: 2421,
+        label: '陈伯山1服',
+        bandLabel: '不合区',
+        min_sid: 1019,
+        max_sid: 1019,
+        alliances: [{ union_id: '31203617867' }],
+      }],
+    }, [{
+      id: 2421,
+      name: '旧32服采集窗口',
+      bid: 3120353,
+      eid: 3120384,
+      sort_order: 917,
+    }])
+
+    expect(regions).toEqual([expect.objectContaining({
+      id: 2421,
+      size: 1,
+      band_label: '不合区',
+    })])
+  })
+
   it('falls back to a richer stored mountain chain when the reference catalog is incomplete', () => {
     const regions = mergeFullUnionRegions({
       regions: [{
@@ -329,8 +383,8 @@ describe('full union pool adapter', () => {
     })])
   })
 
-  it('keeps maintained-only regions when the reference index is stale', () => {
-    const regions = mergeFullUnionRegions({
+  it('keeps maintained-only regions out of display but exposes raw routing aliases', () => {
+    const index = {
       regions: [{
         id: 2252,
         label: '飞羽山11服',
@@ -338,20 +392,134 @@ describe('full union pool adapter', () => {
         max_sid: 1008,
         size: 1,
         bandLabel: '不合区',
+        alliances: [{ union_id: '31201519999' }],
       }],
-    }, [{
+    }
+    const maintained = [{
       id: 900,
       name: '归隐9-飞羽20',
       display_name: '归隐9-飞羽20',
       bid: 3120129,
       eid: 3120160,
       sort_order: 630,
+      size: 32,
+      band_label: '32合区',
+    }]
+
+    const display = mergeFullUnionRegions(index, maintained)
+    const routing = buildFullUnionRoutingRegions(index, maintained)
+
+    expect(display).toEqual([expect.objectContaining({ id: 2252 })])
+    expect(display).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: 900 })]))
+    expect(routing).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 2252 }),
+      expect.objectContaining({ id: 900, bid: 3120129, eid: 3120160 }),
+    ]))
+    expect(routing.find((region) => region.id === 900)).not.toEqual(expect.objectContaining({
+      size: expect.anything(),
+      band_label: expect.anything(),
+    }))
+  })
+
+  it('does not duplicate stored rows when the reference catalog is empty', () => {
+    const routing = buildFullUnionRoutingRegions({}, [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
     }])
 
-    expect(regions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 2252 }),
-      expect.objectContaining({ id: 900, display_name: '归隐9-飞羽20', bid: 3120129, eid: 3120160 }),
-    ]))
+    expect(routing.map((region) => region.id)).toEqual([900])
+  })
+
+  it('does not add a maintained 32-server window beside a current single-server row', () => {
+    const display = mergeFullUnionRegions({
+      regions: [{
+        id: 2421,
+        label: '陈伯山1服',
+        min_sid: 1019,
+        max_sid: 1019,
+        size: 1,
+        bandLabel: '不合区',
+        alliances: [{ union_id: '31203617867' }],
+      }],
+    }, [{
+      id: 907,
+      name: '青萝13-陈伯-丹青4',
+      bid: 3120353,
+      eid: 3120384,
+      sort_order: 637,
+    }])
+
+    expect(display.map((region) => region.id)).toEqual([2421])
+  })
+
+  it('routes a stale source to a maintained alias without exposing its source span as a tier', () => {
+    const index = {
+      regions: [{
+        id: 2252,
+        label: '飞羽山11服',
+        min_sid: 1008,
+        max_sid: 1008,
+        size: 1,
+        bandLabel: '不合区',
+        alliances: [{ union_id: '31201519999' }],
+      }],
+    }
+    const maintained = [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      display_name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
+      sort_order: 630,
+    }]
+    const snapshots = buildFullUnionSnapshots(index, {
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 2252,
+        server_id: 3120137,
+        alliance_name: '👑豪门',
+        total_power_raw: '1',
+      }],
+    }, maintained)
+
+    expect(snapshots).toEqual([expect.objectContaining({
+      regionId: 900,
+      region: expect.objectContaining({
+        id: 900,
+        name: '归隐9-飞羽20',
+        bid: 3120129,
+        eid: 3120160,
+      }),
+    })])
+    expect(snapshots[0]?.region).not.toEqual(expect.objectContaining({
+      size: expect.anything(),
+      band_label: expect.anything(),
+    }))
+  })
+
+  it('keeps a known sparse source id when it has no verifiable server bounds', () => {
+    const snapshots = buildFullUnionSnapshots({
+      regions: [{ id: 2252, label: '历史来源' }],
+    }, {
+      results: [{
+        status: 'success',
+        union_id: '31201379940',
+        source_region_id: 2252,
+        server_id: 3120137,
+        total_power_raw: '1',
+      }],
+    }, [{
+      id: 900,
+      name: '归隐9-飞羽20',
+      bid: 3120129,
+      eid: 3120160,
+      sort_order: 630,
+    }])
+
+    expect(snapshots[0]?.regionId).toBe(2252)
   })
 
   it('resolves an old detail URL by union identity and member evidence', () => {
@@ -424,6 +592,7 @@ describe('full union pool adapter', () => {
         max_sid: 1008,
         size: 1,
         bandLabel: '不合区',
+        alliances: [{ union_id: '31201519999' }],
       }],
     }, {
       results: [{
