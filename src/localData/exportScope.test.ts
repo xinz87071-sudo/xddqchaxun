@@ -114,6 +114,18 @@ describe('resolveExportRegionIds', () => {
     ])
   })
 
+  it('keeps routing-only guild details and self export usable outside the display catalog', () => {
+    const regions = [currentRegion(2252, [2252], 1, 1)]
+
+    expect(buildExportOptions(900, regions, { allowUnmappedSource: true })).toEqual([
+      { scope: 'self', label: '导出本盟', size: null },
+    ])
+    expect(() => buildExportOptions(900, regions)).toThrow('未找到跨区 900')
+    expect(resolveExportRegionIds('self', 900, regions)).toEqual([900])
+    expect(() => resolveExportRegionIds('current', 900, regions))
+      .toThrow('未找到跨区 900')
+  })
+
   it('rejects an incomplete newest 32 or 64-region group', () => {
     const regions = [
       currentRegion(1, [1], 32, 1),

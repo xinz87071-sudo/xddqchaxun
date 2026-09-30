@@ -4556,7 +4556,9 @@ function localDataMiddleware(): HttpMiddleware {
                 canConfigureGuildRatingAccount(authUser, candidateRegionId, unionId)
               )),
               canExportMembers,
-              exportOptions: canExportMembers ? buildExportOptions(regionId, currentCatalog.regions) : [],
+              exportOptions: canExportMembers
+                ? buildExportOptions(regionId, currentCatalog.regions, { allowUnmappedSource: true })
+                : [],
             }
             if (!premiumAllowed) {
               return sendJson(res, 200, {

@@ -9,6 +9,7 @@ import {
   buildOwnedCrossRegions,
   reprojectFallbackOwnedCrossRegions,
 } from '../src/localData/ownedCrossRegions.ts'
+import { buildExportOptions, resolveExportRegionIds } from '../src/localData/exportScope.ts'
 import { REGION_MERGE_STATE_VERSION } from '../src/localData/types.ts'
 import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
 import { inferCurrentRegionCatalog } from './regionMergeInference.ts'
@@ -99,5 +100,9 @@ describe('cross catalog separation', () => {
       canonicalRegionId: 900,
       candidateRegionIds: [900],
     })
+    expect(buildExportOptions(900, currentCatalog.regions, { allowUnmappedSource: true })).toEqual([
+      { scope: 'self', label: '导出本盟', size: null },
+    ])
+    expect(resolveExportRegionIds('self', 900, currentCatalog.regions)).toEqual([900])
   })
 })

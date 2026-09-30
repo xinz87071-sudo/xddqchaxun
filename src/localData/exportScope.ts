@@ -9,13 +9,25 @@ export interface ExportOption {
   size: number | null
 }
 
+export interface BuildExportOptionsOptions {
+  /** A resolved routing-only guild may still offer its source-local export. */
+  allowUnmappedSource?: boolean
+}
+
+function findCurrentRegionForSource(
+  sourceRegionId: number,
+  regions: readonly CurrentRegionDefinition[],
+): CurrentRegionDefinition | undefined {
+  return regions.find((region) => (
+    region.id === sourceRegionId || region.sourceRegionIds.includes(sourceRegionId)
+  ))
+}
+
 function currentRegionForSource(
   sourceRegionId: number,
   regions: readonly CurrentRegionDefinition[],
 ): CurrentRegionDefinition {
-  const current = regions.find((region) => (
-    region.id === sourceRegionId || region.sourceRegionIds.includes(sourceRegionId)
-  ))
+  const current = findCurrentRegionForSource(sourceRegionId, regions)
   if (!current) throw new Error(`未找到跨区 ${sourceRegionId} 的范围定义`)
   return current
 }
@@ -83,12 +95,21 @@ function resolveOrderedGroup(
 export function buildExportOptions(
   sourceRegionId: number,
   regions: readonly CurrentRegionDefinition[],
+  options: BuildExportOptionsOptions = {},
 ): ExportOption[] {
-  const current = currentRegionForSource(sourceRegionId, regions)
-  const options: ExportOption[] = [{ scope: 'self', label: '导出本盟', size: null }]
-  if (current.size <= 1) return options
+  const exportOptions: ExportOption[] = [{ scope: 'self', label: '导出本盟', size: null }]
+  const current = findCurrentRegionForSource(sourceRegionId, regions)
+  // Routing-only source ids are intentionally absent from the display
+  // catalog. The guild detail and self export remain valid, while merged
+  // ranges must stay unavailable until the source has an explicit display
+  // mapping. Never reinsert collection windows into the display topology.
+  if (!current) {
+    if (options.allowUnmappedSource) return exportOptions
+    throw new Error(`未找到跨区 ${sourceRegionId} 的范围定义`)
+  }
+  if (current.size <= 1) return exportOptions
   return [
-    ...options,
+    ...exportOptions,
     { scope: 'current', label: `${current.size} 合区`, size: current.size },
     { scope: 'next', label: `${current.size * 2} 合区`, size: current.size * 2 },
   ]
@@ -112,8 +133,8 @@ export function resolveExportRegionIds(
   sourceRegionId: number,
   regions: readonly CurrentRegionDefinition[],
 ): number[] {
-  const current = currentRegionForSource(sourceRegionId, regions)
   if (scope === 'self') return [sourceRegionId]
+  const current = currentRegionForSource(sourceRegionId, regions)
   if (scope === 'current') return current.sourceRegionIds.slice()
 
   const targetSize = targetSizeOf(scope, current.size)
