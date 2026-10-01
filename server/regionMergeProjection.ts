@@ -4,6 +4,7 @@ import type {
   RegionRow,
 } from '../src/localData/types.ts'
 import {
+  createCurrentRegionOwnershipResolver,
   explicitOwnershipUnionIds,
   normalizedOwnershipUnionId,
   resolveCurrentRegionOwnership,
@@ -71,6 +72,27 @@ export function currentRegionForGuild(
     }
   }
   return null
+}
+
+/** Reuse a compiled, complete catalog for a bulk projection without changing ownership rules. */
+export function createCurrentRegionGuildResolver(catalog: UnionAwareCatalog) {
+  const resolveOwnership = createCurrentRegionOwnershipResolver(catalog.regions)
+  const explicitlyScopedIds = new Set(catalog.regions.flatMap((region) => (
+    [...explicitOwnershipUnionIds(region)]
+  )))
+  return (
+    sourceRegionId: number,
+    unionIdValue: string | number,
+    homeServerIdValue?: number | null,
+  ): CurrentRegionDefinition | null => {
+    const unionId = normalizedOwnershipUnionId(unionIdValue)
+    const resolved = resolveOwnership(sourceRegionId, { unionId, serverId: homeServerIdValue })
+    if (resolved) return resolved
+    const indexed = unionId && !explicitlyScopedIds.has(unionId)
+      ? catalog.currentByUnionId?.get(unionId)
+      : undefined
+    return indexed && sourceBelongsToCurrentRegion(indexed, sourceRegionId) ? indexed : null
+  }
 }
 
 export function currentRegionForSource(

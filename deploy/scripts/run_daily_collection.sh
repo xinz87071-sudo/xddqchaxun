@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Runs the two daily full-collection stages in the same process so they cannot overlap.
+# Runs the complete initial three-stage collection and three bounded retry
+# rounds serially while one shared lock is held. Stages cannot overlap, and
+# subsequent stages are not started after the Beijing date changes.
 set -uo pipefail
 
 runtime_root="${XDDQ_RUNTIME_ROOT:-/srv/wendingtai/runtime}"
@@ -101,6 +103,50 @@ if ! /usr/bin/nice -n 10 "$python_command" "$member_collector" \
   --report-every-members 1000; then
   echo 'Scheduled missing-level retry finished with request failures.' >&2
   result=1
+fi
+
+# Each retry re-reads the current day's pending set from the latest collector
+# artifact/SQLite evidence; do not reuse a first-pass plan, and keep a failed
+# retry visible without cancelling later same-day rounds.
+for retry_round in 1 2 3; do
+  if [ "$(TZ=Asia/Shanghai date +%Y%m%d)" != "$today" ]; then
+    echo "Scheduled retry round $retry_round was not started because the Beijing date changed." >&2
+    exit 1
+  fi
+
+  echo "Starting scheduled pending-union retry round $retry_round for Beijing date $today."
+  if ! /usr/bin/nice -n 10 "$python_command" "$union_collector" \
+    --job-id "scheduled-retry-union-$today-$retry_round" \
+    --only-pending-today \
+    --pool-size "$union_pool_size" \
+    --validation-concurrency "$validation_concurrency" \
+    --report-every 200; then
+    echo "Scheduled pending-union retry round $retry_round finished with request failures." >&2
+    result=1
+  fi
+
+  if [ "$(TZ=Asia/Shanghai date +%Y%m%d)" != "$today" ]; then
+    echo "Scheduled pending-member retry round $retry_round was not started because the Beijing date changed." >&2
+    exit 1
+  fi
+
+  echo "Starting scheduled pending-member retry round $retry_round for Beijing date $today."
+  if ! /usr/bin/nice -n 10 "$python_command" "$member_collector" \
+    --job-id "scheduled-retry-member-$today-$retry_round" \
+    --only-pending-today \
+    --pool-size "$member_pool_size" \
+    --validation-concurrency "$validation_concurrency" \
+    --attribute-window "$member_attribute_window" \
+    --report-every-unions 200 \
+    --report-every-members 1000; then
+    echo "Scheduled pending-member retry round $retry_round finished with request failures." >&2
+    result=1
+  fi
+done
+
+if [ "$(TZ=Asia/Shanghai date +%Y%m%d)" != "$today" ]; then
+  echo 'Scheduled retry rounds finished after the Beijing date changed.' >&2
+  exit 1
 fi
 
 exit "$result"

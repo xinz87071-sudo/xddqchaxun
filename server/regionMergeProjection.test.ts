@@ -7,6 +7,7 @@ import type {
 } from '../src/localData/types.ts'
 import {
   buildCurrentRegistrationRegions,
+  createCurrentRegionGuildResolver,
   currentRegionForGuild,
   currentRegionForSource,
   currentRegionNameBySource,
@@ -83,6 +84,27 @@ const alliances: Alliance[] = [
 ]
 
 describe('current region server projections', () => {
+  it('keeps bulk indexed resolution identical to one-off rules and legacy-index fallback', () => {
+    const explicit = { ...merged, unionIds: ['31132810001'] }
+    const duplicate = { ...explicit, id: 999 }
+    const universes: CurrentRegionCatalog[] = [
+      catalog,
+      { ...catalog, currentByUnionId: new Map([['legacy-map', merged]]) },
+      { ...catalog, regions: [explicit, later], currentByUnionId: new Map([['31132810001', later]]) },
+      { ...catalog, regions: [explicit, duplicate, later], currentByUnionId: new Map([['31132810001', explicit]]) },
+    ]
+    for (const universe of universes) {
+      const resolve = createCurrentRegionGuildResolver(universe)
+      for (const source of [900, 976, 977, 978, 999]) {
+        for (const union of ['', 'A', 'legacy-map', '31132810001', '31133130001', '31200000001']) {
+          for (const home of [undefined, null, 3113281, 3113313]) {
+            expect(resolve(source, union, home)).toBe(currentRegionForGuild(universe, source, union, home))
+          }
+        }
+      }
+    }
+  })
+
   it('prefers a standard union home prefix over a conflicting denormalized server hint', () => {
     expect(currentRegionForGuild(catalog, 976, '31132810001', 3113313)?.id).toBe(976)
     expect(currentRegionForGuild(catalog, 900, 'legacy-id', 3113313)?.id).toBe(978)

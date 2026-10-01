@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createCurrentRegionOwnershipResolver,
   explicitOwnershipUnionIds,
   ownershipBounds,
   ownershipNumber,
@@ -31,6 +32,56 @@ const observedRegion: FixtureRegion = {
 }
 
 describe('current region ownership helper', () => {
+  it('keeps indexed lookups equivalent to the reference rules, including ambiguities', () => {
+    const wide: FixtureRegion = { id: 700, sourceRegionIds: [700], bid: 3112000, eid: 3112100, unionIds: [] }
+    const unbounded: FixtureRegion = { id: 644, sourceRegionIds: [644], unionIds: [] }
+    const universes = [
+      [], [oldRegion], [oldRegion, observedRegion],
+      [oldRegion, observedRegion, { ...observedRegion, id: 900 }],
+      [unbounded], [{ ...unbounded, unionIds: ['legacy'] }],
+      [wide, oldRegion], [oldRegion, { ...oldRegion, id: 900 }],
+      [{ id: 1, sourceRegionIds: [1], bid: -Number.MAX_SAFE_INTEGER, eid: Number.MAX_SAFE_INTEGER }],
+    ]
+    for (const regions of universes) {
+      const resolve = createCurrentRegionOwnershipResolver(regions)
+      for (const source of [null, 1, 644, 700, 900, 999]) {
+        for (const unionId of ['', 'legacy', ' legacy ', '31120019940', '31120099940', '31120109999', '31200000000']) {
+          for (const serverId of [undefined, null, 3112002, '3112010', 'invalid']) {
+            const input = { unionId, serverId }
+            expect(resolve(source, input)).toBe(resolveCurrentRegionOwnership(regions, source, input))
+          }
+        }
+      }
+    }
+  })
+
+  it('indexes union identities and bounds only once for many distinct lookups', () => {
+    let unionReads = 0
+    let boundsReads = 0
+    const regions = Array.from({ length: 600 }, (_, index) => ({
+      id: index + 1,
+      sourceRegionIds: [index + 1],
+      get unionIds() { unionReads += 1; return [`${3120000 + index}9940`] },
+      get bid() { boundsReads += 1; return 3120000 + index },
+      eid: 3120000 + index,
+    }))
+    const resolve = createCurrentRegionOwnershipResolver(regions)
+    for (let index = 0; index < regions.length; index += 1) {
+      expect(resolve(9999, { unionId: `${3120000 + index}9940` })).toBe(regions[index])
+      expect(resolve(null, { unionId: `${3120000 + index}9999` })).toBe(regions[index])
+    }
+    expect(unionReads).toBe(regions.length)
+    expect(boundsReads).toBe(regions.length)
+  })
+
+  it('does not collide cache keys containing delimiter characters', () => {
+    const first: FixtureRegion = { id: 1, sourceRegionIds: [1], unionIds: ['a|b'] }
+    const second: FixtureRegion = { id: 2, sourceRegionIds: [2], unionIds: ['a'] }
+    const resolve = createCurrentRegionOwnershipResolver([first, second])
+    expect(resolve(42, { unionId: 'a|b', serverId: 'c' })).toBe(first)
+    expect(resolve(42, { unionId: 'a', serverId: 'b|c' })).toBe(second)
+  })
+
   it('does not turn null or empty bounds into a fake zero range', () => {
     expect(ownershipNumber(null)).toBeNull()
     expect(ownershipNumber('')).toBeNull()

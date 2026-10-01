@@ -382,6 +382,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
 
         with (
             patch('collect_full_member_pool.collect_attribute_shard', new=collect_attributes),
+            patch('collect_full_member_pool.now_iso', return_value='2026-09-19T20:34:33+08:00'),
             patch('collect_full_member_pool.persist_members', new=AsyncMock(return_value={
                 'persistedUnionCount': 1,
                 'persistedMemberCount': 1,
@@ -483,6 +484,129 @@ class PendingTodayUpdateTests(unittest.TestCase):
             rows = union_pool.load_successful_today(path, '2026-08-01')
 
             self.assertEqual(set(rows), {'1'})
+
+    def test_pending_union_plan_reloads_latest_successes_each_round(self):
+        """Each pending pass must observe the artifact written by the prior pass."""
+        today = '2026-08-01'
+        sources = [
+            {'union_id': '1'},
+            {'union_id': '2'},
+            {'union_id': '3'},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            latest_path = pathlib.Path(temp_dir) / 'full_union_data_latest.json'
+            pending_rounds = []
+            for results in (
+                [
+                    {'status': 'success', 'union_id': '1', 'queried_at': f'{today}T08:00:00+08:00'},
+                    {'status': 'failed', 'union_id': '2', 'queried_at': f'{today}T08:00:01+08:00'},
+                    {'status': 'unavailable', 'union_id': '3', 'queried_at': f'{today}T08:00:02+08:00'},
+                ],
+                [
+                    {'status': 'success', 'union_id': '1', 'queried_at': f'{today}T08:00:00+08:00'},
+                    {'status': 'success', 'union_id': '2', 'queried_at': f'{today}T09:00:00+08:00'},
+                    {'status': 'failed', 'union_id': '3', 'queried_at': f'{today}T09:00:01+08:00'},
+                ],
+                [
+                    {'status': 'success', 'union_id': '1', 'queried_at': f'{today}T10:00:00+08:00'},
+                    {'status': 'success', 'union_id': '2', 'queried_at': f'{today}T10:00:01+08:00'},
+                    {'status': 'success', 'union_id': '3', 'queried_at': f'{today}T10:00:02+08:00'},
+                ],
+            ):
+                latest_path.write_text(
+                    json.dumps({'results': results}),
+                    encoding='utf-8',
+                )
+                successful = union_pool.load_successful_today(latest_path, today)
+                pending_rounds.append([
+                    row['union_id']
+                    for row in sources
+                    if row['union_id'] not in successful
+                ])
+
+            self.assertEqual(pending_rounds, [['2', '3'], ['3'], []])
+
+    def test_pending_member_plan_reloads_daily_successes_until_empty(self):
+        """New same-day runs, attributes, and levels remove prior pending work."""
+        today = '2026-08-01'
+        first_recorded_at = f'{today} 10:00:00'
+        completed_recorded_at = f'{today} 12:00:00'
+        sources = [
+            {'region_id': 1, 'union_id': '100001', 'alliance_name': '已成功清单'},
+            {'region_id': 2, 'union_id': '200001', 'alliance_name': '待补清单'},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'history.sqlite3'
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                conn.execute(
+                    '''insert into member_union_collection_runs
+                       (region_id, union_id, recorded_at, member_count)
+                       values (1, '100001', ?, 1)''',
+                    (first_recorded_at,),
+                )
+                conn.execute(
+                    '''insert into member_union_status (
+                         region_id, union_id, player_id, server_id, player_name,
+                         union_name, last_power, realm_id, position, rate,
+                         first_seen_at, last_seen_at, departed_at
+                       ) values (1, '100001', '11', 310001, '成员11',
+                                 '已成功清单', '100', 1, '0', '0', ?, ?, null)''',
+                    (first_recorded_at, first_recorded_at),
+                )
+                conn.execute(
+                    '''insert into member_daily_history (
+                         player_id, recorded_day, recorded_at, region_id, union_id,
+                         server_id, player_name, union_name, fight_power, realm_id,
+                         position, rate, universe_level, universe_puzzle_level,
+                         divine_spinal_level
+                       ) values ('11', ?, ?, 1, '100001', 310001, '成员11',
+                                 '已成功清单', '100', 1, '0', '0', null, null, null)''',
+                    (today, first_recorded_at),
+                )
+                conn.commit()
+
+            pending_unions, pending_members = member_pool.load_pending_today_plan(
+                sources, db_path, today
+            )
+            self.assertEqual([row['union_id'] for row in pending_unions], ['200001'])
+            self.assertEqual([row['player_id'] for row in pending_members], ['11'])
+
+            with closing(member_pool.history_db.connect_db(db_path)) as conn:
+                conn.execute(
+                    '''insert into member_union_collection_runs
+                       (region_id, union_id, recorded_at, member_count)
+                       values (2, '200001', ?, 0)''',
+                    (completed_recorded_at,),
+                )
+                conn.execute(
+                    '''insert into member_latest_attributes (
+                         player_id, server_id, region_id, union_id, player_name,
+                         union_name, damage_buff, damage_reduction, strong_heal,
+                         weak_heal, strong_spirit, weak_spirit, universe_level,
+                         universe_puzzle_level, divine_spinal_level, updated_at,
+                         last_error
+                       ) values ('11', 310001, 1, '100001', '成员11',
+                                 '已成功清单', '1', '2', '3', '4', '5', '6',
+                                 1, 2, 3, ?, '')''',
+                    (completed_recorded_at,),
+                )
+                conn.execute(
+                    '''update member_daily_history
+                       set recorded_at = ?, universe_level = 1,
+                           universe_puzzle_level = 2, divine_spinal_level = 3
+                       where player_id = '11' and recorded_day = ?''',
+                    (completed_recorded_at, today),
+                )
+                conn.commit()
+
+            for _ in range(2):
+                pending_unions, pending_members = member_pool.load_pending_today_plan(
+                    sources, db_path, today
+                )
+                self.assertEqual(pending_unions, [])
+                self.assertEqual(pending_members, [])
 
     def test_full_member_plan_retries_failed_unions_stale_attributes_and_missing_levels_once(self):
         with tempfile.TemporaryDirectory() as temp_dir:

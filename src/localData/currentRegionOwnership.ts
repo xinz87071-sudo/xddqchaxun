@@ -171,22 +171,82 @@ export function resolveCurrentRegionOwnership<
 }
 
 /**
- * Build a per-operation resolver cache.  Projection callers often inspect
- * one physical snapshot against many current cards; resolving the same
- * source/union pair repeatedly would rescan the complete catalog each time.
+ * Compile a complete ownership universe once per operation.  Explicit ids,
+ * source aliases and bounds are indexed before any lookups; repeated/new
+ * identities must not rebuild every definition's union-id Set.  Treat the
+ * definitions as an immutable snapshot for the lifetime of this resolver.
  */
 export function createCurrentRegionOwnershipResolver<
   T extends CurrentRegionOwnershipDefinition,
 >(
   regions: readonly T[],
 ): CurrentRegionOwnershipResolver<T> {
+  const explicitOwners = new Map<string, T[]>()
+  const sourceOwners = new Map<number, T[]>()
+  const explicitIds = new Map<T, ReadonlySet<string>>()
+  const boundsByRegion = new Map<T, CurrentRegionBounds | null>()
+  const boundedRegions: Array<{ region: T; bounds: CurrentRegionBounds }> = []
+  for (const region of regions) {
+    const ids = explicitOwnershipUnionIds(region)
+    explicitIds.set(region, ids)
+    for (const unionId of ids) {
+      const owners = explicitOwners.get(unionId) || []
+      owners.push(region)
+      explicitOwners.set(unionId, owners)
+    }
+    for (const sourceId of new Set([region.id, ...(region.sourceRegionIds || [])])) {
+      const owners = sourceOwners.get(sourceId) || []
+      owners.push(region)
+      sourceOwners.set(sourceId, owners)
+    }
+    const bounds = ownershipBounds(region)
+    boundsByRegion.set(region, bounds)
+    if (bounds) boundedRegions.push({ region, bounds })
+  }
   const cache = new Map<string, T | null>()
   return (sourceRegionId, input) => {
     const unionId = normalizedOwnershipUnionId(input.unionId)
     const serverId = normalizedOwnershipUnionId(input.serverId)
-    const key = `${sourceRegionId == null ? '' : sourceRegionId}|${unionId}|${serverId}`
+    const key = JSON.stringify([sourceRegionId, unionId, serverId])
     if (cache.has(key)) return cache.get(key) || null
-    const resolved = resolveCurrentRegionOwnership(regions, sourceRegionId, input)
+    const resolve = (): T | null => {
+      const explicitMatches = unionId ? explicitOwners.get(unionId) || [] : []
+      if (explicitMatches.length === 1) return explicitMatches[0]
+      if (explicitMatches.length > 1) return null
+
+      const sourceCandidates = sourceRegionId == null ? [] : sourceOwners.get(sourceRegionId) || []
+      const homeServerId = ownershipHomeServerId(unionId) ?? ownershipNumber(input.serverId)
+      if (homeServerId != null) {
+        let owner: T | null = null
+        let narrowestWidth = Number.POSITIVE_INFINITY
+        let narrowestCount = 0
+        let matchCount = 0
+        for (const { region, bounds } of boundedRegions) {
+          if (homeServerId < bounds.bid || homeServerId > bounds.eid) continue
+          matchCount += 1
+          const width = bounds.eid - bounds.bid
+          if (width < narrowestWidth) {
+            owner = region
+            narrowestWidth = width
+            narrowestCount = 1
+          } else if (width === narrowestWidth) {
+            narrowestCount += 1
+          }
+        }
+        if (narrowestCount === 1) return owner
+        if (matchCount > 1) return null
+        if (
+          sourceRegionId != null
+          && sourceCandidates.length === 1
+          && boundsByRegion.get(sourceCandidates[0]) == null
+        ) return sourceCandidates[0]
+        return null
+      }
+      if (sourceRegionId == null || sourceCandidates.length !== 1) return null
+      const source = sourceCandidates[0]
+      return explicitIds.get(source)?.size === 0 ? source : null
+    }
+    const resolved = resolve()
     cache.set(key, resolved)
     return resolved
   }

@@ -72,6 +72,7 @@ import {
 } from './regionMergeCatalog.ts'
 import {
   buildCurrentRegistrationRegions,
+  createCurrentRegionGuildResolver,
   currentRegionForGuild,
   currentRegionNameBySource,
   currentRegionRows,
@@ -1546,6 +1547,8 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
       .filter(([unionId]) => Boolean(unionId)),
   )
   const excludedUnionIds = includeExcluded ? new Set<string>() : siteAuth.excludedAllianceIds()
+  const resolveCurrentGuild = createCurrentRegionGuildResolver(currentCatalog)
+  const sortOrderByUnionId = new Map<string, number>()
   const rows = [...sourceByUnionId.values()].flatMap((row) => {
     const unionId = cleanText(row.union_id)
     const sourceRegionId = cleanNumber(row.region_id)
@@ -1555,7 +1558,8 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     const resolvedTarget = resolveRegistrationTarget(regions, unionId, knownRegion)
     const regionId = resolvedTarget?.region.id ?? sourceRegionId
     if (!unionId || regionId == null || excludedUnionIds.has(unionId)) return []
-    const currentRegion = currentRegionForGuild(currentCatalog, regionId, unionId)
+    const currentRegion = resolveCurrentGuild(regionId, unionId)
+    sortOrderByUnionId.set(unionId, currentRegion?.sortOrder ?? orderByRegion.get(regionId) ?? regionId)
     const latest = latestByUnion.get(unionId)
     return [{
       allianceId: cleanNumber(row.alliance_id) ?? 0,
@@ -1575,8 +1579,7 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     }]
   })
   return rows.sort((a, b) => (
-    (currentRegionForGuild(currentCatalog, a.regionId, a.unionId)?.sortOrder ?? orderByRegion.get(a.regionId) ?? a.regionId)
-      - (currentRegionForGuild(currentCatalog, b.regionId, b.unionId)?.sortOrder ?? orderByRegion.get(b.regionId) ?? b.regionId)
+    sortOrderByUnionId.get(a.unionId)! - sortOrderByUnionId.get(b.unionId)!
     || a.allianceName.localeCompare(b.allianceName, 'zh-CN')
   ))
 }
