@@ -15,9 +15,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
 const observedAt = '2026-10-01T00:00:00.000Z'
 const guilds = [
-  { unionId: '31201379940', name: 'fixture豪门A', first: 3120137, last: 3120140 },
-  { unionId: '31201389941', name: 'fixture同区C', first: 3120137, last: 3120140 },
-  { unionId: '31201419942', name: 'fixture另区B', first: 3120141, last: 3120144 },
+  { regionId: 900, unionId: '31201379940', name: 'fixture豪门A', first: 3120137, last: 3120140 },
+  { regionId: 900, unionId: '31201389941', name: 'fixture同区C', first: 3120137, last: 3120140 },
+  { regionId: 1561, unionId: '31201419942', name: 'fixture另区B', first: 3120141, last: 3120144 },
+  { regionId: 1558, unionId: '31201381234', name: 'fixture单服升级D', first: 3120138, last: 3120138 },
 ]
 interface Card {
   id: number; label: string; size: number; bandLabel: string
@@ -99,6 +100,8 @@ it('serves standard groups consistently through cross cards, registration, detai
   try {
     const outputRoot = path.join(directory, 'runtime', 'outputs')
     const source = { id: 900, name: '归隐9-飞羽20', bid: 3120129, eid: 3120160 }
+    const upgradedSingle = { id: 1558, label: '归隐山18服', size: 1, bandLabel: '不合区', min_sid: 1007, max_sid: 1007, alliances: [{ union_id: guilds[3].unionId }] }
+    const confirmedSingle = { id: 1561, label: '飞羽山1服', size: 1, bandLabel: '不合区', min_sid: 1008, max_sid: 1008, alliances: [{ union_id: guilds[2].unionId }] }
     const display = { id: 2252, label: '飞羽山11服', size: 1, bandLabel: '不合区', min_sid: 1008, max_sid: 1008 }
     const existing = {
       id: 700, name: 'fixture既有32跨服', bid: 3120097, eid: 3120128,
@@ -118,19 +121,19 @@ it('serves standard groups consistently through cross cards, registration, detai
     ]
     await putJson(path.join(directory, 'regions.json'), [existing, source, {
       id: 2252, name: '飞羽山11服', bid: 3120151, eid: 3120151, size: 1,
-    }])
+    }, { ...upgradedSingle, name: upgradedSingle.label }])
     await putJson(path.join(directory, 'mountains.json'), { mountains })
     await putJson(path.join(outputRoot, 'reference_union_index', 'reference_union_index_latest.json'), {
       capturedAt: observedAt, mountains, regions: [{
         ...existing, label: existing.name, bandLabel: '32合区',
-      }, display], unions: [],
+      }, upgradedSingle, confirmedSingle, display], unions: [],
     })
     const artifact = path.join(outputRoot, 'full_union_pool', 'full_union_data_latest.json')
     await putJson(artifact, {
       completedAt: observedAt,
       results: [...guilds.map((guild) => ({
         status: 'success', union_id: guild.unionId, server_id: Number(guild.unionId.slice(0, 7)),
-        source_region_id: 900, alliance_name: guild.name, total_power_raw: '100000000',
+        source_region_id: guild.regionId, alliance_name: guild.name, total_power_raw: '100000000',
         member_count: 4, queried_at: observedAt,
       })), {
         status: 'success', union_id: existingGuild.unionId, server_id: 3120097,
@@ -145,10 +148,10 @@ it('serves standard groups consistently through cross cards, registration, detai
     try {
       const insert = db.prepare(`insert into member_union_status
         (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
-        values (900,?,?,?,?,?,'1000000',?,?)`)
+        values (?,?,?,?,?,?,'1000000',?,?)`)
       for (const guild of guilds) {
         for (let server = guild.first; server <= guild.last; server++) {
-          insert.run(guild.unionId, `${server}${guild.unionId.slice(-4)}`, server,
+          insert.run(guild.regionId, guild.unionId, `${server}${guild.unionId.slice(-4)}`, server,
             `fixture角色${server}`, guild.name, observedAt, observedAt)
         }
       }
@@ -194,12 +197,16 @@ it('serves standard groups consistently through cross cards, registration, detai
     expect(groupA).toMatchObject({ size: 4, bandLabel: '4合区', label: '归隐山17服-归隐山20服' })
     expect(groupB).toMatchObject({ size: 4, bandLabel: '4合区', label: '飞羽山1服-飞羽山4服' })
     expect(groupA.id).not.toBe(groupB.id)
-    expect(groupA.alliances.map((guild) => guild.unionId).sort()).toEqual(guilds.slice(0, 2).map((guild) => guild.unionId).sort())
-    expect(groupA.alliances.every((guild) => guild.sourceRegionId === 900)).toBe(true)
-    expect(cards.filter((card) => card.alliances.some((guild) => guild.sourceRegionId === 900))).toHaveLength(2)
+    expect(groupA.alliances.map((guild) => guild.unionId).sort()).toEqual(guilds.filter((guild) => guild.first <= 3120140).map((guild) => guild.unionId).sort())
+    expect(groupA.alliances.find((guild) => guild.unionId === guilds[3].unionId)?.sourceRegionId).toBe(1558)
+    expect(cards.filter(card=>card.alliances.some(guild=>guild.unionId===guilds[3].unionId))).toHaveLength(1)
+    const upgradedDetail = await json<Detail>(`/local-data/cross/1558/union/${guilds[3].unionId}`)
+    expect(upgradedDetail.guild.region_name).toBe(groupA.label)
+    expect(upgradedDetail.members).toHaveLength(1)
+    expect(cards.filter((card) => card.alliances.some((guild) => guild.sourceRegionId === 900))).toHaveLength(1)
     const registration = await json<{ rows: Array<{ unionId: string }> }>(`/api/registration/regions/${groupA.id}/alliances`)
     expect(registration.rows.map((row: { unionId: string }) => row.unionId).sort())
-      .toEqual(guilds.slice(0, 2).map((guild) => guild.unionId).sort())
+      .toEqual(guilds.filter((guild) => guild.first <= 3120140).map((guild) => guild.unionId).sort())
     const detail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
     expect(detail.guild).toMatchObject({ region_id: 900, region_name: groupA.label })
     expect(detail.members).toHaveLength(4)
@@ -226,6 +233,8 @@ it('serves standard groups consistently through cross cards, registration, detai
       expect(texts).toContain(guilds[0].name)
       if (scope === 'self') expect(texts).not.toContain(guilds[1].name)
       else expect(texts).toContain(guilds[1].name)
+      if (scope === 'self') expect(texts).not.toContain(guilds[3].name)
+      else expect(texts).toContain(guilds[3].name)
       if (scope === 'next') expect(texts).toContain(guilds[2].name)
       else expect(texts).not.toContain(guilds[2].name)
     }
@@ -252,6 +261,9 @@ it('serves standard groups consistently through cross cards, registration, detai
         const payload = await blocked.json() as { error?: string }
         expect(payload.error).toBe('own_guild_required')
       }
+      const aliasOther = await running.request(`/local-data/cross/1558/union/${guilds[3].unionId}/export?scope=self`)
+      expect(aliasOther.status).toBe(403)
+      expect((await aliasOther.json() as { error?: string }).error).toBe('own_guild_required')
     } finally {
       fixtureAuth.prepare("update site_users set base_role='admin' where username='fixtureadmin'").run()
       fixtureAuth.close()

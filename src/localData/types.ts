@@ -214,6 +214,8 @@ export interface RegionMergeObservedRegion {
   bid: number
   eid: number
   size: MergeTier
+  /** Set only when current member rows confirm the exact canonical span. */
+  boundaryEvidence?: 'member_span'
   name: string
   displayName: string
   sortOrder: number

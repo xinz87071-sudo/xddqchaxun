@@ -184,6 +184,7 @@ function normalizeObservedRegion(value: unknown): RegionMergeObservedRegion | nu
     || eid == null
     || !isMergeTier(size)
     || eid < bid
+    || String(bid).length !== String(eid).length
     || eid - bid + 1 !== size
     || !name
     || sortOrder == null
@@ -218,6 +219,7 @@ function normalizeObservedRegion(value: unknown): RegionMergeObservedRegion | nu
     bid,
     eid,
     size,
+    ...(row.boundaryEvidence === 'member_span' ? { boundaryEvidence: 'member_span' as const } : {}),
     name,
     displayName,
     sortOrder,

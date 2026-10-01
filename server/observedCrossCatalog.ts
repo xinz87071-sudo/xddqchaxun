@@ -10,6 +10,8 @@ import type { RegionMemberEvidenceRow } from './regionMergeInference.ts'
 export interface ObservedCrossCatalogInput {
   members: readonly RegionMemberEvidenceRow[]
   mountainReference: Pick<ReferenceUnionIndex, 'mountains'>
+  /** Reuse the caller's validated mountain normalization for one inference run. */
+  preparedMountains?: readonly ObservedMountainRange[]
   previous?: Record<string, RegionMergeObservedRegion>
   observedAt: string
 }
@@ -147,8 +149,9 @@ export function observedRangeMetadata(
   reference: Pick<ReferenceUnionIndex, 'mountains'>,
   bid: number,
   eid: number,
+  preparedMountains?: readonly ObservedMountainRange[],
 ): { name: string; displayName: string; minSid: number | null; maxSid: number | null } | null {
-  const mountains = normaliseObservedMountainRanges(reference)
+  const mountains = preparedMountains || normaliseObservedMountainRanges(reference)
   const range = observedName(bid, eid, mountains)
   if (!range) return null
   return { ...range, displayName: range.name }
@@ -160,6 +163,10 @@ function cloneObservedRegion(region: RegionMergeObservedRegion): RegionMergeObse
   const eid = integer(region.eid)
   const size = integer(region.size)
   if (!sequenceKey || bid == null || eid == null || eid < bid || !isTier(size) || eid - bid + 1 !== size) return null
+  // A learned member span may not cross a server-id width boundary.  Keep
+  // legacy unmarked state on its conservative path, but never let an old
+  // malformed marker become an authoritative reread anchor.
+  if (region.boundaryEvidence === 'member_span' && String(bid).length !== String(eid).length) return null
   const observations = (Array.isArray(region.observations) ? region.observations : []).flatMap((observation) => {
     const sourceRegionId = integer(observation.sourceRegionId)
     const unionId = text(observation.unionId)
@@ -193,6 +200,8 @@ function cloneObservedRegion(region: RegionMergeObservedRegion): RegionMergeObse
   if (!observations.some((observation) => mergeTierForObservedCount(observation.observedServerCount) >= size)) {
     return null
   }
+  const hasBoundaryEvidence = region.boundaryEvidence === 'member_span'
+    && observations.some((observation) => mergeTierForObservedCount(observation.observedServerCount) >= size)
   const name = text(region.name) || text(region.displayName)
   if (!name) return null
   return {
@@ -200,6 +209,7 @@ function cloneObservedRegion(region: RegionMergeObservedRegion): RegionMergeObse
     bid,
     eid,
     size,
+    ...(hasBoundaryEvidence ? { boundaryEvidence: 'member_span' as const } : {}),
     name,
     displayName: text(region.displayName) || name,
     sortOrder: integer(region.sortOrder) ?? bid,
@@ -226,7 +236,15 @@ function mergeObservedRegion(
   next: RegionMergeObservedRegion,
 ): RegionMergeObservedRegion {
   const byEvidence = new Map<string, RegionMergeObservedEvidence>()
-  for (const observation of [...current.observations, ...next.observations]) {
+  // `current` is the range retained by reconciliation (the stronger or
+  // containing candidate).  Do not carry a weaker range's home into it: a
+  // stale observation outside the retained endpoints makes the persisted
+  // card internally invalid and can later shift ownership on an empty read.
+  for (const observation of [...current.observations, ...next.observations]
+    .filter((observation) => (
+      observation.homeServerId >= current.bid
+      && observation.homeServerId <= current.eid
+    ))) {
     byEvidence.set(
       observedEvidenceKey(observation.sourceRegionId, observation.unionId),
       mergeObservation(byEvidence.get(observedEvidenceKey(observation.sourceRegionId, observation.unionId)), observation),
@@ -235,16 +253,17 @@ function mergeObservedRegion(
   const observations = [...byEvidence.values()].sort((left, right) => (
     left.sourceRegionId - right.sourceRegionId || left.unionId.localeCompare(right.unionId)
   ))
-  const sourceRegionIds = [...new Set([
-    ...current.sourceRegionIds,
-    ...next.sourceRegionIds,
-    ...observations.map((observation) => observation.sourceRegionId),
-  ])].sort((left, right) => left - right)
-  const unionIds = [...new Set([
-    ...current.unionIds,
-    ...next.unionIds,
-    ...observations.map((observation) => observation.unionId),
-  ])].sort()
+  const sourceRegionIds = [...new Set(observations.map((observation) => observation.sourceRegionId))]
+    .sort((left, right) => left - right)
+  const unionIds = [...new Set(observations.map((observation) => observation.unionId))].sort()
+  const boundaryEvidence = current.bid === next.bid
+    && current.eid === next.eid
+    && current.size === next.size
+    && (current.boundaryEvidence === 'member_span' || next.boundaryEvidence === 'member_span')
+    ? 'member_span' as const
+    : current.boundaryEvidence === 'member_span'
+      ? 'member_span' as const
+      : undefined
   return {
     ...current,
     // Keep the canonical range immutable once directly observed.  A weaker
@@ -252,6 +271,7 @@ function mergeObservedRegion(
     sourceRegionIds,
     unionIds,
     observations,
+    ...(boundaryEvidence ? { boundaryEvidence } : {}),
     name: current.name || next.name,
     displayName: current.displayName || next.displayName,
     minSid: current.minSid ?? next.minSid,
@@ -400,7 +420,7 @@ function candidateForGuild(
 export function buildObservedCrossCatalog(
   input: ObservedCrossCatalogInput,
 ): ObservedCrossCatalogResult {
-  const mountains = normaliseObservedMountainRanges(input.mountainReference)
+  const mountains = input.preparedMountains || normaliseObservedMountainRanges(input.mountainReference)
   const byKey = new Map<string, RegionMergeObservedRegion>()
   for (const [key, value] of Object.entries(input.previous || {})) {
     const clone = cloneObservedRegion(value)

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { RegionMergeState, RegionRow } from '../src/localData/types.ts'
+import { REGION_MERGE_STATE_VERSION } from '../src/localData/types.ts'
 import {
   queryCurrentRegionMemberEvidence,
   readRegionMergeState,
@@ -422,6 +423,91 @@ describe('region merge catalog persistence', () => {
     expect((await readRegionMergeState(statePath)).invalidatedEvidence?.['900:31201379940']).toBeTruthy()
   })
 
+  it('persists the home server in a supported tier when sampled members omit that server', async () => {
+    const root = await temporaryRoot()
+    const statePath = path.join(root, 'state.json')
+    const mountainReference = { mountains: [{ sid: 1, name: '计数山', bid: 3200001, eid: 3200128 }] }
+    const input = {
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      mountainReference,
+      observedAt: '2026-10-01T00:00:00Z',
+    }
+    const current = await refreshCurrentRegionCatalog({
+      ...input,
+      members: [3200004, 3200005, 3200006, 3200010].map((serverId) => ({
+        regionId: 900,
+        unionId: '32000031234',
+        serverId,
+        lastSeenAt: input.observedAt,
+      })),
+    })
+    const persisted = await readRegionMergeState(statePath)
+    expect(Object.values(persisted.observedRegions || {})).toEqual([
+      expect.objectContaining({
+        bid: 3200003, eid: 3200010, size: 8, boundaryEvidence: 'member_span',
+        observations: [expect.objectContaining({ observedServerCount: 5 })],
+      }),
+    ])
+    const reread = await refreshCurrentRegionCatalog({ ...input, members: [] })
+    expect(reread.currentByUnionId?.get('32000031234'))
+      .toEqual(current.currentByUnionId?.get('32000031234'))
+  })
+
+  it('rejects a persisted member-span range crossing server ID widths', async () => {
+    const root = await temporaryRoot()
+    const statePath = path.join(root, 'state.json')
+    const observed = {
+      sequenceKey: 'servers:6:999981',
+      bid: 999997,
+      eid: 1000000,
+      size: 4,
+      boundaryEvidence: 'member_span',
+      name: 'invalid mixed-width range',
+      displayName: 'invalid mixed-width range',
+      sortOrder: 1,
+      minSid: 1,
+      maxSid: 2,
+      sourceRegionIds: [900],
+      unionIds: ['9999981234'],
+      observations: [{
+        sourceRegionId: 900,
+        unionId: '9999981234',
+        homeServerId: 999998,
+        observedServerCount: 4,
+        observedAt: '2026-10-01T00:00:00Z',
+      }],
+    }
+    const validObserved = {
+      ...observed,
+      sequenceKey: 'servers:6:999981',
+      bid: 999993,
+      eid: 999996,
+      unionIds: ['9999941234'],
+      observations: [{ ...observed.observations[0], homeServerId: 999994, unionId: '9999941234' }],
+    }
+    await saveRegionMergeStateAtomic(statePath, {
+      version: REGION_MERGE_STATE_VERSION,
+      updatedAt: '2026-10-01T00:00:00Z',
+      regions: {},
+      observedRegions: { 'servers:6:999981:999993:999996': {
+        ...validObserved,
+        size: 4,
+        boundaryEvidence: 'member_span',
+      } },
+    })
+    expect(Object.values((await readRegionMergeState(statePath)).observedRegions || {})[0])
+      .toMatchObject({ bid: 999993, eid: 999996, boundaryEvidence: 'member_span' })
+    await fs.writeFile(statePath, JSON.stringify({
+      version: REGION_MERGE_STATE_VERSION,
+      updatedAt: '2026-10-01T00:00:00Z',
+      regions: {},
+      observedRegions: { 'servers:6:999981:999997:1000000': observed },
+    }), 'utf8')
+    expect((await readRegionMergeState(statePath)).observedRegions).toBeUndefined()
+  })
+
   it('round trips one canonical range with a strong guild and a sparse same-range guild', async () => {
     const root = await temporaryRoot()
     const statePath = path.join(root, 'state.json')
@@ -466,7 +552,24 @@ describe('region merge catalog persistence', () => {
     const observed = Object.values(persisted.observedRegions || {})
     expect(observed).toHaveLength(1)
     expect(observed[0].size).toBe(8)
+    expect(observed[0].boundaryEvidence).toBe('member_span')
     expect(observed[0].observations.map((row) => row.observedServerCount).sort((a, b) => a - b))
       .toEqual([4, 8])
+    const emptyReread = await refreshCurrentRegionCatalog({
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      members: [],
+      mountainReference,
+      observedAt: '2026-10-01T03:00:00Z',
+    })
+    expect(emptyReread.currentByUnionId?.get('31201379940'))
+      .toEqual(upgraded.currentByUnionId?.get('31201379940'))
+    expect(Object.values(emptyReread.state.observedRegions || {})[0].boundaryEvidence)
+      .toBe('member_span')
+    observed[0].boundaryEvidence = 'unknown' as 'member_span'
+    await fs.writeFile(statePath, JSON.stringify(persisted), 'utf8')
+    expect(Object.values((await readRegionMergeState(statePath)).observedRegions || {})[0].boundaryEvidence)
+      .toBeUndefined()
   })
 })

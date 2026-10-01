@@ -83,6 +83,89 @@ describe('observed cross catalog', () => {
     })
   })
 
+  it('preserves a validated member-span marker through empty reread and same-range merge', () => {
+    const first = buildObservedCrossCatalog({
+      mountainReference,
+      members: members(900, '31201379940', 3120137, 4),
+      observedAt: '2026-10-01T00:00:00Z',
+    })
+    const key = canonicalObservedRegionKey('servers:7:3120121', 3120137, 3120140)
+    const marked = {
+      ...first.observedRegions[key],
+      boundaryEvidence: 'member_span' as const,
+    }
+    const serialized = JSON.parse(JSON.stringify(marked)) as RegionMergeObservedRegion
+    const reread = buildObservedCrossCatalog({
+      mountainReference,
+      members: [],
+      previous: { [key]: serialized },
+      observedAt: '2026-10-02T00:00:00Z',
+    })
+    expect(reread.observedRegions[key].boundaryEvidence).toBe('member_span')
+
+    const sameRangeMerge = buildObservedCrossCatalog({
+      mountainReference,
+      members: members(901, '31201379941', 3120137, 4),
+      previous: { [key]: marked },
+      observedAt: '2026-10-02T00:00:00Z',
+    })
+    expect(sameRangeMerge.observedRegions[key].boundaryEvidence).toBe('member_span')
+    expect(sameRangeMerge.observedRegions[key].sourceRegionIds).toEqual([900, 901])
+  })
+
+  it('clears a member-span marker when a later direct range expands the boundary', () => {
+    const key = canonicalObservedRegionKey('servers:7:3120121', 3120137, 3120140)
+    const previous = buildObservedCrossCatalog({
+      mountainReference,
+      members: members(900, '31201379940', 3120137, 4),
+      observedAt: '2026-10-01T00:00:00Z',
+    }).observedRegions
+    previous[key] = { ...previous[key], boundaryEvidence: 'member_span' }
+
+    const expanded = buildObservedCrossCatalog({
+      mountainReference,
+      members: members(900, '31201379942', 3120137, 8),
+      previous,
+      observedAt: '2026-10-02T00:00:00Z',
+    })
+    const expandedRegion = Object.values(expanded.observedRegions)
+      .find((region) => region.unionIds.includes('31201379942'))
+    expect(expandedRegion).toMatchObject({ bid: 3120137, eid: 3120144, size: 8 })
+    expect(expandedRegion?.boundaryEvidence).toBeUndefined()
+  })
+
+  it('rejects a persisted member-span marker that crosses a server-id width boundary', () => {
+    const key = canonicalObservedRegionKey('servers:7:3120121', 999997, 1000000)
+    const malformed: RegionMergeObservedRegion = {
+      sequenceKey: 'servers:7:3120121',
+      bid: 999997,
+      eid: 1000000,
+      size: 4,
+      boundaryEvidence: 'member_span',
+      name: 'mixed-width',
+      displayName: 'mixed-width',
+      sortOrder: 1,
+      minSid: null,
+      maxSid: null,
+      sourceRegionIds: [900],
+      unionIds: ['9999975900'],
+      observations: [{
+        sourceRegionId: 900,
+        unionId: '9999975900',
+        homeServerId: 999997,
+        observedServerCount: 4,
+        observedAt: '2026-10-01T00:00:00Z',
+      }],
+    }
+    const result = buildObservedCrossCatalog({
+      mountainReference,
+      members: [],
+      previous: { [key]: malformed },
+      observedAt: '2026-10-02T00:00:00Z',
+    })
+    expect(result.observedRegions).toEqual({})
+  })
+
   it('deduplicates observations for the same canonical range', () => {
     const result = buildObservedCrossCatalog({
       mountainReference,
