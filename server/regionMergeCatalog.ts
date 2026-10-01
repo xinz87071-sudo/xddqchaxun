@@ -389,7 +389,13 @@ async function refreshUnlocked(
     observedAt: input.observedAt,
     mountainReference: input.mountainReference,
   })
-  const evidenceChanged = stableRegions(previous.state) !== stableRegions(inferred.nextState)
+  // Compare the representation that the atomic writer actually persists.
+  // Inference can enumerate identity sets in source order, while persistence
+  // sorts/deduplicates them. Comparing raw inference to normalized storage
+  // would rewrite unchanged evidence and invalidate every versioned cache.
+  const normalizedNext = normalizeState(inferred.nextState)
+  const evidenceChanged = !normalizedNext.valid
+    || stableRegions(previous.state) !== stableRegions(normalizedNext.state)
   let state = previous.state
   if (previous.rewriteLegacy || (previous.valid && evidenceChanged)) {
     await saveRegionMergeStateAtomic(input.statePath, inferred.nextState)

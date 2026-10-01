@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { RegionMergeState, RegionRow } from '../src/localData/types.ts'
 import { REGION_MERGE_STATE_VERSION } from '../src/localData/types.ts'
+import { TtlCache } from './ttlCache.ts'
 import {
   queryCurrentRegionMemberEvidence,
   readRegionMergeState,
@@ -82,6 +83,71 @@ afterEach(async () => {
 })
 
 describe('region merge catalog persistence', () => {
+  it('does not rewrite equivalent nested evidence or invalidate its versioned cache', async () => {
+    const root = await temporaryRoot()
+    const input = {
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath: path.join(root, 'state.json'),
+      // Source order intentionally differs from lexical union order. The
+      // inferred identity set is equivalent to the sorted persisted set.
+      members: [
+        { regionId: 900, unionId: '31201389941' },
+        { regionId: 901, unionId: '31201379940' },
+      ].flatMap((guild) => Array.from({ length: 4 }, (_, index) => ({
+        ...guild,
+        serverId: 3120137 + index,
+        lastSeenAt: '2026-10-01T00:00:00Z',
+      }))),
+      mountainReference: {
+        mountains: [{ sid: 1007, name: '归隐山', bid: 3120121, eid: 3120140 }],
+      },
+      observedAt: '2026-10-01T01:00:00Z',
+    }
+    const seeded = await refreshCurrentRegionCatalog(input)
+    const persisted = await readRegionMergeState(input.statePath)
+    expect(Object.values(seeded.state.observedRegions || {})[0].boundaryEvidence).toBe('member_span')
+    // Inference and the persistence normalizer may construct identity sets
+    // in different orders. Equivalent evidence must not rewrite the file.
+    await fs.utimes(input.statePath, new Date('2026-09-01T00:00:00Z'), new Date('2026-09-01T00:00:00Z'))
+    const before = await fs.readFile(input.statePath, 'utf8')
+    const beforeStat = await fs.stat(input.statePath, { bigint: true })
+    const cache = new TtlCache<typeof seeded>(60_000)
+    let loads = 0
+    const load = async () => {
+      const stat = await fs.stat(input.statePath, { bigint: true })
+      return cache.getOrLoad('catalog', String(stat.mtimeNs), () => {
+        loads += 1
+        return refreshCurrentRegionCatalog({ ...input, observedAt: '2026-10-01T02:00:00Z' })
+      })
+    }
+    expect((await load()).state).toEqual(persisted)
+    expect((await load()).regions).toEqual(seeded.regions)
+    expect(loads).toBe(1)
+    expect(await fs.readFile(input.statePath, 'utf8')).toBe(before)
+    const afterStat = await fs.stat(input.statePath, { bigint: true })
+    expect(afterStat.mtimeNs).toBe(beforeStat.mtimeNs)
+    expect(afterStat.ino).toBe(beforeStat.ino)
+
+    // A real collection timestamp change remains meaningful evidence even
+    // when the inferred four-server size and identity do not change.
+    const updated = await refreshCurrentRegionCatalog({
+      ...input,
+      members: input.members.map((row) => ({ ...row, lastSeenAt: '2026-10-01T03:00:00Z' })),
+      observedAt: '2026-10-01T04:00:00Z',
+    })
+    expect(updated.state.updatedAt).toBe('2026-10-01T04:00:00Z')
+    expect(Object.values(updated.state.observedRegions || {})[0].observations[0].observedAt)
+      .toBe('2026-10-01T03:00:00Z')
+    const updatedPersisted = await readRegionMergeState(input.statePath)
+    expect(updatedPersisted.updatedAt).toBe(updated.state.updatedAt)
+    const updatedRange = Object.values(updatedPersisted.observedRegions || {})[0]
+    expect(updatedRange).toMatchObject({ size: 4, unionIds: ['31201379940', '31201389941'] })
+    expect(updatedRange.observations).toEqual(Object.values(updated.state.observedRegions || {})[0].observations)
+    expect(updated.regions).toEqual(seeded.regions)
+    expect(await fs.readFile(input.statePath, 'utf8')).not.toBe(before)
+  })
+
   it('queries only current members and returns no player identity fields', async () => {
     const root = await temporaryRoot()
     const dbPath = path.join(root, 'history.sqlite3')
