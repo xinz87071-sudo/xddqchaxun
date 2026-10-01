@@ -1,0 +1,270 @@
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+import { expect, it } from 'vitest'
+
+// Every database, output and login identity below is a generated fixture.
+// The child cannot read the checkout's runtime or start external collectors.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+const observedAt = '2026-10-01T00:00:00.000Z'
+const guilds = [
+  { unionId: '31201379940', name: 'fixture豪门A', first: 3120137, last: 3120140 },
+  { unionId: '31201389941', name: 'fixture同区C', first: 3120137, last: 3120140 },
+  { unionId: '31201419942', name: 'fixture另区B', first: 3120141, last: 3120144 },
+]
+interface Card {
+  id: number; label: string; size: number; bandLabel: string
+  alliances: Array<{ unionId: string; sourceRegionId: number }>
+}
+interface Detail {
+  guild: { region_id: number; region_name: string }
+  members: unknown[]
+}
+
+async function putJson(file: string, value: unknown) {
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(value), 'utf8')
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null) return
+  const exited = once(child, 'exit')
+  child.stdin?.end('stop\n')
+  const timer = setTimeout(() => child.kill(), 4000)
+  try { await exited } finally { clearTimeout(timer) }
+}
+
+async function start(directory: string, password: string) {
+  const child = spawn(process.execPath, [path.join(directory, 'bootstrap.mjs')], {
+    windowsHide: true,
+    // Do not let a developer's real runtime overrides leak into a fixture.
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => (
+        !key.startsWith('XDDQ_') && !key.startsWith('WENDINGTAI_')
+      ))),
+      NODE_ENV: 'test', WENDINGTAI_PROJECT_ROOT: directory,
+      XDDQ_RUNTIME_ROOT: path.join(directory, 'runtime'),
+      XDDQ_SCRIPTS_ROOT: path.join(root, 'runtime', 'scripts'),
+      XDDQ_REGIONS_FILE: path.join(directory, 'regions.json'),
+      XDDQ_MOUNTAIN_CATALOG_FILE: path.join(directory, 'mountains.json'),
+      XDDQ_HISTORY_DB: path.join(directory, 'history.sqlite3'),
+      XDDQ_REGION_MERGE_STATE_FILE: path.join(directory, 'merge-state.json'),
+      WENDINGTAI_AUTH_DB: path.join(directory, 'auth.sqlite3'),
+      WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-real-admin-seed.json'),
+      WENDINGTAI_ADMIN_USERNAME: 'fixtureadmin', WENDINGTAI_ADMIN_PASSWORD: password,
+      WENDINGTAI_AUDIT_ROOT: path.join(directory, 'logs'), XDDQ_PYTHON: python,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+  const port = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`fixture start timeout: ${stderr}`)) }, 15000)
+    child.on('error', (error) => { clearTimeout(timer); reject(error) })
+    child.on('exit', () => { clearTimeout(timer); reject(new Error(`fixture exited: ${stderr}`)) })
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk)
+      const match = stdout.match(/\{"port":(\d+)\}/)
+      if (match) { clearTimeout(timer); resolve(Number(match[1])) }
+    })
+  })
+  const base = `http://127.0.0.1:${port}`
+  const login = await fetch(`${base}/api/user/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ username: 'fixtureadmin', password }),
+  })
+  if (login.status !== 200) {
+    const message = await login.text()
+    await stop(child)
+    throw new Error(`fixture login status ${login.status}: ${message}`)
+  }
+  const cookie = login.headers.get('set-cookie')?.split(';')[0] || ''
+  const request = (route: string) => fetch(`${base}${route}`, {
+    headers: { Cookie: cookie }, signal: AbortSignal.timeout(20000),
+  })
+  return { child, request }
+}
+
+it('serves standard groups consistently through cross cards, registration, details, search, exports and restart', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-catalog-http-'))
+  let child: ChildProcess | undefined
+  try {
+    const outputRoot = path.join(directory, 'runtime', 'outputs')
+    const source = { id: 900, name: '归隐9-飞羽20', bid: 3120129, eid: 3120160 }
+    const display = { id: 2252, label: '飞羽山11服', size: 1, bandLabel: '不合区', min_sid: 1008, max_sid: 1008 }
+    const existing = {
+      id: 700, name: 'fixture既有32跨服', bid: 3120097, eid: 3120128,
+      size: 32, band_label: '32合区', sort_order: 700, min_sid: 1005, max_sid: 1007,
+    }
+    const existingGuild = {
+      unionId: '31200971234', name: 'fixture普通32合',
+      servers: [3120097, 3120100, 3120106, 3120110, 3120116],
+    }
+    const mountains = [
+      ...Array.from({ length: 6 }, (_, index) => ({
+        sid: 1001 + index, name: `fixture山${index + 1}`,
+        bid: 3120001 + index * 20, eid: 3120020 + index * 20,
+      })),
+      { sid: 1007, name: '归隐山', bid: 3120121, eid: 3120140 },
+      { sid: 1008, name: '飞羽山', bid: 3120141, eid: 3120160 },
+    ]
+    await putJson(path.join(directory, 'regions.json'), [existing, source, {
+      id: 2252, name: '飞羽山11服', bid: 3120151, eid: 3120151, size: 1,
+    }])
+    await putJson(path.join(directory, 'mountains.json'), { mountains })
+    await putJson(path.join(outputRoot, 'reference_union_index', 'reference_union_index_latest.json'), {
+      capturedAt: observedAt, mountains, regions: [{
+        ...existing, label: existing.name, bandLabel: '32合区',
+      }, display], unions: [],
+    })
+    const artifact = path.join(outputRoot, 'full_union_pool', 'full_union_data_latest.json')
+    await putJson(artifact, {
+      completedAt: observedAt,
+      results: [...guilds.map((guild) => ({
+        status: 'success', union_id: guild.unionId, server_id: Number(guild.unionId.slice(0, 7)),
+        source_region_id: 900, alliance_name: guild.name, total_power_raw: '100000000',
+        member_count: 4, queried_at: observedAt,
+      })), {
+        status: 'success', union_id: existingGuild.unionId, server_id: 3120097,
+        source_region_id: existing.id, alliance_name: existingGuild.name,
+        total_power_raw: '100000000', member_count: 5, queried_at: observedAt,
+      }],
+    })
+    const database = path.join(directory, 'history.sqlite3')
+    execFileSync(python, [path.join(root, 'runtime', 'scripts', 'history_db.py'), '--db-path', database,
+      'import-full-union-pool', '--artifact', artifact], { windowsHide: true })
+    const db = new DatabaseSync(database)
+    try {
+      const insert = db.prepare(`insert into member_union_status
+        (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
+        values (900,?,?,?,?,?,'1000000',?,?)`)
+      for (const guild of guilds) {
+        for (let server = guild.first; server <= guild.last; server++) {
+          insert.run(guild.unionId, `${server}${guild.unionId.slice(-4)}`, server,
+            `fixture角色${server}`, guild.name, observedAt, observedAt)
+        }
+      }
+      const insertExisting = db.prepare(`insert into member_union_status
+        (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
+        values (700,?,?,?,?,?,'1000000',?,?)`)
+      for (const server of existingGuild.servers) {
+        insertExisting.run(existingGuild.unionId, `${server}1234`, server,
+          `fixture普通角色${server}`, existingGuild.name, observedAt, observedAt)
+      }
+    } finally { db.close() }
+    const compiled = path.join(directory, 'application.mjs')
+    await build({ entryPoints: [path.join(root, 'server', 'application.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22', outfile: compiled, logLevel: 'silent' })
+    await writeFile(path.join(directory, 'bootstrap.mjs'), `
+      import { createServer } from 'node:http';
+      import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(compiled).href)};
+      const app=createWendingtaiApplication();
+      const server=createServer((req,res)=>app.handler(req,res));
+      server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({port:server.address().port})));
+      process.stdin.once('data',()=>{server.closeAllConnections();server.close(()=>{app.close();process.exit(0)})});
+    `, 'utf8')
+    const password = `Fixture${randomBytes(12).toString('hex')}`
+    let running = await start(directory, password)
+    child = running.child
+    const json = async <T>(route: string): Promise<T> => {
+      const response = await running.request(route)
+      const result = await response.json()
+      expect(response.status, `${route}: ${JSON.stringify(result)}`).toBe(200)
+      return result as T
+    }
+    const cards = (await json<{ rows: Card[] }>('/local-data/cross/regions?all=1')).rows
+    const ordinaryCards = cards.filter((card) => card.alliances.some((guild) => guild.unionId === existingGuild.unionId))
+    expect(ordinaryCards).toHaveLength(1)
+    expect(ordinaryCards[0]).toMatchObject({ id: existing.id, size: 32, bandLabel: '32合区', label: existing.name })
+    const ordinaryRegistration = await json<{ rows: Array<{ unionId: string }> }>(`/api/registration/regions/${existing.id}/alliances`)
+    expect(ordinaryRegistration.rows.map((row) => row.unionId)).toEqual([existingGuild.unionId])
+    const ordinaryDetail = await json<Detail>(`/local-data/cross/${existing.id}/union/${existingGuild.unionId}`)
+    expect(ordinaryDetail.guild).toMatchObject({ region_id: existing.id, region_name: existing.name })
+    expect(ordinaryDetail.members).toHaveLength(5)
+    const groupA = cards.find((card) => card.alliances.some((guild) => guild.unionId === guilds[0].unionId))!
+    const groupB = cards.find((card) => card.alliances.some((guild) => guild.unionId === guilds[2].unionId))!
+    expect(groupA).toMatchObject({ size: 4, bandLabel: '4合区', label: '归隐山17服-归隐山20服' })
+    expect(groupB).toMatchObject({ size: 4, bandLabel: '4合区', label: '飞羽山1服-飞羽山4服' })
+    expect(groupA.id).not.toBe(groupB.id)
+    expect(groupA.alliances.map((guild) => guild.unionId).sort()).toEqual(guilds.slice(0, 2).map((guild) => guild.unionId).sort())
+    expect(groupA.alliances.every((guild) => guild.sourceRegionId === 900)).toBe(true)
+    expect(cards.filter((card) => card.alliances.some((guild) => guild.sourceRegionId === 900))).toHaveLength(2)
+    const registration = await json<{ rows: Array<{ unionId: string }> }>(`/api/registration/regions/${groupA.id}/alliances`)
+    expect(registration.rows.map((row: { unionId: string }) => row.unionId).sort())
+      .toEqual(guilds.slice(0, 2).map((guild) => guild.unionId).sort())
+    const detail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
+    expect(detail.guild).toMatchObject({ region_id: 900, region_name: groupA.label })
+    expect(detail.members).toHaveLength(4)
+    const aliasDetail = await json<Detail>(`/local-data/cross/2252/union/${guilds[0].unionId}`)
+    expect(aliasDetail.guild.region_name).toBe(groupA.label)
+    const standardDetail = await json<Detail>(`/local-data/cross/${groupA.id}/union/${guilds[0].unionId}`)
+    expect(standardDetail.guild).toMatchObject({ region_id: 900, region_name: groupA.label })
+    expect(standardDetail.members).toHaveLength(4)
+    const search = await json<{ alliances: Array<{ unionId: string; regionName: string }> }>(`/local-data/search?q=${guilds[0].unionId}&scope=alliances`)
+    expect(search.alliances.find((row: { unionId: string }) => row.unionId === guilds[0].unionId)?.regionName)
+      .toBe(groupA.label)
+    const regionSearch = await json<{ regions: Array<{ id: number; displayName: string }> }>(`/local-data/search?q=${encodeURIComponent(groupA.label)}&scope=regions`)
+    expect(regionSearch.regions).toContainEqual(expect.objectContaining({ id: groupA.id, displayName: groupA.label }))
+    for (const scope of ['self', 'current', 'next']) {
+      const response = await running.request(`/local-data/cross/900/union/${guilds[0].unionId}/export?scope=${scope}`)
+      if (response.status !== 200) throw new Error(`${scope} export: ${response.status} ${await response.text()}`)
+      expect(response.status, `${scope} export`).toBe(200)
+      expect(response.headers.get('content-type')).toContain('spreadsheetml')
+      const file = path.join(directory, `${scope}.xlsx`)
+      await writeFile(file, Buffer.from(await response.arrayBuffer()))
+      const texts = execFileSync(python, ['-X', 'utf8', '-c',
+        'import sys,zipfile,xml.etree.ElementTree as E; z=zipfile.ZipFile(sys.argv[1]); print("\\n".join("".join(E.fromstring(z.read(n)).itertext()) for n in z.namelist() if n.endswith(".xml")))', file],
+      { encoding: 'utf8', windowsHide: true })
+      expect(texts).toContain(guilds[0].name)
+      if (scope === 'self') expect(texts).not.toContain(guilds[1].name)
+      else expect(texts).toContain(guilds[1].name)
+      if (scope === 'next') expect(texts).toContain(guilds[2].name)
+      else expect(texts).not.toContain(guilds[2].name)
+    }
+    // The generated admin identity becomes a generated premium member for
+    // this check.  A display/source alias may locate the SAME guild, but must
+    // never authorize another guild even in the same physical source/group.
+    const fixtureAuth = new DatabaseSync(path.join(directory, 'auth.sqlite3'))
+    try {
+      fixtureAuth.prepare(`update site_users set base_role='user',region_id=900,
+        union_id=?,game_role_id=? where username='fixtureadmin'`)
+        .run(guilds[0].unionId, guilds[0].unionId)
+      fixtureAuth.prepare(`insert into site_alliance_memberships
+        (region_id,union_id,alliance_id,alliance_name,expires_at,updated_at)
+        values (900,?,1,?,'2099-01-01T00:00:00.000Z',?)`)
+        .run(guilds[0].unionId, guilds[0].name, observedAt)
+      const me = await json<{ user: { role: string } }>('/api/user/me')
+      expect(me.user.role).toBe('member')
+      const ownAlias = await running.request(`/local-data/cross/2252/union/${guilds[0].unionId}/export?scope=self`)
+      expect(ownAlias.status).toBe(200)
+      await ownAlias.arrayBuffer()
+      for (const other of guilds.slice(1)) {
+        const blocked = await running.request(`/local-data/cross/${groupA.id}/union/${other.unionId}/export?scope=self`)
+        expect(blocked.status).toBe(403)
+        const payload = await blocked.json() as { error?: string }
+        expect(payload.error).toBe('own_guild_required')
+      }
+    } finally {
+      fixtureAuth.prepare("update site_users set base_role='admin' where username='fixtureadmin'").run()
+      fixtureAuth.close()
+    }
+    await stop(child)
+    child = undefined
+    running = await start(directory, password)
+    child = running.child
+    const restartedCards = (await json<{ rows: Card[] }>('/local-data/cross/regions?all=1')).rows
+    expect(restartedCards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
+      .toEqual(cards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
+  } finally {
+    if (child) await stop(child)
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 60000)

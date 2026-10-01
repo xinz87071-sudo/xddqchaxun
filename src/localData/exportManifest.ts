@@ -1,5 +1,7 @@
 import { buildLocalCrossAllianceMembers } from './normalizers.ts'
+import { resolveCurrentRegionOwnership } from './currentRegionOwnership.ts'
 import type {
+  CurrentRegionDefinition,
   LocalCrossTopOutput,
   LocalCrossTopUnion,
   LocalCrossUnionDetail,
@@ -50,6 +52,96 @@ function nullableInteger(value: unknown): number | null {
   if (value == null || value === '') return null
   const parsed = Number(value)
   return Number.isInteger(parsed) ? parsed : null
+}
+
+function normalizedUnionId(value: unknown): string {
+  return idText(value)
+}
+
+function unionBelongsToRegion(
+  union: Pick<LocalCrossTopUnion, 'unionId' | 'serverId'>,
+  sourceRegionId: number,
+  region: CurrentRegionDefinition,
+  ownershipRegions: readonly CurrentRegionDefinition[],
+): boolean {
+  const unionId = normalizedUnionId(union.unionId)
+  if (!unionId) return false
+  return resolveCurrentRegionOwnership(ownershipRegions, sourceRegionId, union)?.id === region.id
+}
+
+function timestampForUnion(union: LocalCrossTopUnion | undefined, output: LocalCrossTopOutput): string {
+  return idText(union?.queried_at) || idText(output.createdAt)
+}
+
+interface TimestampedTopUnion {
+  union: LocalCrossTopUnion
+  updatedAt: string
+}
+
+interface TimestampedUnionDetail {
+  detail: LocalCrossUnionDetail
+  updatedAt: string
+}
+
+function mergeCurrentRegionOutputs(
+  region: CurrentRegionDefinition,
+  sourceEntries: readonly ExportRegionSource[],
+  ownershipRegions: readonly CurrentRegionDefinition[],
+): LocalCrossTopOutput {
+  const topByUnion = new Map<string, TimestampedTopUnion>()
+  const detailByUnion = new Map<string, TimestampedUnionDetail>()
+  let createdAt = ''
+
+  for (const source of sourceEntries) {
+    const sourceRegionId = source.regionId
+    createdAt = [createdAt, idText(source.output.createdAt)].sort().at(-1) || ''
+    for (const union of source.output.topUnions || []) {
+      if (!unionBelongsToRegion(union, sourceRegionId, region, ownershipRegions)) continue
+      const unionId = normalizedUnionId(union.unionId)
+      if (!unionId) continue
+      const existing = topByUnion.get(unionId)
+      const updatedAt = timestampForUnion(union, source.output)
+      if (!existing || updatedAt >= existing.updatedAt) {
+        topByUnion.set(unionId, { union, updatedAt })
+      }
+    }
+    for (const detail of source.output.unions || []) {
+      const union = detail.union
+      if (!union || !unionBelongsToRegion(union, sourceRegionId, region, ownershipRegions)) continue
+      const unionId = normalizedUnionId(union.unionId)
+      if (!unionId) continue
+      const existing = detailByUnion.get(unionId)
+      const updatedAt = timestampForUnion(union, source.output)
+      if (!existing || updatedAt >= existing.updatedAt) {
+        detailByUnion.set(unionId, { detail, updatedAt })
+      }
+    }
+  }
+
+  const topUnions = [...topByUnion.values()].map((entry) => entry.union).sort((left, right) => (
+    (nullableInteger(left.union_rank) ?? Number.MAX_SAFE_INTEGER)
+      - (nullableInteger(right.union_rank) ?? Number.MAX_SAFE_INTEGER)
+    || normalizedUnionId(left.unionId).localeCompare(normalizedUnionId(right.unionId))
+  ))
+  const topUnionIds = new Set(topUnions.map((union) => normalizedUnionId(union.unionId)))
+  const unions = [...detailByUnion.entries()]
+    .filter(([unionId]) => topUnionIds.has(unionId) || topUnionIds.size === 0)
+    .map(([, entry]) => entry.detail)
+  const crossServers = [...new Set(topUnions
+    .map((union) => nullableInteger(union.serverId))
+    .filter((serverId): serverId is number => serverId != null))]
+  const ownLatestAt = [...topByUnion.values(), ...detailByUnion.values()]
+    .map((entry) => entry.updatedAt).filter(Boolean).sort().at(-1)
+  return {
+    createdAt: ownLatestAt || createdAt,
+    crossServers,
+    crossServerCount: crossServers.length,
+    unionCount: topUnions.length,
+    topN: topUnions.length,
+    memberCount: topUnions.reduce((sum, union) => sum + numericValue(union.amount), 0),
+    topUnions,
+    unions,
+  }
 }
 
 export function buildHistoryUnionBundle(
@@ -127,11 +219,11 @@ export function buildExportGuilds(output: LocalCrossTopOutput): ExportGuild[] {
 function guildUpdatedAt(output: LocalCrossTopOutput, unionId: string): string {
   const top = (output.topUnions || []).find((union) => idText(union.unionId) === unionId)
   const detail = (output.unions || []).find((bundle) => idText(bundle.union?.unionId) === unionId)
-  return [top?.queried_at, detail?.union?.queried_at, output.createdAt]
+  return [top?.queried_at, detail?.union?.queried_at]
     .map(idText)
     .filter(Boolean)
     .sort()
-    .at(-1) || ''
+    .at(-1) || idText(output.createdAt)
 }
 
 /** Keep source-region payloads stable while retaining only the newest copy of each guild. */
@@ -161,4 +253,27 @@ export function buildDeduplicatedExportRegions(
       winnerByUnionId.get(guild.unionId)?.sourceIndex === sourceIndex
     )),
   }))
+}
+
+/**
+ * Project source-region outputs into the selected standard current
+ * definitions.  A legacy source may occur in more than one definition; each
+ * top/detail union is therefore filtered by explicit unionIds or by its home
+ * server range before outputs are merged under the current display id.
+ */
+export function buildCurrentExportRegionSources(
+  regions: readonly CurrentRegionDefinition[],
+  sources: readonly ExportRegionSource[],
+  ownershipRegions: readonly CurrentRegionDefinition[] = regions,
+): ExportRegionSource[] {
+  return regions.map((region) => {
+    return {
+      regionId: region.id,
+      regionName: region.displayName || region.name,
+      // Physical sources may still use a historical neighbouring alias.  The
+      // unique union/home owner, not the source list alone, decides which rows
+      // belong to this current export; keep the original source ids intact.
+      output: mergeCurrentRegionOutputs(region, sources, ownershipRegions),
+    }
+  })
 }

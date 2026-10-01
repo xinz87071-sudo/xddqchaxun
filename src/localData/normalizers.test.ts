@@ -7,7 +7,47 @@ import {
   buildLocalGuildData,
   sanitizeCrossAccount,
 } from './normalizers'
-import type { CurrentRegionDefinition } from './types'
+import type { CurrentRegionDefinition, StoredCrossAccount } from './types'
+
+const COVERAGE_UNION_A = '31201379940'
+const COVERAGE_UNION_A_NEW = '31201389941'
+const COVERAGE_UNION_B = '31201419942'
+
+function coverageGroup(
+  id: number,
+  unionIds: string[],
+  bid: number,
+  eid: number,
+  sortOrder: number,
+): CurrentRegionDefinition {
+  return {
+    id,
+    sourceRegionIds: [900],
+    unionIds,
+    name: `${bid}-${eid}`,
+    displayName: `${bid}-${eid}`,
+    sortOrder,
+    bid,
+    eid,
+    minSid: null,
+    maxSid: null,
+    size: 4,
+    bandLabel: '4合区',
+  }
+}
+
+function coverageAccount(
+  id: string,
+  values: Partial<StoredCrossAccount> = {},
+): StoredCrossAccount {
+  return {
+    id,
+    label: id,
+    regionId: 900,
+    createdAt: '2026-10-01T00:00:00Z',
+    ...values,
+  }
+}
 
 describe('local data normalizers', () => {
   it('merges local union members with selected raw attributes', () => {
@@ -226,6 +266,275 @@ describe('local data normalizers', () => {
           memberCount: 41,
         },
       ],
+    })
+  })
+
+  it('does not let a source-900 snapshot for A cover B or borrow A member totals', () => {
+    const regions = [
+      coverageGroup(9001, [COVERAGE_UNION_A], 3120137, 3120140, 1),
+      coverageGroup(9002, [COVERAGE_UNION_B], 3120141, 3120144, 2),
+    ]
+    const coverage = buildCrossCoverage(regions, [{
+      regionId: 900,
+      output: {
+        createdAt: '2026-10-01T01:00:00Z',
+        crossServers: [3120137, 3120138, 3120139, 3120140],
+        memberCount: 104,
+        topUnions: [
+          {
+            unionId: COVERAGE_UNION_A,
+            union_name: '甲盟',
+            serverId: 3120141,
+            amount: 4,
+          },
+          // The numeric server field is inside A, but this union's home
+          // prefix is outside A/B and must not be assigned by that field.
+          {
+            unionId: '31201509999',
+            union_name: '错误来源盟',
+            serverId: 3120137,
+            amount: 100,
+          },
+        ],
+      },
+    }])
+
+    expect(coverage.rows).toHaveLength(2)
+    expect(coverage.rows[0]).toMatchObject({
+      id: 9001,
+      status: 'covered',
+      coveredServerCount: 4,
+      totalServerCount: 4,
+      latestAt: '2026-10-01T01:00:00Z',
+      topUnionCount: 1,
+      memberCount: 4,
+      unionSummaries: [expect.objectContaining({ unionId: COVERAGE_UNION_A, memberCount: 4 })],
+    })
+    expect(coverage.rows[1]).toMatchObject({
+      id: 9002,
+      status: 'missing',
+      coveredServerCount: 0,
+      totalServerCount: 4,
+      topUnionCount: 0,
+      collectedTopN: 0,
+      memberCount: 0,
+      unionSummaries: [],
+    })
+    expect(coverage.rows[1]?.latestAt).toBeUndefined()
+  })
+
+  it('filters repeated source-900 snapshots and accounts by each real union/home range', () => {
+    const regions = [
+      coverageGroup(9001, [COVERAGE_UNION_A], 3120137, 3120140, 1),
+      coverageGroup(9002, [COVERAGE_UNION_B], 3120141, 3120144, 2),
+    ]
+    const coverage = buildCrossCoverage(
+      regions,
+      [
+        {
+          regionId: 900,
+          output: {
+            createdAt: '2026-10-01T01:00:00Z',
+            crossServers: [3120137, 3120138, 3120139, 3120140],
+            topUnions: [{ unionId: COVERAGE_UNION_A, union_name: '甲盟', amount: 4 }],
+            memberCount: 4,
+          },
+        },
+        {
+          regionId: 900,
+          output: {
+            createdAt: '2026-10-01T02:00:00Z',
+            crossServers: [3120141, 3120142, 3120143, 3120144],
+            topUnions: [{ unionId: COVERAGE_UNION_B, union_name: '乙盟', amount: 7 }],
+            memberCount: 7,
+          },
+        },
+      ],
+      [
+        coverageAccount('account-a', { serverId: 3120137, topN: 1 }),
+        coverageAccount('account-b', { serverId: null, playerId: 31201410001, topN: 2 }),
+        // A source-only account has no safe real-group locator and must not
+        // be counted for either split region.
+        coverageAccount('account-unknown', { topN: 9 }),
+      ],
+    )
+
+    expect(coverage.summary).toEqual({ total: 2, covered: 2, missing: 0 })
+    expect(coverage.rows[0]).toMatchObject({
+      id: 9001,
+      status: 'covered',
+      latestAt: '2026-10-01T01:00:00Z',
+      topUnionCount: 1,
+      memberCount: 4,
+      accountCount: 1,
+      configuredTopN: 1,
+      unionSummaries: [expect.objectContaining({ unionId: COVERAGE_UNION_A, memberCount: 4 })],
+    })
+    expect(coverage.rows[1]).toMatchObject({
+      id: 9002,
+      status: 'covered',
+      latestAt: '2026-10-01T02:00:00Z',
+      topUnionCount: 1,
+      memberCount: 7,
+      accountCount: 1,
+      configuredTopN: 2,
+      unionSummaries: [expect.objectContaining({ unionId: COVERAGE_UNION_B, memberCount: 7 })],
+    })
+  })
+
+  it('uses union ids as positive evidence while admitting same-group new unions only', () => {
+    const regions = [
+      coverageGroup(9001, [COVERAGE_UNION_A], 3120137, 3120140, 1),
+      coverageGroup(9002, [COVERAGE_UNION_B], 3120141, 3120144, 2),
+    ]
+    const coverage = buildCrossCoverage(regions, [{
+      regionId: 900,
+      output: {
+        createdAt: '2026-10-01T03:00:00Z',
+        crossServers: [3120137, 3120138, 3120139, 3120140, 3120141, 3120142, 3120143, 3120144],
+        topUnions: [
+          { unionId: COVERAGE_UNION_A, union_name: '甲盟', amount: 4 },
+          // Not in A's explicit list, but its union-id home prefix is 3120138.
+          { unionId: COVERAGE_UNION_A_NEW, union_name: '甲盟新盟', amount: 6 },
+          { unionId: COVERAGE_UNION_B, union_name: '乙盟', amount: 7 },
+        ],
+      },
+    }])
+
+    expect(coverage.rows[0]).toMatchObject({
+      id: 9001,
+      status: 'covered',
+      topUnionCount: 2,
+      memberCount: 10,
+      unionSummaries: expect.arrayContaining([
+        expect.objectContaining({ unionId: COVERAGE_UNION_A }),
+        expect.objectContaining({ unionId: COVERAGE_UNION_A_NEW }),
+      ]),
+    })
+    expect(coverage.rows[0]?.unionSummaries.map((summary) => summary.unionId)).not.toContain(COVERAGE_UNION_B)
+    expect(coverage.rows[1]).toMatchObject({
+      id: 9002,
+      status: 'covered',
+      topUnionCount: 1,
+      memberCount: 7,
+      unionSummaries: [expect.objectContaining({ unionId: COVERAGE_UNION_B })],
+    })
+  })
+
+  it('does not count fresh or ambiguous unions in both overlapping 644 coverage rows', () => {
+    const legacy = { ...coverageGroup(644, ['31120019940'], 3112001, 3112032, 1), sourceRegionIds: [644] }
+    const observed = { ...coverageGroup(311200932, ['31120099940'], 3112009, 3112040, 2), sourceRegionIds: [644] }
+    const coverage = buildCrossCoverage([legacy, observed], [{
+      regionId: 644,
+      output: {
+        createdAt: '2026-10-01T04:00:00Z',
+        topUnions: [
+          { unionId: '31120019940', union_name: '旧盟', amount: 1 },
+          { unionId: '31120029940', union_name: '旧区新盟', amount: 2 },
+          { unionId: '31120099940', union_name: '新盟', amount: 3 },
+          { unionId: '31120109940', union_name: '边界歧义盟', amount: 4 },
+        ],
+      },
+    }])
+
+    expect(coverage.rows.map((row) => ({
+      id: row.id,
+      unionIds: row.unionSummaries.map((summary) => summary.unionId),
+      memberCount: row.memberCount,
+    }))).toEqual([
+      { id: legacy.id, unionIds: ['31120019940', '31120029940'], memberCount: 3 },
+      { id: observed.id, unionIds: ['31120099940'], memberCount: 3 },
+    ])
+  })
+
+  it('projects a physical neighboring snapshot to each union owner', () => {
+    const canonical: CurrentRegionDefinition = {
+      id: 998,
+      sourceRegionIds: [998, 1000],
+      unionIds: ['31136958914'],
+      name: '点金山13-瑶华山-玉梦山20',
+      displayName: '点金山13-瑶华山-玉梦山20',
+      sortOrder: 1,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 16,
+      bandLabel: '16合区',
+    }
+    const physical: CurrentRegionDefinition = {
+      id: 1001,
+      sourceRegionIds: [1001, 1003],
+      unionIds: ['31137059999'],
+      name: '辰见山1-天溪山-玉韵山8',
+      displayName: '辰见山1-天溪山-玉韵山8',
+      sortOrder: 2,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const coverage = buildCrossCoverage([canonical, physical], [{
+      regionId: 1001,
+      output: {
+        createdAt: '2026-10-01T05:00:00Z',
+        topUnions: [
+          { unionId: '31136958914', union_name: ' canonical盟', amount: 2 },
+          { unionId: '31137059999', union_name: '辰见盟', amount: 3 },
+        ],
+      },
+    }])
+
+    expect(coverage.rows.map((row) => ({
+      id: row.id,
+      unionIds: row.unionSummaries.map((summary) => summary.unionId),
+      memberCount: row.memberCount,
+    }))).toEqual([
+      { id: canonical.id, unionIds: ['31136958914'], memberCount: 2 },
+      { id: physical.id, unionIds: ['31137059999'], memberCount: 3 },
+    ])
+  })
+
+  it('keeps latestAt isolated when one source snapshot mixes group query times', () => {
+    const regions = [
+      coverageGroup(9001, [COVERAGE_UNION_A], 3120137, 3120140, 1),
+      coverageGroup(9002, [COVERAGE_UNION_B], 3120141, 3120144, 2),
+    ]
+    const coverage = buildCrossCoverage(regions, [{
+      regionId: 900,
+      output: {
+        // This is the shared source snapshot time and must not overwrite A's
+        // older, group-specific query time.
+        createdAt: '2026-10-02T23:00:00Z',
+        crossServers: [3120137, 3120138, 3120139, 3120140, 3120141, 3120142, 3120143, 3120144],
+        topUnions: [
+          {
+            unionId: COVERAGE_UNION_A,
+            union_name: '甲盟',
+            amount: 4,
+            queried_at: '2026-10-01T10:00:00Z',
+          },
+          {
+            unionId: COVERAGE_UNION_B,
+            union_name: '乙盟',
+            amount: 7,
+            queried_at: '2026-10-02T11:00:00Z',
+          },
+        ],
+      },
+    }])
+
+    expect(coverage.rows[0]).toMatchObject({
+      id: 9001,
+      status: 'covered',
+      latestAt: '2026-10-01T10:00:00Z',
+    })
+    expect(coverage.rows[1]).toMatchObject({
+      id: 9002,
+      status: 'covered',
+      latestAt: '2026-10-02T11:00:00Z',
     })
   })
 

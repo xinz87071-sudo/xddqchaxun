@@ -3,12 +3,29 @@ import type {
   CurrentRegionDefinition,
   RegionRow,
 } from '../src/localData/types.ts'
+import {
+  explicitOwnershipUnionIds,
+  normalizedOwnershipUnionId,
+  resolveCurrentRegionOwnership,
+  sourceBelongsToCurrentRegion,
+} from '../src/localData/currentRegionOwnership.ts'
 
 export interface RegistrationProjectionRow {
   regionId: number
   regionName?: string
   unionId: string
   allianceName: string
+}
+
+/**
+ * The merge catalog is intentionally source-compatible with older persisted
+ * rows.  Newer catalogs may also carry a durable union-to-definition index and
+ * an explicit list of union ids on each definition.  Keep the optional shape
+ * local to this projection module so old fixtures and old snapshots can still
+ * be read while the catalog is upgraded independently.
+ */
+type UnionAwareCatalog = CurrentRegionCatalog & {
+  currentByUnionId?: ReadonlyMap<string, CurrentRegionDefinition>
 }
 
 export interface CurrentRegistrationRegion {
@@ -18,22 +35,71 @@ export interface CurrentRegistrationRegion {
   sortOrder: number
 }
 
+/**
+ * Resolve a guild's current display definition without changing its source
+ * storage identity.  Explicit ids and home ranges are resolved against the
+ * complete catalog, so an equal-width overlap is intentionally unresolved.
+ * A source-only fallback is accepted only when that source has one definition.
+ * This prevents a shared routing source such as 900 from selecting whichever
+ * definition happened to be written last in currentBySourceId.
+ */
+export function currentRegionForGuild(
+  catalog: UnionAwareCatalog,
+  sourceRegionId: number,
+  unionIdValue: string | number,
+  homeServerIdValue?: number | null,
+): CurrentRegionDefinition | null {
+  const definitions = catalog.regions
+  const unionId = normalizedOwnershipUnionId(unionIdValue)
+  const resolved = resolveCurrentRegionOwnership(definitions, sourceRegionId, {
+    unionId,
+    serverId: homeServerIdValue,
+  })
+  if (resolved) return resolved
+
+  // Older persisted catalogs can have a union index without copying the
+  // optional unionIds onto each row.  Use that index only when the catalog has
+  // no competing explicit owner and the mapped row still belongs to the
+  // requested source.  Never let a stale map override duplicate ownership.
+  if (unionId) {
+    const explicitMatches = definitions.filter((region) => (
+      explicitOwnershipUnionIds(region).has(unionId)
+    ))
+    const indexed = catalog.currentByUnionId?.get(unionId)
+    if (!explicitMatches.length && indexed && sourceBelongsToCurrentRegion(indexed, sourceRegionId)) {
+      return indexed
+    }
+  }
+  return null
+}
+
 export function currentRegionForSource(
   catalog: CurrentRegionCatalog,
   sourceRegionId: number,
 ): CurrentRegionDefinition | null {
-  return catalog.currentBySourceId.get(sourceRegionId)
-    || catalog.regions.find((region) => region.id === sourceRegionId)
-    || null
+  const matches = catalog.regions.filter((region) => (
+    sourceBelongsToCurrentRegion(region, sourceRegionId)
+  ))
+  if (matches.length !== 1) return null
+  return matches[0]
 }
 
 export function currentRegionNameBySource(
   catalog: CurrentRegionCatalog,
 ): Map<number, string> {
   const names = new Map<number, string>()
+  const ambiguous = new Set<number>()
   for (const region of catalog.regions) {
     for (const sourceRegionId of region.sourceRegionIds) {
-      names.set(sourceRegionId, region.displayName || region.name)
+      if (ambiguous.has(sourceRegionId)) continue
+      const existing = names.get(sourceRegionId)
+      if (existing && existing !== (region.displayName || region.name)) {
+        // A shared source id is intentionally not resolvable without a union.
+        names.delete(sourceRegionId)
+        ambiguous.add(sourceRegionId)
+        continue
+      }
+      if (!names.has(sourceRegionId)) names.set(sourceRegionId, region.displayName || region.name)
     }
   }
   return names
@@ -74,17 +140,26 @@ export function currentSourceRegionRows(catalog: CurrentRegionCatalog): RegionRo
 export function buildCurrentRegistrationRegions<
   T extends RegistrationProjectionRow,
 >(
-  catalog: CurrentRegionCatalog,
+  catalog: UnionAwareCatalog,
   alliances: readonly T[],
 ): CurrentRegistrationRegion[] {
   const countByCurrentId = new Map<number, number>()
   const fallbackByRegionId = new Map<number, CurrentRegistrationRegion>()
   for (const alliance of alliances) {
-    const current = currentRegionForSource(catalog, alliance.regionId)
+    const current = currentRegionForGuild(catalog, alliance.regionId, alliance.unionId)
     if (current) {
       countByCurrentId.set(current.id, (countByCurrentId.get(current.id) || 0) + 1)
       continue
     }
+    // A source that is already represented by the current catalog must not be
+    // recreated as a raw fallback card when its union is ambiguous, explicitly
+    // duplicated, or a short id under an explicit union scope.  The resolver
+    // has already made the safe ownership decision (null); only genuinely
+    // unrepresented source history may use the legacy fallback row below.
+    const sourceMatches = catalog.regions.filter((region) => (
+      sourceBelongsToCurrentRegion(region, alliance.regionId)
+    ))
+    if (sourceMatches.length) continue
     const existing = fallbackByRegionId.get(alliance.regionId)
     fallbackByRegionId.set(alliance.regionId, {
       id: alliance.regionId,
@@ -111,15 +186,31 @@ export function buildCurrentRegistrationRegions<
 export function registrationAlliancesForCurrent<
   T extends RegistrationProjectionRow,
 >(
-  catalog: CurrentRegionCatalog,
+  catalog: UnionAwareCatalog,
   regionId: number,
   alliances: readonly T[],
 ): T[] {
-  const sourceRegionIds = new Set(sourceIdsForCurrent(catalog, regionId))
-  if (!sourceRegionIds.size) {
-    return alliances.filter((alliance) => alliance.regionId === regionId)
+  const exactCurrent = catalog.regions.find((region) => region.id === regionId) || null
+  const current = exactCurrent || currentRegionForSource(catalog, regionId)
+  if (!current) {
+    // A represented but ambiguous source id is not a legacy raw region.  Do
+    // not let a caller that still passes the source id recreate a card which
+    // the global resolver deliberately left unresolved.
+    const sourceRepresented = catalog.regions.some((region) => (
+      sourceBelongsToCurrentRegion(region, regionId)
+    ))
+    return sourceRepresented
+      ? []
+      : alliances.filter((alliance) => alliance.regionId === regionId)
   }
-  return alliances.filter((alliance) => sourceRegionIds.has(alliance.regionId))
+  return alliances.filter((alliance) => {
+    const resolved = currentRegionForGuild(catalog, alliance.regionId, alliance.unionId)
+    if (resolved) return resolved.id === current.id
+    // The shared resolver already owns the sole-source legacy fallback.  A
+    // null result here means ambiguity/duplicate explicit ownership or an
+    // unknown short id under an explicit scope, so do not re-add it by source.
+    return false
+  })
 }
 
 /** Explicit allow-list for the administrator diagnostics response. */

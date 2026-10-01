@@ -126,13 +126,14 @@ export function projectAllianceTagRows(
   alliances: RegistrationAllianceLike[],
   regions: RegionRow[],
   tags: ReadonlyMap<string, { tagName: string; tagColor: string }> = new Map(),
+  resolveRegion?: (alliance: RegistrationAllianceLike) => RegionRow | null,
 ): AllianceTagAdminCatalogRow[] {
   const derivedBounds = buildMountainBounds(regions)
   const regionMap = new Map(regions.map((region) => [region.id, region]))
 
   return alliances.map((alliance) => {
-    const region = regionMap.get(alliance.regionId)
-    const derived = derivedBounds.get(alliance.regionId)
+    const region = resolveRegion ? resolveRegion(alliance) : regionMap.get(alliance.regionId)
+    const derived = resolveRegion ? undefined : derivedBounds.get(alliance.regionId)
     const minSid = normalizedRegionBound(region?.min_sid) ?? derived?.minSid ?? null
     const maxSid = normalizedRegionBound(region?.max_sid) ?? derived?.maxSid ?? null
     const storedTag = tags.get(allianceKey(alliance))

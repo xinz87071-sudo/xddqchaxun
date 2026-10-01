@@ -350,7 +350,7 @@ describe('manual rating backfill domain model', () => {
         '5': { sid: 99, status: 'complete_missing', checkedAt: '2026-09-20T05:00:00.000Z' },
         '6': { sid: 6, status: 'complete_missing', checkedAt: 'not-a-timestamp' },
       },
-    }, 1, 7)).toEqual({
+    }, 1, 7, '2026-09')).toEqual({
       currentCompleteMissingRanges: [{ minSid: 1, maxSid: 2 }],
       currentNoTargetRanges: [{ minSid: 4, maxSid: 4 }],
       uncheckedRanges: [{ minSid: 5, maxSid: 7 }],

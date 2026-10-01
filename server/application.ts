@@ -72,6 +72,7 @@ import {
 } from './regionMergeCatalog.ts'
 import {
   buildCurrentRegistrationRegions,
+  currentRegionForGuild,
   currentRegionNameBySource,
   currentRegionRows,
   currentSourceRegionRows,
@@ -144,10 +145,11 @@ import {
 import {
   buildExportOptions,
   exportScopeLabel,
-  resolveExportRegionIds,
+  resolveExportRegions,
 } from '../src/localData/exportScope.ts'
 import {
   buildDeduplicatedExportRegions,
+  buildCurrentExportRegionSources,
   buildExportGuilds,
   buildHistoryUnionBundle,
 } from '../src/localData/exportManifest.ts'
@@ -210,6 +212,7 @@ import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   FullUnionPoolArtifact,
   CurrentRegionCatalog,
+  CurrentRegionDefinition,
   ReferenceUnionIndex,
   LocalCrossTopOutput,
   LocalCrossSnapshot,
@@ -775,8 +778,28 @@ async function loadLocalSearch(
   const latestAtByRegion = new Map((rawResult.regions || [])
     .map((row) => [localSearchNumber(row.region_id), localSearchText(row.recorded_at)] as const)
     .filter((entry): entry is [number, string] => entry[0] != null))
-  const regionName = (regionId: number) => {
-    return regionNames.get(regionId) || `跨服#${regionId}`
+  const latestAtByCurrent = new Map<number, string>()
+  if (scope === 'all' || scope === 'regions') {
+    for (const row of queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)) {
+      const sourceRegionId = localSearchNumber(row.source_region_id)
+      if (sourceRegionId == null || excludedUnionIds.has(localSearchText(row.union_id))) continue
+      const current = currentRegionForGuild(currentCatalog, sourceRegionId, localSearchText(row.union_id))
+      if (!current) continue
+      const at = localSearchText(row.queried_at)
+      if (at > (latestAtByCurrent.get(current.id) || '')) latestAtByCurrent.set(current.id, at)
+    }
+    for (const row of await loadCurrentRegionMemberEvidence()) {
+      if (excludedUnionIds.has(row.unionId)) continue
+      const current = currentRegionForGuild(currentCatalog, row.regionId, row.unionId)
+      if (!current) continue
+      if (!latestAtByCurrent.has(current.id) || row.lastSeenAt > (latestAtByCurrent.get(current.id) || '')) {
+        latestAtByCurrent.set(current.id, row.lastSeenAt)
+      }
+    }
+  }
+  const regionName = (regionId: number, unionId: string) => {
+    const current = currentRegionForGuild(currentCatalog, regionId, unionId)
+    return current?.displayName || current?.name || regionNames.get(regionId) || `跨服#${regionId}`
   }
 
   return {
@@ -791,7 +814,7 @@ async function loadLocalSearch(
       const regionId = localSearchNumber(row.region_id) || 0
       return {
         regionId,
-        regionName: regionName(regionId),
+        regionName: regionName(regionId, localSearchText(row.union_id)),
         unionId: localSearchText(row.union_id),
         serverId: localSearchNumber(row.server_id),
         name: localSearchText(row.name),
@@ -808,7 +831,7 @@ async function loadLocalSearch(
       const regionId = localSearchNumber(row.region_id) || 0
       return {
         regionId,
-        regionName: regionName(regionId),
+        regionName: regionName(regionId, localSearchText(row.union_id)),
         unionId: localSearchText(row.union_id),
         playerId: publicMemberId(regionId, localSearchText(row.union_id), localSearchText(row.player_id)),
         serverId: localSearchNumber(row.server_id),
@@ -835,7 +858,11 @@ async function loadLocalSearch(
     regions: (scope === 'all' || scope === 'regions' ? currentRegionRows(currentCatalog) : [])
       .filter((region) => {
         const current = currentCatalog.regions.find((entry) => entry.id === region.id)
-        if (!current || !current.sourceRegionIds.some((id) => capturedRegionIds.has(id))) return false
+        if (!current) return false
+        const captured = latestAtByCurrent.has(current.id) || current.sourceRegionIds.some((id) => (
+          capturedRegionIds.has(id) && currentCatalog.currentBySourceId.get(id)?.id === current.id
+        ))
+        if (!captured) return false
         return regionMatchesLocalSearch(region, query)
           || current.sourceRegionIds.some((id) => String(id).includes(query))
       })
@@ -845,7 +872,7 @@ async function loadLocalSearch(
         displayName: region.display_name || region.name,
         bid: region.bid ?? region.min_sid ?? null,
         eid: region.eid ?? region.max_sid ?? null,
-        recordedAt: (currentCatalog.regions.find((entry) => entry.id === region.id)?.sourceRegionIds || [])
+        recordedAt: latestAtByCurrent.get(region.id) || (currentCatalog.regions.find((entry) => entry.id === region.id)?.sourceRegionIds || [])
           .map((sourceRegionId) => latestAtByRegion.get(sourceRegionId) || '')
           .sort()
           .at(-1) || '',
@@ -887,15 +914,18 @@ async function loadOwnedCrossRegions() {
     })),
     mountainReference,
   )
-  const coveredSourceRegionIds = new Set(catalog.regions.flatMap((region) => (
-    [region.id, ...region.sourceRegionIds]
-  )))
+  const coveredSourceRegionIds = new Set(catalog.regions.flatMap((region) => region.sourceRegionIds))
+  const renderedUnionIds = new Set(regions.flatMap((region) => region.alliances.map((alliance) => alliance.unionId)))
   const fallbackTargets = snapshots
-    .filter((snapshot) => !coveredSourceRegionIds.has(snapshot.regionId ?? 0))
     .flatMap((snapshot) => (snapshot.output.topUnions || []).flatMap((union) => {
       const sourceRegionId = snapshot.regionId ?? 0
       const unionId = String(union.unionId ?? '').trim()
       if (sourceRegionId <= 0 || !unionId) return []
+      // A current source (including an ambiguous overlapping source) must
+      // not become a second snapshot-only topology. Missing-source history
+      // remains eligible, but fallback cannot duplicate a rendered identity.
+      if (coveredSourceRegionIds.has(sourceRegionId) || renderedUnionIds.has(unionId)) return []
+      if (currentRegionForGuild(catalog, sourceRegionId, unionId)) return []
       const serverId = Number(union.serverId)
       return [{
         sourceRegionId,
@@ -1151,12 +1181,17 @@ async function loadOwnedCrossGuild(
   const allianceTag = candidateRegionIds
     .map((candidateRegionId) => siteAuth.allianceTagMap().get(`${candidateRegionId}:${unionId}`))
     .find((tag) => tag != null)
-  const serverCatalog = await loadPlayerServerCatalog()
+  const [serverCatalog, currentCatalog] = await Promise.all([
+    loadPlayerServerCatalog(),
+    loadCurrentRegionCatalog(),
+  ])
+  const currentRegion = currentRegionForGuild(currentCatalog, effectiveRegionId, unionId)
   return {
     ...guildData,
     members: guildData.members.map(member => ({ ...member, server_label: playerServerLabel(member.server_id, serverCatalog) })),
     guild: {
       ...guildData.guild,
+      region_name: currentRegion?.displayName || guildData.guild.region_name,
       parent_alliance: allianceTag?.tagName || '',
       parent_color: allianceTag?.tagColor || '',
     },
@@ -1283,17 +1318,25 @@ async function loadCurrentRegionCatalog(): Promise<CurrentRegionCatalog> {
   const version = [
     regionMemberEvidenceVersion(LOCAL_HISTORY_DB),
     await fileVersion(LOCAL_REGIONS_FILE),
+    await fileVersion(LOCAL_MOUNTAIN_CATALOG_FILE),
     await fileVersion(LOCAL_REFERENCE_INDEX_FILE),
     await fileVersion(LOCAL_REGION_MERGE_STATE_FILE),
   ].join('|')
-  return currentRegionCatalogCache.getOrLoad('current-regions', version, async () => (
-    refreshCurrentRegionCatalog({
-      sourceRegions: await loadDisplayRegions(),
+  return currentRegionCatalogCache.getOrLoad('current-regions', version, async () => {
+    const [sourceRegions, mountainReference, members] = await Promise.all([
+      loadDisplayRegions(),
+      loadMountainReference(),
+      loadCurrentRegionMemberEvidence(),
+    ])
+    return refreshCurrentRegionCatalog({
+      sourceRegions,
       dbPath: LOCAL_HISTORY_DB,
       statePath: LOCAL_REGION_MERGE_STATE_FILE,
       observedAt: new Date().toISOString(),
+      mountainReference,
+      members,
     })
-  ))
+  })
 }
 
 async function loadCurrentRegionMemberEvidence() {
@@ -1512,6 +1555,7 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     const resolvedTarget = resolveRegistrationTarget(regions, unionId, knownRegion)
     const regionId = resolvedTarget?.region.id ?? sourceRegionId
     if (!unionId || regionId == null || excludedUnionIds.has(unionId)) return []
+    const currentRegion = currentRegionForGuild(currentCatalog, regionId, unionId)
     const latest = latestByUnion.get(unionId)
     return [{
       allianceId: cleanNumber(row.alliance_id) ?? 0,
@@ -1521,7 +1565,7 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
         latest?.source_alliance_name,
       ]) || cleanText(row.alliance_name),
       regionId,
-      regionName: currentNames.get(regionId)
+      regionName: currentRegion?.displayName || currentNames.get(regionId)
         || resolvedTarget?.region.display_name
         || resolvedTarget?.region.name
         || cleanText(row.region_label),
@@ -1531,7 +1575,8 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     }]
   })
   return rows.sort((a, b) => (
-    (orderByRegion.get(a.regionId) ?? a.regionId) - (orderByRegion.get(b.regionId) ?? b.regionId)
+    (currentRegionForGuild(currentCatalog, a.regionId, a.unionId)?.sortOrder ?? orderByRegion.get(a.regionId) ?? a.regionId)
+      - (currentRegionForGuild(currentCatalog, b.regionId, b.unionId)?.sortOrder ?? orderByRegion.get(b.regionId) ?? b.regionId)
     || a.allianceName.localeCompare(b.allianceName, 'zh-CN')
   ))
 }
@@ -1550,9 +1595,10 @@ async function loadRegistrationRegions(query = '') {
 }
 
 async function findRegistrationAlliance(regionId: number, unionId: string) {
-  return (await loadRegistrationAlliances()).find(
-    (row) => row.regionId === regionId && row.unionId === unionId,
-  ) || null
+  const [alliances, catalog] = await Promise.all([loadRegistrationAlliances(), loadCurrentRegionCatalog()])
+  return alliances.find((row) => row.unionId === unionId && (
+    row.regionId === regionId || currentRegionForGuild(catalog, row.regionId, unionId)?.id === regionId
+  )) || null
 }
 
 function buildAllianceTagCatalog(tags: Iterable<{ tagName: string; tagColor: string }>) {
@@ -3823,7 +3869,8 @@ function localDataMiddleware(): HttpMiddleware {
               const key = `${tag.tagName}\u001f${tag.tagColor.toLocaleLowerCase()}`
               const current = tagCatalog.get(key)
               const regionId = Number(allianceKey.split(':', 1)[0])
-              const bounds = mountainBounds.get(regionId)
+              const bounds = currentRegionForGuild(currentCatalog, regionId, tag.unionId)
+                || mountainBounds.get(regionId)
               const minSid = bounds?.minSid ?? null
               const maxSid = bounds?.maxSid ?? null
               tagCatalog.set(key, {
@@ -3859,6 +3906,8 @@ function localDataMiddleware(): HttpMiddleware {
               limit,
               realm: selectedRealm,
               regions: [...regionNames.entries()],
+              guildRegions: [...(currentCatalog.currentByUnionId || [])]
+                .map(([id, region]) => [id, region.id, region.displayName]),
               allianceFilter: allianceFilter
                 ? { mode: allianceFilter.mode, keys: [...allianceFilter.keys].sort() }
                 : null,
@@ -3884,6 +3933,8 @@ function localDataMiddleware(): HttpMiddleware {
               const tag = allianceTags.get(`${row.regionId}:${row.unionId}`)
               const taggedRow = {
                 ...row,
+                regionName: currentRegionForGuild(currentCatalog, row.regionId, row.unionId)?.displayName
+                  || row.regionName,
                 allianceTag: tag ? { name: tag.tagName, color: tag.tagColor } : null,
               }
               return 'playerId' in taggedRow
@@ -4376,9 +4427,12 @@ function localDataMiddleware(): HttpMiddleware {
               loadCurrentRegionCatalog(),
               loadRoutingRegions(),
             ])
-            let exportRegionIds: number[]
+            const currentRegion = currentRegionForGuild(currentCatalog, regionId, unionId)
+            let selectedRegions: CurrentRegionDefinition[]
             try {
-              exportRegionIds = resolveExportRegionIds(scope, regionId, currentCatalog.regions)
+              selectedRegions = scope === 'self'
+                ? (currentRegion ? [currentRegion] : [])
+                : resolveExportRegions(scope, currentRegion?.id ?? regionId, currentCatalog.regions)
             } catch (error) {
               return sendJson(res, 409, {
                 ok: false,
@@ -4386,8 +4440,20 @@ function localDataMiddleware(): HttpMiddleware {
                 message: error instanceof Error ? error.message : String(error),
               })
             }
+            const selectedCurrentIds = new Set(selectedRegions.map((region) => region.id))
+            const aliasSourceIds = scope === 'self' ? [] : (await loadCrossSnapshots()).flatMap((snapshot) => {
+              const physicalSourceId = snapshot.regionId
+              if (physicalSourceId == null) return []
+              return (snapshot.output.topUnions || []).some((union) => {
+                const owner = currentRegionForGuild(currentCatalog, physicalSourceId, String(union.unionId))
+                return owner != null && selectedCurrentIds.has(owner.id)
+              }) ? [physicalSourceId] : []
+            })
+            const exportRegionIds = scope === 'self'
+              ? [regionId]
+              : [...new Set([...selectedRegions.flatMap((region) => region.sourceRegionIds), ...aliasSourceIds])]
             const regionById = new Map(routingRegions.map((region) => [region.id, region]))
-            const scopeLabel = exportScopeLabel(scope, regionId, currentCatalog.regions)
+            const scopeLabel = exportScopeLabel(scope, currentRegion?.id ?? regionId, currentCatalog.regions)
             const identityRegionIds = identity
               ? [identity.canonicalRegionId, ...identity.candidateRegionIds]
               : [regionId]
@@ -4398,11 +4464,21 @@ function localDataMiddleware(): HttpMiddleware {
                 id === regionId ? identityRegionIds : [id],
               ),
             })))
-            const missing = loaded.flatMap((item, index) => {
-              if (item.region && item.output) return []
-              const id = exportRegionIds[index]
-              return [`${id}${item.region ? `（${item.region.display_name || item.region.name}）` : ''}`]
-            })
+            // A missing nominal source file is not a missing current group if
+            // that group's guilds live under a historical neighbouring alias.
+            // Validate coverage after identity projection, not once per raw
+            // routing id. Member coverage is checked on the projected groups
+            // below; this does not grant access to another union.
+            const capturedCurrentIds = new Set(loaded.flatMap((item, index) => (
+              (item.output?.topUnions || []).flatMap((union) => {
+                const owner = currentRegionForGuild(currentCatalog, exportRegionIds[index], String(union.unionId))
+                return owner ? [owner.id] : []
+              })
+            )))
+            const missing = scope === 'self'
+              ? loaded.flatMap((item, index) => item.output ? [] : [String(exportRegionIds[index])])
+              : selectedRegions.filter((region) => !capturedCurrentIds.has(region.id))
+                .map((region) => `${region.id}（${region.displayName || region.name}）`)
             if (missing.length) {
               return sendJson(res, 409, {
                 ok: false,
@@ -4410,19 +4486,32 @@ function localDataMiddleware(): HttpMiddleware {
                 message: `无法导出：以下跨区尚无系统采集数据：${missing.join('、')}`,
               })
             }
-            const regionSources = loaded.map((item) => {
-              const region = item.region as RegionRow
-              const output = item.output as LocalCrossTopOutput
-              return {
-                regionId: region.id,
-                regionName: region.display_name || region.name,
+            const sourceOutputs = loaded.flatMap((item, index) => {
+              const output = item.output
+              if (!output) return []
+              return [{
+                regionId: exportRegionIds[index],
+                regionName: item.region?.display_name || item.region?.name || `跨服#${exportRegionIds[index]}`,
                 output,
-              }
+              }]
             })
-            const currentRegion = regionSources.find((item) => item.regionId === regionId)
-            const currentGuild = currentRegion
-              ? buildExportGuilds(currentRegion.output).find((guild) => guild.unionId === unionId)
-              : undefined
+            // A source such as 900 may serve several real groups. Select the
+            // standard regions first, then slice every loaded source by guild
+            // identity/home server; never export the whole routing window.
+            const regionSources = scope === 'self'
+              ? sourceOutputs.map((source) => ({
+                  ...source,
+                  regionName: currentRegion?.displayName || source.regionName,
+                  output: {
+                    ...source.output,
+                    topUnions: (source.output.topUnions || []).filter((union) => String(union.unionId) === unionId),
+                    unions: (source.output.unions || []).filter((bundle) => String(bundle.union?.unionId) === unionId),
+                  },
+                }))
+              : buildCurrentExportRegionSources(selectedRegions, sourceOutputs, currentCatalog.regions)
+            const currentGuild = regionSources
+              .flatMap((source) => buildExportGuilds(source.output))
+              .find((guild) => guild.unionId === unionId)
             if (!currentGuild) {
               return sendJson(res, 404, {
                 ok: false,
@@ -4439,17 +4528,12 @@ function localDataMiddleware(): HttpMiddleware {
               })
             }
             const regionPayloads = buildDeduplicatedExportRegions(regionSources)
-            const exportRegions = scope === 'self'
-              ? regionPayloads.map((item) => item.regionId === regionId
-                ? { ...item, guilds: [currentGuild] }
-                : item)
-              : regionPayloads
             const body = await runPythonBinary(
               [LOCAL_CROSS_MEMBER_EXPORT_SCRIPT],
               Buffer.from(JSON.stringify({
                 scope,
                 generatedAt: new Date().toISOString(),
-                regions: exportRegions,
+                regions: regionPayloads,
               }), 'utf8'),
             )
             const day = new Date().toISOString().slice(0, 10)
@@ -4549,6 +4633,7 @@ function localDataMiddleware(): HttpMiddleware {
             const canExportMembers = accessRegionIds.some((candidateRegionId) => (
               canExportGuildMembers(authUser, candidateRegionId, unionId)
             ))
+            const currentRegion = currentRegionForGuild(currentCatalog, regionId, unionId)
             const access = {
               premium: premiumAllowed,
               ownGuild,
@@ -4557,7 +4642,7 @@ function localDataMiddleware(): HttpMiddleware {
               )),
               canExportMembers,
               exportOptions: canExportMembers
-                ? buildExportOptions(regionId, currentCatalog.regions, { allowUnmappedSource: true })
+                ? buildExportOptions(currentRegion?.id ?? regionId, currentCatalog.regions, { allowUnmappedSource: true })
                 : [],
             }
             if (!premiumAllowed) {
@@ -6346,9 +6431,9 @@ function apiMiddleware(): HttpMiddleware {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
             const tagMap = siteAuth.allianceTagMap()
-            const [alliances, regions, mountains] = await Promise.all([
+            const [alliances, catalog, mountains] = await Promise.all([
               loadRegistrationAlliances(),
-              loadCurrentRegionCatalog().then(currentSourceRegionRows),
+              loadCurrentRegionCatalog(),
               loadMountainCatalog(),
             ])
             const filter = normalizeAllianceTagFilter({
@@ -6357,7 +6442,15 @@ function apiMiddleware(): HttpMiddleware {
               sidMax: requestUrl.searchParams.get('sid_max'),
             }, mountains)
             const matched = filterAllianceTagRows(
-              projectAllianceTagRows(alliances, regions, tagMap),
+              projectAllianceTagRows(alliances, currentSourceRegionRows(catalog), tagMap, (alliance) => {
+                const current = currentRegionForGuild(catalog, alliance.regionId, alliance.unionId)
+                return current ? {
+                  id: alliance.regionId,
+                  name: current.displayName,
+                  min_sid: current.minSid ?? undefined,
+                  max_sid: current.maxSid ?? undefined,
+                } : null
+              }),
               filter,
             )
             return sendJson(res, 200, {
@@ -6382,13 +6475,21 @@ function apiMiddleware(): HttpMiddleware {
             const selectionMode = input.selection && typeof input.selection === 'object'
               ? cleanText((input.selection as Record<string, unknown>).mode)
               : ''
-            const [alliances, regions, mountains] = await Promise.all([
+            const [alliances, catalog, mountains] = await Promise.all([
               loadRegistrationAlliances(),
-              loadCurrentRegionCatalog().then(currentSourceRegionRows),
+              loadCurrentRegionCatalog(),
               loadMountainCatalog(),
             ])
             const targets = resolveAllianceTagBatchTargets(
-              projectAllianceTagRows(alliances, regions, tagMap),
+              projectAllianceTagRows(alliances, currentSourceRegionRows(catalog), tagMap, (alliance) => {
+                const current = currentRegionForGuild(catalog, alliance.regionId, alliance.unionId)
+                return current ? {
+                  id: alliance.regionId,
+                  name: current.displayName,
+                  min_sid: current.minSid ?? undefined,
+                  max_sid: current.maxSid ?? undefined,
+                } : null
+              }),
               input.selection,
               mountains,
             )

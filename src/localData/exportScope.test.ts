@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { CurrentRegionDefinition } from './types'
-import { buildExportOptions, exportScopeLabel, resolveExportRegionIds } from './exportScope'
+import {
+  buildExportOptions,
+  exportScopeLabel,
+  resolveExportRegions,
+  resolveExportRegionIds,
+} from './exportScope'
 
 function currentRegion(
   id: number,
@@ -29,6 +34,111 @@ const pairedRegions = [
 ]
 
 describe('resolveExportRegionIds', () => {
+  it('returns selected definitions and rejects an ambiguous shared source alias', () => {
+    const first = {
+      ...currentRegion(312013732, [900], 32, 1),
+      bid: 3120137,
+      eid: 3120168,
+    }
+    const second = {
+      ...currentRegion(312016932, [900], 32, 2),
+      bid: 3120169,
+      eid: 3120200,
+    }
+    const regions = [first, second]
+
+    expect(resolveExportRegions('current', first.id, regions)).toEqual([first])
+    expect(resolveExportRegions('self', 900, regions)).toEqual([])
+    expect(() => resolveExportRegions('current', 900, regions))
+      .toThrow('对应多个当前范围')
+    expect(() => resolveExportRegionIds('current', 900, regions))
+      .toThrow('对应多个当前范围')
+  })
+
+  it('uses contiguous legal server ranges before sort order for next groups', () => {
+    const first = {
+      ...currentRegion(312013704, [900], 4, 1007),
+      bid: 3120137,
+      eid: 3120140,
+      minSid: 1007,
+      maxSid: 1007,
+      sequenceKey: 'servers:7:3120',
+      sequenceBaseServerId: 3120121,
+    }
+    const second = {
+      ...currentRegion(312014104, [900], 4, 1008),
+      bid: 3120141,
+      eid: 3120144,
+      minSid: 1008,
+      maxSid: 1008,
+      sequenceKey: 'servers:7:3120',
+      sequenceBaseServerId: 3120121,
+    }
+    // This reference-only row appears first by sort_order but has no legal
+    // current server range. It must not consume one unit of next's offset.
+    const referenceOnly = currentRegion(2252, [2252], 1, 1)
+    expect(resolveExportRegions('next', first.id, [referenceOnly, first, second]))
+      .toEqual([first, second])
+    expect(resolveExportRegions('next', second.id, [referenceOnly, first, second]))
+      .toEqual([first, second])
+  })
+
+  it('rejects missing, gapped, or cross-sequence range neighbours', () => {
+    const first = {
+      ...currentRegion(1, [1], 4, 1),
+      bid: 3120137,
+      eid: 3120140,
+    }
+    const missing = {
+      ...currentRegion(2, [2], 4, 2),
+      bid: 3120142,
+      eid: 3120145,
+    }
+    expect(() => resolveExportRegions('next', first.id, [first]))
+      .toThrow('尚未凑齐完整 8 合区')
+    expect(() => resolveExportRegions('next', first.id, [first, missing]))
+      .toThrow('尚未凑齐完整 8 合区')
+
+    const missingEarlyFirst = {
+      ...currentRegion(5, [5], 4, 1),
+      bid: 3120141,
+      eid: 3120144,
+      sequenceKey: 'servers:7:3120',
+      sequenceBaseServerId: 3120137,
+    }
+    const missingEarlySecond = {
+      ...currentRegion(6, [6], 4, 2),
+      bid: 3120145,
+      eid: 3120148,
+      sequenceKey: 'servers:7:3120',
+      sequenceBaseServerId: 3120137,
+    }
+    expect(() => resolveExportRegions('next', missingEarlyFirst.id, [missingEarlyFirst, missingEarlySecond]))
+      .toThrow('尚未凑齐完整 8 合区')
+
+    const sequenceEnd = {
+      ...currentRegion(3, [3], 4, 1),
+      bid: 3120996,
+      eid: 3120999,
+      sequenceKey: 'sequence-a',
+      sequenceBaseServerId: 3120996,
+    }
+    const otherSequence = {
+      ...currentRegion(4, [4], 4, 2),
+      bid: 3121000,
+      eid: 3121003,
+      sequenceKey: 'sequence-b',
+      sequenceBaseServerId: 3121000,
+    }
+    expect(() => resolveExportRegions('next', sequenceEnd.id, [sequenceEnd, otherSequence]))
+      .toThrow('尚未凑齐完整 8 合区')
+
+    const sameSequenceEnd = { ...sequenceEnd, sequenceKey: 'same-run', sequenceBaseServerId: 3120996 }
+    const sameSequenceNext = { ...otherSequence, sequenceKey: 'same-run', sequenceBaseServerId: 3120996 }
+    expect(resolveExportRegions('next', sameSequenceEnd.id, [sameSequenceEnd, sameSequenceNext]))
+      .toEqual([sameSequenceEnd, sameSequenceNext])
+  })
+
   it('keeps self on the requested source id and expands current to every merged source id', () => {
     const regions = [
       currentRegion(976, [976, 977], 32, 1),

@@ -70,7 +70,7 @@ describe('standalone production runtime', () => {
       /async function loadCrossSnapshots\(\): Promise<LocalCrossSnapshot\[\]> \{[\s\S]*?loadMaintainedRegions\(\)/,
     )
     expect(application).toMatch(
-      /async function loadCurrentRegionCatalog\(\): Promise<CurrentRegionCatalog> \{[\s\S]*?sourceRegions: await loadDisplayRegions\(\)/,
+      /async function loadCurrentRegionCatalog\(\): Promise<CurrentRegionCatalog> \{[\s\S]*?loadDisplayRegions\(\)[\s\S]*?refreshCurrentRegionCatalog\(\{[\s\S]*?mountainReference,[\s\S]*?members,/,
     )
     expect(application).toMatch(
       /async function loadRoutingRegions\(\): Promise<RegionRow\[\]> \{[\s\S]*?buildFullUnionRoutingRegions\(/,

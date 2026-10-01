@@ -3,12 +3,197 @@ import type { CurrentRegionDefinition } from './types'
 import {
   buildMountainCatalog,
   buildOwnedCrossRegions,
+  filterOutputForCurrentRegion,
   mergeOwnedCrossAllianceTags,
   reprojectFallbackOwnedCrossRegions,
   selectMountainReference,
 } from './ownedCrossRegions'
 
 describe('owned cross-region distribution', () => {
+  it('splits a shared source-900 output by current definition home range', () => {
+    const first: CurrentRegionDefinition = {
+      id: 312013732,
+      sourceRegionIds: [900],
+      unionIds: ['31201379940'],
+      name: '归隐9-飞羽20',
+      displayName: '归隐9-飞羽20',
+      sortOrder: 1,
+      bid: 3120137,
+      eid: 3120168,
+      minSid: 1007,
+      maxSid: 1008,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const second: CurrentRegionDefinition = {
+      id: 312016932,
+      sourceRegionIds: [900],
+      unionIds: ['31201710001'],
+      name: '归隐21-飞羽32',
+      displayName: '归隐21-飞羽32',
+      sortOrder: 2,
+      bid: 3120169,
+      eid: 3120200,
+      minSid: 1009,
+      maxSid: 1010,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const output = {
+      createdAt: '2026-09-30T00:00:00Z',
+      topUnions: [
+        { unionId: '31201379940', union_name: '甲盟', serverId: 3120137, amount: 2, queried_at: '2026-09-29T00:00:00Z' },
+        { unionId: '31201710001', union_name: '乙盟', serverId: 3120171, amount: 3, queried_at: '2026-09-30T00:00:00Z' },
+      ],
+      unions: [
+        { union: { unionId: '31201379940', union_name: '甲盟', serverId: 3120137 } },
+        { union: { unionId: '31201710001', union_name: '乙盟', serverId: 3120171 } },
+      ],
+    }
+
+    const firstOutput = filterOutputForCurrentRegion(output, 900, first, [first, second])
+    const secondOutput = filterOutputForCurrentRegion(output, 900, second, [first, second])
+    expect(firstOutput.topUnions?.map((union) => union.unionId)).toEqual(['31201379940'])
+    expect(secondOutput.topUnions?.map((union) => union.unionId)).toEqual(['31201710001'])
+    expect(firstOutput.memberCount).toBe(2)
+    expect(secondOutput.memberCount).toBe(3)
+    expect(firstOutput.createdAt).toBe('2026-09-29T00:00:00Z')
+    expect(secondOutput.createdAt).toBe('2026-09-30T00:00:00Z')
+
+    const regions = buildOwnedCrossRegions(
+      [first, second],
+      [{ regionId: 900, output }],
+    )
+    expect(regions.map((region) => ({
+      id: region.id,
+      unionIds: region.alliances.map((alliance) => alliance.unionId),
+      sourceIds: region.alliances.map((alliance) => alliance.sourceRegionId),
+    }))).toEqual([
+      { id: first.id, unionIds: ['31201379940'], sourceIds: [900] },
+      { id: second.id, unionIds: ['31201710001'], sourceIds: [900] },
+    ])
+    expect(regions.map((region) => region.collectedAt)).toEqual([
+      '2026-09-29T00:00:00Z', '2026-09-30T00:00:00Z',
+    ])
+  })
+
+  it('does not duplicate fresh or ambiguous unions across overlapping 644 definitions', () => {
+    const legacy: CurrentRegionDefinition = {
+      id: 644,
+      sourceRegionIds: [644],
+      unionIds: ['31120019940'],
+      name: '旧可信区',
+      displayName: '旧可信区',
+      sortOrder: 1,
+      bid: 3112001,
+      eid: 3112032,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const observed: CurrentRegionDefinition = {
+      id: 311200932,
+      sourceRegionIds: [644],
+      unionIds: ['31120099940'],
+      name: '新观测区',
+      displayName: '新观测区',
+      sortOrder: 2,
+      bid: 3112009,
+      eid: 3112040,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const output = {
+      topUnions: [
+        { unionId: '31120019940', union_name: '旧盟', serverId: 3112001, amount: 1 },
+        { unionId: '31120029940', union_name: '旧区新盟', serverId: 3112002, amount: 2 },
+        { unionId: '31120099940', union_name: '新盟', serverId: 3112009, amount: 3 },
+        // Falls in both ranges but is not explicitly owned by either.
+        { unionId: '31120109940', union_name: '边界歧义盟', serverId: 3112010, amount: 4 },
+      ],
+    }
+
+    const rows = buildOwnedCrossRegions(
+      [legacy, observed],
+      [{ regionId: 644, output }],
+    )
+
+    expect(rows.map((row) => ({
+      id: row.id,
+      unionIds: row.alliances.map((alliance) => alliance.unionId),
+    }))).toEqual([
+      { id: legacy.id, unionIds: ['31120019940', '31120029940'] },
+      { id: observed.id, unionIds: ['31120099940'] },
+    ])
+    expect(rows.flatMap((row) => row.alliances.map((alliance) => alliance.unionId)))
+      .not.toContain('31120109940')
+  })
+
+  it('keeps a physical neighboring source on the canonical card per union', () => {
+    const canonical: CurrentRegionDefinition = {
+      id: 998,
+      sourceRegionIds: [998, 1000],
+      unionIds: ['31136958914'],
+      name: '点金山13-瑶华山-玉梦山20',
+      displayName: '点金山13-瑶华山-玉梦山20',
+      sortOrder: 1,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 16,
+      bandLabel: '16合区',
+    }
+    const physicalNeighbor: CurrentRegionDefinition = {
+      id: 1001,
+      sourceRegionIds: [1001, 1003],
+      unionIds: ['31137059999'],
+      name: '辰见山1-天溪山-玉韵山8',
+      displayName: '辰见山1-天溪山-玉韵山8',
+      sortOrder: 2,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const output = {
+      topUnions: [
+        { unionId: '31136958914', union_name: '前段盟', serverId: 3113695, amount: 2 },
+        { unionId: '31137059999', union_name: '后段盟', serverId: 3113705, amount: 3 },
+      ],
+    }
+
+    const rows = buildOwnedCrossRegions(
+      [canonical, physicalNeighbor],
+      [{ regionId: 1001, output }],
+    )
+
+    expect(rows.map((row) => ({
+      id: row.id,
+      sourceRegionIds: row.sourceRegionIds,
+      alliances: row.alliances.map((alliance) => ({
+        unionId: alliance.unionId,
+        sourceRegionId: alliance.sourceRegionId,
+      })),
+    }))).toEqual([
+      {
+        id: canonical.id,
+        sourceRegionIds: [998, 1000],
+        alliances: [{ unionId: '31136958914', sourceRegionId: 1001 }],
+      },
+      {
+        id: physicalNeighbor.id,
+        sourceRegionIds: [1001, 1003],
+        alliances: [{ unionId: '31137059999', sourceRegionId: 1001 }],
+      },
+    ])
+  })
+
   it('returns only locally collected regions with their own alliance rows', () => {
     const regions = buildOwnedCrossRegions(
       [

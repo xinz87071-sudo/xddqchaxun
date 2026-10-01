@@ -1,11 +1,18 @@
 import type {
   CurrentRegionDefinition,
   LocalCrossTopOutput,
+  LocalCrossTopUnion,
   MergeBandLabel,
   MergeTier,
   ReferenceUnionIndex,
   RegionRow,
 } from './types.ts'
+import {
+  createCurrentRegionOwnershipResolver,
+  normalizedOwnershipUnionId,
+  resolveCurrentRegionOwnership,
+  type CurrentRegionOwnershipResolver,
+} from './currentRegionOwnership.ts'
 
 export interface OwnedCrossAlliance {
   id: string
@@ -263,6 +270,88 @@ function isCurrentRegion(region: RegionDefinition): region is CurrentRegionDefin
   return Array.isArray((region as CurrentRegionDefinition).sourceRegionIds)
 }
 
+/**
+ * Decide whether one guild from a source output belongs to a standard current
+ * definition.  The shared resolver first checks globally unique explicit
+ * union ownership, then admits a new union by a unique home-server range.
+ * Equal-width overlap is deliberately unresolved, so one source output cannot
+ * be copied into every current card that mentions the source.
+ */
+function unionBelongsToCurrentRegion(
+  union: Pick<LocalCrossTopUnion, 'unionId' | 'serverId'>,
+  sourceRegionId: number,
+  region: CurrentRegionDefinition,
+  allCurrentRegions: readonly CurrentRegionDefinition[],
+  resolveOwnership?: CurrentRegionOwnershipResolver<CurrentRegionDefinition>,
+): boolean {
+  const resolved = resolveOwnership
+    ? resolveOwnership(sourceRegionId, union)
+    : resolveCurrentRegionOwnership(allCurrentRegions, sourceRegionId, union)
+  return resolved?.id === region.id
+}
+
+/**
+ * Keep one source output limited to the guilds owned by a current definition.
+ *
+ * The source region id remains the persisted/collection identity.  Callers
+ * that render another projection (coverage, registrations, or a card) should
+ * pass the same selected current definitions so a shared source such as 900
+ * is not copied into every card.  The returned output keeps the original
+ * shape, but its counts and server list are recomputed from the retained
+ * `topUnions`.
+ */
+export function filterOutputForCurrentRegion(
+  output: LocalCrossTopOutput,
+  sourceRegionId: number,
+  region: CurrentRegionDefinition,
+  allCurrentRegions: readonly CurrentRegionDefinition[],
+  resolveOwnership?: CurrentRegionOwnershipResolver<CurrentRegionDefinition>,
+): LocalCrossTopOutput {
+  const topUnions = (output.topUnions || []).filter((union) => unionBelongsToCurrentRegion(
+    union,
+    sourceRegionId,
+    region,
+    allCurrentRegions,
+    resolveOwnership,
+  ))
+  const topUnionIds = new Set(topUnions.map((union) => normalizedOwnershipUnionId(union.unionId)).filter(Boolean))
+  const unions = (output.unions || []).filter((bundle) => {
+    const union = bundle.union
+    if (!union) return false
+    const unionId = normalizedOwnershipUnionId(union.unionId)
+    // When a ranked top list exists it is the authoritative membership set;
+    // do not let a stale detail bundle from another shared-source definition
+    // leak into the selected card.  Outputs containing only details still use
+    // the same home/source ownership resolver for legacy fixtures.
+    return topUnions.length
+      ? topUnionIds.has(unionId)
+      : unionBelongsToCurrentRegion(
+          union,
+          sourceRegionId,
+          region,
+          allCurrentRegions,
+          resolveOwnership,
+        )
+  })
+  const crossServers = [...new Set(topUnions
+    .map((union) => asFiniteNumber(union.serverId))
+    .filter((serverId): serverId is number => serverId != null))]
+  const createdAt = topUnions
+    .map((union) => union.queried_at || output.createdAt || '')
+    .filter(Boolean).sort().at(-1) || output.createdAt
+  return {
+    ...output,
+    createdAt,
+    topUnions,
+    unions,
+    crossServers,
+    crossServerCount: crossServers.length,
+    unionCount: topUnions.length,
+    topN: topUnions.length,
+    memberCount: topUnions.reduce((sum, union) => sum + (asFiniteNumber(union.amount) ?? 0), 0),
+  }
+}
+
 function mapAlliance(
   output: LocalCrossTopOutput,
   sourceRegionId: number,
@@ -354,14 +443,29 @@ export function buildOwnedCrossRegions(
   mountainReference: Pick<ReferenceUnionIndex, 'mountains'> = {},
 ): OwnedCrossRegion[] {
   const outputsByRegionId = new Map(outputs.map((entry) => [entry.regionId, entry.output]))
+  const currentRegions = regions.filter(isCurrentRegion) as CurrentRegionDefinition[]
+  const resolveOwnership = createCurrentRegionOwnershipResolver(currentRegions)
   const coveredSourceRegionIds = new Set(regions.flatMap((region) => (
     isCurrentRegion(region) ? [region.id, ...region.sourceRegionIds] : [region.id]
   )))
+  const outputHasCurrentOwnership = (entry: OwnedCrossRegionOutput): boolean => (
+    currentRegions.some((current) => {
+      const projected = filterOutputForCurrentRegion(
+        entry.output,
+        entry.regionId,
+        current,
+        currentRegions,
+        resolveOwnership,
+      )
+      return Boolean(projected.topUnions?.length || projected.unions?.length)
+    })
+  )
   const fallbackRegions = outputs
     .filter((entry) => (
       entry.regionId > 0
       && entry.region != null
       && !coveredSourceRegionIds.has(entry.regionId)
+      && !outputHasCurrentOwnership(entry)
     ))
     .map((entry) => ({ ...entry.region!, id: entry.regionId }))
   const projectedRegions: RegionDefinition[] = [...regions, ...fallbackRegions]
@@ -385,11 +489,50 @@ export function buildOwnedCrossRegions(
   const ownedRegions: Array<OwnedCrossRegion | null> = projectedRegions
     .map((region): OwnedCrossRegion | null => {
       const sourceRegionIds = isCurrentRegion(region) ? region.sourceRegionIds : [region.id]
-      const regionOutputs = sourceRegionIds
-        .map((sourceRegionId) => outputsByRegionId.get(sourceRegionId))
-        .filter((output): output is LocalCrossTopOutput => output != null)
+      const regionOutputsById = new Map<number, LocalCrossTopOutput>()
+      const addProjectedOutput = (
+        sourceRegionId: number,
+        output: LocalCrossTopOutput,
+      ) => {
+        if (output.topUnions?.length || output.unions?.length) {
+          regionOutputsById.set(sourceRegionId, output)
+        }
+      }
+      for (const sourceRegionId of sourceRegionIds) {
+        const output = outputsByRegionId.get(sourceRegionId)
+        if (!output) continue
+        const projected = isCurrentRegion(region)
+          ? filterOutputForCurrentRegion(
+              output,
+              sourceRegionId,
+              region,
+              currentRegions,
+              resolveOwnership,
+            )
+          : output
+        addProjectedOutput(sourceRegionId, projected)
+      }
+      // A physical collection source can be a neighboring historical alias
+      // of the canonical current owner.  Keep the alliance's real source id,
+      // but admit only the individual unions globally owned by this card;
+      // never add the alias to the definition's sourceRegionIds.
+      if (isCurrentRegion(region)) {
+        for (const entry of outputs) {
+          if (entry.regionId <= 0 || regionOutputsById.has(entry.regionId)) continue
+          const projected = filterOutputForCurrentRegion(
+            entry.output,
+            entry.regionId,
+            region,
+            currentRegions,
+            resolveOwnership,
+          )
+          addProjectedOutput(entry.regionId, projected)
+        }
+      }
+      const regionOutputs = [...regionOutputsById.values()]
       if (!regionOutputs.length) return null
-      const alliances = aggregateAlliances(sourceRegionIds, outputsByRegionId)
+      const outputSourceRegionIds = [...regionOutputsById.keys()]
+      const alliances = aggregateAlliances(outputSourceRegionIds, regionOutputsById)
       if (alliances.length === 0) return null
 
       const derivedBounds = mountainBounds.get(region.id)

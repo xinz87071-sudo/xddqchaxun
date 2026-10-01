@@ -304,4 +304,169 @@ describe('region merge catalog persistence', () => {
     expect(second).toBe(first)
     await expect(first).resolves.toMatchObject({ state: { version: 2 } })
   })
+
+  it('persists missing observed ranges and reloads them without member rows', async () => {
+    const root = await temporaryRoot()
+    const statePath = path.join(root, 'state.json')
+    const mountainReference = {
+      mountains: [
+        { sid: 1007, name: '归隐山', bid: 3120121, eid: 3120140 },
+        { sid: 1008, name: '飞羽山', bid: 3120141, eid: 3120160 },
+      ],
+    }
+    const members = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        regionId: 900,
+        unionId: '31201379940',
+        serverId: 3120137 + index,
+        lastSeenAt: '2026-10-01T00:00:00Z',
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        regionId: 900,
+        unionId: '31201419941',
+        serverId: 3120141 + index,
+        lastSeenAt: '2026-10-01T00:00:00Z',
+      })),
+    ]
+    const first = await refreshCurrentRegionCatalog({
+      // Source 900 is intentionally absent from the display catalog: this
+      // test exercises the observed-only supplement path, not a maintained
+      // display row that must remain a trusted 32 definition.
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      members,
+      mountainReference,
+      observedAt: '2026-10-01T01:00:00Z',
+    })
+
+    expect(first.regions.map((region) => [region.bid, region.eid, region.size])).toEqual([
+      [3120137, 3120140, 4],
+      [3120141, 3120144, 4],
+    ])
+    expect(first.currentBySourceId.has(900)).toBe(false)
+    expect(first.currentByUnionId?.get('31201379940')?.bid).toBe(3120137)
+    expect(first.currentByUnionId?.get('31201419941')?.bid).toBe(3120141)
+    expect(JSON.parse(await fs.readFile(statePath, 'utf8')).observedRegions).toBeTruthy()
+
+    const second = await refreshCurrentRegionCatalog({
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      members: [],
+      mountainReference,
+      observedAt: '2026-10-02T01:00:00Z',
+    })
+    expect(second.regions.map((region) => [region.bid, region.eid, region.size])).toEqual([
+      [3120137, 3120140, 4],
+      [3120141, 3120144, 4],
+    ])
+    expect(second.currentBySourceId.has(900)).toBe(false)
+  })
+
+  it('revokes an inconsistent legacy 32 marker instead of letting it lock the observed four-range', async () => {
+    const root = await temporaryRoot()
+    const statePath = path.join(root, 'state.json')
+    const source: RegionRow = {
+      id: 900,
+      name: '维护窗口',
+      display_name: '归隐山1-飞羽山20',
+      sort_order: 1,
+      size: 32,
+      band_label: '32合区',
+      bid: 3120129,
+      eid: 3120160,
+    }
+    await fs.writeFile(statePath, JSON.stringify({
+      version: 2,
+      updatedAt: '2026-09-30T00:00:00Z',
+      regions: {
+        '900': {
+          minimumSize: 32,
+          unionId: '31201379940',
+          homeServerId: 3120137,
+          observedServerCount: 4,
+          observedAt: '2026-09-30T00:00:00Z',
+        },
+      },
+    }), 'utf8')
+    const catalog = await refreshCurrentRegionCatalog({
+      sourceRegions: [source],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      members: Array.from({ length: 4 }, (_, index) => ({
+        regionId: 900,
+        unionId: '31201379940',
+        serverId: 3120137 + index,
+        lastSeenAt: '2026-10-01T00:00:00Z',
+      })),
+      mountainReference: {
+        mountains: [
+          { sid: 1007, name: '归隐山', bid: 3120121, eid: 3120140 },
+          { sid: 1008, name: '飞羽山', bid: 3120141, eid: 3120160 },
+        ],
+      },
+      observedAt: '2026-10-01T01:00:00Z',
+    })
+
+    expect(catalog.currentByUnionId?.get('31201379940')).toMatchObject({
+      bid: 3120137,
+      eid: 3120140,
+      size: 4,
+    })
+    expect(catalog.regions.some((region) => region.size === 32 && region.bid === 3120129)).toBe(false)
+    expect(catalog.state.invalidatedEvidence?.['900:31201379940']).toMatchObject({
+      sourceRegionId: 900,
+      unionId: '31201379940',
+    })
+    expect((await readRegionMergeState(statePath)).invalidatedEvidence?.['900:31201379940']).toBeTruthy()
+  })
+
+  it('round trips one canonical range with a strong guild and a sparse same-range guild', async () => {
+    const root = await temporaryRoot()
+    const statePath = path.join(root, 'state.json')
+    const mountainReference = {
+      mountains: [
+        { sid: 1007, name: '归隐山', bid: 3120121, eid: 3120140 },
+        { sid: 1008, name: '飞羽山', bid: 3120141, eid: 3120160 },
+      ],
+    }
+    const rows = (unionId: string, count: number) => Array.from({ length: count }, (_, index) => ({
+      regionId: 900,
+      unionId,
+      serverId: 3120137 + index,
+      lastSeenAt: '2026-10-01T00:00:00Z',
+    }))
+    await refreshCurrentRegionCatalog({
+      // No current display row for 900: observed ranges are the only legal
+      // cards in this fixture.
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      members: [...rows('31201379940', 4), ...rows('31201389941', 4)],
+      mountainReference,
+      observedAt: '2026-10-01T01:00:00Z',
+    })
+    const upgraded = await refreshCurrentRegionCatalog({
+      sourceRegions: [],
+      dbPath: path.join(root, 'missing.sqlite3'),
+      statePath,
+      members: [...rows('31201379940', 8), ...rows('31201389941', 4)],
+      mountainReference,
+      observedAt: '2026-10-01T02:00:00Z',
+    })
+    expect(upgraded.currentByUnionId?.get('31201379940')).toMatchObject({
+      bid: 3120137,
+      eid: 3120144,
+      size: 8,
+    })
+    expect(upgraded.currentByUnionId?.get('31201389941')?.id)
+      .toBe(upgraded.currentByUnionId?.get('31201379940')?.id)
+    const persisted = await readRegionMergeState(statePath)
+    const observed = Object.values(persisted.observedRegions || {})
+    expect(observed).toHaveLength(1)
+    expect(observed[0].size).toBe(8)
+    expect(observed[0].observations.map((row) => row.observedServerCount).sort((a, b) => a - b))
+      .toEqual([4, 8])
+  })
 })

@@ -7,7 +7,11 @@ import {
   REGION_MERGE_STATE_VERSION,
   type CurrentRegionCatalog,
   type MergeTier,
+  type ReferenceUnionIndex,
   type RegionMergeEvidence,
+  type RegionMergeInvalidation,
+  type RegionMergeObservedEvidence,
+  type RegionMergeObservedRegion,
   type RegionMergeState,
   type RegionRow,
 } from '../src/localData/types.ts'
@@ -35,6 +39,8 @@ interface RefreshCurrentRegionCatalogInput {
   dbPath: string
   statePath: string
   observedAt: string
+  members?: RegionMemberEvidenceRow[]
+  mountainReference?: Pick<ReferenceUnionIndex, 'mountains'>
 }
 
 const refreshes = new Map<string, Promise<CurrentRegionCatalog>>()
@@ -104,6 +110,14 @@ function isMergeTier(value: unknown): value is MergeTier {
   return value === 1 || value === 4 || value === 8 || value === 16 || value === 32
 }
 
+function mergeTierForObservedCount(count: number): MergeTier {
+  if (count > 16) return 32
+  if (count > 8) return 16
+  if (count > 4) return 8
+  if (count > 1) return 4
+  return 1
+}
+
 function normalizeEvidence(value: unknown): RegionMergeEvidence | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const row = value as Record<string, unknown>
@@ -112,6 +126,7 @@ function normalizeEvidence(value: unknown): RegionMergeEvidence | null {
   const homeServerId = integer(row.homeServerId)
   const observedServerCount = integer(row.observedServerCount)
   const observedAt = text(row.observedAt)
+  const correctionRequired = row.correctionRequired === true
   if (
     !isMergeTier(minimumSize)
     || !unionId
@@ -119,6 +134,7 @@ function normalizeEvidence(value: unknown): RegionMergeEvidence | null {
     || observedServerCount == null
     || observedServerCount < 0
     || !observedAt
+    || (row.correctionRequired != null && typeof row.correctionRequired !== 'boolean')
   ) return null
   return {
     minimumSize,
@@ -126,7 +142,110 @@ function normalizeEvidence(value: unknown): RegionMergeEvidence | null {
     homeServerId,
     observedServerCount,
     observedAt,
+    ...(correctionRequired ? { correctionRequired: true } : {}),
   }
+}
+
+function normalizeObservedEvidence(value: unknown): RegionMergeObservedEvidence | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const sourceRegionId = integer(row.sourceRegionId)
+  const unionId = text(row.unionId)
+  const homeServerId = integer(row.homeServerId)
+  const observedServerCount = integer(row.observedServerCount)
+  const observedAt = text(row.observedAt)
+  if (
+    sourceRegionId == null
+    || sourceRegionId < 0
+    || !unionId
+    || homeServerId == null
+    || observedServerCount == null
+    || observedServerCount < 1
+    || !observedAt
+  ) return null
+  return { sourceRegionId, unionId, homeServerId, observedServerCount, observedAt }
+}
+
+function normalizeObservedRegion(value: unknown): RegionMergeObservedRegion | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const sequenceKey = text(row.sequenceKey)
+  const bid = integer(row.bid)
+  const eid = integer(row.eid)
+  const size = integer(row.size)
+  const name = text(row.name)
+  const displayName = text(row.displayName) || name
+  const sortOrder = integer(row.sortOrder)
+  const minSid = row.minSid == null ? null : integer(row.minSid)
+  const maxSid = row.maxSid == null ? null : integer(row.maxSid)
+  if (
+    !sequenceKey
+    || bid == null
+    || eid == null
+    || !isMergeTier(size)
+    || eid < bid
+    || eid - bid + 1 !== size
+    || !name
+    || sortOrder == null
+    || (row.minSid != null && minSid == null)
+    || (row.maxSid != null && maxSid == null)
+    || !Array.isArray(row.sourceRegionIds)
+    || !Array.isArray(row.unionIds)
+    || !Array.isArray(row.observations)
+  ) return null
+  const sourceRegionIds = row.sourceRegionIds.map(integer)
+  if (sourceRegionIds.some((value) => value == null || value < 0)) return null
+  const uniqueSourceRegionIds = [...new Set(sourceRegionIds as number[])].sort((left, right) => left - right)
+  const unionIds = row.unionIds.map(text)
+  if (unionIds.some((value) => !value)) return null
+  const uniqueUnionIds = [...new Set(unionIds)].sort()
+  const observations = row.observations.map(normalizeObservedEvidence)
+  if (observations.some((value) => value == null) || !observations.length) return null
+  const normalizedObservations = observations as RegionMergeObservedEvidence[]
+  if (normalizedObservations.some((observation) => (
+    !uniqueSourceRegionIds.includes(observation.sourceRegionId)
+    || !uniqueUnionIds.includes(observation.unionId)
+    || observation.homeServerId < bid
+    || observation.homeServerId > eid
+    || observation.observedServerCount > size
+  ))) return null
+  // A canonical range may have several direct guild observations.  One guild
+  // can have sparse membership while another proves the full tier; requiring
+  // every observation to support the tier would reject that valid union.
+  if (!normalizedObservations.some((observation) => mergeTierForObservedCount(observation.observedServerCount) >= size)) return null
+  return {
+    sequenceKey,
+    bid,
+    eid,
+    size,
+    name,
+    displayName,
+    sortOrder,
+    minSid,
+    maxSid,
+    sourceRegionIds: uniqueSourceRegionIds,
+    unionIds: uniqueUnionIds,
+    observations: normalizedObservations,
+  }
+}
+
+function normalizeInvalidation(value: unknown): RegionMergeInvalidation | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const sourceRegionId = integer(row.sourceRegionId)
+  const unionId = row.unionId == null ? undefined : text(row.unionId)
+  const reason = text(row.reason)
+  const invalidatedAt = text(row.invalidatedAt)
+  const replacementKey = row.replacementKey == null ? undefined : text(row.replacementKey)
+  if (
+    sourceRegionId == null
+    || sourceRegionId < 0
+    || (row.unionId != null && !unionId)
+    || !reason
+    || !invalidatedAt
+    || (row.replacementKey != null && !replacementKey)
+  ) return null
+  return { sourceRegionId, ...(unionId ? { unionId } : {}), reason, invalidatedAt, ...(replacementKey ? { replacementKey } : {}) }
 }
 
 function normalizeState(value: unknown): StateReadResult {
@@ -162,11 +281,41 @@ function normalizeState(value: unknown): StateReadResult {
   if (raw.version === LEGACY_REGION_MERGE_STATE_VERSION) {
     return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: true }
   }
+  let observedRegions: RegionMergeState['observedRegions'] | undefined
+  if (raw.observedRegions != null) {
+    if (
+      typeof raw.observedRegions !== 'object'
+      || Array.isArray(raw.observedRegions)
+    ) return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+    observedRegions = {}
+    for (const [key, observedValue] of Object.entries(raw.observedRegions as Record<string, unknown>)) {
+      if (!key) return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+      const observed = normalizeObservedRegion(observedValue)
+      if (!observed) return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+      observedRegions[key] = observed
+    }
+  }
+  let invalidatedEvidence: RegionMergeState['invalidatedEvidence'] | undefined
+  if (raw.invalidatedEvidence != null) {
+    if (
+      typeof raw.invalidatedEvidence !== 'object'
+      || Array.isArray(raw.invalidatedEvidence)
+    ) return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+    invalidatedEvidence = {}
+    for (const [key, invalidationValue] of Object.entries(raw.invalidatedEvidence as Record<string, unknown>)) {
+      if (!key) return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+      const invalidation = normalizeInvalidation(invalidationValue)
+      if (!invalidation) return { state: { ...EMPTY_STATE, regions: {} }, valid: false, rewriteLegacy: false }
+      invalidatedEvidence[key] = invalidation
+    }
+  }
   return {
     state: {
       version: REGION_MERGE_STATE_VERSION,
       updatedAt: text(raw.updatedAt),
       regions,
+      ...(observedRegions ? { observedRegions } : {}),
+      ...(invalidatedEvidence ? { invalidatedEvidence } : {}),
     },
     valid,
     rewriteLegacy: false,
@@ -213,9 +362,17 @@ export async function saveRegionMergeStateAtomic(
 
 function stableRegions(state: RegionMergeState) {
   return JSON.stringify(
-    Object.fromEntries(Object.entries(state.regions).sort(([left], [right]) => (
-      Number(left) - Number(right)
-    ))),
+    {
+      regions: Object.fromEntries(Object.entries(state.regions).sort(([left], [right]) => (
+        Number(left) - Number(right)
+      ))),
+      observedRegions: Object.fromEntries(Object.entries(state.observedRegions || {}).sort(([left], [right]) => (
+        left.localeCompare(right)
+      ))),
+      invalidatedEvidence: Object.fromEntries(Object.entries(state.invalidatedEvidence || {}).sort(([left], [right]) => (
+        left.localeCompare(right)
+      ))),
+    },
   )
 }
 
@@ -225,9 +382,10 @@ async function refreshUnlocked(
   const previous = await readRegionMergeStateResult(input.statePath)
   const inferred = inferCurrentRegionCatalog({
     sourceRegions: input.sourceRegions,
-    members: queryCurrentRegionMemberEvidence(input.dbPath),
+    members: input.members ?? queryCurrentRegionMemberEvidence(input.dbPath),
     previousState: previous.state,
     observedAt: input.observedAt,
+    mountainReference: input.mountainReference,
   })
   const evidenceChanged = stableRegions(previous.state) !== stableRegions(inferred.nextState)
   let state = previous.state
@@ -238,6 +396,7 @@ async function refreshUnlocked(
   return {
     regions: inferred.regions,
     currentBySourceId: inferred.currentBySourceId,
+    ...(inferred.currentByUnionId ? { currentByUnionId: inferred.currentByUnionId } : {}),
     state,
     diagnostics: inferred.diagnostics,
   }

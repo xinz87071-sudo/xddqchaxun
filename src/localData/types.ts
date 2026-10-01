@@ -161,6 +161,11 @@ export type MergeBandLabel = '不合区' | '4合区' | '8合区' | '16合区' | 
 export interface CurrentRegionDefinition {
   id: number
   sourceRegionIds: number[]
+  /** Stable union identities observed in this actual cross-server range. */
+  unionIds?: string[]
+  /** Optional canonical server sequence metadata for fixed-range exports. */
+  sequenceKey?: string
+  sequenceBaseServerId?: number
   name: string
   displayName: string
   sortOrder: number
@@ -178,6 +183,54 @@ export interface RegionMergeEvidence {
   homeServerId: number
   observedServerCount: number
   observedAt: string
+  /** Explicit correction marker from a trusted migration/source audit. */
+  correctionRequired?: boolean
+}
+
+/** Public shape of one current member/server observation used by inference. */
+export interface RegionMemberEvidenceRow {
+  regionId: number
+  unionId: string
+  serverId: number
+  lastSeenAt: string
+}
+
+/** A direct, canonical observation of a real cross-server range. */
+export interface RegionMergeObservedEvidence {
+  sourceRegionId: number
+  unionId: string
+  homeServerId: number
+  observedServerCount: number
+  observedAt: string
+}
+
+/**
+ * Persisted facts about one real range.  Unlike RegionMergeEvidence, this is
+ * keyed by the real server sequence and bid/eid rather than a maintained
+ * source-region id.  Reverse propagation must never be written here.
+ */
+export interface RegionMergeObservedRegion {
+  sequenceKey: string
+  bid: number
+  eid: number
+  size: MergeTier
+  name: string
+  displayName: string
+  sortOrder: number
+  minSid: number | null
+  maxSid: number | null
+  sourceRegionIds: number[]
+  unionIds: string[]
+  observations: RegionMergeObservedEvidence[]
+}
+
+/** Durable invalidation of a known bad source-level inference. */
+export interface RegionMergeInvalidation {
+  sourceRegionId: number
+  unionId?: string
+  reason: string
+  invalidatedAt: string
+  replacementKey?: string
 }
 
 export const REGION_MERGE_STATE_VERSION = 2 as const
@@ -186,6 +239,10 @@ export interface RegionMergeState {
   version: typeof REGION_MERGE_STATE_VERSION
   updatedAt: string
   regions: Record<string, RegionMergeEvidence>
+  /** Optional v2 extension; absent in legacy state files. */
+  observedRegions?: Record<string, RegionMergeObservedRegion>
+  /** Optional v2 extension for explicit correction of bad persisted evidence. */
+  invalidatedEvidence?: Record<string, RegionMergeInvalidation>
 }
 
 export interface RegionMergeDiagnostics {
@@ -204,6 +261,8 @@ export interface RegionMergeDiagnostics {
 export interface CurrentRegionCatalog {
   regions: CurrentRegionDefinition[]
   currentBySourceId: Map<number, CurrentRegionDefinition>
+  /** Present when stable union-aware observations are available. */
+  currentByUnionId?: Map<string, CurrentRegionDefinition>
   state: RegionMergeState
   diagnostics: RegionMergeDiagnostics
 }

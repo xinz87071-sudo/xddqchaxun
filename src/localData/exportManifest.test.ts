@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildCurrentExportRegionSources,
   buildDeduplicatedExportRegions,
   buildExportGuilds,
   buildHistoryUnionBundle,
 } from './exportManifest'
 import { buildLocalCrossGuildData } from './normalizers'
+import type { CurrentRegionDefinition } from './types'
 
 const output = {
   topUnions: [
@@ -25,6 +27,197 @@ const output = {
 }
 
 describe('buildExportGuilds', () => {
+  it('reads historical neighbouring sources per union without exporting their other current guilds', () => {
+    const first: CurrentRegionDefinition = {
+      id: 998, sourceRegionIds: [998, 1000], unionIds: ['31136958914'],
+      name: '旧可信前组', displayName: '旧可信前组', sortOrder: 1,
+      bid: null, eid: null, minSid: 682, maxSid: 684, size: 32, bandLabel: '32合区',
+    }
+    const second = {
+      ...first, id: 1001, sourceRegionIds: [1001, 1003], unionIds: ['31137201234'],
+      name: '旧可信后组', displayName: '旧可信后组', sortOrder: 2,
+    }
+    const sources = [{
+      regionId: 1001, regionName: '历史存储源', output: {
+        topUnions: [{ unionId: '31136958914' }, { unionId: '31137201234' }],
+        unions: [
+          { union: { unionId: '31136958914' }, memberResults: [] },
+          { union: { unionId: '31137201234' }, memberResults: [] },
+        ],
+      },
+    }]
+    const rows = buildCurrentExportRegionSources([first, second], sources)
+    expect(rows.map((row) => row.output.topUnions?.map((union) => union.unionId))).toEqual([
+      ['31136958914'], ['31137201234'],
+    ])
+    const selected = buildCurrentExportRegionSources([first], sources, [first, second])
+    expect(selected[0].output.topUnions?.map((union) => union.unionId)).toEqual(['31136958914'])
+    expect(selected[0].output.unions?.map((bundle) => bundle.union?.unionId)).toEqual(['31136958914'])
+  })
+
+  it('resolves overlapping current exports against the complete catalog, not the selected slice', () => {
+    const parent: CurrentRegionDefinition = {
+      id: 1, sourceRegionIds: [900], name: '父范围', displayName: '父范围',
+      sortOrder: 1, bid: 3120129, eid: 3120160, minSid: 1007, maxSid: 1008,
+      size: 32, bandLabel: '32合区',
+    }
+    const child: CurrentRegionDefinition = {
+      ...parent, id: 2, name: '子范围', displayName: '子范围',
+      bid: 3120137, eid: 3120140, size: 4, bandLabel: '4合区', sortOrder: 2,
+    }
+    const source = {
+      regionId: 900, regionName: '历史来源', output: {
+        topUnions: [{ unionId: '31201379940', serverId: 3120137 }],
+        unions: [{ union: { unionId: '31201379940', serverId: 3120137 }, memberResults: [] }],
+      },
+    }
+    const rows = buildCurrentExportRegionSources([parent, child], [source])
+    expect(rows.map((row) => row.output.topUnions?.map((union) => union.unionId))).toEqual([
+      [], ['31201379940'],
+    ])
+    // Selecting only the parent must not move a child's union into the export.
+    const selected = buildCurrentExportRegionSources([parent], [source], [parent, child])
+    expect(selected[0].output.topUnions).toEqual([])
+    expect(selected[0].output.unions).toEqual([])
+
+    const explicitParent = { ...parent, unionIds: ['31201379940'] }
+    const explicit = buildCurrentExportRegionSources([explicitParent, child], [source])
+    expect(explicit.map((row) => row.output.topUnions?.length)).toEqual([1, 0])
+
+    const ambiguousPeer = { ...child, id: 3 }
+    const ambiguous = buildCurrentExportRegionSources([child, ambiguousPeer], [source])
+    expect(ambiguous.map((row) => row.output.topUnions?.length)).toEqual([0, 0])
+  })
+
+  it('splits shared source-900 export rows by selected current home range', () => {
+    const first: CurrentRegionDefinition = {
+      id: 312013732,
+      sourceRegionIds: [900],
+      unionIds: ['31201379940'],
+      name: '归隐9-飞羽20',
+      displayName: '归隐9-飞羽20',
+      sortOrder: 1,
+      bid: 3120137,
+      eid: 3120168,
+      minSid: 1007,
+      maxSid: 1008,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const second: CurrentRegionDefinition = {
+      id: 312016932,
+      sourceRegionIds: [900],
+      unionIds: ['31201710001'],
+      name: '归隐21-飞羽32',
+      displayName: '归隐21-飞羽32',
+      sortOrder: 2,
+      bid: 3120169,
+      eid: 3120200,
+      minSid: 1009,
+      maxSid: 1010,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const source = {
+      regionId: 900,
+      regionName: '共享源窗口',
+      output: {
+        createdAt: '2026-09-30T00:00:00Z',
+        topUnions: [
+          { unionId: '31201379940', union_name: '甲盟', serverId: 3120137, amount: 2 },
+          // A newer standard union in the same server segment is not yet in
+          // the persisted allow-list, but its home still proves it belongs to
+          // the first current range.
+          { unionId: '31201389999', union_name: '甲盟新盟', serverId: 3120138, amount: 1 },
+          { unionId: '31201710001', union_name: '乙盟', serverId: 3120171, amount: 3 },
+        ],
+        unions: [
+          {
+            union: { unionId: '31201379940', union_name: '甲盟', serverId: 3120137 },
+            memberResults: [],
+          },
+          {
+            union: { unionId: '31201710001', union_name: '乙盟', serverId: 3120171 },
+            memberResults: [],
+          },
+        ],
+      },
+    }
+
+    const rows = buildCurrentExportRegionSources([first, second], [source])
+    expect(rows.map((row) => ({
+      regionId: row.regionId,
+      regionName: row.regionName,
+      top: row.output.topUnions?.map((union) => union.unionId),
+      details: row.output.unions?.map((bundle) => bundle.union?.unionId),
+    }))).toEqual([
+      {
+        regionId: first.id,
+        regionName: first.displayName,
+        top: ['31201379940', '31201389999'],
+        details: ['31201379940'],
+      },
+      {
+        regionId: second.id,
+        regionName: second.displayName,
+        top: ['31201710001'],
+        details: ['31201710001'],
+      },
+    ])
+  })
+
+  it('uses explicit unionIds for non-standard legacy guild ids', () => {
+    const first: CurrentRegionDefinition = {
+      id: 1,
+      sourceRegionIds: [900],
+      unionIds: ['legacy-a'],
+      name: '甲',
+      displayName: '甲',
+      sortOrder: 1,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 1,
+      bandLabel: '不合区',
+    }
+    const second: CurrentRegionDefinition = {
+      ...first,
+      id: 2,
+      unionIds: ['legacy-b'],
+      name: '乙',
+      displayName: '乙',
+      sortOrder: 2,
+    }
+    const rows = buildCurrentExportRegionSources([first, second], [{
+      regionId: 900,
+      regionName: '共享源窗口',
+      output: {
+        topUnions: [
+          { unionId: 'legacy-a', union_name: '甲盟' },
+          { unionId: 'legacy-b', union_name: '乙盟' },
+        ],
+      },
+    }])
+
+    expect(rows.map((row) => row.output.topUnions?.map((union) => union.unionId))).toEqual([
+      ['legacy-a'],
+      ['legacy-b'],
+    ])
+
+    const selectedOnlyFirst = buildCurrentExportRegionSources([first], [{
+      regionId: 900,
+      regionName: '共享源窗口',
+      output: {
+        topUnions: [
+          { unionId: 'legacy-a', union_name: '甲盟' },
+          { unionId: 'legacy-b', union_name: '乙盟' },
+        ],
+      },
+    }])
+    expect(selectedOnlyFirst[0]?.output.topUnions?.map((union) => union.unionId)).toEqual(['legacy-a'])
+  })
+
   it('deduplicates a guild across source regions and keeps the newest collected record', () => {
     const older = {
       createdAt: '2026-09-18T00:00:00Z',

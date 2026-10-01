@@ -7,6 +7,7 @@ import type {
 } from '../src/localData/types.ts'
 import {
   buildCurrentRegistrationRegions,
+  currentRegionForGuild,
   currentRegionForSource,
   currentRegionNameBySource,
   registrationAlliancesForCurrent,
@@ -82,6 +83,325 @@ const alliances: Alliance[] = [
 ]
 
 describe('current region server projections', () => {
+  it('prefers a standard union home prefix over a conflicting denormalized server hint', () => {
+    expect(currentRegionForGuild(catalog, 976, '31132810001', 3113313)?.id).toBe(976)
+    expect(currentRegionForGuild(catalog, 900, 'legacy-id', 3113313)?.id).toBe(978)
+  })
+
+  it('keeps physical neighboring source aliases on their canonical union owner', () => {
+    const canonical: CurrentRegionDefinition = {
+      id: 998,
+      sourceRegionIds: [998, 1000],
+      unionIds: ['31136958914'],
+      name: '点金山13-瑶华山-玉梦山20',
+      displayName: '点金山13-瑶华山-玉梦山20',
+      sortOrder: 1,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 16,
+      bandLabel: '16合区',
+    }
+    const physicalNeighbor: CurrentRegionDefinition = {
+      id: 1001,
+      sourceRegionIds: [1001, 1003],
+      unionIds: ['31137059999'],
+      name: '辰见山1-天溪山-玉韵山8',
+      displayName: '辰见山1-天溪山-玉韵山8',
+      sortOrder: 2,
+      bid: null,
+      eid: null,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const aliasCatalog = {
+      ...catalog,
+      regions: [canonical, physicalNeighbor],
+      currentBySourceId: new Map([[998, canonical], [1000, canonical], [1001, physicalNeighbor], [1003, physicalNeighbor]]),
+      currentByUnionId: new Map([
+        ['31136958914', canonical],
+        ['31137059999', physicalNeighbor],
+      ]),
+    }
+
+    expect(currentRegionForGuild(aliasCatalog, 1001, '31136958914')?.id)
+      .toBe(canonical.id)
+  })
+
+  it('resolves shared source ids by union/home range instead of source-map insertion order', () => {
+    const first: CurrentRegionDefinition = {
+      id: 312013732,
+      sourceRegionIds: [900],
+      unionIds: ['31201379940'],
+      name: '归隐9-飞羽20',
+      displayName: '归隐9-飞羽20',
+      sortOrder: 1,
+      bid: 3120137,
+      eid: 3120168,
+      minSid: 1007,
+      maxSid: 1008,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const second: CurrentRegionDefinition = {
+      id: 312016932,
+      sourceRegionIds: [900],
+      unionIds: ['31201710001'],
+      name: '归隐21-飞羽32',
+      displayName: '归隐21-飞羽32',
+      sortOrder: 2,
+      bid: 3120169,
+      eid: 3120200,
+      minSid: 1009,
+      maxSid: 1010,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const sharedCatalog = {
+      ...catalog,
+      regions: [first, second],
+      // This deliberately points at the first definition. A shared source
+      // alias must not let the stale insertion-order map win.
+      currentBySourceId: new Map([[900, first]]),
+      currentByUnionId: new Map([
+        ['31201379940', first],
+        ['31201710001', second],
+      ]),
+    }
+
+    expect(currentRegionForGuild(sharedCatalog, 900, '31201379940')).toBe(first)
+    expect(currentRegionForGuild(sharedCatalog, 900, '31201710001')).toBe(second)
+    expect(currentRegionForGuild(sharedCatalog, 900, '31201719999')).toBe(second)
+    expect(currentRegionForGuild(sharedCatalog, 900, 'unknown')).toBeNull()
+    expect(currentRegionForSource(sharedCatalog, 900)).toBeNull()
+    expect(currentRegionNameBySource(sharedCatalog).has(900)).toBe(false)
+  })
+
+  it('does not resolve an unowned union into both overlapping 644 definitions', () => {
+    const legacy: CurrentRegionDefinition = {
+      id: 644,
+      sourceRegionIds: [644],
+      unionIds: ['31120019940'],
+      name: '旧可信区',
+      displayName: '旧可信区',
+      sortOrder: 1,
+      bid: 3112001,
+      eid: 3112032,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const observed: CurrentRegionDefinition = {
+      id: 311200932,
+      sourceRegionIds: [644],
+      unionIds: ['31120099940'],
+      name: '新观测区',
+      displayName: '新观测区',
+      sortOrder: 2,
+      bid: 3112009,
+      eid: 3112040,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const overlappingCatalog = {
+      ...catalog,
+      regions: [legacy, observed],
+      currentBySourceId: new Map([[644, legacy]]),
+      currentByUnionId: new Map([
+        ['31120019940', legacy],
+        ['31120099940', observed],
+      ]),
+    }
+
+    expect(currentRegionForGuild(overlappingCatalog, 644, '31120019940')?.id)
+      .toBe(legacy.id)
+    expect(currentRegionForGuild(overlappingCatalog, 644, '31120099940')?.id)
+      .toBe(observed.id)
+    expect(currentRegionForGuild(overlappingCatalog, 644, '31120109940')).toBeNull()
+    expect(currentRegionForGuild(overlappingCatalog, 644, '31120029940')?.id)
+      .toBe(legacy.id)
+    expect(currentRegionForSource(overlappingCatalog, 644)).toBeNull()
+
+    const legacyOnly = { ...legacy, unionIds: ['legacy-a'] }
+    expect(currentRegionForGuild({
+      ...overlappingCatalog,
+      regions: [legacyOnly],
+      currentBySourceId: new Map([[644, legacyOnly]]),
+      currentByUnionId: new Map([['legacy-a', legacyOnly]]),
+    }, 644, 'legacy-b')).toBeNull()
+
+    const folded = { ...legacy, bid: null, eid: null }
+    const foldedCatalog = {
+      ...overlappingCatalog,
+      regions: [folded],
+      currentBySourceId: new Map([[644, folded]]),
+      currentByUnionId: new Map([['31120019940', folded]]),
+    }
+    expect(currentRegionForGuild(foldedCatalog, 644, '31120029940')?.id)
+      .toBe(folded.id)
+    expect(currentRegionForGuild(overlappingCatalog, 644, '31120419940')).toBeNull()
+  })
+
+  it('keeps registration rows for two current definitions sharing source 900 separate', () => {
+    const first: CurrentRegionDefinition = {
+      id: 312013732,
+      sourceRegionIds: [900],
+      unionIds: ['31201379940'],
+      name: '归隐9-飞羽20',
+      displayName: '归隐9-飞羽20',
+      sortOrder: 1,
+      bid: 3120137,
+      eid: 3120168,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const second: CurrentRegionDefinition = {
+      id: 312016932,
+      sourceRegionIds: [900],
+      unionIds: ['31201710001'],
+      name: '归隐21-飞羽32',
+      displayName: '归隐21-飞羽32',
+      sortOrder: 2,
+      bid: 3120169,
+      eid: 3120200,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const sharedCatalog = {
+      ...catalog,
+      regions: [first, second],
+      currentBySourceId: new Map<number, CurrentRegionDefinition>(),
+      currentByUnionId: new Map([
+        ['31201379940', first],
+        ['31201710001', second],
+      ]),
+    }
+    const sharedAlliances: Alliance[] = [
+      { regionId: 900, unionId: '31201379940', allianceName: '甲盟' },
+      { regionId: 900, unionId: '31201710001', allianceName: '乙盟' },
+    ]
+
+    expect(buildCurrentRegistrationRegions(sharedCatalog, sharedAlliances)).toEqual([
+      { id: first.id, name: first.displayName, allianceCount: 1, sortOrder: first.sortOrder },
+      { id: second.id, name: second.displayName, allianceCount: 1, sortOrder: second.sortOrder },
+    ])
+    expect(registrationAlliancesForCurrent(sharedCatalog, first.id, sharedAlliances)).toEqual([
+      sharedAlliances[0],
+    ])
+    expect(registrationAlliancesForCurrent(sharedCatalog, second.id, sharedAlliances)).toEqual([
+      sharedAlliances[1],
+    ])
+  })
+
+  it('does not source-fallback ambiguous or explicitly scoped unknown registrations', () => {
+    const first: CurrentRegionDefinition = {
+      id: 312013732,
+      sourceRegionIds: [900],
+      unionIds: ['31201379940', 'duplicate-explicit'],
+      name: '归隐9-飞羽20',
+      displayName: '归隐9-飞羽20',
+      sortOrder: 1,
+      bid: 3120137,
+      eid: 3120168,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const second: CurrentRegionDefinition = {
+      id: 312016932,
+      sourceRegionIds: [900],
+      unionIds: ['31201710001', 'duplicate-explicit'],
+      name: '归隐21-飞羽32',
+      displayName: '归隐21-飞羽32',
+      sortOrder: 2,
+      bid: 3120169,
+      eid: 3120200,
+      minSid: null,
+      maxSid: null,
+      size: 32,
+      bandLabel: '32合区',
+    }
+    const duplicateCatalog = {
+      ...catalog,
+      regions: [first, second],
+      currentBySourceId: new Map<number, CurrentRegionDefinition>(),
+      currentByUnionId: new Map([
+        ['31201379940', first],
+        ['31201710001', second],
+        ['duplicate-explicit', first],
+      ]),
+    }
+    const duplicateAlliance: Alliance = {
+      regionId: 900,
+      unionId: 'duplicate-explicit',
+      allianceName: '重复归属盟',
+    }
+
+    // The source matches one requested card only after selecting that card,
+    // but the complete catalog proves the explicit id is duplicated.  It
+    // must not be re-added by the old source-only fallback.
+    expect(registrationAlliancesForCurrent(
+      duplicateCatalog,
+      first.id,
+      [duplicateAlliance],
+    )).toEqual([])
+    expect(registrationAlliancesForCurrent(
+      duplicateCatalog,
+      900,
+      [duplicateAlliance],
+    )).toEqual([])
+    expect(buildCurrentRegistrationRegions(
+      duplicateCatalog,
+      [duplicateAlliance],
+    )).toEqual([])
+
+    const scoped = { ...first, unionIds: ['known-explicit'] }
+    const scopedCatalog = {
+      ...duplicateCatalog,
+      regions: [scoped],
+      currentBySourceId: new Map([[900, scoped]]),
+      currentByUnionId: new Map([['known-explicit', scoped]]),
+    }
+    const unknownAlliance: Alliance = {
+      regionId: 900,
+      unionId: 'legacy-unknown',
+      allianceName: '未知短盟',
+    }
+    expect(registrationAlliancesForCurrent(
+      scopedCatalog,
+      scoped.id,
+      [unknownAlliance],
+    )).toEqual([])
+    expect(buildCurrentRegistrationRegions(
+      scopedCatalog,
+      [unknownAlliance],
+    )).toEqual([])
+
+    const legacy = { ...scoped, unionIds: undefined }
+    const legacyCatalog = {
+      ...scopedCatalog,
+      regions: [legacy],
+      currentBySourceId: new Map([[900, legacy]]),
+      currentByUnionId: new Map<string, CurrentRegionDefinition>(),
+    }
+    expect(registrationAlliancesForCurrent(
+      legacyCatalog,
+      legacy.id,
+      [unknownAlliance],
+    )).toEqual([unknownAlliance])
+  })
+
   it('resolves current definitions from an anchor or any source id', () => {
     expect(currentRegionForSource(catalog, 976)).toBe(merged)
     expect(currentRegionForSource(catalog, 977)).toBe(merged)
