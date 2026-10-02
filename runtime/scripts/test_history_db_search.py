@@ -5,13 +5,57 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
-from history_db import connect_db, search_latest_local_data
+from history_db import connect_db, iter_search_latest_local_data, search_latest_local_data
 
 
 class HistoryDbSearchTests(unittest.TestCase):
+    def test_abandoned_parent_stream_drops_temp_results_before_closing_connection(self) -> None:
+        from unittest.mock import patch
+        closed_without_temp = []
+
+        class ObservedConnection(sqlite3.Connection):
+            def close(self):
+                count = self.execute("select count(*) from sqlite_temp_master where name like 'search_candidates_%'").fetchone()[0]
+                closed_without_temp.append(count == 0)
+                super().close()
+
+        connect = sqlite3.connect
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / 'history.sqlite3'
+            self.seed(db_path)
+            with patch('history_db.sqlite3.connect', side_effect=lambda *args, **kwargs: connect(*args, **kwargs, factory=ObservedConnection)):
+                batches = iter_search_latest_local_data('道友', scope='all', db_path=db_path)
+                self.assertEqual(next(batches)['type'], 'captured-regions')
+                self.assertEqual(next(batches)['type'], 'alliances')
+                self.assertEqual(next(batches)['type'], 'members')
+                batches.close()
+            self.assertEqual(closed_without_temp, [True])
+
+    def test_stream_preserves_the_existing_json_results_without_initializing_schema(self) -> None:
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / 'history.sqlite3'
+            self.seed(db_path)
+            with patch('history_db.init_db', side_effect=AssertionError('search may not initialize schema')):
+                streamed = list(iter_search_latest_local_data('道友', scope='all', db_path=db_path))
+                combined = search_latest_local_data('道友', scope='all', db_path=db_path)
+            self.assertEqual(streamed[0]['type'], 'captured-regions')
+            self.assertEqual(streamed[1]['type'], 'alliances')
+            self.assertEqual([row for event in streamed if event['type'] == 'members' for row in event['rows']], combined['members'])
+            self.assertEqual(streamed[-1], {'type': 'member-total', 'total': combined['member_total']})
+
+    def test_missing_database_does_not_create_one_during_search(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / 'missing.sqlite3'
+            result = search_latest_local_data('道友', member_filters={}, db_path=path)
+            self.assertEqual(result['members'], [])
+            self.assertEqual(result['member_total'], 0)
+            self.assertFalse(path.exists())
+
     def test_alliances_sort_by_exact_power_before_limit_not_regional_rank(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / 'history.sqlite3'

@@ -78,6 +78,9 @@ import {
   regionMergeStatusForAdmin,
 } from './regionMergeProjection.ts'
 import { optionalLocalSearchNumber } from './localSearchValues.ts'
+import { runJsonLineProcess } from './jsonLineProcess.ts'
+import { sendJsonLineStream } from './http/jsonLineStream.ts'
+import { buildSearchRegionEvidence, visibleSearchRegionDates } from './searchRegionEvidence.ts'
 import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
 import { loadAdminDailyUpdateEvidence } from './adminDailyUpdateEvidence.ts'
 import {
@@ -207,6 +210,7 @@ import type {
   LocalGuildData,
   LocalMemberAttrsOutput,
   LocalSearchResponse,
+  LocalSearchChunk,
   LocalSearchScope,
   LocalUnionMembersOutput,
   RegionRow,
@@ -621,6 +625,7 @@ async function loadLocalStatusBase() {
 }
 
 const LOCAL_SEARCH_SCOPES: LocalSearchScope[] = ['all', 'alliances', 'members', 'regions']
+const searchRegionEvidenceCache = new WeakMap<CurrentRegionCatalog, ReturnType<typeof buildSearchRegionEvidence>>()
 
 function cleanLocalSearchScope(value: string | null): LocalSearchScope {
   const scope = cleanText(value).toLowerCase()
@@ -733,9 +738,19 @@ async function loadLocalSearch(
   limit: number,
   filters: MemberSearchFilters = {},
   offset = 0,
+  progressive?: { emit: (chunk: LocalSearchChunk) => Promise<void>; signal: AbortSignal },
 ): Promise<LocalSearchResponse> {
   const excludedUnionIds = siteAuth.excludedAllianceIds()
-  const serverCatalog = await loadPlayerServerCatalog()
+  const result: LocalSearchResponse = { q: query, scope, offset, limit, alliances: [], members: [], regions: [] }
+  await progressive?.emit({ type: 'meta', q: query, scope, offset, limit })
+  const [serverCatalog, projection] = await Promise.all([
+    loadPlayerServerCatalog(), getCrossProjectionCache().read(),
+  ])
+  if (progressive?.signal.aborted) throw new Error('search_cancelled')
+  const currentCatalog = projection.snapshot.catalog
+  const resolveCurrentGuild = createCurrentRegionGuildResolver(currentCatalog)
+  const regionById = new Map(currentCatalog.regions.map(region => [region.id, region]))
+  const regionNames = currentRegionNameBySource(currentCatalog)
   const matchedServers = scope === 'alliances' || scope === 'regions' ? [] : matchPlayerServers(query, serverCatalog)
   const effectiveFilters = { ...filters }
   let memberQuery = query
@@ -745,138 +760,120 @@ async function loadLocalSearch(
     if (!effectiveFilters.servers.length) effectiveFilters.servers = [1]
     memberQuery = ''
   }
-  const [rawResult, currentCatalog] = await Promise.all([
-    runPythonJson([
-      LOCAL_HISTORY_DB_SCRIPT,
-      '--db-path',
-      LOCAL_HISTORY_DB,
-      'search',
-      '--q',
-      query,
-      '--scope',
-      scope,
-      '--limit',
-      String(limit),
-      '--member-filters', JSON.stringify(effectiveFilters),
-      '--member-query', memberQuery,
-      '--offset', String(offset),
-      '--excluded-unions', JSON.stringify([...excludedUnionIds]),
-    ]) as Promise<{
-      alliances?: Array<Record<string, unknown>>
-      members?: Array<Record<string, unknown>>
-      region_ids?: unknown[]
-      regions?: Array<Record<string, unknown>>
-      member_total?: number
-    }>,
-    loadCurrentRegionCatalog(),
-  ])
-  const regionNames = currentRegionNameBySource(currentCatalog)
-  const capturedRegionIds = new Set((rawResult.region_ids || [])
-    .map(localSearchNumber)
-    .filter((id): id is number => id != null))
-  const latestAtByRegion = new Map((rawResult.regions || [])
-    .map((row) => [localSearchNumber(row.region_id), localSearchText(row.recorded_at)] as const)
-    .filter((entry): entry is [number, string] => entry[0] != null))
-  const latestAtByCurrent = new Map<number, string>()
+  let latestAtByCurrent = new Map<number, string>()
   if (scope === 'all' || scope === 'regions') {
-    for (const row of queryLatestAlliancePowerRows(LOCAL_HISTORY_DB)) {
-      const sourceRegionId = localSearchNumber(row.source_region_id)
-      if (sourceRegionId == null || excludedUnionIds.has(localSearchText(row.union_id))) continue
-      const current = currentRegionForGuild(currentCatalog, sourceRegionId, localSearchText(row.union_id))
-      if (!current) continue
-      const at = localSearchText(row.queried_at)
-      if (at > (latestAtByCurrent.get(current.id) || '')) latestAtByCurrent.set(current.id, at)
+    let dates = searchRegionEvidenceCache.get(currentCatalog)
+    if (!dates) {
+      dates = buildSearchRegionEvidence(currentCatalog, projection.snapshot.members, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB))
+      searchRegionEvidenceCache.set(currentCatalog, dates)
     }
-    for (const row of await loadCurrentRegionMemberEvidence()) {
-      if (excludedUnionIds.has(row.unionId)) continue
-      const current = currentRegionForGuild(currentCatalog, row.regionId, row.unionId)
-      if (!current) continue
-      if (!latestAtByCurrent.has(current.id) || row.lastSeenAt > (latestAtByCurrent.get(current.id) || '')) {
-        latestAtByCurrent.set(current.id, row.lastSeenAt)
-      }
-    }
+    latestAtByCurrent = visibleSearchRegionDates(dates, excludedUnionIds)
   }
   const regionName = (regionId: number, unionId: string) => {
-    const current = currentRegionForGuild(currentCatalog, regionId, unionId)
+    const current = resolveCurrentGuild(regionId, unionId)
     return current?.displayName || current?.name || regionNames.get(regionId) || `跨服#${regionId}`
   }
-
-  return {
-    q: query,
-    scope,
-    memberTotal: rawResult.member_total || 0,
-    offset,
-    limit,
-    alliances: (rawResult.alliances || []).filter(
-      (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
-    ).map((row) => {
-      const regionId = localSearchNumber(row.region_id) || 0
-      return {
-        regionId,
-        regionName: regionName(regionId, localSearchText(row.union_id)),
-        unionId: localSearchText(row.union_id),
-        serverId: localSearchNumber(row.server_id),
-        name: localSearchText(row.name),
-        rank: localSearchNumber(row.rank),
-        totalPower: localSearchText(row.total_power) || '0',
-        memberCount: localSearchNumber(row.member_count) || 0,
-        leaderName: localSearchText(row.leader_name),
-        recordedAt: localSearchText(row.recorded_at),
-      }
-    }),
-    members: (rawResult.members || []).filter(
-      (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
-    ).map((row) => {
-      const regionId = localSearchNumber(row.region_id) || 0
-      return {
-        regionId,
-        regionName: regionName(regionId, localSearchText(row.union_id)),
-        unionId: localSearchText(row.union_id),
-        playerId: publicMemberId(regionId, localSearchText(row.union_id), localSearchText(row.player_id)),
-        serverId: localSearchNumber(row.server_id),
-        serverLabel: playerServerLabel(localSearchNumber(row.server_id), serverCatalog),
-        name: localSearchText(row.name),
-        unionName: localSearchText(row.union_name),
-        power: localSearchText(row.power) || '0',
-        roleLevel: localSearchNumber(row.role_level) || 0,
-        position: localSearchText(row.position),
-        rate: localSearchText(row.rate),
-        recordedAt: localSearchText(row.recorded_at),
-        damageBuff: localSearchText(row.damage_buff),
-        damageReduction: localSearchText(row.damage_reduction),
-        strongHeal: localSearchText(row.strong_heal),
-        weakHeal: localSearchText(row.weak_heal),
-        strongSpirit: localSearchText(row.strong_spirit),
-        weakSpirit: localSearchText(row.weak_spirit),
-        universeLevel: optionalLocalSearchNumber(row.universe_level),
-        universePuzzleLevel: optionalLocalSearchNumber(row.universe_puzzle_level),
-        divineSpinalLevel: optionalLocalSearchNumber(row.divine_spinal_level),
-        attributesUpdatedAt: localSearchText(row.attrs_updated_at),
-      }
-    }),
-    regions: (scope === 'all' || scope === 'regions' ? currentRegionRows(currentCatalog) : [])
-      .filter((region) => {
-        const current = currentCatalog.regions.find((entry) => entry.id === region.id)
-        if (!current) return false
-        const captured = latestAtByCurrent.has(current.id) || current.sourceRegionIds.some((id) => (
-          capturedRegionIds.has(id) && currentCatalog.currentBySourceId.get(id)?.id === current.id
-        ))
-        if (!captured) return false
-        return regionMatchesLocalSearch(region, query)
-          || current.sourceRegionIds.some((id) => String(id).includes(query))
-      })
-      .map((region) => ({
-        id: region.id,
-        name: region.name,
-        displayName: region.display_name || region.name,
-        bid: region.bid ?? region.min_sid ?? null,
-        eid: region.eid ?? region.max_sid ?? null,
-        recordedAt: latestAtByCurrent.get(region.id) || (currentCatalog.regions.find((entry) => entry.id === region.id)?.sourceRegionIds || [])
-          .map((sourceRegionId) => latestAtByRegion.get(sourceRegionId) || '')
-          .sort()
-          .at(-1) || '',
-      })),
-  }
+  const mapAlliances = (rows: Array<Record<string, unknown>>) => rows.filter(
+    (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
+  ).map((row) => {
+    const regionId = localSearchNumber(row.region_id) || 0
+    return {
+      regionId,
+      regionName: regionName(regionId, localSearchText(row.union_id)),
+      unionId: localSearchText(row.union_id),
+      serverId: localSearchNumber(row.server_id),
+      name: localSearchText(row.name),
+      rank: localSearchNumber(row.rank),
+      totalPower: localSearchText(row.total_power) || '0',
+      memberCount: localSearchNumber(row.member_count) || 0,
+      leaderName: localSearchText(row.leader_name),
+      recordedAt: localSearchText(row.recorded_at),
+    }
+  })
+  const mapMembers = (rows: Array<Record<string, unknown>>) => rows.filter(
+    (row) => !excludedUnionIds.has(localSearchText(row.union_id)),
+  ).map((row) => {
+    const regionId = localSearchNumber(row.region_id) || 0
+    return {
+      regionId,
+      regionName: regionName(regionId, localSearchText(row.union_id)),
+      unionId: localSearchText(row.union_id),
+      playerId: publicMemberId(regionId, localSearchText(row.union_id), localSearchText(row.player_id)),
+      serverId: localSearchNumber(row.server_id),
+      serverLabel: playerServerLabel(localSearchNumber(row.server_id), serverCatalog),
+      name: localSearchText(row.name),
+      unionName: localSearchText(row.union_name),
+      power: localSearchText(row.power) || '0',
+      roleLevel: localSearchNumber(row.role_level) || 0,
+      position: localSearchText(row.position),
+      rate: localSearchText(row.rate),
+      recordedAt: localSearchText(row.recorded_at),
+      damageBuff: localSearchText(row.damage_buff),
+      damageReduction: localSearchText(row.damage_reduction),
+      strongHeal: localSearchText(row.strong_heal),
+      weakHeal: localSearchText(row.weak_heal),
+      strongSpirit: localSearchText(row.strong_spirit),
+      weakSpirit: localSearchText(row.weak_spirit),
+      universeLevel: optionalLocalSearchNumber(row.universe_level),
+      universePuzzleLevel: optionalLocalSearchNumber(row.universe_puzzle_level),
+      divineSpinalLevel: optionalLocalSearchNumber(row.divine_spinal_level),
+      attributesUpdatedAt: localSearchText(row.attrs_updated_at),
+    }
+  })
+  await runJsonLineProcess(PYTHON_COMMAND, [
+    LOCAL_HISTORY_DB_SCRIPT, '--db-path', LOCAL_HISTORY_DB, 'search', '--stream',
+    '--q', query, '--scope', scope, '--limit', String(limit),
+    '--member-filters', JSON.stringify(effectiveFilters), '--member-query', memberQuery,
+    '--offset', String(offset), '--excluded-unions', JSON.stringify([...excludedUnionIds]),
+  ], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT), signal: progressive?.signal,
+    onValue: async (value) => {
+      const batch = value as { type: string; rows?: Array<Record<string, unknown>>; total?: number;
+        region_ids?: unknown[]; regions?: Array<Record<string, unknown>> }
+      if (batch.type === 'captured-regions') {
+        const capturedRegionIds = new Set((batch.region_ids || []).map(localSearchNumber)
+          .filter((id): id is number => id != null))
+        const latestAtByRegion = new Map((batch.regions || [])
+          .map(row => [localSearchNumber(row.region_id), localSearchText(row.recorded_at)] as const)
+          .filter((entry): entry is [number, string] => entry[0] != null))
+        result.regions = (scope === 'all' || scope === 'regions' ? currentRegionRows(currentCatalog) : [])
+          .filter((region) => {
+            const current = regionById.get(region.id)
+            if (!current) return false
+            const captured = latestAtByCurrent.has(current.id) || current.sourceRegionIds.some((id) => (
+              capturedRegionIds.has(id) && currentCatalog.currentBySourceId.get(id)?.id === current.id
+            ))
+            if (!captured) return false
+            return regionMatchesLocalSearch(region, query)
+              || current.sourceRegionIds.some((id) => String(id).includes(query))
+          })
+          .map((region) => ({
+            id: region.id,
+            name: region.name,
+            displayName: region.display_name || region.name,
+            bid: region.bid ?? region.min_sid ?? null,
+            eid: region.eid ?? region.max_sid ?? null,
+            recordedAt: latestAtByCurrent.get(region.id) || (regionById.get(region.id)?.sourceRegionIds || [])
+              .map((sourceRegionId) => latestAtByRegion.get(sourceRegionId) || '')
+              .sort()
+              .at(-1) || '',
+          }))
+        await progressive?.emit({ type: 'regions', rows: result.regions })
+      } else if (batch.type === 'alliances') {
+        result.alliances = mapAlliances(batch.rows || [])
+        await progressive?.emit({ type: 'alliances', rows: result.alliances })
+      } else if (batch.type === 'members') {
+        const rows = mapMembers(batch.rows || [])
+        result.members.push(...rows)
+        await progressive?.emit({ type: 'members', rows })
+      } else if (batch.type === 'member-total') {
+        result.memberTotal = batch.total || 0
+        await progressive?.emit({ type: 'member-total', total: result.memberTotal })
+      } else { throw new Error('search_invalid_batch') }
+    },
+  })
+  result.memberTotal ??= 0
+  return result
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
@@ -4279,6 +4276,11 @@ function localDataMiddleware(): HttpMiddleware {
             const scope = cleanLocalSearchScope(url.searchParams.get('scope'))
             const limit = cleanLocalSearchLimit(url.searchParams.get('limit'))
             const offset = Math.min(100000, Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0)))
+            if (url.searchParams.get('stream') === '1') {
+              return sendJsonLineStream(res, async (emit, signal) => {
+                await loadLocalSearch(query, scope, limit, filters, offset, { emit, signal })
+              })
+            }
             const result = await loadLocalSearch(query, scope, limit, filters, offset)
             return sendJson(res, 200, result)
           }

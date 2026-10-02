@@ -648,6 +648,15 @@ export interface LocalSearchResponse {
   limit?: number
 }
 
+export type LocalSearchChunk =
+  | { type: 'meta'; q: string; scope: LocalSearchScope; offset: number; limit: number }
+  | { type: 'alliances'; rows: LocalSearchAlliance[] }
+  | { type: 'members'; rows: LocalSearchMember[] }
+  | { type: 'regions'; rows: LocalSearchRegion[] }
+  | { type: 'member-total'; total: number }
+  | { type: 'done' }
+  | { type: 'error'; message: string }
+
 export interface ManualRatingScope {
   minSid: number
   maxSid: number

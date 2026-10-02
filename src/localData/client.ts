@@ -27,6 +27,7 @@ import type {
   LocalCrossSnapshot,
   LocalCrossTopOutput,
   LocalSearchResponse,
+  LocalSearchChunk,
   LocalSearchScope,
   LocalStatus,
   LoginCollectInput,
@@ -44,6 +45,7 @@ import type { PlayerServer, PlayerServerBatchResult } from './playerServers'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
 import type { ExportScope } from './exportScope'
 import type { RealmFilterKey } from '../utils/realm'
+import { readLocalSearchProgress } from './searchProgress'
 
 const LOCAL_DATA_CACHE_TTL_MS = 60_000
 const ownedCrossRegionsCache = new Map<string, {
@@ -246,6 +248,25 @@ export async function fetchLocalSearch(
   if (filters) params.set('filters', JSON.stringify(filters))
   if (offset) params.set('offset', String(offset))
   return fetchJson<LocalSearchResponse>(`/local-data/search?${params}`)
+}
+
+export async function fetchLocalSearchProgressive(
+  query: string, scope: LocalSearchScope, limit: number, filters: MemberSearchFilters, offset: number,
+  onChunk: (chunk: LocalSearchChunk) => void, signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ q: query, scope, limit: String(limit), filters: JSON.stringify(filters),
+    offset: String(offset), stream: '1' })
+  const response = await fetch(`/local-data/search?${params}`, {
+    credentials: 'include', headers: { Accept: 'application/x-ndjson' }, signal,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw Object.assign(new Error(body?.message || `HTTP ${response.status}`), { status: response.status })
+  }
+  if (!response.body || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
+    throw new Error('搜索返回格式不正确，请刷新页面后重试')
+  }
+  await readLocalSearchProgress(response.body, onChunk, signal)
 }
 
 export function fetchPlayerServerOptions(query: string, selected: number[] = []) {

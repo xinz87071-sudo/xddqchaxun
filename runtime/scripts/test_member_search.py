@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from history_db import connect_db
-from member_search import search_members
+from member_search import iter_search_members, search_members
 
 
 class MemberSearchTests(unittest.TestCase):
@@ -73,6 +73,33 @@ class MemberSearchTests(unittest.TestCase):
 
     def test_excludes_hidden_unions_before_counting_and_paging(self):
         self.assertEqual(search_members(self.conn, '', {}, excluded_unions=['u'])['total'], 0)
+
+    def test_streams_page_in_sorted_batches_before_the_total_scan(self):
+        statements = []
+        self.conn.set_trace_callback(statements.append)
+        batches = iter_search_members(self.conn, '', {}, batch_size=2)
+        first = next(batches)
+        self.assertEqual([row['player_id'] for row in first['rows']], ['a', 'b'])
+        self.assertFalse(any('select count(*) from search_candidates_' in sql for sql in statements))
+        rest = list(batches)
+        self.assertEqual([row['player_id'] for row in rest[0]['rows']], ['c', 'd'])
+        self.assertEqual(rest[1], {'type': 'member-total', 'total': 4})
+        self.assertEqual(sum('from member_daily_history group by player_id' in sql for sql in statements), 1)
+        self.assertEqual(self.conn.execute("select count(*) from sqlite_temp_master where name like 'search_candidates_%'").fetchone()[0], 0)
+
+    def test_abandoned_stream_cleans_up_its_temporary_results(self):
+        batches = iter_search_members(self.conn, '', {}, batch_size=1)
+        next(batches)
+        batches.close()
+        self.assertEqual(self.conn.execute("select count(*) from sqlite_temp_master where name like 'search_candidates_%'").fetchone()[0], 0)
+
+    def test_stream_and_json_wrapper_are_equal_with_paging_filters_and_exclusions(self):
+        options = dict(limit=1, offset=1, excluded_unions=[])
+        filters = {'servers': [311099, 311100], 'conditions': [{'field': 'power', 'op': 'gt', 'value': '20'}]}
+        events = list(iter_search_members(self.conn, '', filters, **options))
+        result = search_members(self.conn, '', filters, **options)
+        self.assertEqual(result['rows'], [row for event in events if event['type'] == 'members' for row in event['rows']])
+        self.assertEqual(result['total'], events[-1]['total'])
 
 
 if __name__ == '__main__':

@@ -2391,7 +2391,7 @@ def escape_like(value: str) -> str:
     return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
 
 
-def search_latest_local_data(
+def iter_search_latest_local_data(
     query: str,
     *,
     scope: str = 'all',
@@ -2401,13 +2401,20 @@ def search_latest_local_data(
     offset: int = 0,
     excluded_unions: list | None = None,
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
-) -> dict[str, Any]:
+):
     keyword = to_text(query).strip()
     normalized_scope = to_text(scope).strip().lower() or 'all'
     if normalized_scope not in SEARCH_SCOPES:
         raise ValueError(f'不支持的搜索范围：{scope}')
     if not keyword and member_filters is None:
-        return {'alliances': [], 'members': [], 'region_ids': [], 'regions': []}
+        yield {'type': 'captured-regions', 'region_ids': [], 'regions': []}
+        return
+    if not pathlib.Path(db_path).is_file():
+        yield {'type': 'captured-regions', 'region_ids': [], 'regions': []}
+        yield {'type': 'alliances', 'rows': []}
+        if normalized_scope in {'all', 'members'}:
+            yield {'type': 'member-total', 'total': 0}
+        return
 
     max_rows = max(1, min(to_int(limit, 50) or 50, 50))
     pattern = f"%{escape_like(keyword)}%"
@@ -2418,7 +2425,11 @@ def search_latest_local_data(
           group by region_id
         )
     '''
-    with closing(connect_db(db_path)) as conn:
+    # Search must not run schema migrations or write the history database.
+    # Pin rows and the later exact total to one WAL snapshot.
+    with closing(sqlite3.connect(f'file:{pathlib.Path(db_path).as_posix()}?mode=ro', uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN')
         region_rows = conn.execute(
             '''
             select region_id, max(recorded_at) as recorded_at
@@ -2432,8 +2443,8 @@ def search_latest_local_data(
             for row in region_rows
         ]
         region_ids = [row['region_id'] for row in regions]
+        yield {'type': 'captured-regions', 'region_ids': region_ids, 'regions': regions}
         alliances: list[dict[str, Any]] = []
-        members: list[dict[str, Any]] = []
 
         if keyword and normalized_scope in {'all', 'alliances'}:
             from member_search import compare_decimal, decimal_value
@@ -2473,46 +2484,59 @@ def search_latest_local_data(
                 }
                 for row in rows
             ]
+        yield {'type': 'alliances', 'rows': alliances}
 
         if normalized_scope in {'all', 'members'}:
-            from member_search import search_members
-            member_result = search_members(conn, keyword if member_query is None else member_query, member_filters or {}, limit=max_rows,
-                                           offset=offset, excluded_unions=excluded_unions or [])
-            rows = member_result['rows']
-            members = [
-                {
-                    'region_id': int(row['region_id']),
-                    'union_id': row['union_id'],
-                    'player_id': row['player_id'],
-                    'server_id': row['server_id'],
-                    'name': row['player_name'] or '',
-                    'union_name': row['union_name'] or '',
-                    'power': row['fight_power'] or '0',
-                    'role_level': to_int(row['realm_id'], 0) or 0,
-                    'position': row['position'] or '',
-                    'rate': row['rate'] or '',
-                    'recorded_at': row['recorded_at'],
-                    'damage_buff': row['damage_buff'] or '',
-                    'damage_reduction': row['damage_reduction'] or '',
-                    'strong_heal': row['strong_heal'] or '',
-                    'weak_heal': row['weak_heal'] or '',
-                    'strong_spirit': row['strong_spirit'] or '',
-                    'weak_spirit': row['weak_spirit'] or '',
-                    'universe_level': row['universe_level'],
-                    'universe_puzzle_level': row['universe_puzzle_level'],
-                    'divine_spinal_level': row['divine_spinal_level'],
-                    'attrs_updated_at': row['attrs_updated_at'] or '',
-                }
-                for row in rows
-            ]
+            from member_search import iter_search_members
+            with closing(iter_search_members(conn, keyword if member_query is None else member_query, member_filters or {},
+                                             limit=max_rows, offset=offset, excluded_unions=excluded_unions or [])) as batches:
+                for batch in batches:
+                    if batch['type'] == 'member-total':
+                        yield batch
+                        continue
+                    members = [{
+                        'region_id': int(row['region_id']),
+                        'union_id': row['union_id'],
+                        'player_id': row['player_id'],
+                        'server_id': row['server_id'],
+                        'name': row['player_name'] or '',
+                        'union_name': row['union_name'] or '',
+                        'power': row['fight_power'] or '0',
+                        'role_level': to_int(row['realm_id'], 0) or 0,
+                        'position': row['position'] or '',
+                        'rate': row['rate'] or '',
+                        'recorded_at': row['recorded_at'],
+                        'damage_buff': row['damage_buff'] or '',
+                        'damage_reduction': row['damage_reduction'] or '',
+                        'strong_heal': row['strong_heal'] or '',
+                        'weak_heal': row['weak_heal'] or '',
+                        'strong_spirit': row['strong_spirit'] or '',
+                        'weak_spirit': row['weak_spirit'] or '',
+                        'universe_level': row['universe_level'],
+                        'universe_puzzle_level': row['universe_puzzle_level'],
+                        'divine_spinal_level': row['divine_spinal_level'],
+                        'attrs_updated_at': row['attrs_updated_at'] or '',
+                    } for row in batch['rows']]
+                    yield {'type': 'members', 'rows': members}
 
-    return {
-        'alliances': alliances,
-        'members': members,
-        'region_ids': region_ids,
-        'regions': regions,
-        'member_total': member_result['total'] if normalized_scope in {'all', 'members'} else 0,
+
+def search_latest_local_data(query: str, *, scope: str = 'all', limit: int = 50,
+                            member_filters: dict | None = None, member_query: str | None = None,
+                            offset: int = 0, excluded_unions: list | None = None,
+                            db_path: pathlib.Path | str = DEFAULT_DB_PATH) -> dict[str, Any]:
+    result = {
+        'alliances': [], 'members': [], 'region_ids': [], 'regions': [], 'member_total': 0,
     }
+    for batch in iter_search_latest_local_data(query, scope=scope, limit=limit, member_filters=member_filters,
+                                              member_query=member_query, offset=offset,
+                                              excluded_unions=excluded_unions, db_path=db_path):
+        if batch['type'] == 'captured-regions':
+            result['region_ids'], result['regions'] = batch['region_ids'], batch['regions']
+        elif batch['type'] == 'member-total':
+            result['member_total'] = batch['total']
+        else:
+            result[batch['type']].extend(batch['rows'])
+    return result
 
 
 def print_json(value: Any) -> None:
@@ -2593,6 +2617,7 @@ def parse_args() -> argparse.Namespace:
     search.add_argument('--member-query', default=None)
     search.add_argument('--offset', type=int, default=0)
     search.add_argument('--excluded-unions', default='[]')
+    search.add_argument('--stream', action='store_true')
     return parser.parse_args()
 
 
@@ -2690,8 +2715,7 @@ def main() -> int:
         ))
         return 0
     if args.cmd == 'search':
-        print_json(search_latest_local_data(
-            args.q,
+        options = dict(
             scope=args.scope,
             limit=args.limit,
             member_filters=json.loads(args.member_filters),
@@ -2699,7 +2723,12 @@ def main() -> int:
             offset=args.offset,
             excluded_unions=json.loads(args.excluded_unions),
             db_path=db_path,
-        ))
+        )
+        if args.stream:
+            for batch in iter_search_latest_local_data(args.q, **options):
+                print(json.dumps(batch, ensure_ascii=False), flush=True)
+        else:
+            print_json(search_latest_local_data(args.q, **options))
         return 0
     return 2
 

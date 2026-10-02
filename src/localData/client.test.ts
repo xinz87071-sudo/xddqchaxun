@@ -37,6 +37,7 @@ import {
   fetchOwnGuildTrends,
   fetchLocalRankings,
   fetchLocalSearch,
+  fetchLocalSearchProgressive,
   fetchOwnedCrossGuild,
   fetchOwnedCrossRegions,
   saveCrossRegionCredential,
@@ -61,6 +62,35 @@ import {
 import type { ManualRatingBackfillJob, RatingUpdateJob } from './types'
 
 describe('local data client', () => {
+  it('requests a cancellable private progressive search instead of waiting for JSON', async () => {
+    const controller = new AbortController()
+    const chunks: string[] = []
+    const mocked = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.credentials).toBe('include')
+      expect(init?.signal).toBe(controller.signal)
+      const body = new ReadableStream<Uint8Array>({ start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"type":"meta","q":"蓬莱山","scope":"members","offset":50,"limit":50}\n{"type":"member-total","total":0}\n{"type":"done"}\n'))
+        stream.close()
+      } })
+      return new Response(body, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } })
+    })
+    vi.stubGlobal('fetch', mocked)
+    await fetchLocalSearchProgressive('蓬莱山', 'members', 50, { servers: [310001] }, 50,
+      chunk => chunks.push(chunk.type), controller.signal)
+    const url = new URL(String(mocked.mock.calls[0][0]), 'http://fixture.test')
+    expect(url.searchParams.get('q')).toBe('蓬莱山')
+    expect(url.searchParams.get('stream')).toBe('1')
+    expect(url.searchParams.get('offset')).toBe('50')
+    expect(JSON.parse(url.searchParams.get('filters')!)).toEqual({ servers: [310001] })
+    expect(chunks).toEqual(['meta', 'member-total', 'done'])
+  })
+
+  it('preserves permission failures without trying to consume them as NDJSON', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ message: '会员可使用搜索功能' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } })))
+    await expect(fetchLocalSearchProgressive('道友', 'all', 50, {}, 0, () => {}, new AbortController().signal))
+      .rejects.toMatchObject({ status: 403, message: '会员可使用搜索功能' })
+  })
   it('encodes exact alliance keys as repeated parameters with a canonical cache key', async () => {
     const urls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {

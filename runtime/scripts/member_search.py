@@ -1,6 +1,7 @@
 """Parameterized personal-server and numeric filters over each player's latest record."""
 from decimal import Decimal, InvalidOperation, localcontext
 import re
+from uuid import uuid4
 from functools import lru_cache
 
 FIELDS = ('power', 'level', 'damage_buff', 'damage_reduction', 'strong_spirit',
@@ -25,7 +26,7 @@ def compare_decimal(a, b):
     return None if left is None or right is None else (left > right) - (left < right)
 
 
-def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=()):
+def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), batch_size=20):
     if not isinstance(filters, dict):
         raise ValueError('筛选条件格式错误')
     conditions = filters.get('conditions', [])
@@ -115,9 +116,37 @@ def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=
     base += ', candidates as materialized (select * from members' + identity_where + ') '
     conditions_sql = clauses[identity_count:]
     where = ' where ' + ' and '.join(f'({clause})' for clause in conditions_sql) if conditions_sql else ''
-    total = conn.execute(base + 'select count(*) from candidates' + where, params).fetchone()[0]
     column = columns[sort]
     order = f'{column} collate nocase {direction}' if sort == 'name' else f'decimal_valid({column}) desc, cast({column} as text) collate decimal_order {direction}'
-    rows = conn.execute(base + 'select * from candidates' + where + f' order by {order}, player_id asc limit ? offset ?',
-                        [*params, max(1, min(int(limit), 50)), max(0, int(offset))]).fetchall()
-    return {'rows': [dict(row) for row in rows], 'total': total}
+    # Build the filtered latest identities ONCE in this connection's TEMP DB.
+    # The old page/count pair ran the entire history CTE twice.  TEMP works on
+    # a mode=ro connection without changing the source history database.
+    table = 'search_candidates_' + uuid4().hex
+    conn.execute(f'create temp table {table} as ' + base + 'select * from candidates' + where, params)
+    cursor = None
+    try:
+        cursor = conn.execute(f'select * from {table} order by {order}, player_id asc limit ? offset ?',
+                              [max(1, min(int(limit), 50)), max(0, int(offset))])
+        # The page arrives before the total; global decimal sorting and latest
+        # identity selection happen before slicing, not separately per batch.
+        while True:
+            rows = cursor.fetchmany(max(1, min(int(batch_size), 50)))
+            if not rows:
+                break
+            yield {'type': 'members', 'rows': [dict(row) for row in rows]}
+        total = conn.execute(f'select count(*) from {table}').fetchone()[0]
+        yield {'type': 'member-total', 'total': total}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        conn.execute(f'drop table if exists {table}')
+
+
+def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=()):
+    rows, total = [], 0
+    for batch in iter_search_members(conn, query, filters, limit=limit, offset=offset, excluded_unions=excluded_unions):
+        if batch['type'] == 'members':
+            rows.extend(batch['rows'])
+        else:
+            total = batch['total']
+    return {'rows': rows, 'total': total}

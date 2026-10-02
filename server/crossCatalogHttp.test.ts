@@ -8,6 +8,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
+import { applyLocalSearchChunk, readLocalSearchProgress } from '../src/localData/searchProgress.ts'
+import type { LocalSearchResponse } from '../src/localData/types.ts'
+import { isMemberPublicId } from './memberPublicId.ts'
 
 // Every database, output and login identity below is a generated fixture.
 // The child cannot read the checkout's runtime or start external collectors.
@@ -157,6 +160,10 @@ it('serves standard groups consistently through cross cards, registration, detai
         for (let server = guild.first; server <= guild.last; server++) {
           insert.run(guild.regionId, guild.unionId, `${server}${guild.unionId.slice(-4)}`, server,
             `fixture角色${server}`, guild.name, observedAt, observedAt)
+          db.prepare(`insert into member_daily_history
+            (player_id,recorded_day,recorded_at,region_id,union_id,server_id,player_name,union_name,fight_power)
+            values (?,?,?,?,?,?,?,?,?)`).run(`${server}${guild.unionId.slice(-4)}`, observedAt.slice(0, 10), observedAt,
+              guild.regionId, guild.unionId, server, `fixture角色${server}`, guild.name, '1000000')
         }
       }
       const insertExisting = db.prepare(`insert into member_union_status
@@ -268,6 +275,26 @@ it('serves standard groups consistently through cross cards, registration, detai
       .toBe(groupA.label)
     const regionSearch = await json<{ regions: Array<{ id: number; displayName: string }> }>(`/local-data/search?q=${encodeURIComponent(groupA.label)}&scope=regions`)
     expect(regionSearch.regions).toContainEqual(expect.objectContaining({ id: groupA.id, displayName: groupA.label }))
+    const streamPath = `/local-data/search?q=${encodeURIComponent('fixture角色')}&scope=all&limit=2&stream=1`
+    const progressiveResponse = await running.request(streamPath)
+    expect(progressiveResponse.headers.get('content-type')).toContain('application/x-ndjson')
+    expect(progressiveResponse.headers.get('x-accel-buffering')).toBe('no')
+    let combined: LocalSearchResponse | null = null
+    const types: string[] = []
+    await readLocalSearchProgress(progressiveResponse.body!, chunk => {
+      types.push(chunk.type)
+      combined = applyLocalSearchChunk(combined, chunk)
+    })
+    const jsonSearch = await json<LocalSearchResponse>(streamPath.replace('&stream=1', ''))
+    expect(combined).toEqual(jsonSearch)
+    expect(combined!.members).toHaveLength(2)
+    expect(combined!.members.every(member => isMemberPublicId(member.playerId))).toBe(true)
+    expect(combined!.members.every(member => member.regionName === groupA.label || member.regionName === groupB.label)).toBe(true)
+    expect(types.indexOf('members')).toBeLessThan(types.indexOf('member-total'))
+    expect(types.at(-1)).toBe('done')
+    const invalidStream = await running.request('/local-data/search?stream=1&filters=invalid')
+    expect(invalidStream.status).toBe(400)
+    expect(invalidStream.headers.get('content-type')).toContain('application/json')
     for (const scope of ['self', 'current', 'next']) {
       const response = await running.request(`/local-data/cross/900/union/${guilds[0].unionId}/export?scope=${scope}`)
       if (response.status !== 200) throw new Error(`${scope} export: ${response.status} ${await response.text()}`)
