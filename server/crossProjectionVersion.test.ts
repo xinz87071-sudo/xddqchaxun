@@ -11,7 +11,7 @@ afterEach(async () => {
 })
 
 describe('cross projection input versions', () => {
-  it.each(['regions', 'mountains', 'reference', 'discoveries', 'state'])(
+  it.each(['algorithm', 'regions', 'mountains', 'reference', 'discoveries', 'state'])(
     'invalidates physical topology when %s changes', (part) => {
       const before = crossProjectionVersion({ [part]: 'old', db: '1' })
       const after = crossProjectionVersion({ [part]: 'new', db: '1' })
@@ -53,5 +53,19 @@ describe('cross projection input versions', () => {
     const paths = Object.fromEntries(['db', 'regions', 'mountains', 'reference', 'full', 'discoveries', 'state']
       .map((name) => [name, name])) as unknown as CrossProjectionPaths
     await expect(readCrossProjectionVersion(paths)).rejects.toThrow('fixture denied')
+  })
+
+  it('ignores derived DB changes and identical input rewrites', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cross-projection-version-'))
+    roots.push(root)
+    const paths = Object.fromEntries(['db', 'regions', 'mountains', 'reference', 'full', 'discoveries', 'state', 'projectionDb']
+      .map((name) => [name, path.join(root, name)])) as unknown as CrossProjectionPaths
+    await fs.writeFile(paths.regions, '[]')
+    const before = await readCrossProjectionVersion(paths)
+    await fs.writeFile(paths.regions + '.tmp', '[]')
+    await fs.rename(paths.regions + '.tmp', paths.regions)
+    await fs.writeFile(paths.projectionDb!, 'derived write is not an input')
+    expect(await readCrossProjectionVersion(paths)).toEqual(before)
+    expect(before.parts.algorithm).toMatch(/^[0-9a-f]{64}$/)
   })
 })

@@ -20,13 +20,16 @@ import { createCurrentRegionGuildResolver, currentRegionRows } from './regionMer
 import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
 import { readCrossProjectionVersion, type CrossProjectionPaths, type CrossProjectionVersion } from './crossProjectionVersion.ts'
 
-export interface CrossProjectionSnapshot {
-  catalog: CurrentRegionCatalog
-  snapshots: LocalCrossSnapshot[]
-  members: RegionMemberEvidenceRow[]
+export interface CrossProjectionDisplaySnapshot {
   rows: OwnedCrossRegion[]
   mountains: MountainCatalog
   builtAt: string
+}
+
+export interface CrossProjectionSnapshot extends CrossProjectionDisplaySnapshot {
+  catalog: CurrentRegionCatalog
+  snapshots: LocalCrossSnapshot[]
+  members: RegionMemberEvidenceRow[]
 }
 
 export interface CrossProjectionBuild {

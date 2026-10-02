@@ -55,7 +55,7 @@ function fixture() {
   const saveState = vi.fn<typeof saveRegionMergeStateAtomic>(async () => true)
   const cache = new CrossProjectionCache(paths, {
     build, version: async () => current, now: () => now, saveState,
-    pollMs: 5000, maxAgeMs: 10000, retryMs: 5000,
+    pollMs: 5000, maxAgeMs: 10000, retryMs: 5000, settleMs: 0,
   })
   caches.push(cache)
   return {

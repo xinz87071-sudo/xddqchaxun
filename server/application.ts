@@ -66,6 +66,7 @@ import {
 } from './localRankings.ts'
 import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
+import { isCollectionLockHeld } from './collectionActivity.ts'
 import {
   buildCurrentRegistrationRegions,
   createCurrentRegionGuildResolver,
@@ -335,6 +336,10 @@ function getCrossProjectionCache() {
     db: LOCAL_HISTORY_DB, regions: LOCAL_REGIONS_FILE, mountains: LOCAL_MOUNTAIN_CATALOG_FILE,
     reference: LOCAL_REFERENCE_INDEX_FILE, full: LOCAL_FULL_UNION_FILE,
     discoveries: LOCAL_REGISTRATION_DISCOVERIES_FILE, state: LOCAL_REGION_MERGE_STATE_FILE,
+    projectionDb: path.join(RUNTIME_ROOT, 'cache', 'cross_projection.sqlite3'),
+  }, {
+    isCollecting: async () => Boolean(activeFullUnionUpdateJobId || activeFullMemberUpdateJobId
+      || activeRatingUpdateJobId) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
   })
 }
 
@@ -879,7 +884,7 @@ async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
 }
 
 async function loadOwnedCrossRegions() {
-  const projection = await getCrossProjectionCache().read()
+  const projection = await getCrossProjectionCache().readDisplay()
   const excludedUnionIds = siteAuth.excludedAllianceIds()
   const rows = mergeOwnedCrossAllianceTags(projection.snapshot.rows, siteAuth.allianceTagMap())
     .flatMap((region) => {
@@ -891,6 +896,7 @@ async function loadOwnedCrossRegions() {
     projection: {
       builtAt: projection.snapshot.builtAt,
       refreshing: projection.refreshing, refreshFailed: projection.refreshFailed,
+      persisted: projection.persisted,
     },
   }
 }

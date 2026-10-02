@@ -36,6 +36,8 @@ describe('standalone production runtime', () => {
     expect(packageJson.scripts['build:server']).toContain('--platform=node')
     expect(packageJson.scripts['build:server']).toContain('esbuild server/crossProjectionWorker.ts')
     expect(packageJson.scripts['build:server']).toContain('--outfile=dist-server/crossProjectionWorker.mjs')
+    expect(packageJson.scripts['build:server']).toContain('esbuild server/crossProjectionStoreWorker.ts')
+    expect(packageJson.scripts['build:server']).toContain('--outfile=dist-server/crossProjectionStoreWorker.mjs')
     expect(projectionRunner).toContain("new URL('./crossProjectionWorker.mjs', import.meta.url)")
     expect(projectionRunner).toContain('new Worker(url,')
     expect(packageJson.scripts['start:server']).toBe('node dist-server/index.mjs')

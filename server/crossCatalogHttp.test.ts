@@ -26,7 +26,7 @@ interface Card {
 }
 interface CrossResponse {
   rows: Card[]
-  projection: { builtAt: string; refreshing: boolean; refreshFailed: boolean }
+  projection: { builtAt: string; refreshing: boolean; refreshFailed: boolean; persisted: boolean }
 }
 interface Detail {
   guild: { region_id: number; region_name: string }
@@ -173,6 +173,9 @@ it('serves standard groups consistently through cross cards, registration, detai
     await build({ entryPoints: [path.join(root, 'server', 'crossProjectionWorker.ts')], bundle: true,
       platform: 'node', format: 'esm', target: 'node22',
       outfile: path.join(directory, 'crossProjectionWorker.mjs'), logLevel: 'silent' })
+    await build({ entryPoints: [path.join(root, 'server', 'crossProjectionStoreWorker.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22',
+      outfile: path.join(directory, 'crossProjectionStoreWorker.mjs'), logLevel: 'silent' })
     await writeFile(path.join(directory, 'bootstrap.mjs'), `
       import { createServer } from 'node:http';
       import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(compiled).href)};
@@ -193,8 +196,8 @@ it('serves standard groups consistently through cross cards, registration, detai
     const initial = await json<CrossResponse>('/local-data/cross/regions?all=1')
     const cards = initial.rows
     expect(Number.isFinite(Date.parse(initial.projection.builtAt))).toBe(true)
-    expect(initial.projection).toMatchObject({ refreshing: false, refreshFailed: false })
-    expect(Object.keys(initial.projection).sort()).toEqual(['builtAt', 'refreshFailed', 'refreshing'])
+    expect(initial.projection).toMatchObject({ refreshing: false, refreshFailed: false, persisted: true })
+    expect(Object.keys(initial.projection).sort()).toEqual(['builtAt', 'persisted', 'refreshFailed', 'refreshing'])
     const hot = await json<CrossResponse>('/local-data/cross/regions?all=1')
     expect(hot.rows).toEqual(cards)
     expect(hot.projection.builtAt).toBe(initial.projection.builtAt)
@@ -317,7 +320,9 @@ it('serves standard groups consistently through cross cards, registration, detai
     child = undefined
     running = await start(directory, password)
     child = running.child
-    const restartedCards = (await json<{ rows: Card[] }>('/local-data/cross/regions?all=1')).rows
+    const restarted = await json<CrossResponse>('/local-data/cross/regions?all=1')
+    expect(restarted.projection).toMatchObject({ builtAt: initial.projection.builtAt, persisted: true, refreshFailed: false })
+    const restartedCards = restarted.rows
     expect(restartedCards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
       .toEqual(cards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
   } finally {
