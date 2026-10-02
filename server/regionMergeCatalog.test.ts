@@ -83,6 +83,18 @@ afterEach(async () => {
 })
 
 describe('region merge catalog persistence', () => {
+  it('does not replace corrected state or leave a temporary file when the pre-rename guard fails', async () => {
+    const root = await temporaryRoot()
+    const file = path.join(root, 'state.json')
+    const previous = stateWithTier(8)
+    await saveRegionMergeStateAtomic(file, previous)
+    const before = await fs.readFile(file, 'utf8')
+    const stat = await fs.stat(file, { bigint: true })
+    expect(await saveRegionMergeStateAtomic(file, stateWithTier(4), async () => false)).toBe(false)
+    expect(await fs.readFile(file, 'utf8')).toBe(before)
+    expect((await fs.stat(file, { bigint: true })).mtimeNs).toBe(stat.mtimeNs)
+    expect(await fs.readdir(root)).toEqual(['state.json'])
+  })
   it('does not rewrite equivalent nested evidence or invalidate its versioned cache', async () => {
     const root = await temporaryRoot()
     const input = {

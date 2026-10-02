@@ -266,6 +266,7 @@ export interface OwnedCrossRegionsQuery {
 }
 
 export interface OwnedCrossRegionsResponse {
+  projection?: { builtAt: string; refreshing: boolean; refreshFailed: boolean }
   rows: OwnedCrossRegion[]
   total: number
   offset: number
@@ -302,7 +303,8 @@ export async function fetchOwnedCrossRegions(
   const pending = fetchJson<OwnedCrossRegionsResponse>(url)
     .then((data) => {
       ownedCrossRegionsCache.set(url, {
-        expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS,
+        expiresAt: Date.now() + (data.projection?.refreshing || data.projection?.refreshFailed
+          ? 1500 : LOCAL_DATA_CACHE_TTL_MS),
         data,
       })
       return data

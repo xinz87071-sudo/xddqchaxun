@@ -3,7 +3,7 @@ import { Link, useSearchParams } from '../router'
 import { MountainRangeFilter } from '../components/MountainRangeFilter'
 import type { MountainRangeValue } from '../components/mountainRange'
 import { PowerText } from '../components/PowerText'
-import { fetchOwnedCrossRegions } from '../localData/client'
+import { fetchOwnedCrossRegions, type OwnedCrossRegionsResponse } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import { formatNumber } from '../utils/format'
 import {
@@ -81,6 +81,8 @@ export function CrossServersPage() {
   const [error, setError] = useState<string | null>(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  const [projection, setProjection] = useState<OwnedCrossRegionsResponse['projection']>()
+  const receivedData = useRef(false)
   const deferredRange = useDeferredValue(range)
 
   useEffect(() => {
@@ -114,14 +116,16 @@ export function CrossServersPage() {
   useEffect(() => {
     const controller = new AbortController()
     let active = true
-    setLoading(true)
+    setLoading(!receivedData.current)
     setError(null)
     void fetchOwnedCrossRegions({
       all: true,
     }, { signal: controller.signal })
       .then((data) => {
         if (!active) return
+        receivedData.current = true
         setRows(data.rows)
+        setProjection(data.projection)
         setMountains(data.mountains)
         setRange((current) => reconcileMountainRange(
           current,
@@ -133,6 +137,8 @@ export function CrossServersPage() {
       .catch((reason: unknown) => {
         if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
         setError(reason instanceof Error ? reason.message : '加载跨区分布失败')
+        receivedData.current = false
+        setProjection(undefined)
         setRows([])
       })
       .finally(() => {
@@ -143,6 +149,14 @@ export function CrossServersPage() {
       controller.abort()
     }
   }, [reloadKey])
+
+  useEffect(() => {
+    if (!projection?.refreshing && !projection?.refreshFailed) return
+    // Bounded request frequency stays below the existing full-catalog rate
+    // limit. Keep the current cards visible while a worker publishes updates.
+    const timer = window.setTimeout(() => setReloadKey((key) => key + 1), 15_000)
+    return () => window.clearTimeout(timer)
+  }, [projection])
 
   const allianceTagOptions = useMemo(() => buildAllianceTagFilterOptions(rows), [rows])
 
@@ -252,6 +266,12 @@ export function CrossServersPage() {
         />
       </div>
 
+      {(projection?.refreshing || projection?.refreshFailed) && (
+        <p className="distribution-update-note" role="status">
+          {projection.refreshFailed ? '后台更新暂未成功，稍后自动重试。' : '跨服数据正在后台更新。'}
+          当前展示最近完整快照（{new Date(projection.builtAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}）。
+        </p>
+      )}
       {error && (
         <div className="distribution-error" role="alert">
           <span>{error}</span>

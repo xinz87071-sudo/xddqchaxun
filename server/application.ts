@@ -65,11 +65,7 @@ import {
   queryLocalRankings,
 } from './localRankings.ts'
 import { TtlCache } from './ttlCache.ts'
-import {
-  refreshCurrentRegionCatalog,
-  queryCurrentRegionMemberEvidence,
-  regionMemberEvidenceVersion,
-} from './regionMergeCatalog.ts'
+import { CrossProjectionCache } from './crossProjectionCache.ts'
 import {
   buildCurrentRegistrationRegions,
   createCurrentRegionGuildResolver,
@@ -157,9 +153,7 @@ import {
 import type { ExportScope } from '../src/localData/exportScope.ts'
 import {
   buildMountainCatalog,
-  buildOwnedCrossRegions,
   mergeOwnedCrossAllianceTags,
-  reprojectFallbackOwnedCrossRegions,
   selectMountainReference,
 } from '../src/localData/ownedCrossRegions.ts'
 import { sortByCrossRegionId } from '../src/localData/sort.ts'
@@ -169,17 +163,10 @@ import {
   REALM_FILTER_ALL,
 } from '../src/utils/realm.ts'
 import {
-  buildFullUnionSnapshots,
   buildFullUnionRoutingRegions,
-  mergeFullUnionMemberEvidenceResults,
-  mergeRegistrationDiscoveryResults,
-  mergeFullUnionPoolHistory,
-  mergeFullUnionResolvedNames,
-  mergeFullUnionRegions,
   resolveFullUnionGuild,
   type ResolvedFullUnionGuild,
 } from '../src/localData/fullUnionPool.ts'
-import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
 import {
   buildFailedManualRatingBackfillJob,
   buildManualRatingCoverage,
@@ -211,7 +198,6 @@ import {
 } from './jiuyouSchedule.ts'
 import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
-  FullUnionPoolArtifact,
   CurrentRegionCatalog,
   CurrentRegionDefinition,
   ReferenceUnionIndex,
@@ -342,8 +328,15 @@ const registrationDiscoveryRate = new Map<string, number[]>()
 let privateWorkbookSyncQueue = Promise.resolve()
 const jsonFileCache = new Map<string, { version: string; value: unknown }>()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
-const currentRegionCatalogCache = new TtlCache<CurrentRegionCatalog>(60_000)
-const currentRegionMemberEvidenceCache = new TtlCache<ReturnType<typeof queryCurrentRegionMemberEvidence>>(60_000)
+let crossProjectionCache: CrossProjectionCache | null = null
+
+function getCrossProjectionCache() {
+  return crossProjectionCache ??= new CrossProjectionCache({
+    db: LOCAL_HISTORY_DB, regions: LOCAL_REGIONS_FILE, mountains: LOCAL_MOUNTAIN_CATALOG_FILE,
+    reference: LOCAL_REFERENCE_INDEX_FILE, full: LOCAL_FULL_UNION_FILE,
+    discoveries: LOCAL_REGISTRATION_DISCOVERIES_FILE, state: LOCAL_REGION_MERGE_STATE_FILE,
+  })
+}
 
 function isDailyCollectionServiceActive(): boolean {
   if (process.platform === 'win32') return false
@@ -882,69 +875,24 @@ async function loadLocalSearch(
 }
 
 async function loadCrossSnapshots(): Promise<LocalCrossSnapshot[]> {
-  const [index, artifact, maintainedRegions, discovered, memberEvidence] = await Promise.all([
-    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
-    readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {}),
-    loadMaintainedRegions(),
-    readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
-    loadCurrentRegionMemberEvidence(),
-  ])
-  const withHistory = mergeFullUnionPoolHistory(artifact, queryLatestAlliancePowerRows(LOCAL_HISTORY_DB))
-  const withDiscovery = mergeRegistrationDiscoveryResults(withHistory, discovered.unions || [])
-  const withResolvedNames = mergeFullUnionResolvedNames(withDiscovery, discovered.unions || [])
-  return buildFullUnionSnapshots(
-    index,
-    mergeFullUnionMemberEvidenceResults(withResolvedNames, memberEvidence),
-    maintainedRegions,
-  )
+  return (await getCrossProjectionCache().read()).snapshot.snapshots
 }
 
 async function loadOwnedCrossRegions() {
-  const [snapshots, catalog, mountainReference, memberEvidence] = await Promise.all([
-    loadCrossSnapshots(),
-    loadCurrentRegionCatalog(),
-    loadMountainReference(),
-    loadCurrentRegionMemberEvidence(),
-  ])
-  const regions = buildOwnedCrossRegions(
-    catalog.regions,
-    snapshots.map((snapshot) => ({
-      regionId: snapshot.regionId ?? 0,
-      region: snapshot.region,
-      output: snapshot.output,
-    })),
-    mountainReference,
-  )
-  const coveredSourceRegionIds = new Set(catalog.regions.flatMap((region) => region.sourceRegionIds))
-  const renderedUnionIds = new Set(regions.flatMap((region) => region.alliances.map((alliance) => alliance.unionId)))
-  const fallbackTargets = snapshots
-    .flatMap((snapshot) => (snapshot.output.topUnions || []).flatMap((union) => {
-      const sourceRegionId = snapshot.regionId ?? 0
-      const unionId = String(union.unionId ?? '').trim()
-      if (sourceRegionId <= 0 || !unionId) return []
-      // A current source (including an ambiguous overlapping source) must
-      // not become a second snapshot-only topology. Missing-source history
-      // remains eligible, but fallback cannot duplicate a rendered identity.
-      if (coveredSourceRegionIds.has(sourceRegionId) || renderedUnionIds.has(unionId)) return []
-      if (currentRegionForGuild(catalog, sourceRegionId, unionId)) return []
-      const serverId = Number(union.serverId)
-      return [{
-        sourceRegionId,
-        unionId,
-        serverId: Number.isSafeInteger(serverId) ? serverId : null,
-      }]
-    }))
-  const projectedRegions = reprojectFallbackOwnedCrossRegions(regions, buildCrossFallbackPlacements({
-    targets: fallbackTargets,
-    members: memberEvidence,
-    mountainReference,
-  }))
+  const projection = await getCrossProjectionCache().read()
   const excludedUnionIds = siteAuth.excludedAllianceIds()
-  return mergeOwnedCrossAllianceTags(projectedRegions, siteAuth.allianceTagMap())
+  const rows = mergeOwnedCrossAllianceTags(projection.snapshot.rows, siteAuth.allianceTagMap())
     .flatMap((region) => {
       const alliances = region.alliances.filter((alliance) => !excludedUnionIds.has(alliance.unionId))
       return alliances.length ? [{ ...region, alliances }] : []
     })
+  return {
+    rows, mountains: projection.snapshot.mountains,
+    projection: {
+      builtAt: projection.snapshot.builtAt,
+      refreshing: projection.refreshing, refreshFailed: projection.refreshFailed,
+    },
+  }
 }
 
 async function resolveOwnedCrossGuildIdentity(
@@ -1293,18 +1241,6 @@ async function loadMaintainedRegions(): Promise<RegionRow[]> {
   return readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
 }
 
-/** Current user-facing grouping; maintained-only source windows never enter it. */
-async function loadDisplayRegions(): Promise<RegionRow[]> {
-  const [stored, reference] = await Promise.all([
-    loadMaintainedRegions(),
-    readJson<ReferenceUnionIndex>(LOCAL_REFERENCE_INDEX_FILE, {}),
-  ])
-  // mergeFullUnionRegions owns the display contract: reference rows are
-  // authoritative when available, while the maintained catalog remains a
-  // last-resort display fallback if the reference artifact is absent.
-  return mergeFullUnionRegions(reference, stored)
-}
-
 /** Routing catalog for source aliases and server-range identity resolution. */
 async function loadRoutingRegions(): Promise<RegionRow[]> {
   const [stored, reference] = await Promise.all([
@@ -1316,35 +1252,11 @@ async function loadRoutingRegions(): Promise<RegionRow[]> {
 
 /** Current user-facing grouping; source IDs remain authoritative for stored data. */
 async function loadCurrentRegionCatalog(): Promise<CurrentRegionCatalog> {
-  const version = [
-    regionMemberEvidenceVersion(LOCAL_HISTORY_DB),
-    await fileVersion(LOCAL_REGIONS_FILE),
-    await fileVersion(LOCAL_MOUNTAIN_CATALOG_FILE),
-    await fileVersion(LOCAL_REFERENCE_INDEX_FILE),
-    await fileVersion(LOCAL_REGION_MERGE_STATE_FILE),
-  ].join('|')
-  return currentRegionCatalogCache.getOrLoad('current-regions', version, async () => {
-    const [sourceRegions, mountainReference, members] = await Promise.all([
-      loadDisplayRegions(),
-      loadMountainReference(),
-      loadCurrentRegionMemberEvidence(),
-    ])
-    return refreshCurrentRegionCatalog({
-      sourceRegions,
-      dbPath: LOCAL_HISTORY_DB,
-      statePath: LOCAL_REGION_MERGE_STATE_FILE,
-      observedAt: new Date().toISOString(),
-      mountainReference,
-      members,
-    })
-  })
+  return (await getCrossProjectionCache().read()).snapshot.catalog
 }
 
 async function loadCurrentRegionMemberEvidence() {
-  const version = regionMemberEvidenceVersion(LOCAL_HISTORY_DB)
-  return currentRegionMemberEvidenceCache.getOrLoad('current-region-members', version, async () => (
-    queryCurrentRegionMemberEvidence(LOCAL_HISTORY_DB)
-  ))
+  return (await getCrossProjectionCache().read()).snapshot.members
 }
 
 async function loadPlayerServerCatalog() {
@@ -1364,11 +1276,7 @@ async function loadMountainReference() {
 }
 
 async function loadMountainCatalog() {
-  const [catalog, reference] = await Promise.all([
-    loadCurrentRegionCatalog(),
-    loadMountainReference(),
-  ])
-  return buildMountainCatalog(currentRegionRows(catalog), reference)
+  return (await getCrossProjectionCache().read()).snapshot.mountains
 }
 
 async function loadManualRatingProjectionContext() {
@@ -4380,8 +4288,7 @@ function localDataMiddleware(): HttpMiddleware {
             const sidMaxRaw = cleanNumber(url.searchParams.get('sid_max'))
             const offset = Math.max(0, Math.floor(cleanNumber(url.searchParams.get('offset')) ?? 0))
             const limit = Math.min(100, Math.max(1, Math.floor(cleanNumber(url.searchParams.get('limit')) ?? 24)))
-            const allRows = await loadOwnedCrossRegions()
-            const mountains = await loadMountainCatalog()
+            const { rows: allRows, mountains, projection } = await loadOwnedCrossRegions()
             const filteredRows = allRows.filter((row) => {
               if (sidMinRaw != null && (row.maxSid == null || row.maxSid < sidMinRaw)) return false
               if (sidMaxRaw != null && (row.minSid == null || row.minSid > sidMaxRaw)) return false
@@ -4404,6 +4311,7 @@ function localDataMiddleware(): HttpMiddleware {
               offset: returnAll ? 0 : offset,
               limit: returnAll ? filteredRows.length : limit,
               mountains,
+              projection,
             })
           }
 
@@ -6628,6 +6536,7 @@ export interface WendingtaiApplication {
  * server. Persistent runtime paths stay outside the release bundle.
  */
 export function createWendingtaiApplication(): WendingtaiApplication {
+  getCrossProjectionCache().start()
   const registrationCatalogTimer = registrationCatalogAutoRefreshEnabled()
     ? setInterval(() => {
       void ensureRegistrationCatalogFresh().catch((error) => {
@@ -6645,6 +6554,8 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     ), sendJson),
     close() {
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
+      crossProjectionCache?.close()
+      crossProjectionCache = null
     },
   }
 }

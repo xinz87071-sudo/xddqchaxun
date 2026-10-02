@@ -523,9 +523,10 @@ export function queryLocalRankings(
 }
 
 /** Return one latest persisted alliance-power row per alliance for display fallback. */
-export function queryLatestAlliancePowerRows(dbPath: string): FullUnionPoolResult[] {
+export function queryLatestAlliancePowerRows(dbPath: string, snapshotDb?: DatabaseSync): FullUnionPoolResult[] {
   if (!fs.existsSync(dbPath)) return []
-  const db = getReadDatabase(dbPath)
+  const db = snapshotDb ?? getReadDatabase(dbPath)
+  if (snapshotDb && !db.prepare("select 1 from sqlite_master where type='table' and name='union_power_history'").get()) return []
   try {
     const rows = db.prepare(`
       with latest as (
@@ -561,7 +562,8 @@ export function queryLatestAlliancePowerRows(dbPath: string): FullUnionPoolResul
         stale: true,
       }]
     })
-  } catch {
+  } catch (error) {
+    if (snapshotDb) throw error
     return []
   }
 }

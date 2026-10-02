@@ -73,11 +73,11 @@ function tableExists(db: DatabaseSync, table: string): boolean {
   ).get(table))
 }
 
-export function queryCurrentRegionMemberEvidence(dbPath: string): RegionMemberEvidenceRow[] {
+export function queryCurrentRegionMemberEvidence(dbPath: string, snapshotDb?: DatabaseSync): RegionMemberEvidenceRow[] {
   if (!fsSync.existsSync(dbPath)) return []
   let db: DatabaseSync | null = null
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true })
+    db = snapshotDb ?? new DatabaseSync(dbPath, { readOnly: true })
     if (!tableExists(db, 'member_union_status')) return []
     const rows = db.prepare(
       [
@@ -99,10 +99,11 @@ export function queryCurrentRegionMemberEvidence(dbPath: string): RegionMemberEv
         lastSeenAt: text(row.last_seen_at),
       }]
     })
-  } catch {
+  } catch (error) {
+    if (snapshotDb) throw error
     return []
   } finally {
-    db?.close()
+    if (!snapshotDb) db?.close()
   }
 }
 
@@ -349,14 +350,17 @@ export async function readRegionMergeState(file: string): Promise<RegionMergeSta
 export async function saveRegionMergeStateAtomic(
   file: string,
   state: RegionMergeState,
-): Promise<void> {
+  isCurrent?: () => Promise<boolean>,
+): Promise<boolean> {
   const normalized = normalizeState(state)
   if (!normalized.valid) throw new Error('Invalid region merge state')
   await fs.mkdir(path.dirname(file), { recursive: true })
   const temporary = file + '.' + process.pid + '.' + randomUUID() + '.tmp'
   try {
     await fs.writeFile(temporary, JSON.stringify(normalized.state, null, 2) + '\n', 'utf8')
+    if (isCurrent && !await isCurrent()) return false
     await fs.rename(temporary, file)
+    return true
   } finally {
     await fs.rm(temporary, { force: true }).catch(() => undefined)
   }
@@ -378,9 +382,10 @@ function stableRegions(state: RegionMergeState) {
   )
 }
 
-async function refreshUnlocked(
+/** Compute the unchanged business rules without writing persisted state. */
+export async function planCurrentRegionCatalog(
   input: RefreshCurrentRegionCatalogInput,
-): Promise<CurrentRegionCatalog> {
+): Promise<{ catalog: CurrentRegionCatalog; stateUpdate: RegionMergeState | null }> {
   const previous = await readRegionMergeStateResult(input.statePath)
   const inferred = inferCurrentRegionCatalog({
     sourceRegions: input.sourceRegions,
@@ -396,18 +401,24 @@ async function refreshUnlocked(
   const normalizedNext = normalizeState(inferred.nextState)
   const evidenceChanged = !normalizedNext.valid
     || stableRegions(previous.state) !== stableRegions(normalizedNext.state)
-  let state = previous.state
-  if (previous.rewriteLegacy || (previous.valid && evidenceChanged)) {
-    await saveRegionMergeStateAtomic(input.statePath, inferred.nextState)
-    state = inferred.nextState
-  }
+  const stateUpdate = previous.rewriteLegacy || (previous.valid && evidenceChanged)
+    ? inferred.nextState : null
   return {
-    regions: inferred.regions,
-    currentBySourceId: inferred.currentBySourceId,
-    ...(inferred.currentByUnionId ? { currentByUnionId: inferred.currentByUnionId } : {}),
-    state,
-    diagnostics: inferred.diagnostics,
+    stateUpdate,
+    catalog: {
+      regions: inferred.regions,
+      currentBySourceId: inferred.currentBySourceId,
+      ...(inferred.currentByUnionId ? { currentByUnionId: inferred.currentByUnionId } : {}),
+      state: stateUpdate ?? previous.state,
+      diagnostics: inferred.diagnostics,
+    },
   }
+}
+
+async function refreshUnlocked(input: RefreshCurrentRegionCatalogInput): Promise<CurrentRegionCatalog> {
+  const plan = await planCurrentRegionCatalog(input)
+  if (plan.stateUpdate) await saveRegionMergeStateAtomic(input.statePath, plan.stateUpdate)
+  return plan.catalog
 }
 
 export function refreshCurrentRegionCatalog(

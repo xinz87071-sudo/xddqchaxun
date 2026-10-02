@@ -22,7 +22,11 @@ const guilds = [
 ]
 interface Card {
   id: number; label: string; size: number; bandLabel: string
-  alliances: Array<{ unionId: string; sourceRegionId: number }>
+  alliances: Array<{ unionId: string; sourceRegionId: number; allianceTag: { name: string; color: string } | null }>
+}
+interface CrossResponse {
+  rows: Card[]
+  projection: { builtAt: string; refreshing: boolean; refreshFailed: boolean }
 }
 interface Detail {
   guild: { region_id: number; region_name: string }
@@ -91,7 +95,7 @@ async function start(directory: string, password: string) {
   const request = (route: string) => fetch(`${base}${route}`, {
     headers: { Cookie: cookie }, signal: AbortSignal.timeout(20000),
   })
-  return { child, request }
+  return { child, request, base }
 }
 
 it('serves standard groups consistently through cross cards, registration, details, search, exports and restart', async () => {
@@ -166,6 +170,9 @@ it('serves standard groups consistently through cross cards, registration, detai
     const compiled = path.join(directory, 'application.mjs')
     await build({ entryPoints: [path.join(root, 'server', 'application.ts')], bundle: true,
       platform: 'node', format: 'esm', target: 'node22', outfile: compiled, logLevel: 'silent' })
+    await build({ entryPoints: [path.join(root, 'server', 'crossProjectionWorker.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22',
+      outfile: path.join(directory, 'crossProjectionWorker.mjs'), logLevel: 'silent' })
     await writeFile(path.join(directory, 'bootstrap.mjs'), `
       import { createServer } from 'node:http';
       import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(compiled).href)};
@@ -183,7 +190,45 @@ it('serves standard groups consistently through cross cards, registration, detai
       expect(response.status, `${route}: ${JSON.stringify(result)}`).toBe(200)
       return result as T
     }
-    const cards = (await json<{ rows: Card[] }>('/local-data/cross/regions?all=1')).rows
+    const initial = await json<CrossResponse>('/local-data/cross/regions?all=1')
+    const cards = initial.rows
+    expect(Number.isFinite(Date.parse(initial.projection.builtAt))).toBe(true)
+    expect(initial.projection).toMatchObject({ refreshing: false, refreshFailed: false })
+    expect(Object.keys(initial.projection).sort()).toEqual(['builtAt', 'refreshFailed', 'refreshing'])
+    const hot = await json<CrossResponse>('/local-data/cross/regions?all=1')
+    expect(hot.rows).toEqual(cards)
+    expect(hot.projection.builtAt).toBe(initial.projection.builtAt)
+    const anonymous = await fetch(`${running.base}/local-data/cross/regions?all=1`)
+    expect(anonymous.status).toBe(401)
+    await anonymous.arrayBuffer()
+    // A cached base projection must not freeze mutable admin policy. All
+    // SQL below changes only the isolated fixture auth database.
+    const policy = new DatabaseSync(path.join(directory, 'auth.sqlite3'))
+    try {
+      policy.prepare(`insert into site_alliance_tags
+        (region_id,union_id,alliance_name,tag_name,tag_color,updated_at)
+        values (900,?,?,?,'#abcdef',?)`).run(guilds[0].unionId, guilds[0].name, 'fixture标签', observedAt)
+      const tagged = await json<CrossResponse>('/local-data/cross/regions?all=1')
+      expect(tagged.projection.builtAt).toBe(initial.projection.builtAt)
+      expect(tagged.rows.flatMap((card) => card.alliances).find((guild) => guild.unionId === guilds[0].unionId)?.allianceTag)
+        .toEqual({ name: 'fixture标签', color: '#abcdef' })
+      policy.prepare(`insert into site_managed_alliances
+        (union_id,region_id,alliance_name,status,created_at,updated_at)
+        values (?,900,?,'excluded',?,?)`).run(guilds[0].unionId, guilds[0].name, observedAt, observedAt)
+      const excluded = await json<CrossResponse>('/local-data/cross/regions?all=1')
+      expect(excluded.projection.builtAt).toBe(initial.projection.builtAt)
+      expect(excluded.rows.flatMap((card) => card.alliances).some((guild) => guild.unionId === guilds[0].unionId)).toBe(false)
+      policy.prepare('delete from site_alliance_tags').run()
+      policy.prepare('delete from site_managed_alliances').run()
+      expect((await json<CrossResponse>('/local-data/cross/regions?all=1')).rows).toEqual(cards)
+      policy.prepare("update site_users set base_role='user' where username='fixtureadmin'").run()
+      const blocked = await running.request('/local-data/cross/regions?all=1')
+      expect(blocked.status).toBe(403)
+      await blocked.arrayBuffer()
+    } finally {
+      policy.prepare("update site_users set base_role='admin' where username='fixtureadmin'").run()
+      policy.close()
+    }
     const ordinaryCards = cards.filter((card) => card.alliances.some((guild) => guild.unionId === existingGuild.unionId))
     expect(ordinaryCards).toHaveLength(1)
     expect(ordinaryCards[0]).toMatchObject({ id: existing.id, size: 32, bandLabel: '32合区', label: existing.name })

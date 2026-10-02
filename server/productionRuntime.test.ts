@@ -17,6 +17,8 @@ const dailyCollectionService = fs.readFileSync(
 const releasePlan = fs.readFileSync(path.join(sourceRoot, 'deploy/scripts/releasePlan.mjs'), 'utf8')
 const entrypoint = fs.readFileSync(path.join(sourceRoot, 'server/index.ts'), 'utf8')
 const application = fs.readFileSync(path.join(sourceRoot, 'server/application.ts'), 'utf8')
+const projectionEngine = fs.readFileSync(path.join(sourceRoot, 'server/crossProjectionEngine.ts'), 'utf8')
+const projectionRunner = fs.readFileSync(path.join(sourceRoot, 'server/crossProjectionRunner.ts'), 'utf8')
 const servers = new Set<http.Server>()
 
 afterEach(async () => {
@@ -32,6 +34,10 @@ describe('standalone production runtime', () => {
     expect(packageJson.scripts.build).toContain('npm run build:server')
     expect(packageJson.scripts['build:server']).toContain('esbuild server/index.ts')
     expect(packageJson.scripts['build:server']).toContain('--platform=node')
+    expect(packageJson.scripts['build:server']).toContain('esbuild server/crossProjectionWorker.ts')
+    expect(packageJson.scripts['build:server']).toContain('--outfile=dist-server/crossProjectionWorker.mjs')
+    expect(projectionRunner).toContain("new URL('./crossProjectionWorker.mjs', import.meta.url)")
+    expect(projectionRunner).toContain('new Worker(url,')
     expect(packageJson.scripts['start:server']).toBe('node dist-server/index.mjs')
     expect(entrypoint).toContain("createServer(application.handler)")
   })
@@ -63,15 +69,19 @@ describe('standalone production runtime', () => {
 
   it('keeps display, maintained, and routing region loaders separate', () => {
     expect(application).toContain('async function loadMaintainedRegions()')
-    expect(application).toContain('async function loadDisplayRegions()')
     expect(application).toContain('async function loadRoutingRegions()')
     expect(application).not.toContain('loadSourceRegions')
     expect(application).toMatch(
-      /async function loadCrossSnapshots\(\): Promise<LocalCrossSnapshot\[\]> \{[\s\S]*?loadMaintainedRegions\(\)/,
+      /async function loadCrossSnapshots\(\): Promise<LocalCrossSnapshot\[\]> \{\s*return \(await getCrossProjectionCache\(\).read\(\)\).snapshot.snapshots/,
     )
     expect(application).toMatch(
-      /async function loadCurrentRegionCatalog\(\): Promise<CurrentRegionCatalog> \{[\s\S]*?loadDisplayRegions\(\)[\s\S]*?refreshCurrentRegionCatalog\(\{[\s\S]*?mountainReference,[\s\S]*?members,/,
+      /async function loadCurrentRegionCatalog\(\): Promise<CurrentRegionCatalog> \{\s*return \(await getCrossProjectionCache\(\).read\(\)\).snapshot.catalog/,
     )
+    expect(projectionEngine).toContain('sourceRegions: mergeFullUnionRegions(reference, maintained)')
+    expect(projectionEngine).toContain('buildFullUnionSnapshots(reference, results, maintained)')
+    expect(projectionEngine).toContain('const plan = await planCurrentRegionCatalog({')
+    expect(projectionEngine).toContain('members, mountainReference,')
+    expect(projectionEngine).not.toMatch(/siteAuth\.|from ['"].*secrets|refreshCurrentRegionCatalog\(|saveRegionMergeStateAtomic\(/)
     expect(application).toMatch(
       /async function loadRoutingRegions\(\): Promise<RegionRow\[\]> \{[\s\S]*?buildFullUnionRoutingRegions\(/,
     )

@@ -93,6 +93,39 @@ describe('local data client', () => {
   afterEach(() => {
     clearLocalDataRequestCache()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it.each(['refreshing', 'refreshFailed'] as const)('expires a %s cross snapshot promptly instead of freezing its status for a minute', async (status) => {
+    let now = 1000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ rows: [], projection: {
+      builtAt: '2026-10-01T00:00:00Z', refreshing: false, refreshFailed: false, [status]: true,
+    } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await fetchOwnedCrossRegions({ all: true })
+    now = 2499
+    await fetchOwnedCrossRegions({ all: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    now = 2501
+    await fetchOwnedCrossRegions({ all: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the usual cache TTL for a completed cross snapshot', async () => {
+    let now = 1000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ rows: [], projection: {
+      builtAt: '2026-10-01T00:00:00Z', refreshing: false, refreshFailed: false,
+    } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await fetchOwnedCrossRegions({ all: true })
+    now = 16000
+    await fetchOwnedCrossRegions({ all: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    now = 61001
+    await fetchOwnedCrossRegions({ all: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('loads the signed-in guild trend for a selected date range without placing guild identity in the request', async () => {
