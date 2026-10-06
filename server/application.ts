@@ -889,7 +889,7 @@ async function loadOwnedCrossRegions() {
       return alliances.length ? [{ ...region, alliances }] : []
     })
   return {
-    rows, mountains: projection.snapshot.mountains,
+    rows, mountains: projection.snapshot.mountains, mergeRegions: projection.snapshot.mergeRegions,
     projection: {
       builtAt: projection.snapshot.builtAt,
       refreshing: projection.refreshing, refreshFailed: projection.refreshFailed,
@@ -4296,7 +4296,7 @@ function localDataMiddleware(): HttpMiddleware {
             const sidMaxRaw = cleanNumber(url.searchParams.get('sid_max'))
             const offset = Math.max(0, Math.floor(cleanNumber(url.searchParams.get('offset')) ?? 0))
             const limit = Math.min(100, Math.max(1, Math.floor(cleanNumber(url.searchParams.get('limit')) ?? 24)))
-            const { rows: allRows, mountains, projection } = await loadOwnedCrossRegions()
+            const { rows: allRows, mountains, mergeRegions, projection } = await loadOwnedCrossRegions()
             const filteredRows = allRows.filter((row) => {
               if (sidMinRaw != null && (row.maxSid == null || row.maxSid < sidMinRaw)) return false
               if (sidMaxRaw != null && (row.minSid == null || row.minSid > sidMaxRaw)) return false
@@ -4319,6 +4319,7 @@ function localDataMiddleware(): HttpMiddleware {
               offset: returnAll ? 0 : offset,
               limit: returnAll ? filteredRows.length : limit,
               mountains,
+              mergeRegions,
               projection,
             })
           }
@@ -6138,6 +6139,12 @@ function apiMiddleware(): HttpMiddleware {
               return sendJson(res, 400, {
                 error: 'invalid_union_id',
                 message: '请输入正确的数字妖盟 ID',
+              })
+            }
+            if (siteAuth.excludedAllianceIds().has(unionId)) {
+              return sendJson(res, 403, {
+                error: 'alliance_excluded',
+                message: '该妖盟已被管理员暂停收录，请联系管理员恢复',
               })
             }
             const activeJobId = activeRegistrationDiscoveries.get(unionId)

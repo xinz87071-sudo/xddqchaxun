@@ -161,6 +161,23 @@ export type MergeBandLabel = '不合区' | '4合区' | '8合区' | '16合区' | 
 export interface CurrentRegionDefinition {
   id: number
   sourceRegionIds: number[]
+  /** Missing bounds completed only in the published projection, never source/state. */
+  exportBoundarySource?: 'member_span' | 'reference_range'
+  /** Derived reference cross-region numbering; not a game server range. */
+  exportNumbering?: {
+    sequenceKey: string
+    start: number
+    end: number
+    unitSize: MergeTier
+  }
+  /** Derived coordinates in the complete mountain/server index; raw IDs stay unchanged. */
+  exportServerSequence?: {
+    sequenceKey: string
+    prefix: string
+    origin: number
+    start: number
+    end: number
+  }
   /** Stable union identities observed in this actual cross-server range. */
   unionIds?: string[]
   /** Optional canonical server sequence metadata for fixed-range exports. */

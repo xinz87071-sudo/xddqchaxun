@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -223,7 +224,7 @@ def load_excluded_union_ids(db_path: pathlib.Path | None) -> set[str]:
     if db_path is None or not db_path.is_file():
         return set()
     try:
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn:
             return {
                 str(row[0])
                 for row in conn.execute(

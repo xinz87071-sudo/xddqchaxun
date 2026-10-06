@@ -524,10 +524,13 @@ describe('region merge catalog persistence', () => {
     const persisted = await readRegionMergeState(statePath)
     expect(Object.values(persisted.observedRegions || {})).toEqual([
       expect.objectContaining({
-        bid: 3200003, eid: 3200010, size: 8, boundaryEvidence: 'member_span',
+        bid: 3200003, eid: 3200010, size: 8,
         observations: [expect.objectContaining({ observedServerCount: 5 })],
       }),
     ])
+    // Home plus four sampled servers supports the eight-tier, not an exact
+    // continuous eight-server boundary proof.
+    expect(Object.values(persisted.observedRegions || {})[0].boundaryEvidence).toBeUndefined()
     const reread = await refreshCurrentRegionCatalog({ ...input, members: [] })
     expect(reread.currentByUnionId?.get('32000031234'))
       .toEqual(current.currentByUnionId?.get('32000031234'))

@@ -23,7 +23,23 @@ export interface CrossProjectionPublication {
 const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 export function crossProjectionDisplay(snapshot: CrossProjectionDisplaySnapshot): CrossProjectionDisplaySnapshot {
-  return { rows: snapshot.rows, mountains: snapshot.mountains, builtAt: snapshot.builtAt }
+  return {
+    rows: snapshot.rows,
+    mountains: snapshot.mountains,
+    ...(snapshot.mergeRegions ? { mergeRegions: snapshot.mergeRegions } : {}),
+    builtAt: snapshot.builtAt,
+  }
+}
+
+function validMergeRegion(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const row = value as Record<string, unknown>
+  const keys = Object.keys(row)
+  if (keys.length !== 3 || !keys.every((key) => key === 'size' || key === 'minSid' || key === 'maxSid')) return false
+  return ['size', 'minSid', 'maxSid'].every((key) => {
+    const field = row[key]
+    return field == null || (typeof field === 'number' && Number.isSafeInteger(field))
+  })
 }
 
 function validDisplay(value: unknown): value is CrossProjectionDisplaySnapshot {
@@ -32,6 +48,9 @@ function validDisplay(value: unknown): value is CrossProjectionDisplaySnapshot {
   return typeof row.builtAt === 'string' && Array.isArray(row.rows)
     && row.rows.every((card) => card && Array.isArray(card.alliances))
     && Boolean(row.mountains && Array.isArray(row.mountains.names))
+    && (row.mergeRegions == null || (
+      Array.isArray(row.mergeRegions) && row.mergeRegions.every(validMergeRegion)
+    ))
 }
 
 function validSnapshot(value: unknown): value is CrossProjectionSnapshot {

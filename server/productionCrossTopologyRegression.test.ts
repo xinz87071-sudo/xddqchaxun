@@ -414,7 +414,7 @@ describe('production cross topology regressions', () => {
     expectNoBoundedOverlap(catalog.regions)
   })
 
-  it('prefers full member-supported ranges over global-origin floor anchors', () => {
+  it('keeps sparse tier-supported ranges without claiming full boundary proof', () => {
     const sourceRegions: RegionRow[] = [
       {
         id: 672,
@@ -508,10 +508,10 @@ describe('production cross topology regressions', () => {
     const observedRegions = Object.values(catalog.nextState.observedRegions || {})
     expect(observedRegions
       .filter((region) => region.sourceRegionIds.includes(954))
-      .every((region) => region.boundaryEvidence === 'member_span')).toBe(true)
+      .every((region) => region.boundaryEvidence === undefined)).toBe(true)
     expect(observedRegions
       .filter((region) => region.sourceRegionIds.includes(964))
-      .every((region) => region.boundaryEvidence === 'member_span')).toBe(true)
+      .every((region) => region.boundaryEvidence === undefined)).toBe(true)
     expectNoBoundedOverlap(catalog.regions)
 
     const reread = inferCurrentRegionCatalog({

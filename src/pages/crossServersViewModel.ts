@@ -1,5 +1,6 @@
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import type { OwnedCrossAlliance } from '../localData/ownedCrossRegions'
+import type { CrossMergeStage } from './crossMergeStages'
 
 export const ALL_ALLIANCE_TAGS = 'all'
 export const NO_ALLIANCE_TAG = 'none'
@@ -15,6 +16,7 @@ export interface CrossServerFilter {
   minSid: number
   maxSid: number
   allianceTag?: string
+  mergeTier?: CrossMergeStage | null
 }
 
 export interface MountainRange {
@@ -77,7 +79,7 @@ export function buildAllianceTagFilterOptions(regions: OwnedCrossRegion[]): Alli
 
 export function filterOwnedCrossRegions(
   regions: OwnedCrossRegion[],
-  { query, minSid, maxSid, allianceTag = ALL_ALLIANCE_TAGS }: CrossServerFilter,
+  { query, minSid, maxSid, allianceTag = ALL_ALLIANCE_TAGS, mergeTier = null }: CrossServerFilter,
 ): OwnedCrossRegion[] {
   const keyword = query.trim().toLocaleLowerCase()
   const from = Math.min(minSid, maxSid)
@@ -86,6 +88,7 @@ export function filterOwnedCrossRegions(
   const selectedTag = allianceTag.toLocaleLowerCase()
 
   return regions.flatMap((region) => {
+    if (mergeTier != null && region.size !== mergeTier) return []
     const rangeMatches =
       region.minSid != null && region.maxSid != null && region.maxSid >= from && region.minSid <= to
     if (!rangeMatches) return []

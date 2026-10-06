@@ -18,11 +18,26 @@ import { planCurrentRegionCatalog, queryCurrentRegionMemberEvidence } from './re
 import { queryLatestAlliancePowerRows } from './localRankings.ts'
 import { createCurrentRegionGuildResolver, currentRegionRows } from './regionMergeProjection.ts'
 import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
+import { annotateNumberedExportTopology } from './exportNumberedTopology.ts'
+import { annotateExportServerSequence } from './exportServerSequence.ts'
+import { completeCurrentRegionBoundaries } from './completeCurrentRegionBoundaries.ts'
 import { readCrossProjectionVersion, type CrossProjectionPaths, type CrossProjectionVersion } from './crossProjectionVersion.ts'
 
 export interface CrossProjectionDisplaySnapshot {
   rows: OwnedCrossRegion[]
   mountains: MountainCatalog
+  /**
+   * Compact current-region metadata for the public cross-server page.  This is
+   * intentionally separate from `rows`: cards only contain regions with
+   * collected, visible alliances, while this list keeps the complete current
+   * catalog (including empty regions) without exposing ownership identities or
+   * server ranges.
+   */
+  mergeRegions?: Array<{
+    size: number | null
+    minSid: number | null
+    maxSid: number | null
+  }>
   builtAt: string
 }
 
@@ -70,8 +85,9 @@ export async function buildCrossProjection(paths: CrossProjectionPaths): Promise
     } finally { db.close() }
   }
   const mountainReference = selectMountainReference(mountainFile, reference)
+  const sourceRegions = mergeFullUnionRegions(reference, maintained)
   const plan = await planCurrentRegionCatalog({
-    sourceRegions: mergeFullUnionRegions(reference, maintained),
+    sourceRegions,
     dbPath: paths.db, statePath: paths.state, members, mountainReference,
     observedAt: new Date().toISOString(),
   })
@@ -80,7 +96,11 @@ export async function buildCrossProjection(paths: CrossProjectionPaths): Promise
     discovered.unions || [],
   ), members)
   const snapshots = buildFullUnionSnapshots(reference, results, maintained)
-  const catalog = plan.catalog
+  const catalog = annotateExportServerSequence(
+    annotateNumberedExportTopology(completeCurrentRegionBoundaries(plan.catalog, {
+      reference, mountainReference, sourceRegions, members,
+    }), reference, sourceRegions), mountainReference,
+  )
   const rows = buildOwnedCrossRegions(catalog.regions, snapshots.map((snapshot) => ({
     regionId: snapshot.regionId ?? 0, region: snapshot.region, output: snapshot.output,
   })), mountainReference)
@@ -98,11 +118,17 @@ export async function buildCrossProjection(paths: CrossProjectionPaths): Promise
   const projected = reprojectFallbackOwnedCrossRegions(rows, buildCrossFallbackPlacements({
     targets, members, mountainReference,
   }))
+  const mergeRegions = catalog.regions.map(({ size, minSid, maxSid }) => ({
+    size: size ?? null,
+    minSid: minSid ?? null,
+    maxSid: maxSid ?? null,
+  }))
   return {
     version, stateUpdate: plan.stateUpdate,
     snapshot: {
       catalog, snapshots, members, rows: projected,
       mountains: buildMountainCatalog(currentRegionRows(catalog), mountainReference),
+      mergeRegions,
       builtAt: new Date().toISOString(),
     },
   }

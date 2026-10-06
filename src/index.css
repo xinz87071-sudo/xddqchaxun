@@ -2715,6 +2715,92 @@ table.data tr.clickable {
   text-decoration: underline;
   outline: none;
 }
+.distribution-merge-shortcuts {
+  width: calc(100% - 3.7rem);
+  min-width: 0;
+  max-width: calc(100% - 3.7rem);
+  margin-left: 3.7rem;
+  margin-top: 0.6rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+.distribution-page #cross-region-list {
+  scroll-margin-top: 6rem;
+}
+.distribution-merge-shortcuts-grid {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.4rem;
+  width: max-content;
+  min-width: 100%;
+  min-height: 2rem;
+}
+.distribution-merge-shortcut {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  height: 1.9rem;
+  padding: 0.2rem 0.5rem;
+  color: var(--fg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-s2) 72%, transparent);
+  text-align: left;
+  white-space: nowrap;
+  transition: color 0.16s, border-color 0.16s, background 0.16s, transform 0.16s;
+}
+.distribution-merge-shortcut:hover,
+.distribution-merge-shortcut:focus-visible,
+.distribution-merge-shortcut.is-selected {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--primary) 72%, var(--border-strong));
+  background: color-mix(in srgb, var(--primary) 12%, var(--bg-s2));
+  outline: none;
+}
+.distribution-merge-shortcut:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 28%, transparent);
+}
+.distribution-merge-shortcut:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.distribution-merge-shortcut:disabled,
+.distribution-merge-shortcut:disabled:hover {
+  color: var(--fg-tertiary);
+  border-color: color-mix(in srgb, var(--border) 76%, transparent);
+  background: color-mix(in srgb, var(--bg-s2) 46%, transparent);
+  cursor: not-allowed;
+  opacity: 0.72;
+  transform: none;
+}
+.distribution-merge-shortcut-tier {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 750;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.distribution-merge-shortcut-names {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.distribution-merge-shortcut-count {
+  flex: 0 0 auto;
+  color: var(--fg-tertiary);
+  font-size: 0.7rem;
+  line-height: 1.1;
+  white-space: nowrap;
+}
 .distribution-slider-wrap {
   position: relative;
   height: 1.7rem;
@@ -3207,6 +3293,11 @@ table.data tr.clickable {
   }
   .distribution-slider-wrap,
   .distribution-range-inputs {
+    margin-left: 0;
+  }
+  .distribution-merge-shortcuts {
+    width: 100%;
+    max-width: 100%;
     margin-left: 0;
   }
   .distribution-region-heading {

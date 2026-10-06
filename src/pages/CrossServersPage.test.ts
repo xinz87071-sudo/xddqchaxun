@@ -43,4 +43,32 @@ describe('CrossServersPage loading copy', () => {
     expect(source).toContain("searchParams.get('alliance')")
     expect(source).toContain('setSearchParams')
   })
+
+  it('places merge-stage shortcuts below the mountain filter using complete catalog ranges', () => {
+    expect(source.indexOf('<CrossMergeStageShortcuts')).toBeGreaterThan(source.indexOf('<MountainRangeFilter'))
+    expect(source).toContain('setMergeRegions(data.mergeRegions ?? data.rows)')
+    expect(source).toContain('buildCrossMergeStageSummaries(mergeRegions, mountains)')
+    expect(source).toContain('selected={mergeTier}')
+    expect(source).toContain('onSelect={selectMergeStage}')
+  })
+
+  it('selects the exact merge tier, resets conflicting filters, and jumps to results', () => {
+    expect(source).toContain('setMergeTier(summary.tier)')
+    expect(source).toContain('setRange({ minSid: summary.minSid, maxSid: summary.maxSid })')
+    expect(source).toContain('setJumpRequest((request) => request + 1)')
+    expect(source).toContain('listRef.current?.scrollIntoView')
+    expect(source).toContain('listRef.current?.focus({ preventScroll: true })')
+    expect(source).toContain('id="cross-region-list"')
+    expect(source).toContain("params.set('merge', String(mergeTier))")
+    expect(source).toContain('onChange={changeMountainRange}')
+    expect(source).toContain("initialUrlRange.current ? data.mountains : savedCatalogRef.current")
+  })
+
+  it('keeps selected merge bounds current and reconciles history changes without replaying its own URL writes', () => {
+    expect(source).toContain('mergeStageSummaries.find((stage) => stage.tier === mergeTier)')
+    expect(source).toContain('if (summary?.minSid == null || summary.maxSid == null) setMergeTier(null)')
+    expect(source).toContain('current.minSid === minSid && current.maxSid === maxSid')
+    expect(source).toContain('if (appliedSearchRef.current === search) return')
+    expect(source).toContain('appliedSearchRef.current = params.toString()')
+  })
 })

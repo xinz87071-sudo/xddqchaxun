@@ -124,15 +124,28 @@ describe('existing cross baseline preservation', () => {
       }
     }
     const input = { sourceRegions, members, previousState, observedAt: at }
-    const baseline = inferCurrentRegionCatalog(input)
     const catalog = inferCurrentRegionCatalog({ ...input, mountainReference })
-    expect(catalog.regions.map(signature)).toEqual(baseline.regions.map(signature))
+    // The legacy 16+16 source fold is not a physical identity invariant:
+    // source 1022's home is in the earlier observed group. Swallowing that
+    // observed range into the 1022/1023 fold would attach homes 3114001 and
+    // 3114043 to one impossible 32-tier card. Preserve the guild/source
+    // aliases, not that contradictory historical display fold.
+    expect(catalog.regions).toHaveLength(2)
+    expect(currentRegionForGuild(catalog, 1022, '31140181234'))
+      .toBe(currentRegionForGuild(catalog, 1021, '31140011234'))
+    expect(currentRegionForGuild(catalog, 1023, '31140431234')).toMatchObject({
+      bid: 3114025, eid: 3114056, size: 32, sourceRegionIds: [1023],
+    })
     expect(catalog.regions.every((region) => region.size === 32)).toBe(true)
     expect(catalog.regions.filter((region) => region.sourceRegionIds.includes(1022))).toHaveLength(1)
     expect(currentRegionForGuild(catalog, 1022, '31140181234')?.size).toBe(32)
     // Preserve direct evidence, not the derived 32 display level.
     expect(catalog.nextState.regions['1022'].minimumSize).toBe(8)
     expect(catalog.nextState.regions['1022'].observedServerCount).toBe(6)
+    const reread = inferCurrentRegionCatalog({
+      ...input, mountainReference, members: [], previousState: catalog.nextState,
+    })
+    expect(catalogSignature(reread.regions)).toBe(catalogSignature(catalog.regions))
   })
 
   it('does not resurrect overlapping generated state inside a trusted existing range', () => {

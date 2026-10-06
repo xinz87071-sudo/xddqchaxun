@@ -3,7 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { FullUnionPoolArtifact, ReferenceUnionIndex, RegionRow } from '../src/localData/types.ts'
+import type {
+  CurrentRegionDefinition,
+  FullUnionPoolArtifact,
+  ReferenceUnionIndex,
+  RegionRow,
+} from '../src/localData/types.ts'
 import {
   buildFullUnionSnapshots, mergeFullUnionMemberEvidenceResults, mergeFullUnionPoolHistory,
   mergeFullUnionRegions, mergeFullUnionResolvedNames, mergeRegistrationDiscoveryResults,
@@ -23,6 +28,20 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })))
 })
 const observedAt = '2026-10-01T00:00:00.000Z'
+
+function withoutExportNumbering(region: CurrentRegionDefinition): CurrentRegionDefinition {
+  const clone = { ...region }
+  delete clone.exportNumbering
+  return clone
+}
+
+function normalizedRegionMap<K>(
+  map: ReadonlyMap<K, CurrentRegionDefinition> | undefined,
+): Map<K, CurrentRegionDefinition> | undefined {
+  return map == null
+    ? undefined
+    : new Map([...map].map(([key, value]) => [key, withoutExportNumbering(value)] as const))
+}
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cross-projection-engine-'))
@@ -94,11 +113,41 @@ describe('cross projection engine and real worker', () => {
     }))
     expect(built.snapshot.members).toEqual(members)
     expect(built.snapshot.members).toHaveLength(4)
-    expect(built.snapshot.catalog.regions).toEqual(legacyCatalog.regions)
-    expect(built.snapshot.catalog.currentBySourceId).toEqual(legacyCatalog.currentBySourceId)
-    expect(built.snapshot.catalog.currentByUnionId).toEqual(legacyCatalog.currentByUnionId)
+    // The pipeline remains equivalent for all pre-existing region facts; the
+    // new export marker is asserted separately below rather than hiding it in
+    // a broad partial matcher.
+    expect(built.snapshot.catalog.regions.map(withoutExportNumbering)).toEqual(legacyCatalog.regions)
+    expect(normalizedRegionMap(built.snapshot.catalog.currentBySourceId))
+      .toEqual(normalizedRegionMap(legacyCatalog.currentBySourceId))
+    expect(normalizedRegionMap(built.snapshot.catalog.currentByUnionId))
+      .toEqual(normalizedRegionMap(legacyCatalog.currentByUnionId))
+    // The worker records its build time; all durable state fields remain
+    // equivalent, while the volatile timestamp is intentionally regenerated.
+    expect({ ...built.snapshot.catalog.state, updatedAt: legacyCatalog.state.updatedAt })
+      .toEqual(legacyCatalog.state)
+    expect(built.snapshot.catalog.diagnostics).toEqual(legacyCatalog.diagnostics)
+
+    const numbered = built.snapshot.catalog.regions.find((region) => region.id === 700)
+    expect(numbered?.exportNumbering).toEqual({
+      sequenceKey: 'reference-cross:700:32', start: 700, end: 700, unitSize: 32,
+    })
+    expect(numbered).not.toBe(legacyCatalog.regions.find((region) => region.id === 700))
+    for (const [sourceId, region] of built.snapshot.catalog.currentBySourceId) {
+      expect(built.snapshot.catalog.regions).toContain(region)
+      expect(region).not.toBe(legacyCatalog.currentBySourceId.get(sourceId))
+    }
+    for (const [unionId, region] of built.snapshot.catalog.currentByUnionId || []) {
+      expect(built.snapshot.catalog.regions).toContain(region)
+      expect(region).not.toBe(legacyCatalog.currentByUnionId?.get(unionId))
+    }
     expect(built.snapshot.snapshots).toEqual(snapshots)
     expect(built.snapshot.rows).toEqual(legacyRows)
+    expect(built.snapshot.mergeRegions).toEqual(legacyCatalog.regions.map(({ size, minSid, maxSid }) => ({
+      size, minSid, maxSid,
+    })))
+    expect(built.snapshot.mergeRegions?.every((row) => (
+      Object.keys(row).sort().join(',') === 'maxSid,minSid,size'
+    ))).toBe(true)
     expect(legacyRows.length).toBeGreaterThan(0)
   })
 

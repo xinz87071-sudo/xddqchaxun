@@ -48,6 +48,28 @@ describe('cross-server distribution filters', () => {
     expect(filterOwnedCrossRegions(rows, { query: '', minSid: 62, maxSid: 70 })).toEqual([])
   })
 
+  it('combines a merge-tier selection with the existing alliance keyword and range filters', () => {
+    const sixteenMerge = {
+      ...rows[1],
+      id: 416,
+      size: 16,
+      minSid: 90,
+      maxSid: 92,
+      alliances: [{ ...rows[1].alliances[0], id: '4161', unionId: '4161' }],
+    }
+    const mixed = [...rows, sixteenMerge]
+
+    expect(filterOwnedCrossRegions(mixed, {
+      query: '云游', minSid: 60, maxSid: 60, mergeTier: 32,
+    })).toEqual([rows[1]])
+    expect(filterOwnedCrossRegions(mixed, {
+      query: '云游', minSid: 90, maxSid: 92, mergeTier: 16,
+    })).toEqual([sixteenMerge])
+    expect(filterOwnedCrossRegions(mixed, {
+      query: '云游', minSid: 90, maxSid: 92, mergeTier: 32,
+    })).toEqual([])
+  })
+
   it('filters alliance rows by a configured tag or no-alliance state', () => {
     expect(filterOwnedCrossRegions(rows, {
       query: '', minSid: 1, maxSid: 100, allianceTag: '九霄联盟\u001f#49a985',

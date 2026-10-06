@@ -25,10 +25,12 @@ const guilds = [
 ]
 interface Card {
   id: number; label: string; size: number; bandLabel: string
+  minSid: number | null; maxSid: number | null
   alliances: Array<{ unionId: string; sourceRegionId: number; allianceTag: { name: string; color: string } | null }>
 }
 interface CrossResponse {
   rows: Card[]
+  mergeRegions: Array<{ size: number | null; minSid: number | null; maxSid: number | null }>
   projection: { builtAt: string; refreshing: boolean; refreshFailed: boolean; persisted: boolean }
 }
 interface Detail {
@@ -202,6 +204,20 @@ it('serves standard groups consistently through cross cards, registration, detai
     }
     const initial = await json<CrossResponse>('/local-data/cross/regions?all=1')
     const cards = initial.rows
+    expect(initial.mergeRegions).toEqual(expect.arrayContaining([
+      { size: 32, minSid: 1005, maxSid: 1007 },
+      { size: 4, minSid: 1007, maxSid: 1007 },
+      { size: 4, minSid: 1008, maxSid: 1008 },
+      { size: 1, minSid: 1008, maxSid: 1008 },
+    ]))
+    expect(initial.mergeRegions.some((metadata) => !cards.some((card) => (
+      card.size === metadata.size
+      && card.minSid === metadata.minSid
+      && card.maxSid === metadata.maxSid
+    )))).toBe(true)
+    expect(initial.mergeRegions.every((metadata) => (
+      Object.keys(metadata).sort().join(',') === 'maxSid,minSid,size'
+    ))).toBe(true)
     expect(Number.isFinite(Date.parse(initial.projection.builtAt))).toBe(true)
     expect(initial.projection).toMatchObject({ refreshing: false, refreshFailed: false, persisted: true })
     expect(Object.keys(initial.projection).sort()).toEqual(['builtAt', 'persisted', 'refreshFailed', 'refreshing'])
@@ -349,6 +365,7 @@ it('serves standard groups consistently through cross cards, registration, detai
     child = running.child
     const restarted = await json<CrossResponse>('/local-data/cross/regions?all=1')
     expect(restarted.projection).toMatchObject({ builtAt: initial.projection.builtAt, persisted: true, refreshFailed: false })
+    expect(restarted.mergeRegions).toEqual(initial.mergeRegions)
     const restartedCards = restarted.rows
     expect(restartedCards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
       .toEqual(cards.map((card) => ({ id: card.id, label: card.label, size: card.size })))

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess } from '../auth/access'
@@ -6,6 +6,7 @@ import { SITE_NAME, SITE_SLOGAN, SITE_TAGLINE } from '../brand'
 import { HeroBackdrop } from '../components/HeroBackdrop'
 import { LogoMark } from '../components/Logo'
 import { PowerText } from '../components/PowerText'
+import { RegistrationDiscoveryDialog } from '../components/RegistrationDiscoveryDialog'
 import { fetchLocalRankings, fetchLocalStatus } from '../localData/client'
 import type {
   LocalAlliancePowerRankingRow,
@@ -57,31 +58,66 @@ export function HomePage() {
   const [localRanking, setLocalRanking] = useState<LocalAlliancePowerRankingRow[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [summaryLoading, setSummaryLoading] = useState(true)
+  const [discoveryOpen, setDiscoveryOpen] = useState(false)
+  const [summaryNotice, setSummaryNotice] = useState<string | null>(null)
+  const [summaryRefreshFailed, setSummaryRefreshFailed] = useState(false)
+  const [summaryRefreshing, setSummaryRefreshing] = useState(false)
+  const homeMounted = useRef(false)
+  const summaryRequestId = useRef(0)
+
+  async function refreshLocalSummary(announce = false) {
+    const requestId = ++summaryRequestId.current
+    if (announce) {
+      setSummaryRefreshing(true)
+      setSummaryNotice('正在更新…')
+      setSummaryRefreshFailed(false)
+    }
+    try {
+      const [localS, ranking] = await Promise.all([
+        fetchLocalStatus(),
+        fetchLocalRankings({ board: 'alliance_power' }),
+      ])
+      if (!homeMounted.current || requestId !== summaryRequestId.current) return false
+      setLocalStatus(localS)
+      setLocalRanking(ranking.rows.filter(
+        (row): row is LocalAlliancePowerRankingRow => row.board === 'alliance_power',
+      ))
+      setErr(null)
+      if (announce) {
+        setSummaryNotice('妖盟已添加')
+        setSummaryRefreshFailed(false)
+      }
+      return true
+    } catch {
+      if (!homeMounted.current || requestId !== summaryRequestId.current) return false
+      if (announce) {
+        setSummaryNotice('妖盟已添加，页面更新失败，请重试')
+        setSummaryRefreshFailed(true)
+      } else {
+        setErr('数据加载失败，请稍后重试')
+      }
+      return false
+    } finally {
+      if (homeMounted.current && requestId === summaryRequestId.current) {
+        setSummaryLoading(false)
+        if (announce) setSummaryRefreshing(false)
+      }
+    }
+  }
 
   useEffect(() => {
-    let dead = false
-    ;(async () => {
-      setErr(null)
-      try {
-        const [localS, ranking] = await Promise.all([
-          fetchLocalStatus(),
-          fetchLocalRankings({ board: 'alliance_power' }),
-        ])
-        if (dead) return
-        setLocalStatus(localS)
-        setLocalRanking(ranking.rows.filter(
-          (row): row is LocalAlliancePowerRankingRow => row.board === 'alliance_power',
-        ))
-      } catch {
-        if (!dead) setErr('数据加载失败，请稍后重试')
-      } finally {
-        if (!dead) setSummaryLoading(false)
-      }
-    })()
+    homeMounted.current = true
+    void refreshLocalSummary()
     return () => {
-      dead = true
+      homeMounted.current = false
+      summaryRequestId.current += 1
     }
   }, [])
+
+  async function onHomeRestart() {
+    setDiscoveryOpen(false)
+    await refreshLocalSummary(true)
+  }
 
   function onSearch(e: FormEvent) {
     e.preventDefault()
@@ -147,6 +183,9 @@ export function HomePage() {
             <Link to="/rankings" className="btn btn-gold-pulse">
               仙盟榜
             </Link>
+            <button type="button" className="btn btn-ghost" onClick={() => setDiscoveryOpen(true)}>
+              添加妖盟
+            </button>
             {premiumAllowed && (
               <Link to="/cross-servers" className="btn btn-ghost">
                 跨服列表
@@ -166,6 +205,22 @@ export function HomePage() {
       </section>
 
       {err && <p className="error">{err}</p>}
+
+      {summaryNotice && (
+        <p className={summaryRefreshFailed ? 'error' : 'hint'} role="status">
+          {summaryNotice}
+          {summaryRefreshFailed && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => void refreshLocalSummary(true)}
+              disabled={summaryRefreshing}
+            >
+              {summaryRefreshing ? '刷新中…' : '重试刷新'}
+            </button>
+          )}
+        </p>
+      )}
 
       {localStatus ? (
         <p className="home-data-summary anim-fade-up delay-3">
@@ -239,6 +294,14 @@ export function HomePage() {
         <div className="home-foot-copy">© 2026 寻道战力查询</div>
         <div className="home-foot-record">粤ICP备2026118072号</div>
       </footer>
+
+      {discoveryOpen && (
+        <RegistrationDiscoveryDialog
+          context="home"
+          onClose={() => setDiscoveryOpen(false)}
+          onRestart={onHomeRestart}
+        />
+      )}
     </div>
   )
 }

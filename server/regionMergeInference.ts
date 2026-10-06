@@ -53,6 +53,12 @@ interface MemberSupportedObservedRange {
   bid: number
   eid: number
   size: MergeTier
+  /** True only when one current guild independently covers every server. */
+  exact: boolean
+}
+
+type ObservedDisplayDefinition = CurrentRegionDefinition & {
+  boundaryEvidence?: RegionMergeObservedRegion['boundaryEvidence']
 }
 
 type NormalisedMountainRanges = ReturnType<typeof normaliseObservedMountainRanges>
@@ -515,7 +521,29 @@ function memberSupportedObservedRange(
     || lastMountain.sequenceKey !== region.sequenceKey
   ) return null
   const metadata = observedRangeMetadata(mountainReference, bid, eid, mountains)
-  return metadata ? { bid, eid, size } : null
+  if (!metadata) return null
+  const exact = size > 1 && activeObservations.some((observation) => {
+    const ids = new Set([
+      observation.homeServerId,
+      ...(memberIndex.bySourceUnion.get(`${observation.sourceRegionId}:${observation.unionId}`) || []),
+    ].filter((serverId) => String(serverId).length === width))
+    if (
+      observation.homeServerId < bid
+      || observation.homeServerId > eid
+      || ids.size !== size
+      || size !== eid - bid + 1
+    ) return false
+    for (let serverId = bid; serverId <= eid; serverId += 1) {
+      if (!ids.has(serverId)) return false
+      const mountain = mountains.find((candidate) => (
+        serverId >= candidate.bid
+        && serverId <= candidate.eid
+      ))
+      if (!mountain || mountain.sequenceKey !== region.sequenceKey) return false
+    }
+    return true
+  })
+  return { bid, eid, size, exact }
 }
 
 function observationsForMemberSupportedRange(
@@ -597,6 +625,27 @@ function canonicalObservedRegionFromMemberGroup(
     return mergeTierForObservedCount(ids.filter((serverId) => serverId >= bid && serverId <= eid).length) >= size
   })
   if (!directSupport) return null
+  const exact = size > 1 && activeObservations.some((observation) => {
+    const ids = new Set([
+      observation.homeServerId,
+      ...(memberIndex.bySourceUnion.get(`${observation.sourceRegionId}:${observation.unionId}`) || []),
+    ].filter((serverId) => String(serverId).length === width))
+    if (
+      observation.homeServerId < bid
+      || observation.homeServerId > eid
+      || ids.size !== size
+      || size !== eid - bid + 1
+    ) return false
+    for (let serverId = bid; serverId <= eid; serverId += 1) {
+      if (!ids.has(serverId)) return false
+      const mountain = mountains.find((candidate) => (
+        serverId >= candidate.bid
+        && serverId <= candidate.eid
+      ))
+      if (!mountain || mountain.sequenceKey !== sequenceKey) return false
+    }
+    return true
+  })
   const firstMountain = mountains.find((mountain) => bid >= mountain.bid && bid <= mountain.eid)
   const lastMountain = mountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
   if (!firstMountain || !lastMountain || firstMountain.sequenceKey !== sequenceKey || lastMountain.sequenceKey !== sequenceKey) return null
@@ -610,7 +659,7 @@ function canonicalObservedRegionFromMemberGroup(
     bid,
     eid,
     size: size as MergeTier,
-    boundaryEvidence: 'member_span',
+    ...(exact ? { boundaryEvidence: 'member_span' as const } : {}),
     name: metadata.name,
     displayName: metadata.displayName,
     minSid: metadata.minSid,
@@ -637,15 +686,16 @@ function canonicalObservedRegionFromMembers(
   )
   const sourceRegionIds = [...new Set(observations.map((observation) => observation.sourceRegionId))]
   const unionIds = [...new Set(observations.map((observation) => observation.unionId))]
+  const { boundaryEvidence: _previousBoundaryEvidence, ...regionWithoutBoundaryEvidence } = region
   return {
-    ...region,
+    ...regionWithoutBoundaryEvidence,
     bid: supported.bid,
     eid: supported.eid,
     size: supported.size,
     sourceRegionIds,
     unionIds,
     observations,
-    boundaryEvidence: 'member_span',
+    ...(supported.exact ? { boundaryEvidence: 'member_span' as const } : {}),
     ...(metadata ? {
       name: metadata.name,
       displayName: metadata.displayName,
@@ -760,6 +810,34 @@ function persistMemberSupportedObservedRanges(
   return { observedRegions, bySourceUnion }
 }
 
+/**
+ * A marker is a boundary claim, not merely a tier claim.  Older state files
+ * used the marker for sparse observations (for example 18 members in a 32
+ * range).  Keep the observations and their tier useful, but remove that
+ * strong claim on every read unless one independent observation really has
+ * at least the whole target width.  This also makes an empty refresh safe:
+ * it cannot resurrect an old sparse marker as a canonical endpoint.
+ */
+function normalisePersistedMemberSpanMarkers(
+  observedCatalog: ObservedCrossCatalogResult,
+): ObservedCrossCatalogResult {
+  const observedRegions = Object.fromEntries(Object.entries(observedCatalog.observedRegions).map(([key, region]) => {
+    if (
+      region.boundaryEvidence !== 'member_span'
+      || region.observations.some((observation) => observation.observedServerCount >= region.size)
+    ) return [key, region] as const
+    const { boundaryEvidence: _boundaryEvidence, ...withoutBoundaryEvidence } = region
+    return [key, withoutBoundaryEvidence] as const
+  }))
+  const bySourceUnion = new Map<string, RegionMergeObservedRegion>()
+  for (const region of Object.values(observedRegions)) {
+    for (const observation of region.observations) {
+      bySourceUnion.set(`${observation.sourceRegionId}:${observation.unionId}`, region)
+    }
+  }
+  return { observedRegions, bySourceUnion }
+}
+
 function promoteObservedRegionsForDisplay(
   observedCatalog: ObservedCrossCatalogResult,
   mountainReference: Pick<ReferenceUnionIndex, 'mountains'>,
@@ -835,6 +913,7 @@ function promoteObservedRegionsForDisplay(
       const memberSupportedRange = memberSupportedObservedRange(region, memberIndex, mountainReference, mountains)
       const isMemberSupportedCanonical = Boolean(
         memberSupportedRange
+        && memberSupportedRange.exact
         && memberSupportedRange.bid === region.bid
         && memberSupportedRange.eid === region.eid
         && memberSupportedRange.size === region.size,
@@ -932,6 +1011,9 @@ function promoteObservedRegionsForDisplay(
           if (definition.size !== target) return []
           const overlaps = bid <= region.eid && region.bid <= eid
           if (!overlaps) return []
+          const homes = region.unionIds.map(unionHomeServerId)
+            .filter((value): value is number => value != null)
+          if (homes.some((homeServerId) => homeServerId < bid || homeServerId > eid)) return []
           const sameSources = definition.sourceRegionIds.length === region.sourceRegionIds.length
             && definition.sourceRegionIds.every((sourceRegionId) => (
               region.sourceRegionIds.includes(sourceRegionId)
@@ -1131,10 +1213,12 @@ function reanchorUpgradedDefinitions(
   observedCatalog: ObservedCrossCatalogResult,
   mountainReference: Pick<ReferenceUnionIndex, 'mountains'>,
   mountains: NormalisedMountainRanges = normaliseObservedMountainRanges(mountainReference),
+  recoveredPhysicalRanges: ReadonlySet<string> = new Set(),
 ): CurrentRegionDefinition[] {
   const infoBySourceId = new Map(infos.map((info) => [info.row.id, info]))
   const observed = Object.values(observedCatalog.observedRegions)
   return definitions.map((definition) => {
+    if (recoveredPhysicalRanges.has(canonicalRangeKey(definition))) return definition
     const sourceInfos = definition.sourceRegionIds
       .map((sourceRegionId) => infoBySourceId.get(sourceRegionId))
       .filter((value): value is SourceRegionInfo => Boolean(value))
@@ -1313,6 +1397,315 @@ function removeCoveredPreservedDefinitions(
   }))
 }
 
+interface ExactMemberSpanReconciliation {
+  baseDefinitions: CurrentRegionDefinition[]
+  observedDefinitions: ObservedDisplayDefinition[]
+  unsafeObservedKeys: ReadonlySet<string>
+}
+
+function trustedSourceDefinition(
+  info: SourceRegionInfo,
+  unionIds: readonly string[],
+): CurrentRegionDefinition {
+  const bounds = info.trustedBounds!
+  const row = info.row
+  const sequenceBaseServerId = info.sequenceKey
+    ? finiteInteger(info.sequenceKey.split(':').at(-1)) ?? undefined
+    : undefined
+  return {
+    id: row.id,
+    sourceRegionIds: [row.id],
+    ...(unionIds.length ? { unionIds: [...new Set(unionIds)].sort() } : {}),
+    ...(info.sequenceKey ? { sequenceKey: info.sequenceKey } : {}),
+    ...(sequenceBaseServerId != null ? { sequenceBaseServerId } : {}),
+    name: text(row.name) || `跨服#${row.id}`,
+    displayName: text(row.display_name) || text(row.name) || `跨服#${row.id}`,
+    sortOrder: finiteInteger(row.sort_order) ?? row.id,
+    bid: bounds.bid,
+    eid: bounds.eid,
+    minSid: finiteInteger(row.min_sid),
+    maxSid: finiteInteger(row.max_sid),
+    size: info.declaredTier,
+    bandLabel: tierLabel(info.declaredTier),
+  }
+}
+
+function rangesOverlap(
+  left: { bid: number; eid: number },
+  right: { bid: number; eid: number },
+): boolean {
+  return left.bid <= right.eid && right.bid <= left.eid
+}
+
+/**
+ * Reconcile a newly proven exact member span with the old folded definitions.
+ * A trusted fold may contain both sides of the new span (the 16+16 -> 32
+ * failure), so simply merging evidence by home server keeps the wrong base.
+ * When every physical source subrange is known and partitions cleanly, split
+ * the old fold into its uncovered source pieces and let the exact span own the
+ * covered pieces.  Ambiguous/partial provenance is deliberately left alone
+ * and is reported to the caller as unsafe rather than guessed through.
+ */
+function reconcileExactMemberSpanDefinitions(
+  baseDefinitions: readonly CurrentRegionDefinition[],
+  observedDefinitions: readonly ObservedDisplayDefinition[],
+  infos: readonly SourceRegionInfo[],
+): ExactMemberSpanReconciliation {
+  if (!infos.length) {
+    return {
+      baseDefinitions: [...baseDefinitions],
+      observedDefinitions: [...observedDefinitions],
+      unsafeObservedKeys: new Set(),
+    }
+  }
+  const infoById = new Map(infos.map((info) => [info.row.id, info]))
+  const observed = [...observedDefinitions]
+  const unsafeObservedKeys = new Set<string>()
+  const exactIndexes = observed.flatMap((definition, index) => (
+    definition.boundaryEvidence === 'member_span' && validDefinitionBounds(definition)
+      ? [{ index, definition, bounds: validDefinitionBounds(definition)! }]
+      : []
+  ))
+
+  // Two different exact claims over one sequence are not identity-equivalent.
+  // Do not use one claim to split the other through an arbitrary source order.
+  for (let leftIndex = 0; leftIndex < exactIndexes.length; leftIndex += 1) {
+    for (let rightIndex = leftIndex + 1; rightIndex < exactIndexes.length; rightIndex += 1) {
+      const left = exactIndexes[leftIndex]
+      const right = exactIndexes[rightIndex]
+      if (
+        left.definition.sequenceKey === right.definition.sequenceKey
+        && rangesOverlap(left.bounds, right.bounds)
+        && (
+          left.bounds.bid !== right.bounds.bid
+          || left.bounds.eid !== right.bounds.eid
+        )
+      ) {
+        unsafeObservedKeys.add(canonicalRangeKey(left.definition))
+        unsafeObservedKeys.add(canonicalRangeKey(right.definition))
+      }
+    }
+  }
+
+  let reconciledBase = [...baseDefinitions]
+  for (const exactEntry of exactIndexes) {
+    const exact = observed[exactEntry.index]
+    const exactKey = canonicalRangeKey(exact)
+    if (unsafeObservedKeys.has(exactKey)) continue
+    const exactBounds = exactEntry.bounds
+    const exactSequence = exact.sequenceKey
+    // A complete local member span is not evidence that an already trusted,
+    // higher-tier source row should be downgraded.  This is the normal
+    // trusted-baseline case: the observed span is fully contained by the
+    // source row's own physical bounds, and the source row itself is the
+    // authoritative higher-tier identity.  Do not treat a floor-derived
+    // definition as trusted here: the source row must have matching trusted
+    // bounds and a strictly higher declared tier on the same sequence.
+    const trustedContainingHigherBase = reconciledBase.find((definition) => {
+      const definitionBounds = validDefinitionBounds(definition)
+      if (!definitionBounds) return false
+      return definition.sourceRegionIds.some((sourceRegionId) => {
+        const info = infoById.get(sourceRegionId)
+        return Boolean(
+          info?.trustedBounds
+          && info.sequenceKey === exactSequence
+          && info.declaredTier > exact.size
+          && info.trustedBounds.bid === definitionBounds.bid
+          && info.trustedBounds.eid === definitionBounds.eid
+          && info.trustedBounds.bid <= exactBounds.bid
+          && info.trustedBounds.eid >= exactBounds.eid
+        )
+      })
+    })
+    if (trustedContainingHigherBase) continue
+    const fullyCoveredInfos = infos
+      .filter((info) => (
+        Boolean(info.trustedBounds)
+        && info.sequenceKey === exactSequence
+        && info.trustedBounds!.bid >= exactBounds.bid
+        && info.trustedBounds!.eid <= exactBounds.eid
+      ))
+      .sort((left, right) => left.trustedBounds!.bid - right.trustedBounds!.bid)
+    let cursor = exactBounds.bid
+    const hasCompleteSourcePartition = fullyCoveredInfos.length > 0
+      && fullyCoveredInfos.every((info) => {
+        const bounds = info.trustedBounds!
+        if (bounds.bid !== cursor) return false
+        cursor = bounds.eid + 1
+        return true
+      })
+      && cursor === exactBounds.eid + 1
+    // A complete observed span can also bridge sparse collection aliases.
+    // It may split a folded base when every intersecting trusted source is
+    // wholly inside the span and the observation carries those source ids.
+    // Missing bounds on the other aliases are not a contradictory physical
+    // boundary. Partial overlap with any trusted source remains unsafe.
+    const hasCoveredAliasPartition = fullyCoveredInfos.length > 0
+      && fullyCoveredInfos.every((info) => exact.sourceRegionIds.includes(info.row.id))
+      && infos.filter((info) => (
+        info.trustedBounds
+        && info.sequenceKey === exactSequence
+        && rangesOverlap(info.trustedBounds, exactBounds)
+      )).every((info) => (
+        info.trustedBounds!.bid >= exactBounds.bid
+        && info.trustedBounds!.eid <= exactBounds.eid
+      ))
+    // A same-tier complete span may be a legitimate re-anchor of one source
+    // row (for example 1002..1005 replacing 1001..1004).  It is safe only for
+    // a source with one physical identity; shared-source folds stay ambiguous.
+    const singleSourceInfo = exact.sourceRegionIds.length === 1
+      ? infoById.get(exact.sourceRegionIds[0])
+      : undefined
+    const singleSourceReanchor = !hasCompleteSourcePartition
+      && Boolean(
+        singleSourceInfo
+        && singleSourceInfo.trustedBounds
+        && singleSourceInfo.sequenceKey === exactSequence
+        && singleSourceInfo.declaredTier === exact.size
+      )
+    const physicalInfos = hasCompleteSourcePartition || hasCoveredAliasPartition
+      ? fullyCoveredInfos
+      : singleSourceReanchor
+        ? [singleSourceInfo!]
+        : []
+    if (!physicalInfos.length) {
+      unsafeObservedKeys.add(exactKey)
+      continue
+    }
+    const physicalSourceIds = new Set(physicalInfos.map((info) => info.row.id))
+    const observedUnionIds = new Set(exact.unionIds || [])
+    const nextBase: CurrentRegionDefinition[] = []
+    let changed = false
+    let unsafe = false
+
+    for (const definition of reconciledBase) {
+      const definitionBounds = validDefinitionBounds(definition)
+      if (
+        !definitionBounds
+        || !rangesOverlap(definitionBounds, exactBounds)
+        || (definition.sequenceKey && exactSequence && definition.sequenceKey !== exactSequence)
+      ) {
+        nextBase.push(definition)
+        continue
+      }
+      const sourceIds = definition.sourceRegionIds
+      const sourceInfos = sourceIds.map((sourceRegionId) => infoById.get(sourceRegionId))
+      const hasPhysicalSource = sourceIds.some((sourceRegionId) => physicalSourceIds.has(sourceRegionId))
+      if (!hasPhysicalSource || sourceInfos.some((info) => !info || !info.trustedBounds)) {
+        unsafe = true
+        nextBase.push(definition)
+        continue
+      }
+      if (
+        physicalInfos.length === 1
+        && sourceIds.length === 1
+        && sourceIds[0] === physicalInfos[0].row.id
+      ) {
+        for (const unionId of definition.unionIds || []) {
+          const homeServerId = unionHomeServerId(unionId)
+          if (homeServerId == null) {
+            unsafe = true
+            break
+          }
+          if (homeServerId < exactBounds.bid || homeServerId > exactBounds.eid) {
+            unsafe = true
+            break
+          }
+          observedUnionIds.add(unionId)
+        }
+        if (unsafe) {
+          nextBase.push(definition)
+          continue
+        }
+        changed = true
+        nextBase.push({
+          ...definition,
+          bid: exactBounds.bid,
+          eid: exactBounds.eid,
+          size: exact.size,
+          bandLabel: tierLabel(exact.size),
+          name: exact.name,
+          displayName: exact.displayName,
+          minSid: exact.minSid,
+          maxSid: exact.maxSid,
+        })
+        continue
+      }
+      const outsideInfos: SourceRegionInfo[] = []
+      for (const info of sourceInfos) {
+        const bounds = info!.trustedBounds!
+        if (bounds.bid >= exactBounds.bid && bounds.eid <= exactBounds.eid) {
+          if (!physicalSourceIds.has(info!.row.id)) unsafe = true
+          continue
+        }
+        const partiallyOverlaps = rangesOverlap(bounds, exactBounds)
+        if (partiallyOverlaps) {
+          // Only the one-source offset path above may re-anchor a partial
+          // physical source.  A folded multi-source definition cannot be
+          // partitioned without inventing a boundary.
+          if (!singleSourceReanchor || sourceIds.length !== 1) unsafe = true
+          else if (physicalSourceIds.has(info!.row.id)) continue
+        }
+        if (info!.sequenceKey !== exactSequence) unsafe = true
+        outsideInfos.push(info!)
+      }
+      for (const unionId of definition.unionIds || []) {
+        const homeServerId = unionHomeServerId(unionId)
+        if (homeServerId == null) {
+          unsafe = true
+          continue
+        }
+        if (homeServerId >= exactBounds.bid && homeServerId <= exactBounds.eid) {
+          observedUnionIds.add(unionId)
+          continue
+        }
+        const retainedInfo = outsideInfos.find((info) => (
+          Boolean(info.trustedBounds)
+          && homeServerId >= info.trustedBounds!.bid
+          && homeServerId <= info.trustedBounds!.eid
+        ))
+        if (!retainedInfo) unsafe = true
+      }
+      if (unsafe) {
+        nextBase.push(definition)
+        continue
+      }
+      changed = true
+      for (const info of outsideInfos) {
+        const retainedUnionIds = (definition.unionIds || []).filter((unionId) => {
+          const homeServerId = unionHomeServerId(unionId)
+          return homeServerId != null
+            && info.trustedBounds!
+            && homeServerId >= info.trustedBounds.bid
+            && homeServerId <= info.trustedBounds.eid
+        })
+        nextBase.push(trustedSourceDefinition(info, retainedUnionIds))
+      }
+    }
+
+    if (unsafe) {
+      unsafeObservedKeys.add(exactKey)
+      continue
+    }
+    if (changed) reconciledBase = nextBase
+    const enrichedSourceRegionIds = [...new Set([
+      ...(exact.sourceRegionIds || []),
+      ...physicalInfos.map((info) => info.row.id),
+    ])].sort((left, right) => left - right)
+    observed[exactEntry.index] = {
+      ...exact,
+      sourceRegionIds: enrichedSourceRegionIds,
+      unionIds: [...observedUnionIds].sort(),
+    }
+  }
+
+  return {
+    baseDefinitions: reconciledBase,
+    observedDefinitions: observed,
+    unsafeObservedKeys,
+  }
+}
+
 function combineCurrentDefinitions(
   baseDefinitions: CurrentRegionDefinition[],
   observedCatalog: ObservedCrossCatalogResult | null,
@@ -1321,9 +1714,95 @@ function combineCurrentDefinitions(
   preservedSourceIds: ReadonlySet<number> = new Set(),
   invalidatedSourceIds: ReadonlySet<number> = new Set(),
   knownUnionIdsBySource: ReadonlyMap<number, ReadonlySet<string>> = new Map(),
+  sourceInfos: readonly SourceRegionInfo[] = [],
 ): CurrentRegionDefinition[] {
   if (!observedCatalog) return baseDefinitions
-  const observedDefinitions = Object.values(observedCatalog.observedRegions).map(definitionFromObservedRegion)
+  const seededBaseDefinitions = baseDefinitions.map((definition) => {
+    if (!validDefinitionBounds(definition)) return definition
+    const knownUnionIds = definition.sourceRegionIds.flatMap((sourceRegionId) => [
+      ...(knownUnionIdsBySource.get(sourceRegionId) || []),
+    ])
+    if (!knownUnionIds.length) return definition
+    return {
+      ...definition,
+      unionIds: [...new Set([...(definition.unionIds || []), ...knownUnionIds])].sort(),
+    }
+  })
+  const rawObservedDefinitions: ObservedDisplayDefinition[] = Object.values(observedCatalog.observedRegions)
+    .map((region) => ({
+      ...definitionFromObservedRegion(region),
+      ...(region.boundaryEvidence ? { boundaryEvidence: region.boundaryEvidence } : {}),
+    }))
+    .map((definition) => {
+      const bounds = validDefinitionBounds(definition)
+      if (!bounds || definition.boundaryEvidence !== 'member_span') return definition
+      const knownHomes = [...knownUnionIdsBySource.values()]
+        .flatMap((unionIds) => [...unionIds])
+        .filter((unionId) => {
+          const homeServerId = unionHomeServerId(unionId)
+          return homeServerId != null && homeServerId >= bounds.bid && homeServerId <= bounds.eid
+        })
+      if (!knownHomes.length) return definition
+      return {
+        ...definition,
+        unionIds: [...new Set([...(definition.unionIds || []), ...knownHomes])].sort(),
+      }
+    })
+  const exactReconciliation = reconcileExactMemberSpanDefinitions(
+    seededBaseDefinitions,
+    rawObservedDefinitions,
+    sourceInfos,
+  )
+  let reconciledBaseDefinitions = exactReconciliation.baseDefinitions
+  let observedDefinitions = exactReconciliation.observedDefinitions
+  // Floor promotion is display-only.  When an exact span splits a trusted
+  // folded base, that promotion can leave a weak larger card over the
+  // uncovered source fragment (for example 1..32 beside the exact 17..48).
+  // Return its union identities to the recovered fragment and suppress only
+  // this derived overlap; direct observed state remains unchanged.
+  const derivedToDrop = new Set<ObservedDisplayDefinition>()
+  for (const candidate of observedDefinitions) {
+    if (candidate.boundaryEvidence === 'member_span') continue
+    const candidateBounds = validDefinitionBounds(candidate)
+    if (!candidateBounds) continue
+    const exact = observedDefinitions.find((region) => {
+      const exactBounds = validDefinitionBounds(region)
+      return region.boundaryEvidence === 'member_span'
+        && exactBounds
+        && !exactReconciliation.unsafeObservedKeys.has(canonicalRangeKey(region))
+        && sameSequence(candidate, region)
+        && rangesOverlap(candidateBounds, exactBounds)
+    })
+    if (!exact) continue
+    const exactBounds = validDefinitionBounds(exact)!
+    const homes = (candidate.unionIds || [])
+      .map(unionHomeServerId)
+      .filter((value): value is number => value != null)
+    const owners = reconciledBaseDefinitions.filter((base) => {
+      const baseBounds = validDefinitionBounds(base)
+      return Boolean(
+        baseBounds
+        && sameSequence(base, candidate)
+        && base.sourceRegionIds.some((sourceRegionId) => candidate.sourceRegionIds.includes(sourceRegionId))
+        && candidate.size > base.size
+        && homes.every((homeServerId) => homeServerId >= baseBounds.bid && homeServerId <= baseBounds.eid)
+        && (
+          baseBounds.eid < exactBounds.bid
+          || baseBounds.bid > exactBounds.eid
+        ),
+      )
+    })
+    if (owners.length !== 1) continue
+    const owner = owners[0]
+    const unionIds = [...new Set([...(owner.unionIds || []), ...(candidate.unionIds || [])])].sort()
+    reconciledBaseDefinitions = reconciledBaseDefinitions.map((base) => (
+      base === owner ? { ...base, ...(unionIds.length ? { unionIds } : {}) } : base
+    ))
+    derivedToDrop.add(candidate)
+  }
+  if (derivedToDrop.size) {
+    observedDefinitions = observedDefinitions.filter((candidate) => !derivedToDrop.has(candidate))
+  }
   const memberCanonicalObservedKeys = new Set(Object.values(observedCatalog.observedRegions)
     .filter((region) => region.boundaryEvidence === 'member_span')
     .map((region) => canonicalObservedRegionKey(region.sequenceKey, region.bid, region.eid)))
@@ -1339,7 +1818,7 @@ function combineCurrentDefinitions(
     return { ...definition, ...(unionIds.length ? { unionIds } : {}) }
   }
   const baseByRange = new Map<string, CurrentRegionDefinition>()
-  for (const definition of baseDefinitions) {
+  for (const definition of reconciledBaseDefinitions) {
     const key = canonicalDefinitionKey(definition)
     const existing = baseByRange.get(key)
     if (!existing || definition.size > existing.size) baseByRange.set(key, definition)
@@ -1347,6 +1826,7 @@ function combineCurrentDefinitions(
   }
   const mappedBaseRanges = new Set<string>()
   const unboundedObservedCoverage = new Map<string, boolean>()
+  const contradictoryUnboundedFolds = new Set<string>()
   for (const [key, definition] of baseByRange) {
     if (validDefinitionBounds(definition)) continue
     const related = observedDefinitions.filter((observed) => (
@@ -1357,9 +1837,45 @@ function combineCurrentDefinitions(
       related.some((observed) => observed.sourceRegionIds.includes(sourceRegionId))
     ))
     if (covered) unboundedObservedCoverage.set(key, true)
+    // Historical source rows are collection aliases, not physical slots.
+    // In particular, two old 4-tier rows can now describe two separate 8-tier
+    // ranges. Keeping their old 4+4 fold would swallow both observed groups
+    // into one impossible 8-tier card. Only supersede a fold when every source
+    // is represented by the observed partitions; never drop an uncovered
+    // source merely because another partition contradicts the legacy tier.
+    if (!covered || new Set(related.map(canonicalRangeKey)).size < 2) continue
+    const homes = [...new Set([
+      ...(definition.unionIds || []),
+      ...definition.sourceRegionIds.flatMap((sourceRegionId) => [
+        ...(knownUnionIdsBySource.get(sourceRegionId) || []),
+      ]),
+      ...related.flatMap((observed) => observed.unionIds || []),
+    ])].map(unionHomeServerId).filter((value): value is number => value != null)
+    // Homes near a boundary may fit the old tier even though a complete
+    // member span on each side proves two physical groups. Include those
+    // independently supported endpoints, not just the guild home numbers.
+    const requiredServers = [
+      ...homes,
+      ...related.flatMap((observed) => {
+        const bounds = validDefinitionBounds(observed)
+        return observed.boundaryEvidence === 'member_span' && bounds
+          ? [bounds.bid, bounds.eid]
+          : []
+      }),
+    ]
+    const families = new Set(requiredServers.map((serverId) => String(serverId).slice(0, 2)))
+    // Six- and seven-digit server ids share a family and ordinal sequence.
+    // Raw subtraction across that formatting transition is not a server gap.
+    const ordinals = requiredServers.map((serverId) => Number(String(serverId).slice(2)))
+    if (families.size > 1 || Math.max(...ordinals) - Math.min(...ordinals) + 1 > definition.size) {
+      contradictoryUnboundedFolds.add(key)
+    }
   }
   const definitions: CurrentRegionDefinition[] = []
   for (const observed of observedDefinitions) {
+    const observedKey = canonicalRangeKey(observed)
+    const unsafeExactBoundary = observed.boundaryEvidence === 'member_span'
+      && exactReconciliation.unsafeObservedKeys.has(observedKey)
     const candidates = [...baseByRange.entries()]
       .filter(([key, definition]) => {
         const hasMaintainedSource = definition.sourceRegionIds.some((id) => maintainedSourceIds.has(id))
@@ -1369,6 +1885,10 @@ function combineCurrentDefinitions(
           ? (definition.unionIds || []).map(unionHomeServerId).filter((value): value is number => value != null)
           : []
         const observedHomes = (observed.unionIds || []).map(unionHomeServerId).filter((value): value is number => value != null)
+        const baseBounds = validDefinitionBounds(definition)
+        const observedHomesFitBase = !baseBounds || observedHomes.every((homeServerId) => (
+          homeServerId >= baseBounds.bid && homeServerId <= baseBounds.eid
+        ))
         const trustedUnionMatch = !isPreservedTrustedRange
           || !trustedHomes.length
           || observedHomes.some((homeServerId) => trustedHomes.includes(homeServerId))
@@ -1376,6 +1896,12 @@ function combineCurrentDefinitions(
           ...(knownUnionIdsBySource.get(sourceRegionId) || []),
         ]).map(unionHomeServerId).filter((value): value is number => value != null)
         const observedMemberCanonicalHomeMatch = !validDefinitionBounds(definition)
+          && !(
+            observed.boundaryEvidence === 'member_span'
+            && observed.sourceRegionIds.some((sourceRegionId) => (
+              sourceInfos.some((info) => info.row.id === sourceRegionId && info.trustedBounds != null)
+            ))
+          )
           && memberCanonicalObservedKeys.has(canonicalObservedRegionKey(observed.sequenceKey!, observed.bid!, observed.eid!))
           && validDefinitionBounds(observed) != null
           && knownBaseHomes.some((homeServerId) => {
@@ -1399,7 +1925,10 @@ function combineCurrentDefinitions(
           && unboundedObservedCoverage.get(key) === true
           && sharesDefinitionEvidence(definition, observed)
         return (
-          (
+          !contradictoryUnboundedFolds.has(key)
+          && observedHomesFitBase
+          && (!unsafeExactBoundary || key === observedKey || !validDefinitionBounds(definition))
+          && (
             key === canonicalRangeKey(observed)
             || rangeContains(definition, observed)
             // Older observed state can contain a stale/generated range that
@@ -1557,6 +2086,44 @@ function reconcileUniqueBoundedUnionOwnership(
     return unionIds.length || definition.unionIds
       ? { ...definition, unionIds }
       : definition
+  })
+}
+
+/** Keep collection aliases addressable after their obsolete fold is removed. */
+function restoreUnrepresentedSourceAliases(
+  definitions: readonly CurrentRegionDefinition[],
+  knownUnionIdsBySource: ReadonlyMap<number, ReadonlySet<string>>,
+  knownSourceIds: ReadonlySet<number>,
+): CurrentRegionDefinition[] {
+  const represented = new Set(definitions.flatMap((definition) => definition.sourceRegionIds))
+  const ownersByUnion = new Map<string, CurrentRegionDefinition[]>()
+  for (const definition of definitions) {
+    for (const unionId of definition.unionIds || []) {
+      const owners = ownersByUnion.get(unionId) || []
+      owners.push(definition)
+      ownersByUnion.set(unionId, owners)
+    }
+  }
+  const aliasesByOwner = new Map<CurrentRegionDefinition, Set<number>>()
+  for (const [sourceRegionId, unionIds] of knownUnionIdsBySource) {
+    if (represented.has(sourceRegionId) || !knownSourceIds.has(sourceRegionId) || !unionIds.size) continue
+    const owners = [...unionIds].map((unionId) => ownersByUnion.get(unionId) || [])
+    // An unresolved/duplicated guild cannot establish a source alias. If one
+    // source has uniquely owned guilds in several physical ranges, retain the
+    // alias on each range; currentBySourceId will intentionally omit it.
+    if (owners.some((matches) => matches.length !== 1)) continue
+    for (const [owner] of owners) {
+      const aliases = aliasesByOwner.get(owner) || new Set<number>()
+      aliases.add(sourceRegionId)
+      aliasesByOwner.set(owner, aliases)
+    }
+  }
+  return definitions.map((definition) => {
+    const aliases = aliasesByOwner.get(definition)
+    return aliases ? {
+      ...definition,
+      sourceRegionIds: [...new Set([...definition.sourceRegionIds, ...aliases])].sort((left, right) => left - right),
+    } : definition
   })
 }
 
@@ -2125,11 +2692,13 @@ export function inferCurrentRegionCatalog(
     })
     : null
   const observedCatalog = rawObservedCatalog && input.mountainReference
-    ? persistMemberSupportedObservedRanges(
-      rawObservedCatalog,
-      memberIndex,
-      input.mountainReference,
-      mountains,
+    ? normalisePersistedMemberSpanMarkers(
+      persistMemberSupportedObservedRanges(
+        rawObservedCatalog,
+        memberIndex,
+        input.mountainReference,
+        mountains,
+      ),
     )
     : rawObservedCatalog
   if (observedCatalog && members.length) {
@@ -2284,13 +2853,31 @@ export function inferCurrentRegionCatalog(
     : preservedTrustedDefinitions
   const baseDefinitions = [...foldedDefinitions, ...preservedForDisplay]
   const preservedTrustedRanges = new Set(preservedForDisplay.map(canonicalRangeKey))
-  const lowerBoundDefinitions = baseDefinitions.filter((definition) => {
+  // Split a legacy fold against direct complete spans before using it as a
+  // display-floor anchor. Otherwise that wrong fold can shift a neighbouring
+  // sparse observation first, hiding the very evidence needed to split it.
+  const physicalBaseDefinitions = observedCatalog
+    ? reconcileExactMemberSpanDefinitions(baseDefinitions, Object.values(observedCatalog.observedRegions)
+      .map((region) => ({
+        ...definitionFromObservedRegion(region),
+        ...(region.boundaryEvidence ? { boundaryEvidence: region.boundaryEvidence } : {}),
+      })), infos).baseDefinitions
+    : baseDefinitions
+  const lowerBoundDefinitions = physicalBaseDefinitions.filter((definition) => {
     const hasMaintainedSource = definition.sourceRegionIds.some((id) => maintainedSourceIds.has(id))
     const allSourcesInvalidated = definition.sourceRegionIds.length > 0
       && definition.sourceRegionIds.every((id) => invalidatedSourceIds.has(id))
     return !allSourcesInvalidated
       && (!hasMaintainedSource || preservedTrustedRanges.has(canonicalRangeKey(definition)))
   })
+  const recoveredPhysicalRanges = new Set(physicalBaseDefinitions.filter((definition) => (
+    validDefinitionBounds(definition)
+    && baseDefinitions.some((base) => (
+      base.size > definition.size
+      && rangeContains(base, definition)
+      && definition.sourceRegionIds.every((id) => base.sourceRegionIds.includes(id))
+    ))
+  )).map(canonicalRangeKey))
   const directDisplayCatalog = observedCatalog && input.mountainReference
     ? promoteObservedRegionsForDisplay(
       observedCatalog,
@@ -2302,13 +2889,42 @@ export function inferCurrentRegionCatalog(
     : null
   const canonicalBaseDefinitions = directDisplayCatalog && input.mountainReference
     ? reanchorUpgradedDefinitions(
-      baseDefinitions,
+      physicalBaseDefinitions,
       infos,
       directDisplayCatalog,
       input.mountainReference,
       mountains,
+      recoveredPhysicalRanges,
     )
-    : baseDefinitions
+    : physicalBaseDefinitions
+  const knownUnionIdsBySource = new Map<number, Set<string>>()
+  // Source-level persisted evidence stores only one guild. All direct
+  // observation identities are needed to validate a fold's own home span;
+  // a neighbouring alias in a shared observed range must not be counted as
+  // if it belonged to every source of that range.
+  for (const region of Object.values(observedCatalog?.observedRegions || {})) {
+    for (const observation of region.observations) {
+      const unionIds = knownUnionIdsBySource.get(observation.sourceRegionId) || new Set<string>()
+      unionIds.add(observation.unionId)
+      knownUnionIdsBySource.set(observation.sourceRegionId, unionIds)
+    }
+  }
+  for (const [key, evidence] of [
+    ...Object.entries(input.previousState.regions || {}),
+    ...Object.entries(nextState.regions || {}),
+  ]) {
+    const sourceRegionId = finiteInteger(key)
+    const unionId = text(evidence.unionId)
+    if (
+      sourceRegionId == null
+      || !unionId
+      || !validPersistedEvidence(evidence)
+      || invalidated(input.previousState, sourceRegionId, unionId, evidence)
+    ) continue
+    const unionIds = knownUnionIdsBySource.get(sourceRegionId) || new Set<string>()
+    unionIds.add(unionId)
+    knownUnionIdsBySource.set(sourceRegionId, unionIds)
+  }
   const combinedRegions = combineCurrentDefinitions(
     canonicalBaseDefinitions,
     directDisplayCatalog,
@@ -2316,15 +2932,12 @@ export function inferCurrentRegionCatalog(
     preservedTrustedRanges,
     preservedTrustedSourceIds,
     invalidatedSourceIds,
-    new Map(Object.entries(nextState.regions).flatMap(([key, evidence]) => {
-      const sourceRegionId = finiteInteger(key)
-      const unionId = text(evidence.unionId)
-      return sourceRegionId != null && unionId
-        ? [[sourceRegionId, new Set([unionId])] as const]
-        : []
-    })),
+    knownUnionIdsBySource,
+    infos,
   )
-  const reconciledRegions = reconcileUniqueBoundedUnionOwnership(combinedRegions)
+  const reconciledRegions = restoreUnrepresentedSourceAliases(
+    reconcileUniqueBoundedUnionOwnership(combinedRegions), knownUnionIdsBySource, knownSourceIds,
+  )
   const regions = input.mountainReference
     ? assignTopologySortOrders(reconciledRegions, baseDefinitions, input.mountainReference, mountains)
     : reconciledRegions

@@ -8,6 +8,7 @@ import type { RegistrationDiscoveryJob } from '../api/types'
 interface RegistrationDiscoveryDialogProps {
   onClose: () => void
   onRestart: () => Promise<void> | void
+  context?: 'registration' | 'home'
 }
 
 function wait(milliseconds: number) {
@@ -22,6 +23,7 @@ function requestMessage(reason: unknown, fallback: string) {
 export function RegistrationDiscoveryDialog({
   onClose,
   onRestart,
+  context = 'registration',
 }: RegistrationDiscoveryDialogProps) {
   const [unionId, setUnionId] = useState('')
   const [job, setJob] = useState<RegistrationDiscoveryJob | null>(null)
@@ -68,9 +70,15 @@ export function RegistrationDiscoveryDialog({
         if (next.status === 'success' || next.status === 'failed') return
         await wait(2000)
       }
-      if (!cancelled.current) setError('采集仍在后台运行，请稍后重新打开注册页面查看')
+      if (!cancelled.current) {
+        setError(
+          context === 'home'
+            ? '仍在处理中，请稍后刷新首页查看'
+            : '仍在处理中，请稍后返回注册页面查看',
+        )
+      }
     } catch (reason) {
-      setError(requestMessage(reason, '妖盟补录失败'))
+      setError(requestMessage(reason, '添加失败，请稍后重试'))
     } finally {
       if (!cancelled.current) setBusy(false)
     }
@@ -86,14 +94,11 @@ export function RegistrationDiscoveryDialog({
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header>
-          <h2 id="registration-discovery-title">添加未收录妖盟</h2>
+          <h2 id="registration-discovery-title">{context === 'home' ? '添加妖盟' : '添加未收录妖盟'}</h2>
           <button type="button" onClick={onClose} disabled={busy} aria-label="关闭">×</button>
         </header>
         <form onSubmit={submit}>
-          <section className="rating-dialog-help">
-            <h3>系统将自动完成</h3>
-            <p>定位妖盟所属山头，采集妖盟和当前成员数据，并加入注册目录。通常需要 1-3 分钟。</p>
-          </section>
+          <p className="hint">输入妖盟 ID 即可添加，通常需要 1-3 分钟。</p>
           <label>
             <span>妖盟 ID</span>
             <input
@@ -111,8 +116,16 @@ export function RegistrationDiscoveryDialog({
                 {job.status === 'success' ? '✓' : job.status === 'failed' ? '!' : '…'}
               </span>
               <div>
-                <strong>{job.status === 'success' ? '添加成功' : job.status === 'failed' ? '添加失败' : '正在自动抓取'}</strong>
-                <p>{job.message}</p>
+                <strong>{job.status === 'success' ? '添加成功' : job.status === 'failed' ? '添加失败' : '正在添加'}</strong>
+                <p>
+                  {job.status === 'success'
+                    ? job.result?.allianceName
+                      ? `${job.result.allianceName} 已添加`
+                      : '妖盟已添加'
+                    : job.status === 'failed'
+                      ? job.message
+                      : '请稍候，添加完成后会显示结果。'}
+                </p>
               </div>
             </div>
           )}
@@ -120,11 +133,11 @@ export function RegistrationDiscoveryDialog({
           <footer>
             {job?.status === 'success' ? (
               <button type="button" className="rating-dialog-submit" onClick={() => void onRestart()}>
-                重新开始注册
+                {context === 'home' ? '完成' : '继续注册'}
               </button>
             ) : (
               <button type="submit" className="rating-dialog-submit" disabled={busy}>
-                {busy ? '正在自动抓取…' : '提交并自动抓取'}
+                {busy ? '添加中…' : '添加妖盟'}
               </button>
             )}
           </footer>

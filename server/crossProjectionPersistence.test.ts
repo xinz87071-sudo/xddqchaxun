@@ -40,6 +40,10 @@ async function fixture() {
           totalPower: '12345678901234567890', rank: 1, memberCount: 1, allianceTag: null,
         }] }],
       mountains: { minSid: 1008, maxSid: 1008, names: [] },
+      mergeRegions: [
+        { size: 4, minSid: 1008, maxSid: 1008 },
+        { size: 32, minSid: 1009, maxSid: 1010 },
+      ],
       catalog: {
         regions: [region], currentBySourceId: new Map([[900, region]]), currentByUnionId: new Map([['31201379940', region]]),
         state: { version: 2, updatedAt: '', regions: {} },
@@ -65,6 +69,10 @@ describe('durable derived cross projection generations', () => {
     expect(id).toBeTruthy()
     expect(readStoredCrossProjection(f.file)).toEqual({ generationId: id, version: f.result.version,
       display: crossProjectionDisplay(f.result.snapshot) })
+    expect(readStoredCrossProjection(f.file)?.display.mergeRegions).toEqual(f.result.snapshot.mergeRegions)
+    expect(readStoredCrossProjection(f.file)?.display.mergeRegions?.every((row) => (
+      Object.keys(row).sort().join(',') === 'maxSid,minSid,size'
+    ))).toBe(true)
     const full = readStoredCrossProjectionSnapshot(f.file, id!)!
     expect(full).toEqual(f.result.snapshot)
     expect(full.catalog.currentBySourceId.get(900)).toBe(full.catalog.regions[0])
@@ -173,6 +181,7 @@ describe('restart reuse and unchanged-input lifecycle', () => {
     expect(display).toMatchObject({ snapshot: crossProjectionDisplay(f.result.snapshot), persisted: true, refreshing: false })
     expect(display.snapshot).not.toHaveProperty('members')
     expect(display.snapshot).not.toHaveProperty('catalog')
+    expect(display.snapshot.mergeRegions).toEqual(f.result.snapshot.mergeRegions)
     const full = await Promise.all(Array.from({ length: 8 }, () => restarted.read()))
     expect(full[0].snapshot).toEqual(f.result.snapshot)
     expect(full.every((entry) => entry.snapshot === full[0].snapshot)).toBe(true)

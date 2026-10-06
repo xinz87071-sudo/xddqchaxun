@@ -27,3 +27,22 @@ describe('HomePage data summary loading state', () => {
     expect(styles).toContain('.home-data-summary--loading .home-data-summary__skeleton--updated')
   })
 })
+
+describe('HomePage alliance discovery entry', () => {
+  it('keeps the add-alliance action outside authentication and membership gates', () => {
+    expect(source).toContain('className="btn btn-ghost" onClick={() => setDiscoveryOpen(true)}')
+    expect(source).toContain('>\n              添加妖盟\n            </button>')
+    expect(source).toContain('context="home"')
+    expect(source).not.toContain('to="/register"')
+    expect(source).toContain('onRestart={onHomeRestart}')
+  })
+
+  it('refreshes both homepage local data surfaces and keeps a retryable add-success notice', () => {
+    expect(source).toContain('fetchLocalStatus()')
+    expect(source).toContain("fetchLocalRankings({ board: 'alliance_power' })")
+    expect(source).toContain("setSummaryNotice('妖盟已添加')")
+    expect(source).toContain('妖盟已添加，页面更新失败，请重试')
+    expect(source).toContain('重试刷新')
+    expect(source).toContain('summaryRequestId.current')
+  })
+})

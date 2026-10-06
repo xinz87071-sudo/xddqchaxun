@@ -288,6 +288,7 @@ export interface OwnedCrossRegionsQuery {
 
 export interface OwnedCrossRegionsResponse {
   projection?: { builtAt: string; refreshing: boolean; refreshFailed: boolean }
+  mergeRegions?: Array<Pick<OwnedCrossRegion, 'size' | 'minSid' | 'maxSid'>>
   rows: OwnedCrossRegion[]
   total: number
   offset: number

@@ -79,7 +79,10 @@ describe('standalone production runtime', () => {
     expect(application).toMatch(
       /async function loadCurrentRegionCatalog\(\): Promise<CurrentRegionCatalog> \{\s*return \(await getCrossProjectionCache\(\).read\(\)\).snapshot.catalog/,
     )
-    expect(projectionEngine).toContain('sourceRegions: mergeFullUnionRegions(reference, maintained)')
+    expect(projectionEngine).toContain('const sourceRegions = mergeFullUnionRegions(reference, maintained)')
+    expect(projectionEngine).toMatch(
+      /const sourceRegions = mergeFullUnionRegions\(reference, maintained\)[\s\S]*?sourceRegions,\s*dbPath:/,
+    )
     expect(projectionEngine).toContain('buildFullUnionSnapshots(reference, results, maintained)')
     expect(projectionEngine).toContain('const plan = await planCurrentRegionCatalog({')
     expect(projectionEngine).toContain('members, mountainReference,')
