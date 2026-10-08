@@ -102,7 +102,9 @@ export async function runMiniReviewCode(options: MiniReviewCodeOptions) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves import.meta.url through the atomic deployment's `current`
+// symlink, while argv[1] still contains that alias. Compare canonical paths.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   if (process.argv.includes('--help')) {
     process.stdout.write(`${USAGE}\n`)
   } else {

@@ -2,6 +2,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 import { describe, expect, it, vi } from 'vitest'
 import { SiteAuthService } from './siteAuth.ts'
 import { parseMiniReviewCodeArguments, reviewGuildFromRankings, runMiniReviewCode } from './miniReviewCode.ts'
@@ -32,6 +35,16 @@ describe('host-only review code utility', () => {
       const revoked = await runMiniReviewCode({ ...options, command: 'revoke', id: created.id })
       expect(revoked).toMatchObject({ revokedAt: expect.any(String) })
       expect(request).toHaveBeenCalledTimes(1)
+      // Match production's atomic current -> release layout, not just a direct
+      // file launch. argv[1] and import.meta.url resolve differently here.
+      const candidate = path.join(directory, 'release')
+      fs.mkdirSync(candidate)
+      const entry = fileURLToPath(new URL('./miniReviewCode.ts', import.meta.url))
+      await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: path.join(candidate, 'miniReviewCode.mjs'), logLevel: 'silent' })
+      const current = path.join(directory, 'current')
+      fs.symlinkSync(candidate, current, process.platform === 'win32' ? 'junction' : 'dir')
+      const output = execFileSync(process.execPath, [path.join(current, 'miniReviewCode.mjs'), 'status', '--id', String(created.id), '--auth-db', authDbPath, '--history-db', historyDbPath], { encoding: 'utf8', windowsHide: true })
+      expect(JSON.parse(output)).toMatchObject({ id: created.id, revokedAt: expect.any(String) })
       const missing = path.join(directory, 'not-created.sqlite3')
       await expect(runMiniReviewCode({ ...options, authDbPath: missing })).rejects.toThrow()
       expect(fs.existsSync(missing)).toBe(false)
