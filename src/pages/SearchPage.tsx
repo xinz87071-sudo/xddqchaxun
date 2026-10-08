@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useSearchParams } from '../router'
 import { PowerText } from '../components/PowerText'
-import { fetchLocalSearchProgressive } from '../localData/client'
+import { fetchLocalSearchProgressive, fetchOwnedCrossRegions, type OwnedCrossRegionsResponse } from '../localData/client'
 import { applyLocalSearchChunk } from '../localData/searchProgress'
 import type { LocalSearchResponse, LocalSearchScope } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
@@ -9,23 +9,16 @@ import { formatAttrPercent } from '../utils/format'
 import { ArrowUpDown, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react'
 import { MemberSearchFilters } from '../components/MemberSearchFilters'
 import { parseMemberSearchFilters, type MemberSearchFilters as Filters } from '../localData/memberSearchFilters'
-
-const SCOPES: Array<{ value: LocalSearchScope; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'alliances', label: '妖盟' },
-  { value: 'members', label: '成员' },
-]
-
-function readScope(value: string | null): LocalSearchScope {
-  return SCOPES.some((scope) => scope.value === value) ? value as LocalSearchScope : 'all'
-}
+import { canSearchCrossRegions, CROSS_SEARCH_PAGE_SIZE, readSearchOffset, readSearchScope, SEARCH_SCOPES, submittedSearchScope, withCrossSearchOffset } from '../localData/searchScopes'
+import { SearchCrossResults } from '../components/SearchCrossResults'
 
 export function SearchPage() {
   const [params, setParams] = useSearchParams()
   const query = params.get('q') || ''
-  const scope = readScope(params.get('scope'))
+  const scope = readSearchScope(params.get('scope'))
   const rawFilters = params.get('filters') || '{}'
   const offset = Math.max(0, Number(params.get('offset')) || 0)
+  const crossOffset = readSearchOffset(params.get('cross_offset'))
   const submitted = params.has('run') || Boolean(query.trim()) || rawFilters !== '{}'
   const [filters, setFilters] = useState<Filters>(() => { try { return parseMemberSearchFilters(rawFilters) } catch { return {} } })
   const [filterResetVersion, setFilterResetVersion] = useState(0)
@@ -35,13 +28,23 @@ export function SearchPage() {
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
   const [alliancesReady, setAlliancesReady] = useState(false)
+  const [crossData, setCrossData] = useState<OwnedCrossRegionsResponse | null>(null)
+  const [crossLoading, setCrossLoading] = useState(false)
+  const [crossError, setCrossError] = useState<string | null>(null)
+  const [crossRetryCount, setCrossRetryCount] = useState(0)
+  const appliedFilters = useMemo(() => {
+    try { return parseMemberSearchFilters(rawFilters) }
+    catch { return null }
+  }, [rawFilters])
+  const crossVisible = appliedFilters != null && canSearchCrossRegions(scope, appliedFilters)
 
   useEffect(() => {
     setInput(query)
-    if (!submitted) {
+    if (!submitted || scope === 'regions') {
       setData(null)
       setError(null)
       setLoading(false)
+      setAlliancesReady(false)
       return
     }
     let cancelled = false
@@ -72,7 +75,26 @@ export function SearchPage() {
     }
   }, [query, retryCount, scope, rawFilters, offset, submitted])
 
-  function setSearchParams(nextQuery: string, nextScope: LocalSearchScope, nextFilters = filters, nextOffset = 0) {
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setCrossData(null)
+    setCrossError(null)
+    if (!submitted || !crossVisible) {
+      setCrossLoading(false)
+      return
+    }
+    setCrossLoading(true)
+    void fetchOwnedCrossRegions({ query: query.trim(), offset: crossOffset, limit: CROSS_SEARCH_PAGE_SIZE }, { signal: controller.signal })
+      .then((result) => { if (active) setCrossData(result) })
+      .catch((reason: unknown) => {
+        if (active) setCrossError(reason instanceof Error ? reason.message : '跨服搜索失败')
+      })
+      .finally(() => { if (active) setCrossLoading(false) })
+    return () => { active = false; controller.abort() }
+  }, [query, crossOffset, crossVisible, crossRetryCount, submitted])
+
+  function setSearchParams(nextQuery: string, nextScope: LocalSearchScope, nextFilters = filters, nextOffset = 0, nextCrossOffset = 0) {
     try { parseMemberSearchFilters(JSON.stringify(nextFilters)) }
     catch (reason) { setError(reason instanceof Error ? reason.message : '筛选条件无效'); return }
     const next = new URLSearchParams()
@@ -81,13 +103,13 @@ export function SearchPage() {
     if (nextScope !== 'all') next.set('scope', nextScope)
     next.set('filters', JSON.stringify(nextFilters))
     if (nextOffset) next.set('offset', String(nextOffset))
+    if (nextCrossOffset) next.set('cross_offset', String(nextCrossOffset))
     setParams(next)
   }
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
-    const hasFilters = filters.servers?.length || filters.unions?.length || filters.conditions?.length
-    setSearchParams(input.trim(), hasFilters ? 'members' : scope)
+    setSearchParams(input.trim(), submittedSearchScope(scope, filters))
   }
 
   function cycleSort(field: NonNullable<Filters['sort']>) {
@@ -99,9 +121,8 @@ export function SearchPage() {
     setSearchParams(query, scope, next)
   }
 
-  const resultCount = data
-    ? data.alliances.length + (data.memberTotal ?? data.members.length)
-    : 0
+  const resultCount = (data?.alliances.length ?? 0) + (data?.memberTotal ?? data?.members.length ?? 0)
+    + (crossVisible ? crossData?.total ?? 0 : 0)
 
   return (
     <div className="search-page">
@@ -109,7 +130,7 @@ export function SearchPage() {
         <div>
           <h1 className="page-title">搜索</h1>
         </div>
-        {data && !loading && <span className="search-result-count">命中 {formatNumber(resultCount)} 项</span>}
+        {(data || crossData) && !loading && !crossLoading && <span className="search-result-count">命中 {formatNumber(resultCount)} 项</span>}
       </div>
 
       <form className="member-search-form" onSubmit={onSubmit}>
@@ -117,7 +138,7 @@ export function SearchPage() {
         <input
           value={input}
           onChange={(event) => setInput(event.target.value)}
-          placeholder="妖盟、成员、服号或山头"
+          placeholder="妖盟、成员、跨服、服号或山头"
           aria-label="搜索本机采集数据"
           autoFocus
         />
@@ -130,14 +151,14 @@ export function SearchPage() {
       </form>
 
       <div className="search-scope-tabs" role="tablist" aria-label="搜索范围">
-        {SCOPES.map((item) => (
+        {SEARCH_SCOPES.map((item) => (
           <button
             key={item.value}
             type="button"
             role="tab"
             aria-selected={scope === item.value}
             className={scope === item.value ? 'active' : undefined}
-            onClick={() => setSearchParams(query.trim(), item.value)}
+            onClick={() => setSearchParams(input.trim(), item.value)}
           >
             {item.label}
           </button>
@@ -152,8 +173,13 @@ export function SearchPage() {
           </button>
         </div>
       )}
-      {loading && <div className="empty" role="status">{data?.members.length || alliancesReady
-        ? '已显示先到达的结果，正在获取后续批次…' : '搜索中…'}</div>}
+      {loading && !data?.members.length && !alliancesReady && <div className="empty" role="status">搜索中…</div>}
+
+      {submitted && crossVisible && (
+        <SearchCrossResults data={crossData} loading={crossLoading} error={crossError} offset={crossOffset}
+          onPageChange={(nextOffset) => setParams(withCrossSearchOffset(params, nextOffset))}
+          onRetry={() => setCrossRetryCount((count) => count + 1)} />
+      )}
 
       {data && (
         <div className="search-results">
@@ -201,7 +227,7 @@ export function SearchPage() {
               ))}
               </tbody></table></div>
               {data.memberTotal != null && !data.members.length && <div className="empty">未找到匹配成员</div>}
-              {(data.memberTotal || 0) > 50 && <div className="member-search-pagination"><button type="button" title="上一页" aria-label="上一页" className="member-search-icon" disabled={loading || !offset} onClick={() => setSearchParams(query, scope, filters, Math.max(0, offset - 50))}><ChevronLeft size={18} /></button><span>{Math.floor(offset / 50) + 1} / {Math.ceil((data.memberTotal || 0) / 50)}</span><button type="button" title="下一页" aria-label="下一页" className="member-search-icon" disabled={loading || offset + 50 >= (data.memberTotal || 0)} onClick={() => setSearchParams(query, scope, filters, offset + 50)}><ChevronRight size={18} /></button></div>}
+              {(data.memberTotal || 0) > 50 && <div className="member-search-pagination"><button type="button" title="上一页" aria-label="上一页" className="member-search-icon" disabled={loading || !offset} onClick={() => setSearchParams(query, scope, filters, Math.max(0, offset - 50), crossOffset)}><ChevronLeft size={18} /></button><span>{Math.floor(offset / 50) + 1} / {Math.ceil((data.memberTotal || 0) / 50)}</span><button type="button" title="下一页" aria-label="下一页" className="member-search-icon" disabled={loading || offset + 50 >= (data.memberTotal || 0)} onClick={() => setSearchParams(query, scope, filters, offset + 50, crossOffset)}><ChevronRight size={18} /></button></div>}
             </ResultSection>
           )}
 

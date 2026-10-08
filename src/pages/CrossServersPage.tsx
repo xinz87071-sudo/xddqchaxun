@@ -1,18 +1,16 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Link, useSearchParams } from '../router'
+import { useSearchParams } from '../router'
 import { MountainRangeFilter } from '../components/MountainRangeFilter'
 import { CrossMergeStageShortcuts } from '../components/CrossMergeStageShortcuts'
+import { CrossRegionCard } from '../components/CrossRegionCard'
 import type { MountainRangeValue } from '../components/mountainRange'
-import { PowerText } from '../components/PowerText'
 import { fetchOwnedCrossRegions, type OwnedCrossRegionsResponse } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
-import { formatNumber } from '../utils/format'
 import {
   ALL_ALLIANCE_TAGS,
   buildAllianceTagFilterOptions,
   filterOwnedCrossRegions,
   NO_ALLIANCE_TAG,
-  ownedAlliancePath,
   reconcileMountainRange,
 } from './crossServersViewModel'
 import { buildCrossMergeStageSummaries, type CrossMergeStage, type CrossMergeStageSummary } from './crossMergeStages'
@@ -423,56 +421,9 @@ const RegionList = memo(function RegionList({ rows }: { rows: OwnedCrossRegion[]
   return (
     <div className="distribution-list" aria-busy={renderingMore}>
       {rows.slice(0, visibleCount).map((region) => (
-        <RegionCard key={region.id} region={region} />
+        <CrossRegionCard key={region.id} region={region} />
       ))}
       {renderingMore && <div className="distribution-progress">加载中…</div>}
     </div>
-  )
-})
-
-const RegionCard = memo(function RegionCard({ region }: { region: OwnedCrossRegion }) {
-  return (
-    <article className="distribution-region">
-      <header className="distribution-region-heading">
-        <h2>{region.label}</h2>
-        <span className="distribution-region-range">
-          ({region.minSid}–{region.maxSid} 山头)
-        </span>
-        <span className="distribution-band">{region.bandLabel}</span>
-      </header>
-      <div className="distribution-table-wrap">
-        <div className="distribution-table" role="list" aria-label={`${region.label} 妖盟列表`}>
-          {region.alliances.map((alliance) => (
-            <Link
-              key={alliance.id}
-              to={ownedAlliancePath(alliance)}
-              className="distribution-alliance-row"
-              role="listitem"
-              aria-label={`查看妖盟 ${alliance.name} 详情`}
-            >
-              <span className={`distribution-rank ${alliance.rank != null && alliance.rank <= 3 ? 'top' : ''}`}>
-                {alliance.rank ?? '—'}
-              </span>
-              <span className="distribution-alliance-name">
-                <strong>{alliance.name}</strong>
-                {alliance.allianceTag && (
-                  <span
-                    className="distribution-alliance-tag"
-                    style={{ '--tag-color': alliance.allianceTag.color } as CSSProperties}
-                  >
-                    {alliance.allianceTag.name}
-                  </span>
-                )}
-              </span>
-              <span className="distribution-union-id">#{alliance.unionId}</span>
-              <span className="distribution-server">
-                {alliance.memberCount ? `${formatNumber(alliance.memberCount)} 人` : '—'}
-              </span>
-              <PowerText value={alliance.totalPower} className="distribution-power" />
-            </Link>
-          ))}
-        </div>
-      </div>
-    </article>
   )
 })
