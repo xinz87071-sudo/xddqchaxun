@@ -513,6 +513,17 @@ export interface LocalRankingsResponse {
   selectedAllianceTag: string
   selectedAllianceTags?: string[]
   selectedRealm: RealmFilterKey
+  /** Full published mountain/server directory; older cached fixtures may omit it. */
+  mountains?: {
+    minSid: number
+    maxSid: number
+    names: string[]
+  }
+  /** Canonicalized range actually applied by the backend for premium requests. */
+  selectedMountainRange?: {
+    minSid: number
+    maxSid: number
+  }
 }
 
 export interface LocalCrossAllianceMember {

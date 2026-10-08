@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { resolveRankingAccess, buildRankingAllianceFilter } from './rankingAccess.ts'
+import {
+  resolveRankingAccess,
+  resolveRankingMountainRangeForAccess,
+  buildRankingAllianceFilter,
+} from './rankingAccess.ts'
 
 describe('ranking access', () => {
   const tags = new Map([['A', ['1:1', '1:2']], ['B', ['1:3']], ['C', ['1:4']]])
@@ -34,6 +38,22 @@ describe('ranking access', () => {
         limited: false,
         allianceTag: '联盟标签',
       })
+    }
+  })
+
+  it('ignores direct mountain-range query parameters for guests and users', () => {
+    const mountains = { minSid: 10, maxSid: 20 }
+    for (const role of [null, 'user'] as const) {
+      const access = resolveRankingAccess(role, 'alliance_power', 'all')
+      expect(resolveRankingMountainRangeForAccess(access.premium, true, '12', '14', mountains)).toBeUndefined()
+    }
+    for (const role of ['member', 'admin'] as const) {
+      const access = resolveRankingAccess(role, 'alliance_power', 'all')
+      expect(resolveRankingMountainRangeForAccess(access.premium, true, '14', '12', mountains)).toEqual({
+        minSid: 12,
+        maxSid: 14,
+      })
+      expect(resolveRankingMountainRangeForAccess(access.premium, false, null, null, mountains)).toBeUndefined()
     }
   })
 })

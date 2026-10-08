@@ -58,6 +58,10 @@ interface ReadDatabase {
 }
 
 const readDatabases = new Map<string, ReadDatabase>()
+const allianceIdentityCache = new Map<string, {
+  version: string
+  identities: Array<{ regionId: number; unionId: string }>
+}>()
 
 function decodeDecimalAverageState(value: unknown): DecimalAverageState {
   const [coefficient = '0', scale = '0', count = '0'] = String(value ?? '0:0:0').split(':')
@@ -121,6 +125,54 @@ function getReadDatabase(dbPath: string) {
 export function closeLocalRankingConnections() {
   for (const { db } of readDatabases.values()) db.close()
   readDatabases.clear()
+  allianceIdentityCache.clear()
+}
+
+/**
+ * Return only source identity pairs needed for ownership/range filtering.
+ * The projection is cached against both the history database and its WAL so
+ * range requests do not repeatedly scan the raw history tables.
+ */
+export function queryRankingAllianceIdentities(
+  dbPath: string,
+): Array<{ regionId: number; unionId: string }> {
+  if (!fs.existsSync(dbPath)) return []
+  const version = getLocalRankingDataVersion(dbPath)
+  const cached = allianceIdentityCache.get(dbPath)
+  if (cached?.version === version) return cached.identities
+
+  const db = getReadDatabase(dbPath)
+  const tables = new Set((db.prepare(`
+    select name from sqlite_master where type = 'table'
+      and name in ('union_power_history', 'member_union_status')
+  `).all() as DatabaseRow[]).map((row) => text(row.name)))
+  const sources = [
+    tables.has('union_power_history') ? `
+      select region_id, union_id from union_power_history
+      where region_id is not null and union_id is not null and trim(cast(union_id as text)) != ''
+    ` : '',
+    tables.has('member_union_status') ? `
+      select region_id, union_id from member_union_status
+      where departed_at is null and region_id is not null and union_id is not null
+        and trim(cast(union_id as text)) != ''
+    ` : '',
+  ].filter(Boolean)
+  if (!sources.length) {
+    allianceIdentityCache.set(dbPath, { version, identities: [] })
+    return []
+  }
+  const rows = db.prepare(`
+    select distinct cast(region_id as integer) as region_id, cast(union_id as text) as union_id
+    from (${sources.join(' union ')})
+    order by region_id asc, union_id asc
+  `).all() as DatabaseRow[]
+  const identities = rows.flatMap((row) => {
+    const regionId = Number(row.region_id)
+    const unionId = text(row.union_id).trim()
+    return Number.isSafeInteger(regionId) && unionId ? [{ regionId, unionId }] : []
+  })
+  allianceIdentityCache.set(dbPath, { version, identities })
+  return identities
 }
 
 export function compareAllianceTagRanges(

@@ -198,6 +198,8 @@ export async function fetchLocalRankings(
     allianceTag?: string
     allianceTags?: readonly string[]
     realm?: RealmFilterKey
+    minSid?: number
+    maxSid?: number
   } = {},
   init?: Pick<RequestInit, 'signal'>,
 ) {
@@ -211,6 +213,8 @@ export async function fetchLocalRankings(
     for (const key of [...new Set(options.allianceTags)].sort()) params.append('alliance', key)
   } else if (options.allianceTag) params.set('alliance', options.allianceTag)
   if (options.realm && options.realm !== 'all') params.set('realm', options.realm)
+  if (options.minSid != null) params.set('min_sid', String(options.minSid))
+  if (options.maxSid != null) params.set('max_sid', String(options.maxSid))
   const query = params.toString()
   const url = `/local-data/rankings${query ? `?${query}` : ''}`
   const now = Date.now()

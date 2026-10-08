@@ -3,6 +3,8 @@ import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { fetchLocalRankings } from '../localData/client'
 import { normalizeRankingAlliances, toggleRankingAlliance } from '../localData/rankingAlliances'
+import { MountainRangeFilter } from '../components/MountainRangeFilter'
+import type { MountainRangeCatalog, MountainRangeValue } from '../components/mountainRange'
 import type {
   LocalRankingBoard,
   LocalRankingsResponse,
@@ -23,6 +25,16 @@ import {
   REALM_FILTER_ALL,
   type RealmFilterKey,
 } from '../utils/realm'
+import {
+  EMPTY_RANKING_MOUNTAIN_CATALOG,
+  hasRankingMountainRangeParams,
+  isCanonicalRankingMountainRangeParams,
+  normalizeRankingMountainRange,
+  parseRankingMountainRange,
+  rankingRequestKey,
+  resolveRankingMountainRange,
+  setRankingMountainRangeParams,
+} from './rankingMountainRange'
 
 const RANKING_TABS: Array<{ key: LocalRankingBoard; label: string }> = [
   { key: 'alliance_power', label: '妖盟战力榜' },
@@ -60,6 +72,28 @@ function getTrim(value: string | null): number {
   return TRIM_OPTIONS.includes(parsed) ? parsed : 0
 }
 
+function isValidMountainCatalog(
+  value: LocalRankingsResponse['mountains'],
+): value is MountainRangeCatalog {
+  return value != null
+    && Number.isSafeInteger(value.minSid)
+    && value.minSid > 0
+    && Number.isSafeInteger(value.maxSid)
+    && value.maxSid >= value.minSid
+    && Array.isArray(value.names)
+    && value.names.every((name) => typeof name === 'string')
+}
+
+function isValidMountainRange(
+  value: LocalRankingsResponse['selectedMountainRange'],
+): value is MountainRangeValue {
+  return value != null
+    && Number.isSafeInteger(value.minSid)
+    && value.minSid > 0
+    && Number.isSafeInteger(value.maxSid)
+    && value.maxSid > 0
+}
+
 export function RankingsPage() {
   const { user, loading: authLoading } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -81,6 +115,11 @@ export function RankingsPage() {
     && isScalarRankingAttributeMode(requestedAttributeMode)
   const trim = getTrim(searchParams.get('trim'))
   const requestedRealm = parseRealmFilterKey(searchParams.get('realm'))
+  const requestedMountainRange = premiumAllowed ? parseRankingMountainRange(searchParams) : null
+  const hasMountainRangeQuery = hasRankingMountainRangeParams(searchParams)
+  const shouldNormalizeMountainRangeQuery = premiumAllowed
+    && hasMountainRangeQuery
+    && !isCanonicalRankingMountainRangeParams(searchParams, requestedMountainRange)
   const rankingRealmSelected = requestedRealm === REALM_FILTER_ALL
     || RANKING_REALMS.some((option) => option.key === requestedRealm)
   const realm = premiumAllowed && memberBoard && rankingRealmSelected
@@ -99,36 +138,135 @@ export function RankingsPage() {
     || searchParams.has('realm')
     || searchParams.has('attribute')
     || searchParams.has('direction')
-  const [data, setData] = useState<LocalRankingsResponse | null>(null)
+    || hasMountainRangeQuery
+  const [loadedState, setLoadedState] = useState<{ key: string; retryKey: number; response: LocalRankingsResponse } | null>(null)
+  const data = loadedState?.response ?? null
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [retryKey, setRetryKey] = useState(0)
   const [allianceFiltersOpen, setAllianceFiltersOpen] = useState(false)
   const [draftAlliances, setDraftAlliances] = useState<string[]>(['all'])
   const [realmFiltersOpen, setRealmFiltersOpen] = useState(false)
+  const requestedMountainMinSid = requestedMountainRange?.minSid ?? null
+  const requestedMountainMaxSid = requestedMountainRange?.maxSid ?? null
+  const requestMountainRange = useMemo(() => {
+    if (requestedMountainMinSid == null && requestedMountainMaxSid == null) return null
+    return {
+      ...(requestedMountainMinSid != null ? { minSid: requestedMountainMinSid } : {}),
+      ...(requestedMountainMaxSid != null ? { maxSid: requestedMountainMaxSid } : {}),
+    }
+  }, [requestedMountainMinSid, requestedMountainMaxSid])
+  const requestKey = rankingRequestKey({
+    board,
+    sort,
+    trim,
+    allianceTags,
+    realm,
+    attributeMode,
+    direction,
+    range: requestMountainRange,
+    premiumAllowed,
+  })
 
   useEffect(() => {
     if (authLoading) return
-    const controller = new AbortController()
-    ;(async () => {
-      setLoading(true)
+    if (loadedState?.key === requestKey && loadedState.retryKey === retryKey) {
+      setLoading(false)
       setError(null)
-      try {
-        const response = await fetchLocalRankings(
-          { board, sort, trim, allianceTags, realm, attributeMode, direction },
-          { signal: controller.signal },
-        )
-        if (!controller.signal.aborted) setData(response)
-      } catch (requestError) {
-        if (!controller.signal.aborted) {
-          setError(requestError instanceof Error ? requestError.message : '加载排行榜失败')
+      return
+    }
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const response = await fetchLocalRankings(
+            {
+              board,
+              sort,
+              trim,
+              allianceTags,
+              realm,
+              attributeMode,
+              direction,
+              ...(premiumAllowed && requestMountainRange
+                ? { minSid: requestMountainRange.minSid, maxSid: requestMountainRange.maxSid }
+                : {}),
+            },
+            { signal: controller.signal },
+          )
+          if (!controller.signal.aborted) {
+            const catalog = isValidMountainCatalog(response.mountains) ? response.mountains : null
+            const selectedMountainRange = isValidMountainRange(response.selectedMountainRange)
+              ? response.selectedMountainRange
+              : null
+            const selectedRange = requestMountainRange && premiumAllowed
+              ? selectedMountainRange
+                ? catalog
+                  ? normalizeRankingMountainRange(selectedMountainRange, catalog)
+                  : selectedMountainRange
+                : catalog
+                  ? resolveRankingMountainRange(requestMountainRange, catalog)
+                  : null
+              : null
+            const canonicalRequestRange = selectedRange ?? (premiumAllowed ? requestMountainRange : null)
+            const responseKey = rankingRequestKey({
+              board,
+              sort,
+              trim,
+              allianceTags,
+              realm,
+              attributeMode,
+              direction,
+              range: canonicalRequestRange,
+              premiumAllowed,
+            })
+            setLoadedState({ key: responseKey, retryKey, response })
+
+            if (requestMountainRange && selectedRange) {
+              setSearchParams((current) => {
+                const currentRange = parseRankingMountainRange(current)
+                if (!currentRange
+                  || currentRange.minSid !== requestMountainRange.minSid
+                  || currentRange.maxSid !== requestMountainRange.maxSid) return current
+                if (currentRange.minSid === selectedRange.minSid
+                  && currentRange.maxSid === selectedRange.maxSid
+                  && isCanonicalRankingMountainRangeParams(current, currentRange)) return current
+                return setRankingMountainRangeParams(current, selectedRange)
+              }, { replace: true })
+            }
+          }
+        } catch (requestError) {
+          if (!controller.signal.aborted) {
+            setError(requestError instanceof Error ? requestError.message : '加载排行榜失败')
+          }
+        } finally {
+          if (!controller.signal.aborted) setLoading(false)
         }
-      } finally {
-        if (!controller.signal.aborted) setLoading(false)
-      }
-    })()
-    return () => controller.abort()
-  }, [allianceTags, authLoading, board, realm, sort, trim, retryKey, attributeMode, direction])
+      })()
+    }, 150)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [
+    allianceTags,
+    authLoading,
+    board,
+    realm,
+    sort,
+    trim,
+    retryKey,
+    attributeMode,
+    direction,
+    premiumAllowed,
+    requestMountainRange,
+    requestKey,
+    loadedState?.key,
+    loadedState?.retryKey,
+    setSearchParams,
+  ])
 
   useEffect(() => {
     if (authLoading || premiumAllowed || !hasRestrictedRankingParams) return
@@ -141,9 +279,19 @@ export function RankingsPage() {
       params.delete('realm')
       params.delete('attribute')
       params.delete('direction')
+      params.delete('sid_min')
+      params.delete('sid_max')
       return params
     }, { replace: true })
   }, [authLoading, hasRestrictedRankingParams, premiumAllowed, setSearchParams])
+
+  useEffect(() => {
+    if (authLoading || !premiumAllowed || !shouldNormalizeMountainRangeQuery) return
+    setSearchParams((current) => {
+      const range = parseRankingMountainRange(current)
+      return setRankingMountainRangeParams(current, range)
+    }, { replace: true })
+  }, [authLoading, premiumAllowed, setSearchParams, shouldNormalizeMountainRangeQuery])
 
   useEffect(() => {
     if (authLoading || !premiumAllowed || !shouldNormalizeRealm) return
@@ -182,6 +330,7 @@ export function RankingsPage() {
     trim: number
     allianceTags: string[]
     realm: RealmFilterKey
+    mountainRange: MountainRangeValue | null
   }>) {
     const params = new URLSearchParams(searchParams)
     if (next.board) params.set('board', next.board)
@@ -197,6 +346,9 @@ export function RankingsPage() {
       if (next.realm === REALM_FILTER_ALL) params.delete('realm')
       else params.set('realm', next.realm)
     }
+    if (next.mountainRange !== undefined) {
+      return setSearchParams(setRankingMountainRangeParams(params, next.mountainRange), { replace: true })
+    }
     setSearchParams(params, { replace: true })
   }
 
@@ -204,7 +356,13 @@ export function RankingsPage() {
     updateParams({ sort: value, direction: 'desc' })
   }
 
-  const rows = data?.board === board && (!attributeBoard || (data.attributeMode || 'damage') === attributeMode) ? data.rows : []
+  const currentData = loadedState?.key === requestKey && loadedState.retryKey === retryKey
+    ? loadedState.response
+    : null
+  const rows = currentData?.board === board && (!attributeBoard || (currentData.attributeMode || 'damage') === attributeMode)
+    ? currentData.rows
+    : []
+  const rankingPending = loading || currentData == null
   const showGuestAccessNote = !authLoading && !premiumAllowed
   const visibleRankingTabs = premiumAllowed ? RANKING_TABS : RANKING_TABS.slice(0, 1)
   const allianceTagOptions = data?.allianceTags || []
@@ -218,6 +376,10 @@ export function RankingsPage() {
   const selectedRealmLabel = realm === REALM_FILTER_ALL
     ? '全部'
     : RANKING_REALMS.find((option) => option.key === realm)?.label || '全部'
+  const responseMountainCatalog = data?.mountains
+  const mountainCatalogIsValid = isValidMountainCatalog(responseMountainCatalog)
+  const mountainCatalog = mountainCatalogIsValid ? responseMountainCatalog : EMPTY_RANKING_MOUNTAIN_CATALOG
+  const mountainRangeForDisplay = resolveRankingMountainRange(requestedMountainRange, mountainCatalog)
 
   return (
     <div className="rankings-page">
@@ -245,6 +407,15 @@ export function RankingsPage() {
       </div>
 
       {premiumAllowed && <div className="ranking-controls" aria-label="排行榜筛选与计算方式">
+        <div className="ranking-mountain-range">
+          <MountainRangeFilter
+            catalog={mountainCatalog}
+            value={mountainRangeForDisplay}
+            onChange={(range) => updateParams({ mountainRange: range })}
+            onReset={() => updateParams({ mountainRange: null })}
+            disabled={!mountainCatalogIsValid}
+          />
+        </div>
         <div className="ranking-primary-filters">
           <div className="ranking-alliance-filter">
             <button
@@ -422,8 +593,8 @@ export function RankingsPage() {
       )}
 
       {!error && (
-        <div className="card ranking-list" aria-busy={loading}>
-          {loading ? <RankingLoadingRows /> : (
+        <div className="card ranking-list" aria-busy={rankingPending}>
+          {rankingPending ? <RankingLoadingRows /> : (
             <>
               {rows.map((row, index) => (
                 <RankingRow

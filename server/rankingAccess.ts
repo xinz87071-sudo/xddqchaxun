@@ -1,5 +1,19 @@
 import type { LocalRankingBoard } from '../src/localData/types.ts'
+import type { MountainCatalog } from '../src/localData/ownedCrossRegions.ts'
 import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
+import { normalizeRankingMountainRange, type RankingMountainRange } from './rankingMountainRange.ts'
+
+export function resolveRankingMountainRangeForAccess(
+  premium: boolean,
+  requested: boolean,
+  minSid: unknown,
+  maxSid: unknown,
+  catalog: Pick<MountainCatalog, 'minSid' | 'maxSid'>,
+): RankingMountainRange | undefined {
+  return premium && requested
+    ? normalizeRankingMountainRange(minSid, maxSid, catalog)
+    : undefined
+}
 
 export function buildRankingAllianceFilter(
   selection: readonly string[],

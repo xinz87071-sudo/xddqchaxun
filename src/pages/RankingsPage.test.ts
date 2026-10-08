@@ -4,6 +4,7 @@ import { createElement, type ComponentType, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { Router } from 'wouter'
+import { rankingRequestKey } from './rankingMountainRange'
 import type {
   LocalAllianceBonusRankingRow,
   LocalLeaderBonusRankingRow,
@@ -67,7 +68,9 @@ describe('RankingsPage', () => {
     expect(source).toContain('无联盟')
     expect(source).toContain('option.minSid')
     expect(rowSource).toContain('row.allianceTag.name')
-    expect(source).toContain('{ board, sort, trim, allianceTags, realm, attributeMode, direction }')
+    expect(source).toContain('...(premiumAllowed && requestMountainRange')
+    expect(source).toContain('minSid: requestMountainRange.minSid')
+    expect(source).toContain('maxSid: requestMountainRange.maxSid')
     expect(source).toContain("params.append('alliance', key)")
     expect(source).toContain('type="checkbox"')
     expect(source).toContain('draftAlliances')
@@ -85,17 +88,37 @@ describe('RankingsPage', () => {
   it('reserves the guest note and ranking row space while async data is loading', () => {
     expect(source).toContain('{showGuestAccessNote && (')
     expect(source).toContain('<RankingLoadingRows />')
-    expect(source).toContain('aria-busy={loading}')
+    expect(source).toContain('aria-busy={rankingPending}')
     expect(source).toContain('function RankingLoadingRows()')
     expect(source).toContain('Array.from({ length: 10 }')
     expect(source).toContain('ranking-row-skeleton')
+  })
+
+  it('does not reuse a member ranking response for the guest access class', () => {
+    const request = {
+      board: 'alliance_power',
+      sort: 'sum',
+      trim: 0,
+      allianceTags: ['all'],
+      realm: 'all',
+      attributeMode: 'damage',
+      direction: 'desc',
+      range: null,
+    } as const
+    const memberKey = rankingRequestKey({ ...request, premiumAllowed: true })
+    const guestKey = rankingRequestKey({ ...request, premiumAllowed: false })
+
+    expect(memberKey).not.toBe(guestKey)
+    expect(source).toContain('const currentData = loadedState?.key === requestKey && loadedState.retryKey === retryKey')
+    expect(source).toContain('const rankingPending = loading || currentData == null')
+    expect(source).toContain('aria-busy={rankingPending}')
   })
 
   it('offers a server-side high-realm filter on both individual boards', () => {
     expect(source).toContain("board === 'leader_power' || board === 'leader_bonus'")
     expect(source).toContain('按境界筛选')
     expect(source).toContain('全部境界')
-    expect(source).toContain('{ board, sort, trim, allianceTags, realm, attributeMode, direction }')
+    expect(source).toContain('...(premiumAllowed && requestMountainRange')
     expect(source).toContain("params.set('realm', next.realm)")
     expect(source).toContain('const RANKING_REALMS = MAJOR_REALMS.filter((realm) => realm.minLevel >= 156)')
     expect(source).toContain('formatRealmRange(option.minLevel, option.maxLevel)')
@@ -108,6 +131,29 @@ describe('RankingsPage', () => {
     expect(source).toContain('setAllianceFiltersOpen(false)')
     expect(source).not.toContain('<select')
     expect(source).not.toContain('ranking-realm-select')
+  })
+
+  it('reuses the shared mountain range filter before primary filters for every premium board', () => {
+    expect(source).toContain("import { MountainRangeFilter } from '../components/MountainRangeFilter'")
+    expect(source).toContain('className="ranking-mountain-range"')
+    expect(source).toContain('catalog={mountainCatalog}')
+    expect(source).toContain('value={mountainRangeForDisplay}')
+    expect(source).toContain('onReset={() => updateParams({ mountainRange: null })}')
+    expect(source.indexOf('className="ranking-mountain-range"'))
+      .toBeLessThan(source.indexOf('className="ranking-primary-filters"'))
+    expect(source).toContain('disabled={!mountainCatalogIsValid}')
+    expect(source).toContain('setRankingMountainRangeParams(current, selectedRange)')
+    expect(source).toContain('window.setTimeout(() =>')
+    expect(source).toContain('}, 150)')
+    expect(source).toContain('window.clearTimeout(timer)')
+    expect(source).toContain('controller.abort()')
+    expect(source).toContain('premiumAllowed ? parseRankingMountainRange(searchParams) : null')
+    expect(source).toContain('|| hasMountainRangeQuery')
+    expect(source).toContain('range: requestMountainRange')
+    expect(source).toContain('params.delete(\'sid_min\')')
+    expect(source).toContain('params.delete(\'sid_max\')')
+    expect(source).not.toContain('1055')
+    expect(source).not.toContain('1035')
   })
 
   it('uses the selected attribute as the primary metric and exposes descending sort only', () => {

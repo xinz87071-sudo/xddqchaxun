@@ -2002,6 +2002,14 @@ table.data tr.clickable {
   margin: 0 0 1.1rem;
 }
 
+.ranking-mountain-range {
+  min-width: 0;
+}
+
+.ranking-mountain-range .distribution-range {
+  margin-top: 0;
+}
+
 .ranking-primary-filters {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

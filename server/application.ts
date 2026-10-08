@@ -63,6 +63,7 @@ import {
   queryLatestAlliancePowerRows,
   queryLocalCatalogStats,
   queryLocalRankings,
+  queryRankingAllianceIdentities,
 } from './localRankings.ts'
 import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
@@ -131,7 +132,12 @@ import {
   normalizeManualGuildRating,
   type ManualGuildRating,
 } from './guildManualRatings.ts'
-import { resolveRankingAccess } from './rankingAccess.ts'
+import { resolveRankingAccess, resolveRankingMountainRangeForAccess } from './rankingAccess.ts'
+import {
+  buildRankingMountainRangeFilter,
+  intersectRankingAllianceFilters,
+  isFullRankingMountainRange,
+} from './rankingMountainRange.ts'
 import {
   findRegistrationServerForEntityId,
   hasResolvedRegistrationAllianceName,
@@ -3891,12 +3897,20 @@ function localDataMiddleware(): HttpMiddleware {
             const selectedAllianceTags = normalizeRankingAlliances(access.premium ? url.searchParams.getAll('alliance') : ['all'])
             const selectedAllianceTag = selectedAllianceTags.length === 1 ? selectedAllianceTags[0] : 'all'
             const limit = access.limit
-            const currentCatalog = await loadCurrentRegionCatalog()
+            const [currentCatalog, mountainCatalog] = await Promise.all([
+              loadCurrentRegionCatalog(),
+              loadMountainCatalog(),
+            ])
+            const rangeRequested = url.searchParams.has('min_sid') || url.searchParams.has('max_sid')
+            const selectedMountainRange = resolveRankingMountainRangeForAccess(
+              access.premium,
+              rangeRequested,
+              url.searchParams.get('min_sid'),
+              url.searchParams.get('max_sid'),
+              mountainCatalog,
+            )
+            const resolveCurrentGuild = createCurrentRegionGuildResolver(currentCatalog)
             const regionNames = currentRegionNameBySource(currentCatalog)
-            const mountainBounds = new Map([...currentCatalog.currentBySourceId].map(([
-              sourceRegionId,
-              region,
-            ]) => [sourceRegionId, { minSid: region.minSid, maxSid: region.maxSid }]))
             const allianceTags = siteAuth.allianceTagMap()
             const excludedUnionIds = siteAuth.excludedAllianceIds()
             const tagCatalog = new Map<string, {
@@ -3913,8 +3927,7 @@ function localDataMiddleware(): HttpMiddleware {
               const key = `${tag.tagName}\u001f${tag.tagColor.toLocaleLowerCase()}`
               const current = tagCatalog.get(key)
               const regionId = Number(allianceKey.split(':', 1)[0])
-              const bounds = currentRegionForGuild(currentCatalog, regionId, tag.unionId)
-                || mountainBounds.get(regionId)
+              const bounds = resolveCurrentGuild(regionId, tag.unionId)
               const minSid = bounds?.minSid ?? null
               const maxSid = bounds?.maxSid ?? null
               tagCatalog.set(key, {
@@ -3939,7 +3952,36 @@ function localDataMiddleware(): HttpMiddleware {
                 excludedKeys.add(`${alliance.regionId}:${alliance.unionId}`)
               }
             }
-            const allianceFilter = buildRankingAllianceFilter(selectedAllianceTags, allianceKeysByTag, allianceTags.keys(), excludedKeys)
+            const rangeNeedsFilter = Boolean(selectedMountainRange)
+              && !isFullRankingMountainRange(selectedMountainRange!, mountainCatalog)
+            const rankingIdentities = rangeNeedsFilter
+              ? queryRankingAllianceIdentities(LOCAL_HISTORY_DB)
+              : []
+            if (rangeNeedsFilter) {
+              // Registration identities can be projected onto current IDs;
+              // ranking SQL uses the original source IDs. Add hidden exclusions
+              // in that exact ranking identity space before intersecting filters.
+              for (const identity of rankingIdentities) {
+                if (excludedUnionIds.has(identity.unionId)) {
+                  excludedKeys.add(`${identity.regionId}:${identity.unionId}`)
+                }
+              }
+            }
+            const baseAllianceFilter = buildRankingAllianceFilter(
+              selectedAllianceTags,
+              allianceKeysByTag,
+              allianceTags.keys(),
+              excludedKeys,
+            )
+            const mountainFilter = rangeNeedsFilter
+              ? buildRankingMountainRangeFilter(
+                  rankingIdentities,
+                  mountainCatalog,
+                  selectedMountainRange!,
+                  (sourceRegionId, unionId) => resolveCurrentGuild(sourceRegionId, unionId),
+                )
+              : undefined
+            const allianceFilter = intersectRankingAllianceFilters(baseAllianceFilter, mountainFilter)
             const rankingCacheKey = JSON.stringify({
               attributeMode,
               direction,
@@ -3949,6 +3991,7 @@ function localDataMiddleware(): HttpMiddleware {
               permission: access.limited ? 'limited' : 'full',
               limit,
               realm: selectedRealm,
+              mountainRange: selectedMountainRange ?? null,
               regions: [...regionNames.entries()],
               guildRegions: [...(currentCatalog.currentByUnionId || [])]
                 .map(([id, region]) => [id, region.id, region.displayName]),
@@ -4001,6 +4044,8 @@ function localDataMiddleware(): HttpMiddleware {
               allianceTags: [...tagCatalog.values()].sort(compareAllianceTagRanges),
               selectedAllianceTag,
               selectedAllianceTags,
+              mountains: mountainCatalog,
+              selectedMountainRange,
             })
           }
 

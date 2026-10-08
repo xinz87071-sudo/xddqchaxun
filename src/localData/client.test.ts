@@ -122,6 +122,25 @@ describe('local data client', () => {
     expect(urls.map(url => new URL(url, 'http://test').searchParams.get('attribute'))).toEqual([...attributeModes])
     expect(urls.every(url => new URL(url, 'http://test').searchParams.get('direction') === 'desc')).toBe(true)
   })
+  it('sends mountain range endpoints and keeps each range in a distinct request cache entry', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(typeof input === 'string' ? input : input.toString())
+      return new Response(JSON.stringify({ rows: [], mountains: {
+        minSid: 1, maxSid: 4, names: ['甲山', '乙山', '丙山', '丁山'],
+      } }), { status: 200 })
+    }))
+
+    await fetchLocalRankings({ board: 'alliance_power', minSid: 2, maxSid: 3 })
+    await fetchLocalRankings({ board: 'alliance_power', minSid: 2, maxSid: 3 })
+    await fetchLocalRankings({ board: 'alliance_power', minSid: 3, maxSid: 4 })
+
+    expect(urls).toHaveLength(2)
+    expect(new URL(urls[0], 'http://test').searchParams.get('min_sid')).toBe('2')
+    expect(new URL(urls[0], 'http://test').searchParams.get('max_sid')).toBe('3')
+    expect(new URL(urls[1], 'http://test').searchParams.get('min_sid')).toBe('3')
+    expect(new URL(urls[1], 'http://test').searchParams.get('max_sid')).toBe('4')
+  })
   afterEach(() => {
     clearLocalDataRequestCache()
     vi.unstubAllGlobals()
