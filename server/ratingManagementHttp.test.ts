@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,6 +10,7 @@ import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import type { AdminRatingManagement } from '../src/localData/ratingManagement.ts'
 import { currentManualRatingMonth } from './manualRatingBackfill.ts'
+import type { AdminDailyUpdateStatus } from '../src/localData/types.ts'
 
 // All runtime/data/outputs/secrets below belong to this randomly named fixture.
 // The child process is isolated from inherited XDDQ/WENDINGTAI configuration and
@@ -324,6 +325,11 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       platform: 'node', format: 'esm', target: 'node22',
       outfile: path.join(directory, 'crossProjectionStoreWorker.mjs'), logLevel: 'silent',
     })
+    const dailyProcess = path.join(directory, 'adminDailyUpdateStatusProcess.mjs')
+    await build({
+      entryPoints: [path.join(root, 'server', 'adminDailyUpdateStatusProcess.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22', outfile: dailyProcess, logLevel: 'silent',
+    })
     await writeFile(path.join(directory, 'bootstrap.mjs'), `
       import { createServer } from 'node:http';
       import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(compiled).href)};
@@ -405,6 +411,98 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
     expect(coverage.summary.estimatedAccounts).toBe(2)
     expect(coverage.summary.missingMembers).toBe(3)
 
+    const manualResponse = await running.request('/local-admin/manual-rating/coverage?minSid=1&maxSid=1')
+    expect(manualResponse.status).toBe(200)
+    expect(await manualResponse.json()).toMatchObject({
+      ratingMonth, uncheckedRanges: [], currentCompleteMissingRanges: [],
+    })
+
+    const anonymousDaily = await fetch(`${running.base}/local-admin/daily-update-status`)
+    expect(anonymousDaily.status).toBe(401)
+    await anonymousDaily.arrayBuffer()
+    const daily = await running.request('/local-admin/daily-update-status')
+    expect(daily.status).toBe(200)
+    const status = await daily.json() as AdminDailyUpdateStatus
+    expect(status.ratings).toMatchObject({ total: 4, updated: 1, remaining: 3 })
+    const cached = await running.request('/local-admin/daily-update-status')
+    expect((await cached.json() as AdminDailyUpdateStatus).generatedAt).toBe(status.generatedAt)
+
+    const changedDb = new DatabaseSync(database)
+    try {
+      changedDb.prepare(`insert into member_monthly_ratings
+        (rating_month,region_id,union_id,player_id,rate,first_success_at,source)
+        values (?,?,?,?,?,?,?)`).run(ratingMonth, fixtureUnions.statusOnly.regionId,
+        fixtureUnions.statusOnly.unionId, 'fixture-player-b1', 0, `${ratingMonth}-01T03:00:00.000Z`, 'fixture-http-change')
+    } finally { changedDb.close() }
+    const changed = await running.request('/local-admin/daily-update-status')
+    const changedStatus = await changed.json() as AdminDailyUpdateStatus
+    expect(changed.status).toBe(200)
+    expect(changedStatus.ratings).toMatchObject({ total: 4, updated: 2, remaining: 2 })
+    expect(changedStatus.generatedAt).not.toBe(status.generatedAt)
+    const unchangedAgain = await running.request('/local-admin/daily-update-status')
+    expect((await unchangedAgain.json() as AdminDailyUpdateStatus).generatedAt).toBe(changedStatus.generatedAt)
+
+    // Simulate native CPU-bound work inside the child, never inside the web
+    // process. This uses only the temporary fixture's compiled entrypoint.
+    await stop(child)
+    child = undefined
+    const originalDailyEntry = await readFile(dailyProcess, 'utf8')
+    const realDailyProcess = path.join(directory, 'real-daily-process.mjs')
+    await writeFile(realDailyProcess, originalDailyEntry)
+    const marker = path.join(directory, 'daily-child-started')
+    await writeFile(dailyProcess, `
+      import {appendFileSync} from 'node:fs';
+      appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify('started\n')});
+      const until=Date.now()+1500; while(Date.now()<until){}
+      await import(${JSON.stringify(pathToFileURL(realDailyProcess).href)});
+    `)
+    running = await start(directory, password, database)
+    child = running.child
+    const pendingFirst = running.request('/local-admin/daily-update-status')
+    const pendingSecond = running.request('/local-admin/daily-update-status')
+    const markerDeadline = Date.now() + 5000
+    while (true) {
+      try { await stat(marker); break } catch { /* wait for child startup */ }
+      if (Date.now() > markerDeadline) throw new Error('daily fixture child did not start')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const lightStarted = performance.now()
+    const lightResponse = await fetch(`${running.base}/healthz`, { signal: AbortSignal.timeout(700) })
+    expect(lightResponse.status).toBe(200)
+    await lightResponse.arrayBuffer()
+    expect(performance.now() - lightStarted).toBeLessThan(600)
+    const results = await Promise.all([pendingFirst, pendingSecond])
+    expect(results.map((result) => result.status)).toEqual([200, 200])
+    const firstStatus = await results[0].json() as AdminDailyUpdateStatus
+    const secondStatus = await results[1].json() as AdminDailyUpdateStatus
+    expect(firstStatus.generatedAt).toBe(secondStatus.generatedAt)
+    expect(firstStatus.ratings).toMatchObject({ total: 4, updated: 2, remaining: 2 })
+    expect((await readFile(marker, 'utf8')).trim().split('\n')).toHaveLength(1)
+
+    // The web endpoint returns a safe 503 before the upstream deadline and
+    // does not spin up repeated processes when an expensive query times out.
+    await stop(child)
+    child = undefined
+    await writeFile(dailyProcess, `
+      process.on('SIGTERM',()=>{});
+      const until=Date.now()+20000; while(Date.now()<until){}
+    `)
+    running = await start(directory, password, database)
+    child = running.child
+    const timeoutStarted = performance.now()
+    const unavailableDaily = await running.request('/local-admin/daily-update-status')
+    expect(unavailableDaily.status).toBe(503)
+    expect(await unavailableDaily.json()).toEqual({
+      error: 'admin_statistics_unavailable', message: '更新统计暂时无法读取，请稍后刷新',
+    })
+    expect(performance.now() - timeoutStarted).toBeLessThan(14_000)
+    const cooldownStarted = performance.now()
+    const cooldown = await running.request('/local-admin/daily-update-status')
+    expect(cooldown.status).toBe(503)
+    await cooldown.arrayBuffer()
+    expect(performance.now() - cooldownStarted).toBeLessThan(700)
+    await writeFile(dailyProcess, originalDailyEntry)
+
     // A missing DB is unavailable, not a newly-created empty DB or a clean month.
     await stop(child)
     child = undefined
@@ -421,6 +519,11 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
     let missingDbExists = true
     try { await stat(missingDatabase) } catch { missingDbExists = false }
     expect(missingDbExists).toBe(false)
+    const missingManual = await running.request('/local-admin/manual-rating/coverage?minSid=1&maxSid=1')
+    expect(missingManual.status).toBe(200)
+    expect(await missingManual.json()).toMatchObject({
+      ratingMonth, uncheckedRanges: [{ minSid: 1, maxSid: 1 }], currentCompleteMissingRanges: [],
+    })
 
     // An existing but incomplete schema must also fail closed instead of
     // interpreting missing rating tables as zero missing players/all-complete.

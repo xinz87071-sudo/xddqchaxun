@@ -27,6 +27,14 @@ import {
   startFullUnionUpdate,
 } from '../localData/client'
 import { sortByCrossRegionId } from '../localData/sort'
+import {
+  activateAdminReadSection,
+  AdminReadSingleFlight,
+  captureAdminReadRequest,
+  createAdminReadRequestState,
+  failAdminReadRequest,
+  succeedAdminReadRequest,
+} from '../localData/adminReadRequests'
 import type {
   AdminDailyUpdateStatus,
   CrossCoverage,
@@ -41,6 +49,10 @@ import { formatDate, formatNumber } from '../utils/format'
 export function AdminPage() {
   const { user, loading } = useAuth()
   const [activeSection, setActiveSection] = useState<AdminSectionId>('admin-overview')
+  const activeSectionRef = useRef(activeSection)
+  activeSectionRef.current = activeSection
+  const readRequestStateRef = useRef(createAdminReadRequestState(activeSection))
+  const readSingleFlightRef = useRef(new AdminReadSingleFlight())
   const focusRatingCollection = useRef(false)
   const [coverage, setCoverage] = useState<CrossCoverage | null>(null)
   const [dailyUpdateStatus, setDailyUpdateStatus] = useState<AdminDailyUpdateStatus | null>(null)
@@ -54,7 +66,8 @@ export function AdminPage() {
   const [activeFullMemberJobId, setActiveFullMemberJobId] = useState<string | null>(null)
   const [activeFullMemberMode, setActiveFullMemberMode] = useState<BulkUpdateMode | null>(null)
   const [fullMemberJob, setFullMemberJob] = useState<FullMemberUpdateJob | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<{ section: string; generation: number; message: string } | null>(null)
+  const [jobError, setJobError] = useState<string | null>(null)
   const [ok, setOk] = useState<string | null>(null)
 
   const isAdmin = user?.role === 'admin'
@@ -65,19 +78,62 @@ export function AdminPage() {
     document.getElementById('admin-rating-collection')?.scrollIntoView({ block: 'start' })
   }, [activeSection])
 
-  const refreshCollectionData = useCallback(async () => {
-    setCoverage(await fetchLocalCrossCoverage())
+  const runAdminRead = useCallback(async <T,>(
+    section: AdminSectionId,
+    request: () => Promise<T>,
+    apply: (value: T) => void,
+  ): Promise<void> => {
+    const context = captureAdminReadRequest(readRequestStateRef.current, section)
+    try {
+      const value = await readSingleFlightRef.current.run(section, request)
+      if (activeSectionRef.current === section) {
+        apply(value)
+        const current = readRequestStateRef.current
+        const next = succeedAdminReadRequest(current, context)
+        if (next !== current) {
+          readRequestStateRef.current = next
+          setLoadError(next.loadError)
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '加载管理员数据失败'
+      const current = readRequestStateRef.current
+      if (activeSectionRef.current === section) {
+        const next = failAdminReadRequest(current, context, message)
+        if (next !== current) {
+          readRequestStateRef.current = next
+          setLoadError(next.loadError)
+        }
+      }
+      throw error
+    }
   }, [])
 
-  const refreshDailyUpdateStatus = useCallback(async () => {
-    setDailyUpdateStatus(await fetchAdminDailyUpdateStatus())
-  }, [])
+  const refreshCollectionData = useCallback(() => runAdminRead(
+    'admin-collection',
+    fetchLocalCrossCoverage,
+    setCoverage,
+  ), [runAdminRead])
 
-  const refreshSiteStats = useCallback(async () => {
-    setSiteStats(await fetchAdminSiteStats())
-  }, [])
+  const refreshDailyUpdateStatus = useCallback(() => runAdminRead(
+    'admin-daily-updates',
+    fetchAdminDailyUpdateStatus,
+    setDailyUpdateStatus,
+  ), [runAdminRead])
+
+  const refreshSiteStats = useCallback(() => runAdminRead(
+    'admin-overview',
+    fetchAdminSiteStats,
+    setSiteStats,
+  ), [runAdminRead])
 
   useEffect(() => {
+    const previous = readRequestStateRef.current
+    const next = activateAdminReadSection(previous, activeSection)
+    if (next !== previous) {
+      readRequestStateRef.current = next
+      setLoadError(next.loadError)
+    }
     if (!isAdmin) return
     const request = activeSection === 'admin-overview'
       ? refreshSiteStats()
@@ -86,9 +142,7 @@ export function AdminPage() {
         : activeSection === 'admin-collection'
           ? refreshCollectionData()
           : Promise.resolve()
-    void request.catch((e: unknown) => {
-      setError(e instanceof Error ? e.message : '加载管理员数据失败')
-    })
+    void request.catch(() => undefined)
   }, [activeSection, isAdmin, refreshCollectionData, refreshDailyUpdateStatus, refreshSiteStats])
 
   useEffect(() => {
@@ -115,14 +169,14 @@ export function AdminPage() {
         if (job.status === 'success') {
           setOk(`成员评级更新结束：成功 ${job.success}，跳过 ${job.skipped}。`)
         } else {
-          setError(`成员评级更新结束：成功 ${job.success}，失败 ${job.failed}，跳过 ${job.skipped}。`)
+          setJobError(`成员评级更新结束：成功 ${job.success}，失败 ${job.failed}，跳过 ${job.skipped}。`)
         }
-        await refreshCollectionData()
+        await refreshCollectionData().catch(() => undefined)
       } catch (e) {
         if (!cancelled) {
           setActiveRatingJobId(null)
           setActiveRatingMode(null)
-          setError(e instanceof Error ? e.message : '读取成员评级更新状态失败')
+          setJobError(e instanceof Error ? e.message : '读取成员评级更新状态失败')
         }
       }
     }
@@ -149,14 +203,14 @@ export function AdminPage() {
         if (job.status === 'success') {
           setOk(job.message)
         } else {
-          setError(job.message)
+          setJobError(job.message)
         }
-        await refreshCollectionData()
+        await refreshCollectionData().catch(() => undefined)
       } catch (e) {
         if (!cancelled) {
           setActiveFullUnionJobId(null)
           setActiveFullUnionMode(null)
-          setError(e instanceof Error ? e.message : '读取全妖盟更新状态失败')
+          setJobError(e instanceof Error ? e.message : '读取全妖盟更新状态失败')
         }
       }
     }
@@ -183,14 +237,14 @@ export function AdminPage() {
         if (job.status === 'success') {
           setOk(job.message)
         } else {
-          setError(job.message)
+          setJobError(job.message)
         }
-        await refreshCollectionData()
+        await refreshCollectionData().catch(() => undefined)
       } catch (e) {
         if (!cancelled) {
           setActiveFullMemberJobId(null)
           setActiveFullMemberMode(null)
-          setError(e instanceof Error ? e.message : '读取全成员更新状态失败')
+          setJobError(e instanceof Error ? e.message : '读取全成员更新状态失败')
         }
       }
     }
@@ -218,7 +272,7 @@ export function AdminPage() {
   )
 
   async function onRatingUpdate(mode: RatingUpdateMode) {
-    setError(null)
+    setJobError(null)
     setOk(null)
     try {
       const onlyPendingMonth = mode === 'only-pending-month'
@@ -241,12 +295,12 @@ export function AdminPage() {
       })
     } catch (e) {
       setActiveRatingMode(null)
-      setError(e instanceof Error ? e.message : '启动成员评级更新失败')
+      setJobError(e instanceof Error ? e.message : '启动成员评级更新失败')
     }
   }
 
   async function onFullUnionUpdate(mode: BulkUpdateMode) {
-    setError(null)
+    setJobError(null)
     setOk(null)
     try {
       const onlyPendingToday = mode === 'only-pending-today'
@@ -269,12 +323,12 @@ export function AdminPage() {
         stale: 0,
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : '启动全妖盟更新失败')
+      setJobError(e instanceof Error ? e.message : '启动全妖盟更新失败')
     }
   }
 
   async function onFullMemberUpdate(mode: BulkUpdateMode) {
-    setError(null)
+    setJobError(null)
     setOk(null)
     try {
       const onlyPendingToday = mode === 'only-pending-today'
@@ -300,7 +354,7 @@ export function AdminPage() {
         attributeFailed: 0,
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : '启动全成员更新失败')
+      setJobError(e instanceof Error ? e.message : '启动全成员更新失败')
     }
   }
 
@@ -323,7 +377,8 @@ export function AdminPage() {
     <div className="admin-workspace">
       <AdminSidebar activeSection={activeSection} onSelect={setActiveSection} />
       <div className="admin-workspace-main">
-      {error && <p className="error">{error}</p>}
+      {loadError?.section === activeSection && <p className="error">{loadError.message}</p>}
+      {jobError && <p className="error">{jobError}</p>}
       {ok && <p className="hint">{ok}</p>}
 
       {activeSection === 'admin-overview' && <section className="section admin-site-overview">
@@ -337,9 +392,7 @@ export function AdminPage() {
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            onClick={() => void refreshSiteStats().catch((e: unknown) => {
-              setError(e instanceof Error ? e.message : '刷新运营统计失败')
-            })}
+            onClick={() => void refreshSiteStats().catch(() => undefined)}
           >
             刷新
           </button>

@@ -194,6 +194,84 @@ describe('admin daily update status', () => {
       .toMatchObject({ updated: 1, total: 2, remaining: 1 })
   })
 
+  it('materializes only the ratings target list once and preserves monthly rating sources', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_daily_history add column rate integer;
+      create table member_monthly_ratings (
+        rating_month text, region_id integer, union_id text, player_id text,
+        rate integer, first_success_at text
+      );
+      insert into member_monthly_ratings values
+        ('2026-08', 1, '100', 'p1', 0, '2026-08-01 00:10:00');
+      insert into member_rating_observations values
+        (1, '100', 'p2', 3, '2026-08-02 14:00:00');
+      insert into member_union_status values
+        (1, '100', 'p3', null, 4, '2026-08-02 15:00:00');
+      insert into member_daily_history values
+        (1, '100', 'p3', '2026-08-01', '2026-08-01 14:00:00', '50', 1, 1, 1, 4);
+    `)
+    db.close()
+
+    type HookStatement = { get: (...params: unknown[]) => unknown }
+    type HookDatabase = {
+      prepare: (this: DatabaseSync, query: string) => HookStatement
+    }
+    const hookedPrototype = DatabaseSync.prototype as unknown as HookDatabase
+    const originalPrepare = hookedPrototype.prepare
+    const metricQueries: string[] = []
+    let capturedRatingQuery: { sql: string; params: unknown[] } | undefined
+    hookedPrototype.prepare = function (query: string) {
+      const statement = originalPrepare.call(this, query)
+      if (!/^\s*with\s+targets\s*\(/i.test(query)) return statement
+      metricQueries.push(query)
+      if (!/\)\s*,\s*monthly_ratings\s+as\s*\(/i.test(query)) return statement
+
+      const originalGet = statement.get.bind(statement)
+      statement.get = (...params: unknown[]) => {
+        capturedRatingQuery = { sql: query, params }
+        return originalGet(...params)
+      }
+      return statement
+    }
+
+    let status: AdminDailyUpdateStatus
+    try {
+      status = queryAdminDailyUpdateStatus(dbPath, [
+        { regionId: 1, unionId: '100' },
+      ], '2026-08-02')
+    } finally {
+      hookedPrototype.prepare = originalPrepare
+    }
+
+    expect(metricQueries).toHaveLength(5)
+    expect(metricQueries.slice(0, 4).every((query) => !/\bas\s+materialized\b/i.test(query))).toBe(true)
+    expect(metricQueries[4]).toBe(capturedRatingQuery?.sql)
+    expect(capturedRatingQuery?.sql.match(/\bas\s+materialized\b/gi)).toHaveLength(1)
+    expect(capturedRatingQuery?.sql).toMatch(/with\s+targets\(region_id, union_id\)\s+as\s+materialized\s*\(/i)
+    expect(status.ratings).toMatchObject({
+      updated: 2,
+      total: 3,
+      remaining: 1,
+      lastUpdatedAt: '2026-08-02 14:00:00',
+    })
+
+    if (!capturedRatingQuery) throw new Error('The monthly ratings query was not captured')
+    const planDb = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const planRows = planDb.prepare(`explain query plan ${capturedRatingQuery.sql}`).all(
+        ...(capturedRatingQuery.params as string[]),
+      ) as unknown as Array<{ detail?: unknown }>
+      const plan = planRows.map((row) => String(row.detail || ''))
+      expect(plan).toContain('MATERIALIZE targets')
+      expect(plan.filter((detail) => /\bSCAN json_each\b/i.test(detail))).toHaveLength(1)
+      expect(plan.some((detail) => /\bSEARCH targets USING AUTOMATIC\b.*\bINDEX\b/i.test(detail))).toBe(true)
+    } finally {
+      planDb.close()
+    }
+  })
+
   it('deduplicates repeated observations without inflating the roster denominator', () => {
     const dbPath = fixture()
     const db = new DatabaseSync(dbPath)

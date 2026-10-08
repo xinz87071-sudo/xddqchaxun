@@ -64,7 +64,7 @@ export function AdminDailyUpdatePanel({ status, onRefresh }: Props) {
 
       {status && (
         <p className="admin-daily-panel__checked">
-          统计刷新于 {formatDate(status.generatedAt, true)}
+          统计更新于 {formatDate(status.generatedAt, true)}
         </p>
       )}
     </section>

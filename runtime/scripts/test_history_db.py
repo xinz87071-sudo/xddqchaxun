@@ -1125,6 +1125,62 @@ class HistoryDbTests(unittest.TestCase):
             )
             self.assertEqual(query_monthly_rating_union_keys(db_path, '2026-10'), ['1:u'])
 
+    def test_monthly_rating_union_keys_are_month_bounded_distinct_and_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''insert into member_monthly_ratings
+                       (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+                       values (?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('2026-10', 1, 'monthly-zero', 'p0', 0, '2026-10-02 01:00:00', 'game'),
+                        ('2026-10', 1, 'shared', 'p1', 4, '2026-10-02 01:00:00', 'game'),
+                        ('2026-10', 1, 'invalid-monthly-float', 'p2', 2.5, '2026-10-02 01:00:00', 'fixture'),
+                        ('2026-09', 2, 'previous-only', 'p3', 3, '2026-09-30 23:59:00', 'game'),
+                    ],
+                )
+                conn.executemany(
+                    '''insert into member_rating_observations
+                       (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+                       values (?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('observation-zero', 1, 1, 'observation-only', 'p4', 0, '2026-10-01 00:00:00'),
+                        ('same-union-observation', 1, 1, 'shared', 'p5', 2, '2026-10-03 00:00:00'),
+                        ('invalid-observation-float', 1, 1, 'invalid-observation-float', 'p6', 1.5, '2026-10-03 00:00:00'),
+                        ('next-month-boundary', 1, 3, 'next-month-only', 'p7', 1, '2026-11-01 00:00:00'),
+                        ('previous-month', 1, 4, 'previous-observation-only', 'p8', 2, '2026-09-30 23:59:59'),
+                    ],
+                )
+                conn.execute(
+                    '''insert into member_daily_history
+                       (player_id, recorded_day, recorded_at, region_id, union_id, fight_power, rate)
+                       values ('p9', '2026-10-04', '2026-10-04 01:00:00', 5, 'daily-only', '100', '3')'''
+                )
+                conn.commit()
+
+            original_bytes = db_path.read_bytes()
+            expected = ['1:monthly-zero', '1:observation-only', '1:shared']
+            self.assertEqual(query_monthly_rating_union_keys(db_path, '2026-10'), expected)
+            self.assertEqual(query_monthly_rating_union_keys(db_path, '2026-10'), expected)
+            old_member_level_semantics = sorted({
+                f'{region_id}:{union_id}'
+                for region_id, union_id, _ in query_monthly_rated_members_from_db(db_path, '2026-10')
+            })
+            self.assertEqual(expected, old_member_level_semantics)
+            self.assertEqual(db_path.read_bytes(), original_bytes)
+
+    def test_monthly_rating_union_keys_fail_closed_without_rating_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'uninitialized.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute('create table unrelated (value text)')
+                conn.commit()
+
+            with self.assertRaises(sqlite3.OperationalError):
+                query_monthly_rating_union_keys(db_path, '2026-10')
+
     def test_monthly_rating_query_rescues_observations_when_snapshot_table_is_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'legacy-observations.sqlite3'
@@ -1180,6 +1236,9 @@ class HistoryDbTests(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 query_monthly_rated_members_from_db(db_path, '2026-10')
+
+            with self.assertRaises(FileNotFoundError):
+                query_monthly_rating_union_keys(db_path, '2026-10')
 
             self.assertFalse(db_path.exists())
 

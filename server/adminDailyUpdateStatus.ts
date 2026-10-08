@@ -431,8 +431,11 @@ export function queryAdminDailyUpdateStatus(
           select cast(null as integer) as region_id, cast(null as text) as union_id,
                  cast(null as text) as player_id, cast(null as text) as recorded_at where 0
       `
+      // This query joins the target list from active members and both monthly
+      // rating sources. Keep JSON targets materialized once so json_each(?)
+      // is not expanded again for each source/member join.
       const row = db.prepare(`
-        with targets(region_id, union_id) as (
+        with targets(region_id, union_id) as materialized (
           select cast(json_extract(value, '$.regionId') as integer),
                  cast(json_extract(value, '$.unionId') as text)
           from json_each(?)

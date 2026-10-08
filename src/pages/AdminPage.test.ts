@@ -79,4 +79,21 @@ describe('AdminPage', () => {
     expect(adminPageSource).not.toContain('ratingAccountStatus')
     expect(adminPageSource).toContain('<AdminCrossAccountPanel />')
   })
+
+  it('routes overview, daily, and collection reads through shared per-section refresh callbacks', () => {
+    expect(adminPageSource).toContain('readSingleFlightRef.current.run(section, request)')
+    expect(adminPageSource).toContain("refreshSiteStats().catch(() => undefined)")
+    expect(adminPageSource).toContain("refreshDailyUpdateStatus().catch(() => undefined)")
+    expect(adminPageSource).toContain('refreshCollectionData()')
+    expect(adminPageSource).toContain('}, 30_000)')
+  })
+
+  it('separates section-scoped load errors from global job feedback', () => {
+    expect(adminPageSource).toContain('activateAdminReadSection')
+    expect(adminPageSource).toContain('failAdminReadRequest')
+    expect(adminPageSource).toContain('succeedAdminReadRequest')
+    expect(adminPageSource).toContain('loadError?.section === activeSection')
+    expect(adminPageSource).toContain('jobError &&')
+    expect(adminPageSource).not.toContain('const [error, setError]')
+  })
 })

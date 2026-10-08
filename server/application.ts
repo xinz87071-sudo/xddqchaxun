@@ -82,7 +82,12 @@ import { optionalLocalSearchNumber } from './localSearchValues.ts'
 import { runJsonLineProcess } from './jsonLineProcess.ts'
 import { sendJsonLineStream } from './http/jsonLineStream.ts'
 import { buildSearchRegionEvidence, visibleSearchRegionDates } from './searchRegionEvidence.ts'
-import { chinaCalendarDay, queryAdminDailyUpdateStatus } from './adminDailyUpdateStatus.ts'
+import { chinaCalendarDay } from './adminDailyUpdateStatus.ts'
+import { queryAdminDailyUpdateStatusAsync } from './adminDailyUpdateStatusRunner.ts'
+import { queryAdminMonthlyRatingKeys } from './adminMonthlyRatingKeysRunner.ts'
+import { AdminQuerySnapshot } from './adminQuerySnapshot.ts'
+import { readAdminQueryVersion } from './adminQueryVersion.ts'
+import type { AdminDailyUpdateStatus } from '../src/localData/types.ts'
 import { loadAdminDailyUpdateEvidence } from './adminDailyUpdateEvidence.ts'
 import {
   allianceTagSelectionDigest,
@@ -284,6 +289,9 @@ const COLLECTION_LOCK_FILE = process.env.XDDQ_COLLECTION_LOCK_FILE
 // explicit environment override for the release venv and Windows setups.
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON
   || (process.platform === 'win32' ? 'python' : 'python3')
+let adminQueryAbort = new AbortController()
+const dailyUpdateSnapshot = new AdminQuerySnapshot<AdminDailyUpdateStatus>()
+const monthlyRatingKeysSnapshot = new AdminQuerySnapshot<string[]>()
 const guixuService = createGuixuService({
   runtimeRoot: RUNTIME_ROOT,
   outputsRoot: LOCAL_OUTPUTS_ROOT,
@@ -4870,21 +4878,47 @@ function localDataMiddleware(): HttpMiddleware {
 
           if (req.method === 'GET' && pathname === '/local-admin/daily-update-status') {
             const day = chinaCalendarDay()
-            const [alliances, evidence] = await Promise.all([
-              loadRegistrationAlliances(),
-              loadAdminDailyUpdateEvidence(LOCAL_OUTPUTS_ROOT, day),
-            ])
-            return sendJson(res, 200, queryAdminDailyUpdateStatus(
-              LOCAL_HISTORY_DB,
-              alliances.map((alliance) => ({
-                regionId: alliance.regionId,
-                unionId: alliance.unionId,
-                regionName: alliance.regionName,
-                allianceName: alliance.allianceName,
-              })),
-              day,
-              evidence,
-            ))
+            try {
+              // Check inexpensive file metadata, not the full statistics SQL.
+              // Successful results live until an input changes or the day turns.
+              const version = await readAdminQueryVersion({
+                dbPath: LOCAL_HISTORY_DB,
+                files: [
+                  LOCAL_REGIONS_FILE, LOCAL_MOUNTAIN_CATALOG_FILE,
+                  LOCAL_REFERENCE_INDEX_FILE, LOCAL_FULL_UNION_FILE,
+                  LOCAL_REGISTRATION_DISCOVERIES_FILE, LOCAL_REGION_MERGE_STATE_FILE,
+                ],
+                jsonDirectories: [
+                  path.join(LOCAL_OUTPUTS_ROOT, 'full_member_pool'),
+                  path.join(LOCAL_OUTPUTS_ROOT, 'collection_jobs'),
+                ],
+                context: [day, ...[...siteAuth.excludedAllianceIds()].sort()],
+              })
+              const status = await dailyUpdateSnapshot.get(version, async () => {
+                const [alliances, evidence] = await Promise.all([
+                  loadRegistrationAlliances(),
+                  loadAdminDailyUpdateEvidence(LOCAL_OUTPUTS_ROOT, day),
+                ])
+                return queryAdminDailyUpdateStatusAsync({
+                  dbPath: LOCAL_HISTORY_DB,
+                  targets: alliances.map((alliance) => ({
+                    regionId: alliance.regionId,
+                    unionId: alliance.unionId,
+                    regionName: alliance.regionName,
+                    allianceName: alliance.allianceName,
+                  })),
+                  today: day,
+                  evidence,
+                  signal: adminQueryAbort.signal,
+                })
+              })
+              return sendJson(res, 200, status)
+            } catch {
+              return sendJson(res, 503, {
+                error: 'admin_statistics_unavailable',
+                message: '更新统计暂时无法读取，请稍后刷新',
+              })
+            }
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/security/status') {
@@ -5774,14 +5808,20 @@ function localDataMiddleware(): HttpMiddleware {
             const ratingMonth = currentManualRatingMonth()
             let currentState: ReturnType<typeof buildManualRatingCurrentStateSummary>
             try {
-              const observed = await runPythonJson([
-                LOCAL_HISTORY_DB_SCRIPT,
-                '--db-path', LOCAL_HISTORY_DB,
-                'query-rating-keys',
-                '--rating-month', ratingMonth,
-              ]) as { keys?: unknown }
+              const version = await readAdminQueryVersion({ dbPath: LOCAL_HISTORY_DB, context: [ratingMonth] })
+              const keys = await monthlyRatingKeysSnapshot.get(version, async () => {
+                const observed = await queryAdminMonthlyRatingKeys({
+                  pythonCommand: PYTHON_COMMAND,
+                  scriptPath: LOCAL_HISTORY_DB_SCRIPT,
+                  dbPath: LOCAL_HISTORY_DB,
+                  ratingMonth,
+                  signal: adminQueryAbort.signal,
+                })
+                if (!observed.dataAvailable) throw new Error('rating_keys_unavailable')
+                return observed.keys
+              })
               const successfulKeys = projectMonthlyRatingKeys(
-                Array.isArray(observed.keys) ? observed.keys.filter((key): key is string => typeof key === 'string') : [],
+                keys,
                 context.targets,
                 await loadCurrentRegionCatalog(),
               )
@@ -6758,6 +6798,7 @@ export interface WendingtaiApplication {
  * server. Persistent runtime paths stay outside the release bundle.
  */
 export function createWendingtaiApplication(): WendingtaiApplication {
+  if (adminQueryAbort.signal.aborted) adminQueryAbort = new AbortController()
   getCrossProjectionCache().start()
   const registrationCatalogTimer = registrationCatalogAutoRefreshEnabled()
     ? setInterval(() => {
@@ -6775,6 +6816,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       apiMiddleware(),
     ), sendJson),
     close() {
+      adminQueryAbort.abort()
       void guixuService.close()
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()

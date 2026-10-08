@@ -1240,8 +1240,56 @@ def query_monthly_rating_union_keys(
     rating_month: str,
 ) -> list[str]:
     """Return rated region/union identities for one month from valid stored ratings."""
-    members = query_monthly_rated_members_from_db(db_path, rating_month)
-    return sorted({f'{region_id}:{union_id}' for region_id, union_id, _ in members})
+    month = _valid_rating_month(rating_month)
+    year, month_number = (int(part) for part in month.split('-'))
+    next_month_number = 1 if month_number == 12 else month_number + 1
+    next_month_year = year + 1 if month_number == 12 else year
+    month_start = f'{month}-01'
+    month_end = f'{next_month_year:04d}-{next_month_number:02d}-01'
+
+    with closing(_connect_db_read_only(db_path)) as conn:
+        tables = {
+            to_text(row[0])
+            for row in conn.execute(
+                "select name from sqlite_master where type = 'table'"
+            ).fetchall()
+        }
+        has_monthly = 'member_monthly_ratings' in tables
+        has_observations = 'member_rating_observations' in tables
+        if not has_monthly and not has_observations:
+            raise sqlite3.OperationalError(
+                'history database has no monthly rating evidence tables'
+            )
+
+        selects: list[str] = []
+        params: list[str] = []
+        if has_monthly:
+            selects.append(
+                '''
+                select region_id, union_id
+                from member_monthly_ratings
+                where rating_month = ?
+                  and typeof(rate) = 'integer'
+                  and rate between 0 and 4
+                '''
+            )
+            params.append(month)
+        if has_observations:
+            selects.append(
+                '''
+                select region_id, union_id
+                from member_rating_observations
+                where recorded_at >= ? and recorded_at < ?
+                  and typeof(rate) = 'integer'
+                  and rate between 0 and 4
+                '''
+            )
+            params.extend((month_start, month_end))
+        rows = conn.execute(' union '.join(selects), params).fetchall()
+
+    # Preserve the previous public key format while avoiding player-level
+    # materialization; UNION already de-duplicates the region/union pairs.
+    return sorted({f'{int(row[0])}:{to_text(row[1])}' for row in rows})
 
 
 def query_departed_union_members(
