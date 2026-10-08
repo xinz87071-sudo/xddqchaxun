@@ -2,7 +2,7 @@
   <view class="page-header page-header--with-share">
     <view class="page-header__copy">
       <view class="title">个人中心</view>
-      <view class="subtitle">{{identity && identity.reviewAccess ? '查看审核体验信息和展示妖盟。' : '查看账号资料、绑定妖盟和会员状态。'}}</view>
+      <view class="subtitle">查看账号资料、绑定妖盟和会员状态。</view>
     </view>
     <share-entry />
   </view>
@@ -11,22 +11,6 @@
   <view wx:elif="{{error}}" class="surface empty-state">
     <view class="notice">{{error}}</view>
     <button class="button-secondary" bindtap="load">刷新内容</button>
-  </view>
-  <view wx:elif="{{identity && identity.reviewAccess}}" class="surface profile-panel profile-review-panel">
-    <view class="profile-panel__heading">
-      <view>
-        <view class="profile-panel__title">审核体验</view>
-        <view class="muted">平台审核体验账号</view>
-      </view>
-      <view class="role-badge">只读浏览</view>
-    </view>
-    <view class="profile-list">
-      <view class="profile-row"><text>身份说明</text><text>虚拟审核展示身份</text></view>
-      <view class="profile-row"><text>审核展示妖盟</text><text>{{identity.siteUser && identity.siteUser.alliance_name || '—'}}</text></view>
-      <view class="profile-row"><text>所在山头</text><text>{{identity.siteUser && identity.siteUser.region_name || '—'}}</text></view>
-    </view>
-    <view class="notice">该身份仅用于审核只读浏览，不关联真实网站账号或会员资格。</view>
-    <button class="button-secondary profile-mini-binding__unbind" loading="{{unbinding}}" disabled="{{unbinding}}" bindtap="unbindMini">退出审核体验</button>
   </view>
   <view wx:elif="{{user}}">
     <view class="surface profile-panel">
@@ -89,5 +73,5 @@
     <view wx:if="{{identity && identity.rebindAvailableAt}}" class="notice">当前处于换绑冷却期，可换绑时间：{{rebindAtText}}</view>
     <view wx:if="{{message}}" class="notice notice--success">{{message}}</view>
   </view>
-  <membership-dialog wx:if="{{membershipOpen && !(identity && identity.reviewAccess)}}" active="{{user && user.flagship_active}}" bind:close="closeMembership" />
+  <membership-dialog wx:if="{{membershipOpen}}" active="{{user && user.flagship_active}}" bind:close="closeMembership" />
 </view>

@@ -3857,7 +3857,7 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 403, {
               ok: false,
               error: 'mini_review_read_only',
-              message: '审核体验仅支持查看数据，不支持管理、采集或导出',
+              message: '当前账号仅支持查看数据',
             })
           }
           const miniBoundUser = miniIdentity?.reviewAccess

@@ -1139,9 +1139,9 @@ export class SiteAuthService {
   private miniReviewSiteUser(identity: MiniIdentityRow, guild: MiniReviewGuild): SiteUser {
     return {
       id: -identity.id,
-      username: '平台审核体验账号',
+      username: '绑定账号',
       role: 'member',
-      role_name: '平台审核体验账号',
+      role_name: '绑定账号',
       role_id: '',
       alliance_id: 0,
       alliance_name: guild.allianceName,
@@ -1182,7 +1182,7 @@ export class SiteAuthService {
       miniBoundAt: reviewBinding?.bound_at || row.bound_at,
       unboundAt: row.unbound_at,
       rebindAvailableAt: reviewBinding ? null : rebindAvailableAt,
-      siteUsername: reviewBinding ? '平台审核体验账号' : siteUser?.username || null,
+      siteUsername: reviewBinding ? '绑定账号' : siteUser?.username || null,
       expiresAt: row.session_expires_at,
       siteUser: projectedSiteUser,
       ...(reviewBinding ? { reviewAccess: true } : {}),
@@ -1257,7 +1257,7 @@ export class SiteAuthService {
         code = ''
       }
       if (!code) {
-        throw new SiteAuthError('mini_review_code_generation_failed', 500, '审核绑定码生成失败')
+        throw new SiteAuthError('mini_review_code_generation_failed', 500, '绑定码生成失败')
       }
       const result = this.authDb.prepare(`
         insert into mini_review_codes (
@@ -1281,7 +1281,7 @@ export class SiteAuthService {
 
   revokeMiniReviewBindingCode(id: number) {
     if (!Number.isSafeInteger(id) || id <= 0) {
-      throw new SiteAuthError('invalid_mini_review_code_id', 400, '审核绑定码无效')
+      throw new SiteAuthError('invalid_mini_review_code_id', 400, '绑定码无效')
     }
     const result = this.authDb.prepare(`
       update mini_review_codes set revoked_at = ?
@@ -1417,7 +1417,7 @@ export class SiteAuthService {
       `).get(codeHash) as MiniReviewCodeRow | undefined
       if (reviewCode) {
         if (reviewCode.revoked_at) {
-          throw new SiteAuthError('mini_review_code_revoked', 410, '审核绑定码已撤销')
+          throw new SiteAuthError('mini_review_code_revoked', 410, '绑定码已撤销')
         }
         const result = this.claimMiniReviewBindingCodeHash(reviewCode, identityHash, nowIsoValue)
         this.authDb.exec('commit')

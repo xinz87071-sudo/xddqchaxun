@@ -24,7 +24,7 @@ function ownGuildFromIdentity(identity) {
   return {
     regionId,
     unionId,
-    allianceName: String(user.alliance_name || (identity?.reviewAccess === true ? '审核展示妖盟' : '我的妖盟')),
+    allianceName: String(user.alliance_name || '我的妖盟'),
     regionName: String(user.region_name || `跨服 ${regionId}`),
   }
 }
@@ -35,7 +35,6 @@ Page({
     summaryLoading: true,
     identity: null,
     myGuild: null,
-    myGuildLabel: '我的妖盟',
     catalog: null,
     ranking: [],
     error: '',
@@ -65,7 +64,6 @@ Page({
         summaryLoading: false,
         identity: current,
         myGuild: ownGuildFromIdentity(current),
-        myGuildLabel: current?.reviewAccess === true ? '审核展示妖盟' : '我的妖盟',
         catalog: status.catalog ? {
           allianceCount: formatNumber(status.catalog.allianceCount),
           memberCount: formatNumber(status.catalog.memberCount),

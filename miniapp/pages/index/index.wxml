@@ -17,8 +17,7 @@
       </view>
       <view class="hero-lead">
         <text class="hero-lead__line">观合区版图，察妖盟消长，推至尊一线。</text>
-        <text wx:if="{{identity && identity.reviewAccess}}">当前为平台审核体验，仅用于浏览审核展示内容。</text>
-        <text wx:elif="{{identity && identity.bound}}">当前已完成账号绑定。</text>
+        <text wx:if="{{identity && identity.bound}}">当前已完成账号绑定。</text>
         <text wx:else class="hero-lead__line">微信登录后即可浏览公开内容。</text>
       </view>
       <view class="hero-cta">
@@ -54,15 +53,15 @@
     <view class="feature-card" hover-class="feature-card--pressed" bindtap="openBinding" role="button">
       <view class="feature-icon">绑</view>
       <view class="feature-card__copy">
-      <view class="feature-title">{{identity && identity.reviewAccess ? '审核体验' : '账号绑定'}}</view>
-      <view class="feature-desc">{{identity && identity.reviewAccess ? '查看或退出审核体验' : '与网站账号建立安全关联'}}</view>
+        <view class="feature-title">账号绑定</view>
+        <view class="feature-desc">与网站账号建立安全关联</view>
       </view>
       <view class="feature-arrow">→</view>
     </view>
     <view wx:if="{{myGuild}}" class="feature-card feature-card--my-guild" hover-class="feature-card--pressed" bindtap="openMyGuild" role="button">
       <view class="feature-icon">盟</view>
       <view class="feature-card__copy">
-        <view class="feature-title">{{myGuildLabel}}</view>
+        <view class="feature-title">我的妖盟</view>
         <view class="feature-desc">{{myGuild.allianceName}} · {{myGuild.regionName}}</view>
       </view>
       <view class="feature-arrow">→</view>

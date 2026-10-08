@@ -20,7 +20,7 @@
         </view>
       </view>
       <view class="guild-updated">数据更新 <text>{{guild.updatedAtText}}</text></view>
-      <button wx:if="{{canConfigureRatingAccount && !reviewAccess}}" class="guild-rating-action" bindtap="openRatingAccount">{{ratingConfigured ? '更换评级账号' : '配置评级账号'}}</button>
+      <button wx:if="{{canConfigureRatingAccount}}" class="guild-rating-action" bindtap="openRatingAccount">{{ratingConfigured ? '更换评级账号' : '配置评级账号'}}</button>
 
       <view wx:if="{{premiumAccess && guild.has_rating}}" class="guild-rating-grid">
         <view wx:for="{{guild.gradeRows}}" wx:key="label" class="guild-rating-cell"><text>{{item.label}}</text><strong>{{item.value}}</strong></view>
@@ -34,8 +34,8 @@
     </view>
 
     <view wx:if="{{!premiumAccess}}" class="surface membership-callout">
-      <view class="membership-callout__head"><text>{{reviewAccess ? '审核体验' : '普通用户'}}</text><strong>{{reviewAccess ? '当前为只读审核浏览' : '成员详情属于妖盟会员功能'}}</strong></view>
-      <view class="muted">{{reviewAccess ? '虚拟审核身份不代表真实会员资格；当前可浏览内容以审核授权范围为准。' : '开通网站会员后，可查看成员、六维属性、历史变化、车头和退盟记录。'}}</view>
+      <view class="membership-callout__head"><text>普通用户</text><strong>成员详情属于妖盟会员功能</strong></view>
+      <view class="muted">开通网站会员后，可查看成员、六维属性、历史变化、车头和退盟记录。</view>
       <button class="button-secondary" bindtap="goProfile">查看账号状态</button>
     </view>
 
@@ -189,7 +189,7 @@
       <button wx:if="{{comparisonVisible.length < comparisonTotal}}" class="comparison-load-more" bindtap="showMoreComparisons">显示更多（剩余 {{comparisonTotal - comparisonVisible.length}}）</button>
     </view>
   </view>
-  <view wx:if="{{ratingDialogOpen && !reviewAccess}}" class="comparison-mask" bindtap="closeRatingAccount">
+  <view wx:if="{{ratingDialogOpen}}" class="comparison-mask" bindtap="closeRatingAccount">
     <view class="rating-sheet" catchtap="noop">
       <view class="comparison-sheet__heading"><strong>配置评级账号</strong><button class="comparison-sheet__close" bindtap="closeRatingAccount">×</button></view>
       <view class="rating-sheet__help">提交后会直接加入跨服采集账号池。获得有效登录材料后，将用于跨服和评级数据更新；账号不会在网页或小程序公开显示。评级结果会在成员页面更新。</view>

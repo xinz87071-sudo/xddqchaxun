@@ -95,7 +95,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       }
       const me = await request('/api/mini/me', token)
       expect(me.status).toBe(200)
-      expect(await me.json()).toMatchObject({ identity: { bound: true, reviewAccess: true, siteUser: { username: '平台审核体验账号', alliance_name: guild.allianceName, region_id: guild.regionId, union_id: guild.unionId } } })
+      expect(await me.json()).toMatchObject({ identity: { bound: true, reviewAccess: true, siteUser: { username: '绑定账号', alliance_name: guild.allianceName, region_id: guild.regionId, union_id: guild.unionId } } })
     }
     expect(auth.getMiniReviewBindingCode(review.id)?.identityCount).toBe(3)
     const ranking = await request('/api/mini/data/rankings?board=leader_power', tokens[0])
