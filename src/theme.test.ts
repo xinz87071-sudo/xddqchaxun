@@ -1,24 +1,41 @@
+import fs from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { applyTheme, hasStoredTheme, persistTheme, readStoredTheme, THEME_STORAGE_KEY } from './theme'
+import { applyTheme, getInitialTheme } from './theme'
 
-describe('theme persistence', () => {
-  it('follows the system by default and restores an explicit choice', () => {
-    expect(readStoredTheme(null, false)).toBe('dark')
-    expect(readStoredTheme(null, true)).toBe('light')
-    expect(readStoredTheme({ getItem: () => 'light', setItem: () => undefined })).toBe('light')
-    expect(readStoredTheme({ getItem: () => 'invalid', setItem: () => undefined })).toBe('dark')
-    expect(hasStoredTheme({ getItem: () => 'dark', setItem: () => undefined })).toBe(true)
-    expect(hasStoredTheme({ getItem: () => 'invalid', setItem: () => undefined })).toBe(false)
+const themeInitializer = fs.readFileSync(fileURLToPath(new URL('../public/theme-init.js', import.meta.url)), 'utf8')
+
+describe('theme initialization', () => {
+  it('starts light regardless of a previously saved dark choice or system-dark preference', () => {
+    const dataset: Record<string, string> = { theme: 'dark' }
+    const getItem = vi.fn(() => 'dark')
+    const matchMedia = vi.fn(() => ({ matches: false }))
+
+    runInNewContext(themeInitializer, {
+      document: { documentElement: { dataset } },
+      localStorage: { getItem },
+      matchMedia,
+    })
+
+    expect(dataset.theme).toBe('light')
+    expect(getItem).not.toHaveBeenCalled()
+    expect(matchMedia).not.toHaveBeenCalled()
+    expect(getInitialTheme()).toBe('light')
   })
 
-  it('persists and applies the selected theme', () => {
-    const setItem = vi.fn()
+  it('applies the current page choice to the document root', () => {
     const dataset = {} as DOMStringMap
 
-    persistTheme('light', { getItem: () => null, setItem })
-    applyTheme('light', { dataset })
+    applyTheme('dark', { dataset })
 
-    expect(setItem).toHaveBeenCalledWith(THEME_STORAGE_KEY, 'light')
-    expect(dataset.theme).toBe('light')
+    expect(dataset.theme).toBe('dark')
+  })
+
+  it('sets a light HTML baseline and loads the new initializer before React', () => {
+    const html = fs.readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8')
+    expect(html).toContain('<html lang="zh-CN" data-theme="light">')
+    expect(html).toContain('/theme-init.js?v=light-default-20261008')
+    expect(html.indexOf('/theme-init.js')).toBeLessThan(html.indexOf('/src/main.tsx'))
   })
 })
