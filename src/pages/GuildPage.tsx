@@ -715,7 +715,7 @@ export function GuildPage() {
           </div>
           )}
         </div>
-        {tab === 'active' && <p className="hint">点击在盟成员可查看个人六维属性、战力与等级变化。</p>}
+        {tab === 'active' && <p className="hint">点击在盟成员可查看个人属性、战力与等级变化。</p>}
       </section>
 
       {selected && (

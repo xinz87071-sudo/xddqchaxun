@@ -56,6 +56,44 @@ class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row.get('universe_puzzle_level'), 0)
         self.assertEqual(row.get('divine_spinal_level'), 4)
 
+    async def test_attach_attr_exports_new_raw_values_and_nulls_without_percent_formatting(self):
+        selected_types = cross_module.attrs_mod.parse_selected_types('')
+        row = attach_attr(
+            {'playerId': 1, 'serverId': 2},
+            selected_types,
+            {
+                'ret': 0,
+                'playerDetailDataMsg': {
+                    'playerAttributeDataList': [
+                        {'type': 21, 'value': '123'},
+                        {'type': 35, 'value': '0'},
+                        {'type': 37, 'value': '0.125'},
+                        {'type': 38, 'value': '999999999999999999999'},
+                    ],
+                },
+            },
+        )
+
+        self.assertTrue(row['ok'])
+        self.assertEqual(row['selected']['增伤'], '12.3%')
+        self.assertEqual(row['selected']['格挡'], '0')
+        self.assertIsNone(row['selected']['抗格挡'])
+        self.assertEqual(row['selected']['破甲'], '0.125')
+        self.assertEqual(row['selected']['抗破甲'], '999999999999999999999')
+        self.assertIsNone(row['selectedRaw']['抗格挡'])
+
+        flat = cross_module.flatten_result(
+            [{'union': {}, 'memberResults': [row]}],
+            selected_types,
+        )[0]
+        self.assertEqual(flat['格挡'], '0')
+        self.assertEqual(flat['破甲'], '0.125')
+        self.assertIsNone(flat['抗格挡'])
+
+        missing_response = attach_attr({'playerId': 1}, selected_types, None, 'timeout')
+        self.assertIsNone(missing_response['selected']['抗格挡'])
+        self.assertIsNone(missing_response['selected']['格挡'])
+
     async def test_decodes_game_grade_limit_record(self):
         decoded = decode_union_grade(bytes([
             0x08, 0x04,  # rate=4 (至尊)

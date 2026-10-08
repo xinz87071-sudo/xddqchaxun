@@ -1,8 +1,64 @@
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { createElement, type ComponentType, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { Router } from 'wouter'
+import type {
+  LocalAllianceBonusRankingRow,
+  LocalLeaderBonusRankingRow,
+  LocalRankingRow,
+  LocalRankingSort,
+} from '../localData/types'
+import { RankingRow } from './RankingRow'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./RankingsPage.tsx', import.meta.url)), 'utf8')
+const rowSource = fs.readFileSync(fileURLToPath(new URL('./RankingRow.tsx', import.meta.url)), 'utf8')
+const SsrRouter = Router as ComponentType<{ ssrPath: string; children?: ReactNode }>
+
+const rowBase = {
+  regionId: 1,
+  regionName: '第一区',
+  unionId: 'u-1',
+  allianceName: '青云盟',
+  memberCount: 1,
+  recordedAt: '2026-10-07 00:00:00',
+  allianceTag: null,
+}
+
+function memberBonusRow(overrides: Partial<LocalLeaderBonusRankingRow> = {}): LocalLeaderBonusRankingRow {
+  return {
+    ...rowBase,
+    board: 'leader_bonus',
+    playerId: 'p-1',
+    playerName: '道友甲',
+    roleLevel: 200,
+    power: '123456789012345',
+    attributeMode: 'damage',
+    attributeValue: 0,
+    ...overrides,
+  }
+}
+
+function allianceBonusRow(overrides: Partial<LocalAllianceBonusRankingRow> = {}): LocalAllianceBonusRankingRow {
+  return {
+    ...rowBase,
+    board: 'alliance_avg_bonus',
+    avgBonusSum: 0,
+    avgDamageBuff: 0,
+    avgDamageReduction: 0,
+    attributeMode: 'damage',
+    ...overrides,
+  }
+}
+
+function renderRow(row: LocalRankingRow, sort: LocalRankingSort = 'sum') {
+  return renderToStaticMarkup(createElement(
+    SsrRouter,
+    { ssrPath: '/rankings' },
+    createElement(RankingRow, { index: 0, row, sort }),
+  ))
+}
 
 describe('RankingsPage', () => {
   it('offers a persistent server-side alliance filter for every ranking board', () => {
@@ -10,7 +66,7 @@ describe('RankingsPage', () => {
     expect(source).toContain('全部联盟')
     expect(source).toContain('无联盟')
     expect(source).toContain('option.minSid')
-    expect(source).toContain('row.allianceTag.name')
+    expect(rowSource).toContain('row.allianceTag.name')
     expect(source).toContain('{ board, sort, trim, allianceTags, realm, attributeMode, direction }')
     expect(source).toContain("params.append('alliance', key)")
     expect(source).toContain('type="checkbox"')
@@ -55,8 +111,8 @@ describe('RankingsPage', () => {
   })
 
   it('uses the selected attribute as the primary metric and exposes descending sort only', () => {
-    expect(source).toContain('function rankingPrimaryValue')
-    expect(source).toContain('rankingPrimaryValue(row, sort)')
+    expect(rowSource).toContain('function rankingPrimaryValue')
+    expect(rowSource).toContain('rankingPrimaryValue(row, sort)')
     expect(source).toContain("updateParams({ sort: value, direction: 'desc' })")
     expect(source).not.toContain("direction === 'asc' ? ' ↑'")
   })
@@ -64,10 +120,97 @@ describe('RankingsPage', () => {
   it('keeps scalar level modes on the member board and renders them as levels', () => {
     expect(source).toContain('PAIRED_RANKING_ATTRIBUTE_MODES')
     expect(source).toContain("board === 'leader_bonus' ? RANKING_ATTRIBUTE_MODES : PAIRED_RANKING_ATTRIBUTE_MODES")
-    expect(source).toContain("attributeLabels.kind === 'scalar'")
-    expect(source).toContain('row.attributeValue')
-    expect(source).toContain('labels.unit')
+    expect(rowSource).toContain("labels.kind === 'scalar'")
+    expect(rowSource).toContain('row.attributeValue')
+    expect(rowSource).toContain('labels.unit')
     expect(source).toContain('!scalarAttribute')
     expect(source).not.toContain('formatAttrPercent(row.attributeValue)')
+  })
+
+  it('renders member parry as raw strings, preserving explicit zero and large integers', () => {
+    const large = '900719925474099312345678901234567890'
+    const html = renderRow(memberBonusRow({
+      attributeMode: 'parry',
+      attributeFirst: '0',
+      attributeSecond: large,
+      attributeSum: large,
+      damageBuff: 12340,
+      damageReduction: 56780,
+      bonusSum: 69120,
+    }))
+    const armorHtml = renderRow(memberBonusRow({
+      attributeMode: 'armor',
+      attributeFirst: '0',
+      attributeSecond: large,
+      attributeSum: large,
+      damageBuff: 12340,
+      damageReduction: 56780,
+      bonusSum: 69120,
+    }))
+
+    expect(html).toContain('格挡 0')
+    expect(html).toContain(`抗格挡 ${large}`)
+    expect(html).toContain(`<strong>${large}</strong>`)
+    expect(html).not.toContain('%')
+    expect(armorHtml).toContain('破甲 0')
+    expect(armorHtml).toContain(`抗破甲 ${large}`)
+    expect(armorHtml).not.toContain('%')
+  })
+
+  it('renders alliance armor as raw strings and leaves missing combat values empty', () => {
+    const largeAverage = '9007199254740993.25'
+    const html = renderRow(allianceBonusRow({
+      attributeMode: 'armor',
+      attributeFirst: '0',
+      attributeSecond: largeAverage,
+      attributeSum: largeAverage,
+      avgDamageBuff: 12340,
+      avgDamageReduction: 56780,
+      avgBonusSum: 69120,
+    }))
+    const missing = renderRow(memberBonusRow({
+      attributeMode: 'parry',
+      damageBuff: 12340,
+      damageReduction: 56780,
+      bonusSum: 69120,
+    }))
+    const parryAlliance = renderRow(allianceBonusRow({
+      attributeMode: 'parry',
+      attributeFirst: '0',
+      attributeSecond: '900719925474099312345678901234567890',
+      attributeSum: '900719925474099312345678901234567890',
+      avgDamageBuff: 12340,
+      avgDamageReduction: 56780,
+      avgBonusSum: 69120,
+    }))
+
+    expect(html).toContain('平均破甲 0')
+    expect(html).toContain(`平均抗破甲 ${largeAverage}`)
+    expect(html).toContain(`<strong>${largeAverage}</strong>`)
+    expect(html).not.toContain('%')
+    expect(missing).toContain('格挡 —')
+    expect(missing).toContain('抗格挡 —')
+    expect(missing).toContain('<strong>—</strong>')
+    expect(missing).not.toContain('%')
+    expect(parryAlliance).toContain('平均格挡 0')
+    expect(parryAlliance).toContain('平均抗格挡 900719925474099312345678901234567890')
+    expect(parryAlliance).not.toContain('%')
+  })
+
+  it('keeps healing metrics on the existing percentage formatter', () => {
+    const html = renderRow(memberBonusRow({
+      attributeMode: 'heal',
+      attributeFirst: 1234,
+      attributeSecond: 987,
+      attributeSum: 2221,
+      damageBuff: 99999,
+      damageReduction: 88888,
+      bonusSum: 188887,
+    }))
+
+    expect(html).toContain('强疗 123.4%')
+    expect(html).toContain('弱疗 98.7%')
+    expect(html).toContain('<strong>222.1%</strong>')
+    expect(html).not.toContain('9999.9%')
   })
 })

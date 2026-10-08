@@ -391,8 +391,16 @@ def build_initial_job(
     }
 
 
+def normalize_game_rate(value: Any) -> int | None:
+    if _is_int(value) and 0 <= value <= 4:
+        return value
+    if isinstance(value, str) and value.strip() in {'0', '1', '2', '3', '4'}:
+        return int(value.strip())
+    return None
+
+
 def valid_game_rate(value: Any) -> bool:
-    return _is_int(value) and 0 <= value <= 4
+    return normalize_game_rate(value) is not None
 
 
 def normalize_rating_members(
@@ -414,8 +422,8 @@ def normalize_rating_members(
             continue
         raw_player_id = player_data.get('playerId')
         player_id = _positive_int(raw_player_id)
-        rate = member.get('rate')
-        if player_id is None or not valid_game_rate(rate):
+        rate = normalize_game_rate(member.get('rate'))
+        if player_id is None or rate is None:
             continue
         by_player[str(player_id)] = {'playerId': str(player_id), 'rate': rate}
     return [by_player[key] for key in sorted(by_player, key=lambda value: int(value))]
@@ -429,8 +437,8 @@ def _normalize_attempt_members(value: Any) -> list[dict[str, Any]]:
         if not isinstance(member, Mapping):
             continue
         player_id = _positive_int(member.get('playerId'))
-        rate = member.get('rate')
-        if player_id is None or not valid_game_rate(rate):
+        rate = normalize_game_rate(member.get('rate'))
+        if player_id is None or rate is None:
             continue
         by_player[str(player_id)] = {'playerId': str(player_id), 'rate': rate}
     return [by_player[key] for key in sorted(by_player, key=lambda item: int(item))]
@@ -946,6 +954,51 @@ def calculate_complete_missing_ranges(
         'noTargetMountainRanges': compact_sid_ranges(no_target_sids),
         'mountains': rows,
     }
+
+
+def summarize_current_month_rating_coverage(
+    targets: Iterable[Mapping[str, Any]],
+    rated_members: Mapping[tuple[int, str, str], int],
+    requested: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Derive cumulative month coverage from durable ratings, not this job's attempts."""
+    normalized_targets = _targets_in_range(targets, requested)
+    target_union_keys = {
+        (target['targetRegionId'], target['targetUnionId'])
+        for target in normalized_targets
+    }
+    rated_union_keys = {
+        (region_id, union_id)
+        for (region_id, union_id, _player_id), rate in rated_members.items()
+        if (region_id, union_id) in target_union_keys
+        and _normalize_stored_game_rate(rate) is not None
+    }
+    missing = calculate_complete_missing_ranges(
+        normalized_targets,
+        rated_union_keys,
+        requested,
+    )
+    return {
+        'status': 'available',
+        'targetUnionTotal': len(target_union_keys),
+        'targetUnionRated': len(target_union_keys & rated_union_keys),
+        'targetUnionMissing': len(target_union_keys - rated_union_keys),
+        'ratedMemberCount': sum(
+            1
+            for (region_id, union_id, _player_id), rate in rated_members.items()
+            if (region_id, union_id) in target_union_keys
+            and _normalize_stored_game_rate(rate) is not None
+        ),
+        'completeMissingMountainRanges': missing['completeMissingMountainRanges'],
+        'noTargetMountainRanges': missing['noTargetMountainRanges'],
+        'mountains': missing['mountains'],
+    }
+
+
+def _normalize_stored_game_rate(value: Any) -> int | None:
+    if _is_int(value) and 0 <= value <= 4:
+        return value
+    return None
 
 
 def stable_snapshot_sha256(snapshot: Mapping[str, Any]) -> str:
@@ -1467,6 +1520,30 @@ async def run_manual_rating_backfill(
         else 'completed_with_failures'
     )
     finished_at = _now_iso()
+    rating_month = _rating_month(finished_at)
+    monthly_coverage: dict[str, Any]
+    monthly_mountains: list[dict[str, Any]] | None = None
+    try:
+        from history_db import query_monthly_rated_members_from_db
+
+        rated_members = query_monthly_rated_members_from_db(db_path, rating_month)
+        monthly_coverage = summarize_current_month_rating_coverage(
+            snapshot.get('targets') or [],
+            rated_members,
+            requested,
+        )
+        monthly_coverage['ratingMonth'] = rating_month
+        monthly_mountains = monthly_coverage['mountains']
+        # The independent state file is cumulative month evidence; keep the
+        # fields below as this run's request/attempt diagnostics.
+        monthly_coverage = {key: value for key, value in monthly_coverage.items() if key != 'mountains'}
+    except Exception:
+        monthly_coverage = {
+            'status': 'unknown',
+            'ratingMonth': rating_month,
+            'reason': 'monthly_rating_database_unavailable',
+        }
+
     mutable_job.update({
         'status': final_status,
         'phase': 'summarizing',
@@ -1482,17 +1559,22 @@ async def run_manual_rating_backfill(
         'completeMissingMountainRanges': missing['completeMissingMountainRanges'],
         'noTargetMountainRanges': missing['noTargetMountainRanges'],
         'unassignedMountainRanges': _unassigned_ranges(accounts, requested),
+        'monthlyCoverage': monthly_coverage,
     })
     atomic_write_json(job_path, mutable_job)
-    try:
-        mutable_job['stateUpdated'] = update_manual_rating_backfill_state(
-            state_path,
-            mutable_job,
-            missing['mountains'],
-        )
-    except Exception:
+    if monthly_mountains is not None:
+        try:
+            mutable_job['stateUpdated'] = update_manual_rating_backfill_state(
+                state_path,
+                mutable_job,
+                monthly_mountains,
+            )
+        except Exception:
+            mutable_job['stateUpdated'] = False
+            mutable_job['stateUpdateError'] = '长期评级核查状态写入失败'
+    else:
         mutable_job['stateUpdated'] = False
-        mutable_job['stateUpdateError'] = '长期评级核查状态写入失败'
+        mutable_job['stateUpdateError'] = '当月评级数据库不可用，累计状态未更新'
     atomic_write_json(job_path, mutable_job)
     return mutable_job
 

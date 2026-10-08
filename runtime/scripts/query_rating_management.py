@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Read-only monthly rating coverage aggregation for the admin planner.
+
+The request contains only current target union ids and their explicit source
+region aliases.  The response contains aggregate counts only: no player ids,
+names, raw database rows, credentials, or writes are emitted/performed.
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import pathlib
+import re
+import sqlite3
+import sys
+from typing import Any
+
+
+MAX_STDIN_BYTES = 2 * 1024 * 1024
+MAX_TARGETS = 20_000
+MAX_SOURCE_IDS_PER_TARGET = 128
+RATING_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+def _month_bounds(value: str) -> tuple[str, str] | None:
+    match = RATING_MONTH_RE.fullmatch(value)
+    if not match:
+        return None
+    year, month = int(match.group(1)), int(match.group(2))
+    if year < 1 or month < 1 or month > 12:
+        return None
+    next_year = year + (1 if month == 12 else 0)
+    next_month = 1 if month == 12 else month + 1
+    return f"{value}-01", f"{next_year:04d}-{next_month:02d}-01"
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed <= 0 or str(parsed) != str(value).strip():
+        return None
+    return parsed
+
+
+def _normalize_targets(value: Any) -> tuple[list[dict[str, Any]], set[str]] | None:
+    if not isinstance(value, list) or len(value) > MAX_TARGETS:
+        return None
+    normalized: dict[str, dict[str, Any]] = {}
+    conflicted: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, dict):
+            return None
+        raw_union_id = raw.get("unionId")
+        if not isinstance(raw_union_id, (str, int)) or isinstance(raw_union_id, bool):
+            return None
+        union_id = str(raw_union_id).strip()
+        if not union_id or len(union_id) > 32:
+            return None
+        raw_sources = raw.get("sourceRegionIds")
+        if not isinstance(raw_sources, list) or len(raw_sources) > MAX_SOURCE_IDS_PER_TARGET:
+            return None
+        source_ids: set[int] = set()
+        for source in raw_sources:
+            parsed = _positive_int(source)
+            if parsed is None:
+                return None
+            source_ids.add(parsed)
+        previous = normalized.get(union_id)
+        if previous is None:
+            normalized[union_id] = {"unionId": union_id, "sourceRegionIds": sorted(source_ids)}
+        elif previous["sourceRegionIds"] != sorted(source_ids):
+            # The caller contract requires unique current union ids. If an
+            # accidental duplicate disagrees about aliases, do not choose one.
+            conflicted.add(union_id)
+    return [normalized[key] for key in sorted(normalized)], conflicted
+
+
+def _timestamp_key(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _valid_rate(value: Any) -> bool:
+    # history_db.py persists game ratings as INTEGER after rejecting booleans
+    # and non-int payloads. SQLite's INTEGER affinity returns Python int for
+    # those rows; do not coerce REAL (including 4.0) or textual lookalikes.
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 4
+
+
+def _safe_unknown_row(union_id: str) -> dict[str, Any]:
+    return {
+        "unionId": union_id,
+        "rosterKnown": False,
+        "totalMembers": 0,
+        "ratedMembers": 0,
+        "missingMembers": 0,
+        "lastRatedAt": None,
+    }
+
+
+def _table_names(db: sqlite3.Connection) -> set[str]:
+    rows = db.execute(
+        "select name from sqlite_master where type='table'",
+    ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def _query_latest_roster(
+    db: sqlite3.Connection,
+    union_id: str,
+    source_region_ids: list[int],
+) -> set[str] | None:
+    """Return the latest source-snapshot roster, or None when ambiguous/unknown."""
+    if not source_region_ids:
+        return None
+    placeholders = ",".join("?" for _ in source_region_ids)
+    runs = db.execute(
+        f"""
+        select region_id, recorded_at, member_count
+        from member_union_collection_runs
+        where union_id = ? and region_id in ({placeholders})
+        """,
+        (union_id, *source_region_ids),
+    ).fetchall()
+    if not runs:
+        return None
+
+    parsed_runs: list[tuple[int, str, int, datetime]] = []
+    for row in runs:
+        source_id = _positive_int(row[0])
+        recorded_at = str(row[1] or "").strip()
+        member_count = row[2]
+        try:
+            count = int(member_count)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        parsed_at = _timestamp_key(recorded_at)
+        if source_id is None or not recorded_at or parsed_at is None or count < 0:
+            # Do not silently prefer a parseable, potentially older run over
+            # a malformed row whose chronology cannot be established.
+            return None
+        parsed_runs.append((source_id, recorded_at, count, parsed_at))
+
+    latest_key = max(row[3] for row in parsed_runs)
+    latest_runs = [row for row in parsed_runs if row[3] == latest_key]
+    snapshots: list[set[str]] = []
+    for source_id, recorded_at, member_count, _ in latest_runs:
+        # No member rows cannot be treated as a known-empty roster. Exact
+        # last_seen_at ties the active list to the selected complete run and
+        # prevents stale active rows from an older source alias being revived.
+        if member_count <= 0:
+            return None
+        members = db.execute(
+            """
+            select player_id
+            from member_union_status
+            where region_id = ? and union_id = ?
+              and departed_at is null and last_seen_at = ?
+            """,
+            (source_id, union_id, recorded_at),
+        ).fetchall()
+        roster = {str(row[0]).strip() for row in members if str(row[0] or "").strip()}
+        if len(roster) != member_count:
+            return None
+        snapshots.append(roster)
+
+    first = snapshots[0]
+    if any(snapshot != first for snapshot in snapshots[1:]):
+        # Equal-time alias snapshots that disagree are ambiguous; never union
+        # them, since doing so could resurrect a departed member.
+        return None
+    return first
+
+
+def _query_monthly_rates(
+    db: sqlite3.Connection,
+    union_id: str,
+    source_region_ids: list[int],
+    rating_month: str,
+    month_start: str,
+    month_end: str,
+    tables: set[str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    monthly: dict[str, str] = {}
+    observations: dict[str, str] = {}
+    if not source_region_ids:
+        return monthly, observations
+    placeholders = ",".join("?" for _ in source_region_ids)
+    if "member_monthly_ratings" in tables:
+        rows = db.execute(
+            f"""
+            select player_id, rate, first_success_at
+            from member_monthly_ratings
+            where rating_month = ? and union_id = ?
+              and region_id in ({placeholders})
+            """,
+            (rating_month, union_id, *source_region_ids),
+        ).fetchall()
+        for row in rows:
+            player_id = str(row[0] or "").strip()
+            recorded_at = str(row[2] or "").strip()
+            if not player_id or not _valid_rate(row[1]) or _timestamp_key(recorded_at) is None:
+                continue
+            previous = monthly.get(player_id)
+            if previous is None or _timestamp_key(recorded_at) > _timestamp_key(previous):
+                monthly[player_id] = recorded_at
+
+    if "member_rating_observations" in tables:
+        rows = db.execute(
+            f"""
+            select player_id, rate, recorded_at
+            from member_rating_observations
+            where union_id = ? and region_id in ({placeholders})
+              and recorded_at >= ? and recorded_at < ?
+            """,
+            (union_id, *source_region_ids, month_start, month_end),
+        ).fetchall()
+        for row in rows:
+            player_id = str(row[0] or "").strip()
+            recorded_at = str(row[2] or "").strip()
+            if not player_id or not _valid_rate(row[1]) or _timestamp_key(recorded_at) is None:
+                continue
+            previous = observations.get(player_id)
+            if previous is None or _timestamp_key(recorded_at) > _timestamp_key(previous):
+                observations[player_id] = recorded_at
+    return monthly, observations
+
+
+def query_rating_management(
+    db_path: pathlib.Path | str,
+    rating_month: str,
+    targets: Any,
+) -> dict[str, Any]:
+    bounds = _month_bounds(str(rating_month))
+    if bounds is None:
+        return {"dataAvailable": False, "message": "invalid_rating_month", "rows": []}
+    # The public helper is also used directly by fixture tests. Require a
+    # bounded materialized collection rather than blindly consuming an
+    # arbitrary iterable (or raising on None).
+    if not isinstance(targets, (list, tuple)):
+        return {"dataAvailable": False, "message": "invalid_targets", "rows": []}
+    normalized = _normalize_targets(list(targets))
+    if normalized is None:
+        return {"dataAvailable": False, "message": "invalid_targets", "rows": []}
+    rows, conflicted = normalized
+
+    try:
+        db_file = pathlib.Path(db_path)
+        if not db_file.is_file():
+            return {"dataAvailable": False, "message": "history_database_unavailable", "rows": []}
+        uri = db_file.resolve().as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=5)
+        db.row_factory = sqlite3.Row
+        db.execute("pragma query_only = on")
+        db.execute("pragma busy_timeout = 5000")
+        db.execute("begin")
+    except (OSError, sqlite3.Error, ValueError):
+        return {"dataAvailable": False, "message": "history_database_unavailable", "rows": []}
+
+    try:
+        tables = _table_names(db)
+        required = {"member_union_status", "member_union_collection_runs"}
+        rating_sources = {"member_monthly_ratings", "member_rating_observations"} & tables
+        if not required.issubset(tables):
+            return {"dataAvailable": False, "message": "rating_roster_tables_unavailable", "rows": []}
+        if not rating_sources:
+            return {"dataAvailable": False, "message": "rating_month_sources_unavailable", "rows": []}
+
+        month_start, month_end = bounds
+        aggregate: list[dict[str, Any]] = []
+        for target in rows:
+            union_id = target["unionId"]
+            source_ids = target["sourceRegionIds"]
+            if union_id in conflicted:
+                aggregate.append(_safe_unknown_row(union_id))
+                continue
+            roster = _query_latest_roster(db, union_id, source_ids)
+            if not roster:
+                # Empty and unavailable rosters are deliberately both unknown;
+                # a zero-member row must never look like a complete rating.
+                aggregate.append(_safe_unknown_row(union_id))
+                continue
+            monthly, observations = _query_monthly_rates(
+                db,
+                union_id,
+                source_ids,
+                str(rating_month),
+                month_start,
+                month_end,
+                tables,
+            )
+            accepted_times: list[str] = []
+            rated = 0
+            for player_id in roster:
+                # A valid monthly snapshot wins. An in-month observation only
+                # fills a member not already represented in that table.
+                recorded_at = monthly.get(player_id) or observations.get(player_id)
+                if recorded_at:
+                    rated += 1
+                    accepted_times.append(recorded_at)
+            aggregate.append({
+                "unionId": union_id,
+                "rosterKnown": True,
+                "totalMembers": len(roster),
+                "ratedMembers": rated,
+                "missingMembers": max(0, len(roster) - rated),
+                "lastRatedAt": max(accepted_times, key=lambda item: _timestamp_key(item) or datetime.min.replace(tzinfo=timezone.utc)) if accepted_times else None,
+            })
+        return {"dataAvailable": True, "message": None, "rows": aggregate}
+    except sqlite3.Error:
+        return {"dataAvailable": False, "message": "rating_query_failed", "rows": []}
+    finally:
+        try:
+            db.rollback()
+        except sqlite3.Error:
+            pass
+        db.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Read-only monthly rating management aggregate")
+    parser.add_argument("--db-path", required=True)
+    parser.add_argument("--rating-month", required=True)
+    args = parser.parse_args(argv)
+    try:
+        raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+        if len(raw) > MAX_STDIN_BYTES:
+            result = {"dataAvailable": False, "message": "input_too_large", "rows": []}
+        else:
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                result = {"dataAvailable": False, "message": "invalid_targets", "rows": []}
+            else:
+                result = query_rating_management(
+                    args.db_path,
+                    args.rating_month,
+                    payload.get("targets"),
+                )
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        result = {"dataAvailable": False, "message": "invalid_targets", "rows": []}
+    except Exception:
+        # Never turn an unexpected runtime detail into a path, SQL, or raw-row
+        # leak at the admin boundary.
+        result = {"dataAvailable": False, "message": "rating_query_failed", "rows": []}
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

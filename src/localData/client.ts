@@ -46,6 +46,7 @@ import type { OwnedCrossRegion } from './ownedCrossRegions'
 import type { ExportScope } from './exportScope'
 import type { RealmFilterKey } from '../utils/realm'
 import { readLocalSearchProgress } from './searchProgress'
+import type { AdminRatingManagement } from './ratingManagement'
 
 const LOCAL_DATA_CACHE_TTL_MS = 60_000
 const ownedCrossRegionsCache = new Map<string, {
@@ -438,6 +439,10 @@ export async function deleteCrossAccount(id: string) {
 
 export async function fetchAdminDailyUpdateStatus() {
   return fetchJson<AdminDailyUpdateStatus>('/local-admin/daily-update-status')
+}
+
+export async function fetchAdminRatingManagement() {
+  return fetchJson<AdminRatingManagement>('/local-admin/rating-management')
 }
 
 export async function fetchPrivateCrossCredentials(secondaryPassword: string) {

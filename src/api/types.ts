@@ -261,6 +261,10 @@ export interface Member {
   weak_heal: number
   strong_spirit: number
   weak_spirit: number
+  parry?: string | number | null
+  reduce_parry?: string | number | null
+  breaking_armor?: string | number | null
+  reduce_breaking_armor?: string | number | null
   universe_level?: number | null
   universe_puzzle_level?: number | null
   divine_spinal_level?: number | null
@@ -287,6 +291,10 @@ export interface MemberHistoryRow {
   recorded_at: string
   damage_buff?: number | string | null
   damage_reduction?: number | string | null
+  parry?: number | string | null
+  reduce_parry?: number | string | null
+  breaking_armor?: number | string | null
+  reduce_breaking_armor?: number | string | null
   source_kind?: 'prior-day'
   source_recorded_at?: string
 }

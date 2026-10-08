@@ -61,9 +61,13 @@ describe('AdminPage', () => {
     expect(adminPageSource).toContain("activeSection === 'admin-memberships'")
     expect(adminPageSource).toContain("activeSection === 'admin-alliances'")
     expect(adminPageSource).toContain("activeSection === 'admin-cross-accounts'")
+    expect(adminPageSource).toContain("activeSection === 'admin-rating-management'")
+    expect(adminPageSource).toContain('<AdminRatingManagementPanel')
     expect(adminPageSource).toContain("activeSection === 'admin-collection'")
     expect(adminPageSource).toContain("activeSection === 'admin-jiuyou'")
     expect(adminPageSource).toContain('<AdminJiuyouPanel />')
+    expect(adminPageSource).toContain("activeSection === 'admin-guixu'")
+    expect(adminPageSource).toContain('<AdminGuixuPanel />')
     expect(adminPageSource).toContain('onSelect={setActiveSection}')
   })
 

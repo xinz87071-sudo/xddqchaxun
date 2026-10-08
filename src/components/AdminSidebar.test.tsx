@@ -16,6 +16,8 @@ describe('AdminSidebar', () => {
     expect(html).toContain('账号管理')
     expect(html).toContain('妖盟管理')
     expect(html).toContain('跨服采集账号')
+    expect(html).toContain('评级管理')
+    expect(html).toContain('归墟战场管理')
     expect(html).not.toContain('跨服账号池')
     expect(html).toContain('更新日志')
     expect(html).toContain('aria-current="page"')

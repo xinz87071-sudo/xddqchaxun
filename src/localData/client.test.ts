@@ -5,6 +5,7 @@ import {
   captureMumuLoginMaterialCrossAccount,
   clearLocalDataRequestCache,
   fetchAdminDailyUpdateStatus,
+  fetchAdminRatingManagement,
   fetchAdminCrossRegionOptions,
   startRatingAccountCollection,
   fetchJiuyouAccounts,
@@ -105,19 +106,20 @@ describe('local data client', () => {
     expect(new URL(urls[0], 'http://fixture').searchParams.getAll('alliance')).toEqual([a, 'none'])
     expect(new URL(urls[1], 'http://fixture').searchParams.getAll('alliance')).toEqual([a])
   })
-  it('normalizes legacy ascending ranking requests to the descending cache entry', async () => {
+  it('keeps every ranking attribute mode distinct in the cache and canonicalizes direction', async () => {
     const urls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       urls.push(input)
       return new Response(JSON.stringify({ rows: [] }), { status: 200 })
     }))
-    for (const attributeMode of ['damage', 'heal', 'spirit'] as const) {
+    const attributeModes = ['damage', 'heal', 'spirit', 'parry', 'armor', 'universe', 'spinal'] as const
+    for (const attributeMode of attributeModes) {
       await fetchLocalRankings({ board: 'leader_bonus', attributeMode, direction: 'desc' })
     }
-    await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'heal', direction: 'asc' })
-    await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'heal', direction: 'desc' })
-    expect(urls).toHaveLength(3)
-    expect(urls.map(url => new URL(url, 'http://test').searchParams.get('attribute'))).toEqual(['damage', 'heal', 'spirit'])
+    await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'parry', direction: 'asc' })
+    await fetchLocalRankings({ board: 'leader_bonus', attributeMode: 'parry', direction: 'desc' })
+    expect(urls).toHaveLength(attributeModes.length)
+    expect(urls.map(url => new URL(url, 'http://test').searchParams.get('attribute'))).toEqual([...attributeModes])
     expect(urls.every(url => new URL(url, 'http://test').searchParams.get('direction') === 'desc')).toBe(true)
   })
   afterEach(() => {
@@ -388,6 +390,17 @@ describe('local data client', () => {
     expect(status.alliances.updated).toBe(2098)
     expect(status.members.remaining).toBe(23125)
     expect(requests).toEqual(['/local-admin/daily-update-status'])
+  })
+
+  it('loads only the server-defined current-month rating management summary', async () => {
+    const request = vi.fn(async () => new Response(JSON.stringify({
+      ratingMonth: '2026-10', dataAvailable: true, summary: { missingMembers: 5 }, regions: [],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', request)
+    expect((await fetchAdminRatingManagement()).ratingMonth).toBe('2026-10')
+    expect(request).toHaveBeenCalledWith('/local-admin/rating-management', expect.objectContaining({
+      credentials: 'include',
+    }))
   })
 
   it('loads cross coverage through an administrator-only endpoint', async () => {

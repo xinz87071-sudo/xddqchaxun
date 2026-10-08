@@ -52,6 +52,12 @@ export function formatAttrPercent(n: number | string | null | undefined): string
   return `${text}%`
 }
 
+/** 格挡/破甲为原始数值属性，不换算百分比或数值精度。 */
+export function formatRawAttributeValue(value: string | number | null | undefined): string {
+  if (value == null || value === '') return '—'
+  return String(value)
+}
+
 export function formatDate(iso: string | null | undefined, withTime = false): string {
   if (!iso) return '—'
   const d = new Date(iso)

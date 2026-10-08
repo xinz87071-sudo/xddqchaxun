@@ -1,6 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
-const { formatAttrPercent, formatNumber, formatPower } = require('../../services/format')
+const { formatAttrPercent, formatRawAttributeValue, formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 
@@ -20,6 +20,8 @@ const PAIRED_ATTRIBUTE_MODES = [
   { key: 'damage', kind: 'paired', label: '增减', first: '增伤', second: '减伤', sum: '增减合计', unit: '%' },
   { key: 'heal', kind: 'paired', label: '强弱疗', first: '强疗', second: '弱疗', sum: '强弱疗合计', unit: '%' },
   { key: 'spirit', kind: 'paired', label: '强弱灵', first: '强灵', second: '弱灵', sum: '强弱灵合计', unit: '%' },
+  { key: 'parry', kind: 'paired', label: '格挡/抗格挡', first: '格挡', second: '抗格挡', sum: '格挡抗格挡合计', unit: '' },
+  { key: 'armor', kind: 'paired', label: '破甲/抗破甲', first: '破甲', second: '抗破甲', sum: '破甲抗破甲合计', unit: '' },
 ]
 const ATTRIBUTE_MODES = [
   ...PAIRED_ATTRIBUTE_MODES,
@@ -78,9 +80,11 @@ function normalizeRow(row, index, sort = 'sum') {
   const isMemberBoard = row.board === 'leader_power' || row.board === 'leader_bonus'
   const labels = ATTRIBUTE_MODES.find(mode => mode.key === row.attributeMode) || ATTRIBUTE_MODES[0]
   const isScalar = isMemberBoard && labels.kind === 'scalar'
-  const first = row.attributeFirst ?? (isMemberBoard ? row.damageBuff : row.avgDamageBuff)
-  const second = row.attributeSecond ?? (isMemberBoard ? row.damageReduction : row.avgDamageReduction)
-  const sum = row.attributeSum ?? (isMemberBoard ? row.bonusSum : row.avgBonusSum)
+  const useLegacyDamageValues = labels.key === 'damage'
+  const first = row.attributeFirst ?? (useLegacyDamageValues ? (isMemberBoard ? row.damageBuff : row.avgDamageBuff) : null)
+  const second = row.attributeSecond ?? (useLegacyDamageValues ? (isMemberBoard ? row.damageReduction : row.avgDamageReduction) : null)
+  const sum = row.attributeSum ?? (useLegacyDamageValues ? (isMemberBoard ? row.bonusSum : row.avgBonusSum) : null)
+  const formatAttributeValue = labels.unit === '%' ? formatAttrPercent : formatRawAttributeValue
   const scalarText = row.attributeValue == null ? '—' : `${formatNumber(row.attributeValue)}${labels.unit || ''}`
   return {
     ...row,
@@ -93,8 +97,8 @@ function normalizeRow(row, index, sort = 'sum') {
     scalarText,
     firstLabel: isScalar ? '' : `${isMemberBoard ? '' : '平均'}${labels.first}`,
     secondLabel: isScalar ? '' : `${isMemberBoard ? '' : '平均'}${labels.second}`,
-    firstText: isScalar ? '—' : formatAttrPercent(first),
-    secondText: isScalar ? '—' : formatAttrPercent(second),
+    firstText: isScalar ? '—' : formatAttributeValue(first),
+    secondText: isScalar ? '—' : formatAttributeValue(second),
     nameClass: isMemberBoard ? 'ranking-row__name--member' : 'ranking-row__name--guild',
     displayName: isMemberBoard ? row.playerName : row.allianceName,
     subline: isMemberBoard
@@ -121,10 +125,10 @@ function normalizeRow(row, index, sort = 'sum') {
       : row.board === 'alliance_power' || row.board === 'leader_power'
       ? formatPower(row.totalPower || row.power)
       : row.board === 'alliance_avg_bonus'
-        ? formatAttrPercent(primaryAttributeValue(first, second, sum, sort))
+        ? formatAttributeValue(primaryAttributeValue(first, second, sum, sort))
         : row.board === 'alliance_avg_level'
           ? `Lv.${Number(row.avgLevel).toFixed(1)}`
-          : formatAttrPercent(primaryAttributeValue(first, second, sum, sort)),
+          : formatAttributeValue(primaryAttributeValue(first, second, sum, sort)),
   }
 }
 

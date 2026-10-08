@@ -67,4 +67,9 @@ function formatAttrPercent(value) {
   return `${formatFixedNumber(percent, 2)}%`
 }
 
-module.exports = { formatAttrPercent, formatNumber, formatPower, formatTrillionPower }
+function formatRawAttributeValue(value) {
+  if (value == null || value === '') return '—'
+  return String(value)
+}
+
+module.exports = { formatAttrPercent, formatRawAttributeValue, formatNumber, formatPower, formatTrillionPower }

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-直连 WSS 获取“常规跨区妖盟总战力/妖力榜”前三妖盟，并拉取内部成员与六项属性。
+直连 WSS 获取“常规跨区妖盟总战力/妖力榜”前三妖盟，并拉取内部成员属性。
 
 流程：
   1) S_UNION_GET_CROSS_SERVER=201651 -> 当前跨区 serverList
@@ -66,7 +66,7 @@ R_UNION_DETAIL_IN_GROUP = 1604
 S_UNION_GET_CROSS_SERVER = 201651
 R_UNION_GET_CROSS_SERVER = 1651
 
-ATTR_KEYS = ["增伤", "减伤", "强疗", "弱疗", "强灵", "弱灵"]
+ATTR_KEYS = list(attrs_mod.DEFAULT_SELECTED_TYPES)
 
 
 def fight_to_int(v: Any) -> int:
@@ -204,6 +204,7 @@ def normalize_union_rank(item: Dict[str, Any], rank: int, server_map: Dict[int, 
 
 def attach_attr(member: Dict[str, Any], selected_types: Dict[str, int], rsp: Optional[Dict[str, Any]], error: str = "") -> Dict[str, Any]:
     if rsp is None:
+        selected, selected_raw = attrs_mod.select_attribute_values([], selected_types)
         return {
             "ok": False,
             "ret": "",
@@ -211,17 +212,15 @@ def attach_attr(member: Dict[str, Any], selected_types: Dict[str, int], rsp: Opt
             "member": member,
             "base": {},
             "attrs": [],
-            "selected": {k: "" for k in selected_types},
-            "selectedRaw": {k: "" for k in selected_types},
+            "selected": selected,
+            "selectedRaw": selected_raw,
             "universe_level": None,
             "universe_puzzle_level": None,
             "divine_spinal_level": None,
         }
     detail = rsp.get("playerDetailDataMsg") or {}
     attr_list = detail.get("playerAttributeDataList") or []
-    amap = attrs_mod.attr_map(attr_list)
-    selected_raw = {label: amap.get(tp, "") for label, tp in selected_types.items()}
-    selected = {label: attrs_mod.fmt_percent_value(selected_raw.get(label, "")) for label in selected_types}
+    selected, selected_raw = attrs_mod.select_attribute_values(attr_list, selected_types)
     return {
         "ok": rsp.get("ret") == 0,
         "ret": rsp.get("ret"),

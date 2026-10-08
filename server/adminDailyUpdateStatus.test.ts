@@ -31,6 +31,13 @@ function fixture() {
       fight_power text, realm_id integer,
       universe_level integer, divine_spinal_level integer
     );
+    create table member_rating_observations (
+      region_id integer, union_id text, player_id text,
+      rate integer, recorded_at text
+    );
+    insert into member_rating_observations values
+      (1, '100', 'p1', 4, '2026-08-02 12:10:00'),
+      (2, '200', 'p3', 0, '2026-08-01 12:20:00');
 
     insert into union_power_history values
       (1, '100', '2026-08-01 23:00:00'),
@@ -83,10 +90,10 @@ describe('admin daily update status', () => {
       lastUpdatedAt: '2026-08-02 12:10:00',
     })
     expect(status.ratings).toEqual({
-      updated: 1,
-      total: 2,
+      updated: 2,
+      total: 3,
       remaining: 1,
-      percent: 50,
+      percent: 66.7,
       lastUpdatedAt: '2026-08-02 12:10:00',
     })
   })
@@ -154,6 +161,61 @@ describe('admin daily update status', () => {
     ], '2026-08-02')
 
     expect(status.ratings).toMatchObject({ updated: 1, total: 2, remaining: 1 })
+  })
+
+  it('keeps this month covered after a retry returns no rating, including explicit zero', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      delete from member_rating_observations;
+      create table member_monthly_ratings (
+        rating_month text, region_id integer, union_id text, player_id text,
+        rate integer, first_success_at text
+      );
+      insert into member_monthly_ratings values
+        ('2026-08', 1, '100', 'p1', 0, '2026-08-01 00:10:00');
+      update member_union_status set rate = null, last_seen_at = '2026-08-02 13:00:00'
+        where region_id = 1;
+    `)
+    db.close()
+    expect(queryAdminDailyUpdateStatus(dbPath, [{ regionId: 1, unionId: '100' }], '2026-08-02').ratings)
+      .toMatchObject({ updated: 1, total: 2, remaining: 1, lastUpdatedAt: '2026-08-01 00:10:00' })
+  })
+
+  it('rescues current-month observations when the monthly table has just been created', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`create table member_monthly_ratings (
+      rating_month text, region_id integer, union_id text, player_id text,
+      rate integer, first_success_at text
+    );`)
+    db.close()
+    expect(queryAdminDailyUpdateStatus(dbPath, [{ regionId: 1, unionId: '100' }], '2026-08-02').ratings)
+      .toMatchObject({ updated: 1, total: 2, remaining: 1 })
+  })
+
+  it('deduplicates repeated observations without inflating the roster denominator', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`insert into member_rating_observations values
+      (1, '100', 'p1', 4, '2026-08-02 13:00:00'),
+      (1, '100', 'p1', 4, '2026-08-02 14:00:00');`)
+    db.close()
+    expect(queryAdminDailyUpdateStatus(dbPath, [{ regionId: 1, unionId: '100' }], '2026-08-02').ratings)
+      .toMatchObject({ updated: 1, total: 2, remaining: 1 })
+  })
+
+  it('never uses stale status or daily ratings as evidence for a new month', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_daily_history add column rate integer;
+      update member_daily_history set rate = 4, recorded_at = '2026-09-01 12:00:00';
+      update member_union_status set rate = 4, last_seen_at = '2026-09-01 12:00:00';
+    `)
+    db.close()
+    expect(queryAdminDailyUpdateStatus(dbPath, [{ regionId: 1, unionId: '100' }], '2026-09-01').ratings)
+      .toMatchObject({ updated: 0, total: 2, remaining: 2 })
   })
 
   it('returns each incomplete alliance with an evidence-based reason', () => {

@@ -60,6 +60,11 @@ function attrNumber(raw: Record<string, string | number | null | undefined> | un
   return toNumber(raw?.[key])
 }
 
+function attrRaw(raw: Record<string, string | number | null | undefined> | undefined, key: string) {
+  const value = raw?.[key]
+  return value == null || value === '' ? null : value
+}
+
 function memberPower(member: LocalRawMember): string {
   return toStringValue(member.fight_raw ?? member.fightValue ?? member.fight_value, '0')
 }
@@ -184,6 +189,10 @@ export function buildLocalGuildData(
       weak_heal: attrNumber(raw, '弱疗'),
       strong_spirit: attrNumber(raw, '强灵'),
       weak_spirit: attrNumber(raw, '弱灵'),
+      parry: attrRaw(raw, '格挡'),
+      reduce_parry: attrRaw(raw, '抗格挡'),
+      breaking_armor: attrRaw(raw, '破甲'),
+      reduce_breaking_armor: attrRaw(raw, '抗破甲'),
       universe_level: toNullableNumber(result?.universe_level),
       universe_puzzle_level: toNullableNumber(result?.universe_puzzle_level),
       divine_spinal_level: toNullableNumber(result?.divine_spinal_level),
@@ -325,6 +334,10 @@ export function buildLocalCrossAllianceMembers(
       weakHeal: attrNumber(result.selectedRaw, '弱疗'),
       strongSpirit: attrNumber(result.selectedRaw, '强灵'),
       weakSpirit: attrNumber(result.selectedRaw, '弱灵'),
+      parry: attrRaw(result.selectedRaw, '格挡'),
+      reduceParry: attrRaw(result.selectedRaw, '抗格挡'),
+      breakingArmor: attrRaw(result.selectedRaw, '破甲'),
+      reduceBreakingArmor: attrRaw(result.selectedRaw, '抗破甲'),
       universeLevel: toNullableNumber(result.universe_level),
       universePuzzleLevel: toNullableNumber(result.universe_puzzle_level),
       divineSpinalLevel: toNullableNumber(result.divine_spinal_level),
@@ -374,6 +387,10 @@ export function buildLocalCrossGuildData(
     weak_heal: member.weakHeal,
     strong_spirit: member.strongSpirit,
     weak_spirit: member.weakSpirit,
+    parry: member.parry,
+    reduce_parry: member.reduceParry,
+    breaking_armor: member.breakingArmor,
+    reduce_breaking_armor: member.reduceBreakingArmor,
     universe_level: member.universeLevel,
     universe_puzzle_level: member.universePuzzleLevel,
     divine_spinal_level: member.divineSpinalLevel,

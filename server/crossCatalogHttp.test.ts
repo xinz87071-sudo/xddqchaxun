@@ -35,7 +35,10 @@ interface CrossResponse {
 }
 interface Detail {
   guild: { region_id: number; region_name: string }
-  members: unknown[]
+  members: Array<{
+    id: string; role_name: string; parry: string | null; reduce_parry: string | null
+    breaking_armor: string | null; reduce_breaking_armor: string | null
+  }>
 }
 
 async function putJson(file: string, value: unknown) {
@@ -164,7 +167,8 @@ it('serves standard groups consistently through cross cards, registration, detai
             `fixture角色${server}`, guild.name, observedAt, observedAt)
           db.prepare(`insert into member_daily_history
             (player_id,recorded_day,recorded_at,region_id,union_id,server_id,player_name,union_name,fight_power)
-            values (?,?,?,?,?,?,?,?,?)`).run(`${server}${guild.unionId.slice(-4)}`, observedAt.slice(0, 10), observedAt,
+            values (?,?,?,?,?,?,?,?,?)`).run(`${server}${guild.unionId.slice(-4)}`, observedAt.slice(0, 10),
+              observedAt.replace('T', ' ').replace('.000Z', ''),
               guild.regionId, guild.unionId, server, `fixture角色${server}`, guild.name, '1000000')
         }
       }
@@ -176,6 +180,33 @@ it('serves standard groups consistently through cross cards, registration, detai
           `fixture普通角色${server}`, existingGuild.name, observedAt, observedAt)
       }
     } finally { db.close() }
+    // Replay a synthetic 109 wire response through the real decoder, collector
+    // and SQLite importer. Never use a real game session or private runtime.
+    execFileSync(python, ['-X', 'utf8', '-c', `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import direct_member_attrs_ws as attrs
+import collect_full_member_pool as collector
+import history_db
+guild = json.loads(sys.argv[3])
+rows = []
+for server in range(guild['first'], guild['last'] + 1):
+    values = {21: '10000', 22: '9000', 25: '8000', 26: '7000', 27: '6000', 28: '5000'}
+    if server == guild['first']:
+        values.update({35: '0', 36: '1234', 37: '900719925474099312345', 38: '12.50'})
+    detail = b''.join(attrs.base.enc_msg(2, attrs.base.enc_int(1, tp) + attrs.base.enc_str(2, raw))
+                      for tp, raw in values.items())
+    wire = attrs.base.enc_int(1, 0) + attrs.base.enc_msg(2, detail)
+    response = attrs.decode_get_player_detail_resp(wire)
+    member = {'region_id': guild['regionId'], 'union_id': guild['unionId'],
+              'player_id': str(server) + guild['unionId'][-4:], 'server_id': server,
+              'player_name': 'fixture角色' + str(server), 'union_name': guild['name'],
+              'fight_power': '1000000', 'realm_id': 100}
+    assert collector.apply_attribute_response(member, response, '')
+    rows.append(member)
+history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.argv[2])
+`, path.join(root, 'runtime', 'scripts'), database, JSON.stringify(guilds[0]), observedAt],
+    { windowsHide: true })
     const compiled = path.join(directory, 'application.mjs')
     await build({ entryPoints: [path.join(root, 'server', 'application.ts')], bundle: true,
       platform: 'node', format: 'esm', target: 'node22', outfile: compiled, logLevel: 'silent' })
@@ -281,6 +312,45 @@ it('serves standard groups consistently through cross cards, registration, detai
     const detail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
     expect(detail.guild).toMatchObject({ region_id: 900, region_name: groupA.label })
     expect(detail.members).toHaveLength(4)
+    const combatMember = detail.members.find(member => member.role_name === `fixture角色${guilds[0].first}`)!
+    expect(combatMember).toMatchObject({
+      parry: '0', reduce_parry: '1234', breaking_armor: '900719925474099312345', reduce_breaking_armor: '12.50',
+    })
+    const missingCombatMember = detail.members.find(member => member.role_name === `fixture角色${guilds[0].first + 1}`)!
+    expect(missingCombatMember).toMatchObject({ parry: null, reduce_parry: null, breaking_armor: null, reduce_breaking_armor: null })
+    const combatHistory = await json<{ rows: Array<Record<string, unknown>> }>(
+      `/local-data/cross/900/${guilds[0].unionId}/member/${combatMember.id}/history?days=0`,
+    )
+    expect(combatHistory.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+      parry: '0', reduce_parry: '1234', breaking_armor: '900719925474099312345', reduce_breaking_armor: '12.50',
+    })]))
+    // The same decoder/collector/SQLite values must reach both new ranking
+    // pairs through the normal authenticated endpoint, without percent scaling.
+    for (const [mode, expected] of [
+      ['parry', { attributeFirst: '0', attributeSecond: '1234', attributeSum: '1234' }],
+      ['armor', {
+        attributeFirst: '900719925474099312345', attributeSecond: '12.5',
+        attributeSum: '900719925474099312357.5',
+      }],
+    ] as const) {
+      for (const sort of ['sum', 'buff', 'reduction']) {
+        const ranked = await json<{ attributeMode: string; rows: Array<Record<string, unknown>> }>(
+          `/local-data/rankings?board=leader_bonus&attribute=${mode}&sort=${sort}`,
+        )
+        expect(ranked.attributeMode).toBe(mode)
+        expect(ranked.rows).toContainEqual(expect.objectContaining({
+          unionId: guilds[0].unionId, playerName: combatMember.role_name,
+          attributeMode: mode, ...expected,
+        }))
+        expect(ranked.rows.some(row => row.playerName === missingCombatMember.role_name)).toBe(false)
+      }
+      const average = await json<{ attributeMode: string; rows: Array<Record<string, unknown>> }>(
+        `/local-data/rankings?board=alliance_avg_bonus&attribute=${mode}&sort=sum`,
+      )
+      expect(average.rows).toContainEqual(expect.objectContaining({
+        unionId: guilds[0].unionId, attributeMode: mode, memberCount: 1, ...expected,
+      }))
+    }
     const aliasDetail = await json<Detail>(`/local-data/cross/2252/union/${guilds[0].unionId}`)
     expect(aliasDetail.guild.region_name).toBe(groupA.label)
     const standardDetail = await json<Detail>(`/local-data/cross/${groupA.id}/union/${guilds[0].unionId}`)
@@ -306,6 +376,12 @@ it('serves standard groups consistently through cross cards, registration, detai
     expect(combined!.members).toHaveLength(2)
     expect(combined!.members.every(member => isMemberPublicId(member.playerId))).toBe(true)
     expect(combined!.members.every(member => member.regionName === groupA.label || member.regionName === groupB.label)).toBe(true)
+    const combatSearch = await json<LocalSearchResponse>(
+      `/local-data/search?q=${encodeURIComponent(combatMember.role_name)}&scope=members`,
+    )
+    expect(combatSearch.members.find(member => member.unionId === guilds[0].unionId)).toMatchObject({
+      parry: '0', reduceParry: '1234', breakingArmor: '900719925474099312345', reduceBreakingArmor: '12.50',
+    })
     expect(types.indexOf('members')).toBeLessThan(types.indexOf('member-total'))
     expect(types.at(-1)).toBe('done')
     const invalidStream = await running.request('/local-data/search?stream=1&filters=invalid')
@@ -322,6 +398,23 @@ it('serves standard groups consistently through cross cards, registration, detai
         'import sys,zipfile,xml.etree.ElementTree as E; z=zipfile.ZipFile(sys.argv[1]); print("\\n".join("".join(E.fromstring(z.read(n)).itertext()) for n in z.namelist() if n.endswith(".xml")))', file],
       { encoding: 'utf8', windowsHide: true })
       expect(texts).toContain(guilds[0].name)
+      const combatRows = JSON.parse(execFileSync(python, ['-X', 'utf8', '-c', `
+import json, sys
+from openpyxl import load_workbook
+w = load_workbook(sys.argv[1], read_only=True, data_only=True)
+s = w['成员汇总']
+data = list(s.values)
+headers = list(data[0])
+cols = ['角色名', '格挡', '抗格挡', '破甲', '抗破甲']
+print(json.dumps([{k: row[headers.index(k)] for k in cols} for row in data[1:]], ensure_ascii=False))
+w.close()
+`, file], { encoding: 'utf8', windowsHide: true })) as Array<Record<string, unknown>>
+      expect(combatRows.find(row => row['角色名'] === combatMember.role_name)).toEqual({
+        角色名: combatMember.role_name, 格挡: '0', 抗格挡: '1234', 破甲: '900719925474099312345', 抗破甲: '12.50',
+      })
+      expect(combatRows.find(row => row['角色名'] === missingCombatMember.role_name)).toEqual({
+        角色名: missingCombatMember.role_name, 格挡: null, 抗格挡: null, 破甲: null, 抗破甲: null,
+      })
       if (scope === 'self') expect(texts).not.toContain(guilds[1].name)
       else expect(texts).toContain(guilds[1].name)
       if (scope === 'self') expect(texts).not.toContain(guilds[3].name)

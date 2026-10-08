@@ -36,6 +36,10 @@ ATTR_COLUMNS = {
     "弱疗": "weak_heal",
     "强灵": "strong_spirit",
     "弱灵": "weak_spirit",
+    "格挡": "parry",
+    "抗格挡": "reduce_parry",
+    "破甲": "breaking_armor",
+    "抗破甲": "reduce_breaking_armor",
 }
 
 LEVEL_OBSERVATION_KEYS = (
@@ -381,9 +385,13 @@ def load_pending_level_plan(
 
 
 def valid_game_rate(value: Any) -> int | None:
-    try:
-        rate = int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        rate = value
+    elif isinstance(value, str) and value.strip() in {"0", "1", "2", "3", "4"}:
+        rate = int(value.strip())
+    else:
         return None
     return rate if 0 <= rate <= 4 else None
 
@@ -823,9 +831,17 @@ def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | 
     missing: list[str] = []
     for label, attr_type in attrs.DEFAULT_SELECTED_TYPES.items():
         column = ATTR_COLUMNS[label]
-        value = values.get(attr_type, "")
+        value = (
+            values.get(attr_type)
+            if attr_type in attrs.RAW_VALUE_TYPES
+            else values.get(attr_type, "")
+        )
+        if attr_type in attrs.RAW_VALUE_TYPES and value == "":
+            value = None
         member[column] = value
-        if value == "":
+        # 35–38 尚未在线核实；新属性缺省不应影响旧六项的成功门槛，
+        # 否则会把一次成功的 20109 响应误判为失败并触发补采。
+        if attr_type in attrs.CORE_REQUIRED_TYPES and value == "":
             missing.append(label)
     member["attrs_ok"] = not missing
     member["attr_error"] = "" if not missing else f"missing: {','.join(missing)}"

@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Droplets,
-  Flower2,
-  HeartPulse,
   Info,
-  ShieldCheck,
-  Sparkles,
-  Swords,
   X,
 } from 'lucide-react'
 import {
@@ -21,7 +15,15 @@ import {
   YAxis,
 } from 'recharts'
 import type { Member, MemberHistoryRow } from '../api/types'
-import { formatAttrPercent, formatDate, formatNumber, formatPower, rateLabel, rateTone } from '../utils/format'
+import {
+  formatAttrPercent,
+  formatDate,
+  formatNumber,
+  formatPower,
+  formatRawAttributeValue,
+  rateLabel,
+  rateTone,
+} from '../utils/format'
 import { getRealmForLevel } from '../utils/realm'
 import { BrandLockup } from './Logo'
 import {
@@ -52,12 +54,40 @@ function extractBonusChartIndex(state: unknown): number | null {
 }
 
 const ATTRIBUTES = [
-  { key: 'damage_buff', label: '增伤', icon: Swords, tone: 'gold' },
-  { key: 'damage_reduction', label: '减伤', icon: ShieldCheck, tone: 'jade' },
-  { key: 'strong_spirit', label: '强灵', icon: Sparkles, tone: 'violet' },
-  { key: 'weak_spirit', label: '弱灵', icon: Droplets, tone: 'blue' },
-  { key: 'strong_heal', label: '强疗', icon: HeartPulse, tone: 'amber' },
-  { key: 'weak_heal', label: '弱疗', icon: Flower2, tone: 'teal' },
+  { key: 'damage_buff', label: '增伤', tone: 'gold', format: 'percent' },
+  { key: 'damage_reduction', label: '减伤', tone: 'jade', format: 'percent' },
+  { key: 'strong_spirit', label: '强灵', tone: 'violet', format: 'percent' },
+  { key: 'weak_spirit', label: '弱灵', tone: 'blue', format: 'percent' },
+  { key: 'strong_heal', label: '强疗', tone: 'amber', format: 'percent' },
+  { key: 'weak_heal', label: '弱疗', tone: 'teal', format: 'percent' },
+  {
+    key: 'parry',
+    label: '格挡',
+    tone: 'gold',
+    format: 'raw',
+    description: '高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。',
+  },
+  {
+    key: 'reduce_parry',
+    label: '抗格挡',
+    tone: 'jade',
+    format: 'raw',
+    description: '用于与对方格挡比较，影响对方格挡效果的触发。',
+  },
+  {
+    key: 'breaking_armor',
+    label: '破甲',
+    tone: 'violet',
+    format: 'raw',
+    description: '高于对方抗破甲时，有概率触发破甲，按比例无视对方最终减伤。',
+  },
+  {
+    key: 'reduce_breaking_armor',
+    label: '抗破甲',
+    tone: 'blue',
+    format: 'raw',
+    description: '用于与对方破甲比较，影响对方破甲效果的触发。',
+  },
 ] as const
 
 export function MemberDetailDrawer({
@@ -184,17 +214,25 @@ export function MemberDetailDrawer({
           </section>
 
           <section className="member-detail-section">
-            <div className="member-detail-section__title"><span>六维属性</span></div>
+            <div className="member-detail-section__title"><span>属性</span></div>
             <div className="member-attribute-grid">
-              {ATTRIBUTES.map(({ key, label, icon: Icon, tone }) => (
-                <div className="member-attribute-card" data-tone={tone} key={key}>
-                  <div className="member-attribute-card__label">
-                    <Icon aria-hidden="true" size={25} strokeWidth={1.8} />
-                    <span>{label}</span>
+              {ATTRIBUTES.map(({ key, label, tone, format, ...attribute }) => {
+                const value = member[key]
+                const description = 'description' in attribute ? attribute.description : undefined
+                const formattedValue = format === 'raw'
+                  ? formatRawAttributeValue(value)
+                  : formatAttrPercent(value)
+
+                return (
+                  <div className="member-attribute-card" data-tone={tone} key={key} title={description}>
+                    <div className="member-attribute-card__label"><span>{label}</span></div>
+                    <strong className={format === 'raw' ? 'member-attribute-card__value--raw' : undefined}>
+                      {formattedValue}
+                    </strong>
+                    {description && <span className="sr-only">{description}</span>}
                   </div>
-                  <strong>{formatAttrPercent(member[key])}</strong>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </section>
 

@@ -112,6 +112,228 @@ describe('local rankings', () => {
     expect(queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', limit: 100, attributeMode: 'heal', trim: 1 })).toEqual([])
   })
 
+  it('ranks parry and armor as exact raw paired values independent of damage attributes', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_latest_attributes add column parry text;
+      alter table member_latest_attributes add column reduce_parry text;
+      alter table member_latest_attributes add column breaking_armor text;
+      alter table member_latest_attributes add column reduce_breaking_armor text;
+      update member_latest_attributes set
+        damage_buff='NaN', damage_reduction='',
+        parry='9007199254740993', reduce_parry='1',
+        breaking_armor='30.5', reduce_breaking_armor='2.25'
+      where player_id='1';
+      update member_latest_attributes set
+        damage_buff='invalid', damage_reduction='NaN',
+        parry='9007199254740992', reduce_parry='1',
+        breaking_armor='20.5', reduce_breaking_armor='9.75'
+      where player_id='2';
+      update member_latest_attributes set
+        damage_buff='', damage_reduction='missing',
+        parry='0', reduce_parry='0', breaking_armor='0', reduce_breaking_armor='0'
+      where player_id='3';
+      update member_latest_attributes set
+        parry='0', reduce_parry='999999999999999999999999999999',
+        breaking_armor='50.5', reduce_breaking_armor='0.25'
+      where player_id='4';
+      update member_latest_attributes set
+        parry='99999999999999999999', reduce_parry='99999999999999999999',
+        breaking_armor='99999999999999999999', reduce_breaking_armor='99999999999999999999'
+      where player_id='5';
+      insert into member_union_status values
+        (2, '200', '6', '缺失属性成员', '乙盟', '7000', 160, '2026-08-02 20:00:00', null);
+      insert into member_latest_attributes
+        (player_id, damage_buff, damage_reduction, updated_at,
+         parry, reduce_parry, breaking_armor, reduce_breaking_armor)
+      values ('6', '', '', '2026-08-02 20:00:00', null, '1', '', '1');
+    `)
+    db.close()
+
+    const parrySum = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'parry', sort: 'sum',
+    })
+    expect(parrySum.map((row) => 'playerId' in row && row.playerId)).toEqual(['4', '1', '2', '3'])
+    expect(parrySum.map((row) => 'attributeSum' in row && row.attributeSum)).toEqual([
+      '999999999999999999999999999999', '9007199254740994', '9007199254740993', '0',
+    ])
+    expect(parrySum[1]).toMatchObject({
+      attributeMode: 'parry',
+      attributeFirst: '9007199254740993',
+      attributeSecond: '1',
+      damageBuff: '9007199254740993',
+      damageReduction: '1',
+      bonusSum: '9007199254740994',
+    })
+    const parryBuff = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'parry', sort: 'buff',
+    })
+    expect(parryBuff.map((row) => 'playerId' in row && row.playerId)).toEqual(['1', '2', '3', '4'])
+    const parryReduction = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'parry', sort: 'reduction',
+    })
+    expect(parryReduction.map((row) => 'playerId' in row && row.playerId)).toEqual(['4', '1', '2', '3'])
+
+    const parryAverage = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'parry',
+    })
+    expect(parryAverage).toHaveLength(2)
+    expect(parryAverage.find((row) => row.unionId === '100')).toMatchObject({
+      unionId: '100',
+      memberCount: 3,
+      attributeMode: 'parry',
+      attributeFirst: '6004799503160661.67',
+      attributeSecond: '0.67',
+      attributeSum: '6004799503160662.33',
+      avgBonusSum: '6004799503160662.33',
+      avgDamageBuff: '6004799503160661.67',
+      avgDamageReduction: '0.67',
+    })
+    expect(parryAverage[0]).toMatchObject({ unionId: '200', attributeSum: '999999999999999999999999999999' })
+    const parryAverageBuff = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'parry', sort: 'buff',
+    })
+    const parryAverageReduction = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'parry', sort: 'reduction',
+    })
+    expect(parryAverageBuff[0].unionId).toBe('100')
+    expect(parryAverageReduction[0].unionId).toBe('200')
+    const trimmedParry = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'parry', trim: 1,
+    })
+    expect(trimmedParry[0]).toMatchObject({
+      memberCount: 1,
+      attributeFirst: '9007199254740992',
+      attributeSecond: '1',
+      attributeSum: '9007199254740993',
+    })
+
+    const armorSum = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'armor', sort: 'sum',
+    })
+    expect(armorSum.map((row) => 'playerId' in row && row.playerId)).toEqual(['4', '1', '2', '3'])
+    expect(armorSum.map((row) => 'attributeSum' in row && row.attributeSum)).toEqual([
+      '50.75', '32.75', '30.25', '0',
+    ])
+    const armorBuff = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'armor', sort: 'buff',
+    })
+    expect(armorBuff.map((row) => 'playerId' in row && row.playerId)).toEqual(['4', '1', '2', '3'])
+    const armorReduction = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'armor', sort: 'reduction',
+    })
+    expect(armorReduction.map((row) => 'playerId' in row && row.playerId)).toEqual(['2', '1', '4', '3'])
+    const armorAverage = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'armor',
+    })
+    expect(armorAverage.find((row) => row.unionId === '100')).toMatchObject({
+      memberCount: 3,
+      attributeFirst: '17',
+      attributeSecond: '4',
+      attributeSum: '21',
+    })
+    expect(armorAverage[0]).toMatchObject({ unionId: '200', memberCount: 1, attributeSum: '50.75' })
+    const armorAverageBuff = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'armor', sort: 'buff',
+    })
+    const armorAverageReduction = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'armor', sort: 'reduction',
+    })
+    expect(armorAverageBuff[0].unionId).toBe('200')
+    expect(armorAverageReduction[0].unionId).toBe('100')
+
+    const included = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'armor',
+      allianceFilter: { mode: 'include', keys: ['1:100'] },
+      levelRange: { minLevel: 100, maxLevel: 200 },
+    })
+    expect(included.map((row) => 'playerId' in row && row.playerId)).toEqual(['1', '2'])
+    const excluded = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'armor',
+      allianceFilter: { mode: 'exclude', keys: ['1:100'] },
+    })
+    expect(excluded.map((row) => 'playerId' in row && row.playerId)).toEqual(['4'])
+  })
+
+  it('returns empty combat rankings for databases that do not yet have the new columns', () => {
+    const dbPath = fixture()
+    expect(queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'parry',
+    })).toEqual([])
+    expect(queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'armor',
+    })).toEqual([])
+  })
+
+  it('orders exact fractional decimal strings numerically across different scales', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_latest_attributes add column parry text;
+      alter table member_latest_attributes add column reduce_parry text;
+      update member_latest_attributes set parry='0.2', reduce_parry='0' where player_id='1';
+      update member_latest_attributes set parry='0.19', reduce_parry='0' where player_id='2';
+      update member_latest_attributes set parry='0.2001', reduce_parry='0' where player_id='3';
+      update member_latest_attributes set parry='0.020', reduce_parry='0' where player_id='4';
+    `)
+    db.close()
+
+    const rows = queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'parry', sort: 'buff',
+    })
+    expect(rows.map((row) => 'playerId' in row && row.playerId)).toEqual(['3', '1', '2', '4'])
+  })
+
+  it('orders alliance averages by exact means before display rounding', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_latest_attributes add column parry text;
+      alter table member_latest_attributes add column reduce_parry text;
+      update member_latest_attributes set parry='1', reduce_parry='0' where player_id='1';
+      update member_latest_attributes set parry='0', reduce_parry='0' where player_id in ('2', '3');
+      update member_latest_attributes set parry='0.331', reduce_parry='0' where player_id='4';
+      insert into union_power_history values (3, '300', '丙盟', '3000', 5, '丙盟主', '2026-08-02 20:00:00');
+    `)
+    const status = db.prepare(`
+      insert into member_union_status
+        (region_id, union_id, player_id, player_name, union_name, last_power, realm_id, last_seen_at, departed_at)
+      values (?, ?, ?, ?, ?, '1000', 100, '2026-08-02 20:00:00', null)
+    `)
+    const attribute = db.prepare(`
+      insert into member_latest_attributes
+        (player_id, damage_buff, damage_reduction, updated_at, parry, reduce_parry)
+      values (?, '0', '0', '2026-08-02 20:00:00', ?, '0')
+    `)
+    for (const playerId of ['6', '7', '8']) {
+      status.run(2, '200', playerId, `乙${playerId}`, '乙盟')
+      attribute.run(playerId, '0.331')
+    }
+    for (const playerId of ['9', '10', '11', '12', '13']) {
+      status.run(3, '300', playerId, `丙${playerId}`, '丙盟')
+      attribute.run(playerId, '0.334')
+    }
+    db.close()
+
+    const rows = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'parry', sort: 'sum',
+    })
+    expect(rows.map((row) => row.unionId)).toEqual(['300', '100', '200'])
+    expect(rows.find((row) => row.unionId === '100')).toMatchObject({
+      memberCount: 3,
+      attributeSum: '0.33',
+    })
+    expect(rows.find((row) => row.unionId === '200')).toMatchObject({
+      memberCount: 4,
+      attributeSum: '0.331',
+    })
+    expect(rows.find((row) => row.unionId === '300')).toMatchObject({
+      memberCount: 5,
+      attributeSum: '0.334',
+    })
+  })
+
   it('ranks scalar levels, keeps zero, excludes null, and uses power then player id as tie breakers', () => {
     const dbPath = fixture()
     const db = new DatabaseSync(dbPath)

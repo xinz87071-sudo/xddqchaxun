@@ -123,11 +123,14 @@ class HistoryDbSearchTests(unittest.TestCase):
                 insert into member_latest_attributes (
                   player_id, server_id, region_id, union_id, player_name, union_name,
                   damage_buff, damage_reduction, strong_heal, weak_heal,
-                  strong_spirit, weak_spirit, updated_at, last_error
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  strong_spirit, weak_spirit, parry, reduce_parry,
+                  breaking_armor, reduce_breaking_armor, updated_at, last_error
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''',
                 ('1002', 311186, 408, 'new-union', '寻道友', '无极妖盟',
-                 '101', '102', '103', '104', '105', '106', '2026-08-01 20:00:00', ''),
+                 '101', '102', '103', '104', '105', '106', '0', '0.25',
+                 '987654321098765432109876543210', '12345678901234567890.000007',
+                 '2026-08-01 20:00:00', ''),
             )
             conn.commit()
 
@@ -142,6 +145,10 @@ class HistoryDbSearchTests(unittest.TestCase):
             self.assertEqual([row['player_id'] for row in result['members']], ['1002', '1001'])
             self.assertEqual(result['members'][0]['damage_buff'], '101')
             self.assertEqual(result['members'][0]['weak_spirit'], '106')
+            self.assertEqual(result['members'][0]['parry'], '0')
+            self.assertEqual(result['members'][0]['reduce_parry'], '0.25')
+            self.assertEqual(result['members'][0]['breaking_armor'], '987654321098765432109876543210')
+            self.assertEqual(result['members'][0]['reduce_breaking_armor'], '12345678901234567890.000007')
             self.assertEqual(result['region_ids'], [408, 409])
             self.assertEqual(
                 result['regions'],

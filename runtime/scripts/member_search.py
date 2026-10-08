@@ -7,6 +7,7 @@ from functools import lru_cache
 FIELDS = ('power', 'level', 'damage_buff', 'damage_reduction', 'strong_spirit',
           'weak_spirit', 'strong_heal', 'weak_heal')
 OPS = {'gt': '>', 'gte': '>=', 'lt': '<', 'lte': '<=', 'eq': '=', 'between': None}
+COMBAT_COLUMNS = ('parry', 'reduce_parry', 'breaking_armor', 'reduce_breaking_armor')
 
 
 @lru_cache(maxsize=65536)
@@ -80,15 +81,34 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
             params.append(lower_raw)
 
     # Select the latest identity before filtering so a former server/guild cannot match.
-    base = '''with latest_legacy as (
+    # Search uses a read-only connection and deliberately does not migrate the
+    # source DB. Treat new nullable attributes as missing on an older schema.
+    available_columns = {
+        table: {row[1] for row in conn.execute(f'pragma table_info({table})')}
+        for table in ('member_daily_history', 'member_latest_attributes', 'member_attr_history')
+    }
+    daily_missing_combat = ''.join(
+        f', null as {column}' for column in COMBAT_COLUMNS
+        if column not in available_columns['member_daily_history']
+    )
+    latest_combat = ', '.join(
+        f"{'a.' + column if column in available_columns['member_latest_attributes'] else 'null'} as latest_{column}"
+        for column in COMBAT_COLUMNS
+    )
+    legacy_combat = ', '.join(
+        'h.' + column if column in available_columns['member_attr_history'] else 'null'
+        for column in COMBAT_COLUMNS
+    )
+    base = f'''with latest_legacy as (
         select h.*, row_number() over (partition by h.player_id order by h.recorded_at desc, h.rowid desc) as latest_rank
         from member_attr_history h
         where not exists (select 1 from member_daily_history d where d.player_id=h.player_id)
       ), latest_days as (
         select player_id, max(recorded_day) as day from member_daily_history group by player_id
       ), source as (
-        select d.*, a.damage_buff as latest_buff, a.damage_reduction as latest_reduction,
+        select d.*{daily_missing_combat}, a.damage_buff as latest_buff, a.damage_reduction as latest_reduction,
           a.strong_heal, a.weak_heal, a.strong_spirit, a.weak_spirit,
+          {latest_combat},
           a.universe_level as latest_universe_level,
           a.universe_puzzle_level as latest_universe_puzzle_level,
           a.divine_spinal_level as latest_divine_spinal_level,
@@ -100,6 +120,10 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
           position, rate, recorded_at, coalesce(nullif(latest_buff, ''), damage_buff) as damage_buff,
           coalesce(nullif(latest_reduction, ''), damage_reduction) as damage_reduction,
           strong_heal, weak_heal, strong_spirit, weak_spirit,
+          coalesce(nullif(latest_parry, ''), parry) as parry,
+          coalesce(nullif(latest_reduce_parry, ''), reduce_parry) as reduce_parry,
+          coalesce(nullif(latest_breaking_armor, ''), breaking_armor) as breaking_armor,
+          coalesce(nullif(latest_reduce_breaking_armor, ''), reduce_breaking_armor) as reduce_breaking_armor,
           coalesce(latest_universe_level, universe_level) as universe_level,
           coalesce(latest_universe_puzzle_level, universe_puzzle_level) as universe_puzzle_level,
           coalesce(latest_divine_spinal_level, divine_spinal_level) as divine_spinal_level,
@@ -108,6 +132,7 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
         select h.region_id, h.union_id, h.player_id, h.server_id, h.player_name, h.union_name,
           h.fight_power, h.realm_id, h.position, h.rate, h.recorded_at,
           h.damage_buff, h.damage_reduction, h.strong_heal, h.weak_heal, h.strong_spirit, h.weak_spirit,
+          {legacy_combat},
           h.universe_level, h.universe_puzzle_level, h.divine_spinal_level,
           h.recorded_at as attrs_updated_at
         from latest_legacy h where h.latest_rank=1

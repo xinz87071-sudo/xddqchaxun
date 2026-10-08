@@ -2,6 +2,7 @@ from contextlib import closing
 from pathlib import Path
 import tempfile
 import unittest
+import sqlite3
 
 from history_db import connect_db
 from member_search import iter_search_members, search_members
@@ -29,6 +30,44 @@ class MemberSearchTests(unittest.TestCase):
             (player_id, region_id, union_id, damage_buff, universe_level,
              universe_puzzle_level, divine_spinal_level, updated_at)
             values ('b', 1, 'u', '30000', 18, 0, 7, '2026-09-01')''')
+
+    def test_combat_attributes_preserve_raw_values_and_missing_daily_fallback(self):
+        self.conn.execute('''update member_latest_attributes set
+            parry='0', reduce_parry=null, breaking_armor='900719925474099312345',
+            reduce_breaking_armor='12.50' where player_id='b' ''')
+        self.conn.execute('''update member_daily_history set
+            parry='999', reduce_parry='27' where player_id='b' ''')
+        row = search_members(self.conn, 'b', {})['rows'][0]
+        self.assertEqual(row['parry'], '0')
+        self.assertEqual(row['reduce_parry'], '27')
+        self.assertEqual(row['breaking_armor'], '900719925474099312345')
+        self.assertEqual(row['reduce_breaking_armor'], '12.50')
+        missing = search_members(self.conn, 'c', {})['rows'][0]
+        for key in ('parry', 'reduce_parry', 'breaking_armor', 'reduce_breaking_armor'):
+            self.assertIsNone(missing[key])
+
+    def test_readonly_old_schema_returns_missing_combat_without_migrating(self):
+        combat = ('parry', 'reduce_parry', 'breaking_armor', 'reduce_breaking_armor')
+        for table in ('member_daily_history', 'member_latest_attributes', 'member_attr_history'):
+            for column in combat:
+                self.conn.execute(f'alter table {table} drop column {column}')
+        self.conn.execute('''insert into member_attr_history
+            (region_id, union_id, player_id, player_name, damage_buff, damage_reduction,
+             strong_heal, weak_heal, strong_spirit, weak_spirit, ok, recorded_at, source_path)
+            values (1, 'u', 'legacy', 'legacy', '1', '2', '3', '4', '5', '6', 1,
+                    '2026-09-02', 'fixture')''')
+        self.conn.commit()
+        db_path = Path(self.temp.name) / 'test.sqlite3'
+        with closing(sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True)) as readonly:
+            readonly.row_factory = sqlite3.Row
+            result = search_members(readonly, '', {})
+            self.assertEqual(result['total'], 5)
+            for row in result['rows']:
+                for column in combat:
+                    self.assertIsNone(row[column])
+            self.assertEqual(search_members(readonly, 'legacy', {})['total'], 1)
+            for table in ('member_daily_history', 'member_latest_attributes', 'member_attr_history'):
+                self.assertFalse(set(combat) & {row[1] for row in readonly.execute(f'pragma table_info({table})')})
 
     def test_multi_servers_and_exact_decimal_power_before_paging(self):
         result = search_members(self.conn, '', {'servers': [311099, 311100],

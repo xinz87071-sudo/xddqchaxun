@@ -2204,6 +2204,35 @@ table.data tr.clickable {
 .ranking-alliance-actions { display: flex; justify-content: flex-end; gap: 0.5rem; padding-top: 0.75rem; }
 .ranking-alliance-actions button:first-child { margin-right: auto; }
 
+.guixu-admin-panel h2,
+.guixu-admin-panel h3 { margin: 0; }
+.guixu-admin-panel .card { padding: 1rem; margin-top: 1rem; }
+.guixu-admin-panel .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; }
+.guixu-source-selector, .guixu-account-controls, .guixu-job-stats, .guixu-job-history {
+  display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;
+}
+.guixu-account-controls { margin: 0.9rem 0; }
+.guixu-account-controls input, .guixu-account-controls select {
+  flex: 1 1 220px; min-width: 0; min-height: 2.5rem; padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border); border-radius: 8px; color: var(--fg); background: var(--bg-s2);
+}
+.guixu-account-controls input:focus, .guixu-account-controls select:focus {
+  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.guixu-job-card progress { width: 100%; height: 0.65rem; accent-color: var(--primary); }
+.guixu-job-stats { color: var(--fg-secondary); font-size: 0.88rem; margin: 0.85rem 0; }
+.guixu-job-stats strong { color: var(--fg); overflow-wrap: anywhere; }
+.guixu-summary-table-wrap { overflow-x: auto; }
+.guixu-summary-table { width: 100%; border-collapse: collapse; }
+.guixu-summary-table th, .guixu-summary-table td { padding: 0.65rem 0.5rem; text-align: left; border-bottom: 1px solid var(--border); }
+.guixu-summary-table th:last-child, .guixu-summary-table td:last-child { text-align: right; white-space: nowrap; }
+.guixu-job-history { margin-top: 0.8rem; }
+.guixu-job-history .btn { font-size: 0.8rem; }
+@media (max-width: 600px) {
+  .guixu-admin-panel > .toolbar, .guixu-job-card > .toolbar { flex-wrap: wrap; gap: 0.7rem; }
+  .guixu-job-history .btn { max-width: 100%; white-space: normal; text-align: left; }
+}
+
 .ranking-member-row .sub a {
   color: var(--fg-tertiary);
 }
@@ -5018,14 +5047,18 @@ html[data-theme='light'] .guild-compare-backdrop {
 
 .member-attribute-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
 }
 
 .member-attribute-card {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 0.45rem;
   min-width: 0;
-  min-height: 88px;
-  padding: 0.65rem 0.75rem 0.6rem;
+  min-height: 0;
+  padding: 0.32rem 0.45rem;
   border: 1px solid color-mix(in srgb, currentColor 12%, var(--border));
   border-radius: var(--radius-control);
   background: color-mix(in srgb, currentColor 5%, var(--bg-s2));
@@ -5049,24 +5082,34 @@ html[data-theme='light'] .guild-compare-backdrop {
 .member-attribute-card__label {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  margin-bottom: 0.35rem;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .member-attribute-card__label span {
   color: var(--fg-secondary);
-  font-size: 0.9rem;
-  font-weight: 560;
+  font-size: 0.82rem;
+  font-weight: 500;
 }
 
 .member-attribute-card strong {
   display: block;
-  overflow: hidden;
-  font-size: 1.35rem;
-  font-weight: 620;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  color: var(--fg);
+  overflow: visible;
+  font-size: 0.9rem;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
-  text-overflow: ellipsis;
+  text-align: right;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.member-attribute-card strong.member-attribute-card__value--raw {
+  overflow-wrap: anywhere;
 }
 
 .member-history-ranges {
@@ -5454,18 +5497,12 @@ html[data-theme='light'] .member-attribute-card {
     font-size: clamp(2rem, 11vw, 3rem);
   }
 
-  .member-attribute-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.6rem;
-  }
-
   .member-attribute-card {
-    min-height: 82px;
-    padding: 0.6rem 0.65rem;
+    padding: 0.3rem 0.4rem;
   }
 
   .member-attribute-card strong {
-    font-size: 1.18rem;
+    font-size: 0.84rem;
   }
 
   .member-history-ranges {

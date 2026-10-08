@@ -3,6 +3,10 @@ import vm from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import { RANKING_ATTRIBUTE_MODES } from '../src/localData/rankingAttributes'
 
+const formatModule = { exports: {} as Record<string, (...args: unknown[]) => string> }
+vm.runInNewContext(fs.readFileSync(new URL('./services/format.js', import.meta.url), 'utf8'), { module: formatModule })
+const formatRawAttributeValue = formatModule.exports.formatRawAttributeValue
+
 function fixture(respond?: (url: URL) => Promise<unknown>) {
   let page: any
   const requests: URL[] = []
@@ -13,13 +17,19 @@ function fixture(respond?: (url: URL) => Promise<unknown>) {
       requests.push(params)
       if (respond) return respond(params)
       return { limited: false, attributeMode: params.searchParams.get('attribute'), board: params.searchParams.get('board'), rows: [{ board: params.searchParams.get('board'), attributeMode: params.searchParams.get('attribute'), attributeFirst: 0, attributeSecond: 120, attributeSum: 120, avgDamageBuff: 999, avgBonusSum: 999 }] }
-    } } : name.endsWith('/auth') ? { ensureLogin: async () => {} } : { formatAttrPercent: (value: number) => `${value / 10}%`, formatPower: String, formatNumber: String },
+    } } : name.endsWith('/auth') ? { ensureLogin: async () => {} } : { formatAttrPercent: (value: number) => `${value / 10}%`, formatRawAttributeValue, formatPower: String, formatNumber: String },
   })
   page.setData = (patch: object, callback?: () => void) => { Object.assign(page.data, patch); callback?.() }
   return { page, requests }
 }
 
 describe('miniapp attribute ranking modes', () => {
+  it('formats raw combat attributes without numeric coercion or a percent suffix', () => {
+    expect(formatRawAttributeValue('0')).toBe('0')
+    expect(formatRawAttributeValue('900719925474099312345.067890123')).toBe('900719925474099312345.067890123')
+    expect(formatRawAttributeValue(null)).toBe('—')
+  })
+
   it('handles native checkbox-group changes with all exclusive and none combinable', () => {
     const { page } = fixture()
     page.data.memberAccess = true
@@ -68,13 +78,103 @@ describe('miniapp attribute ranking modes', () => {
     page.data.sort = 'buff'
     page.data.direction = 'asc'
     await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'heal' } } })
-    expect(page.data.attributeModes.map((mode: { key: string }) => mode.key)).toEqual(RANKING_ATTRIBUTE_MODES.map(mode => mode.key))
+    expect(page.data.attributeModes.map((mode: { key: string; kind: string; label: string; first?: string; second?: string; sum?: string; unit: string }) => ({
+      key: mode.key,
+      kind: mode.kind,
+      label: mode.label,
+      first: mode.first,
+      second: mode.second,
+      sum: mode.sum,
+      unit: mode.unit,
+    }))).toEqual(RANKING_ATTRIBUTE_MODES.map(mode => ({
+      key: mode.key,
+      kind: mode.kind,
+      label: mode.label,
+      first: 'first' in mode ? mode.first : undefined,
+      second: 'second' in mode ? mode.second : undefined,
+      sum: 'sum' in mode ? mode.sum : undefined,
+      unit: mode.unit,
+    })))
     expect(requests[0].searchParams.get('attribute')).toBe('heal')
     expect(requests[0].searchParams.get('sort')).toBe('sum')
     expect(requests[0].searchParams.get('direction')).toBe('desc')
     expect(page.data.rows[0]).toMatchObject({ firstLabel: '平均强疗', secondLabel: '平均弱疗', firstText: '0%', secondText: '12%', primaryMetric: '12%' })
     expect(page.data.showBonusSort).toBe(true)
     expect(page.data.showPairedSort).toBe(true)
+  })
+
+  it.each([
+    ['parry', '格挡', '抗格挡'],
+    ['armor', '破甲', '抗破甲'],
+  ])('renders %s as exact raw values on member and alliance-average boards', async (mode, firstLabel, secondLabel) => {
+    const first = '0'
+    const second = '900719925474099312345.067890123'
+    const sum = '123456789012345678901234567890.000123'
+    const { page, requests } = fixture(url => {
+      const board = url.searchParams.get('board')!
+      const attributeMode = url.searchParams.get('attribute')!
+      return Promise.resolve({
+        limited: false,
+        board,
+        attributeMode,
+        rows: [{
+          board,
+          attributeMode,
+          attributeFirst: first,
+          attributeSecond: second,
+          attributeSum: sum,
+          damageBuff: '444',
+          damageReduction: '555',
+          bonusSum: '999',
+          avgDamageBuff: '666',
+          avgDamageReduction: '777',
+          avgBonusSum: '888',
+        }],
+      })
+    })
+    page.data.memberAccess = true
+
+    for (const board of ['leader_bonus', 'alliance_avg_bonus']) {
+      page.data.board = board
+      await page.selectAttributeMode({ currentTarget: { dataset: { mode } } })
+      expect(requests.at(-1)?.searchParams.get('attribute')).toBe(mode)
+      expect(requests.at(-1)?.searchParams.get('board')).toBe(board)
+      expect(page.data.rows[0]).toMatchObject({
+        firstLabel: `${board === 'alliance_avg_bonus' ? '平均' : ''}${firstLabel}`,
+        secondLabel: `${board === 'alliance_avg_bonus' ? '平均' : ''}${secondLabel}`,
+        firstText: first,
+        secondText: second,
+        primaryMetric: sum,
+      })
+      for (const value of [page.data.rows[0].firstText, page.data.rows[0].secondText, page.data.rows[0].primaryMetric]) {
+        expect(value).not.toContain('%')
+      }
+    }
+  })
+
+  it.each(['parry', 'armor'])('does not substitute legacy damage values for missing %s values', async (mode) => {
+    const { page } = fixture(url => Promise.resolve({
+      limited: false,
+      board: url.searchParams.get('board'),
+      attributeMode: mode,
+      rows: [{
+        board: url.searchParams.get('board'),
+        attributeMode: mode,
+        attributeFirst: null,
+        attributeSecond: null,
+        attributeSum: null,
+        damageBuff: '111',
+        damageReduction: '222',
+        bonusSum: '333',
+        avgDamageBuff: '444',
+        avgDamageReduction: '555',
+        avgBonusSum: '666',
+      }],
+    }))
+    page.data.memberAccess = true
+    page.data.board = 'leader_bonus'
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode } } })
+    expect(page.data.rows[0]).toMatchObject({ firstText: '—', secondText: '—', primaryMetric: '—' })
   })
 
   it('requests and renders scalar world and spinal levels for the member attribute board', async () => {
@@ -117,7 +217,7 @@ describe('miniapp attribute ranking modes', () => {
     page.data.attributeMode = 'universe'
     await page.load()
     expect(page.data.attributeMode).toBe('damage')
-    expect(page.data.visibleAttributeModes.map((mode: { key: string }) => mode.key)).toEqual(['damage', 'heal', 'spirit'])
+    expect(page.data.visibleAttributeModes.map((mode: { key: string }) => mode.key)).toEqual(['damage', 'heal', 'spirit', 'parry', 'armor'])
     expect(page.data.showPairedSort).toBe(true)
   })
   it('ignores older responses after a rapid mode switch', async () => {

@@ -1,0 +1,445 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+import { expect, it } from 'vitest'
+import type { AdminRatingManagement } from '../src/localData/ratingManagement.ts'
+import { currentManualRatingMonth } from './manualRatingBackfill.ts'
+
+// All runtime/data/outputs/secrets below belong to this randomly named fixture.
+// The child process is isolated from inherited XDDQ/WENDINGTAI configuration and
+// uses the repository's real read-only Python coverage query.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+const observedAt = new Date().toISOString()
+
+const fixtureUnions = {
+  partial: { regionId: 900, unionId: '31200011001', name: 'fixture部分妖盟', serverId: 3120001 },
+  statusOnly: { regionId: 900, unionId: '31200011002', name: 'fixture仅状态评级妖盟', serverId: 3120001 },
+  unknown: { regionId: 902, unionId: '31200331003', name: 'fixture无名单妖盟', serverId: 3120033 },
+  previousMonthOnly: { regionId: 901, unionId: '31200171004', name: 'fixture仅上月评级妖盟', serverId: 3120017 },
+} as const
+
+async function putJson(file: string, value: unknown) {
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(value), 'utf8')
+}
+
+function previousMonth(month: string): string {
+  const [year, part] = month.split('-').map(Number)
+  const date = new Date(Date.UTC(year, part - 2, 1))
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+function assertFixtureCleanupTarget(directory: string) {
+  const tmpRoot = path.resolve(os.tmpdir())
+  const resolved = path.resolve(directory)
+  const relative = path.relative(tmpRoot, resolved)
+  if (
+    path.dirname(resolved) !== tmpRoot
+    || !path.basename(resolved).startsWith('xddq-rating-http-')
+    || !relative
+    || relative.startsWith('..')
+    || path.isAbsolute(relative)
+  ) {
+    throw new Error('rating_http_fixture_cleanup_target_invalid')
+  }
+}
+
+function assertNoSensitiveFixtureLeak(value: string, sentinels: readonly string[]) {
+  for (const sentinel of sentinels) expect(value).not.toContain(sentinel)
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null) return
+  const exited = once(child, 'exit')
+  child.stdin?.end('stop\n')
+  const timer = setTimeout(() => child.kill(), 4000)
+  try { await exited } finally { clearTimeout(timer) }
+}
+
+async function start(directory: string, password: string, historyDbPath: string) {
+  const child = spawn(process.execPath, [path.join(directory, 'bootstrap.mjs')], {
+    windowsHide: true,
+    // Prevent any real project/runtime override from entering this test process.
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => (
+        !key.startsWith('XDDQ_') && !key.startsWith('WENDINGTAI_')
+      ))),
+      NODE_ENV: 'test',
+      WENDINGTAI_PROJECT_ROOT: directory,
+      XDDQ_RUNTIME_ROOT: path.join(directory, 'runtime'),
+      XDDQ_OUTPUTS_ROOT: path.join(directory, 'runtime', 'outputs'),
+      XDDQ_SECRETS_ROOT: path.join(directory, 'runtime', 'secrets'),
+      XDDQ_SCRIPTS_ROOT: path.join(root, 'runtime', 'scripts'),
+      XDDQ_REGIONS_FILE: path.join(directory, 'regions.json'),
+      XDDQ_MOUNTAIN_CATALOG_FILE: path.join(directory, 'mountains.json'),
+      XDDQ_HISTORY_DB: historyDbPath,
+      XDDQ_REGION_MERGE_STATE_FILE: path.join(directory, 'runtime', 'data', 'region-merge.json'),
+      WENDINGTAI_AUTH_DB: path.join(directory, 'runtime', 'data', 'site-auth.sqlite3'),
+      WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-real-admin-seed.json'),
+      WENDINGTAI_ADMIN_USERNAME: 'fixtureadmin',
+      WENDINGTAI_ADMIN_PASSWORD: password,
+      WENDINGTAI_AUDIT_ROOT: path.join(directory, 'runtime', 'logs', 'security'),
+      XDDQ_PYTHON: python,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+  const port = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error(`rating fixture start timeout: ${stderr}`))
+    }, 20000)
+    child.on('error', (error) => { clearTimeout(timer); reject(error) })
+    child.on('exit', () => { clearTimeout(timer); reject(new Error(`rating fixture exited: ${stderr}`)) })
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk)
+      const match = stdout.match(/\{"port":(\d+)\}/)
+      if (match) { clearTimeout(timer); resolve(Number(match[1])) }
+    })
+  })
+  const base = `http://127.0.0.1:${port}`
+  const login = await fetch(`${base}/api/user/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ username: 'fixtureadmin', password }),
+  })
+  if (login.status !== 200) {
+    await stop(child)
+    throw new Error(`rating fixture admin login failed (${login.status})`)
+  }
+  const cookie = login.headers.get('set-cookie')?.split(';')[0] || ''
+  const request = (route: string) => fetch(`${base}${route}`, {
+    headers: { Cookie: cookie }, signal: AbortSignal.timeout(25000),
+  })
+  return { child, request, base }
+}
+
+function createHistoryFixture(database: string, month: string) {
+  const prior = previousMonth(month)
+  const db = new DatabaseSync(database)
+  try {
+    db.exec(`
+      create table member_union_status (
+        region_id integer not null, union_id text not null, player_id text not null,
+        server_id integer, player_name text, union_name text, last_power text,
+        first_seen_at text, last_seen_at text not null, departed_at text, rate integer
+      );
+      create table member_union_collection_runs (
+        region_id integer not null, union_id text not null, recorded_at text not null,
+        member_count integer not null
+      );
+      create table member_monthly_ratings (
+        rating_month text not null, region_id integer not null, union_id text not null,
+        player_id text not null, rate integer not null, first_success_at text not null,
+        source text
+      );
+      create table member_rating_observations (
+        job_id text not null, attempt_sequence integer not null, region_id integer not null,
+        union_id text not null, player_id text not null, rate integer not null,
+        recorded_at text not null
+      );
+      create table member_daily_history (
+        player_id text not null, recorded_day text not null, recorded_at text not null,
+        region_id integer not null, union_id text not null, server_id integer,
+        player_name text, union_name text, fight_power text, rate integer
+      );
+      create table union_power_history (
+        region_id integer not null, union_id text not null, union_name text,
+        total_power text, member_count integer, leader_name text, recorded_at text not null
+      );
+    `)
+
+    const members = [
+      { key: 'partial', playerId: 'fixture-player-a1', rate: null },
+      { key: 'partial', playerId: 'fixture-player-a2', rate: 4 },
+      { key: 'statusOnly', playerId: 'fixture-player-b1', rate: 4 },
+      { key: 'previousMonthOnly', playerId: 'fixture-player-c1', rate: 4 },
+    ] as const
+    const status = db.prepare(`insert into member_union_status
+      (region_id,union_id,player_id,server_id,player_name,union_name,last_power,
+       first_seen_at,last_seen_at,departed_at,rate)
+      values (?,?,?,?,?,?,'1000000',?,?,null,?)`)
+    for (const member of members) {
+      const union = fixtureUnions[member.key]
+      status.run(union.regionId, union.unionId, member.playerId, union.serverId,
+        `${member.playerId}角色`, union.name, observedAt, observedAt, member.rate)
+    }
+
+    const run = db.prepare(`insert into member_union_collection_runs
+      (region_id,union_id,recorded_at,member_count) values (?,?,?,?)`)
+    run.run(fixtureUnions.partial.regionId, fixtureUnions.partial.unionId, observedAt, 2)
+    run.run(fixtureUnions.statusOnly.regionId, fixtureUnions.statusOnly.unionId, observedAt, 1)
+    run.run(fixtureUnions.previousMonthOnly.regionId, fixtureUnions.previousMonthOnly.unionId, observedAt, 1)
+
+    // Rate 0 is a valid current-month success even with null latest status and
+    // daily values. A later failed job must not erase that committed snapshot.
+    db.prepare(`insert into member_monthly_ratings
+      (rating_month,region_id,union_id,player_id,rate,first_success_at,source)
+      values (?,?,?,?,?,?,?)`).run(month, fixtureUnions.partial.regionId,
+      fixtureUnions.partial.unionId, 'fixture-player-a1', 0, `${month}-01T02:00:00.000Z`, 'fixture-http')
+
+    // A prior-month snapshot/observation and stale status/daily rate are not
+    // evidence for the current month.
+    db.prepare(`insert into member_monthly_ratings
+      (rating_month,region_id,union_id,player_id,rate,first_success_at,source)
+      values (?,?,?,?,?,?,?)`).run(prior, fixtureUnions.previousMonthOnly.regionId,
+      fixtureUnions.previousMonthOnly.unionId, 'fixture-player-c1', 4, `${prior}-15T02:00:00.000Z`, 'fixture-http')
+    db.prepare(`insert into member_rating_observations
+      (job_id,attempt_sequence,region_id,union_id,player_id,rate,recorded_at)
+      values (?,?,?,?,?,?,?)`).run('fixture-old-rating-observation', 1,
+      fixtureUnions.previousMonthOnly.regionId, fixtureUnions.previousMonthOnly.unionId,
+      'fixture-player-c1', 4, `${prior}-15T02:00:00.000Z`)
+    const daily = db.prepare(`insert into member_daily_history
+      (player_id,recorded_day,recorded_at,region_id,union_id,server_id,player_name,union_name,fight_power,rate)
+      values (?,?,?,?,?,?,?,?,?,?)`)
+    for (const member of members) {
+      const union = fixtureUnions[member.key]
+      daily.run(member.playerId, observedAt.slice(0, 10), observedAt, union.regionId,
+        union.unionId, union.serverId, `${member.playerId}角色`, union.name, '1000000', member.rate)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+function createUnavailableHistoryFixture(database: string) {
+  // A readable but incomplete SQLite file exercises the same fail-closed branch
+  // as a database whose rating schema is unavailable, without corrupting files
+  // that the current-region projection also needs to read.
+  const db = new DatabaseSync(database)
+  try {
+    db.exec(`
+      create table member_union_status (
+        region_id integer not null, union_id text not null, player_id text not null,
+        server_id integer, player_name text, union_name text, last_power text,
+        first_seen_at text, last_seen_at text not null, departed_at text, rate integer
+      );
+      create table union_power_history (
+        region_id integer not null, union_id text not null, union_name text,
+        total_power text, member_count integer, leader_name text, recorded_at text not null
+      );
+    `)
+  } finally {
+    db.close()
+  }
+}
+
+it('serves current rating coverage over HTTP using the real read-only SQLite query', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-rating-http-'))
+  assertFixtureCleanupTarget(directory)
+  const ratingMonth = currentManualRatingMonth()
+  const database = path.join(directory, 'runtime', 'data', 'fixture-history.sqlite3')
+  const missingDatabase = path.join(directory, 'runtime', 'data', 'missing-history.sqlite3')
+  const incompleteDatabase = path.join(directory, 'runtime', 'data', 'incomplete-history.sqlite3')
+  const mountains = [{ sid: 1, name: 'fixture共用山头', bid: 3120001, eid: 3120048 }]
+  const regionBounds = [
+    { id: 900, name: 'fixture共用山头1服-共用山头16服', bid: 3120001, eid: 3120016, size: 16, band_label: '16合区', sort_order: 1, min_sid: 1, max_sid: 1, mountains },
+    { id: 901, name: 'fixture共用山头1服-共用山头16服', bid: 3120017, eid: 3120032, size: 16, band_label: '16合区', sort_order: 2, min_sid: 1, max_sid: 1, mountains },
+    { id: 902, name: 'fixture共用山头1服-共用山头16服', bid: 3120033, eid: 3120048, size: 16, band_label: '16合区', sort_order: 3, min_sid: 1, max_sid: 1, mountains },
+  ]
+  const referenceUnions = Object.values(fixtureUnions).map((union) => ({
+    union_id: union.unionId,
+    server_id: union.serverId,
+    region_id: union.regionId,
+    alliance_name: union.name,
+    total_power_raw: '1000000',
+    member_count: union.unionId === fixtureUnions.partial.unionId ? 2 : 1,
+  }))
+  const password = `Fixture${randomBytes(12).toString('hex')}`
+  const fixtureToken = `FIXTURE_TOKEN_SENTINEL_${randomBytes(8).toString('hex')}`
+  const fixturePath = `FIXTURE_PATH_SENTINEL_${randomBytes(8).toString('hex')}`
+  const fixtureAccountId = `fixture-account-id-${randomBytes(8).toString('hex')}`
+  let child: ChildProcess | undefined
+
+  try {
+    await putJson(path.join(directory, 'regions.json'), regionBounds)
+    await putJson(path.join(directory, 'mountains.json'), { mountains })
+    const outputs = path.join(directory, 'runtime', 'outputs')
+    await putJson(path.join(outputs, 'reference_union_index', 'reference_union_index_latest.json'), {
+      capturedAt: observedAt,
+      mountains,
+      regions: regionBounds.map((region) => ({
+        id: region.id,
+        label: region.name,
+        size: region.size,
+        bandLabel: region.band_label,
+        min_sid: region.min_sid,
+        max_sid: region.max_sid,
+      })),
+      unions: referenceUnions,
+    })
+    await putJson(path.join(outputs, 'full_union_pool', 'full_union_data_latest.json'), {
+      completedAt: observedAt,
+      results: [],
+    })
+    await putJson(path.join(directory, 'runtime', 'secrets', 'cross_accounts.local.json'), [{
+      id: fixtureAccountId,
+      label: 'fixture credential redaction check',
+      ratingAccount: true,
+      tokenStatus: 'expired',
+      token: fixtureToken,
+      loginMaterialPath: fixturePath,
+      serverStart: 3120001,
+      serverEnd: 3120016,
+      manualRatingScope: { minSid: 1, maxSid: 1, updatedAt: observedAt },
+    }])
+    await putJson(path.join(outputs, 'collection_jobs', 'fixture-rating-latest.json'), {
+      id: 'fixture-rating-latest',
+      type: 'rating-monthly-update',
+      mode: 'all-rating',
+      status: 'failed',
+      createdAt: observedAt,
+      finishedAt: observedAt,
+      message: 'fixture task failure only',
+      total: 1,
+      success: 0,
+      failed: 1,
+      skipped: 0,
+      results: [{ union_id: fixtureUnions.partial.unionId, status: 'failed' }],
+    })
+    await mkdir(path.dirname(database), { recursive: true })
+    createHistoryFixture(database, ratingMonth)
+
+    const compiled = path.join(directory, 'application.mjs')
+    await build({
+      entryPoints: [path.join(root, 'server', 'application.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22', outfile: compiled, logLevel: 'silent',
+    })
+    await build({
+      entryPoints: [path.join(root, 'server', 'crossProjectionWorker.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22',
+      outfile: path.join(directory, 'crossProjectionWorker.mjs'), logLevel: 'silent',
+    })
+    await build({
+      entryPoints: [path.join(root, 'server', 'crossProjectionStoreWorker.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22',
+      outfile: path.join(directory, 'crossProjectionStoreWorker.mjs'), logLevel: 'silent',
+    })
+    await writeFile(path.join(directory, 'bootstrap.mjs'), `
+      import { createServer } from 'node:http';
+      import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(compiled).href)};
+      const app=createWendingtaiApplication();
+      const server=createServer((req,res)=>app.handler(req,res));
+      server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({port:server.address().port})));
+      process.stdin.once('data',()=>{server.closeAllConnections();server.close(()=>{app.close();process.exit(0)})});
+    `, 'utf8')
+
+    let running = await start(directory, password, database)
+    child = running.child
+    const anonymous = await fetch(`${running.base}/local-admin/rating-management`)
+    expect(anonymous.status).toBe(401)
+    await anonymous.arrayBuffer()
+
+    for (const parameter of ['month', 'ratingMonth']) {
+      const rejected = await running.request(`/local-admin/rating-management?${parameter}=${previousMonth(ratingMonth)}`)
+      const body = await rejected.json() as { error?: string }
+      expect(rejected.status).toBe(400)
+      expect(body.error).toBe('current_month_only')
+    }
+
+    const failedJobResponse = await running.request('/local-admin/rating-update/jobs/fixture-rating-latest')
+    expect(failedJobResponse.status).toBe(200)
+    const latestJob = await failedJobResponse.json() as { status?: string }
+    expect(latestJob.status).toBe('failed')
+
+    const coverageResponse = await running.request('/local-admin/rating-management')
+    const coverageText = await coverageResponse.text()
+    expect(coverageResponse.status).toBe(200)
+    const secretSentinels = [password, fixtureToken, fixturePath, fixtureAccountId, directory]
+    assertNoSensitiveFixtureLeak(coverageText, secretSentinels)
+    const coverage = JSON.parse(coverageText) as AdminRatingManagement
+    expect(coverage).toMatchObject({ ratingMonth, dataAvailable: true })
+    expect(Object.keys(coverage).sort()).toEqual(['dataAvailable', 'generatedAt', 'message', 'ratingMonth', 'regions', 'summary'])
+
+    const firstRange = coverage.regions.find((region) => region.serverStart === 3120001 && region.serverEnd === 3120016)
+    const secondRange = coverage.regions.find((region) => region.serverStart === 3120017 && region.serverEnd === 3120032)
+    const unknownRange = coverage.regions.find((region) => region.serverStart === 3120033 && region.serverEnd === 3120048)
+    expect(firstRange).toBeDefined()
+    expect(secondRange).toBeDefined()
+    expect(unknownRange).toBeDefined()
+    expect(firstRange).toMatchObject({ size: 16, minSid: 1, maxSid: 1 })
+    expect(secondRange).toMatchObject({ size: 16, minSid: 1, maxSid: 1 })
+    expect(firstRange!.regionId).not.toBe(secondRange!.regionId)
+
+    const partialUnion = firstRange!.unions.find((union) => union.name === fixtureUnions.partial.name)
+    expect(partialUnion).toMatchObject({
+      rosterKnown: true,
+      totalMembers: 2,
+      ratedMembers: 1,
+      missingMembers: 1,
+    })
+    const statusOnlyUnion = firstRange!.unions.find((union) => union.name === fixtureUnions.statusOnly.name)
+    expect(statusOnlyUnion).toMatchObject({
+      rosterKnown: true,
+      totalMembers: 1,
+      ratedMembers: 0,
+      missingMembers: 1,
+    })
+    const unknownUnion = unknownRange!.unions.find((union) => union.name === fixtureUnions.unknown.name)
+    expect(unknownUnion).toMatchObject({
+      rosterKnown: false,
+      totalMembers: 0,
+      ratedMembers: 0,
+      missingMembers: 0,
+    })
+    const oldOnlyUnion = secondRange!.unions.find((union) => union.name === fixtureUnions.previousMonthOnly.name)
+    expect(oldOnlyUnion).toMatchObject({
+      rosterKnown: true,
+      totalMembers: 1,
+      ratedMembers: 0,
+      missingMembers: 1,
+    })
+    expect(firstRange!.suggestedAccountCount).toBe(1)
+    expect(secondRange!.suggestedAccountCount).toBe(1)
+    expect(unknownRange!.state).toBe('unknown')
+    expect(unknownRange!.suggestedAccountCount).toBeNull()
+    expect(coverage.summary.estimatedAccounts).toBe(2)
+    expect(coverage.summary.missingMembers).toBe(3)
+
+    // A missing DB is unavailable, not a newly-created empty DB or a clean month.
+    await stop(child)
+    child = undefined
+    running = await start(directory, password, missingDatabase)
+    child = running.child
+    const missingResponse = await running.request('/local-admin/rating-management')
+    expect(missingResponse.status).toBe(200)
+    const missingText = await missingResponse.text()
+    assertNoSensitiveFixtureLeak(missingText, secretSentinels)
+    const missing = JSON.parse(missingText) as AdminRatingManagement
+    expect(missing.dataAvailable).toBe(false)
+    expect(missing.regions.map((region) => region.state)).not.toContain('complete')
+    expect(missing.regions.every((region) => region.state === 'unknown' || region.state === 'no_targets')).toBe(true)
+    let missingDbExists = true
+    try { await stat(missingDatabase) } catch { missingDbExists = false }
+    expect(missingDbExists).toBe(false)
+
+    // An existing but incomplete schema must also fail closed instead of
+    // interpreting missing rating tables as zero missing players/all-complete.
+    await stop(child)
+    child = undefined
+    createUnavailableHistoryFixture(incompleteDatabase)
+    running = await start(directory, password, incompleteDatabase)
+    child = running.child
+    const unavailableResponse = await running.request('/local-admin/rating-management')
+    expect(unavailableResponse.status).toBe(200)
+    const unavailableText = await unavailableResponse.text()
+    assertNoSensitiveFixtureLeak(unavailableText, secretSentinels)
+    const unavailable = JSON.parse(unavailableText) as AdminRatingManagement
+    expect(unavailable.dataAvailable).toBe(false)
+    expect(unavailable.regions.map((region) => region.state)).not.toContain('complete')
+    expect(unavailable.regions.every((region) => region.state === 'unknown' || region.state === 'no_targets')).toBe(true)
+  } finally {
+    if (child) await stop(child)
+    assertFixtureCleanupTarget(directory)
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 60_000)

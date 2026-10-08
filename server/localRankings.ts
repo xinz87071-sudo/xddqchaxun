@@ -2,7 +2,6 @@ import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
   isScalarRankingAttributeMode,
-  parsePairedRankingAttributeMode,
   parseRankingAttributeMode,
   type PairedRankingAttributeMode,
   type RankingAttributeMode,
@@ -14,6 +13,15 @@ import type {
   LocalRankingRow,
   LocalRankingSort,
 } from '../src/localData/types.ts'
+import {
+  addExactDecimals,
+  addToDecimalAverage,
+  averageExactDecimal,
+  compareExactDecimalMeans,
+  exactDecimalSortParts,
+  formatExactDecimal,
+  type DecimalAverageState,
+} from './combatRankingDecimals.ts'
 
 export interface LocalRankingQuery {
   attributeMode?: RankingAttributeMode
@@ -51,6 +59,15 @@ interface ReadDatabase {
 
 const readDatabases = new Map<string, ReadDatabase>()
 
+function decodeDecimalAverageState(value: unknown): DecimalAverageState {
+  const [coefficient = '0', scale = '0', count = '0'] = String(value ?? '0:0:0').split(':')
+  return { coefficient: BigInt(coefficient), scale: Number(scale), count: Number(count) }
+}
+
+function encodeDecimalAverageState(state: DecimalAverageState) {
+  return `${state.coefficient}:${state.scale}:${state.count}`
+}
+
 function fileVersion(file: string) {
   try {
     const stat = fs.statSync(file)
@@ -76,6 +93,26 @@ function getReadDatabase(dbPath: string) {
     if (!/^\d+(?:\.\d+)?$/.test(raw)) return null
     const parsed = Number(raw)
     return Number.isFinite(parsed) ? parsed : null
+  })
+  db.function('exact_decimal', { useBigIntArguments: true }, (value) => {
+    const parts = exactDecimalSortParts(value)
+    if (!parts) return null
+    return `${parts.integer}${parts.fraction ? `.${parts.fraction}` : ''}`
+  })
+  db.function('exact_decimal_sum', { useBigIntArguments: true }, (left, right) => addExactDecimals(left, right))
+  db.function('exact_decimal_integer_length', { useBigIntArguments: true }, (value) => exactDecimalSortParts(value)?.integerLength ?? null)
+  db.function('exact_decimal_integer', { useBigIntArguments: true }, (value) => exactDecimalSortParts(value)?.integer ?? null)
+  db.function('exact_decimal_fraction', { useBigIntArguments: true }, (value) => exactDecimalSortParts(value)?.fraction ?? null)
+  db.aggregate('exact_decimal_total', {
+    useBigIntArguments: true,
+    start: () => '0:0:0',
+    step: (state, value) => encodeDecimalAverageState(
+      addToDecimalAverage(decodeDecimalAverageState(state), value),
+    ),
+    result: (state) => {
+      const total = decodeDecimalAverageState(state)
+      return formatExactDecimal({ coefficient: total.coefficient, scale: total.scale })
+    },
   })
   readDatabases.set(dbPath, { db, version })
   return db
@@ -200,7 +237,7 @@ function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRa
   }))
 }
 
-function currentMemberCte(mode: PairedRankingAttributeMode = 'damage') {
+function currentMemberCte(mode: Exclude<PairedRankingAttributeMode, 'parry' | 'armor'> = 'damage') {
   const columns = {
     damage: ['damage_buff', 'damage_reduction'],
     heal: ['strong_heal', 'weak_heal'],
@@ -243,8 +280,213 @@ function currentMemberCte(mode: PairedRankingAttributeMode = 'damage') {
 `
 }
 
+type CombatRankingAttributeMode = 'parry' | 'armor'
+type LegacyPairedRankingAttributeMode = Exclude<PairedRankingAttributeMode, CombatRankingAttributeMode>
+
+function isCombatRankingAttributeMode(
+  mode: RankingAttributeMode | undefined,
+): mode is CombatRankingAttributeMode {
+  return mode === 'parry' || mode === 'armor'
+}
+
+function legacyPairedRankingMode(mode: RankingAttributeMode | undefined): LegacyPairedRankingAttributeMode {
+  return mode === 'heal' || mode === 'spirit' ? mode : 'damage'
+}
+
+function combatColumns(mode: CombatRankingAttributeMode) {
+  return mode === 'parry'
+    ? { first: 'parry', second: 'reduce_parry' }
+    : { first: 'breaking_armor', second: 'reduce_breaking_armor' }
+}
+
+function hasCombatAttributeColumns(db: DatabaseSync, mode: CombatRankingAttributeMode) {
+  try {
+    const rows = db.prepare('pragma table_info(member_latest_attributes)').all() as DatabaseRow[]
+    const columns = new Set(rows.map((row) => text(row.name)))
+    const required = combatColumns(mode)
+    return columns.has(required.first) && columns.has(required.second)
+  } catch {
+    return false
+  }
+}
+
+function currentCombatMemberCte(mode: CombatRankingAttributeMode) {
+  const { first, second } = combatColumns(mode)
+  return `
+  latest_unions as (
+    select region_id, union_id, union_name
+    from (
+      select region_id, union_id, union_name,
+             row_number() over (
+               partition by region_id, union_id
+               order by recorded_at desc
+             ) as name_rank
+      from union_power_history
+      where union_name is not null and union_name != ''
+    )
+    where name_rank = 1
+  ),
+  current_members as (
+    select status.region_id, status.union_id, status.player_id,
+           status.player_name,
+           coalesce(latest_unions.union_name, status.union_name) as union_name,
+           status.last_power, status.realm_id,
+           case
+             when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
+               then attrs.updated_at
+             else status.last_seen_at
+           end as last_seen_at,
+           exact_decimal(attrs.${first}) as attribute_first,
+           exact_decimal(attrs.${second}) as attribute_second
+    from member_union_status as status
+    left join member_latest_attributes as attrs on attrs.player_id = status.player_id
+    left join latest_unions
+      on latest_unions.region_id = status.region_id
+     and latest_unions.union_id = status.union_id
+    where status.departed_at is null
+  )
+`
+}
+
+function exactDecimalOrder(column: string, direction: 'asc' | 'desc') {
+  return `exact_decimal_integer_length(${column}) ${direction},
+          exact_decimal_integer(${column}) ${direction},
+          exact_decimal_fraction(${column}) ${direction}`
+}
+
+function queryAllianceCombatAverage(
+  db: DatabaseSync,
+  query: LocalRankingQuery,
+  attributeMode: CombatRankingAttributeMode,
+): LocalRankingRow[] {
+  if (!hasCombatAttributeColumns(db, attributeMode)) return []
+  const sortColumn = query.sort === 'buff'
+    ? 'total_attribute_first'
+    : query.sort === 'reduction'
+      ? 'total_attribute_second'
+      : 'total_bonus_sum'
+  const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
+  const filter = allianceFilter(query)
+  const rankColumns = trim > 0
+    ? `,
+             row_number() over (
+               partition by region_id, union_id
+               order by ${exactDecimalOrder('exact_decimal_sum(attribute_first, attribute_second)', 'asc')}, player_id asc
+             ) as value_rank,
+             count(*) over (partition by region_id, union_id) as value_count`
+    : ''
+  const trimWhere = trim > 0 ? 'where value_rank > ? and value_rank <= value_count - ?' : ''
+  const trimParams = trim > 0 ? [trim, trim] : []
+  const rows = db.prepare(`
+    with ${currentCombatMemberCte(attributeMode)},
+    valid as (
+      select *, exact_decimal_sum(attribute_first, attribute_second) as bonus_sum${rankColumns}
+      from current_members
+      where attribute_first is not null and attribute_second is not null
+      ${filter.sql}
+    ),
+    aggregated as (
+      select region_id, union_id, max(union_name) as union_name,
+             count(*) as member_count,
+             exact_decimal_total(bonus_sum) as total_bonus_sum,
+             exact_decimal_total(attribute_first) as total_attribute_first,
+             exact_decimal_total(attribute_second) as total_attribute_second,
+             max(last_seen_at) as recorded_at
+      from valid
+      ${trimWhere}
+      group by region_id, union_id
+    )
+    select * from aggregated
+  `).all(...filter.params, ...trimParams) as DatabaseRow[]
+  const orderedRows = rows.sort((left, right) => {
+    const meanOrder = compareExactDecimalMeans(
+      left[sortColumn], number(left.member_count), right[sortColumn], number(right.member_count),
+    )
+    const leftUnionId = text(left.union_id)
+    const rightUnionId = text(right.union_id)
+    let unionIdOrder = 0
+    if (leftUnionId < rightUnionId) unionIdOrder = -1
+    if (leftUnionId > rightUnionId) unionIdOrder = 1
+    return -meanOrder
+      || number(right.member_count) - number(left.member_count)
+      || number(left.region_id) - number(right.region_id)
+      || unionIdOrder
+  })
+  return orderedRows.slice(0, query.limit).map((row) => {
+    const memberCount = number(row.member_count)
+    const first = averageExactDecimal(row.total_attribute_first, memberCount)!
+    const second = averageExactDecimal(row.total_attribute_second, memberCount)!
+    const sum = averageExactDecimal(row.total_bonus_sum, memberCount)!
+    return {
+      board: 'alliance_avg_bonus',
+      ...common(row, query),
+      avgBonusSum: sum,
+      avgDamageBuff: first,
+      avgDamageReduction: second,
+      attributeMode,
+      attributeFirst: first,
+      attributeSecond: second,
+      attributeSum: sum,
+    }
+  })
+}
+
+function queryLeaderCombatBonus(
+  db: DatabaseSync,
+  query: LocalRankingQuery,
+  attributeMode: CombatRankingAttributeMode,
+): LocalRankingRow[] {
+  if (!hasCombatAttributeColumns(db, attributeMode)) return []
+  const filter = allianceFilter(query)
+  const levelFilter = memberLevelFilter(query)
+  const sortColumn = query.sort === 'buff'
+    ? 'attribute_first'
+    : query.sort === 'reduction'
+      ? 'attribute_second'
+      : 'bonus_sum'
+  const tieFirst = sortColumn === 'attribute_first'
+    ? ''
+    : `, ${exactDecimalOrder('attribute_first', 'desc')}`
+  const rows = db.prepare(`
+    with ${currentCombatMemberCte(attributeMode)}
+    select region_id, union_id, player_id, player_name, union_name,
+           last_power, realm_id, attribute_first, attribute_second,
+           exact_decimal_sum(attribute_first, attribute_second) as bonus_sum,
+           last_seen_at as recorded_at, 1 as member_count
+    from current_members
+    where attribute_first is not null and attribute_second is not null
+    ${filter.sql}
+    ${levelFilter.sql}
+    order by ${exactDecimalOrder(sortColumn, 'desc')}${tieFirst}, player_id asc
+    limit ?
+  `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
+  return rows.map((row) => {
+    const first = text(row.attribute_first)
+    const second = text(row.attribute_second)
+    const sum = text(row.bonus_sum)
+    return {
+      board: 'leader_bonus',
+      ...common(row, query),
+      playerId: text(row.player_id),
+      playerName: text(row.player_name) || '未命名成员',
+      roleLevel: number(row.realm_id),
+      power: text(row.last_power),
+      damageBuff: first,
+      damageReduction: second,
+      bonusSum: sum,
+      attributeMode,
+      attributeFirst: first,
+      attributeSecond: second,
+      attributeSum: sum,
+    }
+  })
+}
+
 function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
-  const attributeMode = parsePairedRankingAttributeMode(query.attributeMode)
+  if (isCombatRankingAttributeMode(query.attributeMode)) {
+    return queryAllianceCombatAverage(db, query, query.attributeMode)
+  }
+  const attributeMode = legacyPairedRankingMode(query.attributeMode)
   const sort = query.sort || 'sum'
   const orderColumn = sort === 'buff'
     ? 'avg_damage_buff'
@@ -394,15 +636,19 @@ function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRank
 }
 
 function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  if (isCombatRankingAttributeMode(query.attributeMode)) {
+    return queryLeaderCombatBonus(db, query, query.attributeMode)
+  }
   const attributeMode = parseRankingAttributeMode(query.attributeMode)
   if (isScalarRankingAttributeMode(attributeMode)) {
     return queryLeaderScalarAttribute(db, query, attributeMode)
   }
+  const legacyMode = legacyPairedRankingMode(attributeMode)
   const filter = allianceFilter(query)
   const levelFilter = memberLevelFilter(query)
   const orderColumn = query.sort === 'buff' ? 'damage_buff' : query.sort === 'reduction' ? 'damage_reduction' : 'bonus_sum'
   const rows = db.prepare(`
-    with ${currentMemberCte(attributeMode)}
+    with ${currentMemberCte(legacyMode)}
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, damage_buff, damage_reduction,
            damage_buff + damage_reduction as bonus_sum,

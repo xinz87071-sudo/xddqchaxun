@@ -67,6 +67,7 @@ import {
 import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
+import { createGuixuService } from './guixu.ts'
 import {
   buildCurrentRegistrationRegions,
   createCurrentRegionGuildResolver,
@@ -191,6 +192,12 @@ import {
   type SourceRegion,
 } from './manualRatingBackfill.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
+import {
+  buildAdminRatingManagement,
+  queryAdminRatingManagementCoverage,
+  type AdminRatingManagementTargetInput,
+} from './adminRatingManagement.ts'
+import { projectMonthlyRatingKeys } from './monthlyRatingKeys.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
 import {
   DEFAULT_JIUYOU_SCHEDULE,
@@ -277,6 +284,13 @@ const COLLECTION_LOCK_FILE = process.env.XDDQ_COLLECTION_LOCK_FILE
 // explicit environment override for the release venv and Windows setups.
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON
   || (process.platform === 'win32' ? 'python' : 'python3')
+const guixuService = createGuixuService({
+  runtimeRoot: RUNTIME_ROOT,
+  outputsRoot: LOCAL_OUTPUTS_ROOT,
+  pythonCommand: PYTHON_COMMAND,
+  scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'collect_guixu_admin.py'),
+})
+let guixuStartPending = false
 const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
   12,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_POOL_VALIDATION_CONCURRENCY) ?? 4)),
@@ -539,6 +553,32 @@ function jiuyouCollectorEnvironment(): NodeJS.ProcessEnv {
 
 function isLocalJiuyouExportRequest(req: IncomingMessage) {
   return isLocalJiuyouMumuCaptureRequest(String(req.headers.host || ''), process.env.NODE_ENV)
+}
+
+function localGuixuMumuAvailable(req: IncomingMessage) {
+  const address = req.socket.remoteAddress || ''
+  return process.platform === 'win32' && isLocalJiuyouExportRequest(req)
+    && /^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(address)
+}
+
+function ensureGuixuNotCollecting() {
+  if (guixuStartPending || guixuService.isBusy()) throw new Error('归墟战场采集正在执行，请稍后重试')
+}
+
+async function loadGuixuAccountOptions() {
+  const [privateRows, runtimeAccounts, regions] = await Promise.all([
+    readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
+  ])
+  const configuredAccounts = new Map(runtimeAccounts.map(account => [account.id, account]))
+  return buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions, []).map(option => {
+    const account = configuredAccounts.get(option.accountId)
+    // Guixu deliberately disables server-range probing. Reflect the same
+    // prerequisite as its credential refresher rather than offering a job
+    // that is guaranteed to fail before reaching the game session.
+    const knownServer = Boolean(account && Number.isSafeInteger(account.serverId) && Number(account.serverId) > 0
+      && Number.isSafeInteger(account.regionId) && Number(account.regionId) > 0)
+    return !option.ready || knownServer ? option : { ...option, ready: false, status: 'missing_known_server' }
+  })
 }
 
 async function loadLocalGuildData() {
@@ -814,6 +854,10 @@ async function loadLocalSearch(
       weakHeal: localSearchText(row.weak_heal),
       strongSpirit: localSearchText(row.strong_spirit),
       weakSpirit: localSearchText(row.weak_spirit),
+      parry: localSearchText(row.parry) || null,
+      reduceParry: localSearchText(row.reduce_parry) || null,
+      breakingArmor: localSearchText(row.breaking_armor) || null,
+      reduceBreakingArmor: localSearchText(row.reduce_breaking_armor) || null,
       universeLevel: optionalLocalSearchNumber(row.universe_level),
       universePuzzleLevel: optionalLocalSearchNumber(row.universe_puzzle_level),
       divineSpinalLevel: optionalLocalSearchNumber(row.divine_spinal_level),
@@ -1368,6 +1412,11 @@ async function loadManualRatingBackfillPlanningContext() {
     manualRatingScope: account.manualRatingScope,
     homeMountainSid: account.homeMountainSid,
     homeMountainName: account.homeMountainName,
+    regionId: account.regionId,
+    serverStart: account.serverStart,
+    serverEnd: account.serverEnd,
+    serverRange: account.serverRange,
+    updatedAt: account.updatedAt,
   })))
   return {
     catalog,
@@ -1378,6 +1427,60 @@ async function loadManualRatingBackfillPlanningContext() {
     safeAccounts,
     exclusions,
   }
+}
+
+/** Current-month cumulative game ratings, projected onto actual current ranges. */
+async function loadAdminRatingManagement() {
+  const [context, projection] = await Promise.all([
+    loadManualRatingBackfillPlanningContext(),
+    getCrossProjectionCache().read(),
+  ])
+  const ratingMonth = currentManualRatingMonth()
+  const catalog = projection.snapshot.catalog
+  const resolveGuild = createCurrentRegionGuildResolver(catalog)
+  const regionKey = (region: CurrentRegionDefinition) => `${region.id}:${region.bid ?? '?'}-${region.eid ?? '?'}`
+  const names = projection.snapshot.mountains.names
+  const regions = catalog.regions.map((region) => ({
+    key: regionKey(region),
+    regionId: region.id,
+    name: region.displayName || region.name,
+    minSid: region.minSid,
+    maxSid: region.maxSid,
+    startMountainName: region.minSid != null ? names[region.minSid - 1] || null : null,
+    endMountainName: region.maxSid != null ? names[region.maxSid - 1] || null : null,
+    serverStart: region.bid,
+    serverEnd: region.eid,
+    size: region.size,
+    sortOrder: region.sortOrder,
+  }))
+  const targets: AdminRatingManagementTargetInput[] = context.targets.map((target) => {
+    const current = resolveGuild(target.targetRegionId, target.targetUnionId, target.targetServerId)
+    return {
+      unionId: target.targetUnionId,
+      name: target.unionName,
+      regionKey: current ? regionKey(current) : 'unmapped',
+      sourceRegionIds: [...new Set([
+        target.targetRegionId,
+        ...(current ? [current.id, ...current.sourceRegionIds] : []),
+      ])],
+      homeSid: target.targetSid,
+    }
+  })
+  const coverage = await queryAdminRatingManagementCoverage({
+    pythonCommand: PYTHON_COMMAND,
+    scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'query_rating_management.py'),
+    dbPath: LOCAL_HISTORY_DB,
+    ratingMonth,
+    targets,
+  })
+  return buildAdminRatingManagement({
+    ratingMonth,
+    generatedAt: new Date().toISOString(),
+    ...coverage,
+    regions,
+    targets,
+    accounts: context.safeAccounts,
+  })
 }
 
 interface RegistrationUnionSource {
@@ -2244,19 +2347,27 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
 async function startRegistrationDiscoveryJob(unionId: string) {
   const existing = activeRegistrationDiscoveries.get(unionId)
   if (existing) return existing
+  ensureGuixuNotCollecting()
   const jobId = randomUUID()
-  await writeRegistrationDiscoveryJob({
-    id: jobId,
-    unionId,
-    status: 'queued',
-    phase: 'queued',
-    message: '请求已进入采集队列，请等待…',
-    createdAt: new Date().toISOString(),
-    finishedAt: null,
-  })
+  // Reserve before the first filesystem await so Guixu cannot race an
+  // already accepted registration collection (and duplicate submissions).
   activeRegistrationDiscoveries.set(unionId, jobId)
-  const task = registrationDiscoveryQueue.then(() => runRegistrationDiscovery(jobId, unionId))
-  registrationDiscoveryQueue = task.catch(() => undefined)
+  try {
+    await writeRegistrationDiscoveryJob({
+      id: jobId,
+      unionId,
+      status: 'queued',
+      phase: 'queued',
+      message: '请求已进入采集队列，请等待…',
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+    })
+    const task = registrationDiscoveryQueue.then(() => runRegistrationDiscovery(jobId, unionId))
+    registrationDiscoveryQueue = task.catch(() => undefined)
+  } catch (error) {
+    activeRegistrationDiscoveries.delete(unionId)
+    throw error
+  }
   return jobId
 }
 
@@ -2580,6 +2691,7 @@ async function updateJiuyouCapture(
 }
 
 function ensureJiuyouCollectionAvailable() {
+  ensureGuixuNotCollecting()
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   if (activeJiuyouJobId) throw new Error('已有九幽分组采集任务正在执行')
   if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
@@ -2956,6 +3068,7 @@ async function readCollectionJob(jobId: string) {
 
 function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
@@ -2988,6 +3101,7 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
 
 function startMumuLoginMaterialJob(accountId: string) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
@@ -3030,6 +3144,7 @@ function startMumuLoginMaterialJob(accountId: string) {
 
 function startLoginCollectJob(accountId: string) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
@@ -3060,6 +3175,7 @@ function startLoginCollectJob(accountId: string) {
 
 function startRefreshLoginMaterialJob(accountId: string) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
@@ -3095,6 +3211,7 @@ function startRefreshLoginMaterialJob(accountId: string) {
 
 function startRatingCollectionJob(accountId: string) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
@@ -3186,6 +3303,7 @@ async function configureRatingAccountForRegion(
 
 function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeRatingUpdateJobId) {
     throw new Error('已有成员评级更新任务正在执行')
@@ -3245,6 +3363,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
 
 function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再手动启动')
   if (activeFullUnionUpdateJobId) {
@@ -3333,6 +3452,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 
 function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再手动启动')
   if (activeFullMemberUpdateJobId) {
@@ -3470,6 +3590,7 @@ async function readManualRatingBackfillJob(jobId: string): Promise<{
 
 async function startCrossAccountManualRatingCollectionJob(accountId: string) {
   if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
     throw new Error('账号登录或评级采集正在执行，请稍后重试')
@@ -3594,6 +3715,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
 
 async function startManualRatingBackfillJob(input: unknown) {
   if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
+  ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
   if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
     throw new Error('账号登录或评级采集正在执行，请稍后重试')
@@ -4784,6 +4906,71 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
+          if (req.method === 'GET' && pathname === '/local-admin/guixu') {
+            return sendJson(res, 200, { ...await guixuService.getSummary(), localMumuAvailable: localGuixuMumuAvailable(req) })
+          }
+
+          if (req.method === 'GET' && pathname === '/local-admin/guixu/accounts') {
+            try { return sendJson(res, 200, { rows: await loadGuixuAccountOptions() }) }
+            catch { return sendJson(res, 503, { error: 'guixu_accounts_unavailable', message: '采集账号库暂不可用，请稍后重试' }) }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/guixu/collections') {
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.guixuCollect)) return
+            const input = await readRequestJson(req)
+            if (!input || (input.source !== 'pool' && input.source !== 'mumu')
+              || Object.keys(input).some(key => key !== 'source' && key !== 'accountId')
+              || (input.source === 'mumu' && 'accountId' in input)) {
+              return sendJson(res, 400, { error: 'invalid_guixu_source', message: '请选择账号池或本地 MuMu 采集' })
+            }
+            if (input.source === 'mumu' && !localGuixuMumuAvailable(req)) {
+              return sendJson(res, 403, { error: 'local_mumu_only', message: 'MuMu 采集仅在本机管理页可用' })
+            }
+            let reserved = false
+            try {
+              ensureJiuyouCollectionAvailable()
+              if (jiuyouStartPending) throw new Error('九幽采集正在启动，请稍后重试')
+              if (activeRegistrationDiscoveries.size) throw new Error('妖盟补录采集正在执行，请稍后重试')
+              if (guixuStartPending) throw new Error('归墟采集正在启动，请稍后重试')
+              guixuStartPending = true
+              reserved = true
+              if (isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
+                throw new Error('每日采集正在执行，请稍后重试')
+              }
+              const accountId = cleanText(input.accountId)
+              if (input.source === 'pool' && !(await loadGuixuAccountOptions()).some(row => row.accountId === accountId && row.ready)) {
+                return sendJson(res, 400, { error: 'invalid_guixu_account', message: '请选择可用的采集账号' })
+              }
+              const job = await guixuService.startCollection(input.source === 'mumu' ? { source: 'mumu' } : { source: 'pool', accountId })
+              auditRequest(req, 'admin_guixu_collection_started', true, { jobId: job.id, source: input.source }, authUser)
+              return sendJson(res, 202, { ok: true, jobId: job.id, status: 'queued' })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : ''
+              const busy = /正在执行|正在启动|稍后重试|busy/i.test(message)
+              auditRequest(req, 'admin_guixu_collection_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
+              return sendJson(res, busy ? 409 : 503, {
+                error: busy ? 'collection_busy' : 'guixu_collector_unavailable',
+                message: busy ? '已有采集任务正在执行，请稍后重试' : '归墟采集器暂不可用，请稍后重试',
+              })
+            } finally { if (reserved) guixuStartPending = false }
+          }
+
+          const guixuJobMatch = pathname.match(/^\/local-admin\/guixu\/jobs\/([0-9a-f-]{36})(\/workbook)?$/i)
+          if (guixuJobMatch && req.method === 'GET') {
+            const jobId = guixuJobMatch[1]
+            const job = await guixuService.getJob(jobId)
+            if (!job) return sendJson(res, 404, { error: 'guixu_job_not_found', message: '未找到归墟采集任务' })
+            if (!guixuJobMatch[2]) return sendJson(res, 200, { job })
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.guixuExport)) return
+            try {
+              const workbook = await guixuService.readWorkbook(jobId)
+              auditRequest(req, 'admin_guixu_workbook_downloaded', true, { jobId }, authUser)
+              return sendXlsx(res, workbook.buffer, workbook.filename)
+            } catch {
+              return sendJson(res, 409, { error: 'guixu_workbook_unavailable', message: '尚未生成完整的 16 妖盟表格' })
+            }
+          }
+
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/captures') {
             const store = await loadJiuyouCaptureStore()
             return sendJson(res, 200, {
@@ -5553,6 +5740,16 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 404, { ok: false, error: 'rating_update_job_not_found', message: '未找到成员评级更新任务' })
           }
 
+          if (pathname === '/local-admin/rating-management' && req.method === 'GET') {
+            if (url.searchParams.has('month') || url.searchParams.has('ratingMonth')) {
+              return sendJson(res, 400, {
+                error: 'current_month_only',
+                message: '评级管理只显示当月',
+              })
+            }
+            return sendJson(res, 200, await loadAdminRatingManagement())
+          }
+
           if (pathname === '/local-admin/manual-rating/coverage' && req.method === 'GET') {
             const context = await loadManualRatingBackfillPlanningContext()
             let requested: { minSid: number; maxSid: number }
@@ -5583,8 +5780,10 @@ function localDataMiddleware(): HttpMiddleware {
                 'query-rating-keys',
                 '--rating-month', ratingMonth,
               ]) as { keys?: unknown }
-              const successfulKeys = new Set(
+              const successfulKeys = projectMonthlyRatingKeys(
                 Array.isArray(observed.keys) ? observed.keys.filter((key): key is string => typeof key === 'string') : [],
+                context.targets,
+                await loadCurrentRegionCatalog(),
               )
               currentState = buildManualRatingObservedStateSummary(
                 context.targets,
@@ -5595,7 +5794,9 @@ function localDataMiddleware(): HttpMiddleware {
               )
             } catch {
               currentState = buildManualRatingCurrentStateSummary(
-                await readJson<unknown>(LOCAL_MANUAL_RATING_STATE_FILE, null),
+                // A failed database check is unknown, never a latest-job failure
+                // masquerading as cumulative current-month missing ratings.
+                null,
                 requested.minSid,
                 requested.maxSid,
                 ratingMonth,
@@ -6148,6 +6349,9 @@ function apiMiddleware(): HttpMiddleware {
               })
             }
             const activeJobId = activeRegistrationDiscoveries.get(unionId)
+            if (!activeJobId && (guixuStartPending || guixuService.isBusy())) {
+              return sendJson(res, 409, { error: 'collection_busy', message: '已有采集任务正在执行，请稍后重试' })
+            }
             if (!activeJobId && !consumeRegistrationDiscoveryRate(registrationDiscoveryClientKey(req))) {
               return sendJson(res, 429, {
                 error: 'registration_discovery_rate_limited',
@@ -6240,6 +6444,9 @@ function apiMiddleware(): HttpMiddleware {
             if (alliance && !needsDiscovery) {
               const managed = siteAuth.setManagedAlliance(localUser, alliance, 'active', 'admin')
               return sendJson(res, 200, { ok: true, status: 'active', alliance: managed })
+            }
+            if (guixuStartPending || guixuService.isBusy()) {
+              return sendJson(res, 409, { error: 'collection_busy', message: '已有采集任务正在执行，请稍后重试' })
             }
             const jobId = await startRegistrationDiscoveryJob(unionId)
             return sendJson(res, 202, { ok: true, status: 'discovering', jobId })
@@ -6568,6 +6775,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       apiMiddleware(),
     ), sendJson),
     close() {
+      void guixuService.close()
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null

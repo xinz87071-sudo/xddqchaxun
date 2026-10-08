@@ -430,9 +430,9 @@ export type LocalRankingDirection = 'asc' | 'desc'
 
 interface RankingAttributeValues {
   attributeMode?: import('./rankingAttributes.ts').RankingAttributeMode
-  attributeFirst?: number
-  attributeSecond?: number
-  attributeSum?: number
+  attributeFirst?: number | string
+  attributeSecond?: number | string
+  attributeSum?: number | string
   attributeValue?: number
 }
 
@@ -463,9 +463,9 @@ export interface LocalAlliancePowerRankingRow extends LocalRankingBaseRow {
 
 export interface LocalAllianceBonusRankingRow extends LocalRankingBaseRow, RankingAttributeValues {
   board: 'alliance_avg_bonus'
-  avgBonusSum: number
-  avgDamageBuff: number
-  avgDamageReduction: number
+  avgBonusSum: number | string
+  avgDamageBuff: number | string
+  avgDamageReduction: number | string
 }
 
 export interface LocalAllianceLevelRankingRow extends LocalRankingBaseRow {
@@ -488,9 +488,9 @@ export interface LocalLeaderBonusRankingRow extends LocalRankingBaseRow, Ranking
   playerName: string
   roleLevel: number
   power: string
-  damageBuff?: number
-  damageReduction?: number
-  bonusSum?: number
+  damageBuff?: number | string
+  damageReduction?: number | string
+  bonusSum?: number | string
 }
 
 export type LocalRankingRow =
@@ -530,6 +530,10 @@ export interface LocalCrossAllianceMember {
   weakHeal: number
   strongSpirit: number
   weakSpirit: number
+  parry?: string | number | null
+  reduceParry?: string | number | null
+  breakingArmor?: string | number | null
+  reduceBreakingArmor?: string | number | null
   universeLevel: number | null
   universePuzzleLevel: number | null
   divineSpinalLevel: number | null
@@ -639,6 +643,10 @@ export interface LocalSearchMember {
   weakHeal: string
   strongSpirit: string
   weakSpirit: string
+  parry?: string | null
+  reduceParry?: string | null
+  breakingArmor?: string | null
+  reduceBreakingArmor?: string | null
   universeLevel: number | null
   universePuzzleLevel: number | null
   divineSpinalLevel: number | null

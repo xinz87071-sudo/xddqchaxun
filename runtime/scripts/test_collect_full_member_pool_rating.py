@@ -62,6 +62,20 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["rate"], 4)
 
+    def test_member_detail_accepts_zero_and_strict_zero_string_but_not_boolean_or_fraction(self):
+        zero = normalize_member(self.SOURCE, self.member_response(rate=0))
+        zero_string = normalize_member(self.SOURCE, self.member_response(rate="0"))
+        boolean = normalize_member(self.SOURCE, self.member_response(rate=False))
+        fraction = normalize_member(self.SOURCE, self.member_response(rate=4.5))
+
+        self.assertEqual(zero["rate"], 0)
+        self.assertEqual(zero_string["rate"], 0)
+        self.assertEqual(zero_string["rate_source"], "game")
+        self.assertIsNone(boolean["rate"])
+        self.assertEqual(boolean["rate_source"], "invalid")
+        self.assertIsNone(fraction["rate"])
+        self.assertEqual(fraction["rate_source"], "invalid")
+
     def test_member_detail_keeps_missing_or_out_of_range_rating_empty(self):
         missing = normalize_member(self.SOURCE, self.member_response())
         invalid = normalize_member(self.SOURCE, self.member_response(rate=5))
@@ -135,6 +149,51 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         self.assertIsNone(without_levels.get('universe_level'))
         self.assertIsNone(without_levels.get('universe_puzzle_level'))
         self.assertIsNone(without_levels.get('divine_spinal_level'))
+
+    def test_new_raw_attributes_are_optional_but_old_six_remain_required(self):
+        core_attributes = [
+            {'type': attr_type, 'value': '0' if attr_type == 21 else str(attr_type)}
+            for attr_type in (21, 22, 25, 26, 27, 28)
+        ]
+        with_new_attributes = {}
+        response_with_new = {
+            'ret': 0,
+            'playerDetailDataMsg': {
+                'playerAttributeDataList': core_attributes + [
+                    {'type': 35, 'value': '0'},
+                    {'type': 36, 'value': '0.75'},
+                    {'type': 37, 'value': '12345678901234567890'},
+                    {'type': 38, 'value': '98765432109876543210'},
+                ],
+            },
+        }
+        self.assertTrue(apply_attribute_response(with_new_attributes, response_with_new))
+        self.assertEqual(with_new_attributes['parry'], '0')
+        self.assertEqual(with_new_attributes['reduce_parry'], '0.75')
+        self.assertEqual(with_new_attributes['breaking_armor'], '12345678901234567890')
+        self.assertEqual(with_new_attributes['reduce_breaking_armor'], '98765432109876543210')
+
+        without_new_attributes = {}
+        response_without_new = {
+            'ret': 0,
+            'playerDetailDataMsg': {'playerAttributeDataList': core_attributes},
+        }
+        self.assertTrue(apply_attribute_response(without_new_attributes, response_without_new))
+        self.assertTrue(without_new_attributes['attrs_ok'])
+        self.assertEqual(without_new_attributes['attr_error'], '')
+        for key in ('parry', 'reduce_parry', 'breaking_armor', 'reduce_breaking_armor'):
+            self.assertIsNone(without_new_attributes[key])
+
+        missing_core = {}
+        response_missing_core = {
+            'ret': 0,
+            'playerDetailDataMsg': {
+                'playerAttributeDataList': [a for a in core_attributes if a['type'] != 28],
+            },
+        }
+        self.assertFalse(apply_attribute_response(missing_core, response_missing_core))
+        self.assertFalse(missing_core['attrs_ok'])
+        self.assertEqual(missing_core['attr_error'], 'missing: 弱灵')
 
     def test_pending_level_plan_selects_only_today_null_levels_and_preserves_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -210,7 +269,19 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         self.assertEqual(summary['divineSpinalMissing'], 1)
         self.assertFalse(any(key.lower() in {'playerid', 'token', 'cookie', 'password'} for key in summary))
 
-    def test_successful_detail_without_levels_is_not_retried_in_the_same_run(self):
+    def test_empty_new_attribute_values_are_missing_not_zero(self):
+        member = {'player_id': '1001', 'server_id': 311190}
+        response = {'ret': 0, 'playerDetailDataMsg': {'playerAttributeDataList': [
+            *({'type': tp, 'value': '1'} for tp in (21, 22, 25, 26, 27, 28)),
+            {'type': 35, 'value': ''}, {'type': 36}, {'type': 37, 'value': '0'},
+        ]}}
+        self.assertTrue(apply_attribute_response(member, response, ''))
+        self.assertIsNone(member['parry'])
+        self.assertIsNone(member['reduce_parry'])
+        self.assertEqual(member['breaking_armor'], '0')
+        self.assertIsNone(member['reduce_breaking_armor'])
+
+    def test_successful_detail_without_new_attrs_or_levels_is_not_retried_in_the_same_run(self):
         member = {'player_id': '1001', 'server_id': 311190}
         response = {
             'ret': 0,
@@ -258,6 +329,9 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         retry_member.assert_not_awaited()
         self.assertEqual(len(progress.rows), 1)
         self.assertTrue(progress.rows[0][0])
+        self.assertTrue(member['attrs_ok'])
+        for key in ('parry', 'reduce_parry', 'breaking_armor', 'reduce_breaking_armor'):
+            self.assertIsNone(member[key])
         self.assertEqual(progress.rows[0][1]['universeMissing'], 1)
         self.assertEqual(progress.rows[0][1]['divineSpinalMissing'], 1)
 

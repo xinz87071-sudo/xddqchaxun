@@ -1,0 +1,159 @@
+import type { AdminRatingManagement, RatingCoverageState, RatingManagementRegion } from '../localData/ratingManagement'
+import { formatNumber } from '../utils/format'
+
+export interface AdminRatingManagementViewOptions {
+  showAll?: boolean
+  selectedRegionKey?: string | null
+  query?: string
+  limit?: number
+}
+
+export interface AdminRatingManagementRegionView extends RatingManagementRegion {
+  statusLabel: string
+  statusExplanation: string
+  mountainNameRange: string
+  mountainSidRange: string
+  serverRangeLabel: string
+  ratedRatio: number | null
+  needsAttention: boolean
+}
+
+export interface AdminRatingManagementViewModel {
+  available: boolean
+  ratingMonth: string
+  generatedAt: string
+  missingMemberCount: number | null
+  missingRegionCount: number | null
+  estimatedAccountCount: number | null
+  unassignedRegionCount: number | null
+  regions: AdminRatingManagementRegionView[]
+  totalFilteredRegionCount: number
+  hasMore: boolean
+}
+
+function isNeedsAttention(state: RatingCoverageState) {
+  return state === 'partial' || state === 'missing' || state === 'unknown'
+}
+
+export function stateLabel(state: RatingCoverageState) {
+  switch (state) {
+    case 'complete': return '已齐'
+    case 'partial': return '部分缺失'
+    case 'missing': return '无评级'
+    case 'unknown': return '待核查'
+    case 'no_targets': return '无目标'
+  }
+}
+
+export function stateExplanation(state: RatingCoverageState) {
+  switch (state) {
+    case 'complete': return '本月评级已齐'
+    case 'partial': return '本月仍有成员缺失评级'
+    case 'missing': return '本月暂无有效评级'
+    case 'unknown': return '当月覆盖尚待核查'
+    case 'no_targets': return '当前范围暂无目标妖盟'
+  }
+}
+
+function mountainRangeLabels(region: RatingManagementRegion) {
+  const minSid = region.minSid
+  const maxSid = region.maxSid
+  const sidPart = minSid == null && maxSid == null
+    ? '山头范围待映射'
+    : minSid == null
+      ? `第${maxSid}山头`
+      : maxSid == null || maxSid === minSid
+        ? `第${minSid}山头`
+        : `第${minSid}–${maxSid}山头`
+  const startName = region.startMountainName || (minSid == null ? null : `第${minSid}山头`)
+  const endName = region.endMountainName || (maxSid == null ? null : `第${maxSid}山头`)
+  const namePart = startName && endName
+    ? startName === endName ? startName : `${startName}—${endName}`
+    : startName || endName || '山头范围待映射'
+  return { mountainNameRange: namePart, mountainSidRange: sidPart }
+}
+
+function serverRangeLabel(region: RatingManagementRegion) {
+  const { serverStart, serverEnd } = region
+  if (serverStart == null && serverEnd == null) return '区服范围待映射'
+  if (serverStart == null) return `区服至 ${formatNumber(serverEnd!)}`
+  if (serverEnd == null || serverEnd === serverStart) return `区服 ${formatNumber(serverStart)}`
+  return `区服 ${formatNumber(serverStart)}–${formatNumber(serverEnd)}`
+}
+
+export function memberRatingRatio(region: RatingManagementRegion): number | null {
+  if (region.state === 'unknown' || region.state === 'no_targets') return null
+  if (region.state === 'complete') return 1
+  if (region.state === 'missing') return 0
+  if (!region.totalMembers) return null
+  return Math.max(0, Math.min(1, region.ratedMembers / region.totalMembers))
+}
+
+/**
+ * Stateless projection for the current-month management view. It preserves the
+ * backend's region order and never folds unknown/no-target regions into missing
+ * or complete coverage.
+ */
+export function buildAdminRatingManagementView(
+  data: AdminRatingManagement,
+  options: AdminRatingManagementViewOptions = {},
+): AdminRatingManagementViewModel {
+  const available = data.dataAvailable
+  const selectedKey = options.selectedRegionKey || null
+  const relevantRegions = selectedKey
+    ? data.regions.filter((region) => region.key === selectedKey)
+    : options.showAll
+      ? data.regions
+      : data.regions.filter((region) => isNeedsAttention(region.state))
+  const query = options.query?.trim().toLocaleLowerCase() || ''
+  const numericQuery = /^\d+$/.test(query) && Number.isSafeInteger(Number(query))
+    ? Number(query)
+    : null
+  const matchingRegions = query
+    ? relevantRegions.filter((region) => {
+      // A plain mountain/server number means containment, not a substring of
+      // e.g. "310001"; this also locates the middle of a larger range.
+      if (numericQuery != null) {
+        const [start, end] = query.length < 6
+          ? [region.minSid, region.maxSid]
+          : [region.serverStart, region.serverEnd]
+        return start != null && end != null && numericQuery >= start && numericQuery <= end
+      }
+      const { mountainNameRange, mountainSidRange } = mountainRangeLabels(region)
+      const searchable = [
+        region.name,
+        region.startMountainName,
+        region.endMountainName,
+        region.minSid,
+        region.maxSid,
+        region.serverStart,
+        region.serverEnd,
+        mountainNameRange,
+        mountainSidRange,
+      ].filter((value) => value != null).join(' ').toLocaleLowerCase()
+      return searchable.includes(query)
+    })
+    : relevantRegions
+  const limit = Math.max(1, Math.trunc(options.limit ?? 30))
+
+  return {
+    available,
+    ratingMonth: data.ratingMonth,
+    generatedAt: data.generatedAt,
+    missingMemberCount: available ? data.summary.missingMembers : null,
+    missingRegionCount: available ? data.summary.missingRegions : null,
+    estimatedAccountCount: available ? data.summary.estimatedAccounts : null,
+    unassignedRegionCount: available ? data.summary.unassignedRegions : null,
+    regions: available ? matchingRegions.slice(0, limit).map((region) => ({
+      ...region,
+      statusLabel: stateLabel(region.state),
+      statusExplanation: stateExplanation(region.state),
+      ...mountainRangeLabels(region),
+      serverRangeLabel: serverRangeLabel(region),
+      ratedRatio: memberRatingRatio(region),
+      needsAttention: isNeedsAttention(region.state),
+    })) : [],
+    totalFilteredRegionCount: available ? matchingRegions.length : 0,
+    hasMore: available && matchingRegions.length > limit,
+  }
+}

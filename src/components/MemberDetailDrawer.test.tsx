@@ -119,20 +119,48 @@ describe('MemberDetailDrawer', () => {
     )
   })
 
-  it('keeps the six attribute cards compact on desktop and mobile', () => {
-    const cardRules = [...memberDetailStyles.matchAll(/\.member-attribute-card\s*\{([^}]*)\}/g)]
+  it('uses compact two-column cards with inline labels and values at every viewport', () => {
+    const gridRules = [...memberDetailStyles.matchAll(/\.member-attribute-grid\s*\{([^}]*)\}/g)]
       .map((match) => match[1])
+    const cardRule = memberDetailStyles.match(/\.member-attribute-card\s*\{([^}]*)\}/)?.[1] || ''
     const labelRule = memberDetailStyles.match(/\.member-attribute-card__label\s*\{([^}]*)\}/)?.[1] || ''
+    const labelTextRule = memberDetailStyles.match(/\.member-attribute-card__label span\s*\{([^}]*)\}/)?.[1] || ''
+    const valueRule = memberDetailStyles.match(/\.member-attribute-card strong\s*\{([^}]*)\}/)?.[1] || ''
 
-    expect(cardRules.some((rule) => /min-height:\s*88px/.test(rule))).toBe(true)
-    expect(cardRules.some((rule) => /min-height:\s*82px/.test(rule))).toBe(true)
-    expect(cardRules.some((rule) => /padding:\s*0\.65rem 0\.75rem 0\.6rem/.test(rule))).toBe(true)
-    expect(cardRules.some((rule) => /padding:\s*0\.6rem 0\.65rem/.test(rule))).toBe(true)
-    expect(labelRule).toMatch(/margin-bottom:\s*0\.35rem/)
-    expect(memberDetailStyles).not.toMatch(/\.member-attribute-card\s*\{[^}]*min-height:\s*(?:118|104|100|92)px/s)
+    expect(gridRules).toHaveLength(1)
+    expect(gridRules[0]).toMatch(/display:\s*grid/)
+    expect(gridRules[0]).toMatch(/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
+    expect(cardRule).toMatch(/display:\s*grid/)
+    expect(cardRule).toMatch(/grid-template-columns:\s*max-content\s+minmax\(0,\s*1fr\)/)
+    expect(cardRule).toMatch(/column-gap:\s*0\.45rem/)
+    expect(cardRule).toMatch(/min-height:\s*0/)
+    expect(cardRule).toMatch(/padding:\s*0\.32rem 0\.45rem/)
+    expect(memberDetailStyles).toMatch(
+      /@media\s*\(max-width:\s*900px\)[\s\S]*?\.member-attribute-card\s*\{[^}]*padding:\s*0\.3rem 0\.4rem/s,
+    )
+    expect(cardRule).not.toMatch(/min-height:\s*(?:88|82)px/)
+    expect(labelRule).toMatch(/display:\s*flex/)
+    expect(labelTextRule).toMatch(/font-size:\s*0\.82rem/)
+    expect(labelTextRule).toMatch(/font-weight:\s*500/)
+    expect(valueRule).toMatch(/font-size:\s*0\.9rem/)
+    expect(valueRule).toMatch(/font-weight:\s*500/)
+    expect(valueRule).toMatch(/color:\s*var\(--fg\)/)
+    expect(valueRule).toMatch(/font-variant-numeric:\s*tabular-nums/)
+    expect(valueRule).toMatch(/text-align:\s*right/)
+    expect(valueRule).toMatch(/text-overflow:\s*clip/)
+    expect(valueRule).not.toMatch(/ellipsis|1\.35rem|620/)
+    expect(memberDetailStyles).toMatch(
+      /@media\s*\(max-width:\s*900px\)[\s\S]*?\.member-attribute-card strong\s*\{[^}]*font-size:\s*0\.84rem/s,
+    )
+    expect(memberDetailStyles).toMatch(/\.sr-only\s*\{[^}]*position:\s*absolute/s)
+    expect(memberDetailStyles).toMatch(
+      /\.member-attribute-card strong\.member-attribute-card__value--raw\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+    )
+    expect(valueRule).not.toMatch(/text-overflow:\s*ellipsis/)
+    expect(memberDetailStyles).not.toContain('.member-combat-attribute-grid')
   })
 
-  it('renders member identity, rating, six dimensions, level and all history ranges', () => {
+  it('renders member identity, rating, attributes, level and all history ranges', () => {
     const html = renderToStaticMarkup(
       <MemberDetailDrawer
         member={member}
@@ -154,6 +182,58 @@ describe('MemberDetailDrawer', () => {
     expect(html).toContain('aria-pressed="true"')
     expect(html).toContain('365天')
     expect(html).toContain('暂无历史数据')
+  })
+
+  it('renders all ten attributes in one icon-free grid with distinct value formatting', () => {
+    const html = renderToStaticMarkup(
+      <MemberDetailDrawer
+        member={{
+          ...member,
+          parry: '0',
+          reduce_parry: '1.25',
+          breaking_armor: '9007199254740993',
+          reduce_breaking_armor: null,
+        }}
+        history={[]}
+        loading={false}
+        days={30}
+        showRating={false}
+        onDaysChange={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+
+    const attributeGrid = html.match(/<div class="member-attribute-grid">([\s\S]*?)<\/section>/)?.[1] || ''
+    const labels = [...attributeGrid.matchAll(/member-attribute-card__label"><span>([^<]+)<\/span>/g)]
+      .map((match) => match[1])
+
+    expect(html.match(/class="member-attribute-grid"/g)).toHaveLength(1)
+    expect(html.match(/class="member-attribute-card"/g)).toHaveLength(10)
+    expect(labels).toEqual([
+      '增伤', '减伤', '强灵', '弱灵', '强疗', '弱疗',
+      '格挡', '抗格挡', '破甲', '抗破甲',
+    ])
+    expect(attributeGrid).not.toContain('<svg')
+    expect(html.match(/<span>属性<\/span>/g)).toHaveLength(1)
+    expect(html).not.toContain('六维属性')
+    expect(html).not.toContain('格挡与破甲')
+    expect(html).not.toContain('member-combat-attribute-grid')
+    expect(attributeGrid.match(/<span class="sr-only">/g)).toHaveLength(4)
+    expect(attributeGrid).not.toContain('member-attribute-card__description')
+    expect(attributeGrid).toContain('title="高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。"')
+    expect(attributeGrid).toContain('title="用于与对方格挡比较，影响对方格挡效果的触发。"')
+    expect(attributeGrid).toContain('title="高于对方抗破甲时，有概率触发破甲，按比例无视对方最终减伤。"')
+    expect(attributeGrid).toContain('title="用于与对方破甲比较，影响对方破甲效果的触发。"')
+    expect(attributeGrid).toContain('>0</strong>')
+    expect(attributeGrid).toContain('>1.25</strong>')
+    expect(attributeGrid).toContain('>9007199254740993</strong>')
+    expect(attributeGrid).toContain('>—</strong>')
+    expect(attributeGrid).toContain('高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。')
+    expect(attributeGrid).toContain('用于与对方格挡比较，影响对方格挡效果的触发。')
+    expect(attributeGrid).toContain('高于对方抗破甲时，有概率触发破甲，按比例无视对方最终减伤。')
+    expect(attributeGrid).toContain('用于与对方破甲比较，影响对方破甲效果的触发。')
+    expect(attributeGrid).toContain('1,140.7%')
+    expect(attributeGrid).toContain('505.7%')
   })
 
   it('shows world and spinal levels when present, including explicit zero, and hides null values', () => {

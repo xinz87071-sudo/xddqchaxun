@@ -41,15 +41,22 @@ S_GET_PLAYER_DETAIL_DATA = 20109
 R_GET_PLAYER_DETAIL_DATA = 109
 
 DEFAULT_SELECTED_TYPES: Dict[str, int] = {
-    # 来源：本地 Cocos 资源 LanguageWordDB/AttributeFont 附近字符串与
-    # PlayerDetailDataMsg.playerAttributeDataList 实测 type 交叉确认。
+    # 21–28 为既有六项百分比属性；35–38 为客户端类型名映射，尚未在线核验。
     "增伤": 21,  # 最终增伤百分比
     "减伤": 22,  # 最终减伤百分比
     "强疗": 25,  # 强化治疗百分比
     "弱疗": 26,  # 弱化治疗百分比
     "强灵": 27,  # 强化灵兽百分比
     "弱灵": 28,  # 弱化灵兽百分比
+    # 35–38 是原始数值，不除以 10、不追加百分号。
+    "格挡": 35,
+    "抗格挡": 36,
+    "破甲": 37,
+    "抗破甲": 38,
 }
+
+RAW_VALUE_TYPES = frozenset({35, 36, 37, 38})
+CORE_REQUIRED_TYPES = frozenset({21, 22, 25, 26, 27, 28})
 
 DIVINE_INSIGHT_TYPES_PATH = (
     pathlib.Path(__file__).resolve().parent
@@ -196,6 +203,28 @@ def fmt_percent_value(v: Any) -> str:
     return f"{n / 10:.1f}%"
 
 
+def select_attribute_values(
+    attrs: List[Dict[str, Any]],
+    selected_types: Dict[str, int],
+) -> Tuple[Dict[str, Optional[str]], Dict[str, Optional[str]]]:
+    """返回显示值和原始值；35–38 按字符串原样保留，缺失为 None。"""
+    amap = attr_map(attrs)
+    selected_raw: Dict[str, Optional[str]] = {}
+    selected: Dict[str, Optional[str]] = {}
+    for label, attr_type in selected_types.items():
+        if attr_type in RAW_VALUE_TYPES:
+            value = amap.get(attr_type)
+            if value == "":
+                value = None
+            selected_raw[label] = value
+            selected[label] = value
+        else:
+            value = amap.get(attr_type, "")
+            selected_raw[label] = value
+            selected[label] = fmt_percent_value(value)
+    return selected, selected_raw
+
+
 async def ws_login(args: argparse.Namespace):
     login = base.load_login_material(pathlib.Path(args.login_json))
     player_id = int(args.login_player_id or login["playerId"])
@@ -261,13 +290,18 @@ async def run(args: argparse.Namespace) -> int:
             try:
                 rsp, seen = await request_detail(ws, login_player_id, m, args.detail_timeout, raw_frames)
                 if rsp is None:
-                    row = {"ok": False, "error": f"timeout seen={seen[:10]}", "member": m}
+                    selected, selected_raw = select_attribute_values([], selected_types)
+                    row = {
+                        "ok": False,
+                        "error": f"timeout seen={seen[:10]}",
+                        "member": m,
+                        "selected": selected,
+                        "selectedRaw": selected_raw,
+                    }
                 else:
                     detail = rsp.get("playerDetailDataMsg") or {}
                     attrs = detail.get("playerAttributeDataList") or []
-                    amap = attr_map(attrs)
-                    selected_raw = {label: amap.get(tp, "") for label, tp in selected_types.items()}
-                    selected = {label: fmt_percent_value(selected_raw.get(label, "")) for label in selected_types}
+                    selected, selected_raw = select_attribute_values(attrs, selected_types)
                     row = {
                         "ok": rsp.get("ret") == 0,
                         "ret": rsp.get("ret"),
@@ -288,7 +322,14 @@ async def run(args: argparse.Namespace) -> int:
                     for a in row["attrs"]:
                         print(f"  type={a.get('type')} value={a.get('value')}")
             except Exception as e:
-                results.append({"ok": False, "error": f"{type(e).__name__}: {e}", "member": m})
+                selected, selected_raw = select_attribute_values([], selected_types)
+                results.append({
+                    "ok": False,
+                    "error": f"{type(e).__name__}: {e}",
+                    "member": m,
+                    "selected": selected,
+                    "selectedRaw": selected_raw,
+                })
                 print(f"[3/4] {idx}/{len(members)} {name} ERROR {type(e).__name__}: {e}")
             if args.sleep > 0:
                 await asyncio.sleep(args.sleep)

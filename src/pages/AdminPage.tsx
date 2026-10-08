@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
 import { AdminManualRatingBackfillPanel } from '../components/AdminManualRatingBackfillPanel'
+import { AdminRatingManagementPanel } from '../components/AdminRatingManagementPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
 import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
 import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
+import { AdminGuixuPanel } from '../components/AdminGuixuPanel'
 import { AdminJiuyouSchedulePanel } from '../components/AdminJiuyouSchedulePanel'
 import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
@@ -39,6 +41,7 @@ import { formatDate, formatNumber } from '../utils/format'
 export function AdminPage() {
   const { user, loading } = useAuth()
   const [activeSection, setActiveSection] = useState<AdminSectionId>('admin-overview')
+  const focusRatingCollection = useRef(false)
   const [coverage, setCoverage] = useState<CrossCoverage | null>(null)
   const [dailyUpdateStatus, setDailyUpdateStatus] = useState<AdminDailyUpdateStatus | null>(null)
   const [siteStats, setSiteStats] = useState<AdminSiteStats | null>(null)
@@ -55,6 +58,12 @@ export function AdminPage() {
   const [ok, setOk] = useState<string | null>(null)
 
   const isAdmin = user?.role === 'admin'
+
+  useEffect(() => {
+    if (activeSection !== 'admin-collection' || !focusRatingCollection.current) return
+    focusRatingCollection.current = false
+    document.getElementById('admin-rating-collection')?.scrollIntoView({ block: 'start' })
+  }, [activeSection])
 
   const refreshCollectionData = useCallback(async () => {
     setCoverage(await fetchLocalCrossCoverage())
@@ -365,6 +374,16 @@ export function AdminPage() {
         <AdminCrossAccountPanel />
       )}
 
+      {activeSection === 'admin-rating-management' && (
+        <AdminRatingManagementPanel
+          onOpenAccounts={() => setActiveSection('admin-cross-accounts')}
+          onOpenCollection={() => {
+            focusRatingCollection.current = true
+            setActiveSection('admin-collection')
+          }}
+        />
+      )}
+
       {activeSection === 'admin-daily-updates' && (
       <AdminDailyUpdatePanel
         status={dailyUpdateStatus}
@@ -378,6 +397,7 @@ export function AdminPage() {
           <AdminJiuyouPanel />
         </>
       )}
+      {activeSection === 'admin-guixu' && <AdminGuixuPanel />}
       {activeSection === 'admin-release-notes' && (
         <AdminReleaseNotesPanel />
       )}
@@ -519,7 +539,7 @@ export function AdminPage() {
         )}
       </section>
 
-      <section className="section">
+      <section className="section" id="admin-rating-collection" style={{ scrollMarginTop: '5rem' }}>
         <div className="toolbar">
           <h2 style={{ margin: 0 }}>成员评级更新</h2>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>

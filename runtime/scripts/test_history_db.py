@@ -17,6 +17,9 @@ from history_db import (
     init_db,
     persist_game_ratings,
     backfill_monthly_ratings,
+    normalize_game_rate,
+    query_monthly_rated_members_from_db,
+    query_monthly_rating_union_keys,
     query_member_power_history,
     query_current_union_members,
     query_departed_union_members,
@@ -190,6 +193,31 @@ class HistoryDbTests(unittest.TestCase):
                  ) values (408, '2026-09-20 01:00:00', 'seed.json', 3, 32, 2, 3, 3)'''
             )
             conn.commit()
+
+    def test_full_member_monthly_writer_accepts_integer_zero_string_but_rejects_boolean_and_fraction(self):
+        self.assertEqual([normalize_game_rate(value) for value in [0, 4, '0', '4']], [0, 4, 0, 4])
+        self.assertEqual([normalize_game_rate(value) for value in [None, True, False, 0.0, 1.5, '00', '4.0', '']], [None] * 8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            import_full_member_rows(
+                [
+                    {'region_id': 1, 'union_id': 'u', 'player_id': 'zero', 'rate': 0},
+                    {'region_id': 1, 'union_id': 'u', 'player_id': 'zero-string', 'rate': '0'},
+                    {'region_id': 1, 'union_id': 'u', 'player_id': 'false', 'rate': False},
+                    {'region_id': 1, 'union_id': 'u', 'player_id': 'fraction', 'rate': 1.5},
+                ],
+                recorded_at='2026-10-07 10:00:00',
+                db_path=db_path,
+            )
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(
+                    conn.execute(
+                        'select player_id, rate from member_monthly_ratings order by player_id'
+                    ).fetchall(),
+                    [('zero', 0), ('zero-string', 0)],
+                )
 
     def test_persist_game_ratings_updates_only_active_existing_members_and_daily_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -606,6 +634,10 @@ class HistoryDbTests(unittest.TestCase):
                         'role_level': 10,
                         'damage_buff': '111',
                         'damage_reduction': '112',
+                        'parry': None,
+                        'reduce_parry': None,
+                        'breaking_armor': None,
+                        'reduce_breaking_armor': None,
                     },
                     {
                         'recorded_at': '2026-08-02 10:00:00',
@@ -613,6 +645,10 @@ class HistoryDbTests(unittest.TestCase):
                         'role_level': 11,
                         'damage_buff': '201',
                         'damage_reduction': '202',
+                        'parry': None,
+                        'reduce_parry': None,
+                        'breaking_armor': None,
+                        'reduce_breaking_armor': None,
                     },
                     {
                         'recorded_at': '2026-08-03 10:00:00',
@@ -620,6 +656,10 @@ class HistoryDbTests(unittest.TestCase):
                         'role_level': 12,
                         'damage_buff': None,
                         'damage_reduction': None,
+                        'parry': None,
+                        'reduce_parry': None,
+                        'breaking_armor': None,
+                        'reduce_breaking_armor': None,
                     },
                 ],
             )
@@ -976,6 +1016,7 @@ class HistoryDbTests(unittest.TestCase):
                         ('old-1', 1, 1, 'u', 'p', 2, '2026-09-03 01:00:00'),
                         ('old-2', 1, 1, 'u', 'p', 4, '2026-09-05 01:00:00'),
                         ('old-3', 1, 1, 'u', 'q', 1, '2026-10-01 01:00:00'),
+                        ('fraction', 1, 1, 'u', 'fraction', 1.5, '2026-10-02 01:00:00'),
                     ],
                 )
                 conn.commit()
@@ -988,6 +1029,169 @@ class HistoryDbTests(unittest.TestCase):
                     ).fetchall(),
                     [('2026-09', 'p', 2, 'legacy-observation'), ('2026-10', 'q', 1, 'legacy-observation')],
                 )
+
+    def test_backfill_monthly_ratings_never_creates_snapshots_from_daily_only_rates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_daily_history
+                       (player_id, recorded_day, recorded_at, region_id, union_id, fight_power, rate)
+                       values ('daily-player', '2026-10-08', '2026-10-08 10:00:00', 1, 'u', '100', '4')'''
+                )
+                conn.commit()
+
+            self.assertEqual(
+                backfill_monthly_ratings(db_path=db_path),
+                {'before': 0, 'inserted': 0, 'total': 0},
+            )
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(conn.execute('select count(*) from member_monthly_ratings').fetchone()[0], 0)
+
+    def test_backfill_monthly_ratings_never_rewrites_existing_legacy_daily_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_monthly_ratings
+                       (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+                       values ('2026-10', 1, 'u', 'p', 3, '2026-10-01 01:00:00', 'legacy-daily')'''
+                )
+                conn.execute(
+                    '''insert into member_rating_observations
+                       (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+                       values ('new-observation', 1, 1, 'u', 'p', 0, '2026-10-08 10:00:00')'''
+                )
+                conn.execute(
+                    '''insert into member_daily_history
+                       (player_id, recorded_day, recorded_at, region_id, union_id, fight_power, rate)
+                       values ('p', '2026-10-08', '2026-10-08 10:00:00', 1, 'u', '100', '4')'''
+                )
+                conn.commit()
+
+            self.assertEqual(
+                backfill_monthly_ratings(db_path=db_path),
+                {'before': 1, 'inserted': 0, 'total': 1},
+            )
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(
+                    conn.execute(
+                        '''select rate, first_success_at, source from member_monthly_ratings
+                           where rating_month = '2026-10' and region_id = 1 and union_id = 'u' and player_id = 'p' '''
+                    ).fetchone(),
+                    (3, '2026-10-01 01:00:00', 'legacy-daily'),
+                )
+
+    def test_monthly_rating_query_prefers_snapshot_and_rescues_only_same_month_observations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''insert into member_monthly_ratings
+                       (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+                       values (?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('2026-10', 1, 'u', 'snapshot-zero', 0, '2026-10-02 01:00:00', 'game'),
+                        ('2026-10', 1, 'u', 'snapshot-fraction', 2.5, '2026-10-02 01:00:00', 'bad-fixture'),
+                        ('2026-09', 1, 'u', 'previous-month', 4, '2026-09-30 23:59:00', 'game'),
+                    ],
+                )
+                conn.executemany(
+                    '''insert into member_rating_observations
+                       (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+                       values (?, ?, ?, ?, ?, ?, ?)''',
+                    [
+                        ('snapshot-conflict', 1, 1, 'u', 'snapshot-zero', 4, '2026-10-03 01:00:00'),
+                        ('observation-rescue', 1, 1, 'u', 'observation-zero', 0, '2026-10-04 01:00:00'),
+                        ('previous-observation', 1, 1, 'u', 'previous-month-observation', 3, '2026-09-30 23:00:00'),
+                    ],
+                )
+                conn.execute(
+                    '''insert into member_daily_history
+                       (player_id, recorded_day, recorded_at, region_id, union_id, fight_power, rate)
+                       values ('daily-only', '2026-10-05', '2026-10-05 01:00:00', 1, 'u', '100', '3')'''
+                )
+                conn.commit()
+
+            self.assertEqual(
+                query_monthly_rated_members_from_db(db_path, '2026-10'),
+                {
+                    (1, 'u', 'snapshot-zero'): 0,
+                    (1, 'u', 'observation-zero'): 0,
+                },
+            )
+            self.assertEqual(query_monthly_rating_union_keys(db_path, '2026-10'), ['1:u'])
+
+    def test_monthly_rating_query_rescues_observations_when_snapshot_table_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'legacy-observations.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute('''create table member_rating_observations (
+                  job_id text, attempt_sequence integer, region_id integer,
+                  union_id text, player_id text, rate, recorded_at text
+                )''')
+                conn.executemany(
+                    'insert into member_rating_observations values (?, ?, ?, ?, ?, ?, ?)',
+                    [
+                        ('current', 1, 1, 'u1', 'p0', 0, '2026-10-01 00:00:00'),
+                        ('current-invalid-float', 2, 1, 'u1', 'float', 1.5, '2026-10-02 00:00:00'),
+                        ('previous', 1, 1, 'u2', 'p1', 4, '2026-09-30 23:59:59'),
+                    ],
+                )
+                conn.commit()
+
+            self.assertEqual(
+                query_monthly_rated_members_from_db(db_path, '2026-10'),
+                {(1, 'u1', 'p0'): 0},
+            )
+
+    def test_monthly_rating_query_rescues_current_month_observations_with_empty_snapshot_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'empty-snapshot.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                self.assertEqual(
+                    conn.execute('select count(*) from member_monthly_ratings').fetchone()[0],
+                    0,
+                )
+                conn.execute(
+                    '''insert into member_rating_observations
+                       (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+                       values ('current', 1, 1, 'u1', 'p0', 0, '2026-10-01 00:00:00')'''
+                )
+                conn.execute(
+                    '''insert into member_rating_observations
+                       (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+                       values ('previous', 1, 1, 'u1', 'p1', 4, '2026-09-30 23:59:59')'''
+                )
+                conn.commit()
+
+            self.assertEqual(
+                query_monthly_rated_members_from_db(db_path, '2026-10'),
+                {(1, 'u1', 'p0'): 0},
+            )
+
+    def test_monthly_rating_query_fails_without_creating_a_missing_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'missing.sqlite3'
+
+            with self.assertRaises(FileNotFoundError):
+                query_monthly_rated_members_from_db(db_path, '2026-10')
+
+            self.assertFalse(db_path.exists())
+
+    def test_monthly_rating_query_rejects_an_existing_database_without_rating_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'uninitialized.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute('create table unrelated (value text)')
+                conn.commit()
+
+            with self.assertRaises(sqlite3.OperationalError):
+                query_monthly_rated_members_from_db(db_path, '2026-10')
 
     def test_full_member_rows_store_daily_damage_values_only_for_successful_attrs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1045,6 +1249,10 @@ class HistoryDbTests(unittest.TestCase):
                         'role_level': 11,
                         'damage_buff': '101',
                         'damage_reduction': '102',
+                        'parry': None,
+                        'reduce_parry': None,
+                        'breaking_armor': None,
+                        'reduce_breaking_armor': None,
                     },
                     {
                         'recorded_at': '2026-08-02 10:00:00',
@@ -1052,6 +1260,10 @@ class HistoryDbTests(unittest.TestCase):
                         'role_level': 12,
                         'damage_buff': None,
                         'damage_reduction': None,
+                        'parry': None,
+                        'reduce_parry': None,
+                        'breaking_armor': None,
+                        'reduce_breaking_armor': None,
                     },
                 ],
             )
@@ -1429,6 +1641,10 @@ class HistoryDbTests(unittest.TestCase):
                     'role_level': 123,
                     'damage_buff': '19679',
                     'damage_reduction': '19926',
+                    'parry': None,
+                    'reduce_parry': None,
+                    'breaking_armor': None,
+                    'reduce_breaking_armor': None,
                 },
                 {
                     'recorded_at': '2026-07-26 12:00:00',
@@ -1436,6 +1652,10 @@ class HistoryDbTests(unittest.TestCase):
                     'role_level': 123,
                     'damage_buff': '19679',
                     'damage_reduction': '19926',
+                    'parry': None,
+                    'reduce_parry': None,
+                    'breaking_armor': None,
+                    'reduce_breaking_armor': None,
                 },
             ])
 
@@ -1472,6 +1692,10 @@ class HistoryDbTests(unittest.TestCase):
                 'role_level': 10,
                 'damage_buff': None,
                 'damage_reduction': None,
+                'parry': None,
+                'reduce_parry': None,
+                'breaking_armor': None,
+                'reduce_breaking_armor': None,
                 'source_kind': 'prior-day',
                 'source_recorded_at': '2026-08-07 15:48:08',
             }])

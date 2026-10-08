@@ -38,6 +38,10 @@ class ExportCrossMembersTest(unittest.TestCase):
                                     'weakHeal': 3953,
                                     'strongSpirit': 3724,
                                     'weakSpirit': 2248,
+                                    'parry': '0',
+                                    'reduceParry': '0.125',
+                                    'breakingArmor': '900719925474099312345678901234567890',
+                                    'reduceBreakingArmor': '12345678901234567890.000005',
                                 },
                                 {
                                     'rank': 2,
@@ -72,14 +76,23 @@ class ExportCrossMembersTest(unittest.TestCase):
         guild = workbook['测试盟']
         self.assertEqual([cell.value for cell in summary[1]], [
             '跨区', '妖盟', '排名', '角色名', '评级', '战力', '等级', '增伤', '减伤', '强疗', '弱疗', '强灵', '弱灵',
+            '格挡', '抗格挡', '破甲', '抗破甲',
         ])
         self.assertEqual([cell.value for cell in guild[1]], [
             '排名', '角色名', '评级', '战力', '等级', '增伤', '减伤', '强疗', '弱疗', '强灵', '弱灵',
+            '格挡', '抗格挡', '破甲', '抗破甲',
         ])
         self.assertEqual(guild['C2'].value, '至尊')
         self.assertEqual(guild['D2'].value, '10.14万亿')
         self.assertEqual(guild['F2'].value, '1053.1%')
         self.assertEqual(guild['F2'].number_format, 'General')
+        self.assertEqual([guild.cell(2, column).value for column in range(12, 16)], [
+            '0', '0.125', '900719925474099312345678901234567890', '12345678901234567890.000005',
+        ])
+        self.assertTrue(all(guild.cell(3, column).value in (None, '') for column in range(12, 16)))
+        self.assertEqual([summary.cell(2, column).value for column in range(14, 18)], [
+            '0', '0.125', '900719925474099312345678901234567890', '12345678901234567890.000005',
+        ])
         self.assertEqual(summary['A2'].value, '蓬莱1-方丈12')
 
     def test_sorts_mixed_unit_power_values_descending_in_summary_and_guild_sheet(self) -> None:

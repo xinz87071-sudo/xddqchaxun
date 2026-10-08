@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from unittest.mock import patch
 
 from history_db import init_db
 
@@ -31,6 +32,7 @@ from collect_manual_rating_backfill import (
     prepare_offline_job,
     stable_snapshot_sha256,
     run_manual_rating_backfill,
+    summarize_current_month_rating_coverage,
     update_manual_rating_backfill_state,
     valid_game_rate,
 )
@@ -188,20 +190,27 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
             self.assertNotIn('wss://', serialized)
 
     def test_game_rates_and_member_normalization_are_strict(self):
-        self.assertEqual([value for value in [0, 1, 4, 5, -1, True, '4'] if valid_game_rate(value)], [0, 1, 4])
+        candidates = [0, 1, 4, 5, -1, True, False, 4.0, 4.5, '0', '4', '00', '4.0']
+        self.assertEqual([value for value in candidates if valid_game_rate(value)], [0, 1, 4, '0', '4'])
         response = {
             'ret': 0,
             'memberList': [
                 {'playerData': {'playerId': 1001}, 'rate': 0},
                 {'playerData': {'playerId': '1002'}, 'rate': 4},
                 {'playerData': {'playerId': 1003}, 'rate': True},
-                {'playerData': {'playerId': 1004}, 'rate': '3'},
+                {'playerData': {'playerId': 1004}, 'rate': '0'},
+                {'playerData': {'playerId': 1005}, 'rate': '3'},
                 {'playerData': {}, 'rate': 2},
             ],
         }
         self.assertEqual(
             normalize_rating_members(target(1, 10, 'u1'), response),
-            [{'playerId': '1001', 'rate': 0}, {'playerId': '1002', 'rate': 4}],
+            [
+                {'playerId': '1001', 'rate': 0},
+                {'playerId': '1002', 'rate': 4},
+                {'playerId': '1004', 'rate': 0},
+                {'playerId': '1005', 'rate': 3},
+            ],
         )
 
     def test_response_classification_preserves_observed_public_and_internal_categories(self):
@@ -250,17 +259,26 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
         )
         self.assertEqual(summary['completeMissingMountainRanges'], [{'minSid': 3, 'maxSid': 4}])
         self.assertEqual(summary['noTargetMountainRanges'], [{'minSid': 2, 'maxSid': 2}, {'minSid': 5, 'maxSid': 5}])
-        self.assertEqual(
-            [(row['sid'], row['status'], row['targetUnionCount'], row['successUnionCount']) for row in summary['mountains']],
-            [
-                (1, 'has_success', 2, 1),
-                (2, 'no_target', 0, 0),
-                (3, 'complete_missing', 1, 0),
-                (4, 'complete_missing', 1, 0),
-                (5, 'no_target', 0, 0),
-            ],
+
+    def test_month_summary_counts_union_member_keys_and_accepts_zero(self):
+        summary = summarize_current_month_rating_coverage(
+            [target(1, 10, 'u1'), target(1, 10, 'u2')],
+            {(10, 'u1', 'player-1'): 0},
+            {'minSid': 1, 'maxSid': 1},
         )
-        self.assertNotIn('partial', json.dumps(summary))
+
+        self.assertEqual(summary['status'], 'available')
+        self.assertEqual(summary['ratedMemberCount'], 1)
+        self.assertEqual(summary['targetUnionTotal'], 2)
+        self.assertEqual(summary['targetUnionRated'], 1)
+        self.assertEqual(summary['targetUnionMissing'], 1)
+        self.assertEqual(summary['completeMissingMountainRanges'], [])
+        self.assertEqual(summary['mountains'], [{
+            'sid': 1,
+            'status': 'has_success',
+            'targetUnionCount': 2,
+            'successUnionCount': 1,
+        }])
 
     def test_persisted_success_is_monotonic_and_latest_legal_member_value_wins(self):
         attempts = [
@@ -947,7 +965,9 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             serialized = json.dumps(attempts)
             self.assertNotIn('token-a', serialized)
             self.assertNotIn('wss://', serialized)
-            self.assertTrue((root / 'state.json').exists())
+            self.assertFalse((root / 'state.json').exists())
+            self.assertEqual(result['monthlyCoverage']['status'], 'unknown')
+            self.assertFalse(result['stateUpdated'])
             self.assertTrue(all(ws_count == 0 for ws_count in active_requests.values()))
 
     async def test_offline_end_to_end_replay_freezes_targets_persists_only_rates_and_reports_complete_missing(self):
@@ -1085,6 +1105,99 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             ]).lower()
             for forbidden in ('token-a', 'token-b', 'wss://', 'loginmaterialpath', 'cookie', 'authorization'):
                 self.assertNotIn(forbidden, public_artifacts)
+
+    async def test_current_month_snapshot_survives_a_new_success_without_rate_and_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db_path = root / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_monthly_ratings
+                       (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+                       values ('2026-10', 10, '101', '1001', 0, '2026-10-02 01:00:00', 'game')'''
+                )
+                # A retained daily rate is deliberately not month evidence.
+                conn.execute(
+                    '''insert into member_daily_history
+                       (player_id, recorded_day, recorded_at, region_id, union_id, fight_power, rate)
+                       values ('2001', '2026-10-03', '2026-10-03 01:00:00', 10, '102', '100', '4')'''
+                )
+                conn.commit()
+
+            account = self.make_account(root, 'a', 10001, 1, 1)
+            targets = [
+                target(1, 10, '101', 9001),
+                target(1, 10, '102', 9002),
+            ]
+            requested = {'minSid': 1, 'maxSid': 1}
+            items = build_work_items([account], targets, requested)
+            snapshot = {
+                'schemaVersion': 1,
+                'jobId': 'job-month-cumulative',
+                'generatedAt': '2026-10-05T08:00:00+08:00',
+                'requestedMinSid': 1,
+                'requestedMaxSid': 1,
+                'targets': targets,
+            }
+            snapshot['sha256'] = stable_snapshot_sha256(snapshot)
+            job = build_initial_job(
+                snapshot['jobId'],
+                snapshot,
+                [account],
+                items,
+                now='2026-10-05T08:00:00+08:00',
+            )
+
+            async def fake_connect(args, send_ping=False):
+                ws = FakeManualRatingWs('a', args.login_player_id, lambda: None)
+                return ws, args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                del ws, login_player_id, server_id, timeout, raw_frames
+                if union_id == 101:
+                    return {'ret': 0, 'memberList': [{'playerData': {'playerId': '1001'}}]}
+                return {'ret': 36, 'memberList': []}
+
+            with patch('collect_manual_rating_backfill._now_iso', return_value='2026-10-10T10:00:00+08:00'):
+                result = await run_manual_rating_backfill(
+                    job=job,
+                    snapshot=snapshot,
+                    accounts=[account],
+                    work_items=items,
+                    db_path=db_path,
+                    job_path=root / 'job.json',
+                    attempts_path=root / 'attempts.jsonl',
+                    state_path=root / 'state.json',
+                    max_account_concurrency=1,
+                    request_timeout=1.0,
+                    connect_and_login=fake_connect,
+                    request_union_detail=fake_request,
+                )
+
+            self.assertEqual(result['status'], 'completed_with_failures')
+            self.assertEqual(result['successWithoutRateCount'], 1)
+            self.assertEqual(result['serverRejectedCount'], 1)
+            # Per-run diagnostics remain failures; cumulative month evidence is separate.
+            self.assertEqual(result['targetUnionSuccess'], 0)
+            self.assertEqual(result['targetUnionFailed'], 2)
+            self.assertEqual(result['completeMissingMountainRanges'], [{'minSid': 1, 'maxSid': 1}])
+            self.assertEqual(result['monthlyCoverage']['status'], 'available')
+            self.assertEqual(result['monthlyCoverage']['ratingMonth'], '2026-10')
+            self.assertEqual(result['monthlyCoverage']['targetUnionRated'], 1)
+            self.assertEqual(result['monthlyCoverage']['targetUnionMissing'], 1)
+            self.assertEqual(result['monthlyCoverage']['ratedMemberCount'], 1)
+            self.assertEqual(result['monthlyCoverage']['completeMissingMountainRanges'], [])
+            self.assertTrue(result['stateUpdated'])
+
+            state = json.loads((root / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(state['months']['2026-10']['mountains']['1']['status'], 'has_success')
+            self.assertEqual(state['months']['2026-10']['mountains']['1']['successUnionCount'], 1)
+            attempts = [
+                json.loads(line)
+                for line in (root / 'attempts.jsonl').read_text(encoding='utf-8').splitlines()
+            ]
+            self.assertEqual([row['status'] for row in attempts], ['success_without_rate', 'server_rejected'])
 
     async def test_login_revalidation_failure_stops_only_that_account_and_other_account_finishes(self):
         with tempfile.TemporaryDirectory() as temp:

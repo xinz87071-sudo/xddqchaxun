@@ -288,6 +288,9 @@ describe('buildExportGuilds', () => {
         weak_heal: '13',
         strong_spirit: '14',
         weak_spirit: '15',
+        parry: '0',
+        reduce_parry: '0.125',
+        breaking_armor: '9007199254740993',
         universe_level: 18,
         universe_puzzle_level: 0,
         divine_spinal_level: 7,
@@ -300,6 +303,12 @@ describe('buildExportGuilds', () => {
       universe_level: 18,
       universe_puzzle_level: 0,
       divine_spinal_level: 7,
+      selectedRaw: {
+        格挡: '0',
+        抗格挡: '0.125',
+        破甲: '9007199254740993',
+        抗破甲: null,
+      },
     })
     expect(buildExportGuilds({ topUnions: [union], unions: bundle ? [bundle] : [] })).toEqual([
       {
@@ -312,6 +321,10 @@ describe('buildExportGuilds', () => {
             level: 123,
             damageBuff: 3010,
             damageReduction: 2890,
+            parry: '0',
+            reduceParry: '0.125',
+            breakingArmor: '9007199254740993',
+            reduceBreakingArmor: null,
           }),
         ],
       },
@@ -329,6 +342,10 @@ describe('buildExportGuilds', () => {
       universe_level: 18,
       universe_puzzle_level: 0,
       divine_spinal_level: 7,
+      parry: '0',
+      reduce_parry: '0.125',
+      breaking_armor: '9007199254740993',
+      reduce_breaking_armor: null,
     })
   })
 

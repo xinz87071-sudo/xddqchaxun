@@ -11,7 +11,10 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.worksheet import Worksheet
 
-GUILD_HEADERS = ['排名', '角色名', '评级', '战力', '等级', '增伤', '减伤', '强疗', '弱疗', '强灵', '弱灵']
+GUILD_HEADERS = [
+    '排名', '角色名', '评级', '战力', '等级', '增伤', '减伤', '强疗', '弱疗', '强灵', '弱灵',
+    '格挡', '抗格挡', '破甲', '抗破甲',
+]
 SUMMARY_HEADERS = ['跨区', '妖盟', *GUILD_HEADERS]
 RATE_LABELS = {4: '至尊', 3: '巅峰', 2: '精锐', 1: '逍遥', 0: '云游'}
 HEADER_FILL = PatternFill('solid', fgColor='1D4E3A')
@@ -78,6 +81,12 @@ def attr_text(value: Any) -> str:
     return f'{percent:.1f}%'
 
 
+def raw_attr_text(member: dict[str, Any], snake_case: str, camel_case: str) -> str:
+    """Export the unscaled combat attribute as text; a missing value stays blank."""
+    value = member[camel_case] if camel_case in member else member.get(snake_case)
+    return '' if value is None or value == '' else str(value)
+
+
 def member_cells(member: dict[str, Any], rank: int) -> list[Any]:
     return [
         rank,
@@ -91,6 +100,10 @@ def member_cells(member: dict[str, Any], rank: int) -> list[Any]:
         attr_text(member.get('weakHeal')),
         attr_text(member.get('strongSpirit')),
         attr_text(member.get('weakSpirit')),
+        raw_attr_text(member, 'parry', 'parry'),
+        raw_attr_text(member, 'reduce_parry', 'reduceParry'),
+        raw_attr_text(member, 'breaking_armor', 'breakingArmor'),
+        raw_attr_text(member, 'reduce_breaking_armor', 'reduceBreakingArmor'),
     ]
 
 
@@ -150,12 +163,12 @@ def build_workbook(manifest: dict[str, Any]) -> Workbook:
                 row = member_cells(member, rank)
                 guild_sheet.append(row)
                 summary_rows.append((power_sort_key(member), [region_name, guild_name, *row]))
-            style_sheet(guild_sheet, GUILD_HEADERS, [8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10])
+            style_sheet(guild_sheet, GUILD_HEADERS, [8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10])
 
     for rank, (_, row) in enumerate(sorted(summary_rows, key=lambda item: item[0], reverse=True), start=1):
         row[2] = rank
         summary.append(row)
-    style_sheet(summary, SUMMARY_HEADERS, [20, 20, 8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10])
+    style_sheet(summary, SUMMARY_HEADERS, [20, 20, 8, 20, 10, 18, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10])
     return workbook
 
 

@@ -19,6 +19,10 @@ export interface ExportMember {
   weakHeal: number
   strongSpirit: number
   weakSpirit: number
+  parry?: string | number | null
+  reduceParry?: string | number | null
+  breakingArmor?: string | number | null
+  reduceBreakingArmor?: string | number | null
 }
 
 export interface ExportGuild {
@@ -52,6 +56,10 @@ function nullableInteger(value: unknown): number | null {
   if (value == null || value === '') return null
   const parsed = Number(value)
   return Number.isInteger(parsed) ? parsed : null
+}
+
+function rawAttributeText(value: unknown): string | null {
+  return value == null || value === '' ? null : String(value)
 }
 
 function normalizedUnionId(value: unknown): string {
@@ -175,6 +183,10 @@ export function buildHistoryUnionBundle(
         弱疗: idText(row.weak_heal),
         强灵: idText(row.strong_spirit),
         弱灵: idText(row.weak_spirit),
+        格挡: rawAttributeText(row.parry),
+        抗格挡: rawAttributeText(row.reduce_parry),
+        破甲: rawAttributeText(row.breaking_armor),
+        抗破甲: rawAttributeText(row.reduce_breaking_armor),
       },
     })),
   }
@@ -204,6 +216,10 @@ export function buildExportGuilds(output: LocalCrossTopOutput): ExportGuild[] {
         weakHeal: member.weakHeal,
         strongSpirit: member.strongSpirit,
         weakSpirit: member.weakSpirit,
+        parry: member.parry,
+        reduceParry: member.reduceParry,
+        breakingArmor: member.breakingArmor,
+        reduceBreakingArmor: member.reduceBreakingArmor,
       }))
     if (!members.length) continue
     const top = topByUnionId.get(unionId)

@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Fixture tests for the read-only monthly rating aggregate."""
+
+from __future__ import annotations
+
+import pathlib
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import contextmanager
+from typing import Iterator
+
+from query_rating_management import _valid_rate, query_rating_management
+
+
+MONTHLY_SCHEMA = """
+create table member_union_status (
+  region_id integer not null,
+  union_id text not null,
+  player_id text not null,
+  rate text,
+  last_seen_at text not null,
+  departed_at text,
+  primary key(region_id, union_id, player_id)
+);
+create table member_union_collection_runs (
+  region_id integer not null,
+  union_id text not null,
+  recorded_at text not null,
+  member_count integer not null,
+  primary key(region_id, union_id, recorded_at)
+);
+create table member_monthly_ratings (
+  rating_month text not null,
+  region_id integer not null,
+  union_id text not null,
+  player_id text not null,
+  rate integer not null,
+  first_success_at text not null,
+  source text,
+  primary key(rating_month, region_id, union_id, player_id)
+);
+create table member_rating_observations (
+  job_id text not null,
+  attempt_sequence integer not null,
+  region_id integer not null,
+  union_id text not null,
+  player_id text not null,
+  rate integer not null,
+  recorded_at text not null,
+  primary key(job_id, attempt_sequence, player_id)
+);
+"""
+
+
+class QueryRatingManagementTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = pathlib.Path(self.temp_dir.name) / "fixture.sqlite3"
+        with self.connect() as db:
+            db.executescript(MONTHLY_SCHEMA)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self.db_path)
+        try:
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    def add_run(
+        self,
+        region_id: int,
+        union_id: str,
+        recorded_at: str,
+        players: list[str],
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                "insert into member_union_collection_runs values (?, ?, ?, ?)",
+                (region_id, union_id, recorded_at, len(players)),
+            )
+            for player_id in players:
+                db.execute(
+                    "insert into member_union_status(region_id, union_id, player_id, last_seen_at, departed_at) values (?, ?, ?, ?, null)",
+                    (region_id, union_id, player_id, recorded_at),
+                )
+
+    def add_monthly(
+        self,
+        region_id: int,
+        player_id: str,
+        rate: int,
+        first_success_at: str,
+        month: str = "2026-10",
+        union_id: str = "u-1",
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                "insert into member_monthly_ratings values (?, ?, ?, ?, ?, ?, 'fixture')",
+                (month, region_id, union_id, player_id, rate, first_success_at),
+            )
+
+    def add_observation(
+        self,
+        region_id: int,
+        player_id: str,
+        rate: int,
+        recorded_at: str,
+        job_id: str = "job",
+        union_id: str = "u-1",
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                "insert into member_rating_observations values (?, 1, ?, ?, ?, ?, ?)",
+                (job_id, region_id, union_id, player_id, rate, recorded_at),
+            )
+
+    def query(self, month: str = "2026-10", sources: list[int] | None = None):
+        return query_rating_management(
+            self.db_path,
+            month,
+            [{"unionId": "u-1", "sourceRegionIds": sources or [1]}],
+        )
+
+    def test_monthly_only_success_is_evidence_but_stale_status_rate_is_not(self) -> None:
+        recorded_at = "2026-10-02T00:00:00+08:00"
+        self.add_run(1, "u-1", recorded_at, ["p1", "p2"])
+        self.add_monthly(1, "p1", 0, "2026-10-03T08:00:00+08:00")
+        with self.connect() as db:
+            db.execute("update member_union_status set rate = '4' where player_id = 'p2'")
+
+        result = self.query()
+        self.assertTrue(result["dataAvailable"])
+        self.assertEqual(
+            result["rows"][0],
+            {
+                "unionId": "u-1",
+                "rosterKnown": True,
+                "totalMembers": 2,
+                "ratedMembers": 1,
+                "missingMembers": 1,
+                "lastRatedAt": "2026-10-03T08:00:00+08:00",
+            },
+        )
+
+    def test_observation_rescues_blank_monthly_and_monthly_wins_for_same_player(self) -> None:
+        run_at = "2026-10-02T00:00:00+08:00"
+        self.add_run(1, "u-1", run_at, ["p1", "p2", "p3"])
+        self.add_monthly(1, "p1", 0, "2026-10-04T08:00:00+08:00")
+        # Later observation for p1 must not replace the monthly snapshot.
+        self.add_observation(1, "p1", 4, "2026-10-05T08:00:00+08:00", "retry")
+        # An observation fills the member absent from the monthly table; zero is valid.
+        self.add_observation(1, "p2", 0, "2026-10-03T08:00:00+08:00", "success")
+
+        row = self.query()["rows"][0]
+        self.assertEqual(row["ratedMembers"], 2)
+        self.assertEqual(row["missingMembers"], 1)
+        self.assertEqual(row["lastRatedAt"], "2026-10-04T08:00:00+08:00")
+
+    def test_monthly_and_observations_are_both_read_even_if_monthly_table_exists(self) -> None:
+        self.add_run(1, "u-1", "2026-10-02T00:00:00+08:00", ["p1", "p2"])
+        self.add_monthly(1, "p1", 1, "2026-10-03T08:00:00+08:00")
+        self.add_observation(1, "p2", 2, "2026-10-04T08:00:00+08:00")
+        row = self.query()["rows"][0]
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (2, 2, 0))
+
+    def test_new_month_does_not_inherit_previous_month_ratings(self) -> None:
+        self.add_run(1, "u-1", "2026-11-02T00:00:00+08:00", ["p1"])
+        self.add_monthly(1, "p1", 4, "2026-10-03T08:00:00+08:00", month="2026-10")
+        row = self.query(month="2026-11")["rows"][0]
+        self.assertEqual((row["ratedMembers"], row["missingMembers"]), (0, 1))
+
+    def test_alias_rows_are_deduplicated_and_latest_source_roster_excludes_departed_members(self) -> None:
+        old_at = "2026-10-03T00:00:00+08:00"
+        latest_at = "2026-10-04T00:00:00+08:00"
+        self.add_run(1, "u-1", old_at, ["stale", "p1", "p2"])
+        self.add_run(2, "u-1", latest_at, ["p1", "p2"])
+        self.add_monthly(1, "p1", 2, "2026-10-05T00:00:00+08:00")
+        self.add_monthly(2, "p1", 1, "2026-10-06T00:00:00+08:00")
+        self.add_observation(2, "p2", 0, "2026-10-06T00:00:00+08:00")
+
+        row = self.query(sources=[1, 2])["rows"][0]
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (2, 2, 0))
+
+    def test_equal_time_alias_rosters_that_disagree_are_unknown(self) -> None:
+        same_at = "2026-10-04T00:00:00+08:00"
+        self.add_run(1, "u-1", same_at, ["p1", "p2"])
+        self.add_run(2, "u-1", same_at, ["p1", "p3"])
+        row = self.query(sources=[1, 2])["rows"][0]
+        self.assertFalse(row["rosterKnown"])
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (0, 0, 0))
+
+    def test_no_roster_is_unknown_not_zero_member_complete(self) -> None:
+        result = self.query()
+        row = result["rows"][0]
+        self.assertTrue(result["dataAvailable"])
+        self.assertFalse(row["rosterKnown"])
+        self.assertIsNone(row["lastRatedAt"])
+
+    def test_missing_tables_and_missing_database_do_not_report_zero_missing(self) -> None:
+        with self.connect() as db:
+            db.execute("drop table member_union_collection_runs")
+        result = self.query()
+        self.assertFalse(result["dataAvailable"])
+        self.assertEqual(result["rows"], [])
+        absent = query_rating_management(
+            pathlib.Path(self.temp_dir.name) / "absent.sqlite3",
+            "2026-10",
+            [{"unionId": "u-1", "sourceRegionIds": [1]}],
+        )
+        self.assertFalse(absent["dataAvailable"])
+        self.assertEqual(absent["rows"], [])
+
+    def test_readonly_query_does_not_add_tables(self) -> None:
+        with self.connect() as db:
+            before = set(db.execute(
+                "select name from sqlite_master where type='table'",
+            ).fetchall())
+        self.query()
+        with self.connect() as db:
+            after = set(db.execute(
+                "select name from sqlite_master where type='table'",
+            ).fetchall())
+        self.assertEqual(after, before)
+
+    def test_rate_accepts_only_sqlite_integer_values(self) -> None:
+        self.assertTrue(_valid_rate(0))
+        self.assertTrue(_valid_rate(4))
+        self.assertFalse(_valid_rate(True))
+        self.assertFalse(_valid_rate(4.0))
+        self.assertFalse(_valid_rate("4"))
+        self.assertFalse(_valid_rate("4.0"))
+
+    def test_cli_contract_reads_stdin_and_emits_only_aggregate_counts(self) -> None:
+        self.add_run(1, "u-1", "2026-10-02T00:00:00+08:00", ["private-player-id"])
+        self.add_monthly(1, "private-player-id", 0, "2026-10-03T08:00:00+08:00")
+        script = pathlib.Path(__file__).with_name("query_rating_management.py")
+        completed = subprocess.run(
+            [sys.executable, str(script), "--db-path", str(self.db_path), "--rating-month", "2026-10"],
+            input='{"targets":[{"unionId":"u-1","sourceRegionIds":[1]}]}',
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        self.assertNotIn("private-player-id", completed.stdout)
+        self.assertNotIn("private-player-id", completed.stderr)
+        self.assertEqual(
+            json.loads(completed.stdout)["rows"][0],
+            {
+                "unionId": "u-1",
+                "rosterKnown": True,
+                "totalMembers": 1,
+                "ratedMembers": 1,
+                "missingMembers": 0,
+                "lastRatedAt": "2026-10-03T08:00:00+08:00",
+            },
+        )
+
+    def test_conflicting_duplicate_target_aliases_are_unknown_not_first_match(self) -> None:
+        self.add_run(1, "u-1", "2026-10-02T00:00:00+08:00", ["p1"])
+        result = query_rating_management(
+            self.db_path,
+            "2026-10",
+            [
+                {"unionId": "u-1", "sourceRegionIds": [1]},
+                {"unionId": "u-1", "sourceRegionIds": [2]},
+            ],
+        )
+        self.assertEqual(len(result["rows"]), 1)
+        self.assertFalse(result["rows"][0]["rosterKnown"])
+
+
+if __name__ == "__main__":
+    unittest.main()

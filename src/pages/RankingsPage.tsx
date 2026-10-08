@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from '../router'
-import { PowerText } from '../components/PowerText'
 import { useAuth } from '../auth/AuthContext'
 import { fetchLocalRankings } from '../localData/client'
 import { normalizeRankingAlliances, toggleRankingAlliance } from '../localData/rankingAlliances'
 import type {
   LocalRankingBoard,
-  LocalRankingRow,
   LocalRankingsResponse,
   LocalRankingSort,
 } from '../localData/types'
-import { formatAttrPercent, formatNumber } from '../utils/format'
+import { RankingRow } from './RankingRow'
 import {
   PAIRED_RANKING_ATTRIBUTE_MODES,
   RANKING_ATTRIBUTE_MODES,
@@ -456,125 +454,5 @@ function RankingLoadingRows() {
         </div>
       ))}
     </>
-  )
-}
-
-function RankIndex({ index }: { index: number }) {
-  return <span className={`rank-idx ${index < 3 ? 'top' : ''}`}>{index + 1}</span>
-}
-
-function GuildIdentity({ row }: { row: LocalRankingRow }) {
-  return (
-    <div className="grow">
-      <div className="title guild-rank-name">
-        <span>{row.allianceName}</span>
-        {row.allianceTag && (
-          <span
-            className="distribution-alliance-tag"
-            style={{ '--tag-color': row.allianceTag.color } as CSSProperties}
-          >
-            {row.allianceTag.name}
-          </span>
-        )}
-      </div>
-      <div className="sub">
-        {row.regionName}
-        {row.memberCount > 0 ? ` · ${row.memberCount} 人` : ''}
-      </div>
-    </div>
-  )
-}
-
-function rankingPrimaryValue(row: LocalRankingRow, sort: LocalRankingSort): number {
-  if (row.board === 'alliance_avg_bonus') {
-    if (sort === 'buff') return row.attributeFirst ?? row.avgDamageBuff
-    if (sort === 'reduction') return row.attributeSecond ?? row.avgDamageReduction
-    return row.attributeSum ?? row.avgBonusSum
-  }
-  if (row.board === 'leader_bonus') {
-    if (rankingAttributeLabels(row.attributeMode).kind === 'scalar') return row.attributeValue ?? 0
-    if (sort === 'buff') return row.attributeFirst ?? row.damageBuff ?? 0
-    if (sort === 'reduction') return row.attributeSecond ?? row.damageReduction ?? 0
-    return row.attributeSum ?? row.bonusSum ?? 0
-  }
-  return 0
-}
-
-function RankingRow({ index, row, sort }: { index: number; row: LocalRankingRow; sort: LocalRankingSort }) {
-  const guildUrl = `/guild/cross/${row.regionId}/${row.unionId}`
-  const labels = rankingAttributeLabels('attributeMode' in row ? row.attributeMode : 'damage')
-  const pairedLabels = labels.kind === 'paired' ? labels : PAIRED_RANKING_ATTRIBUTE_MODES[0]
-
-  if (row.board === 'alliance_power') {
-    return (
-      <Link to={guildUrl} className="list-row">
-        <RankIndex index={index} />
-        <GuildIdentity row={row} />
-        <PowerText value={row.totalPower} className="ranking-power" />
-      </Link>
-    )
-  }
-
-  if (row.board === 'alliance_avg_bonus') {
-    return (
-      <Link to={guildUrl} className="list-row">
-        <RankIndex index={index} />
-        <GuildIdentity row={row} />
-        <div className="ranking-metrics">
-          <strong>{formatAttrPercent(rankingPrimaryValue(row, sort))}</strong>
-           <span className="metric-buff">平均{pairedLabels.first} {formatAttrPercent(row.attributeFirst ?? row.avgDamageBuff)}</span>
-           <span className="metric-reduction">平均{pairedLabels.second} {formatAttrPercent(row.attributeSecond ?? row.avgDamageReduction)}</span>
-        </div>
-      </Link>
-    )
-  }
-
-  if (row.board === 'alliance_avg_level') {
-    return (
-      <Link to={guildUrl} className="list-row">
-        <RankIndex index={index} />
-        <GuildIdentity row={row} />
-        <div className="ranking-level">
-          <strong>Lv.{row.avgLevel.toFixed(1)}</strong>
-          <span>最高 Lv.{Math.round(row.maxLevel)}</span>
-        </div>
-      </Link>
-    )
-  }
-
-  return (
-    <div className="list-row ranking-member-row">
-      <RankIndex index={index} />
-      <div className="grow">
-        <div className="title">{row.playerName}</div>
-        <div className="sub">
-          <Link to={guildUrl}>{row.allianceName}</Link>
-          {row.allianceTag && (
-            <span
-              className="distribution-alliance-tag ranking-member-alliance-tag"
-              style={{ '--tag-color': row.allianceTag.color } as CSSProperties}
-            >
-              {row.allianceTag.name}
-            </span>
-          )}
-          <span> · {row.regionName}</span>
-          {row.roleLevel > 0 && <span> · Lv.{row.roleLevel}</span>}
-        </div>
-      </div>
-       {row.board === 'leader_power' ? (
-         <PowerText value={row.power} className="ranking-power" />
-       ) : labels.kind === 'scalar' ? (
-         <div className="ranking-level">
-           <strong>{formatNumber(row.attributeValue)}{labels.unit}</strong>
-           <span>{labels.label}</span>
-         </div>
-       ) : (
-        <div className="ranking-metrics">
-           <span className="metric-buff">{pairedLabels.first} {formatAttrPercent(row.attributeFirst ?? row.damageBuff)}</span>
-           <span className="metric-reduction">{pairedLabels.second} {formatAttrPercent(row.attributeSecond ?? row.damageReduction)}</span>
-          <strong>{formatAttrPercent(rankingPrimaryValue(row, sort))}</strong>
-        </div>
-      )}
-    </div>
   )
 }

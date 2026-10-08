@@ -91,6 +91,10 @@ describe('local data normalizers', () => {
               弱疗: '3953',
               强灵: '3724',
               弱灵: '2248',
+              格挡: '0',
+              抗格挡: '1.25',
+              破甲: '9007199254740993',
+              抗破甲: '',
             },
           },
         ],
@@ -111,6 +115,10 @@ describe('local data normalizers', () => {
       weak_heal: 3953,
       strong_spirit: 3724,
       weak_spirit: 2248,
+      parry: '0',
+      reduce_parry: '1.25',
+      breaking_armor: '9007199254740993',
+      reduce_breaking_armor: null,
     })
   })
 
@@ -603,6 +611,10 @@ describe('local data normalizers', () => {
                   弱疗: '10548',
                   强灵: '14817',
                   弱灵: '17325',
+                  格挡: '0',
+                  抗格挡: '1.25',
+                  破甲: '9007199254740993',
+                  抗破甲: null,
                 },
               },
             ],
@@ -623,6 +635,10 @@ describe('local data normalizers', () => {
       weakHeal: 10548,
       strongSpirit: 14817,
       weakSpirit: 17325,
+      parry: '0',
+      reduceParry: '1.25',
+      breakingArmor: '9007199254740993',
+      reduceBreakingArmor: null,
     })
   })
 
