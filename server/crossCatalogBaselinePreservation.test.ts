@@ -125,17 +125,24 @@ describe('existing cross baseline preservation', () => {
     }
     const input = { sourceRegions, members, previousState, observedAt: at }
     const catalog = inferCurrentRegionCatalog({ ...input, mountainReference })
-    // The legacy 16+16 source fold is not a physical identity invariant:
-    // source 1022's home is in the earlier observed group. Swallowing that
-    // observed range into the 1022/1023 fold would attach homes 3114001 and
-    // 3114043 to one impossible 32-tier card. Preserve the guild/source
-    // aliases, not that contradictory historical display fold.
+    // Source aliases are not physical slots. With the continuous family-31
+    // origin, home 3114018 belongs to 3114017..3114048, not to the preceding
+    // 3113985..3114016 range. The old first-seven-digit-mountain origin moved
+    // this identity across the boundary; do not preserve that misplaced alias.
     expect(catalog.regions).toHaveLength(2)
     expect(currentRegionForGuild(catalog, 1022, '31140181234'))
-      .toBe(currentRegionForGuild(catalog, 1021, '31140011234'))
+      .toBe(currentRegionForGuild(catalog, 1023, '31140431234'))
+    expect(currentRegionForGuild(catalog, 1021, '31140011234')).not.toBe(
+      currentRegionForGuild(catalog, 1022, '31140181234'),
+    )
     expect(currentRegionForGuild(catalog, 1023, '31140431234')).toMatchObject({
-      bid: 3114025, eid: 3114056, size: 32, sourceRegionIds: [1023],
+      bid: 3114017, eid: 3114048, size: 32, sourceRegionIds: [1022, 1023],
     })
+    for (const [sourceId, home] of [[1021, 3114001], [1022, 3114018], [1023, 3114043]]) {
+      const owner = currentRegionForGuild(catalog, sourceId, `${home}1234`)!
+      expect(owner.bid!).toBeLessThanOrEqual(home)
+      expect(owner.eid!).toBeGreaterThanOrEqual(home)
+    }
     expect(catalog.regions.every((region) => region.size === 32)).toBe(true)
     expect(catalog.regions.filter((region) => region.sourceRegionIds.includes(1022))).toHaveLength(1)
     expect(currentRegionForGuild(catalog, 1022, '31140181234')?.size).toBe(32)

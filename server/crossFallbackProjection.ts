@@ -6,6 +6,7 @@ import {
   unionHomeServerId,
   type RegionMemberEvidenceRow,
 } from './regionMergeInference.ts'
+import { normaliseObservedMountainRanges, observedMergeGridBase, observedRangeIsCovered } from './observedCrossCatalog.ts'
 
 export interface CrossFallbackTarget {
   sourceRegionId: number
@@ -31,17 +32,6 @@ function integer(value: unknown): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null
 }
 
-function mountainRanges(reference: Pick<ReferenceUnionIndex, 'mountains'>): MountainServerRange[] {
-  return (reference.mountains || []).flatMap((mountain) => {
-    const sid = integer(mountain.sid)
-    const bid = integer(mountain.bid)
-    const eid = integer(mountain.eid)
-    const name = mountain.name?.trim() || ''
-    if (sid == null || sid <= 0 || bid == null || eid == null || eid < bid || !name) return []
-    return [{ sid, bid, eid, name }]
-  }).sort((left, right) => left.bid - right.bid)
-}
-
 function serverLabel(serverId: number, mountain: MountainServerRange): string {
   const zone = serverId - mountain.bid + 1
   const name = mountain.name.endsWith('山') ? mountain.name : `${mountain.name}山`
@@ -51,7 +41,7 @@ function serverLabel(serverId: number, mountain: MountainServerRange): string {
 export function buildCrossFallbackPlacements(
   input: CrossFallbackPlacementInput,
 ): Map<string, OwnedCrossAlliancePlacement> {
-  const mountains = mountainRanges(input.mountainReference)
+  const mountains = normaliseObservedMountainRanges(input.mountainReference)
   const membersByKey = new Map<string, number[]>()
   for (const member of input.members) {
     const key = `${member.regionId}:${member.unionId}`
@@ -70,7 +60,7 @@ export function buildCrossFallbackPlacements(
     const homeMountain = sameWidthMountains.find((mountain) => (
       homeServerId >= mountain.bid && homeServerId <= mountain.eid
     ))
-    const baseServerId = sameWidthMountains.at(0)?.bid
+    const baseServerId = homeMountain ? observedMergeGridBase(homeMountain, mountains) : null
     if (!homeMountain || baseServerId == null || homeServerId < baseServerId) continue
 
     const memberServerIds = membersByKey.get(key) || []
@@ -89,8 +79,10 @@ export function buildCrossFallbackPlacements(
       bid = baseServerId + Math.floor((homeServerId - baseServerId) / size) * size
     }
     const eid = bid + size - 1
-    const firstMountain = sameWidthMountains.find((mountain) => bid >= mountain.bid && bid <= mountain.eid)
-    const lastMountain = sameWidthMountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
+    const sequenceMountains = sameWidthMountains.filter((mountain) => mountain.sequenceKey === homeMountain.sequenceKey)
+    if (!observedRangeIsCovered(homeMountain.sequenceKey, bid, eid, sequenceMountains)) continue
+    const firstMountain = sequenceMountains.find((mountain) => bid >= mountain.bid && bid <= mountain.eid)
+    const lastMountain = sequenceMountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
     if (!firstMountain || !lastMountain) continue
 
     const firstLabel = serverLabel(bid, firstMountain)

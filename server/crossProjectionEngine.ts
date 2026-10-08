@@ -21,6 +21,8 @@ import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
 import { annotateNumberedExportTopology } from './exportNumberedTopology.ts'
 import { annotateExportServerSequence } from './exportServerSequence.ts'
 import { completeCurrentRegionBoundaries } from './completeCurrentRegionBoundaries.ts'
+import { applyCurrentRegionTierFloor } from './currentRegionTierFloor.ts'
+import { normaliseObservedMountainRanges } from './observedCrossCatalog.ts'
 import { readCrossProjectionVersion, type CrossProjectionPaths, type CrossProjectionVersion } from './crossProjectionVersion.ts'
 
 export interface CrossProjectionDisplaySnapshot {
@@ -51,6 +53,37 @@ export interface CrossProjectionBuild {
   version: CrossProjectionVersion
   snapshot: CrossProjectionSnapshot
   stateUpdate: RegionMergeState | null
+}
+
+/** Reindex every consumer against the same physically reconciled current catalog. */
+export function applyCurrentCatalogTierFloor(
+  catalog: CurrentRegionCatalog,
+  mountainReference: Pick<ReferenceUnionIndex, 'mountains'>,
+): CurrentRegionCatalog {
+  const regions = applyCurrentRegionTierFloor(catalog.regions, normaliseObservedMountainRanges(mountainReference))
+  const sourceOwners = new Map<number, Set<CurrentRegionCatalog['regions'][number]>>()
+  const unionOwners = new Map<string, Set<CurrentRegionCatalog['regions'][number]>>()
+  const tierCounts = { 1: 0, 4: 0, 8: 0, 16: 0, 32: 0 }
+  for (const region of regions) {
+    tierCounts[region.size] += 1
+    for (const id of region.sourceRegionIds) {
+      const owners = sourceOwners.get(id) ?? new Set()
+      owners.add(region)
+      sourceOwners.set(id, owners)
+    }
+    for (const id of region.unionIds ?? []) {
+      const owners = unionOwners.get(id) ?? new Set()
+      owners.add(region)
+      unionOwners.set(id, owners)
+    }
+  }
+  return {
+    ...catalog,
+    regions,
+    currentBySourceId: new Map([...sourceOwners].flatMap(([id, owners]) => owners.size === 1 ? [[id, [...owners][0]]] : [])),
+    currentByUnionId: new Map([...unionOwners].flatMap(([id, owners]) => owners.size === 1 ? [[id, [...owners][0]]] : [])),
+    diagnostics: { ...catalog.diagnostics, currentRegionCount: regions.length, tierCounts },
+  }
 }
 
 async function readJson<T>(file: string, fallback: T): Promise<T> {
@@ -97,9 +130,9 @@ export async function buildCrossProjection(paths: CrossProjectionPaths): Promise
   ), members)
   const snapshots = buildFullUnionSnapshots(reference, results, maintained)
   const catalog = annotateExportServerSequence(
-    annotateNumberedExportTopology(completeCurrentRegionBoundaries(plan.catalog, {
+    annotateNumberedExportTopology(applyCurrentCatalogTierFloor(completeCurrentRegionBoundaries(plan.catalog, {
       reference, mountainReference, sourceRegions, members,
-    }), reference, sourceRegions), mountainReference,
+    }), mountainReference), reference, sourceRegions), mountainReference,
   )
   const rows = buildOwnedCrossRegions(catalog.regions, snapshots.map((snapshot) => ({
     regionId: snapshot.regionId ?? 0, region: snapshot.region, output: snapshot.output,

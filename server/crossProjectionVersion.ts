@@ -54,6 +54,7 @@ async function algorithmVersion(): Promise<string> {
   const files = existsSync(bundled) ? [bundled] : [
     './crossProjectionWorker.ts', './crossProjectionEngine.ts', './crossProjectionVersion.ts',
     './regionMergeCatalog.ts', './regionMergeInference.ts', './regionMergeProjection.ts',
+    './currentRegionTierFloor.ts',
     './observedCrossCatalog.ts', './crossFallbackProjection.ts', './localRankings.ts',
     './exportNumberedTopology.ts', './exportServerSequence.ts', './completeCurrentRegionBoundaries.ts',
     '../src/localData/fullUnionPool.ts', '../src/localData/ownedCrossRegions.ts',

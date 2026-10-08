@@ -10,7 +10,11 @@ import type { RegionMemberEvidenceRow } from './regionMergeInference.ts'
 export interface ObservedCrossCatalogInput {
   members: readonly RegionMemberEvidenceRow[]
   mountainReference: Pick<ReferenceUnionIndex, 'mountains'>
-  /** Reuse the caller's validated mountain normalization for one inference run. */
+  /**
+   * Reuse one immutable, validated mountain normalization for this inference
+   * run. Do not mutate this array or its rows in place; pass a new array after
+   * any topology change so array-identity caches are revalidated.
+   */
   preparedMountains?: readonly ObservedMountainRange[]
   previous?: Record<string, RegionMergeObservedRegion>
   observedAt: string
@@ -22,11 +26,11 @@ export interface ObservedCrossCatalogResult {
 }
 
 export interface ObservedMountainRange {
-  sid: number
-  name: string
-  bid: number
-  eid: number
-  sequenceKey: string
+  readonly sid: number
+  readonly name: string
+  readonly bid: number
+  readonly eid: number
+  readonly sequenceKey: string
 }
 
 const MERGE_TIERS: readonly MergeTier[] = [1, 4, 8, 16, 32]
@@ -84,7 +88,7 @@ export function observedEvidenceKey(sourceRegionId: number, unionId: string): st
 
 export function normaliseObservedMountainRanges(
   reference: Pick<ReferenceUnionIndex, 'mountains'>,
-): ObservedMountainRange[] {
+): readonly ObservedMountainRange[] {
   const ranges = (reference.mountains || []).flatMap((mountain) => {
     const sid = integer(mountain.sid)
     const bid = integer(mountain.bid)
@@ -100,9 +104,10 @@ export function normaliseObservedMountainRanges(
       || String(bid).length !== String(eid).length
       || !name
     ) return []
-    return [{ sid, bid, eid, name, sequenceKey: '' }]
+    return [{ sid, bid, eid, name }]
   }).sort((left, right) => left.bid - right.bid || left.eid - right.eid || left.sid - right.sid)
   let runStart = 0
+  const prepared: ObservedMountainRange[] = []
   for (let index = 0; index < ranges.length; index += 1) {
     const previous = ranges[index - 1]
     const current = ranges[index]
@@ -116,9 +121,190 @@ export function normaliseObservedMountainRanges(
         || current.bid - previous.eid - 1 > 32
       )
     ) runStart = index
-    current.sequenceKey = `servers:${String(current.bid).length}:${ranges[runStart].bid}`
+    prepared.push(Object.freeze({
+      ...current,
+      sequenceKey: `servers:${String(current.bid).length}:${ranges[runStart].bid}`,
+    }))
   }
-  return ranges
+  // The array identity is used by the merge-grid preparation cache below.
+  // Freeze both levels so callers cannot mutate a cached topology in place;
+  // callers needing a changed topology must normalise a new array.
+  return Object.freeze(prepared)
+}
+
+interface ParsedObservedServerSlot {
+  family: string
+  ordinal: number
+  width: number
+}
+
+function observedServerSlot(value: number): ParsedObservedServerSlot | null {
+  const raw = String(value)
+  if (!/^\d{6,7}$/.test(raw)) return null
+  const family = raw.slice(0, 2)
+  const ordinal = Number(raw.slice(2))
+  if (!/^[1-9]\d$/.test(family) || !Number.isSafeInteger(ordinal) || ordinal <= 0) return null
+  return { family, ordinal, width: raw.length }
+}
+
+/**
+ * Resolve the merge-grid origin for one observed mountain sequence.
+ *
+ * `sequenceKey` is a topology/persistence partition; it is not necessarily a
+ * merge-grid origin. In particular, a six-to-seven digit ID-width transition
+ * starts a new `servers:<width>:<first bid>` key even though the server's
+ * two-digit family ordinal is continuous. Use family ordinal 1 only when the
+ * reference contains one sid=1 and a gap-free, non-overlapping chain of
+ * same-family mountain intervals from that origin through `homeMountain`.
+ * Otherwise preserve the legacy first-mountain anchor for compatibility.
+ *
+ * The returned value is only an alignment base. It does not prove a card's
+ * exact boundaries; callers still must verify that every server slot in the
+ * candidate range is covered and keep member-span evidence separate.
+ */
+export function observedMergeGridBase(
+  homeMountain: ObservedMountainRange,
+  mountains: readonly ObservedMountainRange[],
+): number | null {
+  let prepared = preparedMergeGrids.get(mountains)
+  if (!prepared) {
+    prepared = prepareObservedMergeGrids(mountains)
+    preparedMergeGrids.set(mountains, prepared)
+  }
+  const fallback = prepared.fallbackBySequenceKey.get(homeMountain.sequenceKey)
+  if (fallback == null) return null
+  return prepared.gridBaseByHomeKey.get(observedMountainKey(homeMountain)) ?? fallback
+}
+
+interface PreparedObservedMergeGrids {
+  fallbackBySequenceKey: Map<string, number>
+  gridBaseByHomeKey: Map<string, number>
+}
+
+function observedMountainKey(mountain: ObservedMountainRange): string {
+  return JSON.stringify([mountain.sid, mountain.bid, mountain.eid, mountain.sequenceKey])
+}
+
+// This cache is valid only for immutable mountain arrays and immutable rows.
+// normaliseObservedMountainRanges returns a deeply frozen array for normal
+// callers; code supplying its own prepared array must keep it immutable and
+// pass a new array when the topology changes. WeakMap identity means that a
+// new array is always independently validated, even for an identical home.
+const preparedMergeGrids = new WeakMap<readonly ObservedMountainRange[], PreparedObservedMergeGrids>()
+
+function prepareObservedMergeGrids(
+  mountains: readonly ObservedMountainRange[],
+): PreparedObservedMergeGrids {
+  const bySequence = new Map<string, ObservedMountainRange[]>()
+  const bySid = new Map<number, ObservedMountainRange[]>()
+  const originRows: ObservedMountainRange[] = []
+  for (const mountain of mountains) {
+    const sequence = bySequence.get(mountain.sequenceKey) || []
+    sequence.push(mountain)
+    bySequence.set(mountain.sequenceKey, sequence)
+    if (Number.isSafeInteger(mountain.sid) && mountain.sid >= 1) {
+      const sidRows = bySid.get(mountain.sid) || []
+      sidRows.push(mountain)
+      bySid.set(mountain.sid, sidRows)
+    }
+    if (mountain.sid === 1) originRows.push(mountain)
+  }
+
+  const fallbackBySequenceKey = new Map<string, number>()
+  for (const [sequenceKey, sequence] of bySequence) {
+    sequence.sort((left, right) => left.bid - right.bid || left.eid - right.eid || left.sid - right.sid)
+    const first = sequence[0]
+    if (first) fallbackBySequenceKey.set(sequenceKey, first.bid)
+  }
+
+  const gridBaseByHomeKey = new Map<string, number>()
+  if (originRows.length === 1) {
+    const originMountain = originRows[0]
+    const origin = observedServerSlot(originMountain.bid)
+    const originEnd = observedServerSlot(originMountain.eid)
+    if (
+      origin
+      && originEnd
+      && origin.ordinal === 1
+      && origin.family === originEnd.family
+      && originEnd.ordinal >= origin.ordinal
+    ) {
+      // By sid, not raw numeric ID: six-to-seven digit formatting can change
+      // while the family ordinal remains physically continuous.
+      let chainValid = true
+      let previousEnd: number | null = null
+      let expectedSid = 1
+      const sortedSids = [...bySid.keys()].sort((left, right) => left - right)
+      for (const sid of sortedSids) {
+        const sidRows = bySid.get(sid) || []
+        if (sid !== expectedSid) chainValid = false
+        expectedSid = sid + 1
+        if (sidRows.length !== 1) {
+          chainValid = false
+          continue
+        }
+        const mountain = sidRows[0]
+        const start = observedServerSlot(mountain.bid)
+        const end = observedServerSlot(mountain.eid)
+        const valid = chainValid
+          && start != null
+          && end != null
+          && start.family === origin.family
+          && end.family === origin.family
+          && end.ordinal >= start.ordinal
+          && (sid !== 1 || start.ordinal === 1)
+          && (previousEnd == null || start.ordinal === previousEnd + 1)
+        if (!valid) {
+          chainValid = false
+          continue
+        }
+        previousEnd = end.ordinal
+        // A candidate home is eligible only if that exact mountain row is in
+        // this array and every sid from its origin through itself was valid.
+        const encodedOrigin = Number(`${start.family}${String(origin.ordinal).padStart(start.width - 2, '0')}`)
+        if (Number.isSafeInteger(encodedOrigin)) {
+          gridBaseByHomeKey.set(observedMountainKey(mountain), encodedOrigin)
+        }
+      }
+    }
+  }
+
+  return { fallbackBySequenceKey, gridBaseByHomeKey }
+}
+
+/** True only when a single observed topology sequence covers every slot. */
+export function observedRangeIsCovered(
+  sequenceKey: string,
+  bid: number,
+  eid: number,
+  mountains: readonly ObservedMountainRange[],
+): boolean {
+  if (
+    !Number.isSafeInteger(bid)
+    || !Number.isSafeInteger(eid)
+    || eid < bid
+    || String(bid).length !== String(eid).length
+  ) return false
+  const intersecting = mountains
+    .filter((mountain) => (
+      mountain.sequenceKey === sequenceKey
+      && mountain.bid <= eid
+      && mountain.eid >= bid
+    ))
+    .sort((left, right) => left.bid - right.bid || left.eid - right.eid || left.sid - right.sid)
+  if (!intersecting.length) return false
+
+  let next = bid
+  let previousEnd: number | null = null
+  for (const mountain of intersecting) {
+    if (previousEnd != null && mountain.bid <= previousEnd) return false
+    if (mountain.bid > next) return false
+    next = Math.max(next, mountain.eid + 1)
+    previousEnd = mountain.eid
+  }
+  // Validate every intersecting row before accepting coverage: a later
+  // duplicate interval must not be hidden by the first row covering the end.
+  return next > eid
 }
 
 function serverLabel(serverId: number, mountain: ObservedMountainRange): string {
@@ -367,7 +553,7 @@ function candidateForGuild(
   ))
   if (!homeMountain) return null
   const sequenceMountains = mountains.filter((mountain) => mountain.sequenceKey === homeMountain.sequenceKey)
-  const baseServerId = sequenceMountains[0]?.bid
+  const baseServerId = observedMergeGridBase(homeMountain, mountains)
   if (baseServerId == null) return null
   const serverIds = [...new Set([
     homeServerId,
@@ -377,15 +563,23 @@ function candidateForGuild(
   ])].sort((left, right) => left - right)
   if (!serverIds.length) return null
   const window = bestServerWindowCount(homeServerId, serverIds)
-  let size = mergeTierForObservedCount(window.count)
-  let bid = baseServerId + Math.floor((homeServerId - baseServerId) / size) * size
-  while (size > 1) {
-    const alignedCount = serverIds.filter((serverId) => serverId >= bid && serverId < bid + size).length
-    const alignedSize = mergeTierForObservedCount(alignedCount)
-    if (alignedSize >= size) break
-    size = alignedSize
-    bid = baseServerId + Math.floor((homeServerId - baseServerId) / size) * size
+  const maximumSize = mergeTierForObservedCount(window.count)
+  let size: MergeTier | null = null
+  let bid = homeServerId
+  for (const candidateSize of [...MERGE_TIERS].reverse().filter((tier) => tier <= maximumSize)) {
+    const candidateBid = baseServerId
+      + Math.floor((homeServerId - baseServerId) / candidateSize) * candidateSize
+    const candidateEid = candidateBid + candidateSize - 1
+    if (!observedRangeIsCovered(homeMountain.sequenceKey, candidateBid, candidateEid, sequenceMountains)) continue
+    const alignedCount = serverIds.filter((serverId) => (
+      serverId >= candidateBid && serverId <= candidateEid
+    )).length
+    if (mergeTierForObservedCount(alignedCount) < candidateSize) continue
+    size = candidateSize
+    bid = candidateBid
+    break
   }
+  if (size == null) return null
   const eid = bid + size - 1
   const lastMountain = sequenceMountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
   if (!lastMountain) return null

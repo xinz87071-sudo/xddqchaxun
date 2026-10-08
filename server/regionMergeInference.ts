@@ -17,6 +17,8 @@ import {
   canonicalObservedRegionKey,
   definitionFromObservedRegion,
   normaliseObservedMountainRanges,
+  observedMergeGridBase,
+  observedRangeIsCovered,
   observedRangeMetadata,
   type ObservedCrossCatalogResult,
 } from './observedCrossCatalog.ts'
@@ -1337,10 +1339,11 @@ function orphanPersistedTrustedDefinition(
   ))
   if (!homeMountain) return null
   const sequenceMountains = mountains.filter((mountain) => mountain.sequenceKey === homeMountain.sequenceKey)
-  const base = sequenceMountains[0]?.bid
+  const base = observedMergeGridBase(homeMountain, mountains)
   if (base == null) return null
   const bid = base + Math.floor((evidence.homeServerId - base) / evidence.minimumSize) * evidence.minimumSize
   const eid = bid + evidence.minimumSize - 1
+  if (!observedRangeIsCovered(homeMountain.sequenceKey, bid, eid, sequenceMountains)) return null
   const last = sequenceMountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
   if (!last) return null
   const metadata = observedRangeMetadata(mountainReference, bid, eid, mountains)
