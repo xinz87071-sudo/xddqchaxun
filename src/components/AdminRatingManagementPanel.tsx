@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useReducer, useState, type CSSProperties } from 'react'
 import { ArrowUpRight, RefreshCw, Search } from 'lucide-react'
 import { fetchAdminRatingManagement } from '../localData/client'
 import type {
@@ -6,7 +6,16 @@ import type {
   RatingManagementUnion,
 } from '../localData/ratingManagement'
 import { formatDate, formatNumber } from '../utils/format'
-import { buildAdminRatingManagementView, memberRatingRatio, stateExplanation, stateLabel, type AdminRatingManagementRegionView } from './AdminRatingManagementPanel.model'
+import {
+  buildAdminRatingManagementView,
+  initialAdminRatingDistributionState,
+  isDistributionRegionHidden,
+  memberRatingRatio,
+  reduceAdminRatingDistributionState,
+  stateExplanation,
+  stateLabel,
+  type AdminRatingManagementRegionView,
+} from './AdminRatingManagementPanel.model'
 import './AdminRatingManagementPanel.css'
 
 export interface AdminRatingManagementPanelProps {
@@ -18,6 +27,8 @@ export interface AdminRatingManagementViewProps extends AdminRatingManagementPan
   data: AdminRatingManagement
   showAll?: boolean
   selectedRegionKey?: string | null
+  hideComplete?: boolean
+  hidePartial?: boolean
   expandedRegionKeys?: ReadonlySet<string>
   searchValue?: string
   visibleLimit?: number
@@ -26,6 +37,8 @@ export interface AdminRatingManagementViewProps extends AdminRatingManagementPan
   onRefresh?: () => void
   onToggleAll?: () => void
   onSelectRegion?: (regionKey: string) => void
+  onHideCompleteChange?: (hidden: boolean) => void
+  onHidePartialChange?: (hidden: boolean) => void
   onToggleExpanded?: (regionKey: string) => void
   onSearchChange?: (query: string) => void
   onShowMore?: () => void
@@ -36,6 +49,8 @@ export function AdminRatingManagementView({
   data,
   showAll = false,
   selectedRegionKey = null,
+  hideComplete = false,
+  hidePartial = false,
   expandedRegionKeys = new Set<string>(),
   searchValue = '',
   visibleLimit = 30,
@@ -44,23 +59,31 @@ export function AdminRatingManagementView({
   onRefresh,
   onToggleAll,
   onSelectRegion,
+  onHideCompleteChange,
+  onHidePartialChange,
   onToggleExpanded,
   onSearchChange,
   onShowMore,
   onOpenAccounts,
   onOpenCollection,
 }: AdminRatingManagementViewProps) {
+  const allRegions = data.dataAvailable ? data.regions : []
+  const selectedRegionIsHidden = selectedRegionKey
+    ? allRegions.some((region) => region.key === selectedRegionKey && isDistributionRegionHidden(region.state, { hideComplete, hidePartial }))
+    : false
+  const effectiveSelectedRegionKey = selectedRegionIsHidden ? null : selectedRegionKey
   const view = buildAdminRatingManagementView(data, {
     showAll,
-    selectedRegionKey,
+    selectedRegionKey: effectiveSelectedRegionKey,
     query: searchValue,
     limit: visibleLimit,
+    hideComplete,
+    hidePartial,
   })
-  const allRegions = data.dataAvailable ? data.regions : []
-  const currentRegion = selectedRegionKey
-    ? allRegions.find((region) => region.key === selectedRegionKey)
+  const currentRegion = effectiveSelectedRegionKey
+    ? allRegions.find((region) => region.key === effectiveSelectedRegionKey)
     : null
-  const showingAll = showAll && !selectedRegionKey
+  const showingAll = showAll && !effectiveSelectedRegionKey
 
   return (
     <section className="section arm-panel" aria-labelledby="arm-title">
@@ -126,10 +149,31 @@ export function AdminRatingManagementView({
                 <span><i className="arm-legend-dot is-no-targets" />无目标</span>
               </div>
             </div>
+            <div className="arm-distribution-filters" role="group" aria-label="跨区范围分布筛选">
+              <label className="arm-distribution-filter">
+                <input
+                  type="checkbox"
+                  checked={hideComplete}
+                  onChange={(event) => onHideCompleteChange?.(event.target.checked)}
+                />
+                <span>隐藏已齐</span>
+              </label>
+              <label className="arm-distribution-filter">
+                <input
+                  type="checkbox"
+                  checked={hidePartial}
+                  onChange={(event) => onHidePartialChange?.(event.target.checked)}
+                />
+                <span>隐藏部分缺失</span>
+              </label>
+              <span className="arm-distribution-count" role="status">
+                显示 {formatNumber(view.distributionRegions.length)} / {formatNumber(allRegions.length)} 个跨区
+              </span>
+            </div>
             <div className="arm-distribution" role="group" aria-label="跨区评级覆盖分布">
-              {allRegions.map((region) => {
+              {view.distributionRegions.length ? view.distributionRegions.map((region) => {
                 const ratio = memberRatingRatio(region)
-                const selected = selectedRegionKey === region.key
+                const selected = effectiveSelectedRegionKey === region.key
                 const fillStyle = ratio == null ? undefined : ({ '--arm-fill': `${Math.round(ratio * 100)}%` } as CSSProperties)
                 return (
                   <button
@@ -148,7 +192,9 @@ export function AdminRatingManagementView({
                     <span className="arm-region-tile__status">{stateLabel(region.state)}</span>
                   </button>
                 )
-              })}
+              }) : (
+                <p className="arm-distribution-empty" role="status">当前筛选下没有可显示的跨区。</p>
+              )}
             </div>
           </section>
 
@@ -163,8 +209,8 @@ export function AdminRatingManagementView({
                   : `显示 ${formatNumber(view.regions.length)} 个跨区`}</p>
               </div>
               <div className="arm-list-controls">
-                {selectedRegionKey && (
-                  <button className="arm-text-button" type="button" onClick={() => onSelectRegion?.(selectedRegionKey)}>
+                {effectiveSelectedRegionKey && (
+                  <button className="arm-text-button" type="button" onClick={() => onSelectRegion?.(effectiveSelectedRegionKey)}>
                     清除跨区筛选
                   </button>
                 )}
@@ -226,7 +272,8 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
-  const [selectedRegionKey, setSelectedRegionKey] = useState<string | null>(null)
+  const [distributionState, dispatchDistribution] = useReducer(reduceAdminRatingDistributionState, initialAdminRatingDistributionState)
+  const { hideComplete, hidePartial, selectedRegionKey } = distributionState
   const [expandedRegionKeys, setExpandedRegionKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [searchValue, setSearchValue] = useState('')
   const [visibleLimit, setVisibleLimit] = useState(30)
@@ -260,13 +307,21 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
     return () => { active = false }
   }, [])
 
+  useEffect(() => {
+    if (!data || !selectedRegionKey) return
+    const selectedRegion = data.regions.find((region) => region.key === selectedRegionKey)
+    if (selectedRegion && isDistributionRegionHidden(selectedRegion.state, { hideComplete, hidePartial })) {
+      dispatchDistribution({ type: 'clear-selection' })
+    }
+  }, [data, hideComplete, hidePartial, selectedRegionKey])
+
   function selectRegion(regionKey: string) {
-    setSelectedRegionKey((current) => current === regionKey ? null : regionKey)
+    dispatchDistribution({ type: 'select-region', regionKey })
     setVisibleLimit(30)
   }
 
   function toggleAll() {
-    setSelectedRegionKey(null)
+    dispatchDistribution({ type: 'clear-selection' })
     setShowAll((current) => !current)
     setVisibleLimit(30)
   }
@@ -319,6 +374,8 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
       data={data}
       showAll={showAll}
       selectedRegionKey={selectedRegionKey}
+      hideComplete={hideComplete}
+      hidePartial={hidePartial}
       expandedRegionKeys={expandedRegionKeys}
       searchValue={searchValue}
       visibleLimit={visibleLimit}
@@ -327,6 +384,8 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
       onRefresh={() => void load()}
       onToggleAll={toggleAll}
       onSelectRegion={selectRegion}
+      onHideCompleteChange={(hidden) => dispatchDistribution({ type: 'set-hide-complete', hidden, regions: data.regions })}
+      onHidePartialChange={(hidden) => dispatchDistribution({ type: 'set-hide-partial', hidden, regions: data.regions })}
       onToggleExpanded={toggleExpanded}
       onSearchChange={(query) => {
         setSearchValue(query)

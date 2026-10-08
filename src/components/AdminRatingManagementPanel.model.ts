@@ -6,6 +6,8 @@ export interface AdminRatingManagementViewOptions {
   selectedRegionKey?: string | null
   query?: string
   limit?: number
+  hideComplete?: boolean
+  hidePartial?: boolean
 }
 
 export interface AdminRatingManagementRegionView extends RatingManagementRegion {
@@ -26,9 +28,73 @@ export interface AdminRatingManagementViewModel {
   missingRegionCount: number | null
   estimatedAccountCount: number | null
   unassignedRegionCount: number | null
+  distributionRegions: RatingManagementRegion[]
   regions: AdminRatingManagementRegionView[]
   totalFilteredRegionCount: number
   hasMore: boolean
+}
+
+export interface AdminRatingDistributionState {
+  hideComplete: boolean
+  hidePartial: boolean
+  selectedRegionKey: string | null
+}
+
+export type AdminRatingDistributionAction =
+  | { type: 'select-region'; regionKey: string }
+  | { type: 'clear-selection' }
+  | { type: 'set-hide-complete'; hidden: boolean; regions: readonly RatingManagementRegion[] }
+  | { type: 'set-hide-partial'; hidden: boolean; regions: readonly RatingManagementRegion[] }
+
+export const initialAdminRatingDistributionState: AdminRatingDistributionState = {
+  hideComplete: false,
+  hidePartial: false,
+  selectedRegionKey: null,
+}
+
+export function isDistributionRegionHidden(
+  state: RatingCoverageState,
+  options: Pick<AdminRatingManagementViewOptions, 'hideComplete' | 'hidePartial'> = {},
+) {
+  return (state === 'complete' && options.hideComplete === true)
+    || (state === 'partial' && options.hidePartial === true)
+}
+
+/** Filters only the distribution tiles, preserving the original region order. */
+export function filterAdminRatingDistributionRegions(
+  regions: readonly RatingManagementRegion[],
+  options: Pick<AdminRatingManagementViewOptions, 'hideComplete' | 'hidePartial'> = {},
+) {
+  return regions.filter((region) => !isDistributionRegionHidden(region.state, options))
+}
+
+/**
+ * Keeps tile filtering and selection in sync: when a selected tile becomes
+ * hidden it is deselected, while selections in the remaining states persist.
+ */
+export function reduceAdminRatingDistributionState(
+  current: AdminRatingDistributionState,
+  action: AdminRatingDistributionAction,
+): AdminRatingDistributionState {
+  if (action.type === 'select-region') {
+    return {
+      ...current,
+      selectedRegionKey: current.selectedRegionKey === action.regionKey ? null : action.regionKey,
+    }
+  }
+  if (action.type === 'clear-selection') {
+    return { ...current, selectedRegionKey: null }
+  }
+
+  const next = action.type === 'set-hide-complete'
+    ? { ...current, hideComplete: action.hidden }
+    : { ...current, hidePartial: action.hidden }
+  const selectedRegion = current.selectedRegionKey
+    ? action.regions.find((region) => region.key === current.selectedRegionKey)
+    : null
+  return selectedRegion && isDistributionRegionHidden(selectedRegion.state, next)
+    ? { ...next, selectedRegionKey: null }
+    : next
 }
 
 function isNeedsAttention(state: RatingCoverageState) {
@@ -144,6 +210,7 @@ export function buildAdminRatingManagementView(
     missingRegionCount: available ? data.summary.missingRegions : null,
     estimatedAccountCount: available ? data.summary.estimatedAccounts : null,
     unassignedRegionCount: available ? data.summary.unassignedRegions : null,
+    distributionRegions: available ? filterAdminRatingDistributionRegions(data.regions, options) : [],
     regions: available ? matchingRegions.slice(0, limit).map((region) => ({
       ...region,
       statusLabel: stateLabel(region.state),

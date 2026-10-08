@@ -1,4 +1,8 @@
-import { buildAdminRatingManagementView } from './AdminRatingManagementPanel.model'
+import {
+  buildAdminRatingManagementView,
+  initialAdminRatingDistributionState,
+  reduceAdminRatingDistributionState,
+} from './AdminRatingManagementPanel.model'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type {
@@ -102,8 +106,51 @@ describe('AdminRatingManagementPanel view model', () => {
     expect(all.regions.map((region) => region.key)).toEqual([
       'r-complete', 'r-partial', 'r-missing', 'r-unknown', 'r-no-targets',
     ])
+    expect(all.distributionRegions.map((region) => region.key)).toEqual([
+      'r-complete', 'r-partial', 'r-missing', 'r-unknown', 'r-no-targets',
+    ])
     expect(selected.regions.map((region) => region.key)).toEqual(['r-no-targets'])
     expect(selected.missingRegionCount).toBe(1)
+  })
+
+  it('filters only complete and partial distribution tiles independently without changing summaries or order', () => {
+    const data = fixture()
+    const hideComplete = buildAdminRatingManagementView(data, { hideComplete: true })
+    const hidePartial = buildAdminRatingManagementView(data, { hidePartial: true })
+    const hideBoth = buildAdminRatingManagementView(data, { hideComplete: true, hidePartial: true })
+
+    expect(hideComplete.distributionRegions.map((region) => region.state)).toEqual(['partial', 'missing', 'unknown', 'no_targets'])
+    expect(hidePartial.distributionRegions.map((region) => region.state)).toEqual(['complete', 'missing', 'unknown', 'no_targets'])
+    expect(hideBoth.distributionRegions.map((region) => region.state)).toEqual(['missing', 'unknown', 'no_targets'])
+    expect(hideBoth.distributionRegions.map((region) => region.key)).toEqual(['r-missing', 'r-unknown', 'r-no-targets'])
+    expect(hideBoth.regions.map((region) => region.key)).toEqual(['r-partial', 'r-missing', 'r-unknown'])
+    expect(hideBoth.missingMemberCount).toBe(data.summary.missingMembers)
+    expect(hideBoth.missingRegionCount).toBe(data.summary.missingRegions)
+  })
+
+  it('deselects a tile as it becomes hidden and preserves a selection that remains visible', () => {
+    const regions = fixture().regions
+    const selectedComplete = { ...initialAdminRatingDistributionState, selectedRegionKey: 'r-complete' }
+    const completeHidden = reduceAdminRatingDistributionState(selectedComplete, {
+      type: 'set-hide-complete',
+      hidden: true,
+      regions,
+    })
+    const selectedPartial = { ...initialAdminRatingDistributionState, selectedRegionKey: 'r-partial' }
+    const completeHiddenWithPartialSelection = reduceAdminRatingDistributionState(selectedPartial, {
+      type: 'set-hide-complete',
+      hidden: true,
+      regions,
+    })
+    const partialHidden = reduceAdminRatingDistributionState(completeHiddenWithPartialSelection, {
+      type: 'set-hide-partial',
+      hidden: true,
+      regions,
+    })
+
+    expect(completeHidden).toEqual({ hideComplete: true, hidePartial: false, selectedRegionKey: null })
+    expect(completeHiddenWithPartialSelection).toEqual({ hideComplete: true, hidePartial: false, selectedRegionKey: 'r-partial' })
+    expect(partialHidden).toEqual({ hideComplete: true, hidePartial: true, selectedRegionKey: null })
   })
 
   it('searches region names and Sid ranges locally and limits large lists to 30 rows', () => {
@@ -172,10 +219,12 @@ describe('AdminRatingManagementPanel view model', () => {
     expect(view.missingRegionCount).toBeNull()
     expect(view.estimatedAccountCount).toBeNull()
     expect(view.unassignedRegionCount).toBeNull()
+    expect(view.distributionRegions).toEqual([])
     expect(view.regions).toEqual([])
     expect(html).toContain('当月评级数据暂不可用')
     expect(html).toContain('—')
     expect(html).not.toContain('跨区范围分布')
+    expect(html).not.toContain('arm-distribution-filter')
     expect(html).not.toContain('internal database diagnostic')
     expect(html).not.toContain('私有')
   })
@@ -221,6 +270,55 @@ describe('AdminRatingManagementView', () => {
     expect(html).toContain('无目标')
     expect(html).toContain('暂无目标跨区')
     expect(html).toContain('当前范围暂无目标妖盟')
+  })
+
+  it('starts with independent accessible unchecked filters and displays all distribution tiles', () => {
+    const html = renderToStaticMarkup(<AdminRatingManagementView data={fixture()} />)
+
+    expect(html).toContain('<label class="arm-distribution-filter"><input type="checkbox"/><span>隐藏已齐</span></label>')
+    expect(html).toContain('<label class="arm-distribution-filter"><input type="checkbox"/><span>隐藏部分缺失</span></label>')
+    expect(html).toContain('显示 5 / 5 个跨区')
+    expect(html.match(/class="arm-region-tile /g)).toHaveLength(5)
+    expect(html).toContain('青云跨区 · 已齐')
+    expect(html).toContain('蓬莱跨区 · 部分缺失')
+  })
+
+  it('shows accurate tile count, filters only the requested statuses, and leaves hidden selections inactive', () => {
+    const html = renderToStaticMarkup(
+      <AdminRatingManagementView
+        data={fixture()}
+        selectedRegionKey="r-complete"
+        hideComplete
+        hidePartial
+      />,
+    )
+
+    expect(html).toContain('<label class="arm-distribution-filter"><input type="checkbox" checked=""/><span>隐藏已齐</span></label>')
+    expect(html).toContain('<label class="arm-distribution-filter"><input type="checkbox" checked=""/><span>隐藏部分缺失</span></label>')
+    expect(html).toContain('显示 3 / 5 个跨区')
+    expect(html).toContain('昆仑跨区，无评级，本月暂无有效评级')
+    expect(html).toContain('待核查跨区，待核查，当月覆盖尚待核查')
+    expect(html).toContain('暂无目标跨区，无目标，当前范围暂无目标妖盟')
+    expect(html).not.toContain('青云跨区，已齐，本月评级已齐')
+    expect(html).not.toContain('蓬莱跨区，部分缺失，本月仍有成员缺失评级')
+    expect(html).not.toContain('arm-region-tile is-complete is-selected')
+    expect(html).not.toContain('<h4>青云跨区</h4>')
+  })
+
+  it('shows a concise empty state when filters hide every distribution tile', () => {
+    const data = fixture({ regions: [
+      makeRegion({ key: 'only-complete', name: '已齐跨区', state: 'complete' }),
+      makeRegion({ key: 'only-partial', name: '部分缺失跨区', state: 'partial' }),
+    ] })
+    const html = renderToStaticMarkup(
+      <AdminRatingManagementView data={data} hideComplete hidePartial />,
+    )
+
+    expect(html).toContain('显示 0 / 2 个跨区')
+    expect(html).toContain('arm-distribution-empty')
+    expect(html).toContain('当前筛选下没有可显示的跨区。')
+    expect(html).not.toContain('arm-region-tile is-complete')
+    expect(html).not.toContain('arm-region-tile is-partial')
   })
 
   it('expands only missing or unknown guild names without exposing their identifiers', () => {

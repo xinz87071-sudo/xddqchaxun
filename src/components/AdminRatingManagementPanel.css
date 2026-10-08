@@ -203,6 +203,56 @@
 .arm-legend-dot.is-unknown { background: var(--arm-gray); }
 .arm-legend-dot.is-no-targets { background: var(--arm-gray); }
 
+.arm-distribution-filters {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
+  margin: -0.15rem 0 0.65rem;
+}
+
+.arm-distribution-filter {
+  align-items: center;
+  color: var(--arm-ink);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 0.75rem;
+  gap: 0.35rem;
+  min-height: 1.5rem;
+  white-space: nowrap;
+}
+
+.arm-distribution-filter input[type='checkbox'] {
+  accent-color: var(--primary, #246b63);
+  cursor: pointer;
+  flex: 0 0 auto;
+  height: 0.9rem;
+  margin: 0;
+  min-height: 0;
+  padding: 0;
+  width: 0.9rem;
+}
+
+.arm-distribution-filter input:focus-visible {
+  outline: 2px solid var(--primary-hover, #19574f);
+  outline-offset: 2px;
+}
+
+.arm-distribution-count {
+  color: var(--arm-muted);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+.arm-distribution-empty {
+  color: var(--arm-muted);
+  font-size: 0.8rem;
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0.8rem 0;
+}
+
 .arm-distribution {
   display: grid;
   gap: 0.5rem;
