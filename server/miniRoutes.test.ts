@@ -133,6 +133,23 @@ describe('mini route handler', () => {
     expect(deps.siteAuth.unbindMiniIdentityForToken).toHaveBeenCalledWith('mini-token')
   })
 
+  it('rate limits binding-code claims before authenticating or mutating the domain', async () => {
+    const base = dependencies()
+    const enforceRateLimit = vi.fn(() => false)
+    const deps = dependencies({
+      ...base,
+      enforceRateLimit,
+    })
+    const handle = createMiniRouteHandler(deps)
+    const claim = request('/api/mini/binding/claim', 'POST', { authorization: 'Bearer mini-token' })
+    claim.body = Buffer.from(JSON.stringify({ code: 'ABCD2345' }))
+
+    expect(await handle(claim)).toBe(true)
+    expect(enforceRateLimit).toHaveBeenCalledWith(claim.req, claim.res, deps.bindingRateLimit)
+    expect(deps.siteAuth.authenticateMiniToken).not.toHaveBeenCalled()
+    expect(deps.siteAuth.claimMiniBindingCodeForToken).not.toHaveBeenCalled()
+  })
+
   it('maps domain errors through the shared auth error sender', async () => {
     const deps = dependencies({
       exchangeWechatCode: vi.fn(async () => { throw new SiteAuthError('invalid_wechat_code', 401, '微信登录凭证无效') }),

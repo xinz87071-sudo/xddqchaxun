@@ -65,3 +65,10 @@ export function isMiniAllowedLocalDataPath(pathname: string, method: string | un
   if (method === 'GET') return isMiniReadOnlyLocalDataPath(pathname)
   return method === 'POST' && LOCAL_CROSS_RATING_ACCOUNT_PATH.test(pathname)
 }
+
+/** Review access is a separate, strictly read-only grant; ordinary mini rules stay unchanged. */
+export function isMiniReviewAllowedLocalDataPath(pathname: string, method: string | undefined) {
+  return method === 'GET'
+    && !pathname.endsWith('/export')
+    && isMiniReadOnlyLocalDataPath(pathname)
+}

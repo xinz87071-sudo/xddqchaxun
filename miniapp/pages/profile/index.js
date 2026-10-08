@@ -100,12 +100,13 @@ Page({
   },
 
   async unbindMini() {
+    const reviewAccess = this.data.identity?.reviewAccess === true
     const confirmed = await new Promise((resolve) => {
       wx.showModal({
-        title: '解除小程序绑定',
-        content: '解除后将立即退出网站关联，并进入 7 天换绑冷却期，确定继续吗？',
-        confirmText: '确认解除',
-        cancelText: '暂不解除',
+        title: reviewAccess ? '退出审核体验' : '解除小程序绑定',
+        content: reviewAccess ? '退出后将恢复微信游客状态，不会影响普通绑定码，确定继续吗？' : '解除后将立即退出网站关联，并进入 7 天换绑冷却期，确定继续吗？',
+        confirmText: reviewAccess ? '退出体验' : '确认解除',
+        cancelText: reviewAccess ? '继续体验' : '暂不解除',
         success: (result) => resolve(Boolean(result.confirm)),
         fail: () => resolve(false),
       })
@@ -114,12 +115,14 @@ Page({
     this.setData({ unbinding: true, error: '', message: '' })
     try {
       const result = await api.post('/api/mini/binding/unbind-self')
+      const reviewExit = reviewAccess || result?.reviewAccess === true
       await auth.refreshIdentity().catch(() => null)
       const identity = {
         bound: false,
+        reviewAccess: false,
         miniBoundAt: null,
         unboundAt: new Date().toISOString(),
-        rebindAvailableAt: result.rebindAvailableAt || null,
+        rebindAvailableAt: reviewExit ? null : (result?.rebindAvailableAt || null),
         siteUsername: null,
         siteUser: null,
       }
@@ -130,8 +133,8 @@ Page({
         user: null,
         roleLabel: '',
         boundAtText: '',
-        rebindAtText: displayDate(normalizeRebindAvailableAt(identity.rebindAvailableAt)),
-        message: '已解除绑定，7 天后可以重新绑定网站账号',
+        rebindAtText: reviewExit ? '' : displayDate(normalizeRebindAvailableAt(identity.rebindAvailableAt)),
+        message: reviewExit ? '已退出审核体验' : '已解除绑定，7 天后可以重新绑定网站账号',
       })
     } catch (error) {
       this.setData({ unbinding: false, error: '解除绑定未完成，请稍后重试' })
@@ -139,6 +142,7 @@ Page({
   },
 
   openMembership() {
+    if (this.data.identity?.reviewAccess === true) return
     this.setData({ membershipOpen: true })
   },
 

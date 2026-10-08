@@ -35,7 +35,7 @@ import { createSecurityMiddleware } from './http/securityPlugin.ts'
 import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.ts'
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
-import { isMiniAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
+import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
 import {
   enforceRequestRateLimit,
@@ -3848,14 +3848,21 @@ function localDataMiddleware(): HttpMiddleware {
 
         try {
           const cookieUser = requestSiteUser(req)
-          const miniToken = (pathname.startsWith('/local-data/') || localDataPath)
-            ? requestMiniBearerToken(req)
-            : null
+          const miniToken = requestMiniBearerToken(req)
           const miniIdentity = miniToken ? siteAuth.authenticateMiniToken(miniToken) : null
-          const miniBoundUser = miniIdentity?.bound
-            ? siteAuth.authenticateMiniBoundUser(miniToken)
-            : null
           const resolvedLocalDataPath = localDataPath || pathname
+          // Review projections are never real website accounts. Only use their
+          // read grant after excluding all admin, export and business writes.
+          if (miniIdentity?.reviewAccess && !isMiniReviewAllowedLocalDataPath(resolvedLocalDataPath, req.method)) {
+            return sendJson(res, 403, {
+              ok: false,
+              error: 'mini_review_read_only',
+              message: '审核体验仅支持查看数据，不支持管理、采集或导出',
+            })
+          }
+          const miniBoundUser = miniIdentity?.reviewAccess
+            ? miniIdentity.siteUser
+            : miniIdentity?.bound ? siteAuth.authenticateMiniBoundUser(miniToken) : null
           if (miniIdentity && !isMiniAllowedLocalDataPath(resolvedLocalDataPath, req.method)) {
             return sendJson(res, 403, {
               ok: false,
@@ -3863,9 +3870,9 @@ function localDataMiddleware(): HttpMiddleware {
               message: '小程序令牌仅可读取首页、排行榜、跨服、搜索和九幽数据',
             })
           }
-          const authUser = cookieUser || miniBoundUser
+          const authUser = miniIdentity?.reviewAccess ? miniBoundUser : cookieUser || miniBoundUser
           const authUserIsAdmin = Boolean(authUser && authUser.role === 'admin')
-          const browserAdmin = Boolean(cookieUser && authUserIsAdmin)
+          const browserAdmin = Boolean(!miniIdentity?.reviewAccess && cookieUser && authUserIsAdmin)
           const premiumAllowed = hasPremiumAccess(authUser?.role)
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
@@ -4722,17 +4729,17 @@ function localDataMiddleware(): HttpMiddleware {
                 ),
               }
               : undefined
-            const ownGuild = accessRegionIds.some((candidateRegionId) => (
+            const ownGuild = !miniIdentity?.reviewAccess && accessRegionIds.some((candidateRegionId) => (
               isOwnGuild(authUser, candidateRegionId, unionId)
             ))
-            const canExportMembers = accessRegionIds.some((candidateRegionId) => (
+            const canExportMembers = !miniIdentity?.reviewAccess && accessRegionIds.some((candidateRegionId) => (
               canExportGuildMembers(authUser, candidateRegionId, unionId)
             ))
             const currentRegion = currentRegionForGuild(currentCatalog, regionId, unionId)
             const access = {
               premium: premiumAllowed,
               ownGuild,
-              canConfigureRatingAccount: accessRegionIds.some((candidateRegionId) => (
+              canConfigureRatingAccount: !miniIdentity?.reviewAccess && accessRegionIds.some((candidateRegionId) => (
                 canConfigureGuildRatingAccount(authUser, candidateRegionId, unionId)
               )),
               canExportMembers,

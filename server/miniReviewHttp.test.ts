@@ -1,0 +1,152 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+import { expect, it } from 'vitest'
+import { SiteAuthService } from './siteAuth.ts'
+import { DatabaseSync } from 'node:sqlite'
+
+// Clean generated runtime only. No real WeChat login, credentials or collection.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const prefix = 'wendingtai-mini-review-http-'
+const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+
+async function removeFixture(directory: string) {
+  if (path.dirname(directory) !== path.resolve(os.tmpdir()) || !path.basename(directory).startsWith(prefix)) throw new Error('Refusing non-fixture cleanup')
+  await rm(directory, { recursive: true, force: true })
+}
+
+it('reuses one review code through real HTTP handlers, serves reads and denies writes/exports before mutation', async () => {
+  const directory = path.resolve(await mkdtemp(path.join(os.tmpdir(), prefix)))
+  let child: ChildProcess | undefined
+  let auth: SiteAuthService | undefined
+  try {
+    const runtime = path.join(directory, 'runtime')
+    const output = path.join(runtime, 'outputs', 'full_union_pool')
+    await mkdir(output, { recursive: true })
+    const observedAt = new Date().toISOString()
+    const guild = { regionId: 1, regionName: 'fixture山1-山20', unionId: '3100019999', allianceName: 'fixture榜一盟' }
+    await writeFile(path.join(directory, 'regions.json'), JSON.stringify([{ id: 1, name: guild.regionName, bid: 310001, eid: 310020, size: 20 }]))
+    await writeFile(path.join(directory, 'mountains.json'), JSON.stringify({ mountains: [{ sid: 1, name: 'fixture山', bid: 310001, eid: 310020 }] }))
+    const artifact = path.join(output, 'full_union_data_latest.json')
+    await writeFile(artifact, JSON.stringify({ completedAt: observedAt, results: [{ status: 'success', union_id: guild.unionId, server_id: 310001, source_region_id: 1, alliance_name: guild.allianceName, total_power_raw: '999000000', member_count: 1, queried_at: observedAt }] }))
+    const historyDbPath = path.join(directory, 'history.sqlite3')
+    execFileSync(python, [path.join(root, 'runtime/scripts/history_db.py'), '--db-path', historyDbPath, 'import-full-union-pool', '--artifact', artifact], { windowsHide: true })
+    const db = new DatabaseSync(historyDbPath)
+    db.prepare(`insert into member_union_status
+      (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
+      values (1,?,'31000112345',310001,'fixture成员',?,'999000000',?,?)`).run(guild.unionId, guild.allianceName, observedAt, observedAt)
+    db.close()
+    const authDbPath = path.join(directory, 'auth.sqlite3')
+    const adminSeedPath = path.join(directory, 'fixture-admin.json')
+    await writeFile(adminSeedPath, JSON.stringify({ username: 'review_fixture_admin', password: 'FixtureAdmin12345', displayName: 'fixture管理员' }))
+    auth = new SiteAuthService({ authDbPath, historyDbPath, adminSeedPath, miniIdentitySecret: 'fixture-only-review-secret' })
+    const review = auth.createMiniReviewBindingCode(guild)
+    const tokens = Array.from({ length: 3 }, (_, i) => auth!.issueMiniToken(`fixture-openid-${i}`).token)
+    for (const name of ['application', 'crossProjectionWorker', 'crossProjectionStoreWorker']) {
+      await build({ entryPoints: [path.join(root, 'server', `${name}.ts`)], outfile: path.join(directory, `${name}.mjs`), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent' })
+    }
+    await writeFile(path.join(directory, 'bootstrap.mjs'), `
+      import { createServer } from 'node:http';
+      import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(path.join(directory, 'application.mjs')).href)};
+      const app=createWendingtaiApplication(); const server=createServer(app.handler);
+      server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({port:server.address().port})));
+      process.stdin.once('data',()=>{server.closeAllConnections();server.close(()=>{app.close();process.exit(0)})});
+    `)
+    child = spawn(process.execPath, [path.join(directory, 'bootstrap.mjs')], {
+      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('XDDQ_') && !key.startsWith('WENDINGTAI_'))),
+        NODE_ENV: 'test', WENDINGTAI_PROJECT_ROOT: directory, XDDQ_RUNTIME_ROOT: runtime,
+        XDDQ_SCRIPTS_ROOT: path.join(root, 'runtime/scripts'), XDDQ_PYTHON: python,
+        XDDQ_REGIONS_FILE: path.join(directory, 'regions.json'), XDDQ_MOUNTAIN_CATALOG_FILE: path.join(directory, 'mountains.json'),
+        XDDQ_HISTORY_DB: historyDbPath, WENDINGTAI_AUTH_DB: authDbPath,
+        WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-admin.json'),
+        WENDINGTAI_MINI_IDENTITY_SECRET: 'fixture-only-review-secret',
+        WENDINGTAI_AUDIT_ROOT: path.join(directory, 'logs'),
+      },
+    })
+    const running = child
+    let stderr = ''
+    running.stderr!.on('data', chunk => { stderr += String(chunk) })
+    const port = await new Promise<number>((resolve, reject) => {
+      let stdout = ''
+      const timer = setTimeout(() => reject(new Error(`fixture timeout: ${stderr}`)), 20_000)
+      running.once('error', error => { clearTimeout(timer); reject(error) })
+      running.once('exit', () => { clearTimeout(timer); reject(new Error(`fixture exited: ${stderr}`)) })
+      running.stdout!.on('data', chunk => {
+        stdout += String(chunk)
+        const match = stdout.match(/\{"port":(\d+)\}/)
+        if (match) { clearTimeout(timer); resolve(Number(match[1])) }
+      })
+    })
+    const base = `http://127.0.0.1:${port}`
+    const request = (route: string, token: string, method = 'GET', body?: unknown, cookie?: string) => fetch(`${base}${route}`, {
+      method, headers: { Authorization: `Bearer ${token}`, Origin: base, 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(20_000),
+    })
+    for (const token of tokens) {
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        const claim = await request('/api/mini/binding/claim', token, 'POST', { code: review.code })
+        expect(claim.status).toBe(200)
+      }
+      const me = await request('/api/mini/me', token)
+      expect(me.status).toBe(200)
+      expect(await me.json()).toMatchObject({ identity: { bound: true, reviewAccess: true, siteUser: { username: '平台审核体验账号', alliance_name: guild.allianceName, region_id: guild.regionId, union_id: guild.unionId } } })
+    }
+    expect(auth.getMiniReviewBindingCode(review.id)?.identityCount).toBe(3)
+    const ranking = await request('/api/mini/data/rankings?board=leader_power', tokens[0])
+    expect(ranking.status, await ranking.clone().text()).toBe(200)
+    const ranked = await ranking.json() as { board: string; rows: Array<{ playerId: string }> }
+    expect(ranked.board).toBe('leader_power')
+    expect(ranked.rows).toHaveLength(1)
+    expect(ranked.rows[0].playerId).toBeTruthy()
+    const detail = await request(`/api/mini/data/cross/1/union/${guild.unionId}`, tokens[0])
+    expect(detail.status, await detail.clone().text()).toBe(200)
+    expect(await detail.json()).toMatchObject({ access: { premium: true, ownGuild: false, canExportMembers: false, canConfigureRatingAccount: false, exportOptions: [] } })
+    for (const [route, method] of [
+      [`/api/mini/data/cross/1/union/${guild.unionId}/export`, 'GET'],
+      [`/local-data/cross/1/union/${guild.unionId}/export`, 'GET'],
+      [`/api/mini/data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
+      [`/local-data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
+      ['/local-admin/daily-update-status', 'GET'],
+    ]) {
+      const denied = await request(route, tokens[0], method, method === 'POST' ? {} : undefined)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toMatchObject({ error: 'mini_review_read_only' })
+    }
+    const deniedWebsite = await request('/api/mini/binding/code', tokens[0], 'POST', {})
+    expect(deniedWebsite.status).toBe(401)
+    const login = await fetch(`${base}/api/user/login`, {
+      method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'review_fixture_admin', password: 'FixtureAdmin12345' }),
+    })
+    expect(login.status).toBe(200)
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]
+    const mixedDetail = await request(`/api/mini/data/cross/1/union/${guild.unionId}`, tokens[0], 'GET', undefined, cookie)
+    const mixedData = await mixedDetail.json() as { access: { canExportMembers: boolean; canConfigureRatingAccount: boolean }; manualRatingManagement?: unknown }
+    expect(mixedData.access).toMatchObject({ canExportMembers: false, canConfigureRatingAccount: false })
+    expect(mixedData.manualRatingManagement).toBeUndefined()
+    const mixedAdmin = await request('/local-admin/daily-update-status', tokens[0], 'GET', undefined, cookie)
+    expect(mixedAdmin.status).toBe(403)
+    auth.revokeMiniReviewBindingCode(review.id)
+    const revoked = await request('/api/mini/me', tokens[1])
+    expect(await revoked.json()).toMatchObject({ identity: { bound: false, siteUser: null } })
+    const lostRead = await request('/api/mini/data/rankings?board=leader_power', tokens[1])
+    expect(lostRead.status).toBe(403)
+    const retry = await request('/api/mini/binding/claim', tokens[2], 'POST', { code: review.code })
+    expect(retry.status).toBe(410)
+  } finally {
+    if (child && child.exitCode === null) {
+      const exited = once(child, 'exit')
+      child.stdin?.end('stop\n')
+      const timer = setTimeout(() => child!.kill(), 4000)
+      try { await exited } finally { clearTimeout(timer) }
+    }
+    auth?.close()
+    await removeFixture(directory)
+  }
+}, 120_000)

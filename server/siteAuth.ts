@@ -80,10 +80,18 @@ export interface MiniBindingStatus {
   siteUsername: string | null
 }
 
+export interface MiniReviewGuild {
+  regionId: number
+  regionName: string
+  unionId: string
+  allianceName: string
+}
+
 export interface MiniIdentityProjection extends MiniBindingStatus {
   identityId: number
   expiresAt: string | null
   siteUser: SiteUser | null
+  reviewAccess?: boolean
 }
 
 export type AdminUserBaseRole = 'admin' | 'user'
@@ -267,6 +275,23 @@ interface MiniBindingCodeRow {
   created_at: string
 }
 
+interface MiniReviewCodeRow {
+  id: number
+  code_hash: string
+  region_id: number
+  region_name: string
+  union_id: string
+  alliance_name: string
+  created_at: string
+  revoked_at: string | null
+}
+
+interface MiniReviewBindingRow {
+  mini_identity_id: number
+  review_code_id: number
+  bound_at: string
+}
+
 interface AllianceTagRow {
   region_id: number
   union_id: string
@@ -372,6 +397,26 @@ function normalizeMiniBindingCode(value: unknown) {
     throw new SiteAuthError('binding_code_invalid', 400, '绑定码无效')
   }
   return code
+}
+
+function normalizeMiniReviewGuild(value: MiniReviewGuild): MiniReviewGuild {
+  const source = value as MiniReviewGuild | null | undefined
+  const regionId = source?.regionId
+  const regionName = cleanText(source?.regionName)
+  const unionId = cleanText(source?.unionId)
+  const allianceName = cleanText(source?.allianceName)
+  if (typeof regionId !== 'number' || !Number.isSafeInteger(regionId) || regionId <= 0
+    || !regionName || regionName.length > 200 || hasControlCharacter(regionName)
+    || !/^\d{1,32}$/.test(unionId)
+    || !allianceName || allianceName.length > 200 || hasControlCharacter(allianceName)) {
+    throw new SiteAuthError('invalid_mini_review_guild', 400, '审核妖盟信息无效')
+  }
+  return {
+    regionId,
+    regionName,
+    unionId,
+    allianceName,
+  }
 }
 
 function generateMiniBindingCode() {
@@ -557,6 +602,23 @@ export class SiteAuthService {
       );
       create index if not exists idx_mini_binding_codes_user
         on mini_binding_codes(site_user_id, created_at desc);
+      create table if not exists mini_review_codes (
+        id integer primary key autoincrement,
+        code_hash text not null unique,
+        region_id integer not null,
+        region_name text not null,
+        union_id text not null,
+        alliance_name text not null,
+        created_at text not null,
+        revoked_at text
+      );
+      create table if not exists mini_review_bindings (
+        mini_identity_id integer primary key references mini_identities(id) on delete cascade,
+        review_code_id integer not null references mini_review_codes(id) on delete cascade,
+        bound_at text not null
+      );
+      create index if not exists idx_mini_review_bindings_code
+        on mini_review_bindings(review_code_id, bound_at desc);
       create table if not exists site_alliance_memberships (
         region_id integer not null,
         union_id text not null,
@@ -1051,24 +1113,79 @@ export class SiteAuthService {
     `).get(userId, userId) as MiniIdentityRow | undefined
   }
 
+  private miniReviewBindingForIdentity(identityId: number) {
+    return this.authDb.prepare(`
+      select
+        binding.bound_at,
+        review.id as review_code_id,
+        review.region_id,
+        review.region_name,
+        review.union_id,
+        review.alliance_name
+      from mini_review_bindings as binding
+      join mini_review_codes as review on review.id = binding.review_code_id
+      where binding.mini_identity_id = ? and review.revoked_at is null
+      limit 1
+    `).get(identityId) as {
+      bound_at: string
+      review_code_id: number
+      region_id: number
+      region_name: string
+      union_id: string
+      alliance_name: string
+    } | undefined
+  }
+
+  private miniReviewSiteUser(identity: MiniIdentityRow, guild: MiniReviewGuild): SiteUser {
+    return {
+      id: -identity.id,
+      username: '平台审核体验账号',
+      role: 'member',
+      role_name: '平台审核体验账号',
+      role_id: '',
+      alliance_id: 0,
+      alliance_name: guild.allianceName,
+      region_id: guild.regionId,
+      region_name: guild.regionName,
+      union_id: guild.unionId,
+      total_power: '0',
+      parent_alliance: '',
+      flagship_active: true,
+      flagship_expires_at: null,
+    }
+  }
+
   private miniProjection(row: MiniIdentityRow): MiniIdentityProjection {
     const siteUserRow = row.site_user_id ? this.userById(row.site_user_id) : undefined
     const siteUser = row.site_user_id && row.bound_at && siteUserRow && !siteUserRow.disabled
       ? this.publicUser(siteUserRow)
       : null
+    const reviewBinding = row.site_user_id === null
+      ? this.miniReviewBindingForIdentity(row.id)
+      : undefined
+    const reviewGuild: MiniReviewGuild | null = reviewBinding
+      ? {
+        regionId: reviewBinding.region_id,
+        regionName: reviewBinding.region_name,
+        unionId: reviewBinding.union_id,
+        allianceName: reviewBinding.alliance_name,
+      }
+      : null
+    const projectedSiteUser = reviewGuild ? this.miniReviewSiteUser(row, reviewGuild) : siteUser
     const rebindAvailableAt = row.rebind_available_at
       && new Date(row.rebind_available_at).getTime() > this.miniNow().getTime()
       ? row.rebind_available_at
       : null
     return {
       identityId: row.id,
-      bound: Boolean(row.site_user_id && row.bound_at),
-      miniBoundAt: row.bound_at,
+      bound: reviewBinding ? true : Boolean(row.site_user_id && row.bound_at),
+      miniBoundAt: reviewBinding?.bound_at || row.bound_at,
       unboundAt: row.unbound_at,
-      rebindAvailableAt,
-      siteUsername: siteUser?.username || null,
+      rebindAvailableAt: reviewBinding ? null : rebindAvailableAt,
+      siteUsername: reviewBinding ? '平台审核体验账号' : siteUser?.username || null,
       expiresAt: row.session_expires_at,
-      siteUser,
+      siteUser: projectedSiteUser,
+      ...(reviewBinding ? { reviewAccess: true } : {}),
     }
   }
 
@@ -1084,10 +1201,26 @@ export class SiteAuthService {
       throw new SiteAuthError('binding_cooldown', 409, '解绑后 7 天内不能换绑小程序')
     }
 
-    const code = generateMiniBindingCode()
     const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString()
+    let code = ''
+    let codeHash = ''
     this.authDb.exec('begin immediate')
     try {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        code = generateMiniBindingCode()
+        codeHash = hashToken(code)
+        const ordinaryExists = this.authDb.prepare(
+          'select 1 from mini_binding_codes where code_hash = ? limit 1',
+        ).get(codeHash)
+        const reviewExists = this.authDb.prepare(
+          'select 1 from mini_review_codes where code_hash = ? limit 1',
+        ).get(codeHash)
+        if (!ordinaryExists && !reviewExists) break
+        code = ''
+      }
+      if (!code) {
+        throw new SiteAuthError('mini_binding_code_generation_failed', 500, '绑定码生成失败')
+      }
       this.authDb.prepare(`
         delete from mini_binding_codes
         where site_user_id = ? and consumed_at is null
@@ -1095,13 +1228,107 @@ export class SiteAuthService {
       this.authDb.prepare(`
         insert into mini_binding_codes (site_user_id, code_hash, expires_at, created_at)
         values (?, ?, ?, ?)
-      `).run(row.id, hashToken(code), expiresAt, nowIsoValue)
+      `).run(row.id, codeHash, expiresAt, nowIsoValue)
       this.authDb.exec('commit')
     } catch (error) {
       this.authDb.exec('rollback')
       throw error
     }
     return { code, expiresAt }
+  }
+
+  createMiniReviewBindingCode(guildValue: MiniReviewGuild) {
+    const guild = normalizeMiniReviewGuild(guildValue)
+    const createdAt = this.miniNowIso()
+    this.authDb.exec('begin immediate')
+    try {
+      let code = ''
+      let codeHash = ''
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        code = generateMiniBindingCode()
+        codeHash = hashToken(code)
+        const reviewExists = this.authDb.prepare(
+          'select 1 from mini_review_codes where code_hash = ? limit 1',
+        ).get(codeHash)
+        const ordinaryExists = this.authDb.prepare(
+          'select 1 from mini_binding_codes where code_hash = ? limit 1',
+        ).get(codeHash)
+        if (!reviewExists && !ordinaryExists) break
+        code = ''
+      }
+      if (!code) {
+        throw new SiteAuthError('mini_review_code_generation_failed', 500, '审核绑定码生成失败')
+      }
+      const result = this.authDb.prepare(`
+        insert into mini_review_codes (
+          code_hash, region_id, region_name, union_id, alliance_name, created_at
+        ) values (?, ?, ?, ?, ?, ?)
+      `).run(
+        codeHash,
+        guild.regionId,
+        guild.regionName,
+        guild.unionId,
+        guild.allianceName,
+        createdAt,
+      )
+      this.authDb.exec('commit')
+      return { id: Number(result.lastInsertRowid), code, guild, createdAt }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+  }
+
+  revokeMiniReviewBindingCode(id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new SiteAuthError('invalid_mini_review_code_id', 400, '审核绑定码无效')
+    }
+    const result = this.authDb.prepare(`
+      update mini_review_codes set revoked_at = ?
+      where id = ? and revoked_at is null
+    `).run(this.miniNowIso(), id)
+    return { id, revoked: Number(result.changes || 0) > 0 }
+  }
+
+  getMiniReviewBindingCode(id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0) return null
+    const row = this.authDb.prepare(`
+      select
+        review.id,
+        review.region_id,
+        review.region_name,
+        review.union_id,
+        review.alliance_name,
+        review.created_at,
+        review.revoked_at,
+        (select count(*) from mini_review_bindings as binding
+         where binding.review_code_id = review.id) as identity_count
+      from mini_review_codes as review
+      where review.id = ?
+      limit 1
+    `).get(id) as {
+      id: number
+      region_id: number
+      region_name: string
+      union_id: string
+      alliance_name: string
+      created_at: string
+      revoked_at: string | null
+      identity_count: number
+    } | undefined
+    if (!row) return null
+    return {
+      id: row.id,
+      guild: {
+        regionId: row.region_id,
+        regionName: row.region_name,
+        unionId: row.union_id,
+        allianceName: row.alliance_name,
+      } satisfies MiniReviewGuild,
+      createdAt: row.created_at,
+      revokedAt: row.revoked_at,
+      identityCount: Number(row.identity_count),
+    }
   }
 
   claimMiniBindingCode(codeValue: unknown, openidValue: unknown) {
@@ -1121,6 +1348,62 @@ export class SiteAuthService {
     return this.claimMiniBindingCodeHash(codeValue, identity.openid_hash)
   }
 
+  private claimMiniReviewBindingCodeHash(
+    reviewCode: MiniReviewCodeRow,
+    identityHash: string,
+    nowIsoValue: string,
+  ) {
+    let identity = this.authDb.prepare(`
+      select * from mini_identities where openid_hash = ? limit 1
+    `).get(identityHash) as MiniIdentityRow | undefined
+    if (!identity) {
+      const result = this.authDb.prepare(`
+        insert into mini_identities (provider, openid_hash, created_at, updated_at)
+        values ('wechat', ?, ?, ?)
+      `).run(identityHash, nowIsoValue, nowIsoValue)
+      identity = this.authDb.prepare('select * from mini_identities where id = ?').get(
+        Number(result.lastInsertRowid),
+      ) as unknown as MiniIdentityRow
+    }
+    if (identity.site_user_id !== null || identity.bound_at) {
+      throw new SiteAuthError('mini_identity_bound', 409, '该小程序已经绑定网站账号')
+    }
+    if (identity.rebind_available_at
+      && new Date(identity.rebind_available_at).getTime() > new Date(nowIsoValue).getTime()) {
+      throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
+    }
+
+    const existing = this.authDb.prepare(`
+      select review_code_id, bound_at from mini_review_bindings
+      where mini_identity_id = ? limit 1
+    `).get(identity.id) as MiniReviewBindingRow | undefined
+    if (existing?.review_code_id === reviewCode.id) {
+      return {
+        bound: true as const,
+        boundAt: existing.bound_at,
+        reviewAccess: true as const,
+        rebindAvailableAt: null,
+      }
+    }
+    if (existing) {
+      this.authDb.prepare(`
+        update mini_review_bindings set review_code_id = ?, bound_at = ?
+        where mini_identity_id = ?
+      `).run(reviewCode.id, nowIsoValue, identity.id)
+    } else {
+      this.authDb.prepare(`
+        insert into mini_review_bindings (mini_identity_id, review_code_id, bound_at)
+        values (?, ?, ?)
+      `).run(identity.id, reviewCode.id, nowIsoValue)
+    }
+    return {
+      bound: true as const,
+      boundAt: nowIsoValue,
+      reviewAccess: true as const,
+      rebindAvailableAt: null,
+    }
+  }
+
   private claimMiniBindingCodeHash(codeValue: unknown, identityHash: string) {
     const code = normalizeMiniBindingCode(codeValue)
     const now = this.miniNow()
@@ -1129,6 +1412,18 @@ export class SiteAuthService {
 
     this.authDb.exec('begin immediate')
     try {
+      const reviewCode = this.authDb.prepare(`
+        select * from mini_review_codes where code_hash = ? limit 1
+      `).get(codeHash) as MiniReviewCodeRow | undefined
+      if (reviewCode) {
+        if (reviewCode.revoked_at) {
+          throw new SiteAuthError('mini_review_code_revoked', 410, '审核绑定码已撤销')
+        }
+        const result = this.claimMiniReviewBindingCodeHash(reviewCode, identityHash, nowIsoValue)
+        this.authDb.exec('commit')
+        return result
+      }
+
       const binding = this.authDb.prepare(`
         select * from mini_binding_codes where code_hash = ? limit 1
       `).get(codeHash) as MiniBindingCodeRow | undefined
@@ -1162,6 +1457,7 @@ export class SiteAuthService {
         throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
       }
 
+      let miniIdentityId: number
       if (existingIdentity) {
         this.authDb.prepare(`
           update mini_identities
@@ -1169,14 +1465,17 @@ export class SiteAuthService {
               unbound_at = null, rebind_available_at = null, updated_at = ?
           where id = ?
         `).run(siteUser.id, siteUser.id, nowIsoValue, nowIsoValue, existingIdentity.id)
+        miniIdentityId = existingIdentity.id
       } else {
-        this.authDb.prepare(`
+        const inserted = this.authDb.prepare(`
           insert into mini_identities (
             provider, openid_hash, site_user_id, last_site_user_id,
             bound_at, created_at, updated_at
           ) values ('wechat', ?, ?, ?, ?, ?, ?)
         `).run(identityHash, siteUser.id, siteUser.id, nowIsoValue, nowIsoValue, nowIsoValue)
+        miniIdentityId = Number(inserted.lastInsertRowid)
       }
+      this.authDb.prepare('delete from mini_review_bindings where mini_identity_id = ?').run(miniIdentityId)
       this.authDb.prepare(`
         update mini_binding_codes set consumed_at = ? where id = ?
       `).run(nowIsoValue, binding.id)
@@ -1247,7 +1546,43 @@ export class SiteAuthService {
       limit 1
     `).get(hashToken(token), this.miniNowIso()) as MiniIdentityRow | undefined
     if (!identity) throw new SiteAuthError('mini_token_expired', 401, '小程序登录已失效')
-    return this.unbindMiniIdentityRow(identity)
+    const tokenHash = hashToken(token)
+    const reviewBinding = this.authDb.prepare(`
+      select 1 from mini_review_bindings where mini_identity_id = ? limit 1
+    `).get(identity.id)
+    if (!reviewBinding) return this.unbindMiniIdentityRow(identity)
+
+    this.authDb.exec('begin immediate')
+    try {
+      const current = this.authDb.prepare(`
+        select * from mini_identities
+        where id = ? and session_token_hash = ? and session_expires_at > ?
+        limit 1
+      `).get(identity.id, tokenHash, this.miniNowIso()) as MiniIdentityRow | undefined
+      if (!current) throw new SiteAuthError('mini_token_expired', 401, '小程序登录已失效')
+      if (current.site_user_id && current.bound_at) {
+        const result = this.unbindMiniIdentityRow(current)
+        this.authDb.exec('commit')
+        return result
+      }
+      const hasReviewBinding = this.authDb.prepare(`
+        select 1 from mini_review_bindings where mini_identity_id = ? limit 1
+      `).get(current.id)
+      if (!hasReviewBinding) {
+        throw new SiteAuthError('mini_not_bound', 409, '当前没有绑定小程序')
+      }
+      this.authDb.prepare('delete from mini_review_bindings where mini_identity_id = ?').run(current.id)
+      this.authDb.prepare(`
+        update mini_identities
+        set session_token_hash = null, session_expires_at = null, updated_at = ?
+        where id = ? and session_token_hash = ?
+      `).run(this.miniNowIso(), current.id, tokenHash)
+      this.authDb.exec('commit')
+      return { reviewAccess: true as const, rebindAvailableAt: null }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
   }
 
   clearAdminMiniBindingCooldown(admin: SiteUser, userIdValue: unknown) {

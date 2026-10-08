@@ -155,13 +155,13 @@ function normalizeHistory(rows) {
   }))
 }
 
-function normalizeGuildPayload(payload) {
+function normalizeGuildPayload(payload, reviewAccess = false) {
   const guild = payload?.guild || {}
   const premiumAccess = payload?.access?.premium === true
   const ownGuild = payload?.access?.ownGuild === true || guild.is_own_alliance === true
   const members = premiumAccess ? (payload.members || []).map(normalizeMember) : []
   const regionParts = [guild.region_name, guild.parent_alliance]
-  regionParts.push(ownGuild ? '我的妖盟' : '跨区妖盟')
+  regionParts.push(reviewAccess ? '审核展示妖盟' : ownGuild ? '我的妖盟' : '跨区妖盟')
   return {
     guild: {
       ...guild,
@@ -181,8 +181,9 @@ function normalizeGuildPayload(payload) {
     changes: payload?.changes || { days: 30, joined: 0, left: 0 },
     premiumAccess,
     ownGuild,
+    reviewAccess,
     ratingConfigured: payload?.meta?.ratingConfigured === true,
-    canConfigureRatingAccount: payload?.access?.canConfigureRatingAccount === true,
+    canConfigureRatingAccount: !reviewAccess && payload?.access?.canConfigureRatingAccount === true,
     history: normalizeHistory(payload?.history || []),
   }
 }
@@ -537,6 +538,7 @@ Page({
     error: '',
     accessDenied: false,
     premiumAccess: false,
+    reviewAccess: false,
     guild: null,
     members: [],
     visibleMembers: [],
@@ -597,11 +599,11 @@ Page({
     const regionId = this._regionId
     const unionId = this._unionId
     if (!regionId || !unionId) return
-    this.setData({ loading: true, error: '', accessDenied: false, comparison: null })
+    this.setData({ loading: true, error: '', accessDenied: false, comparison: null, ratingDialogOpen: false, ratingAccount: '', ratingPassword: '' })
     try {
-      await auth.ensureLogin()
+      const identity = await auth.ensureLogin()
       const result = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`)
-      const view = normalizeGuildPayload(result)
+      const view = normalizeGuildPayload(result, identity?.reviewAccess === true)
       this.setData({
         loading: false,
         ...view,
@@ -701,7 +703,7 @@ Page({
   },
 
   openRatingAccount() {
-    if (!this.data.canConfigureRatingAccount) return
+    if (this.data.reviewAccess || !this.data.canConfigureRatingAccount) return
     this.setData({ ratingDialogOpen: true, ratingAccount: '', ratingPassword: '', chartDetail: null })
   },
 
@@ -721,7 +723,7 @@ Page({
   async submitRatingAccount() {
     const account = String(this.data.ratingAccount || '').trim()
     const password = String(this.data.ratingPassword || '')
-    if (!account || !password || !this.data.canConfigureRatingAccount) return
+    if (!account || !password || this.data.reviewAccess || !this.data.canConfigureRatingAccount) return
     this.setData({ ratingSubmitting: true })
     try {
       const result = await api.post(`/api/mini/data/cross/${this._regionId}/union/${this._unionId}/rating-account`, { account, password })

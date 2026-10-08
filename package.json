@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && npm run build:server",
-    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/index.mjs && esbuild server/crossProjectionWorker.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/crossProjectionWorker.mjs && esbuild server/crossProjectionStoreWorker.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/crossProjectionStoreWorker.mjs && esbuild server/adminDailyUpdateStatusProcess.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/adminDailyUpdateStatusProcess.mjs",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/index.mjs && esbuild server/crossProjectionWorker.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/crossProjectionWorker.mjs && esbuild server/crossProjectionStoreWorker.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/crossProjectionStoreWorker.mjs && esbuild server/adminDailyUpdateStatusProcess.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/adminDailyUpdateStatusProcess.mjs && esbuild server/miniReviewCode.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/miniReviewCode.mjs",
     "sync:local": "node deploy/scripts/syncLocalReplica.mjs",
     "lint": "oxlint",
     "test": "vitest",

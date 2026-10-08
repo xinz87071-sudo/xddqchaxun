@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   isMiniAllowedLocalDataPath,
   isMiniReadOnlyLocalDataPath,
+  isMiniReviewAllowedLocalDataPath,
   miniDatabaseDataPath,
 } from './miniDataPaths.ts'
 
@@ -14,6 +15,21 @@ const applicationSource = fs.readFileSync(
 )
 
 describe('mini database data paths', () => {
+  it('gives review identities reads without export, admin or business write privileges', () => {
+    const guild = '/local-data/cross/408/union/3112702255'
+    for (const pathname of ['/local-data/status', '/local-data/rankings', guild, `${guild.replace('/union', '')}/power-history`]) {
+      expect(isMiniReviewAllowedLocalDataPath(pathname, 'GET')).toBe(true)
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', undefined]) {
+        expect(isMiniReviewAllowedLocalDataPath(pathname, method)).toBe(false)
+      }
+    }
+    for (const pathname of [`${guild}/export`, `${guild}/rating-account`, '/local-admin/rating-management', '/local-data/unknown']) {
+      expect(isMiniReviewAllowedLocalDataPath(pathname, 'GET')).toBe(false)
+      expect(isMiniReviewAllowedLocalDataPath(pathname, 'POST')).toBe(false)
+    }
+    expect(applicationSource.indexOf('if (miniIdentity?.reviewAccess && !isMiniReviewAllowedLocalDataPath'))
+      .toBeLessThan(applicationSource.indexOf('const miniBoundUser = miniIdentity?.reviewAccess'))
+  })
   it('maps cross-guild detail and history reads to the existing local-data handlers', () => {
     expect(miniDatabaseDataPath('/api/mini/data/cross/408/union/3112702255'))
       .toBe('/local-data/cross/408/union/3112702255')

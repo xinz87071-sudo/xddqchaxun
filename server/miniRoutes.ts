@@ -100,6 +100,7 @@ export function createMiniRouteHandler(deps: MiniRouteDependencies) {
       }
 
       if (request.pathname === '/api/mini/binding/claim' && request.req.method === 'POST') {
+        if (!deps.enforceRateLimit(request.req, request.res, deps.bindingRateLimit)) return true
         const current = requireMiniIdentity(deps, request)
         if (!current) return true
         const input = parseJsonBody(request.body)
