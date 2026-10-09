@@ -6595,6 +6595,7 @@ html[data-theme='light'] .admin-workspace-sidebar {
 .admin-user-detail dt { color: var(--fg-tertiary); font-size: 0.78rem; }
 .admin-user-detail dd { margin: 0; overflow-wrap: anywhere; color: var(--fg-secondary); font-size: 0.8rem; text-align: right; }
 .admin-user-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.admin-user-actions__reset { grid-column: 1 / -1; }
 .admin-user-actions__cooldown { width: 100%; margin-bottom: 0.65rem; }
 .admin-user-protected {
   display: flex;

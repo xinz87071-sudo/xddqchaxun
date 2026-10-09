@@ -61,6 +61,16 @@ export async function forceLogoutAdminUser(userId: number) {
   return data
 }
 
+export async function resetAdminUserPassword(userId: number) {
+  const { data } = await api.post<{
+    ok: true
+    user: AdminUserListResponse['rows'][number]
+    revokedSessions: number
+    revokedMiniSessions: number
+  }>(`/admin/users/${userId}/reset-password`)
+  return data
+}
+
 export async function clearAdminMiniBindingCooldown(userId: number) {
   const { data } = await api.post<{
     ok: boolean

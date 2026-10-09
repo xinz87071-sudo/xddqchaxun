@@ -1,6 +1,6 @@
-import { Ban, CheckCircle2, LogOut, RefreshCw, Search, ShieldCheck, Unlink, UserRound } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { clearAdminMiniBindingCooldown, fetchAdminUsers, forceLogoutAdminUser, setAdminUserDisabled } from '../api/endpoints'
+import { Ban, CheckCircle2, KeyRound, LogOut, RefreshCw, Search, ShieldCheck, Unlink, UserRound } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { clearAdminMiniBindingCooldown, fetchAdminUsers, forceLogoutAdminUser, resetAdminUserPassword, setAdminUserDisabled } from '../api/endpoints'
 import type { AdminUserListItem, AdminUserListResponse, AdminUserStatusFilter, UserRole } from '../api/types'
 import { formatDate, formatNumber } from '../utils/format'
 
@@ -31,6 +31,7 @@ export function AdminUserPanel() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const passwordResetInFlight = useRef(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -111,6 +112,28 @@ export function AdminUserPanel() {
     } catch (reason) {
       setError(requestMessage(reason, '强制下线失败'))
     } finally {
+      setBusy(false)
+    }
+  }
+
+  async function resetPassword(user: AdminUserListItem) {
+    if (busy || loading || passwordResetInFlight.current) return
+    if (!window.confirm(`账号“${user.username}”的密码将重置为用户名“${user.username}”，该账号将退出登录。确认继续吗？`)) return
+    passwordResetInFlight.current = true
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await resetAdminUserPassword(user.id)
+      setResult((current) => ({
+        ...current,
+        rows: current.rows.map((row) => row.id === user.id ? response.user : row),
+      }))
+      setMessage(`账号 ${user.username} 的密码已重置为用户名。`)
+    } catch (reason) {
+      setError(requestMessage(reason, '重置账号密码失败'))
+    } finally {
+      passwordResetInFlight.current = false
       setBusy(false)
     }
   }
@@ -287,6 +310,14 @@ export function AdminUserPanel() {
                     onClick={() => void revokeSessions(selected)}
                   >
                     <LogOut size={16} aria-hidden="true" />强制下线
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost admin-user-actions__reset"
+                    disabled={busy || loading}
+                    onClick={() => void resetPassword(selected)}
+                  >
+                    <KeyRound size={16} aria-hidden="true" />重置密码
                   </button>
                 </div>
               )}

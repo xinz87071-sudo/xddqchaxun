@@ -36,6 +36,7 @@ import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.t
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
 import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
+import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordResetRoutes.ts'
 import { submitRegistrationDiscovery } from './registrationDiscoverySubmission.ts'
 import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
@@ -530,6 +531,13 @@ const miniDiscoveryRouteHandler = createMiniDiscoveryRouteHandler({
     return job ? publicRegistrationDiscoveryJob(job) : null
   },
   allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.miniDiscoveryRead),
+})
+
+const adminUserPasswordResetRouteHandler = createAdminUserPasswordResetRouteHandler({
+  siteAuth,
+  sendJson,
+  sendAuthError,
+  audit: (req, admin, details) => auditRequest(req, 'admin_user_password_reset', true, { ...details }, admin),
 })
 
 function auditRequest(
@@ -6326,6 +6334,8 @@ function apiMiddleware(): HttpMiddleware {
               return sendAuthError(res, error)
             }
           }
+
+          if (await adminUserPasswordResetRouteHandler({ req, res, pathname, localUser })) return
 
           const adminUserStatusMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/status$/)
           if (adminUserStatusMatch && req.method === 'POST') {

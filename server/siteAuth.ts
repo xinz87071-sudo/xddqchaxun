@@ -829,7 +829,7 @@ export class SiteAuthService {
     }
   }
 
-  private publicUser(row: UserRow): SiteUser {
+  private publicUser(row: UserRow, persistCurrentRoleName = true): SiteUser {
     const membership = this.currentMembership(row)
     const currentMember = row.base_role === 'admin' ? undefined : this.currentAllianceMember(row)
     const allianceTag = this.currentAllianceTag(row)
@@ -839,7 +839,9 @@ export class SiteAuthService {
       id: row.id,
       username: row.username,
       role,
-      role_name: this.syncCurrentRoleName(row, currentMember),
+      role_name: persistCurrentRoleName
+        ? this.syncCurrentRoleName(row, currentMember)
+        : cleanText(currentMember?.player_name) || row.game_role_name,
       role_id: row.game_role_id,
       alliance_id: row.alliance_id,
       alliance_name: row.alliance_name,
@@ -895,11 +897,11 @@ export class SiteAuthService {
     return number
   }
 
-  private adminUserListItem(row: UserRow): AdminUserListItem {
-    const publicUser = this.publicUser(row)
+  private adminUserListItem(row: UserRow, persistCurrentRoleName = true): AdminUserListItem {
+    const publicUser = this.publicUser(row, persistCurrentRoleName)
     // publicUser may persist a newly observed game role name; read the row again
     // so updatedAt and the returned name describe the same state.
-    const syncedRow = this.userById(row.id) || row
+    const syncedRow = persistCurrentRoleName ? this.userById(row.id) || row : row
     const sessionSummary = this.authDb.prepare(`
       select
         sum(case when expires_at > ? then 1 else 0 end) as count,
@@ -2370,6 +2372,65 @@ export class SiteAuthService {
 
   forceLogoutUser(admin: SiteUser, userIdValue: unknown) {
     return this.forceLogoutAdminUser(admin, userIdValue)
+  }
+
+  resetAdminUserPassword(admin: SiteUser, userIdValue: unknown) {
+    // Recheck the administrator against the database inside the same write
+    // transaction as the reset so a stale/fabricated SiteUser cannot authorize it.
+    this.assertAdmin(admin)
+    const userId = this.parseAdminUserId(userIdValue)
+
+    this.authDb.exec('begin immediate')
+    try {
+      this.assertAdmin(admin)
+      const target = this.userById(userId)
+      if (!target) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+      if (target.base_role === 'admin') {
+        throw new SiteAuthError('admin_account_protected', 403, '不能操作管理员账号')
+      }
+
+      // The database username is the reset password by contract. Do not apply
+      // the normal registration/change-password strength policy here.
+      const passwordHash = hashPassword(target.username)
+      const timestamp = nowIso()
+      this.authDb.prepare(`
+        update site_users set password_hash = ?, updated_at = ? where id = ?
+      `).run(passwordHash, timestamp, userId)
+
+      const revokedSessionsResult = this.authDb.prepare(
+        'delete from site_sessions where user_id = ?',
+      ).run(userId)
+      const miniSessionCount = this.authDb.prepare(`
+        select count(*) as count from mini_identities
+        where site_user_id = ? and bound_at is not null and session_token_hash is not null
+      `).get(userId) as { count: number }
+      this.authDb.prepare(`
+        update mini_identities
+        set session_token_hash = null, session_expires_at = null, updated_at = ?
+        where site_user_id = ? and bound_at is not null
+          and (session_token_hash is not null or session_expires_at is not null)
+      `).run(timestamp, userId)
+      this.authDb.prepare(`
+        delete from mini_binding_codes
+        where site_user_id = ? and consumed_at is null
+      `).run(userId)
+
+      const updated = this.userById(userId)
+      if (!updated) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+      // Avoid incidental game-role synchronization: password reset must not
+      // change the target's profile, membership, role, binding, or status.
+      const user = this.adminUserListItem(updated, false)
+      const result = {
+        user,
+        revokedSessions: Number(revokedSessionsResult.changes || 0),
+        revokedMiniSessions: Number(miniSessionCount.count || 0),
+      }
+      this.authDb.exec('commit')
+      return result
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
   }
 
   membershipMap() {
