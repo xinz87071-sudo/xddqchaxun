@@ -138,6 +138,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         game_type=2,
         group_id=100001,
         retry_sleep=0,
+        groups_only=False,
+        request_calls=None,
     ):
         class FakeWs:
             async def close(self):
@@ -149,6 +151,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         original_rank_list = collector.holy.request_rank_list
         original_member_list = collector.holy.request_member_list
         group_calls = []
+        rank_calls = []
+        member_calls = []
 
         async def fake_reconnect(_args):
             return FakeWs(), 99, []
@@ -172,9 +176,15 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             }
 
         async def fake_rank_list(*_args):
+            rank_calls.append(True)
+            if groups_only:
+                raise AssertionError('groups-only collection called 209517 ranking')
             return {'ret': 0, 'unionRankDataArray': []}
 
         async def fake_member_list(*_args):
+            member_calls.append(True)
+            if groups_only:
+                raise AssertionError('groups-only collection called 209503 members')
             return {'ret': 0, 'joinMemberList': []}
 
         collector.reconnect = fake_reconnect
@@ -189,6 +199,9 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                     timeout=0.1,
                     sleep=0,
                     retry_sleep=retry_sleep,
+                    groups_only=groups_only,
+                    skip_group_retry=groups_only,
+                    stop_on_request_error=groups_only,
                 ),
                 lambda _progress, _message: None,
             ))
@@ -198,6 +211,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             collector.holy.request_group = original_group
             collector.holy.request_rank_list = original_rank_list
             collector.holy.request_member_list = original_member_list
+        if request_calls is not None:
+            request_calls.update(rank=rank_calls, members=member_calls)
         return capture, group_calls
 
     @staticmethod
@@ -629,6 +644,21 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(len(group_calls), 1)
         self.assertEqual(len(capture['groups'][0]['alliances']), 12)
         self.assertNotIn('collectionWarnings', capture)
+
+    def test_groups_only_reads_each_group_once_and_never_calls_rank_or_member_handlers(self):
+        request_calls = {}
+        capture, group_calls = self._collect_live_with_group_responses([
+            self._live_group_response(8),
+            self._live_group_response(12),
+        ], groups_only=True, request_calls=request_calls)
+
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(request_calls, {'rank': [], 'members': []})
+        self.assertEqual(capture['accountId'], 'fixture-account-id')
+        self.assertEqual(len(capture['groups'][0]['alliances']), 8)
+        self.assertEqual(capture['collectionWarnings'][0]['retryAttempted'], False)
+        self.assertTrue(all(row['score'] is None and row['power'] is None
+                            for row in capture['groups'][0]['alliances']))
 
     def test_collect_live_does_not_retry_a_non_expected_activity_group(self):
         capture, group_calls = self._collect_live_with_group_responses([
@@ -1752,6 +1782,99 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             saved = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(len(saved['captures']), 1)
             self.assertNotIn('password', json.dumps(saved).lower())
+
+    def test_append_group_only_captures_preserves_existing_and_appends_partial_overlaps(self):
+        def make_capture(month, week, account_id, groups):
+            year, month_number = (int(part) for part in month.split('-'))
+            saturday = collector.month_competition_saturdays(year, month_number)[week - 1]
+            captured_at = dt.datetime.combine(saturday, dt.time(12), tzinfo=dt.timezone.utc)
+            return {
+                'id': f'incoming-{account_id}-{month}-{week}',
+                'accountId': account_id,
+                'eventMonth': month,
+                'weekIndex': week,
+                'resultWeekIndex': 0,
+                'createdAt': captured_at.isoformat().replace('+00:00', 'Z'),
+                'groups': groups,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            database = pathlib.Path(tmp) / 'jiuyou.sqlite'
+            captures_file = pathlib.Path(tmp) / 'unused-captures.json'
+            existing = self._capture(week=2, result_week=0, status='confirmed')
+            existing['accountId'] = 'original-account-id'
+            self._seed_sqlite_capture(database, existing)
+            with mock.patch.dict(os.environ, {'XDDQ_JIUYOU_DB': str(database)}):
+                conn = sqlite3.connect(database)
+                try:
+                    original_payload = conn.execute(
+                        'SELECT payload FROM jiuyou_captures WHERE id = ?',
+                        (existing['id'],),
+                    ).fetchone()[0]
+                finally:
+                    conn.close()
+
+                first = make_capture('2026-08', 2, 'account-a', [
+                    existing['groups'][0],
+                    self._group(group_id=100002, union_start=3100020001),
+                ])
+                first_summary = collector.append_group_only_captures(first, captures_file)
+                self.assertEqual(first_summary['addedGroupCount'], 1)
+                self.assertEqual(first_summary['duplicateGroupCount'], 1)
+                self.assertEqual(first_summary['uniqueInputGroupCount'], 2)
+
+                second = make_capture('2026-08', 2, 'account-b', [
+                    self._group(group_id=100002, union_start=3100020001),
+                    self._group(group_id=100003, union_start=3100030001),
+                ])
+                second_summary = collector.append_group_only_captures(second, captures_file)
+                self.assertEqual(second_summary['addedGroupCount'], 1)
+                self.assertEqual(second_summary['duplicateGroupCount'], 1)
+
+                # Same activity group identity in another scheduled week and
+                # month is distinct from the current period's row.
+                other_week = make_capture('2026-08', 3, 'account-c', [
+                    self._group(group_id=100002, union_start=3100020001),
+                ])
+                other_week_summary = collector.append_group_only_captures(other_week, captures_file)
+                self.assertEqual(other_week_summary['addedGroupCount'], 1)
+                other_month = make_capture('2026-09', 1, 'account-d', [
+                    self._group(group_id=100002, union_start=3100020001),
+                ])
+                other_month_summary = collector.append_group_only_captures(other_month, captures_file)
+                self.assertEqual(other_month_summary['addedGroupCount'], 1)
+
+                conn = sqlite3.connect(database)
+                try:
+                    rows = conn.execute(
+                        'SELECT id, payload FROM jiuyou_captures ORDER BY created_at, id'
+                    ).fetchall()
+                finally:
+                    conn.close()
+
+            stored = [json.loads(payload) for _capture_id, payload in rows]
+            by_id = {capture['id']: capture for capture in stored}
+            self.assertEqual(by_id[existing['id']]['accountId'], 'original-account-id')
+            self.assertEqual(by_id[existing['id']]['status'], 'confirmed')
+            self.assertEqual(by_id[existing['id']]['publishedAt'], existing['publishedAt'])
+            self.assertEqual(by_id[existing['id']]['hasSettledScores'], existing['hasSettledScores'])
+            self.assertEqual(next(payload for capture_id, payload in rows if capture_id == existing['id']), original_payload)
+
+            inserted = [capture for capture in stored if capture['id'] != existing['id']]
+            self.assertTrue(all(capture['status'] == 'pending_review' for capture in inserted))
+            self.assertTrue(all(capture['accountId'] in {
+                'account-a', 'account-b', 'account-c', 'account-d'
+            } for capture in inserted))
+            self.assertTrue(all(capture['resultWeekIndex'] == 0 for capture in inserted))
+            self.assertTrue(all(capture['hasSettledScores'] is False for capture in inserted))
+            self.assertTrue(all(
+                row['power'] is None and row['score'] is None and row['overallRank'] is None
+                for capture in inserted
+                for group in capture['groups']
+                for row in group['alliances']
+            ))
+            self.assertEqual({group['groupId'] for capture in inserted for group in capture['groups']},
+                             {100002, 100003})
 
 
 if __name__ == '__main__':

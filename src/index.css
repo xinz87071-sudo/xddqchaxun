@@ -8531,6 +8531,62 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 .jiuyou-job-status progress { grid-column: 1 / -1; width: 100%; }
 .jiuyou-job-status .btn { justify-self: end; }
 
+.jiuyou-all-group-capture-entry { margin-top: 0.7rem; }
+.jiuyou-all-group-capture-control { margin-top: 0; min-width: 0; }
+.jiuyou-all-group-capture-control__counts { color: var(--fg-tertiary); }
+.jiuyou-all-group-capture-control__empty { flex-basis: 100%; color: var(--danger); }
+.jiuyou-all-group-capture-status > strong,
+.jiuyou-all-group-capture-status > small,
+.jiuyou-all-group-capture-status__summary,
+.jiuyou-all-group-capture-status__groups,
+.jiuyou-all-group-capture-status__details { grid-column: 1 / -1; min-width: 0; }
+.jiuyou-all-group-capture-status__summary,
+.jiuyou-all-group-capture-status__groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  color: var(--fg-secondary);
+}
+.jiuyou-all-group-capture-status__details { border-top: 1px solid var(--border); padding-top: 0.45rem; }
+.jiuyou-all-group-capture-status__details > summary { cursor: pointer; color: var(--fg-secondary); }
+.jiuyou-all-group-capture-status__details > ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.45rem;
+  max-height: 17rem;
+  overflow: auto;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.jiuyou-all-group-capture-status__details li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-s1);
+}
+.jiuyou-all-group-capture-status__details li > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg-primary);
+}
+.jiuyou-all-group-capture-status__details li > small { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.jiuyou-all-group-capture-status__details li > strong { white-space: nowrap; }
+
+@media (max-width: 980px) {
+  .jiuyou-all-group-capture-status__details > ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 620px) {
+  .jiuyou-all-group-capture-control { align-items: stretch; flex-direction: column; }
+  .jiuyou-all-group-capture-status__details > ul { grid-template-columns: minmax(0, 1fr); }
+}
+
 .jiuyou-capture-list {
   display: grid;
   gap: 1rem;
@@ -8560,6 +8616,37 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 .jiuyou-capture-record__header small {
   margin-top: 0.25rem;
   color: var(--fg-tertiary);
+}
+
+.jiuyou-capture-record__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.jiuyou-capture-settlement {
+  flex: 0 0 auto;
+  padding: 0.15rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--fg-secondary);
+  background: var(--bg-s2);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.jiuyou-capture-settlement.is-settled {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+  background: color-mix(in srgb, var(--success) 7%, var(--bg-s1));
+}
+
+.jiuyou-capture-settlement.is-partial {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-s1));
 }
 
 .jiuyou-review-details {

@@ -45,6 +45,7 @@ import {
   saveCatalogCrossRegionCredential,
   setCrossGuildManualRatings,
   startJiuyouLocalExport,
+  startJiuyouAllGroupCapture,
   startMonthlyRatingUpdate,
   startManualRatingBackfill,
   startCrossAccountManualRatingCollection,
@@ -1121,6 +1122,32 @@ describe('local data client', () => {
       { url: '/local-admin/jiuyou/captures/capture-1/publish', method: 'POST', body: undefined },
       { url: '/local-admin/jiuyou/captures/capture-1/publish/revoke', method: 'POST', body: undefined },
     ])
+  })
+
+  it('starts the all-account Jiuyou grouping batch with an empty request body', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(JSON.stringify({ ok: true, jobId: 'batch-job-1', status: 'queued' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await expect(startJiuyouAllGroupCapture()).resolves.toEqual({
+      ok: true,
+      jobId: 'batch-job-1',
+      status: 'queued',
+    })
+    expect(requests).toEqual([{
+      url: '/local-admin/jiuyou/all-group-captures',
+      method: 'POST',
+      body: {},
+    }])
   })
 
   it('loads sanitized Jiuyou account options and sends accountId without exposing credentials', async () => {

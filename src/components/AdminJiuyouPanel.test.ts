@@ -7,6 +7,9 @@ const source = fs.readFileSync(fileURLToPath(new URL('./AdminJiuyouPanel.tsx', i
 describe('AdminJiuyouPanel', () => {
   it('provides secure collection, polling, duplicate-safe review and manual classification controls', () => {
     expect(source).toContain('startJiuyouCapture')
+    expect(source).toContain('startJiuyouAllGroupCapture')
+    expect(source).toContain('createPortal(children, host)')
+    expect(source).toContain('batchEntryTargetId')
     expect(source).toContain('startJiuyouLocalExport')
     expect(source).toContain('startJiuyouMumuLocalExport')
     expect(source).toContain('downloadJiuyouLocalExport')
@@ -85,6 +88,11 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('待自动结算')
     expect(source).toContain('defaultPeriod')
     expect(source).toContain('filterAdminJiuyouCaptures')
+    expect(source).toContain('全部账号获取分组')
+    expect(source).toContain('最多并发 16 个，自动去重')
+    expect(source).toContain('并发中 {job.activeAccountCount ?? 0}/{job.concurrency ?? 16}')
+    expect(source).toContain('不采战力、不发布')
+    expect(source).toContain('AdminJiuyouAllGroupCaptureSummary')
   })
 
   it('shows a safe failed collection stage without exposing raw exception details', () => {

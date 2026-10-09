@@ -72,6 +72,7 @@ import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
+import { buildJiuyouAllGroupsPlan, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
 import {
   buildCurrentRegistrationRegions,
   createCurrentRegionGuildResolver,
@@ -274,6 +275,7 @@ const LOCAL_CROSS_MEMBER_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_c
 const LOCAL_FULL_UNION_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_union_pool.py')
 const LOCAL_FULL_MEMBER_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_full_member_pool.py')
 const LOCAL_JIUYOU_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_jiuyou_admin_groups.py')
+const LOCAL_JIUYOU_ALL_GROUPS_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_jiuyou_all_groups.py')
 const LOCAL_JIUYOU_MUMU_LOGIN_CAPTURE_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'capture_mumu_login_material.py')
 const LOCAL_JIUYOU_MATCH_TABLE_EXPORT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'export_jiuyou_match_table.py')
 const LOCAL_JIUYOU_JOBS_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_jobs')
@@ -2248,7 +2250,7 @@ function submitPublicRegistrationDiscovery(unionId: unknown, req: IncomingMessag
   return submitRegistrationDiscovery(unionId, registrationDiscoveryClientKey(req), {
     isExcluded: (id) => siteAuth.excludedAllianceIds().has(id),
     activeJobId: (id) => activeRegistrationDiscoveries.get(id),
-    isBusy: () => guixuStartPending || guixuService.isBusy(),
+    isBusy: () => guixuStartPending || guixuService.isBusy() || Boolean(activeJiuyouJobId || jiuyouStartPending),
     consumeRate: consumeRegistrationDiscoveryRate,
     start: startRegistrationDiscoveryJob,
     read: readRegistrationDiscoveryJob,
@@ -2444,6 +2446,7 @@ async function startRegistrationDiscoveryJob(unionId: string) {
   const existing = activeRegistrationDiscoveries.get(unionId)
   if (existing) return existing
   ensureGuixuNotCollecting()
+  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行，请稍后重试')
   const jobId = randomUUID()
   // Reserve before the first filesystem await so Guixu cannot race an
   // already accepted registration collection (and duplicate submissions).
@@ -2705,6 +2708,7 @@ async function loadJiuyouLocalExportUsage(): Promise<Array<Record<string, unknow
 }
 
 function sanitizeJiuyouCaptureJob(job: Record<string, unknown>) {
+  if (job.type === 'jiuyou-all-group-capture') return sanitizeJiuyouAllGroupsJob(job)
   const { accountId: _accountId, ...safe } = job
   return safe
 }
@@ -2819,6 +2823,66 @@ async function assertJiuyouChainedNetworkAvailable() {
   } catch {
     throw new Error('本机分段采集网络配置未就绪，请检查本地 profile 文件')
   }
+}
+
+async function startJiuyouAllGroupsJob(plan: ReturnType<typeof buildJiuyouAllGroupsPlan>) {
+  const jobId = randomUUID()
+  const jobFile = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`)
+  const planFile = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.plan.json`)
+  const skipped = plan.accounts.filter(row => row.status === 'skipped').length
+  const initialJob = {
+    id: jobId,
+    type: 'jiuyou-all-group-capture',
+    status: 'queued',
+    createdAt: new Date().toISOString(),
+    finishedAt: null,
+    message: '全部账号分组任务等待启动',
+    progress: 0,
+    concurrency: 16,
+    activeAccountCount: 0,
+    accountTotal: plan.accounts.length,
+    accountCompleted: skipped,
+    accountSuccess: 0,
+    accountFailed: 0,
+    accountSkipped: skipped,
+    groupCount: 0,
+    addedGroupCount: 0,
+    duplicateGroupCount: 0,
+    accounts: plan.accounts.map(({ index, label, status, message }) => ({ index, label, status, message })),
+  }
+  // The plan contains only private catalog IDs and public region labels; no
+  // credentials are passed through HTTP, argv or task result payloads.
+  await writeJsonAtomic(planFile, plan)
+  await writeJsonAtomic(jobFile, initialJob)
+  const child = spawn(PYTHON_COMMAND, [
+    LOCAL_JIUYOU_ALL_GROUPS_SCRIPT, '--plan-file', planFile, '--job-id', jobId,
+  ], {
+    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...jiuyouCollectorEnvironment(), XDDQ_COLLECTION_LOCK_FILE: COLLECTION_LOCK_FILE },
+  })
+  activeJiuyouJobId = jobId
+  let finishing = false
+  const finish = async () => {
+    if (finishing) return
+    finishing = true
+    try {
+      const current = await readJson<Record<string, unknown>>(jobFile, initialJob)
+      const failed = failInterruptedJiuyouAllGroupsJob(current, new Date().toISOString())
+      if (failed) await writeJsonAtomic(jobFile, failed)
+    } catch {
+      // Keep an explicit terminal result even if the child wrote malformed data.
+      await writeJsonAtomic(jobFile, failInterruptedJiuyouAllGroupsJob(initialJob, new Date().toISOString())).catch(() => undefined)
+    } finally {
+      if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+      await fs.unlink(planFile).catch(() => undefined)
+    }
+  }
+  child.once('close', () => { void finish() })
+  child.once('error', () => { void finish() })
+  return jobId
 }
 
 async function startJiuyouCaptureJob(accountId: string) {
@@ -5422,6 +5486,44 @@ function localDataMiddleware(): HttpMiddleware {
             }
           }
 
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/all-group-captures') {
+            const input = await readRequestJson(req)
+            if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_batch_input', message: '此入口使用完整账号库，不接受账号或筛选参数' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              if (activeRegistrationDiscoveries.size) throw new Error('妖盟补录采集正在执行，请稍后重试')
+              if (isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
+                throw new Error('每日采集正在执行，请稍后重试')
+              }
+              const [privateRows, runtimeAccounts, regions] = await Promise.all([
+                readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
+              ])
+              const plan = buildJiuyouAllGroupsPlan(buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions), runtimeAccounts)
+              if (!plan.accounts.some(row => row.status === 'queued')) {
+                return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: '账号库没有可用的采集账号，请先补全账号配置' })
+              }
+              const jobId = await startJiuyouAllGroupsJob(plan)
+              auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const raw = error instanceof Error ? error.message : ''
+              const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(raw)
+              auditRequest(req, 'admin_jiuyou_all_groups_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
+              return sendJson(res, busy ? 409 : 503, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'jiuyou_batch_unavailable',
+                message: busy ? '已有采集任务正在执行，请稍后重试' : '全部账号分组任务暂不可用，请检查账号库和采集器',
+              })
+            } finally {
+              if (reserved) jiuyouStartPending = false
+            }
+          }
+
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/captures') {
             let reserved = false
             try {
@@ -6595,7 +6697,7 @@ function apiMiddleware(): HttpMiddleware {
               const managed = siteAuth.setManagedAlliance(localUser, alliance, 'active', 'admin')
               return sendJson(res, 200, { ok: true, status: 'active', alliance: managed })
             }
-            if (guixuStartPending || guixuService.isBusy()) {
+            if (guixuStartPending || guixuService.isBusy() || activeJiuyouJobId || jiuyouStartPending) {
               return sendJson(res, 409, { error: 'collection_busy', message: '已有采集任务正在执行，请稍后重试' })
             }
             const jobId = await startRegistrationDiscoveryJob(unionId)

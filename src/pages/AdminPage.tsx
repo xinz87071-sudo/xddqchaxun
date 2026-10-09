@@ -446,8 +446,9 @@ export function AdminPage() {
 
       {activeSection === 'admin-jiuyou' && (
         <>
+          <div id="admin-jiuyou-batch-entry" />
           <AdminJiuyouSchedulePanel />
-          <AdminJiuyouPanel />
+          <AdminJiuyouPanel batchEntryTargetId="admin-jiuyou-batch-entry" />
         </>
       )}
       {activeSection === 'admin-guixu' && <AdminGuixuPanel />}

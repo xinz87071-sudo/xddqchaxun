@@ -1,0 +1,174 @@
+import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  AdminJiuyouAllGroupCaptureControl,
+  AdminJiuyouAllGroupCaptureSummary,
+} from './AdminJiuyouPanel'
+import type { JiuyouAccountOption, JiuyouCaptureJob } from '../localData/types'
+
+function findButton(node: ReactNode, label: string): ReactElement<{ disabled?: boolean; onClick?: () => void }> | null {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const match = findButton(item, label)
+      if (match) return match
+    }
+    return null
+  }
+  if (!isValidElement<{ children?: ReactNode; disabled?: boolean; onClick?: () => void }>(node)) return null
+  if (node.type === 'button') {
+    const content = typeof node.props.children === 'string'
+      ? node.props.children
+      : Array.isArray(node.props.children)
+        ? node.props.children.filter((item): item is string => typeof item === 'string').join('')
+        : ''
+    if (content.includes(label)) return node as ReactElement<{ disabled?: boolean; onClick?: () => void }>
+  }
+  return findButton(node.props.children, label)
+}
+
+const accountOptions: JiuyouAccountOption[] = [
+  { accountId: 'pool-1', label: '跨服甲', crossServerName: '跨服甲', regionId: 1, maskedAccount: 'a***', ready: true, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
+  { accountId: 'pool-2', label: '跨服乙', crossServerName: '跨服乙', regionId: 2, maskedAccount: 'b***', ready: false, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
+  { accountId: 'pool-3', label: '跨服丙', crossServerName: '跨服丙', regionId: 3, maskedAccount: 'c***', ready: true, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
+]
+
+describe('Admin Jiuyou all-account batch behavior', () => {
+  it('distinguishes a short-group warning from an account failure', () => {
+    const markup = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={{
+      id: 'batch-warning', type: 'jiuyou-all-group-capture', status: 'success',
+      createdAt: '2026-10-09T00:00:00Z', finishedAt: '2026-10-09T00:01:00Z',
+      message: '有分组响应需核验', progress: 100, partial: true,
+      accountTotal: 1, accountCompleted: 1, accountSuccess: 1, accountFailed: 0, accountSkipped: 0,
+      accounts: [{ index: 1, label: '测试跨服', status: 'success', message: '1 个分组响应未满 12 个妖盟' }],
+    }} />)
+    expect(markup).toContain('需核验的分组响应')
+    expect(markup).not.toContain('请展开核对失败或跳过项')
+    expect(markup).toContain('失败 0')
+  })
+
+  it('starts from the complete account catalog, not the single-account selector filter, and disables while busy', async () => {
+    // The current single-account selector could be filtered down to one row;
+    // the batch control receives only the full API catalog, never that view.
+    const onStart = vi.fn()
+    const confirmStart = vi.fn(() => true)
+    const control = AdminJiuyouAllGroupCaptureControl({
+      accountOptions,
+      accountsLoading: false,
+      busy: false,
+      onStart,
+      confirmStart,
+    })
+    const markup = renderToStaticMarkup(control)
+    expect(markup).toContain('采集账号 3 个 · 可用 2 个')
+    expect(markup).toContain('最多并发 16 个，自动去重')
+    const button = findButton(control.props.children, '全部账号获取分组')
+    expect(button?.props.disabled).toBe(false)
+    await button?.props.onClick?.()
+    expect(confirmStart).toHaveBeenCalledTimes(1)
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('最多并发 16 个账号'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组'))
+    expect(onStart).toHaveBeenCalledTimes(1)
+
+    const busyControl = AdminJiuyouAllGroupCaptureControl({
+      accountOptions,
+      accountsLoading: false,
+      busy: true,
+      onStart,
+    })
+    const busyButton = findButton(busyControl.props.children, '全部账号获取分组')
+    expect(busyButton?.props.disabled).toBe(true)
+    await busyButton?.props.onClick?.()
+    expect(confirmStart).toHaveBeenCalledTimes(1)
+    expect(onStart).toHaveBeenCalledTimes(1)
+
+    const noReadyControl = AdminJiuyouAllGroupCaptureControl({
+      accountOptions: accountOptions.map((account) => ({ ...account, ready: false })),
+      accountsLoading: false,
+      busy: false,
+      onStart,
+      confirmStart: vi.fn(() => false),
+    })
+    expect(findButton(noReadyControl.props.children, '全部账号获取分组')?.props.disabled).toBe(true)
+    expect(renderToStaticMarkup(noReadyControl)).toContain('暂无可用的九幽采集账号')
+  })
+
+  it('shows truthful partial batch totals and collapsed public account labels without credentials', () => {
+    const job: JiuyouCaptureJob = {
+      id: 'batch-1',
+      type: 'jiuyou-all-group-capture',
+      status: 'failed',
+      createdAt: '2026-10-09T00:00:00Z',
+      finishedAt: '2026-10-09T00:05:00Z',
+      message: '部分账号失败',
+      progress: 100,
+      partial: true,
+      accountTotal: 3,
+      accountCompleted: 3,
+      accountSuccess: 1,
+      accountFailed: 1,
+      accountSkipped: 1,
+      groupCount: 42,
+      addedGroupCount: 30,
+      duplicateGroupCount: 12,
+      accounts: [
+        { index: 1, label: '昆仑跨服', status: 'success', groupCount: 30 },
+        { index: 2, label: '瑶池跨服', status: 'failed', message: '网络失败' },
+        { index: 3, label: '昆仑跨服', status: 'skipped' },
+      ],
+    }
+    const markup = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={job} />)
+    expect(markup).toContain('批次部分完成：成功 1，失败 1，跳过 1。')
+    expect(markup).toContain('账号进度 3/3')
+    expect(markup).toContain('并发中 0/16')
+    expect(markup).toContain('唯一分组 42')
+    expect(markup).toContain('新增入库 30')
+    expect(markup).toContain('跨账号重复 12')
+    expect(markup).toContain('本批次未全部成功')
+    expect(markup).toContain('昆仑跨服（1）')
+    expect(markup).toContain('昆仑跨服（3）')
+    expect(markup).toContain('<details class="jiuyou-all-group-capture-status__details">')
+    expect(markup).not.toContain(' open')
+  })
+
+  it('does not call a completed batch with zero successes partially completed', () => {
+    const markup = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={{
+      id: 'failed-empty-batch',
+      type: 'jiuyou-all-group-capture',
+      status: 'failed',
+      createdAt: '2026-10-09T00:00:00Z',
+      finishedAt: '2026-10-09T00:00:10Z',
+      message: '启动失败',
+      progress: 100,
+      accountTotal: 0,
+      accountCompleted: 0,
+      accountSuccess: 0,
+      accountFailed: 0,
+      accountSkipped: 0,
+      partial: true,
+    }} />)
+    expect(markup).toContain('批次未完成：成功 0，失败 0，跳过 0。')
+    expect(markup).not.toContain('批次部分完成')
+  })
+
+  it('shows the running concurrency count and defaults it to zero when absent', () => {
+    const running = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={{
+      id: 'running-batch',
+      type: 'jiuyou-all-group-capture',
+      status: 'running',
+      createdAt: '2026-10-09T00:00:00Z',
+      finishedAt: null,
+      message: '并发采集中',
+      progress: 45,
+      accountTotal: 32,
+      accountCompleted: 12,
+      accountSuccess: 12,
+      accountFailed: 0,
+      accountSkipped: 0,
+      concurrency: 16,
+      activeAccountCount: 7,
+    }} />)
+    expect(running).toContain('并发中 7/16')
+    expect(running).toContain('正在并发采集')
+  })
+})

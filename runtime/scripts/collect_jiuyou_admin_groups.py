@@ -13,6 +13,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import sqlite3
 import sys
 import tempfile
@@ -291,9 +292,31 @@ def _write_sqlite_capture_store(
             conn.execute(statement, row)
 
 
+def _append_sqlite_capture_rows(conn: sqlite3.Connection, captures: list[dict[str, Any]]) -> None:
+    """Insert new captures without issuing an UPDATE for any existing row.
+
+    Group-only snapshots are append-only: a duplicate group must never cause
+    review, publication, faction, score, or settlement data already stored in
+    the Jiuyou capture table to be reserialized or overwritten.
+    """
+    statement = '''
+        INSERT INTO jiuyou_captures (
+          id, event_month, week_index, zone, half, status, published_at,
+          created_at, payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO NOTHING
+    '''
+    for capture in captures:
+        row = _sqlite_capture_row(capture)
+        if row is not None:
+            conn.execute(statement, row)
+
+
 @contextmanager
 def _capture_store_transaction(
     captures_file: pathlib.Path,
+    *,
+    append_only: bool = False,
 ):
     """Yield a store and persistence callback for JSON or SQLite mode.
 
@@ -314,9 +337,34 @@ def _capture_store_transaction(
         conn.execute('BEGIN IMMEDIATE')
         _prepare_jiuyou_database(conn)
         store = _read_sqlite_capture_store(conn)
+        original_by_id = ({
+            str(capture.get('id') or ''): copy.deepcopy(capture)
+            for capture in store.get('captures', [])
+            if isinstance(capture, dict) and str(capture.get('id') or '')
+        } if append_only else {})
 
         def persist(next_store: dict[str, Any]) -> None:
-            _write_sqlite_capture_store(conn, next_store)
+            if not append_only:
+                _write_sqlite_capture_store(conn, next_store)
+                return
+            captures = next_store.get('captures') if isinstance(next_store, dict) else []
+            if not isinstance(captures, list):
+                raise ValueError('Invalid append-only capture store')
+            next_by_id = {
+                str(capture.get('id') or ''): capture
+                for capture in captures
+                if isinstance(capture, dict) and str(capture.get('id') or '')
+            }
+            if any(next_by_id.get(capture_id) != original
+                   for capture_id, original in original_by_id.items()):
+                raise RuntimeError('Append-only capture operation modified an existing capture')
+            appended = [
+                capture for capture in captures
+                if isinstance(capture, dict)
+                and str(capture.get('id') or '')
+                and str(capture.get('id') or '') not in original_by_id
+            ]
+            _append_sqlite_capture_rows(conn, appended)
 
         yield store, persist
         conn.execute('COMMIT')
@@ -1367,6 +1415,190 @@ def save_capture(
         return result
 
 
+def append_group_only_captures(
+    capture: dict[str, Any],
+    captures_file: pathlib.Path = CAPTURES_FILE,
+) -> dict[str, Any]:
+    """Append only previously unseen groups from a groups-only account result.
+
+    This is deliberately separate from :func:`save_capture`: pool aggregation
+    may partially overlap one or more existing captures, and a capture-level
+    duplicate must not swallow otherwise-new groups. Existing capture payloads
+    are read-only here; only new ``pending_review`` captures are inserted, with
+    score, rank, power, faction, review, publication, and settlement fields
+    cleared or absent.
+
+    The incoming object is the normal ``build_capture`` shape produced by one
+    account's 209502 responses. A single account may expose more than one zone
+    or half; new groups are partitioned into valid per-scope capture records.
+    """
+    if not isinstance(capture, dict):
+        raise ValueError('Invalid groups-only capture')
+    event_month = str(capture.get('eventMonth') or '').strip()
+    if not re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', event_month):
+        raise ValueError('Invalid groups-only event month')
+    week_index = optional_int(capture.get('weekIndex'))
+    if week_index is None or not 1 <= week_index <= 4:
+        raise ValueError('Invalid groups-only week index')
+    created_at = str(capture.get('createdAt') or '').strip()
+    try:
+        captured_at = dt.datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+    except ValueError as error:
+        raise ValueError('Invalid groups-only capture timestamp') from error
+    scheduled_month, scheduled_week = event_schedule(captured_at)
+    if (event_month, week_index) != (scheduled_month, scheduled_week):
+        raise ValueError('Groups-only capture period changed')
+    account_id = str(capture.get('accountId') or '').strip()
+    if not account_id:
+        raise ValueError('Groups-only capture has no account ID')
+
+    raw_groups = capture.get('groups')
+    if not isinstance(raw_groups, list) or not raw_groups:
+        raise ValueError('Groups-only capture has no groups')
+
+    prepared_groups: list[dict[str, Any]] = []
+    seen_input_keys: set[tuple[int, int]] = set()
+    duplicate_input_count = 0
+    labels = build_group_labels([
+        (clean_int(group.get('gameType')), clean_int(group.get('groupId')))
+        for group in raw_groups if isinstance(group, dict)
+    ])
+    for raw_group in raw_groups:
+        if not isinstance(raw_group, dict):
+            raise ValueError('Invalid groups-only group')
+        game_type = clean_int(raw_group.get('gameType'))
+        group_id = clean_int(raw_group.get('groupId'))
+        classification = classify_game_type(game_type)
+        location = classify_group_id(group_id)
+        identity = (game_type, group_id)
+        if identity in seen_input_keys:
+            duplicate_input_count += 1
+            continue
+        seen_input_keys.add(identity)
+
+        raw_alliances = raw_group.get('alliances')
+        if not isinstance(raw_alliances, list):
+            raise ValueError('Invalid groups-only alliance list')
+        alliances: list[dict[str, Any]] = []
+        seen_union_ids: set[str] = set()
+        seen_seed_ranks: set[int] = set()
+        for raw_alliance in raw_alliances:
+            if not isinstance(raw_alliance, dict):
+                raise ValueError('Invalid groups-only alliance')
+            seed_rank = optional_int(raw_alliance.get('seedRank'))
+            union_id = str(raw_alliance.get('unionId') or '').strip()
+            if (seed_rank is None or not 1 <= seed_rank <= 12 or not union_id
+                    or union_id in seen_union_ids or seed_rank in seen_seed_ranks):
+                raise ValueError('Invalid groups-only alliance identity')
+            seen_union_ids.add(union_id)
+            seen_seed_ranks.add(seed_rank)
+            alliances.append({
+                'seedRank': seed_rank,
+                'unionId': union_id,
+                'name': str(raw_alliance.get('name') or ''),
+                'leaderName': str(raw_alliance.get('leaderName') or ''),
+                'power': None,
+                'score': None,
+                'overallRank': None,
+            })
+        alliances.sort(key=lambda row: row['seedRank'])
+        prepared_groups.append({
+            'gameType': game_type,
+            'groupId': group_id,
+            'groupLabel': str(raw_group.get('groupLabel') or labels.get(identity) or str(group_id)),
+            'tier': classification['tier'],
+            'alliances': alliances,
+            '_zone': location['zone'],
+            '_detectedHalf': location['half'],
+            '_half': 'final' if game_type in (3, 4) else location['half'],
+        })
+
+    if not prepared_groups:
+        raise ValueError('Groups-only capture has no unique groups')
+
+    added_group_count = 0
+    existing_group_count = 0
+    created_capture_ids: list[str] = []
+    with _capture_store_transaction(captures_file, append_only=True) as (store, persist_store):
+        existing_captures = store.get('captures') if isinstance(store, dict) else []
+        if not isinstance(existing_captures, list):
+            existing_captures = []
+        existing_keys: set[str] = set()
+        for existing in existing_captures:
+            if not isinstance(existing, dict):
+                continue
+            try:
+                existing_keys.update(capture_keys(existing))
+            except Exception:
+                continue
+
+        groups_by_scope: dict[tuple[int, str, str], list[dict[str, Any]]] = {}
+        incoming_seen: set[str] = set()
+        for group in sorted(prepared_groups, key=lambda row: (row['gameType'], row['groupId'])):
+            group_key = (
+                f"{event_month}:{scheduled_week}:{group['gameType']}:{group['groupId']}"
+            )
+            if group_key in incoming_seen:
+                duplicate_input_count += 1
+                continue
+            incoming_seen.add(group_key)
+            if group_key in existing_keys:
+                existing_group_count += 1
+                continue
+            scope = (group['_zone'], group['_half'], group['_detectedHalf'])
+            groups_by_scope.setdefault(scope, []).append({
+                key: value for key, value in group.items()
+                if not key.startswith('_')
+            })
+
+        new_captures: list[dict[str, Any]] = []
+        for (zone, half, detected_half), groups in sorted(groups_by_scope.items()):
+            groups.sort(key=lambda row: (row['gameType'], row['groupId']))
+            primary = groups[0]
+            new_capture = {
+                'id': str(uuid.uuid4()),
+                'accountId': account_id,
+                'eventMonth': event_month,
+                'weekIndex': scheduled_week,
+                # Group-only snapshots are not evidence that a score was read
+                # or settled. Keep the canonical capture's result marker clear.
+                'resultWeekIndex': 0,
+                'createdAt': created_at,
+                'reviewedAt': None,
+                'publishedAt': None,
+                'status': 'pending_review',
+                'zone': zone,
+                'half': half,
+                'detectedZone': zone,
+                'detectedHalf': detected_half,
+                'primaryGameType': primary['gameType'],
+                'primaryGroupId': primary['groupId'],
+                'hasSettledScores': False,
+                'groups': groups,
+            }
+            new_captures.append(new_capture)
+            created_capture_ids.append(new_capture['id'])
+            added_group_count += len(groups)
+
+        if new_captures:
+            next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+            next_store['captures'] = [*existing_captures, *new_captures]
+            persist_store(next_store)
+
+    return {
+        'addedGroupCount': added_group_count,
+        # This helper's duplicate count is for groups already in the website
+        # capture store. The batch coordinator separately counts cross-account
+        # duplicates before calling this append-only sink.
+        'duplicateGroupCount': existing_group_count,
+        'existingGroupCount': existing_group_count,
+        'duplicateInputGroupCount': duplicate_input_count,
+        'createdCaptureCount': len(created_capture_ids),
+        'captureIds': created_capture_ids,
+        'uniqueInputGroupCount': len(prepared_groups),
+    }
+
+
 def settle_capture(
     capture_id: str,
     incoming: dict[str, Any],
@@ -1736,7 +1968,12 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             retry_attempted = False
             if _is_retryable_group_response(game_type, response):
                 initial_row_count = len(_valid_group_info_rows(response))
-                if initial_row_count < 12:
+                if initial_row_count < 12 and getattr(args, 'skip_group_retry', False):
+                    collection_warnings.append(_group_incomplete_warning(
+                        response,
+                        retry_attempted=False,
+                    ))
+                elif initial_row_count < 12:
                     retry_attempted = True
                     await asyncio.sleep(retry_delay)
                     try:
@@ -1761,6 +1998,27 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             groups.append(response)
             update(15 + round(25 * index / len(targets)), f'已读取分组 {index}/{len(targets)}')
             await asyncio.sleep(args.sleep)
+
+        if getattr(args, 'groups_only', False):
+            # The all-account coordinator intentionally makes one WSS session
+            # and one 209502 request per target. Return immediately here so
+            # this path cannot fall through to 209517 rank pages or 209503
+            # member/power aggregation. Keep the scheduled period anchored to
+            # one timestamp so a week/month boundary cannot fabricate scope.
+            captured_at = dt.datetime.now(dt.timezone.utc)
+            capture = build_capture(
+                base_info,
+                groups,
+                {},
+                {},
+                captured_at=captured_at,
+                account_id=str(getattr(args, 'account_id', '') or '') or None,
+            )
+            capture['createdAt'] = captured_at.replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+            if collection_warnings:
+                capture['collectionWarnings'] = collection_warnings
+            update(100, '九幽分组读取完成')
+            return capture
 
         ranks = await collect_rank_snapshots(
             ws,

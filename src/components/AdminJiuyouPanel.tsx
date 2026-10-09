@@ -1,5 +1,6 @@
 import { Check, ChevronDown, Download, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   confirmJiuyouCapture,
   deleteAdminJiuyouDiscussionEntry,
@@ -13,6 +14,7 @@ import {
   publishJiuyouCapture,
   revokeJiuyouPublication,
   settleJiuyouCapture,
+  startJiuyouAllGroupCapture,
   startJiuyouCapture,
   startJiuyouLocalExport,
   startJiuyouMumuLocalExport,
@@ -49,6 +51,23 @@ function halfLabel(value: JiuyouHalf) {
   return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : '九幽决赛'
 }
 
+export function AdminJiuyouCaptureHeading({ capture }: {
+  capture: Pick<JiuyouCapture, 'zone' | 'half' | 'groups'>
+}) {
+  // Summarize the complete capture, not only the group selected for review or
+  // the subset left by the "unsettled" filter. Publication is independent.
+  const total = capture.groups.length
+  const settled = capture.groups.filter(isAdminJiuyouGroupSettled).length
+  const state = total > 0 && settled === total ? 'settled' : settled > 0 ? 'partial' : 'unsettled'
+  const label = state === 'settled' ? '已结算' : state === 'partial' ? `部分结算（${settled}/${total}）` : '未结算'
+  return (
+    <div className="jiuyou-capture-record__title">
+      <strong>第 {capture.zone} 战区 · {halfLabel(capture.half)}</strong>
+      <span className={`jiuyou-capture-settlement is-${state}`} aria-label={`结算状态：${label}`}>{label}</span>
+    </div>
+  )
+}
+
 function groupKey(group: JiuyouGroupCapture) {
   return `${group.gameType}:${group.groupId}`
 }
@@ -79,6 +98,22 @@ function displayJiuyouJobFailure(message: string) {
 }
 
 function displayJiuyouJobMessage(job: JiuyouCaptureJob) {
+  if (job.type === 'jiuyou-all-group-capture') {
+    const accounts = job.accounts || []
+    const total = job.accountTotal ?? accounts.length
+    const completed = job.accountCompleted ?? accounts.filter((account) => account.status !== 'queued' && account.status !== 'running').length
+    const failed = job.accountFailed ?? accounts.filter((account) => account.status === 'failed').length
+    const skipped = job.accountSkipped ?? accounts.filter((account) => account.status === 'skipped').length
+    const active = job.status === 'queued' || job.status === 'running'
+    const partial = !active && (job.partial === true || job.status === 'failed' || failed > 0 || skipped > 0 || completed < total)
+    const succeeded = job.accountSuccess ?? accounts.filter((account) => account.status === 'success' || account.status === 'duplicate').length
+    const prefix = active
+      ? job.status === 'running' ? '正在并发采集' : '批次排队中'
+      : job.status === 'failed' && succeeded === 0
+        ? '批次未完成'
+        : partial ? '批次部分完成' : '批次已完成'
+    return `${prefix}：成功 ${succeeded}，失败 ${failed}，跳过 ${skipped}。`
+  }
   if (job.type === 'jiuyou-local-export'
     && job.status === 'success'
     && !job.missingRankCount
@@ -86,6 +121,118 @@ function displayJiuyouJobMessage(job: JiuyouCaptureJob) {
     return '本地九幽采集包已导出，可在管理页导入审核'
   }
   return job.message
+}
+
+export function AdminJiuyouAllGroupCaptureControl({
+  accountOptions,
+  accountsLoading,
+  busy,
+  onStart,
+  confirmStart,
+}: {
+  accountOptions: JiuyouAccountOption[]
+  accountsLoading: boolean
+  busy: boolean
+  onStart: () => void
+  confirmStart?: (message: string) => boolean
+}) {
+  // Use the complete server-provided account catalog here. The single-account
+  // selector's recent/used/search filters intentionally do not apply to batch.
+  const readyCount = accountOptions.filter((account) => account.ready).length
+  const disabled = busy || accountsLoading || readyCount === 0
+  const requestStart = () => {
+    if (disabled) return
+    const message = '将从完整采集账号库获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
+    const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
+    if (confirmed) onStart()
+  }
+  return (
+    <div className="jiuyou-schedule-toolbar jiuyou-all-group-capture-control">
+      <button
+        type="button"
+        className="btn btn-secondary"
+        disabled={disabled}
+        onClick={requestStart}
+      >
+        <Play size={15} aria-hidden="true" />
+        全部账号获取分组
+      </button>
+      <span className="hint">最多并发 16 个，自动去重</span>
+      <small className="jiuyou-all-group-capture-control__counts">
+        {accountsLoading
+          ? '正在读取完整采集账号列表…'
+          : `采集账号 ${accountOptions.length} 个 · 可用 ${readyCount} 个`}
+      </small>
+      {!accountsLoading && readyCount === 0 && (
+        <small className="jiuyou-all-group-capture-control__empty" role="status">
+          暂无可用的九幽采集账号，请先检查账号库配置。
+        </small>
+      )}
+    </div>
+  )
+}
+
+function jiuyouBatchAccountStatusLabel(status: NonNullable<JiuyouCaptureJob['accounts']>[number]['status']) {
+  switch (status) {
+    case 'queued': return '等待中'
+    case 'running': return '采集中'
+    case 'success': return '成功'
+    case 'duplicate': return '重复，已去重'
+    case 'failed': return '失败'
+    case 'skipped': return '跳过'
+  }
+}
+
+export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJob }) {
+  if (job.type !== 'jiuyou-all-group-capture') return null
+  const accounts = job.accounts || []
+  const total = job.accountTotal ?? accounts.length
+  const completed = job.accountCompleted ?? accounts.filter((account) => account.status !== 'queued' && account.status !== 'running').length
+  const succeeded = job.accountSuccess ?? accounts.filter((account) => account.status === 'success' || account.status === 'duplicate').length
+  const failed = job.accountFailed ?? accounts.filter((account) => account.status === 'failed').length
+  const skipped = job.accountSkipped ?? accounts.filter((account) => account.status === 'skipped').length
+  const partial = job.partial === true || job.status === 'failed' || failed > 0 || skipped > 0 || completed < total
+
+  return (
+    <section className={`jiuyou-job-status jiuyou-all-group-capture-status is-${job.status}`} aria-live="polite">
+      <strong>{displayJiuyouJobMessage(job)}</strong>
+      {(job.status === 'queued' || job.status === 'running') && <progress max={100} value={job.progress} />}
+      <div className="jiuyou-all-group-capture-status__summary">
+        <span>账号进度 {completed}/{total}</span>
+        <span>并发中 {job.activeAccountCount ?? 0}/{job.concurrency ?? 16}</span>
+        <span>成功 {succeeded}</span>
+        <span>失败 {failed}</span>
+        <span>跳过 {skipped}</span>
+      </div>
+      <div className="jiuyou-all-group-capture-status__groups">
+        <span>唯一分组 {job.groupCount ?? 0}</span>
+        <span>新增入库 {job.addedGroupCount ?? 0}</span>
+        <span>跨账号重复 {job.duplicateGroupCount ?? 0}</span>
+      </div>
+      {partial && (job.status !== 'queued' && job.status !== 'running') && (
+        <small role="alert">
+          {failed > 0 || skipped > 0 || job.status === 'failed'
+            ? '本批次未全部成功；已完成的账号结果已刷新，请展开核对失败或跳过项。'
+            : '本批次存在需核验的分组响应；已保留返回数据，请展开核对逐账号说明。'}
+        </small>
+      )}
+      {accounts.length > 0 && (
+        <details className="jiuyou-all-group-capture-status__details">
+          <summary>查看逐账号结果（{accounts.length}）</summary>
+          <ul>
+            {accounts.map((account) => (
+              <li key={account.index}>
+                <span>{account.label || '采集账号'}（{account.index}）</span>
+                <strong>{jiuyouBatchAccountStatusLabel(account.status)}</strong>
+                {account.groupCount != null && <span>{account.groupCount} 个分组</span>}
+                {account.message && <small>{displayJiuyouJobFailure(account.message)}</small>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  )
 }
 
 function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage']) {
@@ -120,7 +267,15 @@ export function AdminJiuyouReviewDisclosure({ captureId, children }: {
   )
 }
 
-export function AdminJiuyouPanel() {
+function JiuyouBatchEntryPlacement({ targetId, children }: { targetId?: string; children: ReactNode }) {
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    setHost(targetId ? document.getElementById(targetId) : null)
+  }, [targetId])
+  return host ? createPortal(children, host) : children
+}
+
+export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: string } = {}) {
   const [captures, setCaptures] = useState<JiuyouCapture[]>([])
   const [defaultPeriod, setDefaultPeriod] = useState<{ eventMonth: string; weekIndex: number } | null>(null)
   const [captureEventMonth, setCaptureEventMonth] = useState('')
@@ -129,6 +284,7 @@ export function AdminJiuyouPanel() {
   const [captureSettlement, setCaptureSettlement] = useState<JiuyouSettlementFilter>('all')
   const [matchExportScope, setMatchExportScope] = useState<'zone' | JiuyouHalf>('zone')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [batchError, setBatchError] = useState<string | null>(null)
   const [recentAccountIds, setRecentAccountIds] = useState<string[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
   const [accountListMode, setAccountListMode] = useState<AccountListMode>('all')
@@ -201,10 +357,18 @@ export function AdminJiuyouPanel() {
         setActiveJobId(null)
         if (next.status === 'failed') {
           setMessage(null)
-          setError(displayJiuyouJobFailure(next.message))
+          if (next.type === 'jiuyou-all-group-capture') {
+            // A batch may save successful accounts before a later one fails.
+            // Refresh the authoritative capture list without changing the
+            // existing single-account failed-job behavior.
+            await load()
+          }
+          setError(next.type === 'jiuyou-all-group-capture'
+            ? displayJiuyouJobMessage(next)
+            : displayJiuyouJobFailure(next.message))
           return
         }
-        setMessage(next.message)
+        setMessage(next.type === 'jiuyou-all-group-capture' ? displayJiuyouJobMessage(next) : next.message)
         await load()
       } catch (reason) {
         if (!cancelled) {
@@ -297,6 +461,23 @@ export function AdminJiuyouPanel() {
     } catch (reason) {
       setForm((current) => ({ ...current, password: '' }))
       setError(reason instanceof Error ? reason.message : '启动九幽采集失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function startAllGroupCapture() {
+    setBusyKey('all-group-capture')
+    setBatchError(null)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await startJiuyouAllGroupCapture()
+      setJob(null)
+      setActiveJobId(result.jobId)
+      setMessage('全部账号九幽分组采集已启动，最多并发 16 个账号。')
+    } catch (reason) {
+      setBatchError(reason instanceof Error ? reason.message : '启动全部账号九幽分组采集失败')
     } finally {
       setBusyKey('')
     }
@@ -729,6 +910,20 @@ export function AdminJiuyouPanel() {
         </button>
       </form>
 
+      <JiuyouBatchEntryPlacement targetId={batchEntryTargetId}>
+        <div className="jiuyou-all-group-capture-entry">
+          <AdminJiuyouAllGroupCaptureControl
+            accountOptions={accountOptions}
+            accountsLoading={accountsLoading}
+            busy={Boolean(activeJobId || busyKey)}
+            onStart={() => void startAllGroupCapture()}
+          />
+          {busyKey === 'all-group-capture' && <p className="hint" role="status">正在启动分组任务…</p>}
+          {batchError && <p className="error" role="alert">{batchError}</p>}
+          {job?.type === 'jiuyou-all-group-capture' && <AdminJiuyouAllGroupCaptureSummary job={job} />}
+        </div>
+      </JiuyouBatchEntryPlacement>
+
       <section className="jiuyou-match-export" aria-labelledby="jiuyou-match-export-title">
         <div>
           <h3 id="jiuyou-match-export-title">导出对阵表</h3>
@@ -773,7 +968,7 @@ export function AdminJiuyouPanel() {
         </div>
       )}
 
-      {job && (
+      {job && job.type !== 'jiuyou-all-group-capture' && (
         <div className={`jiuyou-job-status is-${job.status}`} aria-live="polite">
           <span>{displayJiuyouJobMessage(job)}</span>
           {job.partial && Boolean(job.missingRankCount || job.missingPowerCount) && (
@@ -809,7 +1004,7 @@ export function AdminJiuyouPanel() {
             <article className="jiuyou-capture-record" key={capture.id}>
               <header className="jiuyou-capture-record__header">
                 <div>
-                  <strong>第 {capture.zone} 战区 · {halfLabel(capture.half)}</strong>
+                  <AdminJiuyouCaptureHeading capture={capture} />
                   <small>{capture.eventMonth} 第 {capture.weekIndex} 周 · {formatDate(capture.createdAt, true)}</small>
                 </div>
                 <div className="jiuyou-review-actions">

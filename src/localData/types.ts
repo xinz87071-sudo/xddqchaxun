@@ -1221,7 +1221,7 @@ export interface JiuyouDiscussionAdminEntry extends JiuyouDiscussionScope {
 
 export interface JiuyouCaptureJob {
   id: string
-  type: 'jiuyou-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
+  type: 'jiuyou-group-capture' | 'jiuyou-all-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
   failureCode?: string
   failureStage?: 'session' | 'group' | 'rank_snapshot' | 'member_power' | 'finalize'
@@ -1232,6 +1232,7 @@ export interface JiuyouCaptureJob {
   progress: number
   captureId?: string
   duplicateCaptureId?: string
+  /** Captured groups; for all-account batches this is the unique group total. */
   groupCount?: number
   hasSettledScores?: boolean
   partial?: boolean
@@ -1246,6 +1247,26 @@ export interface JiuyouCaptureJob {
   settledGroupCount?: number
   updated?: boolean
   requiresAdminAttention?: boolean
+  accountTotal?: number
+  accountCompleted?: number
+  accountSuccess?: number
+  accountFailed?: number
+  accountSkipped?: number
+  concurrency?: number
+  activeAccountCount?: number
+  /** Number of unique groups newly added to the store by this batch. */
+  addedGroupCount?: number
+  /** Number of repeated groups deduplicated across accounts. */
+  duplicateGroupCount?: number
+  accounts?: Array<{
+    index: number
+    /** Public cross-server display label only; never a credential/account name. */
+    label: string
+    status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed' | 'skipped'
+    groupCount?: number
+    message?: string
+    failureCode?: string
+  }>
 }
 
 export interface FullUnionUpdateJob {

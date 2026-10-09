@@ -16,6 +16,7 @@ import re
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from typing import Any, Iterable, Mapping
 
 import channel_login
@@ -46,6 +47,15 @@ OUTPUT_DIR = SECRETS_DIR / 'login_materials'
 JOBS_DIR = ROOT / 'outputs' / 'collection_jobs'
 SENSITIVE_KEYS = {'password', 'pwd', 'app_pst', 'token', 'openid', 'authorization', 'data'}
 PROGRESS_TOTAL = 6
+
+
+class LoginRefreshCancelled(RuntimeError):
+    """A batch stopped while a bounded synchronous login request was in flight."""
+
+
+def _check_cancelled(cancel_event: Any | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise LoginRefreshCancelled('批次已停止，登录刷新已取消')
 
 
 class AccountLibrarySyncError(RuntimeError):
@@ -548,10 +558,12 @@ def player_login_probe(
     job_id: str = '',
     jobs_dir: pathlib.Path = JOBS_DIR,
     opener: Any | None = None,
+    cancel_event: Any | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = []
     total = len(server_ids)
     for index, server_id in enumerate(server_ids, start=1):
+        _check_cancelled(cancel_event)
         if job is not None and job_id:
             set_progress(job, 4, f'正在选择区服并请求 player/login（{index}/{total}：s{server_id}）')
             write_job(job_id, job, jobs_dir)
@@ -650,6 +662,8 @@ def refresh_account_login_material(
     max_probe: int = 64,
     timeout: float = 20,
     job_id: str = '',
+    account_library_lock: Any | None = None,
+    cancel_event: Any | None = None,
 ) -> dict[str, Any]:
     job_id = job_id or str(uuid.uuid4())
     job = {
@@ -671,24 +685,29 @@ def refresh_account_login_material(
     try:
         set_progress(job, 1, '读取跨服账号与私密 CSV')
         write_job(job_id, job, jobs_dir)
-        account, accounts = find_or_create_account_from_private_csv(account_id, accounts_file, private_csv)
-        latest_account = account
-        region_id = int(account.get('regionId') or 0)
-        job['regionId'] = region_id
-        credential, private_rows = find_private_credential(account_id, private_csv, account)
+        with account_library_lock if account_library_lock is not None else nullcontext():
+            _check_cancelled(cancel_event)
+            account, accounts = find_or_create_account_from_private_csv(account_id, accounts_file, private_csv)
+            latest_account = account
+            region_id = int(account.get('regionId') or 0)
+            job['regionId'] = region_id
+            credential, private_rows = find_private_credential(account_id, private_csv, account)
 
         set_progress(job, 2, '加载 SDK 设备上下文')
         write_job(job_id, job, jobs_dir)
-        sdk_context, device_profile_id = resolve_sdk_context_for_credential(
-            account_id,
-            credential,
-            private_rows,
-            context_path=pathlib.Path(context_path),
-            device_profiles_path=pathlib.Path(device_profiles_path),
-            allow_mumu_context=allow_mumu_context,
-            adb=adb,
-            serial=serial,
-        )
+        with account_library_lock if account_library_lock is not None else nullcontext():
+            _check_cancelled(cancel_event)
+            # New per-account device profiles also share one backing file.
+            sdk_context, device_profile_id = resolve_sdk_context_for_credential(
+                account_id,
+                credential,
+                private_rows,
+                context_path=pathlib.Path(context_path),
+                device_profiles_path=pathlib.Path(device_profiles_path),
+                allow_mumu_context=allow_mumu_context,
+                adb=adb,
+                serial=serial,
+            )
         if device_profile_id:
             job['deviceProfileId'] = device_profile_id
 
@@ -710,6 +729,7 @@ def refresh_account_login_material(
 
         set_progress(job, 3, '正在执行渠道 SDK 账号密码登录')
         write_job(job_id, job, jobs_dir)
+        _check_cancelled(cancel_event)
         sdk_material = channel_login.channel_login(
             account=credential['account'],
             password=credential['password'],
@@ -717,6 +737,7 @@ def refresh_account_login_material(
             timeout=timeout,
             opener=login_opener,
         )
+        _check_cancelled(cancel_event)
 
         server_ids = candidate_server_ids(
             account,
@@ -730,21 +751,36 @@ def refresh_account_login_material(
             server_ids=server_ids,
             sdk_material=sdk_material,
             sdk_context=sdk_context,
-            output_dir=pathlib.Path(output_dir),
+            # Concurrent aliases can resolve to the same player in the same
+            # second. Give each refresh its own directory so login material
+            # atomic temp paths cannot collide across accounts.
+            output_dir=pathlib.Path(output_dir) / job_id if account_library_lock is not None else pathlib.Path(output_dir),
             timeout=timeout,
             job=job,
             job_id=job_id,
             jobs_dir=jobs_dir,
             opener=login_opener,
+            **({'cancel_event': cancel_event} if cancel_event is not None else {}),
         )
 
         set_progress(job, 5, '写入登录 JSON 并更新账号状态')
         write_job(job_id, job, jobs_dir)
-        updated = apply_success_account(account, result)
-        write_accounts(replace_account(accounts, updated), accounts_file)
-        runtime_account_persisted = True
-        latest_account = updated
-        write_private_rows(update_private_success(private_rows, account_id, result), private_csv)
+        with account_library_lock if account_library_lock is not None else nullcontext():
+            _check_cancelled(cancel_event)
+            if account_library_lock is not None:
+                # Other account logins may have finished since the initial read.
+                # Merge into the current catalog, never write a stale snapshot.
+                accounts = read_accounts(accounts_file)
+                account = next((row for row in accounts if clean_text(row.get('id')) == account_id), account)
+                _, private_rows = find_private_credential(account_id, private_csv, account)
+                for row in private_rows:
+                    if clean_text(row.get('account_id')) == account_id and not clean_text(row.get('device_profile_id')):
+                        row['device_profile_id'] = device_profile_id
+            updated = apply_success_account(account, result)
+            write_accounts(replace_account(accounts, updated), accounts_file)
+            runtime_account_persisted = True
+            latest_account = updated
+            write_private_rows(update_private_success(private_rows, account_id, result), private_csv)
         set_progress(job, 6, '登录 JSON 刷新完成')
         job.update({
             'status': 'success',
@@ -773,11 +809,14 @@ def refresh_account_login_material(
             message = str(exc).replace('\n', ' ')[:240]
             error_code = ''
             error_phase = ''
-        if latest_account is not None and not runtime_account_persisted:
+        cancelled = isinstance(exc, LoginRefreshCancelled) or bool(cancel_event is not None and cancel_event.is_set())
+        if latest_account is not None and not runtime_account_persisted and not cancelled:
             try:
-                if not accounts:
-                    accounts = read_accounts(accounts_file)
-                write_accounts(replace_account(accounts, apply_failure_account(latest_account, message)), accounts_file)
+                with account_library_lock if account_library_lock is not None else nullcontext():
+                    if account_library_lock is not None or not accounts:
+                        accounts = read_accounts(accounts_file)
+                        latest_account = next((row for row in accounts if clean_text(row.get('id')) == account_id), latest_account)
+                    write_accounts(replace_account(accounts, apply_failure_account(latest_account, message)), accounts_file)
             except Exception:
                 pass
         # A private-library sync failure means the preceding write may already
@@ -785,9 +824,12 @@ def refresh_account_login_material(
         # invoke the same failing XLSX sync a second time and could leave the
         # job stuck in ``running``.  For other failures, preserve the existing
         # best-effort account error writeback.
-        if private_rows and not account_library_error:
+        if private_rows and not account_library_error and not cancelled:
             try:
-                write_private_rows(update_private_failure(private_rows, account_id, message), private_csv)
+                with account_library_lock if account_library_lock is not None else nullcontext():
+                    if account_library_lock is not None:
+                        _, private_rows = find_private_credential(account_id, private_csv, latest_account)
+                    write_private_rows(update_private_failure(private_rows, account_id, message), private_csv)
             except Exception:
                 pass
         job.update({

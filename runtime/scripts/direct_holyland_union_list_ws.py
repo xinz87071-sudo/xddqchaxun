@@ -168,8 +168,9 @@ def _login_source_key(args: argparse.Namespace, account_id: str, login_json: str
 def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
     """Resolve either an explicit login JSON or a credential-backed account source.
 
-    Account refresh is deliberately serialized by the refresh helper and cached here so
-    a caller that reconnects its WSS socket does not repeat the SDK login in-process.
+    Batch callers serialize shared catalog writes through account_library_lock,
+    while their independent network logins may overlap. Cache the resulting path
+    so a caller reconnecting its WSS socket does not repeat the SDK login.
     """
     login_json = str(_arg(args, "login_json", "") or "").strip()
     account_id = str(_arg(args, "account_id", "") or "").strip()
@@ -213,6 +214,10 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
             probe_range=not bool(_arg(args, "no_probe", False)),
             max_probe=max(1, _intval(_arg(args, "max_probe"), 64)),
             timeout=float(_arg(args, "sdk_timeout", 20) or 20),
+            **({"account_library_lock": args.account_library_lock}
+               if getattr(args, 'account_library_lock', None) is not None else {}),
+            **({"cancel_event": args.login_cancel_event}
+               if getattr(args, 'login_cancel_event', None) is not None else {}),
         )
     except Exception as exc:
         raise RuntimeError(f"账号登录材料刷新失败：{_redact_error(exc)}") from exc
@@ -570,7 +575,28 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
         connect_kwargs['proxy'] = proxy
     elif proxy:
         raise RuntimeError('Jiuyou proxy requires websockets >= 15; direct fallback disabled')
-    login_path = resolve_login_json(args)
+    if getattr(args, 'async_login_refresh', False):
+        # SDK/player login uses blocking urllib. Keep it off the WSS loop so
+        # every active account can make progress and stop signals are timely.
+        # The batch supplies a shared library-only lock and a per-account
+        # cancellation event; no network call holds the catalog write lock.
+        refresh = asyncio.create_task(asyncio.to_thread(resolve_login_json, args))
+        try:
+            login_path = await asyncio.shield(refresh)
+        except asyncio.CancelledError:
+            cancel_event = getattr(args, 'login_cancel_event', None)
+            if cancel_event is not None:
+                cancel_event.set()
+            # Threads cannot be killed safely. Wait for the bounded current
+            # HTTP request to finish before releasing the batch/pool locks.
+            # The refresher checks the event before any next probe/write.
+            try:
+                await asyncio.shield(refresh)
+            except Exception:
+                pass
+            raise
+    else:
+        login_path = resolve_login_json(args)
     login = base.load_login_material(login_path)
     player_id = int(args.login_player_id or login["playerId"])
     token = str(login["token"])
@@ -578,19 +604,26 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
     raw_frames: List[Dict[str, Any]] = []
     print(f"[1/6] Login material ready; proxy={bool(proxy)}")
     ws = await base.websockets.connect(ws_url, **connect_kwargs)
-    await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
-    msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
-    if msg_id != base.R_PLAYER_LOGIN or payload is None:
-        await ws.close()
-        raise RuntimeError(f"WS 登录未收到响应；seen={seen[-20:]}")
-    login_rsp = base.decode_rsp_login(payload)
-    if login_rsp.get("ret") != 0:
-        await ws.close()
-        raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
-    print(f"[2/6] WSS 登录 OK：ret={login_rsp.get('ret')}")
-    if args.send_ping:
-        await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
-        await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
+    try:
+        await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
+        msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
+        if msg_id != base.R_PLAYER_LOGIN or payload is None:
+            raise RuntimeError(f"WS 登录未收到响应；seen={seen[-20:]}")
+        login_rsp = base.decode_rsp_login(payload)
+        if login_rsp.get("ret") != 0:
+            raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
+        print(f"[2/6] WSS 登录 OK：ret={login_rsp.get('ret')}")
+        if args.send_ping:
+            await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
+            await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
+    except BaseException:
+        # collect_live does not own the socket until this function returns.
+        # Close here on cancellation as well as handshake/protocol errors.
+        try:
+            await ws.close()
+        except Exception:
+            pass
+        raise
     return ws, player_id, ws_url, login_rsp, raw_frames
 
 

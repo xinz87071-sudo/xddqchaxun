@@ -715,6 +715,13 @@ export async function startJiuyouCapture(input:
   )
 }
 
+export async function startJiuyouAllGroupCapture() {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
+    '/local-admin/jiuyou/all-group-captures',
+    { method: 'POST', body: JSON.stringify({}) },
+  )
+}
+
 export async function startJiuyouLocalExport(input:
   | { accountId: string; collectionMode?: 'vpn_chained_socks5' }
   | { account: string; password: string; collectionMode?: 'vpn_chained_socks5' }) {
