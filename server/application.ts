@@ -72,7 +72,7 @@ import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
-import { buildJiuyouAllGroupsPlan, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
 import {
   buildCurrentRegistrationRegions,
   createCurrentRegionGuildResolver,
@@ -5300,6 +5300,7 @@ function localDataMiddleware(): HttpMiddleware {
                 )
               return sendJson(res, 200, {
                 rows,
+                batchRows: buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions, [...localExportUsage, ...captureStore.captures]),
                 recentAccountIds: usedJiuyouAccountIds(rows).slice(0, 20),
               })
             } catch {
@@ -5489,7 +5490,7 @@ function localDataMiddleware(): HttpMiddleware {
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/all-group-captures') {
             const input = await readRequestJson(req)
             if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) {
-              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_batch_input', message: '此入口使用完整账号库，不接受账号或筛选参数' })
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_batch_input', message: '此入口使用已配置的跨服采集账号池，不接受账号或筛选参数' })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
             let reserved = false
@@ -5503,9 +5504,9 @@ function localDataMiddleware(): HttpMiddleware {
               const [privateRows, runtimeAccounts, regions] = await Promise.all([
                 readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
               ])
-              const plan = buildJiuyouAllGroupsPlan(buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions), runtimeAccounts)
+              const plan = buildJiuyouAllGroupsPlan(buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions))
               if (!plan.accounts.some(row => row.status === 'queued')) {
-                return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: '账号库没有可用的采集账号，请先补全账号配置' })
+                return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: '跨服采集账号池没有可用账号，请先补全账号配置' })
               }
               const jobId = await startJiuyouAllGroupsJob(plan)
               auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length }, authUser)

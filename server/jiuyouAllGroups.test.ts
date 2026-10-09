@@ -1,33 +1,174 @@
 import { describe, expect, it } from 'vitest'
-import { buildJiuyouAccountOptions } from './jiuyou.ts'
-import { buildJiuyouAllGroupsPlan, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
 
-describe('complete Jiuyou grouping catalog plan', () => {
-  it('uses every main-catalog account once and keeps unavailable rows as explicit skips', () => {
-    const privateRows = [
-      { account_id: 'first', region_id: '1', account: 'fixture-login-a', password: 'fixture-password', server_range: '310001-310032' },
-      { account_id: 'second', region_id: '1', account: 'fixture-login-b', password: 'fixture-password', server_range: '310001-310032' },
-      { account_id: 'no-password', region_id: '1', account: 'fixture-login-c', password: '', server_range: '310001-310032' },
-      { account_id: 'ambiguous', region_id: '1', account: 'fixture-login-d', password: 'fixture-password', server_range: '310001-310032' },
-      { account_id: 'ambiguous', region_id: '1', account: 'fixture-login-e', password: 'fixture-password', server_range: '310001-310032' },
-    ]
-    const runtime = [{ id: 'first' }, { id: 'runtime-only', regionId: 1, crossServerName: 'Fixture山' }]
-    const options = buildJiuyouAccountOptions(privateRows, runtime, [{ id: 1, name: 'Fixture山', bid: 310001, eid: 310032 }])
-    const plan = buildJiuyouAllGroupsPlan(options, runtime)
-    expect(plan.version).toBe(1)
-    expect(plan.accounts).toHaveLength(5)
-    expect(plan.accounts.filter(row => row.status === 'queued').map(row => row.accountId).sort()).toEqual(['first', 'second'])
-    expect(plan.accounts.find(row => row.accountId === 'no-password')?.reasonCode).toBe('missing_password')
-    expect(plan.accounts.find(row => row.accountId === 'ambiguous')?.reasonCode).toBe('duplicate_config')
-    expect(plan.accounts.find(row => row.accountId === 'runtime-only')?.reasonCode).toBe('missing_private_config')
-    expect(plan.accounts.map(row => row.index)).toEqual([1, 2, 3, 4, 5])
+function runtime(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    regionId: 1,
+    crossServerName: '运行态跨服',
+    serverStart: 310001,
+    serverEnd: 310099,
+    serverRange: '310001-310099',
+    ...overrides,
+  }
+}
+
+function credential(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    account_id: id,
+    region_id: 1,
+    cross_server_name: '私密表旧名称',
+    server_range: '310001-310099',
+    account: `fixture-login-${id}`,
+    password: `fixture-password-${id}`,
+    ...overrides,
+  }
+}
+
+const regions = [
+  { id: 1, name: '区域表跨服', display_name: '区域表跨服', bid: 310001, eid: 310099 },
+  { id: 2, name: '另一个跨服', display_name: '另一个跨服', bid: 320001, eid: 320099 },
+]
+
+describe('configured-pool Jiuyou account options', () => {
+  it('uses the runtime pool as the sole denominator for 75 runtime and 673 private rows', () => {
+    const privateRows = Array.from({ length: 673 }, (_, index) => {
+      const accountId = index < 75 ? `pool-${String(index).padStart(2, '0')}` : `catalog-only-${index}`
+      return credential(accountId, index >= 69 && index < 75 ? { password: '' } : {})
+    })
+    const runtimeAccounts = Array.from({ length: 75 }, (_, index) => runtime(`pool-${String(index).padStart(2, '0')}`))
+    const options = buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions)
+    const plan = buildJiuyouAllGroupsPlan(options)
+
+    expect(options).toHaveLength(75)
+    expect(options.filter((row) => row.ready)).toHaveLength(69)
+    expect(plan.accounts).toHaveLength(75)
+    expect(plan.accounts.filter((row) => row.status === 'queued')).toHaveLength(69)
+    expect(plan.accounts.some((row) => row.accountId.startsWith('catalog-only-'))).toBe(false)
+    expect(new Set(plan.accounts.map((row) => row.accountId)).size).toBe(75)
     expect(JSON.stringify(plan)).not.toMatch(/fixture-login|fixture-password/)
   })
 
-  it('does not hide accounts from the same region or overwrite IDs from duplicate runtime rows', () => {
-    const option = (accountId: string) => ({ accountId, label: 'same', crossServerName: 'same', regionId: 1, maskedAccount: '**', ready: true, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null })
-    const plan = buildJiuyouAllGroupsPlan([option('a'), option('b'), option('a')], [{ id: 'b' }, { id: 'c' }, { id: 'c' }])
-    expect(plan.accounts.map(row => row.accountId)).toEqual(['a', 'b', 'c'])
+  it('returns an empty pool even when private catalog rows exist', () => {
+    expect(buildJiuyouPoolAccountOptions([credential('catalog-only')], [], regions)).toEqual([])
+    expect(buildJiuyouAllGroupsPlan([])).toEqual({ version: 1, accounts: [] })
+  })
+
+  it('keeps same-region runtime IDs independent and never borrows a blank-ID credential by region', () => {
+    const options = buildJiuyouPoolAccountOptions([
+      credential('pool-alpha', { account: 'LOGIN-A' }),
+      credential('pool-beta', { account: 'LOGIN-B' }),
+      credential('', { account: 'LEGACY-REGION-LOGIN', password: 'legacy-password' }),
+    ], [
+      runtime('pool-alpha', { crossServerName: '运行态同跨服', serverRange: '310001-310099' }),
+      runtime('pool-beta', { crossServerName: '运行态同跨服', serverRange: '310001-310099' }),
+      runtime('pool-legacy', { crossServerName: '运行态同跨服', serverRange: '310001-310099' }),
+    ], regions)
+    const byId = new Map(options.map((row) => [row.accountId, row]))
+
+    expect(options).toHaveLength(3)
+    expect(byId.get('pool-alpha')).toMatchObject({ ready: true, maskedAccount: 'LO***-A' })
+    expect(byId.get('pool-beta')).toMatchObject({ ready: true, maskedAccount: 'LO***-B' })
+    expect(byId.get('pool-legacy')).toMatchObject({ ready: false, status: 'missing_private_config', maskedAccount: '' })
+  })
+
+  it('fails closed on duplicate pool IDs and duplicate exact credential IDs', () => {
+    const duplicateRuntime = buildJiuyouPoolAccountOptions(
+      [credential('same-pool-id')],
+      [runtime('same-pool-id'), runtime('same-pool-id')],
+      regions,
+    )
+    expect(duplicateRuntime).toHaveLength(1)
+    expect(duplicateRuntime[0]).toMatchObject({ ready: false, status: 'duplicate_config' })
+
+    const duplicateCredentials = buildJiuyouPoolAccountOptions(
+      [credential('same-credential-id'), credential('same-credential-id', { account: 'other-login' })],
+      [runtime('same-credential-id')],
+      regions,
+    )
+    expect(duplicateCredentials).toHaveLength(1)
+    expect(duplicateCredentials[0]).toMatchObject({ ready: false, status: 'duplicate_config', maskedAccount: '' })
+  })
+
+  it('hard-skips explicit disabled accounts while allowing credential-backed historical error rows to refresh', () => {
+    const options = buildJiuyouPoolAccountOptions([
+      credential('disabled-pool', { token_status: 'disabled' }),
+      credential('runtime-disabled-pool'),
+      credential('error-pool', { token_status: 'error' }),
+    ], [
+      runtime('disabled-pool'),
+      runtime('runtime-disabled-pool', { tokenStatus: 'disabled' }),
+      runtime('error-pool', { tokenStatus: 'error', lastError: 'historical fixture error' }),
+    ], regions)
+    const byId = new Map(options.map((row) => [row.accountId, row]))
+
+    expect(byId.get('disabled-pool')).toMatchObject({ ready: false, status: 'disabled' })
+    expect(byId.get('runtime-disabled-pool')).toMatchObject({ ready: false, status: 'disabled' })
+    expect(byId.get('error-pool')).toMatchObject({ ready: true, status: 'ready' })
+  })
+
+  it('uses runtime routing metadata first, accepts differing merge ranges, and never marks region-only bounds ready', () => {
+    const options = buildJiuyouPoolAccountOptions([
+      credential('route-conflict', {
+        region_id: 2,
+        cross_server_name: '私密旧跨服名',
+        server_range: '320001-320099',
+      }),
+      credential('runtime-range-bad', { server_range: '310001-310099' }),
+      credential('credential-range-fallback'),
+      credential('region-only-range', { server_range: '' }),
+      credential('runtime-bid-pair', { server_range: '320001-320099' }),
+      credential('runtime-min-pair', { server_range: '320001-320099' }),
+      credential('runtime-string-range', { server_range: 'not-a-range' }),
+    ], [
+      runtime('route-conflict', {
+        regionId: 1,
+        crossServerName: '运行态权威跨服名',
+        serverStart: 310001,
+        serverEnd: 310099,
+        serverRange: 'not-a-range',
+      }),
+      runtime('runtime-range-bad', { serverRange: 'not-a-range', serverStart: null, serverEnd: null }),
+      runtime('credential-range-fallback', { serverStart: null, serverEnd: null, serverRange: '' }),
+      runtime('region-only-range', { serverStart: null, serverEnd: null, serverRange: '' }),
+      runtime('runtime-bid-pair', {
+        serverStart: null, serverEnd: null, bid: 310001, eid: 310099,
+        serverRange: 'not-a-range',
+      }),
+      runtime('runtime-min-pair', {
+        serverStart: null, serverEnd: null, bid: null, eid: null,
+        min_sid: 310001, max_sid: 310099, serverRange: 'not-a-range',
+      }),
+      runtime('runtime-string-range', {
+        serverStart: null, serverEnd: null, bid: null, eid: null,
+        min_sid: null, max_sid: null, serverRange: '310001-310099',
+      }),
+    ], regions)
+    const byId = new Map(options.map((row) => [row.accountId, row]))
+
+    expect(byId.get('route-conflict')).toMatchObject({
+      ready: true,
+      status: 'ready',
+      regionId: 1,
+      crossServerName: '运行态权威跨服名',
+    })
+    expect(byId.get('runtime-range-bad')).toMatchObject({ ready: false, status: 'missing_server_range' })
+    expect(byId.get('credential-range-fallback')).toMatchObject({ ready: true, status: 'ready' })
+    expect(byId.get('region-only-range')).toMatchObject({ ready: false, status: 'missing_server_range' })
+    expect(byId.get('runtime-bid-pair')).toMatchObject({ ready: true, status: 'ready' })
+    expect(byId.get('runtime-min-pair')).toMatchObject({ ready: true, status: 'ready' })
+    expect(byId.get('runtime-string-range')).toMatchObject({ ready: true, status: 'ready' })
+  })
+
+  it('preserves capture usage while planning only the supplied pool snapshot', () => {
+    const options = buildJiuyouPoolAccountOptions([credential('pool-a')], [runtime('pool-a')], regions, [
+      { accountId: 'pool-a', type: 'jiuyou-group-capture', status: 'success', finishedAt: '2026-10-08T12:00:00Z' },
+      { accountId: 'pool-a', type: 'jiuyou-group-capture', status: 'failed', finishedAt: '2026-10-09T12:00:00Z' },
+    ])
+    const plan = buildJiuyouAllGroupsPlan(options)
+
+    expect(options[0]).toMatchObject({ captureCount: 1, lastCaptureAt: '2026-10-08T12:00:00Z' })
+    expect(plan.accounts.map((row) => row.accountId)).toEqual(['pool-a'])
   })
 })
 

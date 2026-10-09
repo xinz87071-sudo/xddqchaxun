@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -19,10 +19,12 @@ const fixtureAccounts = [
   { id: 'fixture-missing-password', regionId: 903, crossServerName: '测试缺密跨服', serverRange: '903001-903099', account: 'fixture-login-c-not-real', password: '' },
   { id: 'fixture-duplicate', regionId: 904, crossServerName: '测试重复跨服', serverRange: '904001-904099', account: 'fixture-login-d1-not-real', password: 'fixture-password-d1-not-real' },
   { id: 'fixture-duplicate', regionId: 904, crossServerName: '测试重复跨服', serverRange: '904001-904099', account: 'fixture-login-d2-not-real', password: 'fixture-password-d2-not-real' },
+  { id: 'fixture-catalog-only', regionId: 906, crossServerName: '仅私密目录账号', serverRange: '906001-906099', account: 'fixture-login-e-not-real', password: 'fixture-password-e-not-real' },
 ]
 
 const storedAccounts = [
   ...fixtureAccounts
+    .filter((account) => account.id !== 'fixture-catalog-only')
     .filter((account, index, accounts) => accounts.findIndex((candidate) => candidate.id === account.id) === index)
     .map((account) => ({
       id: account.id,
@@ -181,10 +183,11 @@ async function start(directory: string, adminPassword: string): Promise<RunningF
     { id: 903, name: '测试缺密跨服', display_name: '测试缺密跨服', bid: 903001, eid: 903099 },
     { id: 904, name: '测试重复跨服', display_name: '测试重复跨服', bid: 904001, eid: 904099 },
     { id: 905, name: '仅存储库账号', display_name: '仅存储库账号', bid: 905001, eid: 905099 },
+    { id: 906, name: '仅私密目录账号', display_name: '仅私密目录账号', bid: 906001, eid: 906099 },
   ])
   await putJson(path.join(directory, 'mountains.json'), { mountains: [] })
-  // The manual schedule deliberately disables a ready account and selects only
-  // another account. The all-groups route must snapshot the full catalog anyway.
+  // The manual schedule selects only one primary account. The all-groups route
+  // must use the configured runtime pool, not that single-account selection.
   await putJson(path.join(runtimeRoot, 'config', 'jiuyou_schedule.json'), {
     scheduleMode: 'manual', enabled: false, discoveryDay: 5, discoveryTime: '10:00',
     collectionWeekdays: [6], collectionTime: '21:30', collectionAt: '',
@@ -363,7 +366,7 @@ async function removeFixture(directory: string) {
   await rm(resolved, { recursive: true, force: true })
 }
 
-it('exercises the complete-catalog all-groups HTTP contract with offline fixture children', async () => {
+it('exercises the configured-pool all-groups HTTP contract with offline fixture children', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-jiuyou-all-groups-http-'))
   let serverChild: ChildProcess | undefined
   let lockChild: ChildProcess | undefined
@@ -414,6 +417,20 @@ it('exercises the complete-catalog all-groups HTTP contract with offline fixture
       await invalid.arrayBuffer()
     }
 
+    const accountCatalogResponse = await fixture.adminRequest('/local-admin/jiuyou/accounts', {
+      headers: { Origin: fixture.base },
+    })
+    const accountCatalog = await accountCatalogResponse.json() as {
+      rows?: Array<{ accountId: string }>
+      batchRows?: Array<{ accountId: string; ready: boolean }>
+    }
+    expect(accountCatalogResponse.status, JSON.stringify(accountCatalog)).toBe(200)
+    expect(accountCatalog.rows?.some((row) => row.accountId === 'fixture-catalog-only')).toBe(true)
+    expect(accountCatalog.batchRows?.map((row) => row.accountId)).toEqual([
+      'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
+    ])
+    expect(accountCatalog.batchRows?.some((row) => row.accountId === 'fixture-catalog-only')).toBe(false)
+
     const startedResponse = await postAllGroups(fixture)
     const started = await startedResponse.json() as { ok?: boolean; jobId?: string; status?: string }
     expect(startedResponse.status, JSON.stringify(started)).toBe(202)
@@ -440,6 +457,7 @@ it('exercises the complete-catalog all-groups HTTP contract with offline fixture
     expect(plannedAccounts.map((account) => account.accountId)).toEqual([
       'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
     ])
+    expect(plannedAccounts.some((account) => account.accountId === 'fixture-catalog-only')).toBe(false)
     expect(plannedAccounts.map((account) => account.index)).toEqual([1, 2, 3, 4, 5])
     expect(new Set(plannedAccounts.map((account) => account.accountId)).size).toBe(plannedAccounts.length)
     expect(plannedAccounts.slice(0, 2).every((account) => account.status === 'queued')).toBe(true)
@@ -534,11 +552,26 @@ it('exercises the complete-catalog all-groups HTTP contract with offline fixture
     await waitForIdle(fixture)
     await expect(access(path.join(directory, 'runtime', 'outputs', 'jiuyou_jobs', `${failingStart.jobId}.plan.json`))).rejects.toThrow()
 
-    await writeAccountCsv(path.join(secretsRoot, 'cross_accounts.private.csv'), [])
+    // An empty runtime pool must remain empty even with populated private-catalog
+    // credentials; it must return before creating a job or starting a child.
+    await writeAccountCsv(path.join(secretsRoot, 'cross_accounts.private.csv'), fixtureAccounts)
+    await putJson(path.join(secretsRoot, 'cross_accounts.local.json'), [])
+    const batchRowsBeforeEmptyPoolPost = await fixture.adminRequest('/local-admin/jiuyou/accounts', {
+      headers: { Origin: fixture.base },
+    })
+    const emptyPoolCatalog = await batchRowsBeforeEmptyPoolPost.json() as {
+      rows?: Array<{ accountId: string }>
+      batchRows?: Array<{ accountId: string }>
+    }
+    expect(batchRowsBeforeEmptyPoolPost.status).toBe(200)
+    expect(emptyPoolCatalog.rows?.some((row) => row.accountId === 'fixture-catalog-only')).toBe(true)
+    expect(emptyPoolCatalog.batchRows).toEqual([])
+    const invocationFilesBeforeEmptyPool = await readdir(fixture.captureRoot)
     const noUsableAccounts = await postAllGroups(fixture)
     const noUsableBody = await noUsableAccounts.json() as Record<string, unknown>
     expect(noUsableAccounts.status, JSON.stringify(noUsableBody)).toBe(400)
     expect(noUsableBody.error).toBe('jiuyou_accounts_unavailable')
+    expect(await readdir(fixture.captureRoot)).toEqual(invocationFilesBeforeEmptyPool)
   } finally {
     if (lockChild) await stop(lockChild)
     await stop(serverChild)

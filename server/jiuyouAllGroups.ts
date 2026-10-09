@@ -1,4 +1,11 @@
-import type { JiuyouAccountOption } from '../src/localData/types.ts'
+import {
+  buildJiuyouAccountOptions,
+  type JiuyouAccountOption,
+  type JiuyouAccountRegion,
+  type JiuyouAccountUsage,
+  type JiuyouPrivateAccountRow,
+  type JiuyouRuntimeAccountRow,
+} from './jiuyou.ts'
 
 export interface JiuyouAllGroupsPlanItem {
   index: number
@@ -15,13 +22,169 @@ const skipMessages: Record<string, string> = {
   missing_region: '跨服归属未确认，已跳过',
   missing_server_range: '服号范围未确认，已跳过',
   duplicate_config: '账号配置重复，已跳过',
+  disabled: '账号已停用，已跳过',
   missing_private_config: '未配置采集登录信息，已跳过',
 }
 
-/** Snapshot the complete main catalog, not a browser filter or schedule whitelist. */
+type JiuyouPoolAccountOption = JiuyouAccountOption & { status: string }
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim()
+}
+
+function rowValue(row: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const key of keys) {
+    if (row[key] != null) return row[key]
+  }
+  return undefined
+}
+
+function integer(value: unknown): number | null {
+  const candidate = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value.trim() ? Number(value.trim()) : NaN
+  return Number.isSafeInteger(candidate) ? candidate : null
+}
+
+function gameServerRange(startValue: unknown, endValue: unknown): { start: number; end: number } | null {
+  const start = integer(startValue)
+  const end = integer(endValue)
+  return start != null && end != null
+    && start >= 100_000 && start <= 9_999_999
+    && end >= 100_000 && end <= 9_999_999
+    && end >= start
+    ? { start, end }
+    : null
+}
+
+function gameServerRangeText(value: unknown): { start: number; end: number } | null {
+  const match = text(value).match(/(\d{6,7})\s*[-–]\s*(\d{6,7})/)
+  return match ? gameServerRange(match[1], match[2]) : null
+}
+
+/** Mirrors refresh_login_material_from_credentials.account_server_range(). */
+function accountServerRange(
+  runtime: Record<string, unknown>,
+  credential?: Record<string, unknown>,
+): { start: number; end: number } | null {
+  for (const [startKey, endKey] of [
+    ['serverStart', 'serverEnd'],
+    ['bid', 'eid'],
+    ['min_sid', 'max_sid'],
+  ]) {
+    const range = gameServerRange(runtime[startKey], runtime[endKey])
+    if (range) return range
+  }
+  // Python chooses the first non-empty text before parsing it: a non-empty,
+  // malformed runtime.serverRange blocks credential.server_range fallback.
+  const selectedRange = text(runtime.serverRange) || text(credential?.server_range)
+  return gameServerRangeText(selectedRange)
+}
+
+function accountId(row: Record<string, unknown>, ...keys: string[]): string {
+  return text(rowValue(row, ...keys))
+}
+
+/**
+ * Build the batch catalog from the configured runtime pool only. Credential
+ * rows join by exact non-empty account_id; region-based legacy aliases are not
+ * safe for a batch. Runtime routing is authoritative, while credentials may
+ * supply only the final server_range fallback accepted by the Python helper.
+ */
+export function buildJiuyouPoolAccountOptions(
+  privateRows: JiuyouPrivateAccountRow[],
+  runtimeAccounts: JiuyouRuntimeAccountRow[] = [],
+  regions: JiuyouAccountRegion[] = [],
+  captureUsage: JiuyouAccountUsage[] = [],
+): JiuyouPoolAccountOption[] {
+  const runtimeById = new Map<string, JiuyouRuntimeAccountRow>()
+  const runtimeCountById = new Map<string, number>()
+  for (const runtimeAccount of runtimeAccounts) {
+    const runtime = record(runtimeAccount)
+    const id = accountId(runtime, 'id', 'accountId', 'account_id')
+    if (!id) continue
+    runtimeCountById.set(id, (runtimeCountById.get(id) || 0) + 1)
+    if (!runtimeById.has(id)) runtimeById.set(id, runtimeAccount)
+  }
+  if (!runtimeById.size) return []
+
+  const credentialsById = new Map<string, JiuyouPrivateAccountRow[]>()
+  for (const privateRow of privateRows) {
+    const id = accountId(record(privateRow), 'accountId', 'account_id')
+    if (!id) continue
+    const matching = credentialsById.get(id)
+    if (matching) matching.push(privateRow)
+    else credentialsById.set(id, [privateRow])
+  }
+  const poolPrivateRows = [...runtimeById.keys()].flatMap((id) => credentialsById.get(id) || [])
+  const privateOptions = buildJiuyouAccountOptions(poolPrivateRows, [], [], captureUsage)
+  const optionById = new Map(privateOptions.map((option) => [option.accountId, option]))
+
+  const regionsById = new Map<number, JiuyouAccountRegion>()
+  for (const region of regions) {
+    const id = integer(region.id)
+    if (id != null && !regionsById.has(id)) regionsById.set(id, region)
+  }
+
+  return [...runtimeById].map(([id, runtimeAccount]) => {
+    const runtime = record(runtimeAccount)
+    const matchingCredentials = credentialsById.get(id) || []
+    const credential = matchingCredentials.length === 1 ? record(matchingCredentials[0]) : undefined
+    const privateOption = optionById.get(id)
+    const regionId = integer(rowValue(runtime, 'regionId', 'region_id'))
+    const region = regionId != null ? regionsById.get(regionId) : undefined
+    const runtimeName = text(rowValue(runtime, 'crossServerName', 'cross_server_name'))
+    const credentialName = text(credential ? rowValue(credential, 'crossServerName', 'cross_server_name') : undefined)
+    const crossServerName = runtimeName
+      || text(region?.display_name)
+      || text(region?.displayName)
+      || text(region?.name)
+      || credentialName
+      || (regionId != null && regionId > 0 ? `跨服 ${regionId}` : '未知跨服')
+    const runtimeDisabled = text(rowValue(runtime, 'tokenStatus', 'token_status')).toLowerCase() === 'disabled'
+    const credentialDisabled = matchingCredentials.some((row) => (
+      text(rowValue(record(row), 'tokenStatus', 'token_status')).toLowerCase() === 'disabled'
+    ))
+    const regionIsValid = regionId != null && regionId > 0 && Boolean(region)
+    const hasRange = Boolean(accountServerRange(runtime, credential))
+    let status = 'ready'
+    if ((runtimeCountById.get(id) || 0) > 1 || matchingCredentials.length > 1) status = 'duplicate_config'
+    else if (runtimeDisabled || credentialDisabled) status = 'disabled'
+    else if (!credential) status = 'missing_private_config'
+    else if (!text(rowValue(credential, 'account'))) status = 'missing_account'
+    else if (!text(rowValue(credential, 'password'))) status = 'missing_password'
+    else if (!regionIsValid) status = 'missing_region'
+    else if (!hasRange) status = 'missing_server_range'
+
+    const maskedAccount = matchingCredentials.length === 1 ? privateOption?.maskedAccount || '' : ''
+    const lastVerifiedAt = text(rowValue(runtime, 'lastVerifiedAt', 'last_verified_at'))
+      || (credential ? text(rowValue(credential, 'lastVerifiedAt', 'last_verified_at')) : '')
+      || (matchingCredentials.length === 1 ? privateOption?.lastVerifiedAt : null)
+      || null
+    return {
+      accountId: id,
+      regionId: regionId != null && regionId > 0 ? regionId : null,
+      crossServerName,
+      maskedAccount,
+      label: crossServerName,
+      ready: status === 'ready',
+      status,
+      lastVerifiedAt,
+      captureCount: privateOption?.captureCount || 0,
+      lastCaptureAt: privateOption?.lastCaptureAt || null,
+    }
+  })
+}
+
+/** Plan exactly the caller's configured-pool snapshot; never add other catalogs. */
 export function buildJiuyouAllGroupsPlan(
   options: Array<JiuyouAccountOption & { status?: string }>,
-  runtimeAccounts: Array<{ id?: unknown; crossServerName?: unknown; regionId?: unknown }> = [],
 ) {
   const accounts: JiuyouAllGroupsPlanItem[] = []
   const ids = new Set<string>()
@@ -35,22 +198,6 @@ export function buildJiuyouAllGroupsPlan(
       label: option.crossServerName || option.label || `账号 ${accounts.length + 1}`,
       status: option.ready ? 'queued' : 'skipped',
       ...(reasonCode ? { reasonCode, message: skipMessages[reasonCode] || '账号配置暂不可用，已跳过' } : {}),
-    })
-  }
-  // Stored rows missing private credentials must be visible as skips, not silently
-  // disappear from the denominator or receive fabricated credentials.
-  for (const row of runtimeAccounts) {
-    const accountId = String(row.id || '').trim()
-    if (!accountId || ids.has(accountId)) continue
-    ids.add(accountId)
-    const regionId = Number(row.regionId)
-    accounts.push({
-      index: accounts.length + 1,
-      accountId,
-      label: String(row.crossServerName || '').trim() || (regionId > 0 ? `跨服 ${regionId}` : `账号 ${accounts.length + 1}`),
-      status: 'skipped',
-      reasonCode: 'missing_private_config',
-      message: skipMessages.missing_private_config,
     })
   }
   return { version: 1 as const, accounts }

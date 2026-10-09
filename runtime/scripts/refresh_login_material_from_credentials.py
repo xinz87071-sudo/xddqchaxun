@@ -198,6 +198,31 @@ def find_account(account_id: str, accounts_file: pathlib.Path = ACCOUNTS_FILE) -
     return account, accounts
 
 
+def _is_disabled_account_record(value: Mapping[str, Any]) -> bool:
+    """Recognize the shared runtime/private-pool disabled status spelling."""
+    return any(
+        clean_text(value.get(key)).lower() == 'disabled'
+        for key in ('tokenStatus', 'token_status')
+    )
+
+
+def find_unique_enabled_runtime_account(
+    account_id: str,
+    accounts_file: pathlib.Path = ACCOUNTS_FILE,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Resolve a currently configured, unique, non-disabled batch account."""
+    accounts = read_accounts(accounts_file)
+    matches = [item for item in accounts if clean_text(item.get('id')) == account_id]
+    if len(matches) != 1:
+        raise RuntimeError('未找到唯一的运行态跨区账号')
+    account = matches[0]
+    if _is_disabled_account_record(account):
+        raise RuntimeError('运行态跨区账号已停用')
+    if not to_int(account.get('regionId')):
+        raise RuntimeError('跨区账号缺少 regionId')
+    return account, accounts
+
+
 def region_id_from_account_id(account_id: str) -> int | None:
     match = re.match(r'^cross-(\d+)(?:\b|[-_])', clean_text(account_id))
     return int(match.group(1)) if match else None
@@ -326,9 +351,19 @@ def find_private_credential(
     account_id: str,
     private_csv: pathlib.Path = PRIVATE_CSV,
     account: Mapping[str, Any] | None = None,
+    *,
+    strict_exact: bool = False,
 ) -> tuple[dict[str, str], list[dict[str, str]]]:
     rows = read_private_rows(private_csv)
-    credential = next((row for row in rows if clean_text(row.get('account_id')) == account_id), None)
+    if strict_exact:
+        exact_matches = [row for row in rows if clean_text(row.get('account_id')) == account_id]
+        if len(exact_matches) != 1:
+            raise RuntimeError('未找到唯一的精确账号凭据')
+        credential = exact_matches[0]
+        if _is_disabled_account_record(credential):
+            raise RuntimeError('精确账号凭据已停用')
+    else:
+        credential = next((row for row in rows if clean_text(row.get('account_id')) == account_id), None)
     if not credential and account:
         region_id = to_int(account.get('regionId'))
         candidates = [
@@ -347,6 +382,30 @@ def find_private_credential(
     if not clean_text(credential.get('account')) or not clean_text(credential.get('password')):
         raise RuntimeError('该跨区账号的账号或密码为空')
     return credential, rows
+
+
+def _credential_identity(credential: Mapping[str, Any]) -> tuple[str, str]:
+    """Return the in-memory account/password identity without logging it."""
+    return str(credential.get('account') or ''), str(credential.get('password') or '')
+
+
+def _validate_strict_batch_association(
+    account_id: str,
+    *,
+    accounts_file: pathlib.Path,
+    private_csv: pathlib.Path,
+    expected_identity: tuple[str, str] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str], list[dict[str, str]]]:
+    account, accounts = find_unique_enabled_runtime_account(account_id, accounts_file)
+    credential, private_rows = find_private_credential(
+        account_id,
+        private_csv,
+        account,
+        strict_exact=True,
+    )
+    if expected_identity is not None and _credential_identity(credential) != expected_identity:
+        raise RuntimeError('批次期间账号凭据关联已变更')
+    return account, accounts, credential, private_rows
 
 
 def assign_device_profile_to_private_row(
@@ -664,6 +723,7 @@ def refresh_account_login_material(
     job_id: str = '',
     account_library_lock: Any | None = None,
     cancel_event: Any | None = None,
+    strict_batch_runtime: bool = False,
 ) -> dict[str, Any]:
     job_id = job_id or str(uuid.uuid4())
     job = {
@@ -681,17 +741,28 @@ def refresh_account_login_material(
     latest_account: dict[str, Any] | None = None
     accounts: list[dict[str, Any]] = []
     private_rows: list[dict[str, str]] = []
+    strict_credential_identity: tuple[str, str] | None = None
     runtime_account_persisted = False
     try:
         set_progress(job, 1, '读取跨服账号与私密 CSV')
         write_job(job_id, job, jobs_dir)
         with account_library_lock if account_library_lock is not None else nullcontext():
             _check_cancelled(cancel_event)
-            account, accounts = find_or_create_account_from_private_csv(account_id, accounts_file, private_csv)
+            if strict_batch_runtime:
+                account, accounts = find_unique_enabled_runtime_account(account_id, accounts_file)
+            else:
+                account, accounts = find_or_create_account_from_private_csv(account_id, accounts_file, private_csv)
             latest_account = account
             region_id = int(account.get('regionId') or 0)
             job['regionId'] = region_id
-            credential, private_rows = find_private_credential(account_id, private_csv, account)
+            credential, private_rows = find_private_credential(
+                account_id,
+                private_csv,
+                account,
+                strict_exact=strict_batch_runtime,
+            )
+            if strict_batch_runtime:
+                strict_credential_identity = _credential_identity(credential)
 
         set_progress(job, 2, '加载 SDK 设备上下文')
         write_job(job_id, job, jobs_dir)
@@ -767,7 +838,15 @@ def refresh_account_login_material(
         write_job(job_id, job, jobs_dir)
         with account_library_lock if account_library_lock is not None else nullcontext():
             _check_cancelled(cancel_event)
-            if account_library_lock is not None:
+            if strict_batch_runtime:
+                account, accounts, _credential, private_rows = _validate_strict_batch_association(
+                    account_id,
+                    accounts_file=accounts_file,
+                    private_csv=private_csv,
+                    expected_identity=strict_credential_identity,
+                )
+                latest_account = account
+            elif account_library_lock is not None:
                 # Other account logins may have finished since the initial read.
                 # Merge into the current catalog, never write a stale snapshot.
                 accounts = read_accounts(accounts_file)
@@ -810,7 +889,28 @@ def refresh_account_login_material(
             error_code = ''
             error_phase = ''
         cancelled = isinstance(exc, LoginRefreshCancelled) or bool(cancel_event is not None and cancel_event.is_set())
-        if latest_account is not None and not runtime_account_persisted and not cancelled:
+        if (strict_batch_runtime and latest_account is not None and strict_credential_identity is not None
+                and not runtime_account_persisted and not cancelled):
+            try:
+                with account_library_lock if account_library_lock is not None else nullcontext():
+                    latest_account, accounts, _credential, live_private_rows = _validate_strict_batch_association(
+                        account_id,
+                        accounts_file=accounts_file,
+                        private_csv=private_csv,
+                        expected_identity=strict_credential_identity,
+                    )
+                    write_accounts(
+                        replace_account(accounts, apply_failure_account(latest_account, message)),
+                        accounts_file,
+                    )
+                    if private_rows and not account_library_error:
+                        write_private_rows(
+                            update_private_failure(live_private_rows, account_id, message),
+                            private_csv,
+                        )
+            except Exception:
+                pass
+        elif latest_account is not None and not runtime_account_persisted and not cancelled and not strict_batch_runtime:
             try:
                 with account_library_lock if account_library_lock is not None else nullcontext():
                     if account_library_lock is not None or not accounts:
@@ -824,7 +924,7 @@ def refresh_account_login_material(
         # invoke the same failing XLSX sync a second time and could leave the
         # job stuck in ``running``.  For other failures, preserve the existing
         # best-effort account error writeback.
-        if private_rows and not account_library_error and not cancelled:
+        if private_rows and not account_library_error and not cancelled and not strict_batch_runtime:
             try:
                 with account_library_lock if account_library_lock is not None else nullcontext():
                     if account_library_lock is not None:

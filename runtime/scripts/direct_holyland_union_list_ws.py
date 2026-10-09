@@ -162,6 +162,7 @@ def _login_source_key(args: argparse.Namespace, account_id: str, login_json: str
         _intval(_arg(args, "max_probe"), 64),
         bool(_arg(args, "no_probe", False)),
         float(_arg(args, "sdk_timeout", 20) or 20),
+        bool(_arg(args, "strict_batch_runtime", False)),
     )
 
 
@@ -180,6 +181,8 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
     token_override = str(_arg(args, "token", "") or "").strip()
     if token_override:
         raise RuntimeError("禁止通过命令行传入明文 token；请使用 --account-id 或 --login-json")
+
+    strict_batch_runtime = bool(_arg(args, "strict_batch_runtime", False))
 
     key = _login_source_key(args, account_id, login_json)
     cached = _LOGIN_PATH_CACHE.get(key)
@@ -214,6 +217,7 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
             probe_range=not bool(_arg(args, "no_probe", False)),
             max_probe=max(1, _intval(_arg(args, "max_probe"), 64)),
             timeout=float(_arg(args, "sdk_timeout", 20) or 20),
+            strict_batch_runtime=strict_batch_runtime,
             **({"account_library_lock": args.account_library_lock}
                if getattr(args, 'account_library_lock', None) is not None else {}),
             **({"cancel_event": args.login_cancel_event}

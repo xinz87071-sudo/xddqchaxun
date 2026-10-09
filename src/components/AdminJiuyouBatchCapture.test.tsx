@@ -47,27 +47,41 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(markup).toContain('失败 0')
   })
 
-  it('starts from the complete account catalog, not the single-account selector filter, and disables while busy', async () => {
-    // The current single-account selector could be filtered down to one row;
-    // the batch control receives only the full API catalog, never that view.
+  it('uses only the dedicated cross-server pool rows and disables while busy', async () => {
+    const rows = Array.from({ length: 673 }, (_, index) => ({
+      ...accountOptions[0],
+      accountId: `history-${index + 1}`,
+      label: `历史目录账号 ${index + 1}`,
+    }))
+    const batchRows = Array.from({ length: 75 }, (_, index) => ({
+      ...accountOptions[index % accountOptions.length],
+      accountId: `pool-${index + 1}`,
+      label: `跨服池账号 ${index + 1}`,
+    }))
+    const response = { rows, batchRows }
     const onStart = vi.fn()
     const confirmStart = vi.fn(() => true)
     const control = AdminJiuyouAllGroupCaptureControl({
-      accountOptions,
+      accountOptions: response.batchRows,
       accountsLoading: false,
       busy: false,
       onStart,
       confirmStart,
     })
     const markup = renderToStaticMarkup(control)
-    expect(markup).toContain('采集账号 3 个 · 可用 2 个')
+    expect(response.rows).toHaveLength(673)
+    expect(response.batchRows).toHaveLength(75)
+    expect(markup).toContain('跨服账号池 75 个 · 可用 50 个')
+    expect(markup).not.toContain('673')
     expect(markup).toContain('最多并发 16 个，自动去重')
     const button = findButton(control.props.children, '全部账号获取分组')
     expect(button?.props.disabled).toBe(false)
     await button?.props.onClick?.()
     expect(confirmStart).toHaveBeenCalledTimes(1)
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('跨服采集账号池已配置账号'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('最多并发 16 个账号'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('不采战力、不发布'))
     expect(onStart).toHaveBeenCalledTimes(1)
 
     const busyControl = AdminJiuyouAllGroupCaptureControl({
@@ -82,6 +96,22 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(confirmStart).toHaveBeenCalledTimes(1)
     expect(onStart).toHaveBeenCalledTimes(1)
 
+    // Older servers may omit batchRows. The UI must receive an empty batch
+    // list rather than reusing the historical single-account rows.
+    const oldResponse: { rows: typeof rows; batchRows?: typeof batchRows } = { rows }
+    const oldServerOptions = oldResponse.batchRows || []
+    const oldServerControl = AdminJiuyouAllGroupCaptureControl({
+      accountOptions: oldServerOptions,
+      accountsLoading: false,
+      busy: false,
+      onStart,
+    })
+    const oldServerMarkup = renderToStaticMarkup(oldServerControl)
+    expect(oldServerOptions).toHaveLength(0)
+    expect(oldServerMarkup).toContain('跨服账号池 0 个 · 可用 0 个')
+    expect(findButton(oldServerControl.props.children, '全部账号获取分组')?.props.disabled).toBe(true)
+    expect(oldServerMarkup).not.toContain('历史目录账号')
+
     const noReadyControl = AdminJiuyouAllGroupCaptureControl({
       accountOptions: accountOptions.map((account) => ({ ...account, ready: false })),
       accountsLoading: false,
@@ -90,7 +120,7 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       confirmStart: vi.fn(() => false),
     })
     expect(findButton(noReadyControl.props.children, '全部账号获取分组')?.props.disabled).toBe(true)
-    expect(renderToStaticMarkup(noReadyControl)).toContain('暂无可用的九幽采集账号')
+    expect(renderToStaticMarkup(noReadyControl)).toContain('跨服采集账号池暂无可用账号')
   })
 
   it('shows truthful partial batch totals and collapsed public account labels without credentials', () => {

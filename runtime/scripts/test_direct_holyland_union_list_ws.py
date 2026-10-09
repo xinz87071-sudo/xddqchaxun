@@ -87,7 +87,28 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
             self.assertFalse(kwargs['probe_range'])
             self.assertEqual(kwargs['max_probe'], 7)
             self.assertEqual(kwargs['timeout'], 4.5)
+            self.assertFalse(kwargs['strict_batch_runtime'])
             self.assertEqual(kwargs['accounts_file'], root / 'accounts.json')
+
+    def test_strict_batch_runtime_reaches_refresher_and_has_a_separate_cache_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            login_path = root / 'fresh.secrets.json'
+            login_path.write_text(json.dumps({'results': []}), encoding='utf-8')
+            args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1'])
+
+            with patch.object(
+                holy.refresh_login_material_from_credentials,
+                'refresh_account_login_material',
+                return_value={'ok': True, 'loginMaterialPath': str(login_path)},
+            ) as refresh:
+                holy.resolve_login_json(args)
+                args.strict_batch_runtime = True
+                holy.resolve_login_json(args)
+
+            self.assertEqual(refresh.call_count, 2)
+            self.assertFalse(refresh.call_args_list[0].kwargs['strict_batch_runtime'])
+            self.assertTrue(refresh.call_args_list[1].kwargs['strict_batch_runtime'])
 
     def test_account_source_is_cached_for_wss_reconnects(self):
         with tempfile.TemporaryDirectory() as tmp:

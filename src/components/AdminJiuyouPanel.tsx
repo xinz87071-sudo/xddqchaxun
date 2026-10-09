@@ -136,13 +136,13 @@ export function AdminJiuyouAllGroupCaptureControl({
   onStart: () => void
   confirmStart?: (message: string) => boolean
 }) {
-  // Use the complete server-provided account catalog here. The single-account
-  // selector's recent/used/search filters intentionally do not apply to batch.
+  // Batch capture is restricted to the configured cross-server account pool.
+  // The single-account selector's filters intentionally do not apply here.
   const readyCount = accountOptions.filter((account) => account.ready).length
   const disabled = busy || accountsLoading || readyCount === 0
   const requestStart = () => {
     if (disabled) return
-    const message = '将从完整采集账号库获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
+    const message = '将使用跨服采集账号池已配置账号获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
     if (confirmed) onStart()
   }
@@ -160,12 +160,12 @@ export function AdminJiuyouAllGroupCaptureControl({
       <span className="hint">最多并发 16 个，自动去重</span>
       <small className="jiuyou-all-group-capture-control__counts">
         {accountsLoading
-          ? '正在读取完整采集账号列表…'
-          : `采集账号 ${accountOptions.length} 个 · 可用 ${readyCount} 个`}
+          ? '正在读取跨服采集账号池…'
+          : `跨服账号池 ${accountOptions.length} 个 · 可用 ${readyCount} 个`}
       </small>
       {!accountsLoading && readyCount === 0 && (
         <small className="jiuyou-all-group-capture-control__empty" role="status">
-          暂无可用的九幽采集账号，请先检查账号库配置。
+          跨服采集账号池暂无可用账号，请先检查账号池配置。
         </small>
       )}
     </div>
@@ -284,6 +284,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [captureSettlement, setCaptureSettlement] = useState<JiuyouSettlementFilter>('all')
   const [matchExportScope, setMatchExportScope] = useState<'zone' | JiuyouHalf>('zone')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [batchAccountOptions, setBatchAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [batchError, setBatchError] = useState<string | null>(null)
   const [recentAccountIds, setRecentAccountIds] = useState<string[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
@@ -328,9 +329,11 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     try {
       const result = await fetchJiuyouAccounts()
       setAccountOptions(result.rows)
+      setBatchAccountOptions(result.batchRows || [])
       setRecentAccountIds(result.recentAccountIds || [])
     } catch (reason) {
       setAccountOptions([])
+      setBatchAccountOptions([])
       setRecentAccountIds([])
       setAccountsError(reason instanceof Error ? reason.message : '加载九幽账号库失败')
     } finally {
@@ -913,7 +916,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       <JiuyouBatchEntryPlacement targetId={batchEntryTargetId}>
         <div className="jiuyou-all-group-capture-entry">
           <AdminJiuyouAllGroupCaptureControl
-            accountOptions={accountOptions}
+            accountOptions={batchAccountOptions}
             accountsLoading={accountsLoading}
             busy={Boolean(activeJobId || busyKey)}
             onStart={() => void startAllGroupCapture()}

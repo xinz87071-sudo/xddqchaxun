@@ -1152,6 +1152,16 @@ describe('local data client', () => {
 
   it('loads sanitized Jiuyou account options and sends accountId without exposing credentials', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    const rows = Array.from({ length: 673 }, (_, index) => ({
+      accountId: `history-${index + 1}`,
+      label: `历史账号 ${index + 1}`,
+      ready: true,
+    }))
+    const batchRows = Array.from({ length: 75 }, (_, index) => ({
+      accountId: `pool-${index + 1}`,
+      label: `跨服账号 ${index + 1}`,
+      ready: index < 52,
+    }))
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1161,8 +1171,9 @@ describe('local data client', () => {
           body: init?.body ? JSON.parse(String(init.body)) : undefined,
         })
         return new Response(JSON.stringify({
-          rows: [{ accountId: 'private-1', label: '跨服一', ready: true }],
-          recentAccountIds: ['private-1'],
+          rows,
+          recentAccountIds: ['history-1'],
+          batchRows,
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1170,15 +1181,17 @@ describe('local data client', () => {
       }),
     )
 
-    await expect(fetchJiuyouAccounts()).resolves.toEqual({
-      rows: [{ accountId: 'private-1', label: '跨服一', ready: true }],
-      recentAccountIds: ['private-1'],
-    })
-    await startJiuyouCapture({ accountId: 'private-1' })
+    const accounts = await fetchJiuyouAccounts()
+    expect(accounts.rows).toHaveLength(673)
+    expect(accounts.rows[0]).toEqual({ accountId: 'history-1', label: '历史账号 1', ready: true })
+    expect(accounts.batchRows).toHaveLength(75)
+    expect(accounts.batchRows?.[0]).toEqual({ accountId: 'pool-1', label: '跨服账号 1', ready: true })
+    expect(accounts.batchRows?.filter((account) => account.ready)).toHaveLength(52)
+    await startJiuyouCapture({ accountId: 'history-1' })
 
     expect(requests).toEqual([
       { url: '/local-admin/jiuyou/accounts', method: undefined, body: undefined },
-      { url: '/local-admin/jiuyou/captures', method: 'POST', body: { accountId: 'private-1' } },
+      { url: '/local-admin/jiuyou/captures', method: 'POST', body: { accountId: 'history-1' } },
     ])
   })
 

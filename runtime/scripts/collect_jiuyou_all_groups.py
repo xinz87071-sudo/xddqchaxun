@@ -300,6 +300,10 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
             args.skip_group_retry = True
             args.stop_on_request_error = True
             args.async_login_refresh = True
+            # A queued all-account job is authorized only by the current
+            # runtime account and its exact credential row.  Keep the legacy
+            # private-CSV recovery behavior for interactive/manual callers.
+            args.strict_batch_runtime = True
             args.account_library_lock = batch_account_library_lock
             args.login_cancel_event = cancel_event
             capture = await collector.collect_live(args, update)

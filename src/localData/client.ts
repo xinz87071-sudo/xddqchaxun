@@ -676,6 +676,9 @@ export async function fetchJiuyouAccounts() {
   return fetchJson<{
     rows: JiuyouAccountOption[]
     recentAccountIds: string[]
+    // Optional so clients can safely handle older servers that do not yet
+    // provide the dedicated configured cross-server pool for batch capture.
+    batchRows?: JiuyouAccountOption[]
   }>('/local-admin/jiuyou/accounts')
 }
 

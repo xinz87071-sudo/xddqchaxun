@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -38,6 +39,227 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             writer.writeheader()
             for row in rows:
                 writer.writerow({key: row.get(key, '') for key in PRIVATE_ACCOUNT_HEADER})
+
+    def _write_strict_batch_fixture(self, root, *, accounts=None, credentials=None):
+        accounts_file = root / 'cross_accounts.local.json'
+        private_csv = root / 'cross_accounts.private.csv'
+        context_file = root / 'channel_sdk_context.local.json'
+        network_profiles_file = root / 'network-profiles.json'
+        account_rows = accounts if accounts is not None else [{
+            'id': 'cross-408-a',
+            'label': '408 fixture account',
+            'regionId': 408,
+            'serverId': 311185,
+            'serverStart': 311185,
+            'serverEnd': 311185,
+            'tokenStatus': 'pending',
+        }]
+        credential_rows = credentials if credentials is not None else [{
+            'account_id': 'cross-408-a',
+            # Deliberately different from the runtime region: runtime routing
+            # is authoritative after consolidation, not this CSV field.
+            'region_id': '409',
+            'server_range': '311185-311185',
+            'account': 'fixture-login',
+            'password': 'fixture-password',
+            'token_status': 'pending',
+        }]
+        accounts_file.write_text(json.dumps(account_rows), encoding='utf-8')
+        self.write_csv(private_csv, credential_rows)
+        context_file.write_text(
+            json.dumps({'client_id': 'fixture-client', 'android_id': 'fixture-android'}),
+            encoding='utf-8',
+        )
+        network_profiles_file.write_text(json.dumps({'profiles': {}, 'accountBindings': {}}), encoding='utf-8')
+        return {
+            'accounts_file': accounts_file,
+            'private_csv': private_csv,
+            'context_file': context_file,
+            'network_profiles_file': network_profiles_file,
+            'output_dir': root / 'login_materials',
+            'jobs_dir': root / 'jobs',
+            'device_profiles_path': root / 'device-profiles.json',
+        }
+
+    @staticmethod
+    def _strict_batch_refresh(account_id, paths, job_id):
+        return refresh_account_login_material(
+            account_id,
+            accounts_file=paths['accounts_file'],
+            private_csv=paths['private_csv'],
+            context_path=paths['context_file'],
+            device_profiles_path=paths['device_profiles_path'],
+            network_profiles_path=paths['network_profiles_file'],
+            output_dir=paths['output_dir'],
+            jobs_dir=paths['jobs_dir'],
+            allow_mumu_context=False,
+            explicit_server_id=311185,
+            probe_range=False,
+            job_id=job_id,
+            account_library_lock=threading.RLock(),
+            strict_batch_runtime=True,
+        )
+
+    @staticmethod
+    def _fake_sdk_login(**_kwargs):
+        return {
+            'ok': True,
+            'app_pst': 'fixture-sdk-material',
+            'uid': 'fixture-uid',
+            'uname': 'fixture-login',
+            'client_id': 'fixture-client',
+        }
+
+    @staticmethod
+    def _fake_player_login(*_args, **_kwargs):
+        return {
+            'ret': 0,
+            'playerId': 31118512345,
+            'token': 'fixture-game-material',
+            'wsAddress': 'wss://example.invalid/ws',
+        }
+
+    def test_strict_batch_rejects_deleted_runtime_account_without_private_csv_recreation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            paths = self._write_strict_batch_fixture(root, accounts=[])
+            original_private = paths['private_csv'].read_text(encoding='utf-8')
+
+            with patch('refresh_login_material_from_credentials.channel_login.channel_login') as login:
+                result = self._strict_batch_refresh('cross-408-a', paths, 'strict-deleted-runtime')
+
+            self.assertFalse(result['ok'])
+            self.assertEqual(json.loads(paths['accounts_file'].read_text(encoding='utf-8')), [])
+            self.assertEqual(paths['private_csv'].read_text(encoding='utf-8'), original_private)
+            login.assert_not_called()
+
+    def test_strict_batch_rejects_duplicate_runtime_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            duplicate = {
+                'id': 'cross-408-a', 'label': 'duplicate fixture account',
+                'regionId': 408, 'serverId': 311185, 'tokenStatus': 'pending',
+            }
+            paths = self._write_strict_batch_fixture(root, accounts=[duplicate, dict(duplicate)])
+            original_accounts = paths['accounts_file'].read_text(encoding='utf-8')
+            with patch('refresh_login_material_from_credentials.channel_login.channel_login') as login:
+                result = self._strict_batch_refresh('cross-408-a', paths, 'strict-duplicate-runtime')
+            self.assertFalse(result['ok'])
+            self.assertEqual(paths['accounts_file'].read_text(encoding='utf-8'), original_accounts)
+            login.assert_not_called()
+
+    def test_strict_batch_requires_one_exact_credential_and_never_uses_blank_id_region_fallback(self):
+        cases = {
+            'legacy-region-row': [{
+                'account_id': '', 'region_id': '408', 'account': 'fixture-login',
+                'password': 'fixture-password', 'token_status': 'pending',
+            }],
+            'duplicate-exact-rows': [
+                {'account_id': 'cross-408-a', 'region_id': '409', 'account': 'fixture-login',
+                 'password': 'fixture-password', 'token_status': 'pending'},
+                {'account_id': 'cross-408-a', 'region_id': '409', 'account': 'fixture-login',
+                 'password': 'fixture-password', 'token_status': 'pending'},
+            ],
+        }
+        for case, credentials in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                paths = self._write_strict_batch_fixture(root, credentials=credentials)
+                original_accounts = paths['accounts_file'].read_text(encoding='utf-8')
+                original_private = paths['private_csv'].read_text(encoding='utf-8')
+
+                with patch('refresh_login_material_from_credentials.channel_login.channel_login') as login:
+                    result = self._strict_batch_refresh('cross-408-a', paths, f'strict-no-exact-{case}')
+
+                self.assertFalse(result['ok'])
+                self.assertEqual(paths['accounts_file'].read_text(encoding='utf-8'), original_accounts)
+                self.assertEqual(paths['private_csv'].read_text(encoding='utf-8'), original_private)
+                login.assert_not_called()
+
+    def test_strict_batch_rejects_disabled_runtime_or_exact_private_credentials(self):
+        disabled_runtime = [{
+            'id': 'cross-408-a', 'regionId': 408, 'serverId': 311185, 'tokenStatus': 'disabled',
+        }]
+        disabled_credential = [{
+            'account_id': 'cross-408-a', 'region_id': '409', 'account': 'fixture-login',
+            'password': 'fixture-password', 'token_status': 'disabled',
+        }]
+        for case, kwargs in (
+            ('runtime-disabled', {'accounts': disabled_runtime}),
+            ('credential-disabled', {'credentials': disabled_credential}),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                paths = self._write_strict_batch_fixture(root, **kwargs)
+                original_accounts = paths['accounts_file'].read_text(encoding='utf-8')
+                original_private = paths['private_csv'].read_text(encoding='utf-8')
+                with patch('refresh_login_material_from_credentials.channel_login.channel_login') as login:
+                    result = self._strict_batch_refresh('cross-408-a', paths, f'strict-disabled-{case}')
+                self.assertFalse(result['ok'])
+                self.assertEqual(paths['accounts_file'].read_text(encoding='utf-8'), original_accounts)
+                self.assertEqual(paths['private_csv'].read_text(encoding='utf-8'), original_private)
+                login.assert_not_called()
+
+    def test_strict_batch_uses_runtime_region_without_requiring_private_region_equality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            paths = self._write_strict_batch_fixture(root)
+            with patch(
+                'refresh_login_material_from_credentials.channel_login.channel_login',
+                side_effect=self._fake_sdk_login,
+            ), patch(
+                'refresh_login_material_from_credentials.game_session.post_player_login',
+                side_effect=self._fake_player_login,
+            ) as player_login:
+                result = self._strict_batch_refresh('cross-408-a', paths, 'strict-runtime-region')
+
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['regionId'], 408)
+            self.assertEqual(result['serverId'], 311185)
+            self.assertEqual(player_login.call_args.args[0], 311185)
+
+    def test_strict_batch_does_not_write_success_or_error_state_after_midflight_identity_change(self):
+        for change in ('delete-runtime', 'change-credentials'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                paths = self._write_strict_batch_fixture(root)
+
+                def mutate_during_login(**_kwargs):
+                    if change == 'delete-runtime':
+                        paths['accounts_file'].write_text('[]', encoding='utf-8')
+                    else:
+                        with paths['private_csv'].open(encoding='utf-8-sig', newline='') as handle:
+                            rows = list(csv.DictReader(handle))
+                        rows[0]['account'] = 'replacement-fixture-login'
+                        rows[0]['password'] = 'replacement-fixture-password'
+                        self.write_csv(paths['private_csv'], rows)
+                    return self._fake_sdk_login()
+
+                with patch(
+                    'refresh_login_material_from_credentials.channel_login.channel_login',
+                    side_effect=mutate_during_login,
+                ), patch(
+                    'refresh_login_material_from_credentials.game_session.post_player_login',
+                    side_effect=self._fake_player_login,
+                ):
+                    result = self._strict_batch_refresh('cross-408-a', paths, f'strict-midflight-{change}')
+
+                self.assertFalse(result['ok'])
+                if change == 'delete-runtime':
+                    self.assertEqual(json.loads(paths['accounts_file'].read_text(encoding='utf-8')), [])
+                    with paths['private_csv'].open(encoding='utf-8-sig', newline='') as handle:
+                        row = next(csv.DictReader(handle))
+                    self.assertEqual(row['token_status'], 'pending')
+                    self.assertEqual(row['login_material_path'], '')
+                else:
+                    account = json.loads(paths['accounts_file'].read_text(encoding='utf-8'))[0]
+                    self.assertEqual(account['tokenStatus'], 'pending')
+                    self.assertNotIn('loginMaterialPath', account)
+                    with paths['private_csv'].open(encoding='utf-8-sig', newline='') as handle:
+                        row = next(csv.DictReader(handle))
+                    self.assertEqual(row['account'], 'replacement-fixture-login')
+                    self.assertEqual(row['token_status'], 'pending')
+                    self.assertEqual(row['login_material_path'], '')
 
     def test_candidate_servers_accept_verified_seven_digit_server(self):
         candidates = candidate_server_ids(

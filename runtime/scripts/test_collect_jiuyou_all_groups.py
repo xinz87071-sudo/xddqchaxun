@@ -120,6 +120,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertTrue(args.skip_group_retry)
             self.assertTrue(args.stop_on_request_error)
             self.assertTrue(args.async_login_refresh)
+            self.assertTrue(args.strict_batch_runtime)
             self.assertTrue(hasattr(args.account_library_lock, 'acquire'))
             self.assertIsInstance(args.login_cancel_event, threading.Event)
             self.assertFalse(args.login_cancel_event.is_set())
