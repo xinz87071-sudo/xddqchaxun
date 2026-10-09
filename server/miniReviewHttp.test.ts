@@ -113,6 +113,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       [`/api/mini/data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
       [`/local-data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
       ['/local-admin/daily-update-status', 'GET'],
+      ['/api/mini/registration/discovery', 'POST'],
     ]) {
       const denied = await request(route, tokens[0], method, method === 'POST' ? {} : undefined)
       expect(denied.status).toBe(403)
@@ -132,11 +133,20 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(mixedData.manualRatingManagement).toBeUndefined()
     const mixedAdmin = await request('/local-admin/daily-update-status', tokens[0], 'GET', undefined, cookie)
     expect(mixedAdmin.status).toBe(403)
+    const mixedDiscovery = await fetch(`${base}/api/mini/registration/discovery`, {
+      method: 'POST', headers: { Authorization: `Bearer ${tokens[0]}`, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unionId: guild.unionId }),
+    })
+    expect(mixedDiscovery.status).toBe(403)
+    expect(await mixedDiscovery.json()).toMatchObject({ error: 'mini_review_read_only' })
     auth.revokeMiniReviewBindingCode(review.id)
     const revoked = await request('/api/mini/me', tokens[1])
     expect(await revoked.json()).toMatchObject({ identity: { bound: false, siteUser: null } })
     const lostRead = await request('/api/mini/data/rankings?board=leader_power', tokens[1])
     expect(lostRead.status).toBe(403)
+    const lostStream = await request('/api/mini/data/search?scope=members&stream=1', tokens[1])
+    expect(lostStream.status).toBe(403)
+    expect(lostStream.headers.get('x-wendingtai-stream-status')).toBeNull()
     const retry = await request('/api/mini/binding/claim', tokens[2], 'POST', { code: review.code })
     expect(retry.status).toBe(410)
   } finally {

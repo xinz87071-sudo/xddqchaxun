@@ -17,8 +17,11 @@
       </view>
       <view class="hero-lead">
         <text class="hero-lead__line">观合区版图，察妖盟消长，推至尊一线。</text>
-        <text wx:if="{{identity && identity.bound}}">当前已完成账号绑定。</text>
-        <text wx:else class="hero-lead__line">微信登录后即可浏览公开内容。</text>
+        <view class="hero-account-row">
+          <text wx:if="{{identity && identity.bound}}" class="hero-account-status">当前已完成账号绑定。</text>
+          <text wx:else class="hero-account-status">微信登录后即可浏览公开内容。</text>
+          <button wx:if="{{canAddGuild}}" class="home-add-button" bindtap="openDiscovery">添加妖盟</button>
+        </view>
       </view>
       <view class="hero-cta">
         <button class="hero-cta__primary" bindtap="openRankings">仙盟榜</button>
@@ -114,4 +117,23 @@
   </view>
 
   <view class="home-foot">云数推演 · 仙途漫漫 · 战力问鼎</view>
+
+  <view wx:if="{{discoveryOpen}}" class="home-discovery-backdrop">
+    <view class="home-discovery-dialog surface">
+      <view class="home-discovery-heading">
+        <text class="home-discovery-title">添加妖盟</text>
+        <button class="home-discovery-close" aria-label="关闭" bindtap="closeDiscovery">×</button>
+      </view>
+      <input class="home-discovery-input" value="{{discoveryUnionId}}" maxlength="21" placeholder="输入妖盟 ID" disabled="{{discoveryBusy || (discoveryJob && discoveryJob.status === 'success')}}" bindinput="onDiscoveryInput" bindconfirm="submitDiscovery" confirm-type="done" />
+      <view wx:if="{{discoveryBusy}}" class="home-discovery-status">{{discoveryJob ? (discoveryStatusText || '正在查询进度…') : '正在提交添加请求…'}}</view>
+      <view wx:elif="{{discoveryJob && discoveryJob.status === 'success'}}" class="home-discovery-status">{{discoveryStatusText || '妖盟已添加'}}</view>
+      <view wx:elif="{{discoveryJob && discoveryJob.status === 'failed'}}" class="notice home-discovery-notice">{{discoveryStatusText || '添加失败，请稍后重试'}}</view>
+      <view wx:if="{{discoveryError}}" class="notice home-discovery-notice">{{discoveryError}}</view>
+      <view class="home-discovery-actions">
+        <button wx:if="{{discoveryJob && discoveryJob.status === 'success'}}" class="button-primary home-discovery-action-button" bindtap="closeDiscovery">完成</button>
+        <button wx:elif="{{!discoveryBusy && discoveryJob && (discoveryJob.status === 'queued' || discoveryJob.status === 'running')}}" class="button-primary home-discovery-action-button" bindtap="resumeDiscovery">查看进度</button>
+        <button wx:else class="button-primary home-discovery-action-button" disabled="{{discoveryBusy}}" bindtap="submitDiscovery">{{discoveryBusy ? (discoveryJob ? '查询中…' : '添加中…') : '确认添加'}}</button>
+      </view>
+    </view>
+  </view>
 </view>

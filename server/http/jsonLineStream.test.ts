@@ -20,6 +20,8 @@ it('flushes real first-response bytes, disables proxy buffering and cancels on d
     const response = await fetch(`http://127.0.0.1:${address.port}/`, { signal: AbortSignal.timeout(5000) })
     expect(response.headers.get('content-type')).toContain('application/x-ndjson')
     expect(response.headers.get('x-accel-buffering')).toBe('no')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-wendingtai-stream-status')).toBe('200')
     expect(response.headers.get('cache-control')).toBe('no-store')
     const reader = response.body!.getReader()
     const first = new TextDecoder().decode((await reader.read()).value)

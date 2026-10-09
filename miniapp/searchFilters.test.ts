@@ -42,11 +42,15 @@ describe('mini custom member search', () => {
   })
   it('defaults to power descending on first search and after resetting filters', async () => {
     const { page, requests } = fixture()
+    page.data.input = '测试妖盟'
+    page.data.scope = 'alliances'
     await page.search()
     expect(JSON.parse(requests[0].searchParams.get('filters')!)).toMatchObject({ sort: 'power', direction: 'desc' })
     page.data.sortIndex = 1
     page.data.directionIndex = 0
     page.resetFilters()
+    page.data.input = '测试妖盟'
+    page.data.scope = 'alliances'
     await page.search()
     expect(JSON.parse(requests[1].searchParams.get('filters')!)).toMatchObject({ sort: 'power', direction: 'desc' })
   })

@@ -1,37 +1,26 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
-const { formatNumber, formatPower } = require('../../services/format')
+const { formatNumber } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
+const { normalizeCrossRegion } = require('../../services/crossRegionCards')
+const {
+  buildMountainRangePresentation,
+  clampMountainRange,
+  commitMountainRangeDraft,
+  normalizeMountainCatalog,
+  updateMountainRange,
+} = require('../../services/mountainRange')
+const {
+  buildCrossMergeStageButtons,
+  buildCrossMergeStageSummaries,
+} = require('../../services/mergeStages')
 
 const ALL_ALLIANCE_TAGS = 'all'
 const NO_ALLIANCE_TAG = 'none'
 
 function normalizeRegion(row) {
-  return {
-    ...row,
-    alliances: (row.alliances || []).map((alliance) => ({
-      ...alliance,
-      regionId: row.id,
-      memberCountText: formatNumber(alliance.memberCount || 0),
-      powerText: formatPower(alliance.totalPower),
-    })),
-  }
-}
-
-function normalizeMountains(mountains) {
-  const first = Math.max(1, Math.trunc(Number(mountains?.minSid) || 1))
-  const last = Math.max(first, Math.trunc(Number(mountains?.maxSid) || first))
-  return {
-    minSid: first,
-    maxSid: last,
-    names: Array.isArray(mountains?.names) ? mountains.names : [],
-  }
-}
-
-function mountainLabel(sid, names) {
-  const name = names[Math.max(0, Number(sid) - 1)]
-  return name ? (String(name).endsWith('山') ? name : `${name}山`) : `山头 ${sid}`
+  return normalizeCrossRegion(row)
 }
 
 function allianceTagKey(tag) {
@@ -64,12 +53,13 @@ function buildAllianceTagFilterOptions(rows) {
   return [...options.values()].sort((left, right) => left.minSid - right.minSid || left.name.localeCompare(right.name, 'zh-CN'))
 }
 
-function filterCrossRegions(rows, { query, minSid, maxSid, allianceTag }) {
+function filterCrossRegions(rows, { query, minSid, maxSid, allianceTag, mergeTier = null }) {
   const keyword = String(query || '').trim().toLowerCase()
   const from = Math.min(minSid, maxSid)
   const to = Math.max(minSid, maxSid)
 
   return rows.flatMap((region) => {
+    if (mergeTier != null && region.size !== mergeTier) return []
     const rangeMatches = region.minSid != null && region.maxSid != null && region.maxSid >= from && region.minSid <= to
     if (!rangeMatches) return []
     const regionMatchesKeyword = !keyword
@@ -87,30 +77,6 @@ function filterCrossRegions(rows, { query, minSid, maxSid, allianceTag }) {
     })
     return alliances.length ? [{ ...region, alliances }] : []
   })
-}
-
-function updateMountainRange(current, mountains, source, rawValue) {
-  const value = Number(rawValue)
-  if (!Number.isFinite(value)) return current
-  const next = Math.min(mountains.maxSid, Math.max(mountains.minSid, Math.trunc(value)))
-  return source === 'min'
-    ? { minSid: Math.min(next, current.maxSid), maxSid: current.maxSid }
-    : { minSid: current.minSid, maxSid: Math.max(next, current.minSid) }
-}
-
-function buildRangePresentation(range, mountains) {
-  const span = Math.max(1, mountains.maxSid - mountains.minSid)
-  const minPercent = ((range.minSid - mountains.minSid) / span) * 100
-  const maxPercent = ((range.maxSid - mountains.minSid) / span) * 100
-  return {
-    rangeMin: range.minSid,
-    rangeMax: range.maxSid,
-    rangeMinName: mountainLabel(range.minSid, mountains.names),
-    rangeMaxName: mountainLabel(range.maxSid, mountains.names),
-    rangeFillStyle: `left:${minPercent}%;right:${100 - maxPercent}%;`,
-    rangeMinThumbStyle: `left:${minPercent}%;`,
-    rangeMaxThumbStyle: `left:${maxPercent}%;`,
-  }
 }
 
 function buildFilterOptions(rows, selectedAlliance) {
@@ -155,6 +121,8 @@ Page({
     mountains: null,
     rangeMin: 1,
     rangeMax: 1,
+    rangeMinDraft: '1',
+    rangeMaxDraft: '1',
     rangeMinName: '',
     rangeMaxName: '',
     rangeFillStyle: '',
@@ -166,6 +134,8 @@ Page({
     allAllianceClass: 'cross-filter-option cross-filter-option--active',
     noneAllianceClass: 'cross-filter-option',
     allianceFilterOpen: false,
+    mergeTier: null,
+    mergeStages: [],
     error: '',
     accessDenied: false,
     theme: 'light',
@@ -195,29 +165,38 @@ Page({
       mountains: this.data.mountains,
       rangeMin: this.data.rangeMin,
       rangeMax: this.data.rangeMax,
+      mergeTier: this.data.mergeTier,
     }
     this.setData({ loading: true, refreshing: false, rows: [], total: 0, error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
       const result = await api.get(buildCrossRequestPath(request))
       if (loadId !== this._loadId) return
-      const mountains = normalizeMountains(result.mountains)
-      const previousMountains = this.data.mountains
-      const previousRange = { minSid: this.data.rangeMin, maxSid: this.data.rangeMax }
+      const mountains = result.mountains
+        ? normalizeMountainCatalog(result.mountains)
+        : request.mountains || normalizeMountainCatalog(null)
+      const previousMountains = request.mountains
+      const previousRange = { minSid: request.rangeMin, maxSid: request.rangeMax }
       const previousWasFull = previousMountains
         && previousRange.minSid === previousMountains.minSid
         && previousRange.maxSid === previousMountains.maxSid
-      const range = !previousMountains || previousWasFull
+      let range = !previousMountains || previousWasFull
         ? { minSid: mountains.minSid, maxSid: mountains.maxSid }
-        : updateMountainRange(
-          {
-            minSid: Math.min(mountains.maxSid, Math.max(mountains.minSid, previousRange.minSid)),
-            maxSid: Math.min(mountains.maxSid, Math.max(mountains.minSid, previousRange.maxSid)),
-          },
-          mountains,
-          'max',
-          previousRange.maxSid,
-        )
+        : clampMountainRange(previousRange, mountains)
+      const mergeSummaries = buildCrossMergeStageSummaries(result.mergeRegions, mountains)
+      let mergeTier = request.mergeTier
+      if (mergeTier != null) {
+        const selectedSummary = mergeSummaries.find((summary) => summary.tier === mergeTier)
+        if (selectedSummary?.minSid != null && selectedSummary.maxSid != null) {
+          range = { minSid: selectedSummary.minSid, maxSid: selectedSummary.maxSid }
+        } else {
+          mergeTier = null
+          range = { minSid: mountains.minSid, maxSid: mountains.maxSid }
+        }
+      }
+      const rangeChangedDuringLoad = Boolean(previousMountains)
+        && (range.minSid !== previousRange.minSid || range.maxSid !== previousRange.maxSid)
+      this._mergeSummaries = mergeSummaries
       this._allRows = (result.rows || []).map(normalizeRegion)
       const total = Math.max(0, Number(result.total) || 0)
       const nextRequest = {
@@ -225,13 +204,20 @@ Page({
         mountains,
         rangeMin: range.minSid,
         rangeMax: range.maxSid,
+        mergeTier,
       }
       this.setData({
         loading: false,
         refreshing: this._allRows.length < total,
         mountains,
-        ...buildRangePresentation(range, mountains),
+        mergeTier,
+        mergeStages: buildCrossMergeStageButtons(mergeSummaries, mergeTier),
+        ...buildMountainRangePresentation(range, mountains),
       }, () => {
+        if (rangeChangedDuringLoad) {
+          this.load()
+          return
+        }
         this.applyFilters()
         this.measureRangeTrack()
         if (this._allRows.length < total) void this.prefetchRemaining(loadId, nextRequest, this._allRows.length, total)
@@ -296,8 +282,54 @@ Page({
       query: '',
       selectedAlliance: ALL_ALLIANCE_TAGS,
       allianceFilterOpen: false,
-      ...buildRangePresentation({ minSid: mountains.minSid, maxSid: mountains.maxSid }, mountains),
+      mergeTier: null,
+      mergeStages: buildCrossMergeStageButtons(this._mergeSummaries || [], null),
+      ...buildMountainRangePresentation({ minSid: mountains.minSid, maxSid: mountains.maxSid }, mountains),
     }, () => this.load())
+  },
+
+  selectMergeStage(event) {
+    if (this.data.loading) return
+    const tier = Number(event.currentTarget.dataset.tier)
+    const stage = (this.data.mergeStages || []).find((item) => item.tier === tier && !item.disabled)
+    if (!stage || stage.minSid == null || stage.maxSid == null) return
+    this.setData({
+      query: '',
+      selectedAlliance: ALL_ALLIANCE_TAGS,
+      allianceFilterOpen: false,
+      mergeTier: tier,
+      mergeStages: buildCrossMergeStageButtons(this._mergeSummaries || [], tier),
+      ...buildMountainRangePresentation({ minSid: stage.minSid, maxSid: stage.maxSid }, this.data.mountains),
+    }, () => this.load())
+  },
+
+  onRangeInput(event) {
+    const source = event.currentTarget.dataset.rangeHandle === 'max' ? 'max' : 'min'
+    this.setData({ [source === 'min' ? 'rangeMinDraft' : 'rangeMaxDraft']: String(event.detail.value ?? '') })
+  },
+
+  onRangeInputBlur(event) {
+    this.commitRangeDraft(event.currentTarget.dataset.rangeHandle, event.detail.value)
+  },
+
+  onRangeInputConfirm(event) {
+    this.commitRangeDraft(event.currentTarget.dataset.rangeHandle, event.detail.value)
+  },
+
+  commitRangeDraft(sourceValue, draftValue) {
+    const mountains = this.data.mountains
+    if (!mountains) return
+    const source = sourceValue === 'max' ? 'max' : 'min'
+    const current = { minSid: this.data.rangeMin, maxSid: this.data.rangeMax }
+    const draft = draftValue == null
+      ? (source === 'min' ? this.data.rangeMinDraft : this.data.rangeMaxDraft)
+      : String(draftValue)
+    const result = commitMountainRangeDraft(current, mountains, source, draft)
+    if (!result.changed) {
+      this.setData({ [source === 'min' ? 'rangeMinDraft' : 'rangeMaxDraft']: result.draft })
+      return
+    }
+    this.setRangeValue(result.value, true)
   },
 
   onRangeSliderTouch(event) {
@@ -323,10 +355,6 @@ Page({
     this.setRange(this._rangeHandle || 'min', event.detail.value, true)
   },
 
-  onRangeInputBlur(event) {
-    this.setRange(event.currentTarget.dataset.rangeHandle || 'min', event.detail.value, true)
-  },
-
   setRange(source, value, reload = false) {
     const mountains = this.data.mountains
     if (!mountains) return
@@ -336,11 +364,21 @@ Page({
       source,
       value,
     )
+    this.setRangeValue(range, reload)
+  },
+
+  setRangeValue(range, reload = false) {
+    const mountains = this.data.mountains
+    if (!mountains) return
     if (range.minSid === this.data.rangeMin && range.maxSid === this.data.rangeMax) {
       if (reload) this.load()
       return
     }
-    this.setData(buildRangePresentation(range, mountains), () => {
+    this.setData({
+      mergeTier: null,
+      mergeStages: buildCrossMergeStageButtons(this._mergeSummaries || [], null),
+      ...buildMountainRangePresentation(range, mountains),
+    }, () => {
       if (reload) this.load()
       else this.applyFilters()
     })
@@ -360,6 +398,7 @@ Page({
       minSid: this.data.rangeMin,
       maxSid: this.data.rangeMax,
       allianceTag: this.data.selectedAlliance,
+      mergeTier: this.data.mergeTier,
     })
     this.setData({
       rows,
@@ -369,7 +408,7 @@ Page({
   },
 
   openGuild(event) {
-    const alliance = event.currentTarget.dataset.alliance || {}
+    const alliance = event.detail?.row || event.currentTarget.dataset.alliance || {}
     const regionId = Number(alliance.regionId)
     const unionId = String(alliance.unionId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return

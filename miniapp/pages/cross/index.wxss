@@ -25,11 +25,20 @@
 .cross-range-track__fill { background: var(--accent); }
 .cross-range-thumb { position: absolute; top: 16rpx; z-index: 2; width: 32rpx; height: 32rpx; box-sizing: border-box; border: 4rpx solid #fff; border-radius: 50%; background: var(--accent); box-shadow: 0 3rpx 10rpx rgba(24, 35, 38, .24); transform: translateX(-50%); }
 .cross-range-slider { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 3; opacity: 0; }
-.cross-range-inputs { display: flex; align-items: center; width: 100%; gap: 12rpx; color: var(--fg-secondary); font-size: 24rpx; }
+.cross-range-inputs { display: flex; flex-wrap: nowrap; justify-content: flex-start; align-items: center; width: 100%; min-width: 0; box-sizing: border-box; gap: 12rpx; color: var(--fg-secondary); font-size: 24rpx; }
 .cross-range-input-group { display: flex; flex: 0 1 auto; align-items: center; min-width: 0; max-width: calc((100% - 52rpx) / 2); gap: 12rpx; white-space: nowrap; }
 .cross-range-input { flex: 0 0 104rpx; width: 104rpx; height: 66rpx; box-sizing: border-box; padding: 0 12rpx; border: 1rpx solid var(--border-strong); border-radius: 10rpx; color: var(--fg); background: var(--bg-s1); font-size: 26rpx; text-align: center; }
 .cross-range-input-group > text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cross-range-divider { flex: 0 0 28rpx; color: var(--fg-tertiary); text-align: center; }
+.cross-merge-shortcuts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; min-width: 0; box-sizing: border-box; gap: 8rpx; margin-top: 16rpx; }
+.cross-merge-shortcut { display: flex !important; flex-direction: column; align-items: center; justify-content: center; width: 100% !important; min-width: 0 !important; max-width: 100%; min-height: 100rpx; box-sizing: border-box; margin: 0 !important; padding: 8rpx 2rpx !important; overflow: hidden; border: 1rpx solid var(--border); border-radius: 10rpx; color: var(--fg-secondary); background: var(--bg-s2); font-family: inherit; font-size: 0; font-weight: 400; line-height: 1.15 !important; text-align: center; white-space: normal; }
+.cross-merge-shortcut::after { border: 0; }
+.cross-merge-shortcut--selected { color: var(--primary); border-color: var(--primary); background: rgba(36, 107, 99, .12); }
+.cross-merge-shortcut[disabled] { opacity: .48; }
+.cross-merge-shortcut > text { display: block; flex: 0 1 auto; align-self: stretch; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; margin-left: 0; margin-right: 0; padding: 0; overflow: hidden; font-family: inherit; line-height: 1.15; text-align: center; white-space: nowrap; }
+.cross-merge-shortcut__tier { max-width: 100%; color: var(--fg); font-size: 22rpx; font-weight: 700; text-overflow: clip; }
+.cross-merge-shortcut__range { max-width: 100%; margin-top: 4rpx; color: var(--fg-secondary); font-size: 17rpx; font-variant-numeric: tabular-nums; text-overflow: clip; }
+.cross-merge-shortcut__names { width: 100%; max-width: 100%; margin-top: 3rpx; overflow: hidden; color: var(--fg-secondary); font-size: 16rpx; text-overflow: ellipsis; }
 .cross-count { margin: 0 4rpx 16rpx; color: var(--fg-tertiary); font-size: 24rpx; }
 .cross-region { padding: 24rpx; }
 .cross-region__heading { display: flex; justify-content: space-between; gap: 16rpx; padding-bottom: 18rpx; border-bottom: 1rpx solid var(--border); }

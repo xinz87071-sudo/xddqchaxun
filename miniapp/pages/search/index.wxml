@@ -8,7 +8,7 @@
   <view class="surface search-form">
     <view class="search-line">
       <input class="search-input" value="{{input}}" placeholder="妖盟、成员、服号或山头" confirm-type="search" bindinput="onInput" bindconfirm="search" />
-      <button class="search-button" bindtap="search" loading="{{loading}}">搜索</button>
+      <button class="search-button" bindtap="search" loading="{{(loading || crossLoading) && !alliances.length && !members.length && !crossRows.length}}">搜索</button>
     </view>
     <view wx:if="{{scope === 'all' || scope === 'members'}}" class="custom-filters">
       <view class="filter-label">区服（多选）</view>
@@ -43,8 +43,8 @@
     </view>
   </view>
 
-  <view wx:if="{{loading}}" class="surface loading">正在搜索…</view>
-  <view wx:elif="{{accessDenied}}" class="surface access-gate">
+  <view wx:if="{{(loading || crossLoading) && !alliances.length && !members.length && !crossRows.length}}" class="surface loading">正在搜索…</view>
+  <view wx:if="{{accessDenied}}" class="surface access-gate">
     <view class="access-gate__mark">会</view>
     <view class="access-gate__copy">
       <view class="access-gate__title">搜索属于会员功能</view>
@@ -52,36 +52,49 @@
     </view>
     <button class="button-primary access-gate__button" bindtap="goProfile">查看我的账号</button>
   </view>
-  <view wx:elif="{{error}}" class="surface empty-state">
+  <view wx:if="{{error && !resultReady && !accessDenied}}" class="surface empty-state">
     <view class="notice">{{error}}</view>
-    <button class="button-secondary" bindtap="search">刷新内容</button>
+    <button class="button-secondary" bindtap="retryMemberSearch">重试</button>
   </view>
-  <view wx:elif="{{searched}}">
-    <view class="search-count">命中 {{resultCountText}} 项</view>
-    <view wx:if="{{scope === 'all' || scope === 'members'}}" class="filter-sort"><picker range="{{fields}}" range-key="label" value="{{sortIndex}}" data-key="sortIndex" bindchange="changeSort"><view>{{fields[sortIndex].label}}</view></picker><picker range="{{directions}}" value="{{directionIndex}}" data-key="directionIndex" bindchange="changeSort"><view>{{directions[directionIndex]}}</view></picker></view>
-    <view wx:if="{{(scope === 'all' || scope === 'alliances') && alliances.length}}" class="surface result-section">
-      <view class="result-heading">妖盟 · {{alliances.length}}</view>
-      <view wx:for="{{alliances}}" wx:key="unionId" data-row="{{item}}" class="result-row" bindtap="openGuild">
-        <view class="result-main">
-          <view class="result-title">{{item.rank ? '#' + item.rank + ' ' : ''}}{{item.name}}</view>
-          <view class="muted">{{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.leaderName}}"> · 盟主 {{item.leaderName}}</text><text wx:if="{{item.memberCount}}"> · {{item.memberCountText}} 人</text></view>
-        </view>
-        <view class="result-power">{{item.powerText}}</view>
-      </view>
+  <view wx:if="{{error && resultReady && !accessDenied}}" class="surface loading"><view>{{error}}</view><button class="button-secondary" bindtap="retryMemberSearch">重试</button></view>
+
+  <view wx:if="{{resultReady && !accessDenied}}" class="search-count">命中 {{resultCountText}} 项</view>
+  <view wx:if="{{resultReady && !accessDenied && (scope === 'all' || scope === 'members')}}" class="filter-sort"><picker range="{{fields}}" range-key="label" value="{{sortIndex}}" data-key="sortIndex" bindchange="changeSort"><view>{{fields[sortIndex].label}}</view></picker><picker range="{{directions}}" value="{{directionIndex}}" data-key="directionIndex" bindchange="changeSort"><view>{{directions[directionIndex]}}</view></picker></view>
+
+  <view wx:if="{{crossSearchEnabled && !accessDenied}}" class="surface result-section cross-result-section">
+    <view class="result-heading">跨服 · {{crossTotal}}</view>
+    <view wx:if="{{crossLoading && !alliances.length && !members.length && !crossRows.length}}" class="muted cross-status">正在搜索跨服…</view>
+    <view wx:if="{{crossError}}" class="notice cross-status">{{crossError}}<button class="button-secondary" bindtap="retryCrossSearch">重试</button></view>
+    <view wx:for="{{crossRows}}" wx:key="id" class="cross-result-card-wrap">
+      <cross-region-card region="{{item}}" bind:openguild="openGuild" />
     </view>
-    <view wx:if="{{(scope === 'all' || scope === 'members') && members.length}}" class="surface result-section">
-      <view class="result-heading">成员 · {{members.length}}</view>
-      <view wx:for="{{members}}" wx:key="playerId" data-row="{{item}}" class="result-row" bindtap="openMember">
-        <view class="result-main">
-          <view class="result-title">{{item.name}}</view>
-          <view class="muted">{{item.unionName}}<text wx:if="{{item.serverLabel}}"> · {{item.serverLabel}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
-          <view wx:if="{{item.hasWorldLevel || item.hasSpinalLevel}}" class="muted"><text wx:if="{{item.hasWorldLevel}}">小世界 {{item.worldLevelText}}级</text><text wx:if="{{item.hasWorldLevel && item.hasSpinalLevel}}"> · </text><text wx:if="{{item.hasSpinalLevel}}">神脊 {{item.spinalLevelText}}阶</text></view>
-        </view>
-        <view class="result-power">{{item.powerText}}</view>
-      </view>
-    </view>
-    <view wx:if="{{!resultCount}}" class="surface empty">未找到匹配数据</view>
-    <view wx:if="{{memberTotal > 50}}" class="filter-pagination"><button disabled="{{offset === 0 || loading}}" bindtap="previousPage" aria-label="上一页">‹</button><text>{{page}} / {{pages}}</text><button disabled="{{offset + 50 >= memberTotal || loading}}" bindtap="nextPage" aria-label="下一页">›</button></view>
+    <view wx:if="{{crossDone && !crossRows.length && !crossError}}" class="empty">未找到匹配跨服</view>
+    <view wx:if="{{crossTotal > 50}}" class="filter-pagination"><button disabled="{{crossOffset === 0 || crossLoading}}" bindtap="previousCrossPage" aria-label="跨服上一页">‹</button><text>{{crossPage}} / {{crossPages}}</text><button disabled="{{crossOffset + 50 >= crossTotal || crossLoading}}" bindtap="nextCrossPage" aria-label="跨服下一页">›</button></view>
   </view>
-  <view wx:else class="surface empty">输入关键词开始搜索</view>
+
+  <view wx:if="{{!accessDenied && (scope === 'all' || scope === 'alliances') && alliances.length}}" class="surface result-section">
+    <view class="result-heading">妖盟 · {{alliances.length}}</view>
+    <view wx:for="{{alliances}}" wx:key="unionId" data-row="{{item}}" class="result-row" bindtap="openGuild">
+      <view class="result-main">
+        <view class="result-title">{{item.rank ? '#' + item.rank + ' ' : ''}}{{item.name}}</view>
+        <view class="muted">{{item.regionName}}<text wx:if="{{item.serverId}}"> · {{item.serverId}}</text><text wx:if="{{item.leaderName}}"> · 盟主 {{item.leaderName}}</text><text wx:if="{{item.memberCount}}"> · {{item.memberCountText}} 人</text></view>
+      </view>
+      <view class="result-power">{{item.powerText}}</view>
+    </view>
+  </view>
+  <view wx:if="{{!accessDenied && (scope === 'all' || scope === 'members') && members.length}}" class="surface result-section">
+    <view class="result-heading">成员 · {{members.length}}</view>
+    <view wx:for="{{members}}" wx:key="playerId" data-row="{{item}}" class="result-row" bindtap="openMember">
+      <view class="result-main">
+        <view class="result-title">{{item.name}}</view>
+        <view class="muted">{{item.unionName}}<text wx:if="{{item.serverLabel}}"> · {{item.serverLabel}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
+        <view wx:if="{{item.hasWorldLevel || item.hasSpinalLevel}}" class="muted"><text wx:if="{{item.hasWorldLevel}}">小世界 {{item.worldLevelText}}级</text><text wx:if="{{item.hasWorldLevel && item.hasSpinalLevel}}"> · </text><text wx:if="{{item.hasSpinalLevel}}">神脊 {{item.spinalLevelText}}阶</text></view>
+      </view>
+      <view class="result-power">{{item.powerText}}</view>
+    </view>
+  </view>
+  <view wx:if="{{!accessDenied && memberTotal > 50}}" class="filter-pagination"><button disabled="{{offset === 0 || loading}}" bindtap="previousPage" aria-label="上一页">‹</button><text>{{page}} / {{pages}}</text><button disabled="{{offset + 50 >= memberTotal || loading}}" bindtap="nextPage" aria-label="下一页">›</button></view>
+  <view wx:if="{{searched && scope !== 'regions' && searchDone && (!crossSearchEnabled || crossDone) && !resultCount && !error && !crossError && !accessDenied}}" class="surface empty">未找到匹配数据</view>
+  <view wx:if="{{searched && scope === 'regions' && crossDone && !resultCount && !crossError && !accessDenied}}" class="surface empty">未找到匹配数据</view>
+  <view wx:if="{{!searched && !loading && !crossLoading}}" class="surface empty">输入关键词或有效筛选条件开始搜索</view>
 </view>

@@ -33,6 +33,10 @@ function isProtectedPath(pathname: string) {
 }
 
 function isMiniBearerPath(req: IncomingMessage, pathname: string) {
+  if ((pathname === '/api/mini/registration/discovery' && req.method === 'POST')
+    || (/^\/api\/mini\/registration\/discovery\/[0-9a-f-]{36}$/i.test(pathname) && req.method === 'GET')) {
+    return true // The route authenticates its own bearer; website routes remain Origin-protected.
+  }
   if (pathname.startsWith('/local-data/') && req.method === 'GET') {
     return /^Bearer\s+[A-Za-z0-9._~-]{1,512}$/i.test(
       typeof req.headers.authorization === 'string' ? req.headers.authorization : '',

@@ -10,6 +10,9 @@ export async function sendJsonLineStream(
   res.once('close', close)
   res.statusCode = 200
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8')
+  // Some WeChat runtimes omit statusCode in onHeadersReceived. This marker is
+  // emitted only by an admitted HTTP 200 stream, never by JSON auth/errors.
+  res.setHeader('X-Wendingtai-Stream-Status', '200')
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader('X-Accel-Buffering', 'no')
   res.setHeader('Vary', 'Cookie')

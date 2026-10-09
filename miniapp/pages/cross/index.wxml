@@ -36,9 +36,16 @@
         <slider class="cross-range-slider" min="{{mountains.minSid}}" max="{{mountains.maxSid}}" value="{{rangeMin}}" block-size="40" bindtouchstart="onRangeSliderTouch" bindchanging="onRangeSliderChanging" bindchange="onRangeSliderChanged" />
       </view>
       <view class="cross-range-inputs">
-        <view class="cross-range-input-group"><input class="cross-range-input" type="number" value="{{rangeMin}}" data-range-handle="min" bindblur="onRangeInputBlur" /><text>{{rangeMinName}}</text></view>
+        <view class="cross-range-input-group"><input class="cross-range-input" type="number" value="{{rangeMinDraft}}" data-range-handle="min" bindinput="onRangeInput" bindblur="onRangeInputBlur" bindconfirm="onRangeInputConfirm" /><text>{{rangeMinName}}</text></view>
         <text class="cross-range-divider">—</text>
-        <view class="cross-range-input-group"><input class="cross-range-input" type="number" value="{{rangeMax}}" data-range-handle="max" bindblur="onRangeInputBlur" /><text>{{rangeMaxName}}</text></view>
+        <view class="cross-range-input-group"><input class="cross-range-input" type="number" value="{{rangeMaxDraft}}" data-range-handle="max" bindinput="onRangeInput" bindblur="onRangeInputBlur" bindconfirm="onRangeInputConfirm" /><text>{{rangeMaxName}}</text></view>
+      </view>
+      <view class="cross-merge-shortcuts" aria-label="跨服合区范围快捷筛选">
+        <button wx:for="{{mergeStages}}" wx:key="tier" data-tier="{{item.tier}}" class="{{item.buttonClass}}" aria-label="{{item.accessibilityLabel}}" aria-pressed="{{item.selected}}" disabled="{{item.disabled}}" bindtap="selectMergeStage">
+          <text class="cross-merge-shortcut__tier">{{item.label}}</text>
+          <text class="cross-merge-shortcut__range">{{item.rangeText}}</text>
+          <text class="cross-merge-shortcut__names">{{item.namesText}}</text>
+        </button>
       </view>
     </view>
   </view>
@@ -64,28 +71,7 @@
   </view>
   <view wx:else>
     <view class="cross-count">共 {{total}} 个跨服区域</view>
-    <view wx:for="{{rows}}" wx:key="id" class="surface cross-region">
-      <view class="cross-region__heading">
-        <view>
-          <view class="cross-region__title">{{item.label}}</view>
-          <view class="muted">{{item.minSid}} - {{item.maxSid}} 山头</view>
-        </view>
-        <view class="cross-region__band">{{item.bandLabel}}</view>
-      </view>
-      <view class="cross-alliance-list">
-        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="id" data-alliance="{{alliance}}" class="cross-alliance-row" bindtap="openGuild">
-          <view class="cross-alliance-rank">{{alliance.rank || '—'}}</view>
-          <view class="cross-alliance-main">
-            <view class="cross-alliance-name">{{alliance.name}}</view>
-            <view class="muted">#{{alliance.unionId}}</view>
-          </view>
-          <view class="cross-alliance-metrics">
-            <view class="cross-alliance-power">{{alliance.powerText}}</view>
-            <view class="cross-alliance-members">{{alliance.memberCountText}} 人</view>
-          </view>
-        </view>
-      </view>
-    </view>
+    <cross-region-card wx:for="{{rows}}" wx:key="id" region="{{item}}" bind:openguild="openGuild" />
     <view wx:if="{{!rows.length}}" class="surface empty">暂无匹配结果</view>
   </view>
   <view wx:if="{{refreshing}}" class="refreshing">正在更新结果…</view>

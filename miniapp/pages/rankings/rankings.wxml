@@ -44,6 +44,22 @@
       </view>
     </view>
 
+    <view wx:if="{{mountains}}" class="ranking-range">
+      <view class="ranking-range__heading"><text>山头范围</text><button class="ranking-range__reset" bindtap="resetMountainRange">全部</button></view>
+      <view class="ranking-range-track">
+        <view class="ranking-range-track__base"></view>
+        <view class="ranking-range-track__fill" style="{{rangeFillStyle}}"></view>
+        <view class="ranking-range-thumb" style="{{rangeMinThumbStyle}}"></view>
+        <view class="ranking-range-thumb" style="{{rangeMaxThumbStyle}}"></view>
+        <slider class="ranking-range-slider" min="{{mountains.minSid}}" max="{{mountains.maxSid}}" value="{{rangeMin}}" block-size="40" bindtouchstart="onRangeSliderTouch" bindchanging="onRangeSliderChanging" bindchange="onRangeSliderChanged" />
+      </view>
+      <view class="ranking-range-inputs">
+        <view class="ranking-range-input-group"><input class="ranking-range-input" type="number" value="{{rangeMinDraft}}" data-range-handle="min" bindinput="onRangeInput" bindblur="onRangeInputBlur" bindconfirm="onRangeInputConfirm" /><text>{{rangeMinName}}</text></view>
+        <text class="ranking-range-divider">—</text>
+        <view class="ranking-range-input-group"><input class="ranking-range-input" type="number" value="{{rangeMaxDraft}}" data-range-handle="max" bindinput="onRangeInput" bindblur="onRangeInputBlur" bindconfirm="onRangeInputConfirm" /><text>{{rangeMaxName}}</text></view>
+      </view>
+    </view>
+
     <view wx:if="{{showBonusSort}}" class="ranking-control-row">
       <text class="ranking-control-label">属性</text>
       <view class="ranking-option-group ranking-attribute-modes">

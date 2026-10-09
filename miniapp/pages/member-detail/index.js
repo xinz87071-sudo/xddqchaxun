@@ -1,6 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
-const { formatAttrPercent, formatNumber, formatPower } = require('../../services/format')
+const { formatAttrPercent, formatRawAttributeValue, formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 
@@ -11,6 +11,49 @@ const REALMS = [
   [756, 935, '玄仙'], [936, 1200, '金仙'], [1201, 1500, '仙君'], [1501, 1800, '仙王'],
   [1801, 2099, '仙帝'], [2100, 2550, '仙尊'], [2551, 3000, '半神'], [3001, 3500, '神君'], [3501, Infinity, '神尊'],
 ]
+const MEMBER_ATTRIBUTES = [
+  { key: 'damage_buff', label: '增伤', tone: 'gold', format: 'percent' },
+  { key: 'damage_reduction', label: '减伤', tone: 'jade', format: 'percent' },
+  { key: 'strong_spirit', label: '强灵', tone: 'violet', format: 'percent' },
+  { key: 'weak_spirit', label: '弱灵', tone: 'blue', format: 'percent' },
+  { key: 'strong_heal', label: '强疗', tone: 'amber', format: 'percent' },
+  { key: 'weak_heal', label: '弱疗', tone: 'teal', format: 'percent' },
+  {
+    key: 'parry',
+    label: '格挡',
+    tone: 'gold',
+    format: 'raw',
+    description: '高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。',
+  },
+  {
+    key: 'reduce_parry',
+    label: '抗格挡',
+    tone: 'jade',
+    format: 'raw',
+    description: '用于与对方格挡比较，影响对方格挡效果的触发。',
+  },
+  {
+    key: 'breaking_armor',
+    label: '破甲',
+    tone: 'violet',
+    format: 'raw',
+    description: '高于对方抗破甲时，有概率触发破甲，按比例无视对方最终减伤。',
+  },
+  {
+    key: 'reduce_breaking_armor',
+    label: '抗破甲',
+    tone: 'blue',
+    format: 'raw',
+    description: '用于与对方破甲比较，影响对方破甲效果的触发。',
+  },
+]
+
+function rawMemberAttribute(value) {
+  if (value == null || !['string', 'number', 'bigint'].includes(typeof value)) return '—'
+  const text = String(value).trim()
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return '—'
+  return formatRawAttributeValue(text)
+}
 
 function numeric(value) {
   const parsed = Number(String(value == null ? '' : value).replace(/,/g, ''))
@@ -78,14 +121,12 @@ function normalizeMember(member) {
     worldLevelText: hasWorldLevel ? formatNumber(member.universe_level) : '',
     hasSpinalLevel,
     spinalLevelText: hasSpinalLevel ? formatNumber(member.divine_spinal_level) : '',
-    attributes: [
-      { label: '增伤', value: formatAttrPercent(member.damage_buff), tone: 'gold' },
-      { label: '减伤', value: formatAttrPercent(member.damage_reduction), tone: 'jade' },
-      { label: '强灵', value: formatAttrPercent(member.strong_spirit), tone: 'violet' },
-      { label: '弱灵', value: formatAttrPercent(member.weak_spirit), tone: 'blue' },
-      { label: '强疗', value: formatAttrPercent(member.strong_heal), tone: 'amber' },
-      { label: '弱疗', value: formatAttrPercent(member.weak_heal), tone: 'teal' },
-    ],
+    attributes: MEMBER_ATTRIBUTES.map((attribute) => ({
+      ...attribute,
+      value: attribute.format === 'raw'
+        ? rawMemberAttribute(member[attribute.key])
+        : formatAttrPercent(member[attribute.key]),
+    })),
   }
 }
 
@@ -629,5 +670,17 @@ Page({
 
   goProfile() {
     wx.switchTab({ url: '/pages/profile/index' })
+  },
+
+  showAttributeDescription(event) {
+    const key = event?.currentTarget?.dataset?.key
+    const attribute = this.data.member?.attributes?.find((item) => item.key === key)
+    if (!attribute?.description || typeof wx === 'undefined' || typeof wx.showModal !== 'function') return
+    wx.showModal({
+      title: attribute.label,
+      content: `${attribute.value}\n\n${attribute.description}`,
+      showCancel: false,
+      confirmText: '知道了',
+    })
   },
 })

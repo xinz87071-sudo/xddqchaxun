@@ -35,6 +35,8 @@ import { createSecurityMiddleware } from './http/securityPlugin.ts'
 import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.ts'
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
+import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
+import { submitRegistrationDiscovery } from './registrationDiscoverySubmission.ts'
 import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
 import {
@@ -371,7 +373,7 @@ function getCrossProjectionCache() {
     projectionDb: path.join(RUNTIME_ROOT, 'cache', 'cross_projection.sqlite3'),
   }, {
     isCollecting: async () => Boolean(activeFullUnionUpdateJobId || activeFullMemberUpdateJobId
-      || activeRatingUpdateJobId) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
+      || activeRatingUpdateJobId || activeRegistrationDiscoveries.size) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
   })
 }
 
@@ -517,6 +519,17 @@ const miniRouteHandler = createMiniRouteHandler({
   enforceRateLimit,
   loginRateLimit: REQUEST_RATE_LIMITS.miniLogin,
   bindingRateLimit: REQUEST_RATE_LIMITS.miniBinding,
+})
+
+const miniDiscoveryRouteHandler = createMiniDiscoveryRouteHandler({
+  siteAuth,
+  sendJson,
+  submit: (unionId, req) => submitPublicRegistrationDiscovery(unionId, req),
+  read: async (jobId) => {
+    const job = await readRegistrationDiscoveryJob(jobId)
+    return job ? publicRegistrationDiscoveryJob(job) : null
+  },
+  allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.miniDiscoveryRead),
 })
 
 function auditRequest(
@@ -2171,6 +2184,17 @@ function consumeRegistrationDiscoveryRate(clientKey: string, now = Date.now()) {
   recent.push(now)
   registrationDiscoveryRate.set(clientKey, recent)
   return true
+}
+
+function submitPublicRegistrationDiscovery(unionId: unknown, req: IncomingMessage) {
+  return submitRegistrationDiscovery(unionId, registrationDiscoveryClientKey(req), {
+    isExcluded: (id) => siteAuth.excludedAllianceIds().has(id),
+    activeJobId: (id) => activeRegistrationDiscoveries.get(id),
+    isBusy: () => guixuStartPending || guixuService.isBusy(),
+    consumeRate: consumeRegistrationDiscoveryRate,
+    start: startRegistrationDiscoveryJob,
+    read: readRegistrationDiscoveryJob,
+  })
 }
 
 function registrationDiscoveryPublicError(error: unknown) {
@@ -6227,6 +6251,7 @@ function apiMiddleware(): HttpMiddleware {
           const sessionToken = requestSessionToken(req)
           const localUser = siteAuth.authenticate(sessionToken)
 
+          if (await miniDiscoveryRouteHandler({ req, res, pathname, body })) return
           if (await miniRouteHandler({
             req,
             res,
@@ -6427,35 +6452,8 @@ function apiMiddleware(): HttpMiddleware {
 
           if (pathname === '/api/registration/discovery' && req.method === 'POST') {
             const input = parseJsonBody(body)
-            const unionId = normalizeRegistrationUnionId(input.unionId)
-            if (!unionId) {
-              return sendJson(res, 400, {
-                error: 'invalid_union_id',
-                message: '请输入正确的数字妖盟 ID',
-              })
-            }
-            if (siteAuth.excludedAllianceIds().has(unionId)) {
-              return sendJson(res, 403, {
-                error: 'alliance_excluded',
-                message: '该妖盟已被管理员暂停收录，请联系管理员恢复',
-              })
-            }
-            const activeJobId = activeRegistrationDiscoveries.get(unionId)
-            if (!activeJobId && (guixuStartPending || guixuService.isBusy())) {
-              return sendJson(res, 409, { error: 'collection_busy', message: '已有采集任务正在执行，请稍后重试' })
-            }
-            if (!activeJobId && !consumeRegistrationDiscoveryRate(registrationDiscoveryClientKey(req))) {
-              return sendJson(res, 429, {
-                error: 'registration_discovery_rate_limited',
-                message: '提交过于频繁，每小时最多补录 3 个妖盟',
-              })
-            }
-            const jobId = activeJobId || await startRegistrationDiscoveryJob(unionId)
-            const job = await readRegistrationDiscoveryJob(jobId)
-            return sendJson(res, 202, {
-              jobId,
-              status: job?.status || 'queued',
-            })
+            const result = await submitPublicRegistrationDiscovery(input.unionId, req)
+            return sendJson(res, result.status, result.body)
           }
 
           const registrationDiscoveryJobMatch = pathname.match(

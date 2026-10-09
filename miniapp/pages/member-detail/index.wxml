@@ -3,7 +3,7 @@
   <view wx:elif="{{accessDenied}}" class="surface member-access-gate">
     <view class="member-access-gate__mark">会</view>
     <strong>个人属性属于妖盟会员功能</strong>
-    <view class="muted">会员可查看六维属性、战力与等级变化。</view>
+    <view class="muted">会员可查看属性、战力与等级变化。</view>
     <button class="button-primary" bindtap="goProfile">查看我的账号</button>
   </view>
   <view wx:elif="{{error}}" class="surface empty-state"><view class="notice">{{error}}</view><button class="button-secondary" bindtap="load">刷新内容</button></view>
@@ -23,7 +23,7 @@
         <text wx:if="{{member.hasSpinalLevel}}">神脊：{{member.spinalLevelText}}阶</text>
       </view>
     </view>
-    <view class="detail-section"><view class="detail-section__title">六维属性</view><view class="member-attribute-grid"><view wx:for="{{member.attributes}}" wx:key="label" class="surface member-attribute member-attribute--{{item.tone}}"><text>{{item.label}}</text><strong>{{item.value}}</strong></view></view></view>
+    <view class="detail-section"><view class="detail-section__title">属性</view><view class="member-attribute-grid"><view wx:for="{{member.attributes}}" wx:key="key" class="surface member-attribute member-attribute--{{item.tone}} {{item.description ? 'member-attribute--explainable' : ''}}" data-key="{{item.key}}" bindtap="showAttributeDescription"><text>{{item.label}}</text><strong>{{item.value}}</strong></view></view></view>
     <view class="detail-section member-history-section">
       <view class="detail-section__heading"><view class="detail-section__title member-history-title">战力与等级变化</view></view>
       <view class="member-history-tabs"><button wx:for="{{historyRanges}}" wx:key="*this" data-days="{{item}}" class="member-history-tab {{historyDays === item ? 'member-history-tab--active' : ''}}" bindtap="selectHistoryRange">{{item}}天</button></view>

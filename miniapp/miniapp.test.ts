@@ -56,7 +56,15 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
     wx: dependencies.__wx || {},
     module: { exports: {} },
     exports: {},
-    require: (request: string) => dependencies[request] || {},
+    require: (request: string) => {
+      if (dependencies[request]) return dependencies[request]
+      if (request === '../../services/crossRegionCards') {
+        const service = { module: { exports: {} }, require: () => miniFormatters() }
+        vm.runInNewContext(read('services/crossRegionCards.js'), service)
+        return service.module.exports
+      }
+      return {}
+    },
   }
   vm.runInNewContext(read(relative), context)
   if (!definition) throw new Error(`Page was not registered for ${relative}`)
@@ -321,7 +329,8 @@ describe('miniapp project', () => {
     const jiuyou = read('pages/jiuyou/index.js')
     const rankings = read('pages/rankings/rankings.js')
     expect(home).toContain("require('../../services/format')")
-    expect(cross).toContain('formatPower(alliance.totalPower)')
+    expect(cross).toContain('normalizeCrossRegion(row)')
+    expect(read('services/crossRegionCards.js')).toContain('formatPower(alliance.totalPower)')
     expect(search).toContain('formatPower(row.totalPower)')
     expect(search).toContain('formatPower(row.power)')
     expect(jiuyou).toContain('formatPower(alliance.power)')
@@ -407,6 +416,7 @@ describe('miniapp project', () => {
     const cross = read('pages/cross/index.js')
     const crossView = read('pages/cross/index.wxml')
     const crossStyles = read('pages/cross/index.wxss')
+    const crossCardView = read('components/cross-region-card/index.wxml')
     const jiuyou = read('pages/jiuyou/index.js')
     const search = read('pages/search/index.js')
     const profile = read('pages/profile/index.js')
@@ -436,8 +446,9 @@ describe('miniapp project', () => {
     expect(crossView).toContain('bindchanging="onRangeSliderChanging"')
     expect(crossView).toContain('data-range-handle="min"')
     expect(crossView).toContain('data-range-handle="max"')
-    expect(crossView).toContain('class="cross-alliance-metrics"')
-    expect(crossView).toContain('class="cross-alliance-members">{{alliance.memberCountText}} 人</view>')
+    expect(crossView).toContain('<cross-region-card')
+    expect(crossCardView).toContain('class="cross-alliance-metrics"')
+    expect(crossCardView).toContain('class="cross-alliance-members">{{alliance.memberCountText}} 人</view>')
     expect(crossView).not.toContain('#{{alliance.unionId}} · {{alliance.memberCountText}} 人')
     expect(crossView).toContain('cross-page--guest')
     expect(crossView).toContain('cross-access-gate__badge')
@@ -1181,7 +1192,8 @@ describe('miniapp project', () => {
 
     expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
     expect(member).toContain('[7, 15, 30, 45, 60, 90, 180, 365]')
-    expect(memberView).toContain('六维属性')
+    expect(memberView).toContain('>属性</view>')
+    expect(memberView).not.toContain('六维属性')
     expect(memberView).toContain('战力与等级变化')
     expect(memberView).toContain('增伤 & 减伤变化')
     expect(memberView).not.toContain('&amp;')
@@ -1192,8 +1204,8 @@ describe('miniapp project', () => {
     expect(memberView).not.toContain('detail-topbar')
     expect(memberView).not.toContain('detail-back')
     expect(member).not.toContain('goBack()')
-    expect(member).toContain("{ label: '增伤'")
-    expect(member).toContain("{ label: '弱疗'")
+    expect(member).toContain("{ key: 'damage_buff', label: '增伤'")
+    expect(member).toContain("{ key: 'weak_heal', label: '弱疗'")
     expect(member).toContain("[3501, Infinity, '神尊']")
     expect(member).toContain('buildPowerAxisDomain')
     expect(member).toContain('drawMemberBonusHistory')
@@ -1201,8 +1213,8 @@ describe('miniapp project', () => {
     expect(member).toContain('onHistoryChartTouch')
     expect(member).toContain('if (index % labelStep !== 0) return')
     expect(memberStyles).toContain('.detail-section > .detail-section__title { display: block; margin-bottom: 14rpx;')
-    expect(memberStyles).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
-    expect(memberStyles).toContain('.member-attribute { display: flex; flex-direction: column; gap: 6rpx; min-height: 0; margin: 0; padding: 16rpx 18rpx;')
+    expect(memberStyles).toContain('.member-attribute-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))')
+    expect(memberStyles).toContain('.member-attribute { display: flex; flex-direction: column;')
     expect(memberStyles).toContain('.member-history-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));')
     expect(memberStyles).toContain('.member-history-tab { display: flex !important; align-items: center; justify-content: center;')
     expect(memberStyles).toContain('.member-history-tab::after { border: 0; }')
@@ -1484,7 +1496,8 @@ describe('miniapp project', () => {
     expect(rankings).toContain('openDetail')
     expect(rankingView).toContain('bindtap="openDetail"')
     expect(cross).toContain('openGuild')
-    expect(crossView).toContain('bindtap="openGuild"')
+    expect(crossView).toContain('bind:openguild="openGuild"')
+    expect(read('components/cross-region-card/index.wxml')).toContain('bindtap="openGuild"')
     expect(search).toContain('openGuild')
     expect(search).toContain('openMember')
     expect(searchView).toContain('bindtap="openGuild"')

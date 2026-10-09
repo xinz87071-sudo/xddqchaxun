@@ -1,5 +1,154 @@
 .home-page { padding-top: 20rpx; }
 
+.hero-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  gap: 16rpx;
+  margin-top: 8rpx;
+}
+
+.hero-account-status { flex: 1 1 auto; min-width: 0; line-height: 1.5; }
+
+.home-add-button {
+  display: inline-flex !important;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: 100%;
+  height: 60rpx !important;
+  min-height: 60rpx !important;
+  margin: 0 !important;
+  padding: 0 22rpx !important;
+  box-sizing: border-box;
+  color: var(--primary);
+  border: 1rpx solid var(--border-strong);
+  border-radius: 999rpx;
+  background: rgba(255, 255, 255, .72);
+  font-size: 24rpx !important;
+  font-weight: 500;
+  line-height: 60rpx !important;
+  white-space: nowrap;
+}
+
+.home-add-button::after,
+.home-discovery-close::after,
+.home-discovery-action-button::after { border: 0; }
+
+.home-discovery-backdrop {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40rpx;
+  box-sizing: border-box;
+  background: rgba(14, 28, 32, .48);
+}
+
+.home-discovery-dialog {
+  width: 100%;
+  max-width: 660rpx;
+  margin: 0;
+  padding: 32rpx;
+  box-sizing: border-box;
+  border-radius: 24rpx;
+}
+
+.home-discovery-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  margin-bottom: 24rpx;
+  color: var(--fg);
+}
+
+.home-discovery-title {
+  min-width: 0;
+  color: var(--fg);
+  font-size: 32rpx;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.home-discovery-close {
+  display: flex !important;
+  flex: 0 0 64rpx !important;
+  align-items: center;
+  justify-content: center;
+  width: 64rpx !important;
+  min-width: 64rpx !important;
+  max-width: 64rpx !important;
+  height: 64rpx !important;
+  min-height: 64rpx !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  box-sizing: border-box;
+  color: var(--fg-secondary);
+  border: 1rpx solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-s2);
+  font-size: 38rpx !important;
+  font-weight: 400;
+  line-height: 1 !important;
+}
+
+.home-discovery-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 84rpx !important;
+  min-height: 84rpx !important;
+  margin: 0;
+  padding: 0 20rpx;
+  box-sizing: border-box;
+  color: var(--fg);
+  border: 1rpx solid var(--border);
+  border-radius: 12rpx;
+  background: var(--bg-s2);
+  font-size: 28rpx;
+  line-height: 84rpx !important;
+}
+
+.home-discovery-status {
+  margin: 16rpx 0 0;
+  color: var(--fg-secondary);
+  font-size: 26rpx;
+  line-height: 1.5;
+}
+
+.home-discovery-notice {
+  margin-top: 12rpx;
+  padding: 14rpx 16rpx;
+}
+
+.home-discovery-actions { margin-top: 24rpx; }
+
+.home-discovery-action-button {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 100% !important;
+  min-width: 0 !important;
+  height: 80rpx !important;
+  min-height: 80rpx !important;
+  margin: 0 !important;
+  padding: 0 24rpx !important;
+  box-sizing: border-box;
+  color: #fff !important;
+  border-radius: 14rpx;
+  background: var(--primary) !important;
+  font-size: 27rpx !important;
+  font-weight: 600;
+  line-height: 80rpx !important;
+}
+
 .hero {
   position: relative;
   min-height: 520rpx;
@@ -28,8 +177,8 @@
 .hero-title { display: flex; flex-direction: column; gap: 12rpx; margin-bottom: 26rpx; }
 .hero-title-gold { color: #a9680d; font-size: 66rpx; font-weight: 800; letter-spacing: 14rpx; line-height: 1.08; }
 .hero-title-sub { color: #2f4247; font-size: 28rpx; letter-spacing: 4rpx; line-height: 1.45; }
-.hero-lead { max-width: 520rpx; margin-bottom: 28rpx; color: #40575c; font-size: 27rpx; line-height: 1.7; }
-.hero-lead__line { display: block; }
+.hero-lead { width: 100%; min-width: 0; margin-bottom: 28rpx; color: #40575c; font-size: 27rpx; line-height: 1.7; }
+.hero-lead__line { display: block; max-width: 520rpx; }
 .hero-cta { display: flex; flex-direction: column; gap: 16rpx; }
 .hero-cta__primary,
 .hero-cta__secondary { display: flex !important; flex: 0 0 100%; align-self: stretch; align-items: center; justify-content: center; width: 100% !important; min-width: 100%; min-height: 76rpx; box-sizing: border-box; margin: 0; padding: 0 28rpx; border-radius: 14rpx; font-size: 27rpx; font-weight: 700; line-height: 1.2; text-align: center; }

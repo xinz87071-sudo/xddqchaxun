@@ -3,6 +3,13 @@ const auth = require('../../services/auth')
 const { formatAttrPercent, formatRawAttributeValue, formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
+const {
+  buildMountainRangePresentation,
+  clampMountainRange,
+  commitMountainRangeDraft,
+  normalizeMountainCatalog,
+  updateMountainRange,
+} = require('../../services/mountainRange')
 
 const BOARDS = [
   { key: 'alliance_power', label: '妖盟战力榜' },
@@ -163,6 +170,16 @@ Page({
     visibleBoards: visibleBoardTabs(false, 'alliance_power'),
     memberAccess: false,
     limited: true,
+    mountains: null,
+    rangeMin: 1,
+    rangeMax: 1,
+    rangeMinDraft: '1',
+    rangeMaxDraft: '1',
+    rangeMinName: '',
+    rangeMaxName: '',
+    rangeFillStyle: '',
+    rangeMinThumbStyle: '',
+    rangeMaxThumbStyle: '',
     allianceTags: [],
     selectedAlliance: 'all',
     selectedAlliances: ['all'],
@@ -195,7 +212,8 @@ Page({
   },
 
   async load() {
-    const { board, selectedAlliances, selectedRealm, sort, trim } = this.data
+    const { board, selectedAlliances, selectedRealm, sort, trim, mountains, rangeMin, rangeMax } = this.data
+    const memberAccessForRequest = this.data.memberAccess === true
     const requestedAttributeMode = this.data.attributeMode
     const allowedAttributeModes = attributeModesForBoard(board)
     const attributeMode = allowedAttributeModes.some(item => item.key === requestedAttributeMode)
@@ -210,6 +228,11 @@ Page({
       params.push(`attribute=${encodeURIComponent(attributeMode)}`, `direction=${encodeURIComponent(direction)}`)
       for (const key of normalizeAlliances(selectedAlliances)) params.push(`alliance=${encodeURIComponent(key)}`)
       if ((board === 'leader_power' || board === 'leader_bonus') && selectedRealm !== 'all') params.push(`realm=${encodeURIComponent(selectedRealm)}`)
+      // Keep the miniapp's existing membership boundary: anonymous/limited
+      // ranking requests never opt into a larger result set through range args.
+      if (memberAccessForRequest && mountains) {
+        params.push(`min_sid=${encodeURIComponent(rangeMin)}`, `max_sid=${encodeURIComponent(rangeMax)}`)
+      }
       const result = await api.get(`/api/mini/data/rankings?${params.join('&')}`)
       if (version !== this.loadVersion) return
       const labels = ATTRIBUTE_MODES.find(mode => mode.key === attributeMode) || ATTRIBUTE_MODES[0]
@@ -225,6 +248,28 @@ Page({
       // make the picker jump back to 全部 after every reload.
       const selectedRealmKey = normalizeSelectedRealmKey(selectedRealm)
       const hasMemberAccess = result.limited === false
+      const mountainCatalog = result.mountains
+        ? normalizeMountainCatalog(result.mountains)
+        : mountains
+      let mountainRange = mountainCatalog
+        ? { minSid: mountainCatalog.minSid, maxSid: mountainCatalog.maxSid }
+        : { minSid: 1, maxSid: 1 }
+      if (hasMemberAccess && mountainCatalog) {
+        if (memberAccessForRequest && mountains) {
+          const previousWasFull = rangeMin === mountains.minSid && rangeMax === mountains.maxSid
+          mountainRange = previousWasFull
+            ? { minSid: mountainCatalog.minSid, maxSid: mountainCatalog.maxSid }
+            : clampMountainRange({ minSid: rangeMin, maxSid: rangeMax }, mountainCatalog)
+        } else if (result.selectedMountainRange) {
+          mountainRange = clampMountainRange(result.selectedMountainRange, mountainCatalog)
+        }
+      }
+      const fullRangeExpandedSinceRequest = hasMemberAccess
+        && memberAccessForRequest
+        && mountains
+        && rangeMin === mountains.minSid
+        && rangeMax === mountains.maxSid
+        && (mountainCatalog.minSid < rangeMin || mountainCatalog.maxSid > rangeMax)
       const allianceOptionCount = tags.length + 2
       const realmOptionCount = REALMS.length + 1
       const selectedAllianceName = selectedTags.length > 1
@@ -242,6 +287,8 @@ Page({
         rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || attributeMode }, index, resolvedSort)),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
+        mountains: mountainCatalog,
+        ...(mountainCatalog ? buildMountainRangePresentation(mountainRange, mountainCatalog) : {}),
         allianceTags: tags.map((tag, index) => ({
           ...tag,
           tagStyle: tagStyle(tag),
@@ -286,8 +333,14 @@ Page({
         boardLabel: boardLabel(result.board || board),
         boards: BOARDS.map((item) => ({ ...item, tabClass: `${item.key === board ? 'ranking-tab ranking-tab--active' : 'ranking-tab'}${!hasMemberAccess && item.key !== 'alliance_power' ? ' ranking-tab--locked' : ''}` })),
         visibleBoards: visibleBoardTabs(hasMemberAccess, board),
+      }, () => {
+        if (fullRangeExpandedSinceRequest) {
+          this.load()
+          return
+        }
+        this.updateAllianceDraft(this.data.allianceFilterOpen ? this.data.draftAlliances : selectedTags)
+        this.measureRangeTrack()
       })
-      this.updateAllianceDraft(this.data.allianceFilterOpen ? this.data.draftAlliances : selectedTags)
     } catch (error) {
       if (version !== this.loadVersion) return
       this.setData({ loading: false, error: '暂无可展示内容', rows: [] })
@@ -295,6 +348,84 @@ Page({
   },
 
   onUnload() { this.loadVersion = (this.loadVersion || 0) + 1 },
+
+  onRangeInput(event) {
+    const source = event.currentTarget.dataset.rangeHandle === 'max' ? 'max' : 'min'
+    const key = source === 'min' ? 'rangeMinDraft' : 'rangeMaxDraft'
+    this.setData({ [key]: String(event.detail.value ?? '') })
+  },
+
+  onRangeInputBlur(event) {
+    this.commitRangeDraft(event.currentTarget.dataset.rangeHandle, event.detail.value)
+  },
+
+  onRangeInputConfirm(event) {
+    this.commitRangeDraft(event.currentTarget.dataset.rangeHandle, event.detail.value)
+  },
+
+  commitRangeDraft(sourceValue, draftValue) {
+    if (!this.data.memberAccess || !this.data.mountains) return
+    const source = sourceValue === 'max' ? 'max' : 'min'
+    const range = { minSid: this.data.rangeMin, maxSid: this.data.rangeMax }
+    const draft = draftValue == null
+      ? (source === 'min' ? this.data.rangeMinDraft : this.data.rangeMaxDraft)
+      : String(draftValue)
+    const result = commitMountainRangeDraft(range, this.data.mountains, source, draft)
+    if (!result.changed) {
+      this.setData({ [source === 'min' ? 'rangeMinDraft' : 'rangeMaxDraft']: result.draft })
+      return
+    }
+    this.setData(buildMountainRangePresentation(result.value, this.data.mountains), () => this.load())
+  },
+
+  onRangeSliderTouch(event) {
+    const touch = event.touches?.[0]
+    const rect = this._rangeTrackRect
+    if (!touch || !rect?.width) return
+    const x = Number(touch.pageX ?? touch.clientX)
+    if (!Number.isFinite(x) || !this.data.mountains) return
+    const span = Math.max(1, this.data.mountains.maxSid - this.data.mountains.minSid)
+    const percent = Math.min(1, Math.max(0, (x - rect.left) / rect.width))
+    const minPercent = (this.data.rangeMin - this.data.mountains.minSid) / span
+    const maxPercent = (this.data.rangeMax - this.data.mountains.minSid) / span
+    this._rangeHandle = Math.abs(percent - minPercent) <= Math.abs(percent - maxPercent) ? 'min' : 'max'
+  },
+
+  onRangeSliderChanging(event) {
+    this.setMountainRange(this._rangeHandle || 'min', event.detail.value)
+  },
+
+  onRangeSliderChanged(event) {
+    this.setMountainRange(this._rangeHandle || 'min', event.detail.value, true)
+  },
+
+  setMountainRange(source, rawValue, reload = false) {
+    if (!this.data.memberAccess || !this.data.mountains) return
+    const current = { minSid: this.data.rangeMin, maxSid: this.data.rangeMax }
+    const range = updateMountainRange(current, this.data.mountains, source === 'max' ? 'max' : 'min', rawValue)
+    if (range.minSid === current.minSid && range.maxSid === current.maxSid) {
+      if (reload) return this.load()
+      return
+    }
+    this.setData(buildMountainRangePresentation(range, this.data.mountains), () => {
+      if (reload) this.load()
+    })
+  },
+
+  resetMountainRange() {
+    if (!this.data.memberAccess || !this.data.mountains) return
+    this.setData(buildMountainRangePresentation({
+      minSid: this.data.mountains.minSid,
+      maxSid: this.data.mountains.maxSid,
+    }, this.data.mountains), () => this.load())
+  },
+
+  measureRangeTrack() {
+    if (!this.data.memberAccess || !this.data.mountains || !wx.createSelectorQuery) return
+    wx.createSelectorQuery().select('.ranking-range-track').boundingClientRect((rect) => {
+      this._rangeTrackRect = rect || null
+    }).exec()
+  },
 
   selectAttributeMode(event) {
     const mode = event.currentTarget.dataset.mode

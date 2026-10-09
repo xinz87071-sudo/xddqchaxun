@@ -15,6 +15,7 @@ export const REQUEST_RATE_LIMITS = {
   login: { bucket: 'login', limit: 8, windowMs: 15 * 60_000 },
   miniLogin: { bucket: 'mini-login', limit: 8, windowMs: 15 * 60_000 },
   miniBinding: { bucket: 'mini-binding', limit: 20, windowMs: 10 * 60_000 },
+  miniDiscoveryRead: { bucket: 'mini-discovery-read', limit: 60, windowMs: 60_000 },
   register: { bucket: 'register', limit: 5, windowMs: 60 * 60_000 },
   memberVerify: { bucket: 'member-verify', limit: 30, windowMs: 10 * 60_000 },
   rankingRead: { bucket: 'ranking-read', limit: 120, windowMs: 60_000 },

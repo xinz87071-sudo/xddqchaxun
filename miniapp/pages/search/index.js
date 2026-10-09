@@ -6,6 +6,7 @@ const share = require('../../services/share')
 
 const SCOPES = [
   { value: 'all', label: '全部' },
+  { value: 'regions', label: '跨服' },
   { value: 'alliances', label: '妖盟' },
   { value: 'members', label: '成员' },
 ]
@@ -51,6 +52,63 @@ function normalizeMember(row) {
   }
 }
 
+function resultCountFor(page, overrides = {}) {
+  const alliances = overrides.alliances || page.data.alliances || []
+  const members = overrides.members || page.data.members || []
+  const memberTotalReady = overrides.memberTotalReady == null ? page.data.memberTotalReady : overrides.memberTotalReady
+  const memberTotal = overrides.memberTotal == null ? page.data.memberTotal : overrides.memberTotal
+  const crossTotal = overrides.crossTotal == null ? page.data.crossTotal : overrides.crossTotal
+  return alliances.length + (memberTotalReady ? memberTotal : members.length) + (Number(crossTotal) || 0)
+}
+
+function applySearchChunk(page, chunk) {
+  if (!chunk || !chunk.type) return
+  if (chunk.type === 'meta') {
+    const offset = Number.isInteger(chunk.offset) ? chunk.offset : 0
+    page.setData({
+      query: chunk.q || page.data.query,
+      scope: chunk.scope || page.data.scope,
+      alliances: [], members: [], resultCount: resultCountFor(page, { alliances: [], members: [], memberTotal: 0, memberTotalReady: false }),
+      resultCountText: formatNumber(resultCountFor(page, { alliances: [], members: [], memberTotal: 0, memberTotalReady: false })),
+      memberTotal: 0, memberTotalReady: false, resultReady: false, searchDone: false,
+      offset, page: Math.floor(offset / 50) + 1, pages: 1,
+    })
+    return
+  }
+  if (chunk.type === 'done') {
+    const members = page.data.members || []
+    const memberTotal = page.data.memberTotalReady ? page.data.memberTotal : members.length
+    const resultCount = resultCountFor(page, { memberTotal, memberTotalReady: true })
+    page.setData({ loading: false, resultReady: true, searchDone: true, memberTotal,
+      page: Math.floor((page.data.offset || 0) / 50) + 1, pages: Math.max(1, Math.ceil(memberTotal / 50)),
+      resultCount, resultCountText: formatNumber(resultCount) })
+    return
+  }
+  const patch = {}
+  if (chunk.type === 'alliances') patch.alliances = (chunk.rows || []).map(normalizeAlliance)
+  else if (chunk.type === 'members') patch.members = [...(page.data.members || []), ...(chunk.rows || []).map(normalizeMember)]
+  // /search's regions event is a lightweight summary, not the full cross-region card.
+  // Cross cards come only from /cross/regions and are counted by crossTotal.
+  else if (chunk.type === 'regions') return
+  else if (chunk.type === 'member-total') { patch.memberTotal = chunk.total; patch.memberTotalReady = true }
+  else return
+  const count = resultCountFor(page, patch)
+  Object.assign(patch, { resultCount: count, resultCountText: formatNumber(count), resultReady: true })
+  if (patch.memberTotalReady || page.data.memberTotalReady) patch.pages = Math.max(1, Math.ceil((patch.memberTotal == null ? page.data.memberTotal : patch.memberTotal) / 50))
+  page.setData(patch)
+}
+
+function fallbackChunks(result, meta) {
+  const response = result || {}
+  return [
+    { type: 'meta', q: typeof response.q === 'string' ? response.q : meta.q, scope: response.scope || meta.scope,
+      offset: Number.isInteger(response.offset) ? response.offset : meta.offset, limit: Number.isInteger(response.limit) ? response.limit : meta.limit },
+    ...['alliances', 'members'].filter(type => Array.isArray(response[type])).map(type => ({ type, rows: response[type] })),
+    { type: 'member-total', total: Number.isInteger(response.memberTotal) ? response.memberTotal : ((response.members || []).length) },
+    { type: 'done' },
+  ]
+}
+
 Page({
   data: {
     input: '',
@@ -59,13 +117,17 @@ Page({
     scopes: SCOPES,
     loading: false,
     searched: false,
+    resultReady: false,
+    searchDone: false,
+    memberTotalReady: false,
     accessDenied: false,
     error: '',
     alliances: [],
     members: [],
-    regions: [],
     resultCount: 0,
     resultCountText: '0',
+    crossRows: [], crossTotal: 0, crossOffset: 0, crossPage: 1, crossPages: 1,
+    crossLoading: false, crossDone: false, crossError: '', crossSearchEnabled: false,
     theme: 'light',
     serverInput: '', serverOptions: [], selectedServers: [],
     guildInput: '', guildOptions: [], selectedGuilds: [],
@@ -80,7 +142,28 @@ Page({
   },
 
   onShow() {
+    this.searchHidden = false
     theme.syncPage(this)
+  },
+
+  cancelSearchRequest() {
+    const request = this.searchRequest
+    this.searchRequest = null
+    if (request && typeof request.abort === 'function') request.abort()
+  },
+
+  cancelCrossSearchRequest() {
+    const request = this.crossSearchRequest
+    this.crossSearchRequest = null
+    if (request && typeof request.abort === 'function') request.abort()
+  },
+
+  invalidateSearchRequests() {
+    this.searchVersion = (this.searchVersion || 0) + 1
+    this.memberVersion = (this.memberVersion || 0) + 1
+    this.crossVersion = (this.crossVersion || 0) + 1
+    this.cancelSearchRequest()
+    this.cancelCrossSearchRequest()
   },
 
   onInput(event) {
@@ -90,11 +173,22 @@ Page({
   selectScope(event) {
     const scope = event.currentTarget.dataset.scope || 'all'
     this.setData({ scope }, () => {
-      if (this.data.query) this.search()
+      this.search()
     })
   },
 
-  onUnload() { clearTimeout(this.serverTimer); clearTimeout(this.guildTimer); this.searchVersion = (this.searchVersion || 0) + 1; this.batchVersion = (this.batchVersion || 0) + 1 },
+  onHide() {
+    this.searchHidden = true
+    clearTimeout(this.serverTimer); clearTimeout(this.guildTimer)
+    this.invalidateSearchRequests()
+    this.setData({ loading: false, crossLoading: false })
+  },
+
+  onUnload() {
+    clearTimeout(this.serverTimer); clearTimeout(this.guildTimer)
+    this.invalidateSearchRequests()
+    this.batchVersion = (this.batchVersion || 0) + 1
+  },
 
   toggleBatch() { this.setData({ batchOpen: !this.data.batchOpen }) },
   onBatchInput(event) { this.setData({ batchText: String(event.detail.value || ''), batchReport: null, batchError: '' }) },
@@ -189,67 +283,232 @@ Page({
     const value = key === 'fieldIndex' || key === 'opIndex' ? Number(event.detail.value) : event.detail.value
     this.setData({ conditions: this.data.conditions.map((row, i) => i === Number(index) ? { ...row, [key]: value } : row) })
   },
-  changeSort(event) { this.setData({ [event.currentTarget.dataset.key]: Number(event.detail.value) }, () => { if (this.data.searched) this.search() }) },
+  changeSort(event) {
+    const key = event.currentTarget.dataset.key
+    this.setData({ [key]: Number(event.detail.value) }, () => {
+      // Sorting affects the member/alliance endpoint only; keep full cross results and
+      // their independent page intact. Sorting is not a criterion on an empty page.
+      if (this.lastSearch && this.lastSearch.memberEnabled) {
+        this.lastSearch = { ...this.lastSearch, filters: {
+          ...this.lastSearch.filters,
+          sort: FIELDS[this.data.sortIndex].value,
+          direction: this.data.directionIndex ? 'desc' : 'asc',
+        } }
+        this.performSearch(0)
+      }
+    })
+  },
   resetFilters() {
-    this.searchVersion = (this.searchVersion || 0) + 1
+    this.invalidateSearchRequests()
+    this.lastSearch = null
     this.batchVersion = (this.batchVersion || 0) + 1
     this.setData({ batchOpen: false, batchText: '', batchPending: false, batchError: '', batchReport: null })
-    this.setData({ input: '', query: '', serverInput: '', guildInput: '', selectedServers: [], selectedGuilds: [], serverOptions: [], guildOptions: [], conditions: [], sortIndex: 0, directionIndex: 1, searched: false, loading: false, filterError: '', error: '', members: [], alliances: [], regions: [], offset: 0 })
+    this.setData({ input: '', query: '', serverInput: '', guildInput: '', selectedServers: [], selectedGuilds: [], serverOptions: [], guildOptions: [], conditions: [], sortIndex: 0, directionIndex: 1, searched: false, loading: false, crossLoading: false, filterError: '', error: '', crossError: '', accessDenied: false, resultReady: false, searchDone: false, memberTotalReady: false, members: [], alliances: [], resultCount: 0, resultCountText: '0', memberTotal: 0, offset: 0, page: 1, pages: 1, crossRows: [], crossTotal: 0, crossOffset: 0, crossPage: 1, crossPages: 1, crossDone: false, crossSearchEnabled: false })
   },
-  previousPage() { return this.performSearch(Math.max(0, this.data.offset - 50)) },
-  nextPage() { return this.performSearch(this.data.offset + 50) },
+  previousPage() { if (this.data.offset > 0) return this.performSearch(Math.max(0, this.data.offset - 50)) },
+  nextPage() { if (this.data.offset + 50 < this.data.memberTotal) return this.performSearch(this.data.offset + 50) },
+  previousCrossPage() { if (this.data.crossOffset > 0) return this.performCrossSearch(Math.max(0, this.data.crossOffset - 50)) },
+  nextCrossPage() { if (this.data.crossOffset + 50 < this.data.crossTotal) return this.performCrossSearch(this.data.crossOffset + 50) },
 
-  async search() {
-    return this.performSearch(0)
-  },
-  async performSearch(offset) {
+  search() {
     const query = String(this.data.input || '').trim()
-    const conditions = this.data.conditions.map(row => ({ field: FIELDS[row.fieldIndex].value, op: OPS[row.opIndex].value, value: row.value, max: row.max }))
-    for (const row of conditions) {
-      if (!/^\d{1,18}(?:\.\d{1,12})?$/.test(row.value) || (row.op === 'between' && (!/^\d{1,18}(?:\.\d{1,12})?$/.test(row.max) || exactDecimalKey(row.max) < exactDecimalKey(row.value)))) {
-        this.setData({ filterError: '请填写有效数值，区间上限不能小于下限' }); return
+    const requestedScope = SCOPES.some(item => item.value === this.data.scope) ? this.data.scope : 'all'
+    const explicitRegions = requestedScope === 'regions'
+    const conditions = []
+    let conditionError = ''
+    if (!explicitRegions) {
+      for (const row of this.data.conditions || []) {
+        const field = FIELDS[row.fieldIndex]?.value
+        const op = OPS[row.opIndex]?.value
+        const value = String(row.value == null ? '' : row.value)
+        const max = String(row.max == null ? '' : row.max)
+        if (!field || !op || !/^\d{1,18}(?:\.\d{1,12})?$/.test(value)
+          || (op === 'between' && (!/^\d{1,18}(?:\.\d{1,12})?$/.test(max) || exactDecimalKey(max) < exactDecimalKey(value)))) {
+          conditionError = '请填写有效数值，区间上限不能小于下限'
+          break
+        }
+        conditions.push({ field, op, value, max })
       }
     }
-    const filters = { servers: this.data.selectedServers.map(row => row.id), unions: this.data.selectedGuilds.map(row => row.id), conditions, sort: FIELDS[this.data.sortIndex].value, direction: this.data.directionIndex ? 'desc' : 'asc' }
-    const scope = filters.servers.length || filters.unions.length || conditions.length ? 'members' : this.data.scope
-    const version = this.searchVersion = (this.searchVersion || 0) + 1
-    this.setData({ loading: true, searched: true, query, scope, error: '', filterError: '', accessDenied: false })
+
+    this.searchHidden = false
+    this.invalidateSearchRequests()
+    const searchVersion = this.searchVersion
+    const memberVersion = this.memberVersion
+    const crossVersion = this.crossVersion
+    const filters = explicitRegions
+      ? { servers: [], unions: [], conditions: [], sort: FIELDS[this.data.sortIndex]?.value || 'power', direction: this.data.directionIndex ? 'desc' : 'asc' }
+      : { servers: (this.data.selectedServers || []).map(row => row.id), unions: (this.data.selectedGuilds || []).map(row => row.id), conditions,
+        sort: FIELDS[this.data.sortIndex]?.value || 'power', direction: this.data.directionIndex ? 'desc' : 'asc' }
+    const hasMemberFilters = Boolean(filters.servers.length || filters.unions.length || filters.conditions.length)
+    const scope = explicitRegions ? 'regions' : (hasMemberFilters ? 'members' : requestedScope)
+    const hasCriteria = Boolean(query) || (!explicitRegions && hasMemberFilters)
+    const crossSearchEnabled = Boolean(query) && (explicitRegions || (requestedScope === 'all' && !hasMemberFilters))
+    const memberEnabled = hasCriteria && scope !== 'regions'
+    const active = { query, requestedScope, scope, filters, crossSearchEnabled, memberEnabled }
+    this.lastSearch = hasCriteria ? active : null
+    this.memberOffsetRequested = 0
+    this.setData({
+      query, scope, searched: hasCriteria, loading: memberEnabled && !conditionError,
+      crossLoading: crossSearchEnabled && !conditionError,
+      error: '', crossError: '', filterError: conditionError, accessDenied: false,
+      resultReady: false, searchDone: false, memberTotalReady: false,
+      alliances: [], members: [], resultCount: 0, resultCountText: '0', memberTotal: 0,
+      offset: 0, page: 1, pages: 1,
+      crossRows: [], crossTotal: 0, crossOffset: 0, crossPage: 1, crossPages: 1,
+      crossDone: false, crossSearchEnabled: crossSearchEnabled && !conditionError,
+    })
+    // Empty input plus no valid member filter is deliberately a local clear only:
+    // a tab, sort, or offset must never turn into an unbounded search request.
+    if (conditionError || !hasCriteria) {
+      this.lastSearch = null
+      this.setData({ loading: false, crossLoading: false, crossSearchEnabled: false })
+      return Promise.resolve()
+    }
+
+    return (async () => {
+      try {
+        await auth.ensureLogin()
+      } catch (error) {
+        if (searchVersion !== this.searchVersion || this.searchHidden) return
+        const status = error?.response?.status
+        if (status === 403) { this.denySearch(); return }
+        const message = status === 401 ? '登录已失效，请重新登录后重试' : '搜索暂时不可用，请重试'
+        this.setData({ loading: false, crossLoading: false,
+          error: memberEnabled ? message : '', crossError: crossSearchEnabled ? message : '' })
+        return
+      }
+      if (searchVersion !== this.searchVersion || this.searchHidden) return
+      const tasks = []
+      if (memberEnabled) tasks.push(this.runMemberSearch(active, 0, memberVersion))
+      if (crossSearchEnabled) tasks.push(this.runCrossSearch(query, 0, crossVersion))
+      await Promise.allSettled(tasks)
+    })()
+  },
+
+  async performSearch(offset) {
+    const active = this.lastSearch
+    if (!active || !active.memberEnabled) return
+    const requestedOffset = Math.max(0, Math.floor(Number(offset) / 50) * 50)
+    this.searchHidden = false
+    this.memberVersion = (this.memberVersion || 0) + 1
+    this.cancelSearchRequest()
+    this.memberOffsetRequested = requestedOffset
+    this.setData({ loading: true, error: '', accessDenied: false, searchDone: false })
+    return this.runMemberSearch(active, requestedOffset, this.memberVersion)
+  },
+
+  async runMemberSearch(active, offset, version) {
+    let request = null
+    let receivedCurrentBatch = false
+    let receivedCurrentRows = false
+    const acceptChunk = chunk => {
+      if (version !== this.memberVersion || this.searchHidden) return
+      if (!chunk || !chunk.type) return
+      receivedCurrentBatch = true
+      if ((chunk.type === 'alliances' || chunk.type === 'members') && Array.isArray(chunk.rows) && chunk.rows.length) receivedCurrentRows = true
+      applySearchChunk(this, chunk)
+    }
     try {
       await auth.ensureLogin()
-      const result = await api.get(`/api/mini/data/search?q=${encodeURIComponent(query)}&scope=${scope}&limit=50&offset=${offset}&filters=${encodeURIComponent(JSON.stringify(filters))}`)
-      if (version !== this.searchVersion) return
-      const alliances = (result.alliances || []).map(normalizeAlliance)
-      const members = (result.members || []).map(normalizeMember)
-      const regions = []
-      const memberTotal = result.memberTotal == null ? members.length : result.memberTotal
-      const resultCount = alliances.length + memberTotal + regions.length
-      this.setData({
-        loading: false,
-        alliances,
-        members,
-        regions,
-        resultCount,
-        resultCountText: formatNumber(resultCount),
-        memberTotal, offset, page: Math.floor(offset / 50) + 1, pages: Math.max(1, Math.ceil(memberTotal / 50)),
-      })
+      if (version !== this.memberVersion || this.searchHidden) return
+      const meta = { q: active.query, scope: active.scope, limit: 50, offset }
+      const path = `/api/mini/data/search?q=${encodeURIComponent(active.query)}&scope=${active.scope}&limit=50&offset=${offset}&filters=${encodeURIComponent(JSON.stringify(active.filters))}`
+      if (typeof api.getProgressiveSearch === 'function') {
+        request = api.getProgressiveSearch(`${path}&stream=1`, { meta, onChunk: acceptChunk })
+        this.searchRequest = request
+        await request.promise
+      } else {
+        // Older, intentionally small test doubles can continue using ordinary JSON.
+        const result = await api.get(path)
+        if (version !== this.memberVersion || this.searchHidden) return
+        fallbackChunks(result, meta).forEach(acceptChunk)
+      }
     } catch (error) {
-      if (version !== this.searchVersion) return
-      this.setData({
-        loading: false,
-        alliances: [],
-        members: [],
-        regions: [],
-        resultCount: 0,
-        resultCountText: '0',
-        accessDenied: error?.response?.status === 403,
-        error: '暂无可展示内容',
-      })
+      if (version !== this.memberVersion || this.searchHidden || error?.canceled || error?.name === 'AbortError') return
+      const status = error?.response?.status
+      if (status === 403) { this.denySearch(); return }
+      if (!receivedCurrentBatch) {
+        const resultCount = resultCountFor(this, { alliances: [], members: [], memberTotal: 0, memberTotalReady: false })
+        this.setData({ resultReady: false, searchDone: false, alliances: [], members: [],
+          resultCount, resultCountText: formatNumber(resultCount), memberTotal: 0, memberTotalReady: false,
+          offset: 0, page: 1, pages: 1 })
+      }
+      this.setData({ loading: false, accessDenied: false,
+        error: status === 401 ? '登录已失效，请重新登录后重试'
+          : (receivedCurrentRows ? '搜索未完成，已收到的结果保留，请重试'
+            : (receivedCurrentBatch ? '搜索未完成，请重试' : '暂无可展示内容')) })
+    } finally {
+      if (version === this.memberVersion) {
+        if (this.searchRequest === request) this.searchRequest = null
+        if (this.data.loading) this.setData({ loading: false })
+      }
     }
+  },
+
+  async performCrossSearch(offset) {
+    const active = this.lastSearch
+    if (!active || !active.crossSearchEnabled || !active.query) return
+    const requestedOffset = Math.max(0, Math.floor(Number(offset) / 50) * 50)
+    this.searchHidden = false
+    const changedPage = requestedOffset !== this.data.crossOffset
+    this.crossVersion = (this.crossVersion || 0) + 1
+    this.cancelCrossSearchRequest()
+    this.setData({ crossLoading: true, crossError: '', crossDone: false,
+      crossRows: changedPage ? [] : this.data.crossRows, crossOffset: requestedOffset,
+      crossPage: Math.floor(requestedOffset / 50) + 1 })
+    return this.runCrossSearch(active.query, requestedOffset, this.crossVersion)
+  },
+
+  async runCrossSearch(query, offset, version) {
+    let request = null
+    try {
+      await auth.ensureLogin()
+      if (version !== this.crossVersion || this.searchHidden) return
+      const path = `/api/mini/data/cross/regions?q=${encodeURIComponent(query)}&limit=50&offset=${offset}`
+      if (typeof api.getCancelable === 'function') request = api.getCancelable(path)
+      else request = { promise: api.get(path), abort: null }
+      this.crossSearchRequest = request
+      const result = await request.promise
+      if (version !== this.crossVersion || this.searchHidden) return
+      const rows = Array.isArray(result?.rows) ? result.rows : []
+      const total = Number.isSafeInteger(Number(result?.total)) && Number(result.total) >= 0 ? Number(result.total) : rows.length
+      const responseOffset = Number.isSafeInteger(Number(result?.offset)) && Number(result.offset) >= 0 ? Number(result.offset) : offset
+      const count = resultCountFor(this, { crossTotal: total })
+      this.setData({ crossRows: rows, crossTotal: total, crossOffset: responseOffset,
+        crossPage: Math.floor(responseOffset / 50) + 1, crossPages: Math.max(1, Math.ceil(total / 50)),
+        crossLoading: false, crossDone: true, crossError: '', resultReady: true,
+        resultCount: count, resultCountText: formatNumber(count) })
+    } catch (error) {
+      if (version !== this.crossVersion || this.searchHidden || error?.canceled || error?.name === 'AbortError') return
+      const status = error?.response?.status
+      if (status === 403) { this.denySearch(); return }
+      this.setData({ crossLoading: false, crossDone: true,
+        crossError: status === 401 ? '登录已失效，请重新登录后重试' : '跨服搜索失败，请重试' })
+    } finally {
+      if (version === this.crossVersion && this.crossSearchRequest === request) this.crossSearchRequest = null
+      if (version === this.crossVersion && this.data.crossLoading) this.setData({ crossLoading: false })
+    }
+  },
+
+  retryMemberSearch() { return this.performSearch(this.memberOffsetRequested || 0) },
+  retryCrossSearch() { return this.performCrossSearch(this.data.crossOffset) },
+
+  denySearch() {
+    this.memberVersion = (this.memberVersion || 0) + 1
+    this.crossVersion = (this.crossVersion || 0) + 1
+    this.cancelSearchRequest()
+    this.cancelCrossSearchRequest()
+    const resultCount = 0
+    this.setData({ accessDenied: true, loading: false, crossLoading: false,
+      error: '', crossError: '', resultReady: false, searchDone: false, memberTotalReady: false,
+      alliances: [], members: [], memberTotal: 0, resultCount, resultCountText: '0',
+      crossRows: [], crossTotal: 0, crossDone: false, crossSearchEnabled: false })
   },
 
   openGuild(event) {
-    const row = event.currentTarget.dataset.row || {}
-    const regionId = Number(row.regionId)
+    const row = event.detail?.row || event.currentTarget?.dataset?.row || {}
+    const regionId = Number(row.regionId == null ? row.sourceRegionId : row.regionId)
     const unionId = String(row.unionId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
     wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })

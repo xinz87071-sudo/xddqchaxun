@@ -40,3 +40,6 @@
 .filter-actions button { margin: 0; padding: 0 20rpx; height: 64rpx; line-height: 64rpx; color: var(--primary); font-size: 25rpx; background: var(--bg-s1); border: 1rpx solid var(--border); border-radius: 8rpx; }
 .filter-pagination { justify-content: flex-end; }
 .filter-pagination button { margin: 0; width: 68rpx; height: 64rpx; line-height: 58rpx; padding: 0; }
+.cross-status { padding: 14rpx 0; }
+.cross-status button { margin: 10rpx 0 0; }
+.cross-result-card-wrap + .cross-result-card-wrap { margin-top: 18rpx; }

@@ -7,6 +7,9 @@ const applicationSource = fs.readFileSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), './application.ts'),
   'utf8',
 )
+const submissionSource = fs.readFileSync(
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), './registrationDiscoverySubmission.ts'), 'utf8',
+)
 
 function sourceBlock(startMarker: string, endMarker: string) {
   const start = applicationSource.indexOf(startMarker)
@@ -18,14 +21,11 @@ function sourceBlock(startMarker: string, endMarker: string) {
 
 describe('public registration discovery access', () => {
   it('rejects excluded alliances before active-job lookup, rate consumption, or job creation', () => {
-    const block = sourceBlock(
-      "if (pathname === '/api/registration/discovery' && req.method === 'POST')",
-      'const registrationDiscoveryJobMatch',
-    )
-    const guard = block.indexOf('siteAuth.excludedAllianceIds().has(unionId)')
-    const activeJobLookup = block.indexOf('activeRegistrationDiscoveries.get(unionId)')
-    const rateConsumption = block.indexOf('consumeRegistrationDiscoveryRate(')
-    const jobCreation = block.indexOf('startRegistrationDiscoveryJob(unionId)')
+    const block = submissionSource
+    const guard = block.indexOf('deps.isExcluded(unionId)')
+    const activeJobLookup = block.indexOf('deps.activeJobId(unionId)')
+    const rateConsumption = block.indexOf('deps.consumeRate(')
+    const jobCreation = block.indexOf('deps.start(unionId)')
 
     expect(guard).toBeGreaterThanOrEqual(0)
     expect(activeJobLookup).toBeGreaterThan(guard)
@@ -33,7 +33,7 @@ describe('public registration discovery access', () => {
     expect(jobCreation).toBeGreaterThan(rateConsumption)
     expect(block).toContain("error: 'alliance_excluded'")
     expect(block).toContain('该妖盟已被管理员暂停收录，请联系管理员恢复')
-    expect(block).toContain('return sendJson(res, 403')
+    expect(block).toContain('status: 403')
   })
 
   it('keeps the guard on the public discovery path and leaves admin management routes separate', () => {
@@ -46,9 +46,11 @@ describe('public registration discovery access', () => {
 
     expect(publicPath).toBeGreaterThanOrEqual(0)
     expect(adminPath).toBeGreaterThan(publicPath)
-    expect(applicationSource.slice(publicPath, adminPath)).toContain(
-      'siteAuth.excludedAllianceIds().has(unionId)',
-    )
+    expect(applicationSource.slice(publicPath, adminPath)).toContain('submitPublicRegistrationDiscovery(input.unionId, req)')
+    const shared = sourceBlock('function submitPublicRegistrationDiscovery(', 'function registrationDiscoveryPublicError(')
+    expect(shared).toContain('siteAuth.excludedAllianceIds().has(id)')
+    expect(shared).toContain('start: startRegistrationDiscoveryJob')
+    expect(applicationSource).toContain('submit: (unionId, req) => submitPublicRegistrationDiscovery(unionId, req)')
     expect(applicationSource.slice(adminPath)).toContain('siteAuth.setManagedAlliance')
   })
 })
