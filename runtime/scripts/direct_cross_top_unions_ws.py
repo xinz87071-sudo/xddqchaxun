@@ -23,12 +23,32 @@ import csv
 import importlib.util
 import json
 import pathlib
+import sqlite3
 import sys
 import time
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from rating_merge_epochs import init_rating_merge_schema, record_cross_region_observation
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "outputs"
+BEIJING_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def beijing_timestamp(value: datetime | None = None) -> str:
+    """Return the history DB's canonical Beijing wall-clock timestamp.
+
+    Supplying an aware value is useful for deterministic tests and callers;
+    naive values are interpreted as already being Beijing wall time. Runtime
+    calls always obtain an aware datetime with the explicit zone, independent
+    of the service process's host timezone.
+    """
+    current = value if value is not None else datetime.now(BEIJING_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=BEIJING_TZ)
+    return current.astimezone(BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 BASE_SCRIPT = pathlib.Path(__file__).resolve().with_name("direct_union_detail_ws.py")
 ATTR_SCRIPT = pathlib.Path(__file__).resolve().with_name("direct_member_attrs_ws.py")
@@ -84,6 +104,101 @@ def decode_cross_servers(buf: bytes) -> Dict[str, Any]:
         elif f.no == 2 and f.wire == 0:
             out["serverList"].append(int(f.value))
     return out
+
+
+def validate_cross_servers_response(response: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept only a successful, nonempty exact set of real server IDs."""
+    ret = response.get("ret")
+    if isinstance(ret, bool) or not isinstance(ret, int) or ret != 0:
+        raise RuntimeError(f"跨区服务器列表失败；ret={ret}")
+    raw_server_ids = response.get("serverList")
+    if not isinstance(raw_server_ids, list) or not raw_server_ids:
+        raise RuntimeError("跨区服务器列表为空")
+    server_ids: set[int] = set()
+    for raw in raw_server_ids:
+        if isinstance(raw, bool):
+            raise RuntimeError("跨区服务器列表包含无效区服 ID")
+        if isinstance(raw, int):
+            text = str(raw)
+        elif isinstance(raw, str):
+            text = raw.strip()
+        else:
+            raise RuntimeError("跨区服务器列表包含无效区服 ID")
+        if not text.isascii() or not text.isdigit() or not 6 <= len(text) <= 7 or int(text) <= 0:
+            raise RuntimeError("跨区服务器列表包含无效区服 ID")
+        server_ids.add(int(text))
+    if not server_ids:
+        raise RuntimeError("跨区服务器列表为空")
+    return {**response, "ret": 0, "serverList": sorted(server_ids)}
+
+
+def validate_expected_server_range(server_ids: List[int], start: Any, end: Any) -> None:
+    """Keep an account pinned to its configured source before writing a ledger."""
+    if start in (None, "", 0, "0") and end in (None, "", 0, "0"):
+        return
+    try:
+        first, last = int(start), int(end)
+    except (TypeError, ValueError):
+        raise RuntimeError("账号预期服段无效")
+    if first <= 0 or last < first:
+        raise RuntimeError("账号预期服段无效")
+    captured = set(server_ids)
+    missing = [server_id for server_id in range(first, last + 1) if server_id not in captured]
+    if missing:
+        raise RuntimeError(f"跨区服务器列表与账号预期服段不匹配；缺少 {len(missing)} 个区服")
+
+
+def record_rating_cross_servers_if_enabled(
+    args: argparse.Namespace,
+    cross_servers: Dict[str, Any],
+) -> Dict[str, Any] | None:
+    """Persist confirmed topology only for an explicitly configured wrapper call."""
+    region_id = getattr(args, "rating_region_id", None)
+    db_path = getattr(args, "rating_db_path", None)
+    if region_id in (None, "", 0, "0") and not db_path:
+        return None
+    if isinstance(region_id, bool):
+        raise RuntimeError("评级跨区 ledger region_id 无效")
+    try:
+        normalized_region_id = int(region_id or 0)
+    except (TypeError, ValueError):
+        raise RuntimeError("评级跨区 ledger region_id 无效")
+    if normalized_region_id <= 0:
+        if db_path:
+            raise RuntimeError("评级跨区 ledger 缺少有效 region_id")
+        return None
+    if not db_path:
+        raise RuntimeError("评级跨区 ledger 缺少数据库路径")
+
+    validated = validate_cross_servers_response(cross_servers)
+    server_ids = validated["serverList"]
+    validate_expected_server_range(
+        server_ids,
+        getattr(args, "expected_server_start", None),
+        getattr(args, "expected_server_end", None),
+    )
+    # Persist the direct topology observation in the same explicit Beijing
+    # wall-clock convention as the history DB, regardless of host TZ.
+    recorded_at = beijing_timestamp()
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        conn.execute("begin immediate")
+        init_rating_merge_schema(conn)
+        result = record_cross_region_observation(
+            conn,
+            region_id=normalized_region_id,
+            server_ids=server_ids,
+            recorded_at=recorded_at,
+            response_ret=validated["ret"],
+            source_path=str(getattr(args, "output_dir", "") or ""),
+        )
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def decode_union_base(buf: bytes) -> Dict[str, Any]:
@@ -331,7 +446,7 @@ async def request_cross_servers(ws: Any, login_player_id: int, timeout: float, r
     msg_id, payload, seen = await base.recv_until(ws, [R_UNION_GET_CROSS_SERVER], timeout, raw_frames)
     if msg_id != R_UNION_GET_CROSS_SERVER or payload is None:
         raise RuntimeError(f"跨区服务器列表超时；seen={seen[-20:]}")
-    return decode_cross_servers(payload)
+    return validate_cross_servers_response(decode_cross_servers(payload))
 
 
 async def request_union_list(ws: Any, login_player_id: int, timeout: float, raw_frames: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -542,6 +657,11 @@ async def run(args: argparse.Namespace) -> int:
         cross_servers = await request_cross_servers(ws, login_player_id, args.union_timeout, raw_frames)
         console_print(f"[3/6] 跨区服务器 OK：ret={cross_servers.get('ret')} count={len(cross_servers.get('serverList') or [])}")
 
+        # Topology is authoritative as soon as the direct crossServers response
+        # is validated. Commit it before union/member requests so later partial
+        # collection failures cannot lose a confirmed merge epoch.
+        record_rating_cross_servers_if_enabled(args, cross_servers)
+
         union_list_rsp = await request_union_list(ws, login_player_id, args.union_timeout, raw_frames)
         ranked = [normalize_union_rank(x, 0, server_map) for x in union_list_rsp.get("unionList") or []]
         ranked.sort(key=lambda x: fight_to_int(x.get("union_fight_raw")), reverse=True)
@@ -619,10 +739,11 @@ async def run(args: argparse.Namespace) -> int:
     stable_union_csv = output_dir / "cross_top3_unions_latest.csv"
 
     artifact = {
-        "createdAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "createdAt": beijing_timestamp(),
         "wsAddress": ws_url,
         "crossServers": cross_servers.get("serverList") or [],
         "crossServerCount": len(cross_servers.get("serverList") or []),
+        "crossServersRet": cross_servers.get("ret"),
         "unionListRet": union_list_rsp.get("ret"),
         "unionCount": len(union_list_rsp.get("unionList") or []),
         "myUnionRank": union_list_rsp.get("myRank"),
@@ -694,6 +815,10 @@ def main() -> int:
     ap.add_argument("--member-concurrency", type=int, default=1, help="成员属性 worker 数；默认单连接，避免同账号多 WS 踢线")
     ap.add_argument("--allow-partial-attrs", action="store_true", help="允许成员属性不完整时仍返回成功码")
     ap.add_argument("--output-dir", default="", help="可选；默认写入 outputs")
+    ap.add_argument("--rating-region-id", type=int, default=0, help="可选；由跨区账号 wrapper 显式传入以记录评级合区 epoch")
+    ap.add_argument("--rating-db-path", default="", help="可选；评级合区 epoch SQLite 路径")
+    ap.add_argument("--expected-server-start", type=int, default=0, help="可选；账号预期服段起始区服")
+    ap.add_argument("--expected-server-end", type=int, default=0, help="可选；账号预期服段结束区服")
     args = ap.parse_args()
     try:
         return asyncio.run(run(args))

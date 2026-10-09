@@ -93,9 +93,18 @@ function buildComparisonAllianceOptions(rows, selectedAlliance) {
   }
 }
 
+function normalizedRate(value) {
+  let rate
+  if (typeof value === 'number') rate = value
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) rate = Number(value.trim())
+  else return null
+  return Number.isInteger(rate) && rate >= 0 && rate <= 4 ? rate : null
+}
+
 function rateLabel(value) {
-  const rate = Number(value)
-  if (rate >= 4) return '至尊'
+  const rate = normalizedRate(value)
+  if (rate === null) return '—'
+  if (rate === 4) return '至尊'
   if (rate === 3) return '巅峰'
   if (rate === 2) return '精锐'
   if (rate === 1) return '逍遥'
@@ -103,16 +112,17 @@ function rateLabel(value) {
 }
 
 function normalizeMember(member) {
-  const rate = Number(member.rate || 0)
+  const rate = normalizedRate(member.rate)
   const bonusSum = numeric(member.damage_buff) + numeric(member.damage_reduction)
   return {
     ...member,
+    rate,
     bonus_sum: bonusSum,
     powerText: formatPower(member.latest_power),
     levelText: formatNumber(member.role_level),
     rateText: rateLabel(rate),
-    hasRate: rate > 0,
-    rateClass: `member-rate member-rate--${Math.max(0, Math.min(4, rate))}`,
+    hasRate: rate !== null,
+    rateClass: `member-rate member-rate--${rate === null ? 'missing' : rate}`,
     attributes: [
       { label: '增伤', value: formatAttrPercent(member.damage_buff) },
       { label: '减伤', value: formatAttrPercent(member.damage_reduction) },
@@ -672,6 +682,15 @@ Page({
       .sort((left, right) => {
         if (sortField === 'role_name') {
           return String(left.role_name || '').localeCompare(String(right.role_name || ''), 'zh') * multiplier
+        }
+        if (sortField === 'rate') {
+          const leftRate = normalizedRate(left.rate)
+          const rightRate = normalizedRate(right.rate)
+          if (leftRate === null || rightRate === null) {
+            if (leftRate === rightRate) return 0
+            return leftRate === null ? 1 : -1
+          }
+          return (leftRate - rightRate) * multiplier
         }
         return (numeric(left[sortField]) - numeric(right[sortField])) * multiplier
       })

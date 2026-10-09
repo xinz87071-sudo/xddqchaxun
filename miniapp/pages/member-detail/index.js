@@ -93,9 +93,18 @@ function realmForLevel(value) {
   return realm ? realm[2] : '境界未知'
 }
 
+function normalizedRate(value) {
+  let rate
+  if (typeof value === 'number') rate = value
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) rate = Number(value.trim())
+  else return null
+  return Number.isInteger(rate) && rate >= 0 && rate <= 4 ? rate : null
+}
+
 function rateLabel(value) {
-  const rate = Number(value)
-  if (rate >= 4) return '至尊'
+  const rate = normalizedRate(value)
+  if (rate === null) return '—'
+  if (rate === 4) return '至尊'
   if (rate === 3) return '巅峰'
   if (rate === 2) return '精锐'
   if (rate === 1) return '逍遥'
@@ -107,16 +116,17 @@ function validRouteId(value) {
 }
 
 function normalizeMember(member) {
-  const rate = Number(member.rate || 0)
+  const rate = normalizedRate(member.rate)
   const hasWorldLevel = member.universe_level != null
   const hasSpinalLevel = member.divine_spinal_level != null
   return {
     ...member,
+    rate,
     powerText: formatPower(member.latest_power),
     levelText: formatNumber(member.role_level),
     realmText: realmForLevel(member.role_level),
     rateText: rateLabel(rate),
-    hasRate: rate > 0,
+    hasRate: rate !== null,
     hasWorldLevel,
     worldLevelText: hasWorldLevel ? formatNumber(member.universe_level) : '',
     hasSpinalLevel,

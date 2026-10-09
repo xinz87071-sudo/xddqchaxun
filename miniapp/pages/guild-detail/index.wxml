@@ -141,7 +141,7 @@
               </view>
               <button wx:for="{{visibleMembers}}" wx:key="id" data-member="{{item}}" class="member-table__row" bindtap="openMember">
                 <view class="member-table__cell member-table__cell--name"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}}</text></view>
-                <view class="member-table__cell member-table__cell--rating"><text wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</text><text wx:else>云游</text></view>
+                <view class="member-table__cell member-table__cell--rating"><text wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</text><text wx:else>—</text></view>
                 <text class="member-table__cell member-table__cell--level">{{item.levelText}}</text><text class="member-table__cell member-table__cell--power">{{item.powerText}}</text>
                 <text wx:for="{{item.attributes}}" wx:key="label" class="member-table__cell member-table__cell--attribute">{{item.value}}</text>
               </button>

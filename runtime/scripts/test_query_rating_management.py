@@ -124,6 +124,35 @@ class QueryRatingManagementTests(unittest.TestCase):
                 (job_id, region_id, union_id, player_id, rate, recorded_at),
             )
 
+    def add_merge_tables(self) -> None:
+        with self.connect() as db:
+            db.executescript("""
+                create table rating_merge_invalidations (
+                  region_id integer not null,
+                  invalidated_at text not null,
+                  event_key text not null
+                );
+                create table rating_merge_server_invalidations (
+                  server_id integer not null,
+                  invalidated_at text not null,
+                  event_key text not null
+                );
+            """)
+
+    def invalidate_region(self, region_id: int, at: str) -> None:
+        with self.connect() as db:
+            db.execute(
+                "insert into rating_merge_invalidations values (?, ?, ?)",
+                (region_id, at, f"region-{region_id}-{at}"),
+            )
+
+    def invalidate_server(self, server_id: int, at: str) -> None:
+        with self.connect() as db:
+            db.execute(
+                "insert into rating_merge_server_invalidations values (?, ?, ?)",
+                (server_id, at, f"server-{server_id}-{at}"),
+            )
+
     def query(self, month: str = "2026-10", sources: list[int] | None = None):
         return query_rating_management(
             self.db_path,
@@ -190,6 +219,66 @@ class QueryRatingManagementTests(unittest.TestCase):
 
         row = self.query(sources=[1, 2])["rows"][0]
         self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (2, 2, 0))
+
+    def test_merge_cutoffs_filter_each_alias_and_only_fresh_evidence_restores_rating(self) -> None:
+        self.add_merge_tables()
+        run_at = "2026-10-02 00:00:00"
+        self.add_run(1, "u-1", run_at, ["p1", "p2", "p3"])
+        self.add_run(2, "u-1", run_at, ["p1", "p2", "p3"])
+        for region_id in (1, 2):
+            self.add_monthly(region_id, "p1", 4, "2026-10-05 00:00:00")
+            self.add_monthly(region_id, "p2", 3, "2026-10-06 00:00:00")
+        self.invalidate_region(1, "2026-10-10 00:00:00")
+        self.invalidate_region(2, "2026-10-10 00:00:00")
+        # A post-cutoff observation on one source alias is real fresh evidence;
+        # explicit zero remains a valid success. p2 has no fresh evidence on
+        # either alias, so its old monthly rows must not be borrowed.
+        self.add_observation(2, "p1", 0, "2026-10-11 00:00:00", "fresh-p1")
+        self.add_monthly(1, "p3", 0, "2026-10-12 00:00:00")
+
+        row = self.query(sources=[1, 2])["rows"][0]
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (3, 2, 1))
+        self.assertEqual(row["lastRatedAt"], "2026-10-12 00:00:00")
+
+    def test_server_cutoff_uses_active_status_server_and_keeps_unaffected_server(self) -> None:
+        self.add_merge_tables()
+        with self.connect() as db:
+            db.execute("alter table member_union_status add column server_id integer")
+        run_at = "2026-10-02 00:00:00"
+        self.add_run(1, "u-1", run_at, ["p1", "p2"])
+        with self.connect() as db:
+            db.execute("update member_union_status set server_id=7 where player_id='p1'")
+            db.execute("update member_union_status set server_id=8 where player_id='p2'")
+        self.add_monthly(1, "p1", 4, "2026-10-05 00:00:00")
+        self.add_monthly(1, "p2", 0, "2026-10-05 00:00:00")
+        self.invalidate_server(7, "2026-10-10 00:00:00")
+
+        row = self.query()["rows"][0]
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (2, 1, 1))
+
+    def test_future_month_merge_event_does_not_hide_historical_month_rating(self) -> None:
+        self.add_merge_tables()
+        self.add_run(1, "u-1", "2026-10-02 00:00:00", ["p1"])
+        self.add_monthly(1, "p1", 0, "2026-10-05 00:00:00")
+        self.invalidate_region(1, "2026-11-01 00:00:00")
+
+        row = self.query(month="2026-10")["rows"][0]
+        self.assertEqual((row["ratedMembers"], row["missingMembers"]), (1, 0))
+
+    def test_latest_same_month_upgrade_cutoff_requires_evidence_after_last_event(self) -> None:
+        self.add_merge_tables()
+        self.add_run(1, "u-1", "2026-10-02 00:00:00", ["p1", "p2"])
+        self.add_monthly(1, "p1", 4, "2026-10-12 00:00:00")
+        self.add_monthly(1, "p2", 4, "2026-10-12 00:00:00")
+        self.invalidate_region(1, "2026-10-10 00:00:00")
+        self.invalidate_region(1, "2026-10-15 00:00:00")
+        # The first post-upgrade result for p1 is fresh for 4->8, but still
+        # predates the subsequent 8->16 invalidation.
+        self.add_observation(1, "p1", 0, "2026-10-16 00:00:00", "latest-fresh")
+
+        row = self.query()["rows"][0]
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (2, 1, 1))
+        self.assertEqual(row["lastRatedAt"], "2026-10-16 00:00:00")
 
     def test_equal_time_alias_rosters_that_disagree_are_unknown(self) -> None:
         same_at = "2026-10-04T00:00:00+08:00"
@@ -278,6 +367,21 @@ class QueryRatingManagementTests(unittest.TestCase):
         )
         self.assertEqual(len(result["rows"]), 1)
         self.assertFalse(result["rows"][0]["rosterKnown"])
+
+    def test_departed_source_alias_cannot_lend_a_server_expired_rating_to_current_roster(self) -> None:
+        self.add_run(2, "u-1", "2026-10-01 00:00:00", ["p1"])
+        self.add_run(1, "u-1", "2026-10-11 00:00:00", ["p1"])
+        self.add_merge_tables()
+        with self.connect() as db:
+            db.execute('alter table member_union_status add column server_id integer')
+            db.execute('update member_union_status set server_id=310001')
+            db.execute("update member_union_status set departed_at='2026-10-11 00:00:00' where region_id=2")
+            db.execute('insert into member_monthly_ratings values (?,?,?,?,?,?,?)',
+                       ('2026-10', 2, 'u-1', 'p1', 4, '2026-10-01 00:00:00', 'fixture'))
+        self.invalidate_server(310001, '2026-10-10 00:00:00')
+        result = self.query(sources=[1, 2])
+        self.assertEqual(result['rows'][0]['totalMembers'], 1)
+        self.assertEqual(result['rows'][0]['ratedMembers'], 0)
 
 
 if __name__ == "__main__":

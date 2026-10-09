@@ -5,15 +5,19 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
 import pathlib
 import re
+import sqlite3
 import threading
 import uuid
 from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
+
+import history_db
 
 from collect_cross_region import (
     OUTPUT_DIR,
@@ -277,16 +281,173 @@ def filter_accounts_pending_today(accounts: Iterable[dict[str, Any]], *, now_tex
     ]
 
 
-def filter_accounts_pending_month(accounts: Iterable[dict[str, Any]], *, now_text: object | None = None) -> list[dict[str, Any]]:
+def _read_rating_merge_region_cutoffs(
+    db_path: object,
+    rating_month: tuple[int, int],
+) -> tuple[str, dict[int, str], dict[int, str], frozenset[str]]:
+    """Read merge markers without opening/creating a writable history DB.
+
+    Returns the region and server cutoff maps from whichever marker tables are
+    present. A readable old DB with neither table is "legacy"; an unreadable
+    DB is "unavailable" and intentionally keeps every account pending.
+    """
+    path = pathlib.Path(db_path)
+    if not path.is_file():
+        return "unavailable", {}, {}, frozenset()
+    year, month = rating_month
+    month_end = f"{year:04d}-{month:02d}-{calendar.monthrange(year, month)[1]:02d} 23:59:59"
+    conn: sqlite3.Connection | None = None
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "select name from sqlite_master where type='table' and name in "
+                "('rating_merge_invalidations', 'rating_merge_server_invalidations')"
+            )
+        }
+        if not tables:
+            return "legacy", {}, {}, frozenset()
+        region_cutoffs: dict[int, str] = {}
+        server_cutoffs: dict[int, str] = {}
+        if "rating_merge_invalidations" in tables:
+            rows = conn.execute(
+                """
+                select region_id, max(invalidated_at)
+                from rating_merge_invalidations
+                where invalidated_at <= ?
+                group by region_id
+                """,
+                (month_end,),
+            ).fetchall()
+            for row in rows:
+                try:
+                    region_id = int(row[0])
+                except (TypeError, ValueError):
+                    continue
+                if region_id > 0 and row[1] is not None:
+                    region_cutoffs[region_id] = str(row[1])
+        if "rating_merge_server_invalidations" in tables:
+            rows = conn.execute(
+                """
+                select server_id, max(invalidated_at)
+                from rating_merge_server_invalidations
+                where invalidated_at <= ?
+                group by server_id
+                """,
+                (month_end,),
+            ).fetchall()
+            for row in rows:
+                try:
+                    server_id = int(row[0])
+                except (TypeError, ValueError):
+                    continue
+                if server_id > 0 and row[1] is not None:
+                    server_cutoffs[server_id] = str(row[1])
+        return "available", region_cutoffs, server_cutoffs, frozenset(tables)
+    except (OSError, sqlite3.Error, ValueError):
+        return "unavailable", {}, {}, frozenset()
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _after_merge_cutoff(collected_at: object, cutoff: str) -> bool:
+    parsed = parse_timestamp(collected_at)
+    if parsed is None:
+        return False
+    try:
+        # SQLite history timestamps are naive Asia/Shanghai wall-clock values;
+        # lastCollectedAt may be a UTC ISO timestamp and is normalized below.
+        cutoff_at = datetime.strptime(cutoff, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LOCAL_TZ)
+    except ValueError:
+        return False
+    return parsed.astimezone(timezone.utc) > cutoff_at
+
+
+def _account_server_scope(account: dict[str, Any]) -> tuple[int, int] | None:
+    """Return only a complete, positive configured server range as evidence."""
+    def strict_positive_int(value: object) -> int | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, str) and value.isascii() and value.isdigit():
+            parsed = int(value)
+            return parsed if parsed > 0 else None
+        return None
+
+    first = strict_positive_int(account.get('serverStart'))
+    last = strict_positive_int(account.get('serverEnd'))
+    if first is None or last is None or last < first:
+        return None
+    return first, last
+
+
+def filter_accounts_pending_month(
+    accounts: Iterable[dict[str, Any]],
+    *,
+    now_text: object | None = None,
+    db_path: object | None = None,
+) -> list[dict[str, Any]]:
     rows = list(accounts)
     month = local_month_of(now_text or now_iso())
     if month is None:
         local_now = datetime.now(timezone.utc).astimezone(LOCAL_TZ)
         month = local_now.year, local_now.month
+    marker_state, region_cutoffs, server_cutoffs, marker_tables = _read_rating_merge_region_cutoffs(
+        db_path if db_path is not None else history_db.DEFAULT_DB_PATH,
+        month,
+    )
+    global_server_cutoff = max(server_cutoffs.values(), default=None)
+    global_region_cutoff = max(region_cutoffs.values(), default=None)
+    partial_marker_schema = bool(marker_tables) and marker_tables != frozenset({
+        'rating_merge_invalidations', 'rating_merge_server_invalidations',
+    })
+
+    def applicable_cutoff(account: dict[str, Any]) -> str | None:
+        cutoffs: list[str] = []
+        region_id = account_region_id(account)
+        region_cutoff = region_cutoffs.get(region_id)
+        if region_cutoff:
+            cutoffs.append(region_cutoff)
+        server_scope = _account_server_scope(account)
+        if 'rating_merge_server_invalidations' in marker_tables:
+            if server_scope is None:
+                # Without a trustworthy source range, a later server event may
+                # still intersect this account. Compare against the latest
+                # known server invalidation rather than marking all accounts
+                # pending unconditionally.
+                if global_server_cutoff:
+                    cutoffs.append(global_server_cutoff)
+            else:
+                first, last = server_scope
+                in_scope = [
+                    cutoff for server_id, cutoff in server_cutoffs.items()
+                    if first <= server_id <= last
+                ]
+                cutoffs.extend(in_scope)
+        elif partial_marker_schema and global_region_cutoff:
+            # A partial marker schema cannot prove that server-scoped events
+            # were recorded. Fail closed only for accounts whose last success
+            # predates a known invalidation, not for unrelated/newer accounts.
+            cutoffs.append(global_region_cutoff)
+        return max(cutoffs, default=None)
+
     successful_region_ids = {
         account_region_id(account)
         for account in rows
-        if account_region_id(account) and account_collected_in_local_month(account, month)
+        if (
+            account_region_id(account)
+            and account_collected_in_local_month(account, month)
+            and marker_state != "unavailable"
+            and (
+                marker_state == "legacy"
+                or applicable_cutoff(account) is None
+                or _after_merge_cutoff(account.get('lastCollectedAt'), applicable_cutoff(account) or '')
+            )
+        )
     }
     return [
         account

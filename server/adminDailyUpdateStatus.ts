@@ -215,6 +215,40 @@ function nextMonthStart(month: string) {
   return `${nextYear}-${String(nextNumber).padStart(2, '0')}-01`
 }
 
+function ratingValiditySql(
+  db: DatabaseSync,
+  regionExpression: string,
+  timestampExpression: string,
+  serverExpression: string | null,
+  monthEndExclusive: string,
+) {
+  const predicates: string[] = []
+  const monthEndLiteral = `'${monthEndExclusive}'`
+  if (hasTable(db, 'rating_merge_invalidations')) {
+    predicates.push(`not exists (
+      select 1 from rating_merge_invalidations as invalidation
+      where invalidation.region_id = ${regionExpression}
+        and julianday(invalidation.invalidated_at) < julianday(${monthEndLiteral})
+        and (
+          ${timestampExpression} is null
+          or julianday(${timestampExpression}) < julianday(invalidation.invalidated_at)
+        )
+    )`)
+  }
+  if (serverExpression && hasTable(db, 'rating_merge_server_invalidations')) {
+    predicates.push(`not exists (
+      select 1 from rating_merge_server_invalidations as invalidation
+      where invalidation.server_id = ${serverExpression}
+        and julianday(invalidation.invalidated_at) < julianday(${monthEndLiteral})
+        and (
+          ${timestampExpression} is null
+          or julianday(${timestampExpression}) < julianday(invalidation.invalidated_at)
+        )
+    )`)
+  }
+  return predicates.length ? predicates.join('\n and ') : '1 = 1'
+}
+
 export function queryAdminDailyUpdateStatus(
   dbPath: string,
   targets: readonly AdminAllianceTarget[],
@@ -397,9 +431,12 @@ export function queryAdminDailyUpdateStatus(
     if (hasTable(db, 'member_union_status')) {
       const hasRatingObservations = hasTable(db, 'member_rating_observations')
       const hasMonthlyRatings = hasTable(db, 'member_monthly_ratings')
+      const statusColumns = tableColumns(db, 'member_union_status')
+      const hasStatusServerId = statusColumns.has('server_id')
       const month = day.slice(0, 7)
       const monthStart = `${month}-01`
       const monthEnd = nextMonthStart(month)
+      const monthEndTimestamp = `${monthEnd}T00:00:00.000Z`
       const sources: string[] = []
       const ratingParams: Array<string> = [targetsJson]
       if (hasMonthlyRatings) {
@@ -410,6 +447,19 @@ export function queryAdminDailyUpdateStatus(
           inner join targets on targets.region_id = monthly.region_id and targets.union_id = monthly.union_id
           where monthly.rating_month = ? and monthly.rate between 0 and 4
             and typeof(monthly.rate) = 'integer'
+            and ${ratingValiditySql(
+              db,
+              'monthly.region_id',
+              'monthly.first_success_at',
+              hasStatusServerId
+                ? `(select status.server_id from member_union_status as status
+                    where status.region_id = monthly.region_id
+                      and status.union_id = monthly.union_id
+                      and status.player_id = monthly.player_id
+                      limit 1)`
+                : null,
+              monthEndTimestamp,
+            )}
         `)
         ratingParams.push(month)
       }
@@ -421,6 +471,19 @@ export function queryAdminDailyUpdateStatus(
           where observations.recorded_at >= ? and observations.recorded_at < ?
             and observations.rate between 0 and 4
             and typeof(observations.rate) = 'integer'
+            and ${ratingValiditySql(
+              db,
+              'observations.region_id',
+              'observations.recorded_at',
+              hasStatusServerId
+                ? `(select status.server_id from member_union_status as status
+                    where status.region_id = observations.region_id
+                      and status.union_id = observations.union_id
+                      and status.player_id = observations.player_id
+                      limit 1)`
+                : null,
+              monthEndTimestamp,
+            )}
         `)
         ratingParams.push(monthStart, monthEnd)
       }

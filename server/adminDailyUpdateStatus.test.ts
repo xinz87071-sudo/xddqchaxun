@@ -163,6 +163,76 @@ describe('admin daily update status', () => {
     expect(status.ratings).toMatchObject({ updated: 1, total: 2, remaining: 1 })
   })
 
+  it('filters ratings before the latest current-month region cutoff and keeps only fresh evidence', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_daily_history add column rate integer;
+      alter table member_union_status add column server_id integer;
+      create table member_monthly_ratings (
+        rating_month text, region_id integer, union_id text, player_id text,
+        rate integer, first_success_at text
+      );
+      create table rating_merge_invalidations (
+        region_id integer not null, invalidated_at text not null, event_key text not null
+      );
+      delete from member_rating_observations where region_id = 1;
+      insert into member_monthly_ratings values
+        ('2026-08', 1, '100', 'p1', 4, '2026-08-02T11:59:00.000Z'),
+        ('2026-08', 1, '100', 'p2', 0, '2026-08-02T14:00:00.000Z');
+      insert into member_rating_observations values
+        (1, '100', 'p1', 4, '2026-08-02T12:30:00.000Z');
+      insert into rating_merge_invalidations values
+        (1, '2026-08-02T13:00:00.000Z', 'upgrade-4-to-8'),
+        (1, '2026-09-01T00:00:00.000Z', 'future-month-upgrade');
+      update member_union_status
+        set rate = 4, last_seen_at = '2026-08-02T15:00:00.000Z'
+        where region_id = 1 and union_id = '100' and player_id = 'p1';
+      update member_daily_history
+        set rate = 4, recorded_at = '2026-08-02T15:00:00.000Z'
+        where region_id = 1 and union_id = '100' and player_id = 'p1';
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(dbPath, [
+      { regionId: 1, unionId: '100' },
+    ], '2026-08-02')
+
+    // p1's snapshot and observation both predate the actual upgrade; later
+    // daily/status timestamps do not make them fresh. p2's explicit zero is
+    // a real post-upgrade snapshot. The next-month event is outside this month.
+    expect(status.ratings).toMatchObject({ updated: 1, total: 2, remaining: 1 })
+  })
+
+  it('applies server-specific cutoffs without hiding another member in the same region', () => {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_union_status add column server_id integer;
+      create table member_monthly_ratings (
+        rating_month text, region_id integer, union_id text, player_id text,
+        rate integer, first_success_at text
+      );
+      create table rating_merge_server_invalidations (
+        server_id integer not null, invalidated_at text not null, event_key text not null
+      );
+      update member_union_status set server_id = 101 where player_id = 'p1';
+      update member_union_status set server_id = 102 where player_id = 'p2';
+      insert into member_monthly_ratings values
+        ('2026-08', 1, '100', 'p1', 4, '2026-08-01T09:00:00.000Z'),
+        ('2026-08', 1, '100', 'p2', 0, '2026-08-01T09:00:00.000Z');
+      insert into rating_merge_server_invalidations values
+        (101, '2026-08-02T13:00:00.000Z', 'server-upgrade-4-to-8');
+    `)
+    db.close()
+
+    const status = queryAdminDailyUpdateStatus(dbPath, [
+      { regionId: 1, unionId: '100' },
+    ], '2026-08-02')
+
+    expect(status.ratings).toMatchObject({ updated: 1, total: 2, remaining: 1 })
+  })
+
   it('keeps this month covered after a retry returns no rating, including explicit zero', () => {
     const dbPath = fixture()
     const db = new DatabaseSync(dbPath)

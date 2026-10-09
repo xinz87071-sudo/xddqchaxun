@@ -19,6 +19,8 @@ import sqlite3
 import sys
 from typing import Any
 
+from rating_merge_epochs import rating_validity_sql
+
 
 MAX_STDIN_BYTES = 2 * 1024 * 1024
 MAX_TARGETS = 20_000
@@ -122,6 +124,12 @@ def _table_names(db: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in rows}
 
 
+def _table_columns(db: sqlite3.Connection, table: str) -> set[str]:
+    # Table names passed here are fixed internal identifiers. PRAGMA does not
+    # accept a value placeholder, so keep this helper private and literal-only.
+    return {str(row[1]) for row in db.execute(f"pragma table_info({table})")}
+
+
 def _query_latest_roster(
     db: sqlite3.Connection,
     union_id: str,
@@ -197,19 +205,45 @@ def _query_monthly_rates(
     month_start: str,
     month_end: str,
     tables: set[str],
+    *,
+    status_has_server_id: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
     monthly: dict[str, str] = {}
     observations: dict[str, str] = {}
     if not source_region_ids:
         return monthly, observations
     placeholders = ",".join("?" for _ in source_region_ids)
+    server_lookup_monthly = (
+        "(select status.server_id from member_union_status status "
+        "where status.region_id = monthly.region_id "
+        "and status.union_id = monthly.union_id "
+        "and status.player_id = monthly.player_id "
+        "limit 1)"
+        if status_has_server_id else None
+    )
+    server_lookup_observation = (
+        "(select status.server_id from member_union_status status "
+        "where status.region_id = observations.region_id "
+        "and status.union_id = observations.union_id "
+        "and status.player_id = observations.player_id "
+        "limit 1)"
+        if status_has_server_id else None
+    )
     if "member_monthly_ratings" in tables:
+        validity = rating_validity_sql(
+            db,
+            "monthly.region_id",
+            "monthly.first_success_at",
+            rating_month,
+            server_lookup_monthly,
+        )
         rows = db.execute(
             f"""
-            select player_id, rate, first_success_at
-            from member_monthly_ratings
-            where rating_month = ? and union_id = ?
-              and region_id in ({placeholders})
+            select monthly.player_id, monthly.rate, monthly.first_success_at
+            from member_monthly_ratings monthly
+            where monthly.rating_month = ? and monthly.union_id = ?
+              and monthly.region_id in ({placeholders})
+              and ({validity})
             """,
             (rating_month, union_id, *source_region_ids),
         ).fetchall()
@@ -223,12 +257,20 @@ def _query_monthly_rates(
                 monthly[player_id] = recorded_at
 
     if "member_rating_observations" in tables:
+        validity = rating_validity_sql(
+            db,
+            "observations.region_id",
+            "observations.recorded_at",
+            rating_month,
+            server_lookup_observation,
+        )
         rows = db.execute(
             f"""
-            select player_id, rate, recorded_at
-            from member_rating_observations
-            where union_id = ? and region_id in ({placeholders})
-              and recorded_at >= ? and recorded_at < ?
+            select observations.player_id, observations.rate, observations.recorded_at
+            from member_rating_observations observations
+            where observations.union_id = ? and observations.region_id in ({placeholders})
+              and observations.recorded_at >= ? and observations.recorded_at < ?
+              and ({validity})
             """,
             (union_id, *source_region_ids, month_start, month_end),
         ).fetchall()
@@ -283,6 +325,7 @@ def query_rating_management(
         if not rating_sources:
             return {"dataAvailable": False, "message": "rating_month_sources_unavailable", "rows": []}
 
+        status_has_server_id = "server_id" in _table_columns(db, "member_union_status")
         month_start, month_end = bounds
         aggregate: list[dict[str, Any]] = []
         for target in rows:
@@ -305,6 +348,7 @@ def query_rating_management(
                 month_start,
                 month_end,
                 tables,
+                status_has_server_id=status_has_server_id,
             )
             accepted_times: list[str] = []
             rated = 0

@@ -70,7 +70,11 @@ def power_sort_key(member: dict[str, Any]) -> tuple[int, Decimal]:
 
 
 def rate_label(value: Any) -> str:
-    return RATE_LABELS.get(as_int(value), '云游')
+    # Missing/expired ratings are blank, not the explicit legal game rate 0.
+    if isinstance(value, bool) or value is None:
+        return ''
+    text = str(value).strip()
+    return RATE_LABELS[int(text)] if text in {'0', '1', '2', '3', '4'} else ''
 
 
 def attr_text(value: Any) -> str:

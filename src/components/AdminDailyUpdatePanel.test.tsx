@@ -44,7 +44,7 @@ describe('AdminDailyUpdatePanel', () => {
     expect(html).toContain('个人属性完整度')
     expect(html).toContain('战力、境界、小世界与神脊均已写入')
     expect(html).toContain('成员评级（当月）')
-    expect(html).toContain('本月游戏接口已返回的成员评级')
+    expect(html).toContain('本月有效评级，合区升档后需重新采集')
     expect(html).toContain('本月未返回 121,586')
     expect(html).toContain('蓬莱山 · 玄天盟')
     expect(html).toContain('采集失败：请求超时')

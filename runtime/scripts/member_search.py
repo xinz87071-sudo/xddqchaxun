@@ -1,13 +1,94 @@
 """Parameterized personal-server and numeric filters over each player's latest record."""
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import re
 from uuid import uuid4
 from functools import lru_cache
 
+from rating_merge_epochs import rating_validity_sql
+
 FIELDS = ('power', 'level', 'damage_buff', 'damage_reduction', 'strong_spirit',
           'weak_spirit', 'strong_heal', 'weak_heal')
 OPS = {'gt': '>', 'gte': '>=', 'lt': '<', 'lte': '<=', 'eq': '=', 'between': None}
 COMBAT_COLUMNS = ('parry', 'reduce_parry', 'breaking_armor', 'reduce_breaking_armor')
+RATING_MONTH_RE = re.compile(r'^(\d{4})-(\d{2})$')
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _rating_month_bounds(rating_month):
+    value = str(rating_month or datetime.now(BEIJING_TZ).strftime('%Y-%m')).strip()
+    match = RATING_MONTH_RE.fullmatch(value)
+    if not match:
+        raise ValueError('评级月份无效')
+    year, month = int(match.group(1)), int(match.group(2))
+    if year < 1 or month < 1 or month > 12:
+        raise ValueError('评级月份无效')
+    next_year = year + (1 if month == 12 else 0)
+    next_month = 1 if month == 12 else month + 1
+    return value, f'{value}-01', f'{next_year:04d}-{next_month:02d}-01'
+
+
+def _table_names(conn):
+    return {str(row[0]) for row in conn.execute("select name from sqlite_master where type='table'")}
+
+
+def _rating_sql(conn, tables, rating_month):
+    """Return SQL for a current member row's visible rating.
+
+    A merge invalidation only changes the legacy daily-rate fallback for that
+    region/server and rating month. Fresh monthly snapshots or observations
+    are independently checked against their success timestamps; daily
+    recorded_at cannot make a carried-forward rate fresh.
+    """
+    month, month_start, month_end = _rating_month_bounds(rating_month)
+    applicable_markers = any(
+        table in tables and conn.execute(
+            f'select 1 from {table} where invalidated_at < ? limit 1', (month_end,),
+        ).fetchone() is not None
+        for table in ('rating_merge_invalidations', 'rating_merge_server_invalidations')
+    )
+    if not applicable_markers:
+        return 'c.rate'
+    server_expr = 'c.server_id'
+    has_cutoff = f"not ({rating_validity_sql(conn, 'c.region_id', 'null', month, server_expr)})"
+    evidence = []
+    if 'member_monthly_ratings' in tables:
+        monthly_validity = rating_validity_sql(
+            conn, 'fresh_monthly.region_id', 'fresh_monthly.first_success_at', month, server_expr,
+        )
+        evidence.append(f'''(
+            select cast(fresh_monthly.rate as text)
+            from member_monthly_ratings fresh_monthly
+            where fresh_monthly.rating_month = '{month}'
+              and fresh_monthly.region_id = c.region_id
+              and fresh_monthly.union_id = c.union_id
+              and fresh_monthly.player_id = c.player_id
+              and typeof(fresh_monthly.rate) = 'integer'
+              and fresh_monthly.rate between 0 and 4
+              and ({monthly_validity})
+            order by fresh_monthly.first_success_at asc
+            limit 1
+        )''')
+    if 'member_rating_observations' in tables:
+        observation_validity = rating_validity_sql(
+            conn, 'fresh_observation.region_id', 'fresh_observation.recorded_at', month, server_expr,
+        )
+        evidence.append(f'''(
+            select cast(fresh_observation.rate as text)
+            from member_rating_observations fresh_observation
+            where fresh_observation.region_id = c.region_id
+              and fresh_observation.union_id = c.union_id
+              and fresh_observation.player_id = c.player_id
+              and fresh_observation.recorded_at >= '{month_start}'
+              and fresh_observation.recorded_at < '{month_end}'
+              and typeof(fresh_observation.rate) = 'integer'
+              and fresh_observation.rate between 0 and 4
+              and ({observation_validity})
+            order by fresh_observation.recorded_at asc, fresh_observation.rowid asc
+            limit 1
+        )''')
+    fresh_rate = f"coalesce({', '.join(evidence)}, null)" if evidence else 'null'
+    return f'case when {has_cutoff} then {fresh_rate} else c.rate end'
 
 
 @lru_cache(maxsize=65536)
@@ -27,7 +108,7 @@ def compare_decimal(a, b):
     return None if left is None or right is None else (left > right) - (left < right)
 
 
-def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), batch_size=20):
+def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), batch_size=20, rating_month=None):
     if not isinstance(filters, dict):
         raise ValueError('筛选条件格式错误')
     conditions = filters.get('conditions', [])
@@ -139,6 +220,18 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
       ) '''
     identity_where = ' where ' + ' and '.join(f'({clause})' for clause in clauses[:identity_count]) if identity_count else ''
     base += ', candidates as materialized (select * from members' + identity_where + ') '
+    tables = _table_names(conn)
+    visible_rate = _rating_sql(conn, tables, rating_month)
+    if visible_rate != 'c.rate':
+        base += f''', rated_candidates as materialized (
+        select c.region_id, c.union_id, c.player_id, c.server_id, c.player_name,
+          c.union_name, c.fight_power, c.realm_id, c.position, {visible_rate} as rate,
+          c.recorded_at, c.damage_buff, c.damage_reduction, c.strong_heal,
+          c.weak_heal, c.strong_spirit, c.weak_spirit, c.parry, c.reduce_parry,
+          c.breaking_armor, c.reduce_breaking_armor, c.universe_level,
+          c.universe_puzzle_level, c.divine_spinal_level, c.attrs_updated_at
+        from candidates c
+      ) '''
     conditions_sql = clauses[identity_count:]
     where = ' where ' + ' and '.join(f'({clause})' for clause in conditions_sql) if conditions_sql else ''
     column = columns[sort]
@@ -147,7 +240,8 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
     # The old page/count pair ran the entire history CTE twice.  TEMP works on
     # a mode=ro connection without changing the source history database.
     table = 'search_candidates_' + uuid4().hex
-    conn.execute(f'create temp table {table} as ' + base + 'select * from candidates' + where, params)
+    candidate_table = 'rated_candidates' if visible_rate != 'c.rate' else 'candidates'
+    conn.execute(f'create temp table {table} as ' + base + f'select * from {candidate_table}' + where, params)
     cursor = None
     try:
         cursor = conn.execute(f'select * from {table} order by {order}, player_id asc limit ? offset ?',
@@ -167,9 +261,10 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
         conn.execute(f'drop table if exists {table}')
 
 
-def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=()):
+def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), rating_month=None):
     rows, total = [], 0
-    for batch in iter_search_members(conn, query, filters, limit=limit, offset=offset, excluded_unions=excluded_unions):
+    for batch in iter_search_members(conn, query, filters, limit=limit, offset=offset,
+                                     excluded_unions=excluded_unions, rating_month=rating_month):
         if batch['type'] == 'members':
             rows.extend(batch['rows'])
         else:

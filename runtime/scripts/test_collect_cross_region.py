@@ -8,6 +8,7 @@ import unittest
 from contextlib import closing
 from unittest.mock import patch
 
+import collect_cross_region as collect_module
 from collect_cross_region import (
     apply_job_result,
     apply_capture_progress,
@@ -137,6 +138,23 @@ class CollectCrossRegionTests(unittest.TestCase):
         self.assertEqual(command[command.index('--member-retries') + 1], '1')
         self.assertIn('--member-concurrency', command)
         self.assertEqual(command[command.index('--member-concurrency') + 1], '1')
+
+    def test_cross_top_command_passes_rating_ledger_only_when_wrapper_has_a_region(self):
+        standalone = build_cross_top_command('login.json', 'out')
+        self.assertNotIn('--rating-region-id', standalone)
+        self.assertNotIn('--rating-db-path', standalone)
+
+        wrapped = build_cross_top_command(
+            'login.json',
+            'stage',
+            rating_region_id=408,
+            rating_db_path=r'D:\runtime\history.sqlite3',
+            expected_server_range=(311185, 311216),
+        )
+        self.assertEqual(wrapped[wrapped.index('--rating-region-id') + 1], '408')
+        self.assertEqual(wrapped[wrapped.index('--rating-db-path') + 1], r'D:\runtime\history.sqlite3')
+        self.assertEqual(wrapped[wrapped.index('--expected-server-start') + 1], '311185')
+        self.assertEqual(wrapped[wrapped.index('--expected-server-end') + 1], '311216')
 
     def test_capture_progress_line_updates_collection_job(self):
         line = '__XDDQ_PROGRESS__ {"current":3,"total":8,"percent":38,"message":"读取 logcat"}'
@@ -268,6 +286,10 @@ class CollectCrossRegionTests(unittest.TestCase):
             self.assertEqual(command[command.index('--login-json') + 1], str(login_path))
             self.assertEqual(command[command.index('--top-n') + 1], '2')
             self.assertIn('.staging', command[command.index('--output-dir') + 1])
+            self.assertEqual(command[command.index('--rating-region-id') + 1], '408')
+            self.assertEqual(command[command.index('--rating-db-path') + 1], str(collect_module.HISTORY_DB_PATH))
+            self.assertEqual(command[command.index('--expected-server-start') + 1], '311185')
+            self.assertEqual(command[command.index('--expected-server-end') + 1], '311216')
             self.assertEqual(saved[-1]['tokenStatus'], 'valid')
             self.assertEqual(saved[-1]['loginMaterialPath'], str(login_path))
             self.assertEqual(saved[-1]['token'], 'stored-token')

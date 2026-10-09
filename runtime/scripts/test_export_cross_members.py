@@ -8,11 +8,31 @@ import unittest
 from pathlib import Path
 
 from openpyxl import load_workbook
+from export_cross_members import build_workbook, rate_label
 
 SCRIPT = Path(__file__).with_name('export_cross_members.py')
 
 
 class ExportCrossMembersTest(unittest.TestCase):
+    def test_missing_post_merge_ratings_are_blank_but_explicit_zero_is_preserved(self) -> None:
+        for value in (None, '', False, True, 'invalid', 2.5, -1, 5):
+            self.assertEqual(rate_label(value), '', repr(value))
+        self.assertEqual(rate_label(0), '云游')
+        self.assertEqual(rate_label('0'), '云游')
+        workbook = build_workbook({'regions': [{
+            'regionName': '合区后', 'guilds': [{'name': '待补采', 'members': [
+                {'name': '缺失', 'rate': None, 'power': '20'},
+                {'name': '新零值', 'rate': 0, 'power': '10'},
+            ]}],
+        }]})
+        output = io.BytesIO()
+        workbook.save(output)
+        exported = load_workbook(io.BytesIO(output.getvalue()))
+        self.assertIsNone(exported['待补采']['C2'].value)
+        self.assertEqual(exported['待补采']['C3'].value, '云游')
+        self.assertIsNone(exported['成员汇总']['E2'].value)
+        self.assertEqual(exported['成员汇总']['E3'].value, '云游')
+
     def test_generates_summary_and_guild_sheet_with_member_format(self) -> None:
         manifest = {
             'scope': 'region32',

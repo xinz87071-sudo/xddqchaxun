@@ -337,7 +337,15 @@ def run_cross_top_and_publish(
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
-    proc = runner(build_cross_top_command(login_path, str(stage_dir), top_n=account_top_n(account)))
+    expected_range = account_server_range(account)
+    proc = runner(build_cross_top_command(
+        login_path,
+        str(stage_dir),
+        top_n=account_top_n(account),
+        rating_region_id=region_id,
+        rating_db_path=str(HISTORY_DB_PATH),
+        expected_server_range=expected_range,
+    ))
     if proc.returncode != 0:
         return proc
     publish_staged_cross_region_output(stage_dir, final_dir, account)
@@ -415,8 +423,16 @@ def parse_capture_result(stdout: str) -> dict[str, Any]:
     raise RuntimeError('登录材料采集器未返回结果')
 
 
-def build_cross_top_command(login_path: str, output_dir: str, *, top_n: int = 3) -> list[str]:
-    return [
+def build_cross_top_command(
+    login_path: str,
+    output_dir: str,
+    *,
+    top_n: int = 3,
+    rating_region_id: int | None = None,
+    rating_db_path: str = '',
+    expected_server_range: tuple[int, int] | None = None,
+) -> list[str]:
+    command = [
         sys.executable,
         str(CROSS_TOP_SCRIPT),
         '--login-json', login_path,
@@ -426,6 +442,14 @@ def build_cross_top_command(login_path: str, output_dir: str, *, top_n: int = 3)
         '--member-retries', '1',
         '--member-concurrency', '1',
     ]
+    if rating_region_id is not None and rating_region_id > 0:
+        command.extend(['--rating-region-id', str(rating_region_id)])
+        if rating_db_path:
+            command.extend(['--rating-db-path', str(rating_db_path)])
+        if expected_server_range is not None:
+            start, end = expected_server_range
+            command.extend(['--expected-server-start', str(start), '--expected-server-end', str(end)])
+    return command
 
 
 def find_account(account_id: str) -> tuple[dict[str, Any], int]:

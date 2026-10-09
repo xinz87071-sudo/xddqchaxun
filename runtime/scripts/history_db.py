@@ -24,6 +24,14 @@ import sys
 import time
 from typing import Any, Iterable
 
+from rating_merge_epochs import (
+    get_rating_cutoff,
+    init_rating_merge_schema,
+    rating_validity_sql,
+    record_cross_region_observation,
+    store_monthly_rating,
+)
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = ROOT / 'data' / 'xddq_history.sqlite3'
@@ -93,13 +101,17 @@ def to_int(value: Any, default: int | None = None) -> int | None:
 def normalize_recorded_at(value: Any) -> str:
     text = to_text(value).strip()
     if not text:
-        return time.strftime('%Y-%m-%d %H:%M:%S')
+        return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')
     if re.fullmatch(r'\d{8}_\d{6}', text):
         return f'{text[0:4]}-{text[4:6]}-{text[6:8]} {text[9:11]}:{text[11:13]}:{text[13:15]}'
-    if re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', text):
-        return text.replace('T', ' ').replace('Z', '')[:19]
-    if re.match(r'^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}', text):
-        return text[:19]
+    if re.match(r'^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}', text):
+        try:
+            parsed = dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(dt.timezone(dt.timedelta(hours=8)))
+            return parsed.strftime('%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            return text.replace('T', ' ').replace('Z', '')[:19]
     return text
 
 
@@ -378,6 +390,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
         '''
     )
+    init_rating_merge_schema(conn)
     conn.execute(
         '''
         create table if not exists member_union_events (
@@ -405,6 +418,10 @@ def init_db(conn: sqlite3.Connection) -> None:
         '''
     )
     conn.execute(
+        'create index if not exists idx_collection_run_region_recorded '
+        'on collection_runs(region_id, recorded_at desc, source_path desc)'
+    )
+    conn.execute(
         'create index if not exists idx_member_daily_union on member_daily_history(region_id, union_id, recorded_day, recorded_at)'
     )
     conn.execute(
@@ -418,6 +435,14 @@ def init_db(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         'create index if not exists idx_member_monthly_ratings_member on member_monthly_ratings(region_id, union_id, player_id, rating_month)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_monthly_ratings_guild_month '
+        'on member_monthly_ratings(union_id, rating_month, first_success_at, player_id)'
+    )
+    conn.execute(
+        'create index if not exists idx_member_rating_guild_recorded '
+        'on member_rating_observations(union_id, recorded_at, player_id)'
     )
     conn.execute(
         'create index if not exists idx_member_union_departed on member_union_status(region_id, union_id, departed_at)'
@@ -777,23 +802,17 @@ def _import_full_member_rows(
             )
             daily_rows += 1
 
-            # Ratings are a monthly snapshot: keep the first valid result for
-            # the month and let later collections fill only previously missing
-            # members without changing an existing rating.
+            # Keep the first success within a month/actual-merge period. A fresh
+            # result may replace an expired period only after archiving it.
             raw_rate = member.get('rate')
             monthly_rate = normalize_game_rate(raw_rate)
             if monthly_rate is not None and 0 <= monthly_rate <= 4:
-                conn.execute(
-                    '''
-                    insert or ignore into member_monthly_ratings (
-                      rating_month, region_id, union_id, player_id,
-                      rate, first_success_at, source
-                    ) values (?, ?, ?, ?, ?, ?, ?)
-                    ''',
-                    (
-                        normalized_at[:7], region_id, union_id, player_id,
-                        monthly_rate, normalized_at, 'full-member',
-                    ),
+                store_monthly_rating(
+                    conn,
+                    rating_month=normalized_at[:7], region_id=region_id,
+                    union_id=union_id, player_id=player_id, rate=monthly_rate,
+                    first_success_at=normalized_at, source='full-member',
+                    server_id=_rating_server_id(member.get('server_id') or member.get('serverId')),
                 )
 
             has_level_data = any(value is not None for value in level_values)
@@ -1001,6 +1020,20 @@ def query_current_union_members(
         for item in result:
             for column in MEMBER_COMBAT_ATTR_COLUMNS:
                 item[column] = nullable_raw_text(item[column])
+        # The optional raw/status mode also needs the merge gate. Daily and
+        # last-seen times are not proof of a fresh rating. This additionally
+        # rescues an independently recorded post-merge observation when a
+        # monthly snapshot has not yet been backfilled.
+        month = rating_month or dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m')
+        state = _query_union_rating_state(
+            conn, region_ids=[int(region_id)], union_id=to_text(union_id),
+            rating_month=month,
+            server_ids=[item['server_id'] for item in result if isinstance(item.get('server_id'), int) and item['server_id'] > 0],
+        )
+        if state['invalidatedAt']:
+            for item in result:
+                rate = state['rates'].get(to_text(item['player_id']))
+                item['rate'] = str(rate) if rate is not None else None
         return result
 
     with closing(connect_db(db_path)) as conn:
@@ -1019,8 +1052,12 @@ def query_current_union_members(
             (int(region_id), to_text(union_id)),
         ).fetchone() is not None
         if (has_membership_run or has_active_membership_status) and rating_month:
+            valid_snapshot = rating_validity_sql(
+                conn, 'monthly.region_id', 'monthly.first_success_at',
+                rating_month, 'status.server_id',
+            )
             rows = conn.execute(
-                '''
+                f'''
                 select status.player_id, status.server_id, status.player_name,
                        status.last_power as fight_power, status.realm_id,
                        status.position, cast(monthly.rate as text) as rate,
@@ -1036,6 +1073,7 @@ def query_current_union_members(
                 left join member_monthly_ratings as monthly
                   on monthly.rating_month = ? and monthly.region_id = status.region_id
                  and monthly.union_id = status.union_id and monthly.player_id = status.player_id
+                 and {valid_snapshot}
                 left join member_latest_attributes as attrs on attrs.player_id = status.player_id
                 where status.region_id = ? and status.union_id = ? and status.departed_at is null
                 order by length(status.last_power) desc, status.last_power desc, status.player_id
@@ -1068,8 +1106,12 @@ def query_current_union_members(
             ).fetchall()
             return member_rows(rows)
         if rating_month:
+            valid_snapshot = rating_validity_sql(
+                conn, 'monthly.region_id', 'monthly.first_success_at',
+                rating_month, 'daily.server_id',
+            )
             rows = conn.execute(
-                '''
+                f'''
                 with latest as (
                   select max(recorded_day) as recorded_day from member_daily_history
                   where region_id = ? and union_id = ? and substr(recorded_day, 1, 7) = ?
@@ -1090,6 +1132,7 @@ def query_current_union_members(
                 left join member_monthly_ratings as monthly
                   on monthly.rating_month = ? and monthly.region_id = daily.region_id
                  and monthly.union_id = daily.union_id and monthly.player_id = daily.player_id
+                 and {valid_snapshot}
                 left join member_latest_attributes as attrs on attrs.player_id = daily.player_id
                 where daily.region_id = ? and daily.union_id = ?
                 order by length(daily.fight_power) desc, daily.fight_power desc, daily.player_id
@@ -1121,7 +1164,7 @@ def query_current_union_members(
             ''',
             (int(region_id), to_text(union_id), int(region_id), to_text(union_id)),
             ).fetchall()
-    return member_rows(rows)
+        return member_rows(rows)
 
 
 def normalize_game_rate(value: Any) -> int | None:
@@ -1142,6 +1185,14 @@ def normalize_game_rate(value: Any) -> int | None:
     return rate if 0 <= rate <= 4 else None
 
 
+def _rating_server_id(value: Any) -> int | None:
+    # Legacy roster rows can use 0 to mean "server not returned". The source
+    # region still supplies a valid cutoff; don't fail an otherwise legal
+    # rating write or mistake this placeholder for an actual server.
+    server_id = None if isinstance(value, bool) else to_int(value)
+    return server_id if server_id is not None and server_id > 0 else None
+
+
 def _valid_rating_month(value: Any) -> str:
     month = to_text(value).strip()
     match = re.fullmatch(r'(\d{4})-(\d{2})', month)
@@ -1151,6 +1202,105 @@ def _valid_rating_month(value: Any) -> str:
     if year < 1 or not 1 <= month_number <= 12:
         raise ValueError('rating_month must be a valid calendar month')
     return month
+
+
+def _rating_evidence_server_sql(conn: sqlite3.Connection, tables: set[str], alias: str) -> str | None:
+    # Resolve identity only, never the mutable roster's last-seen timestamp.
+    if 'member_union_status' not in tables or not any(
+        row[1] == 'server_id' for row in conn.execute('pragma table_info(member_union_status)')
+    ):
+        return None
+    return (
+        '(select rating_identity.server_id from member_union_status as rating_identity '
+        f'where rating_identity.region_id = {alias}.region_id '
+        f'and rating_identity.union_id = {alias}.union_id '
+        f'and rating_identity.player_id = {alias}.player_id limit 1)'
+    )
+
+
+def _query_union_rating_state(
+    conn: sqlite3.Connection,
+    *,
+    region_ids: Iterable[int],
+    union_id: str,
+    rating_month: str,
+    server_ids: Iterable[int] = (),
+) -> dict[str, Any]:
+    """Gate raw JSON by independent game-rating evidence, not its update time."""
+    month = _valid_rating_month(rating_month)
+    regions = {value for value in region_ids if isinstance(value, int) and not isinstance(value, bool) and value > 0}
+    servers = {value for value in server_ids if isinstance(value, int) and not isinstance(value, bool) and value > 0}
+    uid = to_text(union_id).strip()
+    if not uid or len(regions) > 128 or len(servers) > 1024:
+        raise ValueError('invalid rating visibility identity')
+    year, number = (int(part) for part in month.split('-'))
+    month_end = f'{year + (number == 12):04d}-{1 if number == 12 else number + 1:02d}-01'
+    tables = {
+        to_text(row[0]) for row in conn.execute(
+            "select name from sqlite_master where type = 'table'"
+        ).fetchall()
+    }
+    cutoffs: list[str] = []
+    # At most two indexed cutoff lookups, not one query per guild member.
+    for table, column, scope in (
+        ('rating_merge_invalidations', 'region_id', regions),
+        ('rating_merge_server_invalidations', 'server_id', servers),
+    ):
+        if table in tables and scope:
+            placeholders = ','.join('?' for _ in scope)
+            value = conn.execute(
+                f'select max(invalidated_at) from {table} '
+                f'where {column} in ({placeholders}) and invalidated_at < ?',
+                [*sorted(scope), month_end],
+            ).fetchone()[0]
+            if value:
+                cutoffs.append(to_text(value))
+    cutoff = max(cutoffs, default=None)
+    if not cutoff:
+        return {'invalidatedAt': None, 'rates': {}}
+    result: dict[str, int] = {}
+    if 'member_monthly_ratings' in tables:
+        valid = rating_validity_sql(
+            conn, 'monthly.region_id', 'monthly.first_success_at', month,
+            _rating_evidence_server_sql(conn, tables, 'monthly'),
+        )
+        for row in conn.execute(
+            f'''select player_id, rate from member_monthly_ratings as monthly
+                where rating_month = ? and union_id = ? and first_success_at >= ?
+                  and typeof(rate) = 'integer' and rate between 0 and 4 and {valid}
+                order by first_success_at asc, rowid asc''',
+            (month, uid, cutoff),
+        ):
+            result.setdefault(to_text(row[0]), int(row[1]))
+    if 'member_rating_observations' in tables:
+        valid = rating_validity_sql(
+            conn, 'observations.region_id', 'observations.recorded_at', month,
+            _rating_evidence_server_sql(conn, tables, 'observations'),
+        )
+        for row in conn.execute(
+            f'''select player_id, rate from member_rating_observations as observations
+                where union_id = ? and recorded_at >= ? and recorded_at >= ? and recorded_at < ?
+                  and typeof(rate) = 'integer' and rate between 0 and 4 and {valid}
+                order by recorded_at asc, rowid asc''',
+            (uid, f'{month}-01', cutoff, month_end),
+        ):
+            result.setdefault(to_text(row[0]), int(row[1]))
+    return {'invalidatedAt': cutoff, 'rates': result}
+
+
+def query_union_rating_state(
+    db_path: pathlib.Path | str,
+    *,
+    region_ids: Iterable[int],
+    union_id: str,
+    rating_month: str,
+    server_ids: Iterable[int] = (),
+) -> dict[str, Any]:
+    with closing(_connect_db_read_only(db_path)) as conn:
+        return _query_union_rating_state(
+            conn, region_ids=region_ids, union_id=union_id,
+            rating_month=rating_month, server_ids=server_ids,
+        )
 
 
 def query_monthly_rated_members(
@@ -1176,13 +1326,18 @@ def query_monthly_rated_members(
         raise sqlite3.OperationalError('history database has no monthly rating evidence tables')
     result: dict[tuple[int, str, str], int] = {}
     if 'member_monthly_ratings' in tables:
+        valid_snapshot = rating_validity_sql(
+            conn, 'monthly.region_id', 'monthly.first_success_at', month,
+            _rating_evidence_server_sql(conn, tables, 'monthly'),
+        )
         rows = conn.execute(
-            '''
+            f'''
             select region_id, union_id, player_id, rate
-            from member_monthly_ratings
+            from member_monthly_ratings as monthly
             where rating_month = ?
               and typeof(rate) = 'integer'
               and rate between 0 and 4
+              and {valid_snapshot}
             ''',
             (month,),
         ).fetchall()
@@ -1196,13 +1351,18 @@ def query_monthly_rated_members(
         next_month_number = 1 if month_number == 12 else month_number + 1
         next_month_year = year + 1 if month_number == 12 else year
         next_month = f'{next_month_year:04d}-{next_month_number:02d}-01'
+        valid_observation = rating_validity_sql(
+            conn, 'observations.region_id', 'observations.recorded_at', month,
+            _rating_evidence_server_sql(conn, tables, 'observations'),
+        )
         rows = conn.execute(
-            '''
+            f'''
             select region_id, union_id, player_id, rate
-            from member_rating_observations
+            from member_rating_observations as observations
             where recorded_at >= ? and recorded_at < ?
               and typeof(rate) = 'integer'
               and rate between 0 and 4
+              and {valid_observation}
             order by recorded_at asc, rowid asc
             ''',
             (start, next_month),
@@ -1264,24 +1424,34 @@ def query_monthly_rating_union_keys(
         selects: list[str] = []
         params: list[str] = []
         if has_monthly:
+            valid_snapshot = rating_validity_sql(
+                conn, 'monthly.region_id', 'monthly.first_success_at', month,
+                _rating_evidence_server_sql(conn, tables, 'monthly'),
+            )
             selects.append(
-                '''
+                f'''
                 select region_id, union_id
-                from member_monthly_ratings
+                from member_monthly_ratings as monthly
                 where rating_month = ?
                   and typeof(rate) = 'integer'
                   and rate between 0 and 4
+                  and {valid_snapshot}
                 '''
             )
             params.append(month)
         if has_observations:
+            valid_observation = rating_validity_sql(
+                conn, 'observations.region_id', 'observations.recorded_at', month,
+                _rating_evidence_server_sql(conn, tables, 'observations'),
+            )
             selects.append(
-                '''
+                f'''
                 select region_id, union_id
-                from member_rating_observations
+                from member_rating_observations as observations
                 where recorded_at >= ? and recorded_at < ?
                   and typeof(rate) = 'integer'
                   and rate between 0 and 4
+                  and {valid_observation}
                 '''
             )
             params.extend((month_start, month_end))
@@ -1462,18 +1632,17 @@ def persist_game_ratings(
             if inserted.rowcount != 1:
                 continue
             observed += 1
-            monthly_updated += max(0, conn.execute(
-                '''
-                insert or ignore into member_monthly_ratings (
-                  rating_month, region_id, union_id, player_id,
-                  rate, first_success_at, source
-                ) values (?, ?, ?, ?, ?, ?, ?)
-                ''',
-                (
-                    normalized_at[:7], region_id, normalized_union_id,
-                    player_id, rate, normalized_at, 'game',
-                ),
-            ).rowcount)
+            member_server = conn.execute(
+                'select server_id from member_union_status '
+                'where region_id = ? and union_id = ? and player_id = ?',
+                (region_id, normalized_union_id, player_id),
+            ).fetchone()
+            monthly_updated += store_monthly_rating(
+                conn, rating_month=normalized_at[:7], region_id=region_id,
+                union_id=normalized_union_id, player_id=player_id, rate=rate,
+                first_success_at=normalized_at, source='game',
+                server_id=_rating_server_id(member_server[0]) if member_server else None,
+            )
             status_updated += max(0, conn.execute(
                 '''
                 update member_union_status
@@ -1527,33 +1696,31 @@ def backfill_monthly_ratings(
     The operation is idempotent and partitions observations by their recorded
     month. Daily rates are not game-rating evidence and are never promoted into
     monthly snapshots. Existing monthly rows, including legacy-daily rows, are
-    left unchanged.
+    left unchanged unless a confirmed merge expired that period. Expired rows
+    are archived before a fresh observation replaces them.
     """
     with closing(connect_db(db_path)) as conn:
         before = conn.execute('select count(*) from member_monthly_ratings').fetchone()[0]
-        conn.execute(
+        rows = conn.execute(
             '''
-            insert or ignore into member_monthly_ratings (
-              rating_month, region_id, union_id, player_id, rate,
-              first_success_at, source
-            )
-            with ranked as (
-              select substr(recorded_at, 1, 7) as rating_month,
-                     region_id, union_id, player_id, rate, recorded_at,
-                     row_number() over (
-                       partition by substr(recorded_at, 1, 7), region_id, union_id, player_id
-                       order by recorded_at asc, rowid asc
-                     ) as rn
-              from member_rating_observations
-              where typeof(rate) = 'integer'
-                and rate between 0 and 4
-            )
-            select rating_month, region_id, union_id, player_id,
-                   rate, recorded_at, 'legacy-observation'
-            from ranked
-            where rn = 1
+            select region_id, union_id, player_id, rate, recorded_at
+            from member_rating_observations
+            where typeof(rate) = 'integer' and rate between 0 and 4
+            order by recorded_at asc, rowid asc
             ''',
         )
+        for row in rows:
+            identity = conn.execute(
+                'select server_id from member_union_status '
+                'where region_id = ? and union_id = ? and player_id = ?',
+                (row['region_id'], row['union_id'], row['player_id']),
+            ).fetchone()
+            store_monthly_rating(
+                conn, rating_month=row['recorded_at'][:7], region_id=row['region_id'],
+                union_id=row['union_id'], player_id=row['player_id'], rate=row['rate'],
+                first_success_at=row['recorded_at'], source='legacy-observation',
+                server_id=_rating_server_id(identity[0]) if identity else None,
+            )
         conn.commit()
         after = conn.execute('select count(*) from member_monthly_ratings').fetchone()[0]
     return {'before': int(before), 'inserted': int(after - before), 'total': int(after)}
@@ -1727,6 +1894,16 @@ def import_snapshot_file(
                 'unionRows': 0,
                 'memberRows': 0,
             }
+
+        # Confirmed topology is independent of member/attribute completeness.
+        # Legacy artifacts without a recorded successful response are not merge
+        # events. Live collectors also commit this immediately after the WSS
+        # response, before requesting members; replay here is idempotent.
+        if artifact.get('crossServersRet') == 0 and not isinstance(artifact.get('crossServersRet'), bool):
+            record_cross_region_observation(
+                conn, region_id=region, server_ids=artifact.get('crossServers') or [],
+                recorded_at=recorded_at, response_ret=0, source_path=source_path,
+            )
 
         # 一次采集代表该跨区当天的完整 topN 与成员集；保留较晚采集时，
         # 必须同时清理旧的运行、妖盟和成员行，避免下榜妖盟/成员残留。
@@ -2900,6 +3077,12 @@ def parse_args() -> argparse.Namespace:
     query_union_members.add_argument('--union-id', required=True)
     query_union_members.add_argument('--rating-month', default='')
 
+    query_rating_state = sub.add_parser('query-union-rating-state')
+    query_rating_state.add_argument('--region-ids', default='')
+    query_rating_state.add_argument('--union-id', required=True)
+    query_rating_state.add_argument('--rating-month', required=True)
+    query_rating_state.add_argument('--server-ids', default='')
+
     query_rating_keys = sub.add_parser('query-rating-keys')
     query_rating_keys.add_argument('--rating-month', required=True)
 
@@ -2979,6 +3162,16 @@ def main() -> int:
             db_path=db_path,
             rating_month=args.rating_month or None,
         )})
+        return 0
+    if args.cmd == 'query-union-rating-state':
+        def integer_list(value: str) -> list[int]:
+            if len(value) > 16_384 or (value and not re.fullmatch(r'\d+(?:,\d+)*', value)):
+                raise ValueError('invalid rating visibility scope')
+            return [int(part) for part in value.split(',') if part]
+        print_json(query_union_rating_state(
+            db_path, region_ids=integer_list(args.region_ids), union_id=args.union_id,
+            rating_month=args.rating_month, server_ids=integer_list(args.server_ids),
+        ))
         return 0
     if args.cmd == 'backfill-monthly-ratings':
         print_json(backfill_monthly_ratings(db_path=db_path))

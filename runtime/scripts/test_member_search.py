@@ -31,6 +31,28 @@ class MemberSearchTests(unittest.TestCase):
              universe_puzzle_level, divine_spinal_level, updated_at)
             values ('b', 1, 'u', '30000', 18, 0, 7, '2026-09-01')''')
 
+    def ensure_rating_invalidation_tables(self):
+        self.conn.executescript('''
+            create table if not exists rating_merge_invalidations (
+              region_id integer not null,
+              invalidated_at text not null,
+              event_key text not null
+            );
+            create table if not exists rating_merge_server_invalidations (
+              server_id integer not null,
+              invalidated_at text not null,
+              event_key text not null
+            );
+        ''')
+
+    def add_region_invalidation(self, region_id, at):
+        self.conn.execute('insert into rating_merge_invalidations values (?, ?, ?)',
+                          (region_id, at, f'region-{region_id}-{at}'))
+
+    def add_server_invalidation(self, server_id, at):
+        self.conn.execute('insert into rating_merge_server_invalidations values (?, ?, ?)',
+                          (server_id, at, f'server-{server_id}-{at}'))
+
     def test_combat_attributes_preserve_raw_values_and_missing_daily_fallback(self):
         self.conn.execute('''update member_latest_attributes set
             parry='0', reduce_parry=null, breaking_armor='900719925474099312345',
@@ -139,6 +161,87 @@ class MemberSearchTests(unittest.TestCase):
         result = search_members(self.conn, '', filters, **options)
         self.assertEqual(result['rows'], [row for event in events if event['type'] == 'members' for row in event['rows']])
         self.assertEqual(result['total'], events[-1]['total'])
+
+    def test_merge_cutoff_hides_old_monthly_and_carried_daily_rate_until_fresh_evidence(self):
+        self.ensure_rating_invalidation_tables()
+        self.conn.execute("update member_daily_history set rate='4'")
+        # a has only a stale snapshot; b has fresh observation rate 0; c only
+        # gets a later daily refresh (not rating evidence); d has fresh monthly
+        # rate 0. Only b and d should regain visible values.
+        self.conn.execute('''insert into member_monthly_ratings
+            (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+            values ('2026-10', 1, 'u', 'a', 3, '2026-10-05 00:00:00', 'fixture')''')
+        self.conn.execute('''insert into member_rating_observations
+            (job_id, attempt_sequence, region_id, union_id, player_id, rate, recorded_at)
+            values ('fresh-b', 1, 1, 'u', 'b', 0, '2026-10-11 00:00:00')''')
+        self.conn.execute('''insert into member_monthly_ratings
+            (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+            values ('2026-10', 1, 'u', 'd', 0, '2026-10-12 00:00:00', 'fixture')''')
+        self.conn.execute("update member_daily_history set recorded_at='2026-10-20 00:00:00', rate='2' where player_id='c'")
+        self.add_region_invalidation(1, '2026-10-10 00:00:00')
+
+        result = search_members(self.conn, '', {}, rating_month='2026-10')
+        rates = {row['player_id']: row['rate'] for row in result['rows']}
+        self.assertEqual(result['total'], 4)
+        self.assertIsNone(rates['a'])
+        self.assertEqual(rates['b'], '0')
+        self.assertIsNone(rates['c'])
+        self.assertEqual(rates['d'], '0')
+
+    def test_server_cutoff_only_invalidates_matching_current_server(self):
+        self.ensure_rating_invalidation_tables()
+        self.conn.execute("update member_daily_history set rate='3'")
+        for player in ('a', 'b'):
+            self.conn.execute('''insert into member_monthly_ratings
+                (rating_month, region_id, union_id, player_id, rate, first_success_at, source)
+                values ('2026-10', 1, 'u', ?, 4, '2026-10-05 00:00:00', 'fixture')''', (player,))
+        self.add_server_invalidation(311100, '2026-10-10 00:00:00')
+
+        rows = {row['player_id']: row['rate'] for row in search_members(
+            self.conn, '', {}, rating_month='2026-10')['rows']}
+        # a's selected/current day is on 311100; b remains on 311099. No
+        # event applies to b, so its legacy display remains unchanged.
+        self.assertIsNone(rows['a'])
+        self.assertEqual(rows['b'], '3')
+
+    def test_future_invalidation_and_missing_marker_tables_preserve_legacy_rate(self):
+        self.ensure_rating_invalidation_tables()
+        self.conn.execute("update member_daily_history set rate='2'")
+        self.add_region_invalidation(1, '2026-11-01 00:00:00')
+        rows = {row['player_id']: row['rate'] for row in search_members(
+            self.conn, '', {}, rating_month='2026-10')['rows']}
+        self.assertEqual(rows['a'], '2')
+
+        self.conn.execute('drop table rating_merge_invalidations')
+        self.conn.execute('drop table rating_merge_server_invalidations')
+        rows_without_markers = {row['player_id']: row['rate'] for row in search_members(
+            self.conn, '', {}, rating_month='2026-10')['rows']}
+        self.assertEqual(rows_without_markers['a'], '2')
+
+    def test_monthly_only_schema_keeps_fresh_zero_after_merge(self):
+        self.conn.execute('drop table member_rating_observations')
+        self.add_region_invalidation(1, '2026-10-10 00:00:00')
+        self.conn.execute('insert into member_monthly_ratings values (?,?,?,?,?,?,?)',
+                          ('2026-10', 1, 'u', 'a', 0, '2026-10-11 00:00:00', 'fixture'))
+        rows = {row['player_id']: row['rate'] for row in search_members(
+            self.conn, '', {}, rating_month='2026-10')['rows']}
+        self.assertEqual(rows['a'], '0')
+        self.assertIsNone(rows['b'])
+
+    def test_observation_fallback_uses_first_success_of_new_merge_period(self):
+        self.add_region_invalidation(1, '2026-10-10 00:00:00')
+        self.conn.executemany('insert into member_rating_observations values (?,?,?,?,?,?,?)', [
+            ('fixture-1', 1, 1, 'u', 'a', 0, '2026-10-11 00:00:00'),
+            ('fixture-2', 2, 1, 'u', 'a', 4, '2026-10-12 00:00:00'),
+        ])
+        row = search_members(self.conn, 'a', {}, rating_month='2026-10')['rows'][0]
+        self.assertEqual(row['rate'], '0')
+
+    def test_empty_marker_schema_keeps_original_search_path_without_extra_materialization(self):
+        statements = []
+        self.conn.set_trace_callback(statements.append)
+        self.assertEqual(search_members(self.conn, 'a', {}, rating_month='2026-10')['total'], 1)
+        self.assertFalse(any('rated_candidates as materialized' in sql for sql in statements))
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 import json
 import pathlib
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -61,26 +62,152 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
             },
         ]
 
-        pending = filter_accounts_pending_month(accounts[:2], now_text='2026-08-15T04:00:00Z')
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_db = pathlib.Path(tmp) / 'old-history.sqlite3'
+            sqlite3.connect(legacy_db).close()
+            pending = filter_accounts_pending_month(
+                accounts[:2], now_text='2026-08-15T04:00:00Z', db_path=legacy_db,
+            )
         self.assertEqual([row['regionId'] for row in pending], [409])
         self.assertEqual([row['regionId'] for row in select_rating_accounts(accounts)], [408, 409, 411])
 
-        with (
-            patch('daily_update_cross_regions.load_accounts', return_value=accounts),
-            patch('daily_update_cross_regions.write_job'),
-            patch('daily_update_cross_regions.now_iso', return_value='2026-08-15T04:00:00Z'),
-        ):
-            job = run_daily_update(
-                job_id='job-rating-month',
-                dry_run=True,
-                rating_only=True,
-                only_pending_month=True,
-            )
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_db = pathlib.Path(tmp) / 'old-history.sqlite3'
+            sqlite3.connect(legacy_db).close()
+            with (
+                patch('daily_update_cross_regions.history_db.DEFAULT_DB_PATH', legacy_db),
+                patch('daily_update_cross_regions.load_accounts', return_value=accounts),
+                patch('daily_update_cross_regions.write_job'),
+                patch('daily_update_cross_regions.now_iso', return_value='2026-08-15T04:00:00Z'),
+            ):
+                job = run_daily_update(
+                    job_id='job-rating-month',
+                    dry_run=True,
+                    rating_only=True,
+                    only_pending_month=True,
+                )
 
         self.assertEqual(job['type'], 'rating-monthly-update')
         self.assertEqual(job['mode'], 'only-pending-month')
         self.assertEqual(job['total'], 2)
         self.assertEqual([row['regionId'] for row in job['results']], [409, 411])
+
+    def test_pending_month_respects_latest_region_cutoff_and_future_events_are_bounded(self):
+        accounts = [
+            {'regionId': 408, 'lastCollectedAt': '2026-08-09T19:59:59Z'},
+            {'regionId': 409, 'lastCollectedAt': '2026-08-09T20:00:01Z'},
+            {'regionId': 410, 'lastCollectedAt': '2026-08-09T20:00:00Z'},
+            {'regionId': 411, 'lastCollectedAt': '2026-08-14T00:00:00Z'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            conn = sqlite3.connect(db_path)
+            conn.execute('create table rating_merge_invalidations(region_id integer, invalidated_at text, event_key text)')
+            conn.execute('create table rating_merge_server_invalidations(server_id integer, invalidated_at text, event_key text)')
+            conn.executemany(
+                'insert into rating_merge_invalidations values (?, ?, ?)',
+                [
+                    (408, '2026-08-10 04:00:00', 'e408'),
+                    (409, '2026-08-10 04:00:00', 'e409'),
+                    (410, '2026-08-10 04:00:00', 'e410'),
+                    (411, '2026-09-01 00:00:00', 'future'),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            pending = filter_accounts_pending_month(
+                accounts,
+                now_text='2026-08-15T04:00:00Z',
+                db_path=db_path,
+            )
+            self.assertEqual([row['regionId'] for row in pending], [408, 410])
+            conn = sqlite3.connect(db_path)
+            names = {row[0] for row in conn.execute("select name from sqlite_master where type='table'")}
+            self.assertEqual(names, {'rating_merge_invalidations', 'rating_merge_server_invalidations'})
+            conn.close()
+
+    def test_pending_month_uses_server_cutoffs_for_aliases_and_only_rechecks_possible_overlap(self):
+        accounts = [
+            {
+                'id': 'new-alias', 'regionId': 499,
+                'serverStart': 311001, 'serverEnd': 311016,
+                'lastCollectedAt': '2026-08-10T03:59:59+08:00',
+            },
+            {
+                'id': 'single-server', 'regionId': 500,
+                'serverStart': 600001, 'serverEnd': 600001,
+                'lastCollectedAt': '2026-08-11T03:59:59+08:00',
+            },
+            {
+                'id': 'inclusive-overlap', 'regionId': 501,
+                'serverStart': 700003, 'serverEnd': 700004,
+                'lastCollectedAt': '2026-08-12T11:59:59+08:00',
+            },
+            {
+                'id': 'unknown-scope-stale', 'regionId': 502,
+                'serverStart': 0, 'serverEnd': 0,
+                'lastCollectedAt': '2026-08-11T12:00:00+08:00',
+            },
+            {
+                'id': 'unknown-scope-fresh', 'regionId': 503,
+                'lastCollectedAt': '2026-08-13T12:00:00+08:00',
+            },
+            {
+                'id': 'known-unaffected-range', 'regionId': 504,
+                'serverStart': 800001, 'serverEnd': 800010,
+                'lastCollectedAt': '2026-08-09T12:00:00+08:00',
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                'create table rating_merge_invalidations(region_id integer, invalidated_at text, event_key text)'
+            )
+            conn.execute(
+                'create table rating_merge_server_invalidations(server_id integer, invalidated_at text, event_key text)'
+            )
+            conn.execute(
+                'insert into rating_merge_invalidations values (?, ?, ?)',
+                (501, '2026-08-12 12:00:00', 'region-e3'),
+            )
+            # The new alias region 499 has no region marker. Its configured
+            # range still intersects the exact server IDs invalidated by the
+            # confirmed merge, while an unrelated range does not.
+            conn.executemany(
+                'insert into rating_merge_server_invalidations values (?, ?, ?)',
+                [
+                    (311001, '2026-08-10 04:00:00', 'e1'),
+                    (600001, '2026-08-11 04:00:00', 'e2'),
+                    (700004, '2026-08-12 12:00:00', 'e3'),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            pending = filter_accounts_pending_month(
+                accounts, now_text='2026-08-20T12:00:00Z', db_path=db_path,
+            )
+
+        self.assertEqual(
+            [row['id'] for row in pending],
+            ['new-alias', 'single-server', 'inclusive-overlap', 'unknown-scope-stale'],
+        )
+
+    def test_unavailable_merge_database_keeps_current_month_accounts_pending(self):
+        accounts = [
+            {'regionId': 408, 'lastCollectedAt': '2026-08-14T00:00:00Z'},
+            {'regionId': 409, 'lastCollectedAt': None},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_db = pathlib.Path(tmp) / 'missing.sqlite3'
+            pending = filter_accounts_pending_month(
+                accounts,
+                now_text='2026-08-15T04:00:00Z',
+                db_path=missing_db,
+            )
+        self.assertEqual([row['regionId'] for row in pending], [408, 409])
     def test_daily_update_runs_existing_login_collections_with_twelve_workers_and_keeps_result_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

@@ -54,7 +54,7 @@ export function AdminDailyUpdatePanel({ status, onRefresh }: Props) {
         />
         <DailyMetricCard
           title="成员评级（当月）"
-          description="本月游戏接口已返回的成员评级"
+          description="本月有效评级，合区升档后需重新采集"
           metric={status?.ratings ?? null}
           remainingLabel="本月未返回"
         />

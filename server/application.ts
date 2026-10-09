@@ -212,6 +212,10 @@ import {
   type AdminRatingManagementTargetInput,
 } from './adminRatingManagement.ts'
 import { projectMonthlyRatingKeys } from './monthlyRatingKeys.ts'
+import {
+  gateLegacyRatingBundle, gateOwnGuildRatings,
+  type CurrentRatingVisibility,
+} from './currentRatingVisibility.ts'
 import { createJiuyouGuildPathResolver } from './jiuyouGuildPath.ts'
 import {
   DEFAULT_JIUYOU_SCHEDULE,
@@ -301,6 +305,7 @@ const PYTHON_COMMAND = process.env.XDDQ_PYTHON
 let adminQueryAbort = new AbortController()
 const dailyUpdateSnapshot = new AdminQuerySnapshot<AdminDailyUpdateStatus>()
 const monthlyRatingKeysSnapshot = new AdminQuerySnapshot<string[]>()
+const currentRatingVisibilitySnapshots = new Map<string, AdminQuerySnapshot<CurrentRatingVisibility>>()
 const guixuService = createGuixuService({
   runtimeRoot: RUNTIME_ROOT,
   outputsRoot: LOCAL_OUTPUTS_ROOT,
@@ -625,10 +630,14 @@ async function loadLocalGuildData() {
     path.join(LOCAL_OUTPUTS_ROOT, 'shushan_member_attrs_selected_latest.json'),
     {},
   )
-  return buildLocalGuildData(unionOutput, attrsOutput, {
+  const data = buildLocalGuildData(unionOutput, attrsOutput, {
     guildName: LOCAL_GUILD_NAME,
     regionName: LOCAL_GUILD_REGION_NAME,
   })
+  const ratingState = await loadCurrentRatingVisibility([], String(data.guild.id), [
+    unionOutput.serverId, ...(unionOutput.members || []).map((member) => member.serverId),
+  ])
+  return gateOwnGuildRatings(data, ratingState)
 }
 
 async function loadCrossTop() {
@@ -1180,6 +1189,13 @@ async function loadOwnedCrossGuild(
     ...(legacyOutput || {}),
     unions,
   }
+  const ratingState = await loadCurrentRatingVisibility(candidateRegionIds, unionId, [
+    union.serverId,
+    ...(unions || []).flatMap((bundle) => (bundle.memberResults || []).map((row) => row.member?.serverId)),
+  ])
+  if (ratingState.invalidatedAt) {
+    output.unions = (output.unions || []).map((bundle) => gateLegacyRatingBundle(bundle, ratingState))
+  }
   const baseGuildData = buildLocalCrossGuildData({
     regionId: effectiveRegionId,
     region: effectiveRegion || fullSnapshot.region,
@@ -1205,7 +1221,7 @@ async function loadOwnedCrossGuild(
   }, unionId, {
     ratingProjection: {
       gameRatingAvailable,
-      manualRatings: guildManualRatingsForRegions(candidateRegionIds, unionId),
+      manualRatings: ratingState.invalidatedAt ? new Map() : guildManualRatingsForRegions(candidateRegionIds, unionId),
     },
   })
   if (!guildData) return null
@@ -1261,6 +1277,35 @@ async function loadHistoryUnionMembers(regionId: number, unionId: string) {
   ]) as Promise<{ rows?: Array<Record<string, unknown>> }>
 }
 
+async function loadCurrentRatingVisibility(
+  regionIds: readonly number[],
+  unionId: string,
+  serverIds: readonly unknown[],
+): Promise<CurrentRatingVisibility> {
+  const regions = [...new Set(regionIds.filter((value) => Number.isSafeInteger(value) && value > 0))].sort((a, b) => a - b)
+  const servers = [...new Set(serverIds.map(Number).filter((value) => Number.isSafeInteger(value) && value > 0))].sort((a, b) => a - b)
+  if (!unionId || (!regions.length && !servers.length)) return { invalidatedAt: null, rates: {} }
+  const ratingMonth = currentManualRatingMonth()
+  const identity = JSON.stringify([regions, unionId, servers])
+  let snapshot = currentRatingVisibilitySnapshots.get(identity)
+  if (!snapshot) {
+    // Bound cached guild identities. Each entry runs once per real DB revision,
+    // not once per status/detail/legacy export request.
+    if (currentRatingVisibilitySnapshots.size >= 128) {
+      const oldest = currentRatingVisibilitySnapshots.keys().next().value
+      if (oldest !== undefined) currentRatingVisibilitySnapshots.delete(oldest)
+    }
+    snapshot = new AdminQuerySnapshot<CurrentRatingVisibility>()
+    currentRatingVisibilitySnapshots.set(identity, snapshot)
+  }
+  const version = await readAdminQueryVersion({ dbPath: LOCAL_HISTORY_DB, context: [ratingMonth, identity] })
+  return snapshot.get(version, () => runPythonJson([
+    LOCAL_HISTORY_DB_SCRIPT, '--db-path', LOCAL_HISTORY_DB, 'query-union-rating-state',
+    '--region-ids', regions.join(','), '--union-id', unionId,
+    '--rating-month', ratingMonth, '--server-ids', servers.join(','),
+  ]) as Promise<CurrentRatingVisibility>)
+}
+
 async function loadOwnedCrossOutput(
   regionId: number,
   fallbackRegionIds: readonly number[] = [regionId],
@@ -1296,9 +1341,14 @@ async function loadOwnedCrossOutput(
     const unionId = String(union.unionId || '').trim()
     if (!unionId) return null
     const currentMembers = await loadHistoryUnionMembersFromRegions(candidateRegionIds, unionId)
-    return buildHistoryUnionBundle(union, currentMembers.result.rows || [])
+    const bundle = buildHistoryUnionBundle(union, currentMembers.result.rows || [])
       || legacyBundles.get(unionId)
       || null
+    if (!bundle) return null
+    const state = await loadCurrentRatingVisibility(candidateRegionIds, unionId, [
+      union.serverId, ...(bundle.memberResults || []).map((row) => row.member?.serverId),
+    ])
+    return gateLegacyRatingBundle(bundle, state)
   }))
   return {
     ...legacyOutput,

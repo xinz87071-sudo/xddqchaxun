@@ -1,6 +1,12 @@
 import unittest
 import asyncio
-from unittest.mock import patch
+import json
+import sqlite3
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import direct_cross_top_unions_ws as cross_module
 from direct_cross_top_unions_ws import (
@@ -15,6 +21,125 @@ from direct_cross_top_unions_ws import (
 
 
 class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_beijing_timestamp_is_stable_for_a_utc_host_fixture(self):
+        utc_host_instant = datetime(2026, 8, 10, 12, 34, 56, tzinfo=timezone.utc)
+        self.assertEqual(
+            cross_module.beijing_timestamp(utc_host_instant),
+            '2026-08-10 20:34:56',
+        )
+
+        # A UTC host's local naive time would remain 12:34:56; the ledger
+        # writer must instead persist the explicit Asia/Shanghai wall time.
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'history.sqlite3'
+            args = SimpleNamespace(
+                rating_region_id=407,
+                rating_db_path=str(db_path),
+                expected_server_start=None,
+                expected_server_end=None,
+                output_dir=tmp,
+            )
+            with patch.object(cross_module, 'beijing_timestamp', return_value='2026-08-10 20:34:56'):
+                cross_module.record_rating_cross_servers_if_enabled(
+                    args, {'ret': 0, 'serverList': [311001, 311002]},
+                )
+            conn = sqlite3.connect(db_path)
+            self.assertEqual(
+                conn.execute('select observed_at from rating_merge_region_baselines where region_id=407').fetchone()[0],
+                '2026-08-10 20:34:56',
+            )
+            conn.close()
+
+    async def test_cross_server_response_requires_ret_zero_and_canonical_nonempty_ids(self):
+        self.assertEqual(
+            cross_module.validate_cross_servers_response({
+                'ret': 0,
+                'serverList': [311002, '311001', 311002],
+            }),
+            {'ret': 0, 'serverList': [311001, 311002]},
+        )
+        with self.assertRaisesRegex(RuntimeError, '失败'):
+            cross_module.validate_cross_servers_response({'ret': 1, 'serverList': [311001]})
+        with self.assertRaisesRegex(RuntimeError, '为空'):
+            cross_module.validate_cross_servers_response({'ret': 0, 'serverList': []})
+        with self.assertRaisesRegex(RuntimeError, '无效区服'):
+            cross_module.validate_cross_servers_response({'ret': 0, 'serverList': [True]})
+
+    async def test_explicit_wrapper_ledger_writes_once_and_checks_expected_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'history.sqlite3'
+            args = SimpleNamespace(
+                rating_region_id=408,
+                rating_db_path=str(db_path),
+                expected_server_start=311001,
+                expected_server_end=311016,
+                output_dir=tmp,
+            )
+            result = cross_module.record_rating_cross_servers_if_enabled(
+                args,
+                {'ret': 0, 'serverList': list(range(311001, 311033))},
+            )
+            self.assertEqual(result['status'], 'baseline')
+            conn = sqlite3.connect(db_path)
+            self.assertEqual(
+                conn.execute('select region_id, merge_size from rating_merge_region_baselines').fetchone(),
+                (408, 32),
+            )
+            conn.close()
+            with self.assertRaisesRegex(RuntimeError, '不匹配'):
+                cross_module.record_rating_cross_servers_if_enabled(
+                    args,
+                    {'ret': 0, 'serverList': list(range(311017, 311049))},
+                )
+
+    async def test_ledger_commits_before_a_later_union_request_fails(self):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'history.sqlite3'
+            args = SimpleNamespace(
+                selected_types='',
+                top_n=3,
+                output_dir=tmp,
+                union_timeout=1,
+                rating_region_id=409,
+                rating_db_path=str(db_path),
+                expected_server_start=311101,
+                expected_server_end=311116,
+                allow_partial_attrs=False,
+            )
+
+            async def fail_union(*_args, **_kwargs):
+                raise RuntimeError('simulated later member-stage failure')
+
+            with (
+                patch.object(cross_module.attrs_mod, 'parse_selected_types', return_value={}),
+                patch.object(cross_module.base, 'load_server_name_map', return_value={}),
+                patch.object(cross_module, 'ws_connect_and_login', new=AsyncMock(return_value=(FakeWs(), 123, 'wss://fixture', {'ret': 0}, []))),
+                patch.object(cross_module, 'request_cross_servers', new=AsyncMock(return_value={
+                    'ret': 0, 'serverList': list(range(311101, 311133)),
+                })),
+                patch.object(cross_module, 'request_union_list', side_effect=fail_union),
+            ):
+                with self.assertRaisesRegex(RuntimeError, 'later member-stage'):
+                    await cross_module.run(args)
+
+            conn = sqlite3.connect(db_path)
+            self.assertEqual(
+                conn.execute('select region_id, merge_size from rating_merge_region_baselines').fetchone(),
+                (409, 32),
+            )
+            conn.close()
+
+    async def test_standalone_without_explicit_rating_arguments_does_not_open_database(self):
+        args = SimpleNamespace(output_dir='')
+        self.assertIsNone(cross_module.record_rating_cross_servers_if_enabled(
+            args,
+            {'ret': 0, 'serverList': [311001]},
+        ))
+
     async def test_cross_union_detail_uses_22106_and_decodes_2106(self):
         class FakeWs:
             def __init__(self):
