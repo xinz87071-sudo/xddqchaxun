@@ -1934,7 +1934,12 @@ def retry_delay_seconds(args: Any, *, default: float = 0.25) -> float:
 
 
 async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
-    update(5, '正在串行刷新登录材料')
+    update(
+        5,
+        '正在读取现存登录 JSON'
+        if getattr(args, 'existing_login_json_only', False)
+        else '正在串行刷新登录材料',
+    )
     ws, player_id, raw_frames = await reconnect(args)
     retry_delay = retry_delay_seconds(args)
     try:

@@ -42,6 +42,10 @@ SKIP_MESSAGES = {
     'duplicate_config': '账号库编号重复，已跳过',
     'disabled': '账号已停用，已跳过',
     'missing_private_config': '账号尚未配置采集登录材料，已跳过',
+    'missing_login_material': '账号没有可用的现存登录 JSON，已跳过',
+    'invalid_login_material': '现存登录 JSON 无效，已跳过',
+    'login_material_account_mismatch': '现存登录 JSON 与账号或区服不匹配，已跳过',
+    'login_material_outside_root': '现存登录 JSON 路径超出允许目录，已跳过',
     'unavailable': '账号配置暂不可用，已跳过',
     'account_not_ready': '账号当前不可用于采集，已跳过',
     'batch_stopped_risk_control': '遇到验证码或防刷限制，已停止本批',
@@ -145,6 +149,9 @@ def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
         resolved.unlink(missing_ok=True)
     if not isinstance(root, dict) or root.get('version') != 1 or not isinstance(root.get('accounts'), list):
         raise ValueError('Invalid Jiuyou account plan')
+    login_mode = root.get('loginMode', 'refresh_credentials')
+    if login_mode not in ('refresh_credentials', 'existing_json'):
+        raise ValueError('Invalid Jiuyou login mode')
 
     allowed_fields = {'accountId', 'label', 'index', 'status', 'reasonCode', 'message'}
     accounts: list[dict[str, Any]] = []
@@ -171,6 +178,9 @@ def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
             'status': status,
             'reasonCode': reason_code if status == 'skipped' else None,
             'message': SKIP_MESSAGES.get(reason_code) if status == 'skipped' else None,
+            # loginMode is derived from the plan root and remains internal. It
+            # is not part of the external v1 account-row schema or public job.
+            'loginMode': login_mode,
         })
     return sorted(accounts, key=lambda row: row['index'])
 
@@ -296,6 +306,7 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
 
         try:
             args = collector.build_holy_args(account['accountId'], '')
+            args.existing_login_json_only = account.get('loginMode', 'refresh_credentials') == 'existing_json'
             args.groups_only = True
             args.skip_group_retry = True
             args.stop_on_request_error = True

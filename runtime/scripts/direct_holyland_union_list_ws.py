@@ -63,6 +63,7 @@ base = _load_module("direct_union_detail_ws_base_for_holyland", BASE_SCRIPT)
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import network_profiles
+import jiuyou_existing_login_json
 refresh_login_material_from_credentials = _load_module(
     "direct_holyland_refresh_login_material", REFRESH_SCRIPT
 )
@@ -181,6 +182,26 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
     token_override = str(_arg(args, "token", "") or "").strip()
     if token_override:
         raise RuntimeError("禁止通过命令行传入明文 token；请使用 --account-id 或 --login-json")
+
+    # The all-groups batch can opt into a local-only path. Keep this separate
+    # from the regular account-id source: that source intentionally refreshes
+    # credentials, while this mode must fail closed on the persisted runtime
+    # login material and must never fall through to the refresher.
+    if bool(_arg(args, "existing_login_json_only", False)):
+        if login_json or not account_id:
+            raise RuntimeError("现存登录 JSON 模式必须且只能使用运行态账号编号")
+        accounts_file = _path_from_arg(
+            _arg(args, "accounts_file"), DEFAULT_ACCOUNTS_FILE
+        )
+        path, login_material = jiuyou_existing_login_json.resolve_existing_login_material_data(
+            account_id,
+            accounts_file=accounts_file,
+        )
+        # The validator returns the exact first usable result it bound to the
+        # runtime account. Do not reparse through the legacy loader, whose
+        # ret == 0 check also accepts a JSON boolean False.
+        setattr(args, "_existing_login_material_payload", login_material)
+        return path
 
     strict_batch_runtime = bool(_arg(args, "strict_batch_runtime", False))
 
@@ -601,7 +622,12 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
             raise
     else:
         login_path = resolve_login_json(args)
-    login = base.load_login_material(login_path)
+    if bool(_arg(args, "existing_login_json_only", False)):
+        login = getattr(args, "_existing_login_material_payload", None)
+        if not isinstance(login, dict):
+            raise RuntimeError("现存登录 JSON 校验未返回登录材料")
+    else:
+        login = base.load_login_material(login_path)
     player_id = int(args.login_player_id or login["playerId"])
     token = str(login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])

@@ -24,6 +24,10 @@ const skipMessages: Record<string, string> = {
   duplicate_config: '账号配置重复，已跳过',
   disabled: '账号已停用，已跳过',
   missing_private_config: '未配置采集登录信息，已跳过',
+  missing_login_material: '没有可用登录 JSON，已跳过',
+  invalid_login_material: '登录 JSON 不可用，已跳过',
+  login_material_account_mismatch: '登录 JSON 与账号配置不匹配，已跳过',
+  login_material_outside_root: '登录 JSON 路径无效，已跳过',
 }
 
 type JiuyouPoolAccountOption = JiuyouAccountOption & { status: string }
@@ -185,7 +189,11 @@ export function buildJiuyouPoolAccountOptions(
 /** Plan exactly the caller's configured-pool snapshot; never add other catalogs. */
 export function buildJiuyouAllGroupsPlan(
   options: Array<JiuyouAccountOption & { status?: string }>,
+  loginMode: 'refresh_credentials' | 'existing_json' = 'refresh_credentials',
 ) {
+  if (loginMode !== 'refresh_credentials' && loginMode !== 'existing_json') {
+    throw new Error('Invalid Jiuyou login mode')
+  }
   const accounts: JiuyouAllGroupsPlanItem[] = []
   const ids = new Set<string>()
   for (const option of options) {
@@ -200,7 +208,11 @@ export function buildJiuyouAllGroupsPlan(
       ...(reasonCode ? { reasonCode, message: skipMessages[reasonCode] || '账号配置暂不可用，已跳过' } : {}),
     })
   }
-  return { version: 1 as const, accounts }
+  return {
+    version: 1 as const,
+    ...(loginMode === 'existing_json' ? { loginMode } : {}),
+    accounts,
+  }
 }
 
 const publicJobFields = [

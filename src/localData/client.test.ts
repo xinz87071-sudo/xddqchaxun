@@ -49,6 +49,7 @@ import {
   startMonthlyRatingUpdate,
   startManualRatingBackfill,
   startCrossAccountManualRatingCollection,
+  startCrossAccountJiuyouGroupCapture,
   startJiuyouCapture,
   startFullMemberUpdate,
   startFullUnionUpdate,
@@ -951,6 +952,29 @@ describe('local data client', () => {
     }])
   })
 
+  it('starts a current-JSON Jiuyou group job for exactly one encoded account without credentials', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(JSON.stringify({ ok: true, jobId: 'jiuyou-job', status: 'queued' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await startCrossAccountJiuyouGroupCapture('account/a?#')
+
+    expect(requests).toEqual([{
+      url: '/local-admin/cross-accounts/account%2Fa%3F%23/jiuyou-group-captures',
+      method: 'POST',
+      body: {},
+    }])
+  })
+
   it('uses dedicated coverage and manual rating job routes with exact range payloads', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []
     vi.stubGlobal(
@@ -1150,6 +1174,29 @@ describe('local data client', () => {
     }])
   })
 
+  it('starts an existing-login-JSON-only Jiuyou batch without account identifiers or credentials', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(JSON.stringify({ ok: true, jobId: 'json-batch-job', status: 'queued' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    await startJiuyouAllGroupCapture({ existingLoginJsonOnly: true })
+
+    expect(requests).toEqual([{
+      url: '/local-admin/jiuyou/all-group-captures',
+      method: 'POST',
+      body: { existingLoginJsonOnly: true },
+    }])
+  })
+
   it('loads sanitized Jiuyou account options and sends accountId without exposing credentials', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []
     const rows = Array.from({ length: 673 }, (_, index) => ({
@@ -1161,6 +1208,11 @@ describe('local data client', () => {
       accountId: `pool-${index + 1}`,
       label: `跨服账号 ${index + 1}`,
       ready: index < 52,
+    }))
+    const existingJsonBatchRows = Array.from({ length: 20 }, (_, index) => ({
+      accountId: `existing-json-${index + 1}`,
+      label: `已有 JSON ${index + 1}`,
+      ready: index < 16,
     }))
     vi.stubGlobal(
       'fetch',
@@ -1174,6 +1226,7 @@ describe('local data client', () => {
           rows,
           recentAccountIds: ['history-1'],
           batchRows,
+          existingJsonBatchRows,
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1187,6 +1240,8 @@ describe('local data client', () => {
     expect(accounts.batchRows).toHaveLength(75)
     expect(accounts.batchRows?.[0]).toEqual({ accountId: 'pool-1', label: '跨服账号 1', ready: true })
     expect(accounts.batchRows?.filter((account) => account.ready)).toHaveLength(52)
+    expect(accounts.existingJsonBatchRows).toHaveLength(20)
+    expect(accounts.existingJsonBatchRows?.filter((account) => account.ready)).toHaveLength(16)
     await startJiuyouCapture({ accountId: 'history-1' })
 
     expect(requests).toEqual([

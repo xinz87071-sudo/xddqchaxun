@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -172,11 +172,26 @@ async function start(directory: string, adminPassword: string): Promise<RunningF
   const captureRoot = path.join(directory, 'child-captures')
   const collectionLock = path.join(runtimeRoot, 'locks', 'daily-collection.lock')
   await mkdir(path.join(secretsRoot), { recursive: true })
+  await mkdir(path.join(secretsRoot, 'login_materials'), { recursive: true })
   await mkdir(scriptsRoot, { recursive: true })
   await mkdir(captureRoot, { recursive: true })
   await mkdir(path.dirname(collectionLock), { recursive: true })
   await writeAccountCsv(path.join(secretsRoot, 'cross_accounts.private.csv'), fixtureAccounts)
-  await putJson(path.join(secretsRoot, 'cross_accounts.local.json'), storedAccounts)
+  const existingLoginPath = 'login_materials/fixture-stored-only.json'
+  await putJson(path.join(secretsRoot, existingLoginPath), {
+    serverId: 905001,
+    results: [{ parsed: {
+      ret: 0,
+      playerId: 905001001,
+      token: 'fixture-existing-json-token-not-real',
+      wsAddress: 'wss://fixture.invalid/existing-login-not-real',
+    } }],
+  })
+  await putJson(path.join(secretsRoot, 'cross_accounts.local.json'), storedAccounts.map((account) => (
+    account.id === 'fixture-stored-only'
+      ? { ...account, loginMaterialPath: existingLoginPath, tokenStatus: 'error', playerId: 905001001 }
+      : account
+  )))
   await putJson(path.join(directory, 'regions.json'), [
     { id: 901, name: '测试跨服甲', display_name: '测试跨服甲', bid: 901001, eid: 901099 },
     { id: 902, name: '测试跨服乙', display_name: '测试跨服乙', bid: 902001, eid: 902099 },
@@ -305,6 +320,14 @@ async function postAllGroups(fixture: RunningFixture, body: unknown = {}) {
   })
 }
 
+async function postAccountExistingJson(fixture: RunningFixture, accountId: string, body: unknown = {}) {
+  return fixture.adminRequest(`/local-admin/cross-accounts/${encodeURIComponent(accountId)}/jiuyou-group-captures`, {
+    method: 'POST',
+    headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
 async function getJob(fixture: RunningFixture, jobId: string) {
   const response = await fixture.adminRequest(`/local-admin/jiuyou/jobs/${jobId}`)
   const body = await response.json() as Record<string, unknown>
@@ -359,8 +382,9 @@ with open(sys.argv[1], 'a', encoding='utf-8') as lock_file:
 async function removeFixture(directory: string) {
   const resolved = path.resolve(directory)
   const tempRoot = path.resolve(os.tmpdir())
-  const expectedPrefix = 'xddq-jiuyou-all-groups-http-'
-  if (!resolved.startsWith(`${tempRoot}${path.sep}`) || !path.basename(resolved).startsWith(expectedPrefix)) {
+  const expectedPrefixes = ['xddq-jiuyou-all-groups-http-', 'xddq-jiuyou-all-groups-json-http-']
+  if (!resolved.startsWith(`${tempRoot}${path.sep}`)
+    || !expectedPrefixes.some(prefix => path.basename(resolved).startsWith(prefix))) {
     throw new Error('refusing to remove fixture directory outside its verified temporary prefix')
   }
   await rm(resolved, { recursive: true, force: true })
@@ -423,6 +447,7 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
     const accountCatalog = await accountCatalogResponse.json() as {
       rows?: Array<{ accountId: string }>
       batchRows?: Array<{ accountId: string; ready: boolean }>
+      existingJsonBatchRows?: Array<{ accountId: string; ready: boolean; status: string }>
     }
     expect(accountCatalogResponse.status, JSON.stringify(accountCatalog)).toBe(200)
     expect(accountCatalog.rows?.some((row) => row.accountId === 'fixture-catalog-only')).toBe(true)
@@ -430,6 +455,14 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
     ])
     expect(accountCatalog.batchRows?.some((row) => row.accountId === 'fixture-catalog-only')).toBe(false)
+    expect(accountCatalog.existingJsonBatchRows?.map((row) => row.accountId)).toEqual([
+      'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
+    ])
+    expect(accountCatalog.existingJsonBatchRows?.filter((row) => row.ready).map((row) => row.accountId)).toEqual([
+      'fixture-stored-only',
+    ])
+    expect(JSON.stringify(accountCatalog)).not.toContain('fixture-existing-json-token-not-real')
+    expect(JSON.stringify(accountCatalog)).not.toContain('loginMaterialPath')
 
     const startedResponse = await postAllGroups(fixture)
     const started = await startedResponse.json() as { ok?: boolean; jobId?: string; status?: string }
@@ -453,6 +486,7 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
     }
     expect(invocation.argv).toEqual(['--plan-file', expect.stringMatching(new RegExp(`${started.jobId}\\.plan\\.json$`)), '--job-id', started.jobId])
     expect(invocation.plan.version).toBe(1)
+    expect(invocation.plan).not.toHaveProperty('loginMode')
     const plannedAccounts = invocation.plan.accounts
     expect(plannedAccounts.map((account) => account.accountId)).toEqual([
       'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
@@ -574,6 +608,140 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
     expect(await readdir(fixture.captureRoot)).toEqual(invocationFilesBeforeEmptyPool)
   } finally {
     if (lockChild) await stop(lockChild)
+    await stop(serverChild)
+    await removeFixture(directory)
+  }
+})
+
+it('starts single-account and pool-wide existing-JSON captures from runtime fixtures only', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-jiuyou-all-groups-json-http-'))
+  let serverChild: ChildProcess | undefined
+  try {
+    const adminPassword = `FixtureAdmin-${randomBytes(16).toString('hex')}`
+    const fixture = await start(directory, adminPassword)
+    serverChild = fixture.child
+    const scriptsRoot = path.join(fixture.directory, 'fake-scripts')
+
+    // A failing private-workbook sync is an observable guard: single-account
+    // and bulk JSON-only endpoints must not consult the password catalog.
+    await writeFile(path.join(scriptsRoot, 'private_accounts_workbook.py'), 'import sys\nsys.exit(17)\n', 'utf8')
+
+    const accountCatalogResponse = await fixture.adminRequest('/local-admin/cross-accounts', {
+      headers: { Origin: fixture.base },
+    })
+    const accountCatalog = await accountCatalogResponse.json() as {
+      rows?: Array<{ id: string; canUseExistingLoginJson?: boolean; loginMaterialPath?: string }>
+    }
+    expect(accountCatalogResponse.status, JSON.stringify(accountCatalog)).toBe(200)
+    expect(accountCatalog.rows?.find((row) => row.id === 'fixture-stored-only')?.canUseExistingLoginJson).toBe(true)
+    expect(accountCatalog.rows?.some((row) => row.id === 'fixture-catalog-only')).toBe(false)
+    expect(JSON.stringify(accountCatalog)).not.toContain('fixture-existing-json-token-not-real')
+    expect(JSON.stringify(accountCatalog)).not.toContain('loginMaterialPath')
+
+    const jsonCatalogResponse = await fixture.adminRequest('/local-admin/jiuyou/accounts', {
+      headers: { Origin: fixture.base },
+    })
+    const jsonCatalog = await jsonCatalogResponse.json() as {
+      existingJsonBatchRows?: Array<{ accountId: string; ready: boolean; status: string }>
+    }
+    expect(jsonCatalogResponse.status, JSON.stringify(jsonCatalog)).toBe(200)
+    expect(jsonCatalog.existingJsonBatchRows?.map((row) => row.accountId)).toEqual([
+      'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
+    ])
+    expect(jsonCatalog.existingJsonBatchRows?.filter((row) => row.ready).map((row) => row.accountId)).toEqual([
+      'fixture-stored-only',
+    ])
+    expect(JSON.stringify(jsonCatalog)).not.toContain('fixture-existing-json-token-not-real')
+    expect(JSON.stringify(jsonCatalog)).not.toContain('loginMaterialPath')
+
+    for (const invalidMode of [
+      { existingLoginJsonOnly: 'true' },
+      { existingLoginJsonOnly: 1 },
+      { existingLoginJsonOnly: null },
+      { existingLoginJsonOnly: true, unexpected: 'fixture' },
+    ]) {
+      const invalid = await postAllGroups(fixture, invalidMode)
+      expect(invalid.status, JSON.stringify(await invalid.clone().json())).toBe(400)
+      await invalid.arrayBuffer()
+    }
+
+    const invalidTargetBody = await postAccountExistingJson(fixture, 'fixture-stored-only', { accountId: 'forbidden' })
+    expect(invalidTargetBody.status).toBe(400)
+    await invalidTargetBody.arrayBuffer()
+    const unknownTarget = await postAccountExistingJson(fixture, 'fixture-not-in-runtime')
+    expect(unknownTarget.status).toBe(404)
+    await unknownTarget.arrayBuffer()
+    const noJsonTarget = await postAccountExistingJson(fixture, 'fixture-ready-a')
+    expect(noJsonTarget.status).toBe(400)
+    await noJsonTarget.arrayBuffer()
+
+    const singleJsonStartResponse = await postAccountExistingJson(fixture, 'fixture-stored-only')
+    const singleJsonStart = await singleJsonStartResponse.json() as { jobId?: string; status?: string }
+    expect(singleJsonStartResponse.status, JSON.stringify(singleJsonStart)).toBe(202)
+    expect(singleJsonStart.jobId).toMatch(/^[0-9a-f-]{36}$/i)
+    const singleJsonInvocationFile = path.join(fixture.captureRoot, `${singleJsonStart.jobId}.json`)
+    await waitForFile(singleJsonInvocationFile)
+    const singleJsonInvocation = JSON.parse(await readFile(singleJsonInvocationFile, 'utf8')) as {
+      plan: { version: number; loginMode?: string; accounts: Array<Record<string, unknown>> }
+    }
+    expect(singleJsonInvocation.plan.version).toBe(1)
+    expect(singleJsonInvocation.plan.loginMode).toBe('existing_json')
+    expect(singleJsonInvocation.plan.accounts).toHaveLength(1)
+    expect(singleJsonInvocation.plan.accounts[0]).toMatchObject({
+      accountId: 'fixture-stored-only',
+      label: '仅存储库账号',
+      status: 'queued',
+    })
+    const singlePlanJson = JSON.stringify(singleJsonInvocation.plan)
+    expect(singlePlanJson).not.toContain('fixture-existing-json-token-not-real')
+    expect(singlePlanJson).not.toContain('login_materials')
+    expect(singlePlanJson).not.toContain('loginMaterialPath')
+
+    // Targeted and bulk JSON-only requests use the same collection reserve.
+    const bulkDuringTarget = await postAllGroups(fixture, { existingLoginJsonOnly: true })
+    expect(bulkDuringTarget.status).toBe(409)
+    await bulkDuringTarget.arrayBuffer()
+    const singleJsonJob = await waitForStatus(fixture, singleJsonStart.jobId!, 'success')
+    expect(singleJsonJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1 })
+    await waitForIdle(fixture)
+
+    const existingJsonBatchResponse = await postAllGroups(fixture, { existingLoginJsonOnly: true })
+    const existingJsonBatchStart = await existingJsonBatchResponse.json() as { jobId?: string; status?: string }
+    expect(existingJsonBatchResponse.status, JSON.stringify(existingJsonBatchStart)).toBe(202)
+    expect(existingJsonBatchStart.jobId).toMatch(/^[0-9a-f-]{36}$/i)
+    const existingJsonBatchInvocationFile = path.join(fixture.captureRoot, `${existingJsonBatchStart.jobId}.json`)
+    await waitForFile(existingJsonBatchInvocationFile)
+    const existingJsonBatchInvocation = JSON.parse(await readFile(existingJsonBatchInvocationFile, 'utf8')) as {
+      plan: { version: number; loginMode?: string; accounts: Array<Record<string, unknown>> }
+    }
+    expect(existingJsonBatchInvocation.plan.version).toBe(1)
+    expect(existingJsonBatchInvocation.plan.loginMode).toBe('existing_json')
+    expect(existingJsonBatchInvocation.plan.accounts.map((account) => account.accountId)).toEqual([
+      'fixture-ready-a', 'fixture-ready-b', 'fixture-missing-password', 'fixture-duplicate', 'fixture-stored-only',
+    ])
+    expect(existingJsonBatchInvocation.plan.accounts.filter((account) => account.status === 'queued').map((account) => account.accountId)).toEqual([
+      'fixture-stored-only',
+    ])
+    expect(existingJsonBatchInvocation.plan.accounts.find((account) => account.accountId === 'fixture-stored-only'))
+      .toMatchObject({ status: 'queued' })
+    expect(existingJsonBatchInvocation.plan.accounts.filter((account) => account.accountId !== 'fixture-stored-only')
+      .every((account) => account.status === 'skipped')).toBe(true)
+    const existingBatchPlanJson = JSON.stringify(existingJsonBatchInvocation.plan)
+    expect(existingBatchPlanJson).not.toContain('fixture-existing-json-token-not-real')
+    expect(existingBatchPlanJson).not.toContain('login_materials')
+    expect(existingBatchPlanJson).not.toContain('loginMaterialPath')
+    const existingJsonBatchJob = await waitForStatus(fixture, existingJsonBatchStart.jobId!, 'success')
+    expect(existingJsonBatchJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1 })
+    await waitForIdle(fixture)
+
+    const invocationFilesBeforeUnreadyPost = await readdir(fixture.captureRoot)
+    await unlink(path.join(fixture.directory, 'runtime', 'secrets', 'login_materials', 'fixture-stored-only.json'))
+    const noReadyJsonResponse = await postAllGroups(fixture, { existingLoginJsonOnly: true })
+    const noReadyJsonBody = await noReadyJsonResponse.json() as Record<string, unknown>
+    expect(noReadyJsonResponse.status, JSON.stringify(noReadyJsonBody)).toBe(400)
+    expect(noReadyJsonBody.error).toBe('jiuyou_accounts_unavailable')
+    expect(await readdir(fixture.captureRoot)).toEqual(invocationFilesBeforeUnreadyPost)
+  } finally {
     await stop(serverChild)
     await removeFixture(directory)
   }

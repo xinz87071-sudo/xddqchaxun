@@ -121,6 +121,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertTrue(args.stop_on_request_error)
             self.assertTrue(args.async_login_refresh)
             self.assertTrue(args.strict_batch_runtime)
+            self.assertFalse(args.existing_login_json_only)
             self.assertTrue(hasattr(args.account_library_lock, 'acquire'))
             self.assertIsInstance(args.login_cancel_event, threading.Event)
             self.assertFalse(args.login_cancel_event.is_set())
@@ -611,11 +612,80 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                 accounts = coordinator.read_plan(path, job_id)
             self.assertFalse(path.exists())
             self.assertEqual(accounts[0]['accountId'], 'private-account-id')
+            self.assertEqual(accounts[0]['loginMode'], 'refresh_credentials')
             public = coordinator._initial_job(job_id, accounts, '2026-10-09T00:00:00Z')
             self.assertEqual(public['concurrency'], 16)
             self.assertEqual(public['activeAccountCount'], 0)
             self.assertNotIn('private-account-id', json.dumps(public))
             self.assertNotIn('skipped-account-id', json.dumps(public))
+            self.assertNotIn('loginMode', json.dumps(public))
+
+    def test_plan_login_mode_is_root_scoped_and_unknown_modes_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = pathlib.Path(tmp)
+            job_id = '7c45c8af-040d-4c35-a5c1-5ad19fc512aa'
+            path = jobs / f'{job_id}.plan.json'
+            path.write_text(json.dumps({
+                'version': 1,
+                'loginMode': 'existing_json',
+                'accounts': [
+                    {'accountId': 'configured-a', 'label': 'A', 'index': 1, 'status': 'queued'},
+                    {'accountId': 'configured-b', 'label': 'B', 'index': 2, 'status': 'skipped',
+                     'reasonCode': 'missing_login_material'},
+                    {'accountId': 'configured-c', 'label': 'C', 'index': 3, 'status': 'skipped',
+                     'reasonCode': 'invalid_login_material'},
+                    {'accountId': 'configured-d', 'label': 'D', 'index': 4, 'status': 'skipped',
+                     'reasonCode': 'login_material_account_mismatch'},
+                    {'accountId': 'configured-e', 'label': 'E', 'index': 5, 'status': 'skipped',
+                     'reasonCode': 'login_material_outside_root'},
+                ],
+            }), encoding='utf-8')
+            with mock.patch.object(coordinator, 'JOBS_DIR', jobs):
+                accounts = coordinator.read_plan(path, job_id)
+            self.assertEqual([row['loginMode'] for row in accounts], ['existing_json'] * 5)
+            self.assertEqual(
+                [row['reasonCode'] for row in accounts[1:]],
+                [
+                    'missing_login_material',
+                    'invalid_login_material',
+                    'login_material_account_mismatch',
+                    'login_material_outside_root',
+                ],
+            )
+            public = coordinator._initial_job(job_id, accounts, '2026-10-09T00:00:00Z')
+            self.assertNotIn('loginMode', json.dumps(public))
+
+            path.write_text(json.dumps({
+                'version': 1,
+                'loginMode': 'unknown_mode',
+                'accounts': [],
+            }), encoding='utf-8')
+            with mock.patch.object(coordinator, 'JOBS_DIR', jobs):
+                with self.assertRaisesRegex(ValueError, 'Invalid Jiuyou login mode'):
+                    coordinator.read_plan(path, job_id)
+            self.assertFalse(path.exists())
+
+    def test_existing_json_plan_uses_internal_flag_and_keeps_account_id(self):
+        seen = []
+
+        async def fake_collect_live(args, _update):
+            self.assertEqual(args.account_id, 'account-json')
+            self.assertTrue(args.existing_login_json_only)
+            self.assertTrue(args.strict_batch_runtime)
+            self.assertTrue(args.async_login_refresh)
+            seen.append(args.account_id)
+            return self._capture(args.account_id, [300001])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            account = self._account('account-json', 1)
+            account['loginMode'] = 'existing_json'
+            result, public_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), [account], fake_collect_live,
+            )
+
+        self.assertEqual(seen, ['account-json'])
+        self.assertEqual(result['accountSuccess'], 1)
+        self.assertNotIn('loginMode', json.dumps(public_job))
 
     def test_shared_collection_lock_is_nonblocking_and_uses_configured_path(self):
         with tempfile.TemporaryDirectory() as tmp:

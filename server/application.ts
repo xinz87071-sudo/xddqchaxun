@@ -73,6 +73,7 @@ import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
 import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
+import { buildJiuyouExistingJsonPoolOptions } from './jiuyouExistingLoginJson.ts'
 import {
   buildCurrentRegistrationRegions,
   createCurrentRegionGuildResolver,
@@ -2836,7 +2837,7 @@ async function startJiuyouAllGroupsJob(plan: ReturnType<typeof buildJiuyouAllGro
     status: 'queued',
     createdAt: new Date().toISOString(),
     finishedAt: null,
-    message: '全部账号分组任务等待启动',
+    message: plan.loginMode === 'existing_json' ? '已有登录 JSON 分组任务等待启动' : '全部账号分组任务等待启动',
     progress: 0,
     concurrency: 16,
     activeAccountCount: 0,
@@ -2850,7 +2851,7 @@ async function startJiuyouAllGroupsJob(plan: ReturnType<typeof buildJiuyouAllGro
     duplicateGroupCount: 0,
     accounts: plan.accounts.map(({ index, label, status, message }) => ({ index, label, status, message })),
   }
-  // The plan contains only private catalog IDs and public region labels; no
+  // The plan contains only configured pool IDs, login mode and public labels; no
   // credentials are passed through HTTP, argv or task result payloads.
   await writeJsonAtomic(planFile, plan)
   await writeJsonAtomic(jobFile, initialJob)
@@ -5286,7 +5287,7 @@ function localDataMiddleware(): HttpMiddleware {
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/accounts') {
             try {
               const [privateRows, runtimeAccounts, regions, captureStore, localExportUsage] = await Promise.all([
-                readPrivateAccountRows(),
+                readPrivateAccountRows().catch(() => [] as Record<string, string>[]),
                 loadStoredAccounts(),
                 loadRoutingRegions(),
                 loadJiuyouCaptureStore(),
@@ -5301,6 +5302,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 200, {
                 rows,
                 batchRows: buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions, [...localExportUsage, ...captureStore.captures]),
+                existingJsonBatchRows: await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT, [...localExportUsage, ...captureStore.captures]),
                 recentAccountIds: usedJiuyouAccountIds(rows).slice(0, 20),
               })
             } catch {
@@ -5489,9 +5491,12 @@ function localDataMiddleware(): HttpMiddleware {
 
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/all-group-captures') {
             const input = await readRequestJson(req)
-            if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) {
+            if (!input || typeof input !== 'object' || Array.isArray(input)
+              || Object.keys(input).some(key => key !== 'existingLoginJsonOnly')
+              || ('existingLoginJsonOnly' in input && typeof input.existingLoginJsonOnly !== 'boolean')) {
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_batch_input', message: '此入口使用已配置的跨服采集账号池，不接受账号或筛选参数' })
             }
+            const existingLoginJsonOnly = input.existingLoginJsonOnly === true
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
             let reserved = false
             try {
@@ -5502,14 +5507,17 @@ function localDataMiddleware(): HttpMiddleware {
                 throw new Error('每日采集正在执行，请稍后重试')
               }
               const [privateRows, runtimeAccounts, regions] = await Promise.all([
-                readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
+                existingLoginJsonOnly ? Promise.resolve([]) : readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
               ])
-              const plan = buildJiuyouAllGroupsPlan(buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions))
+              const options = existingLoginJsonOnly
+                ? await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT)
+                : buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions)
+              const plan = buildJiuyouAllGroupsPlan(options, existingLoginJsonOnly ? 'existing_json' : 'refresh_credentials')
               if (!plan.accounts.some(row => row.status === 'queued')) {
-                return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: '跨服采集账号池没有可用账号，请先补全账号配置' })
+                return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: existingLoginJsonOnly ? '跨服采集账号池没有可用的已有登录 JSON' : '跨服采集账号池没有可用账号，请先补全账号配置' })
               }
               const jobId = await startJiuyouAllGroupsJob(plan)
-              auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length }, authUser)
+              auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length, existingLoginJsonOnly }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {
               const raw = error instanceof Error ? error.message : ''
@@ -5519,6 +5527,49 @@ function localDataMiddleware(): HttpMiddleware {
                 ok: false,
                 error: busy ? 'collection_busy' : 'jiuyou_batch_unavailable',
                 message: busy ? '已有采集任务正在执行，请稍后重试' : '全部账号分组任务暂不可用，请检查账号库和采集器',
+              })
+            } finally {
+              if (reserved) jiuyouStartPending = false
+            }
+          }
+
+          const accountJiuyouJsonCaptureMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/jiuyou-group-captures$/)
+          if (req.method === 'POST' && accountJiuyouJsonCaptureMatch) {
+            const input = await readRequestJson(req)
+            if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_account_input', message: '此入口仅使用当前账号的已有登录 JSON' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              if (activeRegistrationDiscoveries.size) throw new Error('妖盟补录采集正在执行，请稍后重试')
+              if (isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
+                throw new Error('每日采集正在执行，请稍后重试')
+              }
+              const accountId = decodeURIComponent(accountJiuyouJsonCaptureMatch[1])
+              const [runtimeAccounts, regions] = await Promise.all([loadStoredAccounts(), loadRoutingRegions()])
+              const matchingAccounts = runtimeAccounts.filter(account => account.id === accountId)
+              if (!matchingAccounts.length) {
+                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到当前跨服采集账号' })
+              }
+              const options = await buildJiuyouExistingJsonPoolOptions(matchingAccounts, regions, LOCAL_SECRETS_ROOT)
+              const plan = buildJiuyouAllGroupsPlan(options, 'existing_json')
+              if (!plan.accounts.some(row => row.status === 'queued')) {
+                return sendJson(res, 400, { ok: false, error: 'jiuyou_login_json_unavailable', message: '当前账号没有可用的已有登录 JSON' })
+              }
+              const jobId = await startJiuyouAllGroupsJob(plan)
+              auditRequest(req, 'admin_jiuyou_account_json_started', true, { jobId, accountId }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const raw = error instanceof Error ? error.message : ''
+              const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(raw)
+              auditRequest(req, 'admin_jiuyou_account_json_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
+              return sendJson(res, busy ? 409 : 503, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'jiuyou_batch_unavailable',
+                message: busy ? '已有采集任务正在执行，请稍后重试' : '当前 JSON 分组采集暂不可用',
               })
             } finally {
               if (reserved) jiuyouStartPending = false
@@ -6364,7 +6415,12 @@ function localDataMiddleware(): HttpMiddleware {
           if (pathname === '/local-admin/cross-accounts') {
             const accounts = await loadStoredAccounts()
             if (req.method === 'GET') {
-              return sendJson(res, 200, { rows: await sanitizeStoredCrossAccounts(accounts) })
+              const [rows, jsonOptions] = await Promise.all([
+                sanitizeStoredCrossAccounts(accounts),
+                loadRoutingRegions().then(regions => buildJiuyouExistingJsonPoolOptions(accounts, regions, LOCAL_SECRETS_ROOT)),
+              ])
+              const readyJsonIds = new Set(jsonOptions.filter(option => option.ready).map(option => option.accountId))
+              return sendJson(res, 200, { rows: rows.map(row => ({ ...row, canUseExistingLoginJson: readyJsonIds.has(row.id) })) })
             }
             if (req.method === 'POST') {
               const input = await readRequestJson(req)

@@ -599,6 +599,13 @@ export async function startCrossAccountManualRatingCollection(accountId: string)
   )
 }
 
+export async function startCrossAccountJiuyouGroupCapture(accountId: string) {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
+    `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/jiuyou-group-captures`,
+    { method: 'POST', body: JSON.stringify({}) },
+  )
+}
+
 export async function updateCrossAccountManualRatingScope(
   accountId: string,
   input: { minSid: number; maxSid: number },
@@ -679,6 +686,9 @@ export async function fetchJiuyouAccounts() {
     // Optional so clients can safely handle older servers that do not yet
     // provide the dedicated configured cross-server pool for batch capture.
     batchRows?: JiuyouAccountOption[]
+    // Optional for servers that have not added the existing-login-JSON batch
+    // mode yet. The UI must not substitute either of the other account lists.
+    existingJsonBatchRows?: JiuyouAccountOption[]
   }>('/local-admin/jiuyou/accounts')
 }
 
@@ -718,10 +728,13 @@ export async function startJiuyouCapture(input:
   )
 }
 
-export async function startJiuyouAllGroupCapture() {
+export async function startJiuyouAllGroupCapture(input?: { existingLoginJsonOnly?: boolean }) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     '/local-admin/jiuyou/all-group-captures',
-    { method: 'POST', body: JSON.stringify({}) },
+    {
+      method: 'POST',
+      body: JSON.stringify(input?.existingLoginJsonOnly === true ? { existingLoginJsonOnly: true } : {}),
+    },
   )
 }
 

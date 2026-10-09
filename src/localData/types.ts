@@ -730,6 +730,7 @@ export interface StoredCrossAccount {
 export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token' | 'loginMaterialPath' | 'ratingReviewStatus'> {
   hasToken: boolean
   hasLoginMaterial: boolean
+  canUseExistingLoginJson?: boolean
   homeMountainSid?: number | null
   homeMountainName?: string | null
 }

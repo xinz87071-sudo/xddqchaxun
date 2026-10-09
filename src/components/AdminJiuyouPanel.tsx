@@ -125,26 +125,36 @@ function displayJiuyouJobMessage(job: JiuyouCaptureJob) {
 
 export function AdminJiuyouAllGroupCaptureControl({
   accountOptions,
+  existingJsonAccountOptions,
   accountsLoading,
   busy,
+  existingLoginJsonOnly,
+  onExistingLoginJsonOnlyChange,
   onStart,
   confirmStart,
 }: {
   accountOptions: JiuyouAccountOption[]
+  existingJsonAccountOptions: JiuyouAccountOption[]
   accountsLoading: boolean
   busy: boolean
-  onStart: () => void
+  existingLoginJsonOnly: boolean
+  onExistingLoginJsonOnlyChange: (checked: boolean) => void
+  onStart: (existingLoginJsonOnly: boolean) => void
   confirmStart?: (message: string) => boolean
 }) {
-  // Batch capture is restricted to the configured cross-server account pool.
-  // The single-account selector's filters intentionally do not apply here.
-  const readyCount = accountOptions.filter((account) => account.ready).length
+  // Keep the two server-provided batch pools separate; neither uses the
+  // single-account selector's filters or historical account rows.
+  const selectedAccountOptions = existingLoginJsonOnly ? existingJsonAccountOptions : accountOptions
+  const readyCount = selectedAccountOptions.filter((account) => account.ready).length
   const disabled = busy || accountsLoading || readyCount === 0
+  const toggleDisabled = busy || accountsLoading
   const requestStart = () => {
     if (disabled) return
-    const message = '将使用跨服采集账号池已配置账号获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
+    const message = existingLoginJsonOnly
+      ? '将仅使用已有登录 JSON 获取九幽分组，不刷新登录、不回退密码。最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
+      : '将使用跨服采集账号池已配置账号获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
-    if (confirmed) onStart()
+    if (confirmed) onStart(existingLoginJsonOnly)
   }
   return (
     <div className="jiuyou-schedule-toolbar jiuyou-all-group-capture-control">
@@ -157,15 +167,26 @@ export function AdminJiuyouAllGroupCaptureControl({
         <Play size={15} aria-hidden="true" />
         全部账号获取分组
       </button>
+      <label>
+        <input
+          type="checkbox"
+          checked={existingLoginJsonOnly}
+          disabled={toggleDisabled}
+          onChange={(event) => onExistingLoginJsonOnlyChange(event.currentTarget.checked)}
+        />
+        仅使用已有登录 JSON
+      </label>
       <span className="hint">最多并发 16 个，自动去重</span>
       <small className="jiuyou-all-group-capture-control__counts">
         {accountsLoading
-          ? '正在读取跨服采集账号池…'
-          : `跨服账号池 ${accountOptions.length} 个 · 可用 ${readyCount} 个`}
+          ? existingLoginJsonOnly ? '正在读取已有登录 JSON 账号…' : '正在读取跨服采集账号池…'
+          : existingLoginJsonOnly
+            ? `跨服账号池 ${selectedAccountOptions.length} 个 · JSON 可用 ${readyCount} 个`
+            : `跨服账号池 ${selectedAccountOptions.length} 个 · 可用 ${readyCount} 个`}
       </small>
       {!accountsLoading && readyCount === 0 && (
         <small className="jiuyou-all-group-capture-control__empty" role="status">
-          跨服采集账号池暂无可用账号，请先检查账号池配置。
+          {existingLoginJsonOnly ? '已有登录 JSON 中暂无可用账号。' : '跨服采集账号池暂无可用账号，请先检查账号池配置。'}
         </small>
       )}
     </div>
@@ -285,6 +306,8 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [matchExportScope, setMatchExportScope] = useState<'zone' | JiuyouHalf>('zone')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [batchAccountOptions, setBatchAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [existingJsonBatchAccountOptions, setExistingJsonBatchAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [existingLoginJsonOnly, setExistingLoginJsonOnly] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
   const [recentAccountIds, setRecentAccountIds] = useState<string[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
@@ -330,10 +353,12 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       const result = await fetchJiuyouAccounts()
       setAccountOptions(result.rows)
       setBatchAccountOptions(result.batchRows || [])
+      setExistingJsonBatchAccountOptions(result.existingJsonBatchRows || [])
       setRecentAccountIds(result.recentAccountIds || [])
     } catch (reason) {
       setAccountOptions([])
       setBatchAccountOptions([])
+      setExistingJsonBatchAccountOptions([])
       setRecentAccountIds([])
       setAccountsError(reason instanceof Error ? reason.message : '加载九幽账号库失败')
     } finally {
@@ -469,16 +494,20 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     }
   }
 
-  async function startAllGroupCapture() {
+  async function startAllGroupCapture(useExistingLoginJsonOnly: boolean) {
     setBusyKey('all-group-capture')
     setBatchError(null)
     setError(null)
     setMessage(null)
     try {
-      const result = await startJiuyouAllGroupCapture()
+      const result = await startJiuyouAllGroupCapture(
+        useExistingLoginJsonOnly ? { existingLoginJsonOnly: true } : undefined,
+      )
       setJob(null)
       setActiveJobId(result.jobId)
-      setMessage('全部账号九幽分组采集已启动，最多并发 16 个账号。')
+      setMessage(useExistingLoginJsonOnly
+        ? '仅使用已有登录 JSON 的九幽分组采集已启动，最多并发 16 个账号。'
+        : '全部账号九幽分组采集已启动，最多并发 16 个账号。')
     } catch (reason) {
       setBatchError(reason instanceof Error ? reason.message : '启动全部账号九幽分组采集失败')
     } finally {
@@ -917,9 +946,12 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         <div className="jiuyou-all-group-capture-entry">
           <AdminJiuyouAllGroupCaptureControl
             accountOptions={batchAccountOptions}
+            existingJsonAccountOptions={existingJsonBatchAccountOptions}
             accountsLoading={accountsLoading}
             busy={Boolean(activeJobId || busyKey)}
-            onStart={() => void startAllGroupCapture()}
+            existingLoginJsonOnly={existingLoginJsonOnly}
+            onExistingLoginJsonOnlyChange={setExistingLoginJsonOnly}
+            onStart={(useExistingLoginJsonOnly) => void startAllGroupCapture(useExistingLoginJsonOnly)}
           />
           {busyKey === 'all-group-capture' && <p className="hint" role="status">正在启动分组任务…</p>}
           {batchError && <p className="error" role="alert">{batchError}</p>}

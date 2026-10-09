@@ -27,6 +27,25 @@ function findButton(node: ReactNode, label: string): ReactElement<{ disabled?: b
   return findButton(node.props.children, label)
 }
 
+function findCheckbox(node: ReactNode): ReactElement<{
+  checked?: boolean
+  disabled?: boolean
+  onChange?: (event: { currentTarget: { checked: boolean } }) => void
+}> | null {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const match = findCheckbox(item)
+      if (match) return match
+    }
+    return null
+  }
+  if (!isValidElement<{ children?: ReactNode; checked?: boolean; disabled?: boolean; onChange?: (event: { currentTarget: { checked: boolean } }) => void; type?: string }>(node)) return null
+  if (node.type === 'input' && node.props.type === 'checkbox') {
+    return node as ReactElement<{ checked?: boolean; disabled?: boolean; onChange?: (event: { currentTarget: { checked: boolean } }) => void }>
+  }
+  return findCheckbox(node.props.children)
+}
+
 const accountOptions: JiuyouAccountOption[] = [
   { accountId: 'pool-1', label: '跨服甲', crossServerName: '跨服甲', regionId: 1, maskedAccount: 'a***', ready: true, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
   { accountId: 'pool-2', label: '跨服乙', crossServerName: '跨服乙', regionId: 2, maskedAccount: 'b***', ready: false, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
@@ -63,8 +82,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     const confirmStart = vi.fn(() => true)
     const control = AdminJiuyouAllGroupCaptureControl({
       accountOptions: response.batchRows,
+      existingJsonAccountOptions: [],
       accountsLoading: false,
       busy: false,
+      existingLoginJsonOnly: false,
+      onExistingLoginJsonOnlyChange: vi.fn(),
       onStart,
       confirmStart,
     })
@@ -74,9 +96,12 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(markup).toContain('跨服账号池 75 个 · 可用 50 个')
     expect(markup).not.toContain('673')
     expect(markup).toContain('最多并发 16 个，自动去重')
+    expect(markup).toContain('仅使用已有登录 JSON')
+    expect(findCheckbox(control)?.props.checked).toBe(false)
     const button = findButton(control.props.children, '全部账号获取分组')
     expect(button?.props.disabled).toBe(false)
     await button?.props.onClick?.()
+    expect(onStart).toHaveBeenCalledWith(false)
     expect(confirmStart).toHaveBeenCalledTimes(1)
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('跨服采集账号池已配置账号'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('最多并发 16 个账号'))
@@ -86,41 +111,98 @@ describe('Admin Jiuyou all-account batch behavior', () => {
 
     const busyControl = AdminJiuyouAllGroupCaptureControl({
       accountOptions,
+      existingJsonAccountOptions: [],
       accountsLoading: false,
       busy: true,
+      existingLoginJsonOnly: false,
+      onExistingLoginJsonOnlyChange: vi.fn(),
       onStart,
     })
     const busyButton = findButton(busyControl.props.children, '全部账号获取分组')
     expect(busyButton?.props.disabled).toBe(true)
+    expect(findCheckbox(busyControl)?.props.disabled).toBe(true)
     await busyButton?.props.onClick?.()
     expect(confirmStart).toHaveBeenCalledTimes(1)
     expect(onStart).toHaveBeenCalledTimes(1)
 
     // Older servers may omit batchRows. The UI must receive an empty batch
     // list rather than reusing the historical single-account rows.
-    const oldResponse: { rows: typeof rows; batchRows?: typeof batchRows } = { rows }
-    const oldServerOptions = oldResponse.batchRows || []
+    const oldResponse: { rows: typeof rows; batchRows?: typeof batchRows; existingJsonBatchRows?: typeof batchRows } = { rows, batchRows }
+    const oldServerOptions = oldResponse.existingJsonBatchRows || []
     const oldServerControl = AdminJiuyouAllGroupCaptureControl({
-      accountOptions: oldServerOptions,
+      accountOptions: oldResponse.batchRows || [],
+      existingJsonAccountOptions: oldServerOptions,
       accountsLoading: false,
       busy: false,
+      existingLoginJsonOnly: true,
+      onExistingLoginJsonOnlyChange: vi.fn(),
       onStart,
     })
     const oldServerMarkup = renderToStaticMarkup(oldServerControl)
     expect(oldServerOptions).toHaveLength(0)
-    expect(oldServerMarkup).toContain('跨服账号池 0 个 · 可用 0 个')
+    expect(oldServerMarkup).toContain('跨服账号池 0 个 · JSON 可用 0 个')
     expect(findButton(oldServerControl.props.children, '全部账号获取分组')?.props.disabled).toBe(true)
     expect(oldServerMarkup).not.toContain('历史目录账号')
+    expect(oldServerMarkup).not.toContain('跨服账号池 75 个')
 
     const noReadyControl = AdminJiuyouAllGroupCaptureControl({
       accountOptions: accountOptions.map((account) => ({ ...account, ready: false })),
+      existingJsonAccountOptions: [],
       accountsLoading: false,
       busy: false,
+      existingLoginJsonOnly: false,
+      onExistingLoginJsonOnlyChange: vi.fn(),
       onStart,
       confirmStart: vi.fn(() => false),
     })
     expect(findButton(noReadyControl.props.children, '全部账号获取分组')?.props.disabled).toBe(true)
     expect(renderToStaticMarkup(noReadyControl)).toContain('跨服采集账号池暂无可用账号')
+  })
+
+  it('uses only existing-login-JSON options when selected and passes the exact mode to start', async () => {
+    const existingJsonAccountOptions = [
+      { ...accountOptions[0], accountId: 'json-1', ready: true },
+      { ...accountOptions[1], accountId: 'json-2', ready: false },
+      { ...accountOptions[2], accountId: 'json-3', ready: true },
+    ]
+    const onStart = vi.fn()
+    const onExistingLoginJsonOnlyChange = vi.fn()
+    const confirmStart = vi.fn(() => true)
+    const control = AdminJiuyouAllGroupCaptureControl({
+      accountOptions,
+      existingJsonAccountOptions,
+      accountsLoading: false,
+      busy: false,
+      existingLoginJsonOnly: true,
+      onExistingLoginJsonOnlyChange,
+      onStart,
+      confirmStart,
+    })
+    const checkbox = findCheckbox(control)
+    expect(checkbox?.props.checked).toBe(true)
+    checkbox?.props.onChange?.({ currentTarget: { checked: false } })
+    expect(onExistingLoginJsonOnlyChange).toHaveBeenCalledWith(false)
+
+    const markup = renderToStaticMarkup(control)
+    expect(markup).toContain('跨服账号池 3 个 · JSON 可用 2 个')
+    const button = findButton(control.props.children, '全部账号获取分组')
+    expect(button?.props.disabled).toBe(false)
+    await button?.props.onClick?.()
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('仅使用已有登录 JSON'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('不刷新登录、不回退密码'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组，不采战力、不发布'))
+    expect(onStart).toHaveBeenCalledWith(true)
+
+    const loadingControl = AdminJiuyouAllGroupCaptureControl({
+      accountOptions,
+      existingJsonAccountOptions,
+      accountsLoading: true,
+      busy: false,
+      existingLoginJsonOnly: true,
+      onExistingLoginJsonOnlyChange,
+      onStart,
+    })
+    expect(findCheckbox(loadingControl)?.props.disabled).toBe(true)
   })
 
   it('shows truthful partial batch totals and collapsed public account labels without credentials', () => {

@@ -1,0 +1,212 @@
+import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
+import { createJiuyouGroupAccountJobPoller, requestCurrentJsonJiuyouGroupCapture } from './adminGuildAccountJiuyou'
+import {
+  CrossAccountJiuyouGroupCaptureControl,
+} from './AdminGuildAccountPanel'
+import type { JiuyouCaptureJob, SafeCrossAccount } from '../localData/types'
+
+const account = {
+  id: 'cross/account-a',
+  label: '跨服账号甲',
+  crossServerName: '跨服甲',
+  canUseExistingLoginJson: true,
+} as SafeCrossAccount
+
+function findCaptureButton(node: ReactNode): ReactElement<{
+  disabled?: boolean
+  onClick?: () => void | Promise<void>
+}> | null {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const match = findCaptureButton(item)
+      if (match) return match
+    }
+    return null
+  }
+  if (!isValidElement<{ children?: ReactNode; disabled?: boolean; onClick?: () => void | Promise<void> }>(node)) return null
+  if (node.type === 'button' && String(node.props.children).includes('当前 JSON 采集九幽分组')) {
+    return node as ReactElement<{ disabled?: boolean; onClick?: () => void | Promise<void> }>
+  }
+  return findCaptureButton(node.props.children)
+}
+
+function renderCaptureControl(input: {
+  account?: SafeCrossAccount
+  busy?: boolean
+  starting?: boolean
+  running?: boolean
+  result?: { success: boolean; groupCount?: number }
+  onStart?: (account: SafeCrossAccount) => void | Promise<void>
+}) {
+  return CrossAccountJiuyouGroupCaptureControl({
+    account: input.account || account,
+    busy: input.busy ?? false,
+    starting: input.starting ?? false,
+    running: input.running ?? false,
+    result: input.result,
+    onStart: input.onStart || (() => undefined),
+  })
+}
+
+describe('current-JSON Jiuyou group capture on cross-account cards', () => {
+  it('fails closed when eligibility is missing or false, and when another account job is busy', async () => {
+    const confirmStart = vi.fn((_message: string) => true)
+    const startRequest = vi.fn(async () => ({ ok: true as const, jobId: 'should-not-start', status: 'queued' as const }))
+
+    for (const eligibleAccount of [
+      { ...account, canUseExistingLoginJson: undefined },
+      { ...account, canUseExistingLoginJson: false },
+    ] as SafeCrossAccount[]) {
+      const control = renderCaptureControl({ account: eligibleAccount })
+      const button = findCaptureButton(control)
+      expect(button?.props.disabled).toBe(true)
+      expect(renderToStaticMarkup(control)).toContain('disabled=""')
+      await expect(requestCurrentJsonJiuyouGroupCapture(eligibleAccount, {
+        busy: false,
+        confirmStart,
+        startRequest,
+      })).resolves.toBeNull()
+    }
+
+    const busyControl = renderCaptureControl({ busy: true })
+    expect(findCaptureButton(busyControl)?.props.disabled).toBe(true)
+    await expect(requestCurrentJsonJiuyouGroupCapture(account, {
+      busy: true,
+      confirmStart,
+      startRequest,
+    })).resolves.toBeNull()
+    expect(confirmStart).not.toHaveBeenCalled()
+    expect(startRequest).not.toHaveBeenCalled()
+  })
+
+  it('executes card click through confirmation and starts only the clicked account ID', async () => {
+    const confirmStart = vi.fn((_message: string) => true)
+    const startRequest = vi.fn(async (_accountId: string) => ({
+      ok: true as const,
+      jobId: 'jiuyou-job-current-account',
+      status: 'queued' as const,
+    }))
+    const onConfirmed = vi.fn()
+    const onStart = async (clickedAccount: SafeCrossAccount) => {
+      await requestCurrentJsonJiuyouGroupCapture(clickedAccount, {
+        busy: false,
+        confirmStart,
+        startRequest,
+        onConfirmed,
+      })
+    }
+    const control = renderCaptureControl({ onStart })
+    const button = findCaptureButton(control)
+
+    expect(button?.props.disabled).toBe(false)
+    await button?.props.onClick?.()
+
+    expect(confirmStart).toHaveBeenCalledTimes(1)
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('跨服甲')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('当前已有 JSON')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('只采分组')
+    expect(startRequest).toHaveBeenCalledExactlyOnceWith('cross/account-a')
+    expect(onConfirmed).toHaveBeenCalledOnce()
+
+    confirmStart.mockReturnValue(false)
+    startRequest.mockClear()
+    await requestCurrentJsonJiuyouGroupCapture(account, {
+      busy: false,
+      confirmStart,
+      startRequest,
+    })
+    expect(startRequest).not.toHaveBeenCalled()
+  })
+
+  it('independently polls queued and running Jiuyou status, then displays this account group count', async () => {
+    const responses: Array<Pick<JiuyouCaptureJob, 'status' | 'groupCount'>> = [
+      { status: 'queued' },
+      { status: 'running' },
+      { status: 'success', groupCount: 12 },
+    ]
+    const statuses: Array<{ accountId: string; status: 'queued' | 'running' | 'success' | 'failed'; groupCount?: number }> = []
+    let timerTick: (() => Promise<void>) | undefined
+    const fetchJob = vi.fn(async (jobId: string) => {
+      expect(jobId).toBe('jiuyou-job-current-account')
+      return responses.shift()!
+    })
+    const schedule = vi.fn((callback: () => Promise<void>, _intervalMs: number) => {
+      timerTick = callback
+      return 'jiuyou-timer'
+    })
+    const cancel = vi.fn()
+    const poller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'jiuyou-job-current-account',
+      fetchJob,
+      onStatus: (status) => statuses.push(status),
+      schedule,
+      cancel,
+    })
+
+    await poller.start()
+    expect(statuses).toEqual([{ accountId: account.id, status: 'queued' }])
+    await timerTick?.()
+    expect(statuses.at(-1)).toEqual({ accountId: account.id, status: 'running' })
+    await timerTick?.()
+
+    expect(statuses.at(-1)).toEqual({ accountId: account.id, status: 'success', groupCount: 12 })
+    expect(fetchJob).toHaveBeenCalledTimes(3)
+    expect(schedule).toHaveBeenCalledWith(expect.any(Function), 2000)
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('jiuyou-timer')
+    const completed = renderToStaticMarkup(renderCaptureControl({ result: { success: true, groupCount: 12 } }))
+    expect(completed).toContain('九幽分组采集成功')
+    expect(completed).toContain('12 个分组')
+  })
+
+  it('shows a failed terminal job and treats only defined successful statuses as success', async () => {
+    expectTypeOf<JiuyouCaptureJob['status']>().toEqualTypeOf<'queued' | 'running' | 'success' | 'duplicate' | 'failed'>()
+    const statuses: Array<{ accountId: string; status: 'queued' | 'running' | 'success' | 'failed'; groupCount?: number }> = []
+    const failedPoller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'failed-jiuyou-job',
+      fetchJob: vi.fn(async () => ({ status: 'failed' as const, groupCount: 2 })),
+      onStatus: (status) => statuses.push(status),
+      schedule: () => 'failed-timer',
+      cancel: vi.fn(),
+    })
+    await failedPoller.start()
+    expect(statuses).toEqual([{ accountId: account.id, status: 'failed', groupCount: 2 }])
+    const failed = renderToStaticMarkup(renderCaptureControl({ result: { success: false, groupCount: 2 } }))
+    expect(failed).toContain('九幽分组采集失败')
+    expect(failed).toContain('2 个分组')
+
+    const duplicateStatuses: Array<{ accountId: string; status: 'queued' | 'running' | 'success' | 'failed'; groupCount?: number }> = []
+    const duplicatePoller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'duplicate-jiuyou-job',
+      fetchJob: vi.fn(async () => ({ status: 'duplicate' as const, groupCount: 12 })),
+      onStatus: (status) => duplicateStatuses.push(status),
+      schedule: () => 'duplicate-timer',
+      cancel: vi.fn(),
+    })
+    await duplicatePoller.start()
+    expect(duplicateStatuses).toEqual([{ accountId: account.id, status: 'success', groupCount: 12 }])
+  })
+
+  it('clears its own polling timer when the account card unmounts', async () => {
+    const fetchJob = vi.fn(async () => ({ status: 'queued' as const }))
+    const cancel = vi.fn()
+    const poller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'pending-jiuyou-job',
+      fetchJob,
+      onStatus: vi.fn(),
+      schedule: vi.fn((_callback: () => Promise<void>, _intervalMs: number) => 'pending-timer'),
+      cancel,
+    })
+    await poller.start()
+    poller.dispose()
+    await poller.poll()
+
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('pending-timer')
+    expect(fetchJob).toHaveBeenCalledOnce()
+  })
+})

@@ -56,6 +56,94 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
             self.assertEqual(path, pathlib.Path(handle.name))
             refresh.assert_not_called()
 
+    def test_batch_existing_runtime_json_source_never_calls_refresher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts_file = pathlib.Path(tmp) / 'cross_accounts.local.json'
+            login_path = pathlib.Path(tmp) / 'login_materials' / 'existing.secrets.json'
+            args = holy.build_arg_parser().parse_args([
+                '--account-id', 'acct-1',
+                '--accounts-file', str(accounts_file),
+            ])
+            args.existing_login_json_only = True
+            args.strict_batch_runtime = True
+
+            with patch.object(
+                holy.jiuyou_existing_login_json,
+                'resolve_existing_login_material_data',
+                return_value=(login_path, {
+                    'playerId': 123456,
+                    'token': 'fixture-token',
+                    'wsAddress': 'wss://fixture.invalid/ws',
+                }),
+            ) as resolve, patch.object(
+                holy.refresh_login_material_from_credentials,
+                'refresh_account_login_material',
+            ) as refresh:
+                resolved = holy.resolve_login_json(args)
+
+            self.assertEqual(resolved, login_path)
+            resolve.assert_called_once_with(
+                'acct-1', accounts_file=accounts_file,
+            )
+            self.assertEqual(args._existing_login_material_payload['playerId'], 123456)
+            refresh.assert_not_called()
+
+    def test_batch_existing_runtime_json_validation_failure_never_falls_back(self):
+        args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1'])
+        args.existing_login_json_only = True
+        with patch.object(
+            holy.jiuyou_existing_login_json,
+            'resolve_existing_login_material_data',
+            side_effect=RuntimeError('local validation failed'),
+        ), patch.object(
+            holy.refresh_login_material_from_credentials,
+            'refresh_account_login_material',
+        ) as refresh:
+            with self.assertRaisesRegex(RuntimeError, 'local validation failed'):
+                holy.resolve_login_json(args)
+        refresh.assert_not_called()
+
+    def test_batch_wss_uses_bound_payload_not_legacy_material_loader(self):
+        args = holy.build_arg_parser().parse_args([
+            '--account-id', 'acct-1', '--no-send-ping',
+        ])
+        args.existing_login_json_only = True
+        login_path = pathlib.Path('fixture-login.secrets.json')
+        sockets = []
+
+        def fake_connect(*_args, **_kwargs):
+            socket = FakeWebSocket()
+            sockets.append(socket)
+
+            async def ready():
+                return socket
+
+            return ready()
+
+        payload = {
+            'playerId': 123456,
+            'token': 'fixture-bound-token',
+            'wsAddress': 'wss://fixture.invalid/ws',
+            'openId': '',
+            'nickName': '',
+            'roleId': None,
+            'realmsId': None,
+        }
+        with patch.object(
+            holy.jiuyou_existing_login_json,
+            'resolve_existing_login_material_data',
+            return_value=(login_path, payload),
+        ), patch.object(holy.base, 'load_login_material') as legacy_loader, patch.object(
+            holy.base.websockets, 'connect', side_effect=fake_connect,
+        ):
+            result = asyncio.run(holy.ws_connect_and_login(args))
+        asyncio.run(result[0].close())
+
+        self.assertEqual(result[1], 123456)
+        self.assertEqual(result[2], 'wss://fixture.invalid/ws')
+        self.assertEqual(len(sockets), 1)
+        legacy_loader.assert_not_called()
+
     def test_account_source_forces_no_mumu_and_passes_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

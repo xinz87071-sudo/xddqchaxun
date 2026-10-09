@@ -14,17 +14,20 @@ import {
   fetchAdminCrossRegionOptions,
   fetchCollectionJob,
   fetchCrossAccounts,
+  fetchJiuyouCaptureJob,
   fetchPrivateCrossCredentials,
   refreshLoginMaterialCrossAccount,
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
   startCrossAccountManualRatingCollection,
+  startCrossAccountJiuyouGroupCapture,
   startRatingAccountCollection,
   updateCrossAccountManualRatingScope,
 } from '../localData/client'
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
+import { createJiuyouGroupAccountJobPoller, requestCurrentJsonJiuyouGroupCapture } from './adminGuildAccountJiuyou'
 import { MountainRangeFilter } from './MountainRangeFilter'
 import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
 import {
@@ -38,6 +41,43 @@ import {
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
 type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data' | 'manual-rating'
+type JiuyouGroupAccountResult = { success: boolean; groupCount?: number }
+
+export function CrossAccountJiuyouGroupCaptureControl({
+  account,
+  busy,
+  starting,
+  running,
+  result,
+  onStart,
+}: {
+  account: SafeCrossAccount
+  busy: boolean
+  starting: boolean
+  running: boolean
+  result?: JiuyouGroupAccountResult
+  onStart: (account: SafeCrossAccount) => void | Promise<void>
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        disabled={account.canUseExistingLoginJson !== true || busy}
+        onClick={() => onStart(account)}
+      >
+        {starting ? '启动中…' : running ? '九幽分组采集中…' : '当前 JSON 采集九幽分组'}
+      </button>
+      {(running || starting) && <small role="status">九幽分组采集中</small>}
+      {!running && !starting && result && (
+        <small role="status">
+          {result.success ? '九幽分组采集成功' : '九幽分组采集失败'}
+          {result.groupCount != null ? ` · ${result.groupCount} 个分组` : ''}
+        </small>
+      )}
+    </>
+  )
+}
 
 const ACCOUNT_MOUNTAIN_FALLBACK_MAX = 1035
 
@@ -95,6 +135,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     jobId: string
     action: AccountJobAction
   } | null>(null)
+  const [activeJiuyouGroupJob, setActiveJiuyouGroupJob] = useState<{ accountId: string; jobId: string } | null>(null)
+  const [startingJiuyouGroupAccountId, setStartingJiuyouGroupAccountId] = useState<string | null>(null)
+  const [jiuyouGroupResults, setJiuyouGroupResults] = useState<Record<string, JiuyouGroupAccountResult>>({})
   const [activeAccountJobPhase, setActiveAccountJobPhase] = useState('')
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -229,6 +272,32 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       window.clearInterval(timer)
     }
   }, [activeAccountJob, load, query, status])
+
+  useEffect(() => {
+    if (!activeJiuyouGroupJob) return
+    const { accountId, jobId } = activeJiuyouGroupJob
+    const poller = createJiuyouGroupAccountJobPoller({
+      accountId,
+      jobId,
+      fetchJob: fetchJiuyouCaptureJob,
+      onStatus: (jobStatus) => {
+        if (jobStatus.status === 'queued' || jobStatus.status === 'running') return
+        setJiuyouGroupResults((current) => ({
+          ...current,
+          [jobStatus.accountId]: {
+            success: jobStatus.status === 'success',
+            groupCount: jobStatus.groupCount,
+          },
+        }))
+        setActiveJiuyouGroupJob(null)
+        void load(query, status)
+      },
+    })
+    void poller.start()
+    return () => {
+      poller.dispose()
+    }
+  }, [activeJiuyouGroupJob, load, query, status])
 
   const sortedAccounts = useMemo(
     () => [...accounts].sort((left, right) => (
@@ -422,6 +491,37 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       setError(reason instanceof Error ? reason.message : '启动账号采集失败')
     } finally {
       setBusyKey('')
+    }
+  }
+
+  async function startJiuyouGroupCapture(account: SafeCrossAccount) {
+    let confirmed = false
+    try {
+      const result = await requestCurrentJsonJiuyouGroupCapture(account, {
+        busy: Boolean(activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId) || busyKey === `collect:${account.id}`,
+        confirmStart: (message) => window.confirm(message),
+        startRequest: startCrossAccountJiuyouGroupCapture,
+        onConfirmed: () => {
+          confirmed = true
+          setStartingJiuyouGroupAccountId(account.id)
+          setBusyKey(`collect:${account.id}`)
+          setError(null)
+          setMessage(null)
+          setJiuyouGroupResults((current) => {
+            const next = { ...current }
+            delete next[account.id]
+            return next
+          })
+        },
+      })
+      if (result) setActiveJiuyouGroupJob({ accountId: account.id, jobId: result.jobId })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '启动九幽分组采集失败')
+    } finally {
+      if (confirmed) {
+        setStartingJiuyouGroupAccountId(null)
+        setBusyKey('')
+      }
     }
   }
 
@@ -670,6 +770,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               const canUseLoginMaterial = loginState === 'available'
               const scopeDraft = manualRatingScopeDraft(account)
               const savingScope = busyKey === `scope:${account.id}`
+              const accountJobBusy = Boolean(activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId)
+              const collectingJiuyouGroups = activeJiuyouGroupJob?.accountId === account.id
+              const startingJiuyouGroups = startingJiuyouGroupAccountId === account.id
+              const jiuyouResult = jiuyouGroupResults[account.id]
               return (
                 <div className={`admin-managed-row admin-account-row is-${loginState}`} key={account.id}>
                   <span>
@@ -720,21 +824,29 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                   <span className="admin-managed-actions">
                     <em className={`admin-cross-account-status is-${loginState}`}>{crossAccountLoginStateLabel(loginState)}</em>
                     <div className="admin-account-actions">
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'mumu-login')}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'mumu-login')}>
                         {collecting && activeAccountJob?.action === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'refresh-login')}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'refresh-login')}>
                         {collecting && activeAccountJob?.action === 'refresh-login' ? '重取中…' : '重新获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || Boolean(activeAccountJob) || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
                         {collecting && activeAccountJob?.action === 'collect-data'
                           ? '采集中…'
                           : account.ratingAccount ? '重新采集评级' : '使用 JSON 采集跨服'}
                       </button>
+                      <CrossAccountJiuyouGroupCaptureControl
+                        account={account}
+                        busy={accountJobBusy || busyKey === `collect:${account.id}`}
+                        starting={startingJiuyouGroups}
+                        running={collectingJiuyouGroups}
+                        result={jiuyouResult}
+                        onStart={startJiuyouGroupCapture}
+                      />
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        disabled={!account.manualRatingScope || Boolean(activeAccountJob) || busyKey === `collect:${account.id}`}
+                        disabled={!account.manualRatingScope || accountJobBusy || busyKey === `collect:${account.id}`}
                         title={account.manualRatingScope ? '先刷新登录 JSON，再只采集已保存的山头范围' : '请先保存手动补评级范围'}
                         onClick={() => void startAccountJob(account, 'manual-rating')}
                       >
@@ -746,7 +858,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                             ? '刷新 JSON 并采集范围'
                             : '请先保存手动补评级范围'}
                       </button>
-                      <button type="button" className="btn btn-danger btn-sm" disabled={Boolean(activeAccountJob) || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
+                      <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
                     </div>
                   </span>
                 </div>
