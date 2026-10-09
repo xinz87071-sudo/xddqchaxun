@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import datetime as dt
+import hashlib
 import gzip
 import json
 import pathlib
@@ -802,8 +803,8 @@ def _import_full_member_rows(
             )
             daily_rows += 1
 
-            # Keep the first success within a month/actual-merge period. A fresh
-            # result may replace an expired period only after archiving it.
+            # A successful current-month game response may revise a previously
+            # saved grade. Missing fields still never erase a successful grade.
             raw_rate = member.get('rate')
             monthly_rate = normalize_game_rate(raw_rate)
             if monthly_rate is not None and 0 <= monthly_rate <= 4:
@@ -813,6 +814,7 @@ def _import_full_member_rows(
                     union_id=union_id, player_id=player_id, rate=monthly_rate,
                     first_success_at=normalized_at, source='full-member',
                     server_id=_rating_server_id(member.get('server_id') or member.get('serverId')),
+                    refresh_current=True,
                 )
 
             has_level_data = any(value is not None for value in level_values)
@@ -1202,6 +1204,11 @@ def _valid_rating_month(value: Any) -> str:
     if year < 1 or not 1 <= month_number <= 12:
         raise ValueError('rating_month must be a valid calendar month')
     return month
+
+
+def _next_month_start(month: str) -> str:
+    first = dt.date.fromisoformat(f'{month}-01')
+    return (first.replace(day=28) + dt.timedelta(days=4)).replace(day=1).isoformat()
 
 
 def _rating_evidence_server_sql(conn: sqlite3.Connection, tables: set[str], alias: str) -> str | None:
@@ -1642,6 +1649,7 @@ def persist_game_ratings(
                 union_id=normalized_union_id, player_id=player_id, rate=rate,
                 first_success_at=normalized_at, source='game',
                 server_id=_rating_server_id(member_server[0]) if member_server else None,
+                refresh_current=True,
             )
             status_updated += max(0, conn.execute(
                 '''
@@ -1724,6 +1732,126 @@ def backfill_monthly_ratings(
         conn.commit()
         after = conn.execute('select count(*) from member_monthly_ratings').fetchone()[0]
     return {'before': int(before), 'inserted': int(after - before), 'total': int(after)}
+
+
+def refresh_current_month_ratings_from_observations(
+    *,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    rating_month: str | None = None,
+    apply: bool = False,
+    expected_plan_sha256: str = '',
+) -> dict[str, Any]:
+    """Repair already-captured current grades without inventing merge events.
+
+    Only a strictly newer, legal game observation whose grade differs from an
+    existing monthly row is considered. Preview is read-only. Applying requires
+    its exact preview hash and archives each replaced row through the regular
+    writer. No JSON/daily fallback, missing value, or historical month is used.
+    """
+    current_month = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m')
+    month = _valid_rating_month(rating_month or current_month)
+    if month != current_month:
+        raise ValueError('refresh is restricted to the current Shanghai month')
+    if apply and not re.fullmatch(r'[0-9a-f]{64}', expected_plan_sha256):
+        raise ValueError('apply requires the SHA256 from a read-only preview')
+    connection = connect_db(db_path) if apply else _connect_db_read_only(db_path)
+    with closing(connection) as conn:
+        if apply:
+            conn.execute('begin immediate')
+        has_checks = conn.execute(
+            "select 1 from sqlite_master where type='table' and name='member_monthly_rating_checks'"
+        ).fetchone() is not None
+        checks_join = '''left join member_monthly_rating_checks as checks
+            on checks.rating_month = monthly.rating_month
+            and checks.region_id = monthly.region_id and checks.union_id = monthly.union_id
+            and checks.player_id = monthly.player_id''' if has_checks else ''
+        checks_time = 'checks.last_success_at' if has_checks else 'null'
+        rows = conn.execute(
+            f'''
+            with latest as (
+              select region_id, union_id, player_id, rate, recorded_at,
+                row_number() over (
+                  partition by region_id, union_id, player_id
+                  order by recorded_at desc, rowid desc
+                ) as position
+              from member_rating_observations
+              where recorded_at >= ? and recorded_at < ?
+                and typeof(rate) = 'integer' and rate between 0 and 4
+            )
+            select observations.region_id, observations.union_id,
+              observations.player_id, observations.rate, observations.recorded_at,
+              monthly.rate as old_rate, monthly.first_success_at as old_at,
+              monthly.source as old_source, status.server_id,
+              {checks_time} as last_checked_at
+            from latest as observations
+            inner join member_monthly_ratings as monthly
+              on monthly.rating_month = ?
+              and monthly.region_id = observations.region_id
+              and monthly.union_id = observations.union_id
+              and monthly.player_id = observations.player_id
+            left join member_union_status as status
+              on status.region_id = observations.region_id
+              and status.union_id = observations.union_id
+              and status.player_id = observations.player_id
+            {checks_join}
+            where observations.position = 1
+              and observations.recorded_at > monthly.first_success_at
+              and observations.recorded_at > coalesce({checks_time}, monthly.first_success_at)
+              and observations.rate <> monthly.rate
+            order by observations.region_id, observations.union_id, observations.player_id
+            ''',
+            (f'{month}-01', _next_month_start(month), month),
+        ).fetchall()
+        material = []
+        candidates = []
+        guilds: dict[tuple[int, str], int] = {}
+        for row in rows:
+            server_id = _rating_server_id(row['server_id'])
+            cutoff = get_rating_cutoff(conn, row['region_id'], month, server_id)
+            if cutoff and row['recorded_at'] < cutoff:
+                continue
+            candidates.append(row)
+            material.append([
+                row['region_id'], row['union_id'], row['player_id'],
+                row['old_rate'], row['old_at'], row['old_source'],
+                row['rate'], row['recorded_at'], server_id, cutoff,
+                row['last_checked_at'],
+            ])
+            key = (row['region_id'], row['union_id'])
+            guilds[key] = guilds.get(key, 0) + 1
+        digest = hashlib.sha256(json.dumps(
+            material, ensure_ascii=False, separators=(',', ':'),
+        ).encode('utf-8')).hexdigest()
+        result = {
+            'ok': True, 'ratingMonth': month, 'applied': apply,
+            'candidateMembers': len(candidates), 'candidateGuilds': len(guilds),
+            'planSha256': digest, 'updated': 0, 'archived': 0,
+            'guilds': [
+                {'regionId': region, 'unionId': union, 'members': count}
+                for (region, union), count in sorted(guilds.items())
+            ],
+        }
+        if not apply:
+            return result
+        if candidates and digest != expected_plan_sha256:
+            raise ValueError('rating repair preview changed; rerun the read-only preview')
+        before_archive = conn.execute(
+            'select count(*) from member_monthly_ratings_merge_archive'
+        ).fetchone()[0]
+        for row in candidates:
+            result['updated'] += store_monthly_rating(
+                conn, rating_month=month, region_id=row['region_id'],
+                union_id=row['union_id'], player_id=row['player_id'], rate=row['rate'],
+                first_success_at=row['recorded_at'], source='game-refresh-backfill',
+                server_id=_rating_server_id(row['server_id']), refresh_current=True,
+            )
+        result['archived'] = conn.execute(
+            'select count(*) from member_monthly_ratings_merge_archive'
+        ).fetchone()[0] - before_archive
+        if result['updated'] != len(candidates) or result['archived'] != len(candidates):
+            raise RuntimeError('rating repair count mismatch; transaction will roll back')
+        conn.commit()
+        return result
 
 
 def load_snapshot(path: pathlib.Path) -> dict[str, Any]:
@@ -3042,6 +3170,10 @@ def parse_args() -> argparse.Namespace:
 
     sub.add_parser('init')
     sub.add_parser('backfill-monthly-ratings')
+    refresh_ratings = sub.add_parser('refresh-current-month-ratings')
+    refresh_ratings.add_argument('--rating-month', default='')
+    refresh_ratings.add_argument('--apply', action='store_true')
+    refresh_ratings.add_argument('--expected-plan-sha256', default='')
 
     import_one = sub.add_parser('import-snapshot')
     import_one.add_argument('--snapshot', required=True)
@@ -3175,6 +3307,12 @@ def main() -> int:
         return 0
     if args.cmd == 'backfill-monthly-ratings':
         print_json(backfill_monthly_ratings(db_path=db_path))
+        return 0
+    if args.cmd == 'refresh-current-month-ratings':
+        print_json(refresh_current_month_ratings_from_observations(
+            db_path=db_path, rating_month=args.rating_month or None,
+            apply=args.apply, expected_plan_sha256=args.expected_plan_sha256,
+        ))
         return 0
     if args.cmd == 'query-rating-keys':
         print_json({'keys': query_monthly_rating_union_keys(db_path, args.rating_month)})

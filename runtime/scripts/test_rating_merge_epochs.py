@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import sqlite3
 import unittest
@@ -19,6 +20,30 @@ def servers(start: int, count: int) -> list[int]:
 
 def new_connection() -> sqlite3.Connection:
     return sqlite3.connect(":memory:")
+
+
+def current_shanghai_month() -> str:
+    shanghai = dt.timezone(dt.timedelta(hours=8), "Asia/Shanghai")
+    return dt.datetime.now(shanghai).strftime("%Y-%m")
+
+
+def previous_month(month: str) -> str:
+    year, number = (int(part) for part in month.split("-"))
+    if number == 1:
+        return f"{year - 1:04d}-12"
+    return f"{year:04d}-{number - 1:02d}"
+
+
+def create_monthly_ratings_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        create table member_monthly_ratings(
+          rating_month text not null, region_id integer not null, union_id text not null,
+          player_id text not null, rate integer not null, first_success_at text not null,
+          source text, primary key(rating_month, region_id, union_id, player_id)
+        )
+        """
+    )
 
 
 class RatingMergeEpochTests(unittest.TestCase):
@@ -303,7 +328,35 @@ class RatingMergeEpochTests(unittest.TestCase):
             for row in conn.execute("select name from sqlite_master where type='table'")
         }
         self.assertNotIn("rating_merge_events", tables)
+        self.assertNotIn("member_monthly_rating_checks", tables)
         conn.close()
+
+    def test_monthly_rating_check_schema_is_idempotent_and_primary_key_lookups_are_indexed(self):
+        init_rating_merge_schema(self.conn)
+        init_rating_merge_schema(self.conn)
+        self.assertEqual(
+            self.conn.execute(
+                "select count(*) from sqlite_master where type='table' and name='member_monthly_rating_checks'"
+            ).fetchone()[0],
+            1,
+        )
+        columns = self.conn.execute("pragma table_info(member_monthly_rating_checks)").fetchall()
+        primary_key = [row[1] for row in sorted(columns, key=lambda row: row[5]) if row[5]]
+        self.assertEqual(
+            primary_key,
+            ["rating_month", "region_id", "union_id", "player_id"],
+        )
+        plan = self.conn.execute(
+            """
+            explain query plan
+            select last_success_at, last_rate
+            from member_monthly_rating_checks
+            where rating_month='2026-10' and region_id=1 and union_id='u' and player_id='p'
+            """
+        ).fetchall()
+        plan_text = " ".join(str(row[3]).lower() for row in plan)
+        self.assertIn("search member_monthly_rating_checks", plan_text)
+        self.assertNotIn("scan member_monthly_rating_checks", plan_text)
 
     def test_validity_sql_bounds_future_epochs_and_accepts_static_server_subqueries(self):
         record_cross_region_observation(
@@ -403,6 +456,279 @@ class RatingMergeEpochTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual(len(archived), 1)
         self.assertEqual(tuple(archived[0]), (4, "2026-07-05 00:00:00", "old", "2026-07-10 00:00:00"))
+
+    def test_current_shanghai_month_refresh_requires_newer_timestamp_and_changed_value(self):
+        create_monthly_ratings_table(self.conn)
+        month = current_shanghai_month()
+        original_at = f"{month}-01 10:00:00"
+        refresh_at = f"{month}-01 10:00:01"
+        same_value_at = f"{month}-02 10:00:00"
+        zero_at = f"{month}-03 10:00:00"
+        self.conn.execute(
+            "insert into member_monthly_ratings values (?, 901, 'u1', 'p1', 4, ?, 'initial')",
+            (month, original_at),
+        )
+        self.conn.execute(
+            "insert into member_monthly_ratings values (?, 901, 'u1', 'default-api', 4, ?, 'initial')",
+            (month, original_at),
+        )
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="default-api",
+            rate=3, first_success_at=refresh_at, source="legacy-default",
+        ), 0)
+
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="p1",
+            rate=3, first_success_at=refresh_at, source="revision-one", refresh_current=True,
+        ), 1)
+        # A newer observation with the same value is not a revision.
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="p1",
+            rate=3, first_success_at=same_value_at, source="same-value", refresh_current=True,
+        ), 0)
+        # A different value at the exact same time, or an older replay, is stale.
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="p1",
+            rate=2, first_success_at=refresh_at, source="duplicate-time", refresh_current=True,
+        ), 0)
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="p1",
+            rate=2, first_success_at=original_at, source="older-replay", refresh_current=True,
+        ), 0)
+        # Zero is a valid changed rating, and an exact replay remains idempotent.
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="p1",
+            rate=0, first_success_at=zero_at, source="revision-two", refresh_current=True,
+        ), 1)
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=901, union_id="u1", player_id="p1",
+            rate=0, first_success_at=zero_at, source="revision-two-replay", refresh_current=True,
+        ), 0)
+
+        current = self.conn.execute(
+            "select rate, first_success_at, source from member_monthly_ratings where rating_month=? and region_id=901 and player_id='p1'",
+            (month,),
+        ).fetchone()
+        self.assertEqual(tuple(current), (0, zero_at, "revision-two"))
+        archived = self.conn.execute(
+            """
+            select rate, first_success_at, source, invalidated_at, event_key
+            from member_monthly_ratings_merge_archive
+            where rating_month=? and region_id=901 and player_id='p1'
+            order by archive_id
+            """,
+            (month,),
+        ).fetchall()
+        self.assertEqual(
+            [tuple(row) for row in archived],
+            [
+                (4, original_at, "initial", refresh_at, "rating-refresh"),
+                (3, refresh_at, "revision-one", zero_at, "rating-refresh"),
+            ],
+        )
+        self.assertEqual(
+            self.conn.execute(
+                "select last_success_at, last_rate, source from member_monthly_rating_checks where rating_month=? and region_id=901 and player_id='p1'",
+                (month,),
+            ).fetchone(),
+            (zero_at, 0, "revision-two"),
+        )
+
+    def test_same_rate_success_watermark_rejects_intervening_late_rating(self):
+        create_monthly_ratings_table(self.conn)
+        month = current_shanghai_month()
+        day1 = f"{month}-01 10:00:00"
+        day7 = f"{month}-07 10:00:00"
+        day9 = f"{month}-09 10:00:00"
+        day10 = f"{month}-10 10:00:00"
+        self.conn.execute(
+            "insert into member_monthly_ratings values (?, 904, 'u1', 'p1', 4, ?, 'day-one')",
+            (month, day1),
+        )
+
+        # Same rating at day 9 is a successful observation and raises the
+        # watermark, even though it does not revise the monthly snapshot.
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=904, union_id="u1", player_id="p1",
+            rate=4, first_success_at=day9, source="same-on-day-nine", refresh_current=True,
+        ), 0)
+        self.assertEqual(
+            self.conn.execute(
+                "select rate, first_success_at, source from member_monthly_ratings where rating_month=? and region_id=904 and player_id='p1'",
+                (month,),
+            ).fetchone(),
+            (4, day1, "day-one"),
+        )
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_ratings_merge_archive where region_id=904").fetchone()[0],
+            0,
+        )
+        # The late day-7 change is later than first_success_at but older than
+        # the accepted-rating watermark, so it cannot win.
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=904, union_id="u1", player_id="p1",
+            rate=3, first_success_at=day7, source="late-day-seven", refresh_current=True,
+        ), 0)
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=904, union_id="u1", player_id="p1",
+            rate=3, first_success_at=day9, source="same-time-conflict", refresh_current=True,
+        ), 0)
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=904, union_id="u1", player_id="p1",
+            rate=3, first_success_at=day10, source="day-ten", refresh_current=True,
+        ), 1)
+        self.assertEqual(
+            self.conn.execute(
+                "select rate, first_success_at, source from member_monthly_ratings where rating_month=? and region_id=904 and player_id='p1'",
+                (month,),
+            ).fetchone(),
+            (3, day10, "day-ten"),
+        )
+        self.assertEqual(
+            self.conn.execute(
+                "select rate, first_success_at, source from member_monthly_ratings_merge_archive where rating_month=? and region_id=904 and player_id='p1'",
+                (month,),
+            ).fetchone(),
+            (4, day1, "day-one"),
+        )
+
+    def test_refresh_is_current_month_only_and_none_is_not_a_rating(self):
+        create_monthly_ratings_table(self.conn)
+        month = current_shanghai_month()
+        old_month = previous_month(month)
+        old_at = f"{old_month}-01 10:00:00"
+        self.conn.execute(
+            "insert into member_monthly_ratings values (?, 902, 'u1', 'prior', 4, ?, 'historical')",
+            (old_month, old_at),
+        )
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=old_month, region_id=902, union_id="u1", player_id="prior",
+            rate=3, first_success_at=f"{old_month}-02 10:00:00", source="late-revision",
+            refresh_current=True,
+        ), 0)
+        row = self.conn.execute(
+            "select rate, first_success_at, source from member_monthly_ratings where rating_month=? and player_id='prior'",
+            (old_month,),
+        ).fetchone()
+        self.assertEqual(tuple(row), (4, old_at, "historical"))
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_rating_checks").fetchone()[0],
+            0,
+        )
+
+        with self.assertRaises(ValueError):
+            store_monthly_rating(
+                self.conn, rating_month=month, region_id=902, union_id="u1", player_id="prior",
+                rate=None, first_success_at=f"{month}-02 10:00:00", source="missing",
+                refresh_current=True,
+            )
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_rating_checks").fetchone()[0],
+            0,
+        )
+        current_at = f"{month}-02 10:00:00"
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=902, union_id="u1", player_id="new-player",
+            rate=0, first_success_at=current_at, source="first-current", refresh_current=True,
+        ), 1)
+        self.assertEqual(
+            self.conn.execute(
+                "select last_success_at, last_rate, source from member_monthly_rating_checks where rating_month=? and region_id=902 and player_id='new-player'",
+                (month,),
+            ).fetchone(),
+            (current_at, 0, "first-current"),
+        )
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_rating_checks where rating_month=?", (old_month,)).fetchone()[0],
+            0,
+        )
+
+    def test_merge_cutoff_precedes_refresh_archive_reason_and_allows_first_legal_value(self):
+        create_monthly_ratings_table(self.conn)
+        month = current_shanghai_month()
+        old16 = servers(316101, 16)
+        new32 = servers(316101, 32)
+        cutoff = f"{month}-15 01:00:00"
+        record_cross_region_observation(
+            self.conn, region_id=910, server_ids=old16,
+            recorded_at=f"{month}-01 01:00:00",
+        )
+        record_cross_region_observation(
+            self.conn, region_id=911, server_ids=new32, recorded_at=cutoff,
+        )
+        old_at = f"{month}-05 01:00:00"
+        self.conn.execute(
+            "insert into member_monthly_ratings values (?, 910, 'u1', 'p1', 4, ?, 'pre-merge')",
+            (month, old_at),
+        )
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=910, union_id="u1", player_id="p1",
+            rate=3, first_success_at=f"{month}-14 23:59:59", source="pre-cutoff",
+            server_id=316101, refresh_current=True,
+        ), 0)
+        self.assertIsNone(self.conn.execute(
+            "select 1 from member_monthly_rating_checks where rating_month=? and region_id=910 and player_id='p1'",
+            (month,),
+        ).fetchone())
+        fresh_at = f"{month}-15 01:00:01"
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=910, union_id="u1", player_id="p1",
+            rate=3, first_success_at=fresh_at, source="first-post-merge", server_id=316101,
+            refresh_current=True,
+        ), 1)
+        archived = self.conn.execute(
+            "select invalidated_at, event_key, source from member_monthly_ratings_merge_archive where region_id=910"
+        ).fetchone()
+        self.assertEqual(archived[0], cutoff)
+        self.assertNotEqual(archived[1], "rating-refresh")
+        self.assertTrue(archived[1])
+        self.assertEqual(archived[2], "pre-merge")
+        self.assertEqual(get_rating_cutoff(self.conn, 910, month), cutoff)
+        self.assertEqual(
+            self.conn.execute(
+                "select last_success_at from member_monthly_rating_checks where rating_month=? and region_id=910 and player_id='p1'",
+                (month,),
+            ).fetchone()[0],
+            fresh_at,
+        )
+
+    def test_current_month_refresh_and_archive_rollback_with_outer_transaction(self):
+        create_monthly_ratings_table(self.conn)
+        month = current_shanghai_month()
+        original_at = f"{month}-01 10:00:00"
+        refresh_at = f"{month}-02 10:00:00"
+        self.conn.execute(
+            "insert into member_monthly_ratings values (?, 903, 'u1', 'p1', 4, ?, 'original')",
+            (month, original_at),
+        )
+        self.conn.commit()
+
+        self.assertEqual(store_monthly_rating(
+            self.conn, rating_month=month, region_id=903, union_id="u1", player_id="p1",
+            rate=2, first_success_at=refresh_at, source="refreshed", refresh_current=True,
+        ), 1)
+        self.assertTrue(self.conn.in_transaction)
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_ratings_merge_archive").fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_rating_checks where region_id=903").fetchone()[0],
+            1,
+        )
+        self.conn.rollback()
+        row = self.conn.execute(
+            "select rate, first_success_at, source from member_monthly_ratings where region_id=903"
+        ).fetchone()
+        self.assertEqual(tuple(row), (4, original_at, "original"))
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_ratings_merge_archive").fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute("select count(*) from member_monthly_rating_checks where region_id=903").fetchone()[0],
+            0,
+        )
 
     def test_record_and_store_leave_no_outer_transaction_uncommitted_until_caller_chooses(self):
         conn = sqlite3.connect(":memory:")

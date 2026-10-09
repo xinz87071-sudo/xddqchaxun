@@ -1278,6 +1278,22 @@ async def run(args: argparse.Namespace) -> int:
         raise RuntimeError("no account session passed WebSocket login")
     print(f"[pool] sessions={len(sessions)} rejected={len(rejected)}", flush=True)
 
+    # Daily full-member collection is a separate production path from the old
+    # cross/top-N collector. Confirm each logged-in account's own actual scope
+    # before member writes; target unions may belong to a different region.
+    topology_results = []
+    for session in sessions:
+        topology_results.append(await pool.record_session_rating_topology(
+            session, db_path=pathlib.Path(args.db_path), timeout=args.union_timeout,
+            source_path='full-member-pool#201651',
+        ))
+    print(
+        f"[rating-topology] attempted={len(topology_results)} "
+        f"confirmed={sum(row.get('confirmed') is True for row in topology_results)} "
+        f"recorded={sum(row.get('recorded') is True for row in topology_results)}",
+        flush=True,
+    )
+
     union_shards = pool.assign_rows(sources, sessions)
     pending_attribute_groups = group_members_by_union(pending_attribute_members)
     progress.initialize_pending_members(pending_attribute_groups)

@@ -136,17 +136,20 @@ class RatingMergeIntegrationTests(unittest.TestCase):
         result = self.game('p1', 0, '2026-10-08 12:01:00')
         self.assertEqual(result['monthlyUpdated'], 1)
         self.assertEqual(self.rates(), {'p1': '0', 'p2': None})
-        self.assertEqual(self.game('p1', 4, '2026-10-08 12:02:00', 2)['monthlyUpdated'], 0)
-        self.assertEqual(self.rates(), {'p1': '0', 'p2': None})
+        self.assertEqual(self.game('p1', 4, '2026-10-08 12:02:00', 2)['monthlyUpdated'], 1)
+        self.assertEqual(self.rates(), {'p1': '4', 'p2': None})
         with closing(sqlite3.connect(self.db_path)) as conn:
             archived = conn.execute(
                 'select rate,first_success_at,invalidated_at from member_monthly_ratings_merge_archive'
             ).fetchall()
-        self.assertEqual(archived, [(4, '2026-10-01 10:00:00', '2026-10-08 12:00:00')])
+        self.assertEqual(archived, [
+            (4, '2026-10-01 10:00:00', '2026-10-08 12:00:00'),
+            (0, '2026-10-08 12:01:00', '2026-10-08 12:02:00'),
+        ])
         self.assertEqual(query_monthly_rating_union_keys(self.db_path, '2026-10'), ['101:a', '103:other'])
         self.assertEqual(query_union_rating_state(
             self.db_path, region_ids=[201], union_id='a', rating_month='2026-10',
-        )['rates'], {'p1': 0})
+        )['rates'], {'p1': 4})
 
     def test_second_upgrade_expires_new_period_again_and_keeps_both_archives(self):
         self.upgrade()

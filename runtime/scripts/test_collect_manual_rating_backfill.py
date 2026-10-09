@@ -762,10 +762,143 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows[0]['queryMethod'], 'union_detail_in_group_fallback')
             self.assertEqual(rows[0]['requestCount'], 2)
 
+    async def test_topology_observation_precedes_rating_uses_home_region_and_connected_player(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1, home_region_id=401)
+            items = build_work_items(
+                [account], [target(1, 999, '101', 9001)], {'minSid': 1, 'maxSid': 1},
+            )
+            db_path = root / 'explicit-history.sqlite3'
+            events = []
+
+            async def fake_connect(args, send_ping=False):
+                events.append(('connect',))
+                ws = FakeManualRatingWs('a', 7770001, lambda: None)
+                return ws, 7770001, args.ws_url, {'ret': 0}, []
+
+            async def fake_topology(session, *, db_path, timeout, source_path):
+                events.append((
+                    'topology', session.candidate.region_id, session.candidate.player_id,
+                    session.websocket.player_id, pathlib.Path(db_path), timeout, source_path,
+                ))
+                return {
+                    'confirmed': True,
+                    'recorded': True,
+                    'status': 'baseline',
+                    'regionId': session.candidate.region_id,
+                    'serverCount': 16,
+                }
+
+            async def fake_request(ws, player_id, union_id, server_id, timeout, raw_frames):
+                events.append(('rating', ws.player_id, player_id, union_id))
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 55}, 'rate': 4}]}
+
+            topology_results = []
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-topology-before-rating',
+                request_timeout=2,
+                connect_and_login=fake_connect,
+                db_path=db_path,
+                topology_recorder=fake_topology,
+                topology_results=topology_results,
+                request_union_detail=fake_request,
+            )
+
+            self.assertEqual(rows[0]['status'], 'success')
+            self.assertEqual(events[0], ('connect',))
+            self.assertEqual(events[1], (
+                'topology', 401, 7770001, 7770001, db_path, 2.0,
+                'manual-rating-backfill#201651',
+            ))
+            self.assertEqual(events[2], ('rating', 7770001, 7770001, 101))
+            self.assertEqual(topology_results[0]['regionId'], 401)
+            self.assertEqual(topology_results[0]['status'], 'baseline')
+            self.assertNotIn(999, [events[1][1], topology_results[0]['regionId']])
+
+    async def test_invalid_home_region_skips_topology_without_guessing_target_region(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1, home_region_id=None)
+            items = build_work_items(
+                [account], [target(1, 999, '101', 9001)], {'minSid': 1, 'maxSid': 1},
+            )
+            recorder_calls = []
+            topology_results = []
+
+            async def fake_connect(args, send_ping=False):
+                return FakeManualRatingWs('a', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_topology(*args, **kwargs):
+                recorder_calls.append((args, kwargs))
+                return {'confirmed': True, 'recorded': True, 'status': 'baseline'}
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 55}, 'rate': 4}]}
+
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-invalid-home-region',
+                request_timeout=1,
+                connect_and_login=fake_connect,
+                db_path=root / 'history.sqlite3',
+                topology_recorder=fake_topology,
+                topology_results=topology_results,
+                request_union_detail=fake_request,
+            )
+
+            self.assertEqual(rows[0]['status'], 'success')
+            self.assertEqual(recorder_calls, [])
+            self.assertEqual(topology_results[0]['status'], 'invalid_home_region_id')
+            self.assertIsNone(topology_results[0]['regionId'])
+            self.assertFalse(topology_results[0]['confirmed'])
+
+    async def test_topology_recorder_failure_does_not_block_rating_or_leak_exception_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1, home_region_id=401)
+            items = build_work_items(
+                [account], [target(1, 999, '101', 9001)], {'minSid': 1, 'maxSid': 1},
+            )
+            rating_calls = []
+            topology_results = []
+
+            async def fake_connect(args, send_ping=False):
+                return FakeManualRatingWs('a', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def failing_topology(*args, **kwargs):
+                raise RuntimeError('do-not-serialize private-token-or-wss-url')
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                rating_calls.append(union_id)
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 55}, 'rate': 4}]}
+
+            rows = await collect_account_targets(
+                account,
+                items,
+                job_id='job-topology-failure',
+                request_timeout=1,
+                connect_and_login=fake_connect,
+                db_path=root / 'history.sqlite3',
+                topology_recorder=failing_topology,
+                topology_results=topology_results,
+                request_union_detail=fake_request,
+            )
+
+            self.assertEqual(rating_calls, [101])
+            self.assertEqual(rows[0]['status'], 'success')
+            self.assertEqual(topology_results[0]['status'], 'collector_error')
+            self.assertFalse(topology_results[0]['confirmed'])
+            self.assertNotIn('private-token', json.dumps(topology_results))
+            self.assertNotIn('wss://', json.dumps(topology_results))
+
     async def test_rate_limit_stops_account_and_marks_remaining_targets_not_sent(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
-            account = self.make_account(root, 'a', 10001, 1, 3)
+            account = self.make_account(root, 'a', 10001, 1, 3, home_region_id=77)
             items = build_work_items(
                 [account],
                 [target(1, 10, '101'), target(2, 20, '102'), target(3, 30, '103')],
@@ -806,7 +939,7 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
     async def test_ret_30_reconnects_once_then_stops_but_ret_36_continues_without_retry(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
-            account = self.make_account(root, 'a', 10001, 1, 3)
+            account = self.make_account(root, 'a', 10001, 1, 3, home_region_id=77)
             items = build_work_items(
                 [account],
                 [target(1, 10, '101'), target(2, 20, '102'), target(3, 30, '103')],
@@ -814,15 +947,24 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             )
             connect_count = 0
             request_calls = []
+            topology_calls = []
+            event_order = []
             sleeps = []
 
             async def fake_connect(args, send_ping=False):
                 nonlocal connect_count
                 connect_count += 1
+                event_order.append(('connect', connect_count))
                 return FakeManualRatingWs(f'a-{connect_count}', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def fake_topology(session, **kwargs):
+                topology_calls.append((session.websocket.account_id, session.candidate.region_id, kwargs['source_path']))
+                event_order.append(('topology', session.websocket.account_id))
+                return {'confirmed': True, 'recorded': True, 'status': 'same_topology', 'serverCount': 32}
 
             async def mixed_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
                 request_calls.append((ws.account_id, union_id))
+                event_order.append(('rating', ws.account_id, union_id))
                 if union_id == 101:
                     return {'ret': 36, 'memberList': []}
                 return {'ret': 30, 'memberList': []}
@@ -840,12 +982,24 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                 request_timeout=1,
                 request_sleep=8,
                 connect_and_login=fake_connect,
+                db_path=root / 'history.sqlite3',
+                topology_recorder=fake_topology,
                 request_union_detail_cross=mixed_request,
                 request_union_detail_in_group=unused_group,
                 sleep=fake_sleep,
             )
 
             self.assertEqual(connect_count, 2)
+            self.assertEqual(topology_calls, [
+                ('a-1', 77, 'manual-rating-backfill#201651'),
+                ('a-2', 77, 'manual-rating-backfill#201651'),
+            ])
+            self.assertEqual(event_order, [
+                ('connect', 1), ('topology', 'a-1'),
+                ('rating', 'a-1', 101), ('rating', 'a-1', 102),
+                ('connect', 2), ('topology', 'a-2'),
+                ('rating', 'a-2', 102),
+            ])
             self.assertEqual(request_calls, [('a-1', 101), ('a-1', 102), ('a-2', 102)])
             self.assertEqual([row['status'] for row in rows], [
                 'server_rejected',
@@ -859,8 +1013,8 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             accounts = [
-                self.make_account(root, 'a', 10001, 1, 2),
-                self.make_account(root, 'b', 20001, 1, 1),
+                self.make_account(root, 'a', 10001, 1, 2, home_region_id=77),
+                self.make_account(root, 'b', 20001, 1, 1, home_region_id=78),
             ]
             targets = [target(1, 10, '101', 9001), target(2, 20, '102', 9002)]
             requested = {'minSid': 1, 'maxSid': 2}
@@ -879,6 +1033,7 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             max_requests_by_account = {}
             request_calls = []
             persisted_sequences = []
+            topology_db_paths = []
 
             async def fake_connect(args, send_ping=False):
                 nonlocal active_accounts, max_active_accounts
@@ -914,6 +1069,16 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                     }],
                 }
 
+            async def fake_topology(session, *, db_path, timeout, source_path):
+                topology_db_paths.append((pathlib.Path(db_path), session.candidate.region_id, source_path))
+                return {
+                    'confirmed': True,
+                    'recorded': True,
+                    'status': 'baseline',
+                    'regionId': session.candidate.region_id,
+                    'serverCount': 16,
+                }
+
             def fake_persist(rows, **kwargs):
                 persisted_sequences.append(kwargs['attempt_sequence'])
                 return {
@@ -938,6 +1103,7 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                 request_timeout=1.0,
                 connect_and_login=fake_connect,
                 request_union_detail=fake_request,
+                topology_recorder=fake_topology,
                 persist_ratings=fake_persist,
             )
 
@@ -949,6 +1115,14 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                 ('a', 102, 9002, 201604, 1604),
             ])
             self.assertEqual(persisted_sequences, [1, 2, 3])
+            self.assertEqual(
+                {row[0] for row in topology_db_paths},
+                {root / 'history.sqlite3'},
+            )
+            self.assertEqual({row[1] for row in topology_db_paths}, {77, 78})
+            self.assertEqual({row[2] for row in topology_db_paths}, {'manual-rating-backfill#201651'})
+            self.assertEqual(result['ratingTopology']['observationCount'], 2)
+            self.assertEqual(result['ratingTopology']['recordedCount'], 2)
             self.assertEqual(result['attemptCompleted'], 3)
             self.assertEqual(result['requestSentCount'], 3)
             self.assertEqual(result['successWithoutRateCount'], 0)
@@ -969,6 +1143,123 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['monthlyCoverage']['status'], 'unknown')
             self.assertFalse(result['stateUpdated'])
             self.assertTrue(all(ws_count == 0 for ws_count in active_requests.values()))
+
+    async def test_default_connector_path_enables_topology_recorder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1, home_region_id=401)
+            targets = [target(1, 999, '101', 9001)]
+            snapshot = {
+                'requestedMinSid': 1,
+                'requestedMaxSid': 1,
+                'targets': targets,
+                'sha256': 'a' * 64,
+            }
+            items = build_work_items([account], targets, {'minSid': 1, 'maxSid': 1})
+            job = build_initial_job('job-default-topology', snapshot, [account], items)
+            events = []
+            db_path = root / 'default-path.sqlite3'
+
+            async def fake_connect(args, send_ping=False):
+                events.append(('connect',))
+                return FakeManualRatingWs('a', 7770001, lambda: None), 7770001, args.ws_url, {'ret': 0}, []
+
+            async def fake_topology(session, *, db_path, timeout, source_path):
+                events.append(('topology', session.candidate.region_id, session.candidate.player_id, pathlib.Path(db_path), source_path))
+                return {
+                    'confirmed': True,
+                    'recorded': True,
+                    'status': 'baseline',
+                    'regionId': session.candidate.region_id,
+                    'serverCount': 16,
+                }
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                events.append(('rating', union_id))
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 55}, 'rate': 4}]}
+
+            def fake_persist(members, **kwargs):
+                return {'received': len(members), 'valid': len(members), 'observed': len(members)}
+
+            with (
+                patch('direct_cross_top_unions_ws.ws_connect_and_login', new=fake_connect),
+                patch('collect_full_union_pool.record_session_rating_topology', new=fake_topology),
+            ):
+                result = await run_manual_rating_backfill(
+                    job=job,
+                    snapshot=snapshot,
+                    accounts=[account],
+                    work_items=items,
+                    db_path=db_path,
+                    job_path=root / 'job.json',
+                    attempts_path=root / 'attempts.jsonl',
+                    state_path=root / 'state.json',
+                    max_account_concurrency=1,
+                    request_timeout=1,
+                    request_union_detail=fake_request,
+                    persist_ratings=fake_persist,
+                )
+
+            self.assertEqual(events, [
+                ('connect',),
+                ('topology', 401, 7770001, db_path, 'manual-rating-backfill#201651'),
+                ('rating', 101),
+            ])
+            self.assertEqual(result['ratingTopology']['recordedCount'], 1)
+            self.assertEqual(result['targetUnionSuccess'], 1)
+
+    async def test_runner_keeps_safe_topology_failure_summary_and_completes_rating(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            account = self.make_account(root, 'a', 10001, 1, 1, home_region_id=401)
+            targets = [target(1, 999, '101', 9001)]
+            snapshot = {
+                'requestedMinSid': 1,
+                'requestedMaxSid': 1,
+                'targets': targets,
+                'sha256': 'a' * 64,
+            }
+            items = build_work_items([account], targets, {'minSid': 1, 'maxSid': 1})
+            job = build_initial_job('job-topology-safe-summary', snapshot, [account], items)
+
+            async def fake_connect(args, send_ping=False):
+                return FakeManualRatingWs('a', args.login_player_id, lambda: None), args.login_player_id, args.ws_url, {'ret': 0}, []
+
+            async def failing_topology(*args, **kwargs):
+                raise RuntimeError('must-not-escape private credential')
+
+            async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                return {'ret': 0, 'memberList': [{'playerData': {'playerId': 55}, 'rate': 4}]}
+
+            def fake_persist(members, **kwargs):
+                return {'received': len(members), 'valid': len(members), 'observed': len(members)}
+
+            result = await run_manual_rating_backfill(
+                job=job,
+                snapshot=snapshot,
+                accounts=[account],
+                work_items=items,
+                db_path=root / 'history.sqlite3',
+                job_path=root / 'job.json',
+                attempts_path=root / 'attempts.jsonl',
+                state_path=root / 'state.json',
+                max_account_concurrency=1,
+                request_timeout=1,
+                connect_and_login=fake_connect,
+                request_union_detail=fake_request,
+                topology_recorder=failing_topology,
+                persist_ratings=fake_persist,
+            )
+
+            self.assertEqual(result['status'], 'completed')
+            self.assertEqual(result['targetUnionSuccess'], 1)
+            self.assertEqual(result['ratingTopology']['observationCount'], 1)
+            self.assertEqual(result['ratingTopology']['confirmedCount'], 0)
+            self.assertEqual(result['ratingTopology']['observations'][0]['status'], 'collector_error')
+            self.assertFalse(result['ratingTopology']['observations'][0]['confirmed'])
+            saved_job = (root / 'job.json').read_text(encoding='utf-8')
+            self.assertNotIn('private credential', saved_job)
+            self.assertNotIn('wss://', saved_job)
 
     async def test_offline_end_to_end_replay_freezes_targets_persists_only_rates_and_reports_complete_missing(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1322,7 +1613,6 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
         source = inspect.getsource(collect_account_targets)
         self.assertNotIn('request_cross_servers', source)
         self.assertNotIn('request_union_list', source)
-        self.assertNotIn('201651', source)
         self.assertNotIn('22103', source)
 
 

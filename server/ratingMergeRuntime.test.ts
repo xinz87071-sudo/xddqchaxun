@@ -10,8 +10,9 @@ import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import { currentManualRatingMonth } from './manualRatingBackfill.ts'
 
-// This intentionally exercises only the fixed local guild HTTP routes. The
-// cross-detail/export branches remain covered by ratingMergeApplicationContract.test.ts.
+// This covers fixed local guild invalidation and current cross-guild rating
+// refresh over HTTP. Broader cross-detail/export contracts remain covered by
+// ratingMergeApplicationContract.test.ts.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
 const ownGuild = {
@@ -30,10 +31,15 @@ import sys
 sys.dont_write_bytecode = True
 db_path, scripts_root, action, month, timestamp = sys.argv[1:]
 sys.path.insert(0, scripts_root)
-from history_db import init_rating_merge_schema, record_cross_region_observation, store_monthly_rating
+from history_db import (
+    import_full_member_rows, init_rating_merge_schema,
+    persist_game_ratings, query_union_rating_state,
+    record_cross_region_observation, store_monthly_rating,
+)
 from rating_merge_epochs import seed_rating_merge_baseline
 
 connection = sqlite3.connect(db_path)
+connection_open = True
 try:
     connection.execute('''
         create table if not exists member_monthly_ratings (
@@ -83,15 +89,85 @@ try:
         if event.get('status') != 'upgrade' or event.get('mergeSize') != 64:
             raise AssertionError('real 64-server observation did not produce a second merge upgrade')
         result = {'ok': True, 'status': event['status'], 'mergeSize': event['mergeSize']}
+    elif action == 'seedCurrent4':
+        connection.commit()
+        connection.close()
+        connection_open = False
+        imported = import_full_member_rows(
+            [{
+                'region_id': 8800, 'union_id': '88000000001', 'player_id': '1',
+                'server_id': 8800000, 'player_name': 'fixture-player-1',
+                'union_name': 'fixture-cross-guild', 'fight_power': '2000000',
+                'rate': 4, 'attrs_ok': False,
+            }],
+            recorded_at=timestamp,
+            successful_unions=[{'region_id': 8800, 'union_id': '88000000001'}],
+            db_path=db_path,
+        )
+        if imported.get('membershipUnions') != 1:
+            raise AssertionError('full-member fixture did not create active guild membership')
+        result = {'ok': True, 'status': 'seeded-current-4', 'membershipUnions': imported['membershipUnions']}
+    elif action == 'game3':
+        connection.commit()
+        connection.close()
+        connection_open = False
+        written = persist_game_ratings(
+            [{'playerId': '1', 'rate': 3}], region_id=8800, union_id='88000000001',
+            recorded_at=timestamp, job_id='fixture-game-refresh', attempt_sequence=1,
+            db_path=db_path,
+        )
+        if written.get('observed') != 1:
+            raise AssertionError('real game-rating writer did not observe the active fixture member')
+        result = {
+            'ok': True, 'status': 'game-rating',
+            'observed': written['observed'], 'monthlyUpdated': written['monthlyUpdated'],
+        }
+    elif action == 'missingFullMember':
+        connection.commit()
+        connection.close()
+        connection_open = False
+        imported = import_full_member_rows(
+            [{
+                'region_id': 8800, 'union_id': '88000000001', 'player_id': '1',
+                'server_id': 8800000, 'player_name': 'fixture-player-1',
+                'union_name': 'fixture-cross-guild', 'fight_power': '2000000',
+                'rate': None, 'attrs_ok': False,
+            }],
+            recorded_at=timestamp,
+            successful_unions=[{'region_id': 8800, 'union_id': '88000000001'}],
+            db_path=db_path,
+        )
+        result = {'ok': True, 'status': 'missing-full-member', 'membershipUnions': imported['membershipUnions']}
+    elif action == 'inspectCurrentRating':
+        monthly = connection.execute(
+            '''select rate, first_success_at from member_monthly_ratings
+               where rating_month = ? and region_id = 8800 and union_id = '88000000001' and player_id = '1' ''',
+            (month,),
+        ).fetchone()
+        merge_events = connection.execute('select count(*) from rating_merge_events').fetchone()[0]
+        state = query_union_rating_state(
+            db_path, region_ids=[8800], union_id='88000000001', rating_month=month,
+            server_ids=[8800000],
+        )
+        result = {
+            'ok': True, 'status': 'current-rating-state',
+            'monthlyRate': monthly[0] if monthly else None,
+            'firstSuccessAt': monthly[1] if monthly else None,
+            'mergeEvents': merge_events,
+            'invalidatedAt': state.get('invalidatedAt'),
+        }
     else:
         raise ValueError('unknown fixture mutation')
-    connection.commit()
+    if connection_open:
+        connection.commit()
     print(json.dumps(result, separators=(',', ':')))
 except Exception:
-    connection.rollback()
+    if connection_open:
+        connection.rollback()
     raise
 finally:
-    connection.close()
+    if connection_open:
+        connection.close()
 `
 
 async function putJson(file: string, value: unknown) {
@@ -174,7 +250,8 @@ function safeError(error: unknown, directory: string, password: string) {
 async function runPythonMutation(
   directory: string,
   database: string,
-  action: 'baseline16' | 'merge32' | 'freshZero' | 'merge64',
+  action: 'baseline16' | 'merge32' | 'freshZero' | 'merge64'
+    | 'seedCurrent4' | 'game3' | 'missingFullMember' | 'inspectCurrentRating',
   month: string,
   timestamp: string,
 ) {
@@ -188,7 +265,12 @@ async function runPythonMutation(
   child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
   const [code] = await once(child, 'exit') as [number | null, NodeJS.Signals | null]
   if (code !== 0) throw new Error(`rating_merge_python_fixture_failed:${action}:${stderr.slice(-1500)}`)
-  const result = JSON.parse(stdout.trim()) as { ok?: boolean; status?: string; mergeSize?: number; written?: number }
+  const result = JSON.parse(stdout.trim()) as {
+    ok?: boolean; status?: string; mergeSize?: number; written?: number
+    membershipUnions?: number; observed?: number; monthlyUpdated?: number
+    monthlyRate?: number | null; firstSuccessAt?: string | null
+    mergeEvents?: number; invalidatedAt?: string | null
+  }
   expect(result.ok).toBe(true)
   return result
 }
@@ -292,7 +374,7 @@ async function start(directory: string, password: string, entrypoint: string) {
 
 async function responseJson<T>(response: Response) {
   const body = await response.json() as T
-  expect(response.status).toBe(200)
+  expect(response.status, JSON.stringify(body)).toBe(200)
   return body
 }
 
@@ -304,6 +386,15 @@ async function ownGuildState(request: (route: string) => Promise<Response>) {
   const memberBody = await responseJson<{ rows: Array<{ id: string; role_name: string; rate: number | string | null }>; meta?: unknown }>(memberResponse)
   const currentBody = await responseJson<{ guild: { id: number; has_rating?: boolean; grade_s_num: number }; meta?: unknown }>(currentResponse)
   return { members: memberBody.rows, guild: currentBody.guild }
+}
+
+async function crossGuildState(request: (route: string) => Promise<Response>) {
+  const response = await request('/local-data/cross/8800/union/88000000001')
+  const body = await responseJson<{
+    members: Array<{ role_name: string; rate: number | string | null }>
+    guild: { id: number; has_rating?: boolean; grade_a_num: number; grade_s_num: number }
+  }>(response)
+  return { members: body.members, guild: body.guild }
 }
 
 it('invalidates cached own-guild legacy ratings after real 32/64-server merge events over HTTP', async () => {
@@ -400,6 +491,90 @@ it('invalidates cached own-guild legacy ratings after real 32/64-server merge ev
     expect(invalidatedAgain.guild).toMatchObject({ id: 8800, has_rating: false, grade_s_num: 0 })
     expect((await ownGuildState(running.request)).members.map(({ rate }) => rate)).toEqual([null, null])
     expect(await readFile(outputFile, 'utf8')).toBe(staticJson)
+  } finally {
+    if (child) await stop(child)
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('refreshes current cross-guild ratings from the real game writer over HTTP without restart or merge cutoff', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-rating-merge-http-'))
+  assertFixtureCleanupTarget(directory)
+  const month = currentManualRatingMonth()
+  const database = path.join(directory, 'runtime', 'data', 'fixture-history.sqlite3')
+  const outputRoot = path.join(directory, 'runtime', 'outputs')
+  const password = `Fixture${randomBytes(12).toString('hex')}`
+  let child: ChildProcess | undefined
+
+  try {
+    await mkdir(path.dirname(database), { recursive: true })
+    await mkdir(path.join(directory, 'runtime', 'secrets'), { recursive: true })
+    await putJson(path.join(directory, 'regions.json'), [
+      { id: 8800, name: 'fixture跨服', bid: 8800000, eid: 8800000, size: 1 },
+    ])
+    await putJson(path.join(directory, 'mountains.json'), { mountains: [] })
+    await putJson(path.join(outputRoot, 'reference_union_index', 'reference_union_index_latest.json'), {
+      capturedAt: shanghaiTimestamp(), mountains: [], regions: [{
+        id: 8800, label: 'fixture跨服', min_sid: 1, max_sid: 1, size: 1,
+        alliances: [{ union_id: '88000000001' }],
+      }],
+    })
+    await putJson(path.join(outputRoot, 'full_union_pool', 'full_union_data_latest.json'), {
+      completedAt: shanghaiTimestamp(), results: [{
+        status: 'success', union_id: '88000000001', server_id: 8800000,
+        source_region_id: 8800, alliance_name: 'fixture-cross-guild',
+        total_power_raw: '2000000', member_count: 1, queried_at: shanghaiTimestamp(),
+      }],
+    })
+
+    const seedAt = await timestampAfter(undefined, month)
+    const seeded = await runPythonMutation(directory, database, 'seedCurrent4', month, seedAt)
+    expect(seeded).toMatchObject({ status: 'seeded-current-4', membershipUnions: 1 })
+
+    // Use the actual current source plus its projection workers against only
+    // the isolated fixture files, then keep this single server process alive
+    // while the Python persistence path mutates the same temp database.
+    const appOutputRoot = path.join(directory, 'app')
+    await mkdir(appOutputRoot, { recursive: true })
+    const entrypoint = path.join(appOutputRoot, 'index.mjs')
+    await build({
+      entryPoints: [path.join(root, 'server', 'index.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22', outfile: entrypoint, logLevel: 'silent',
+    })
+    await build({
+      entryPoints: [path.join(root, 'server', 'crossProjectionWorker.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22',
+      outfile: path.join(appOutputRoot, 'crossProjectionWorker.mjs'), logLevel: 'silent',
+    })
+    await build({
+      entryPoints: [path.join(root, 'server', 'crossProjectionStoreWorker.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22',
+      outfile: path.join(appOutputRoot, 'crossProjectionStoreWorker.mjs'), logLevel: 'silent',
+    })
+
+    const running = await start(directory, password, entrypoint)
+    child = running.child
+    expect((await crossGuildState(running.request)).members.map(({ role_name, rate }) => ({ role_name, rate })))
+      .toEqual([{ role_name: 'fixture-player-1', rate: 4 }])
+
+    const gameAt = await timestampAfter(seedAt, month)
+    const game = await runPythonMutation(directory, database, 'game3', month, gameAt)
+    expect(game).toMatchObject({ status: 'game-rating', observed: 1, monthlyUpdated: 1 })
+    // Same HTTP process, same API identity: its next response must observe the
+    // updated current month even though there was no region-merge cutoff.
+    expect((await crossGuildState(running.request)).members.map(({ role_name, rate }) => ({ role_name, rate })))
+      .toEqual([{ role_name: 'fixture-player-1', rate: 3 }])
+
+    const missingAt = await timestampAfter(gameAt, month)
+    const missing = await runPythonMutation(directory, database, 'missingFullMember', month, missingAt)
+    expect(missing).toMatchObject({ status: 'missing-full-member', membershipUnions: 1 })
+    expect((await crossGuildState(running.request)).members.map(({ rate }) => rate)).toEqual([3])
+
+    const state = await runPythonMutation(directory, database, 'inspectCurrentRating', month, missingAt)
+    expect(state).toMatchObject({
+      status: 'current-rating-state', monthlyRate: 3, firstSuccessAt: gameAt,
+      mergeEvents: 0, invalidatedAt: null,
+    })
   } finally {
     if (child) await stop(child)
     await rm(directory, { recursive: true, force: true })

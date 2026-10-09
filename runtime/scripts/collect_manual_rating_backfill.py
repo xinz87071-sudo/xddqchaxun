@@ -98,8 +98,29 @@ class ManualRatingWorkItem:
 
 ConnectAndLogin = Callable[[argparse.Namespace, bool], Awaitable[tuple[Any, int, str, dict[str, Any], list[dict[str, Any]]]]]
 RequestUnionDetail = Callable[[Any, int, int, int, float, list[dict[str, Any]]], Awaitable[dict[str, Any]]]
+TopologyRecorder = Callable[..., Awaitable[dict[str, Any]]]
 PersistRatings = Callable[..., dict[str, int]]
 Sleep = Callable[[float], Awaitable[None]]
+MANUAL_RATING_TOPOLOGY_SOURCE_PATH = 'manual-rating-backfill#201651'
+
+
+@dataclasses.dataclass
+class _ManualTopologyCandidate:
+    region_id: Any
+    player_id: int
+
+
+@dataclasses.dataclass
+class _ManualTopologySession:
+    """Minimal adapter for the shared logged-in-session topology recorder."""
+
+    candidate: _ManualTopologyCandidate
+    websocket: Any
+    rating_topology_attempted: bool = False
+    rating_topology_result: dict[str, Any] | None = None
+    rating_topology_lock: asyncio.Lock = dataclasses.field(
+        default_factory=asyncio.Lock, repr=False,
+    )
 
 
 def _is_int(value: Any) -> bool:
@@ -708,6 +729,9 @@ async def collect_account_targets(
     job_id: str,
     request_timeout: float,
     connect_and_login: ConnectAndLogin,
+    db_path: pathlib.Path | str | None = None,
+    topology_recorder: TopologyRecorder | None = None,
+    topology_results: list[dict[str, Any]] | None = None,
     request_union_detail: RequestUnionDetail | None = None,
     request_union_detail_cross: RequestUnionDetail | None = None,
     request_union_detail_in_group: RequestUnionDetail | None = None,
@@ -751,11 +775,73 @@ async def collect_account_targets(
     )
     ws: Any = None
 
-    async def connect_session() -> tuple[Any, int, list[dict[str, Any]]]:
+    async def connect_session() -> tuple[Any, int, list[dict[str, Any]], _ManualTopologySession]:
         connected_ws, connected_player_id, _ws_url, _login_rsp, connected_frames = await connect_and_login(
             connection_args, False,
         )
-        return connected_ws, connected_player_id, connected_frames
+        topology_session = _ManualTopologySession(
+            candidate=_ManualTopologyCandidate(
+                region_id=account.home_region_id,
+                player_id=connected_player_id,
+            ),
+            websocket=connected_ws,
+        )
+        return connected_ws, connected_player_id, connected_frames, topology_session
+
+    async def observe_session_topology(topology_session: _ManualTopologySession) -> None:
+        if topology_recorder is None:
+            return
+        home_region_id = account.home_region_id
+        if not _is_int(home_region_id) or home_region_id <= 0:
+            observation: dict[str, Any] = {
+                'confirmed': False,
+                'recorded': False,
+                'status': 'invalid_home_region_id',
+            }
+        elif db_path is None:
+            observation = {
+                'confirmed': False,
+                'recorded': False,
+                'status': 'db_path_unavailable',
+            }
+        else:
+            try:
+                observation = await topology_recorder(
+                    topology_session,
+                    db_path=db_path,
+                    timeout=float(request_timeout),
+                    source_path=MANUAL_RATING_TOPOLOGY_SOURCE_PATH,
+                )
+            except Exception:
+                # Topology is supplementary evidence; never break an otherwise
+                # valid rating session and never serialize raw exception text.
+                observation = {
+                    'confirmed': False,
+                    'recorded': False,
+                    'status': 'collector_error',
+                }
+        if topology_results is not None:
+            raw_status = observation.get('status') if isinstance(observation, Mapping) else None
+            safe_statuses = {
+                'baseline', 'upgrade', 'same_topology', 'request_failed',
+                'invalid_home_region_id', 'invalid_login_player_id',
+                'invalid_timeout', 'ledger_write_failed', 'collector_error', 'ignored',
+                'db_path_unavailable', 'already_attempted',
+            }
+            status = raw_status if isinstance(raw_status, str) and raw_status in safe_statuses else 'unknown'
+            region_id = observation.get('regionId') if isinstance(observation, Mapping) else None
+            if not _is_int(region_id) or region_id <= 0:
+                region_id = home_region_id if _is_int(home_region_id) and home_region_id > 0 else None
+            server_count = observation.get('serverCount') if isinstance(observation, Mapping) else None
+            topology_results.append({
+                'accountId': account.account_id,
+                'regionId': region_id,
+                'sourcePath': MANUAL_RATING_TOPOLOGY_SOURCE_PATH,
+                'confirmed': observation.get('confirmed') is True if isinstance(observation, Mapping) else False,
+                'recorded': observation.get('recorded') is True if isinstance(observation, Mapping) else False,
+                'status': status,
+                'serverCount': server_count if _is_int(server_count) and server_count > 0 else None,
+            })
 
     async def close_session(current_ws: Any) -> None:
         if current_ws is None:
@@ -766,7 +852,8 @@ async def collect_account_targets(
             pass
 
     try:
-        ws, login_player_id, raw_frames = await connect_session()
+        ws, login_player_id, raw_frames, topology_session = await connect_session()
+        await observe_session_topology(topology_session)
     except BaseException as error:  # account-level failure must not cancel peers
         if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise
@@ -816,7 +903,8 @@ async def collect_account_targets(
                     ws = None
                     if request_sleep > 0:
                         await sleep(float(request_sleep))
-                    ws, login_player_id, raw_frames = await connect_session()
+                    ws, login_player_id, raw_frames, topology_session = await connect_session()
+                    await observe_session_topology(topology_session)
                     item_request_count += 1
                     response = await send_request(cross_request, item, pace=False)
                     classification = classify_rating_response(response)
@@ -1320,6 +1408,7 @@ async def run_manual_rating_backfill(
     request_union_detail: RequestUnionDetail | None = None,
     request_union_detail_cross: RequestUnionDetail | None = None,
     request_union_detail_in_group: RequestUnionDetail | None = None,
+    topology_recorder: TopologyRecorder | None = None,
     persist_ratings: PersistRatings | None = None,
     sleep: Sleep = asyncio.sleep,
 ) -> dict[str, Any]:
@@ -1327,6 +1416,7 @@ async def run_manual_rating_backfill(
 
     if max_account_concurrency < 1 or request_timeout <= 0 or request_sleep < 0:
         raise ValueError('concurrency and timeout must be positive; request sleep must not be negative')
+    use_default_connector = connect_and_login is None
     if (
         connect_and_login is None
         or (request_union_detail is None and request_union_detail_cross is None)
@@ -1351,6 +1441,11 @@ async def run_manual_rating_backfill(
     else:
         request_union_detail_cross = request_union_detail_cross or request_union_detail
         request_union_detail_in_group = request_union_detail_in_group or request_union_detail
+    if use_default_connector and topology_recorder is None:
+        # Only the production default WSS connector enables the real 201651
+        # observation. Injected offline/test connectors stay network-free.
+        from collect_full_union_pool import record_session_rating_topology
+        topology_recorder = record_session_rating_topology
     if persist_ratings is None:
         from history_db import persist_game_ratings
         persist_ratings = persist_game_ratings
@@ -1382,6 +1477,7 @@ async def run_manual_rating_backfill(
     for item in work_items:
         items_by_account.setdefault(item.account.account_id, []).append(item)
     semaphore = asyncio.Semaphore(max_account_concurrency)
+    topology_observations: list[dict[str, Any]] = []
 
     async def account_worker(account_id: str) -> list[dict[str, Any]]:
         account = account_by_id.get(account_id)
@@ -1402,6 +1498,9 @@ async def run_manual_rating_backfill(
                     request_timeout=request_timeout,
                     request_sleep=request_sleep,
                     connect_and_login=connect_and_login,
+                    db_path=db_path,
+                    topology_recorder=topology_recorder,
+                    topology_results=topology_observations,
                     request_union_detail_cross=request_union_detail_cross,
                     request_union_detail_in_group=request_union_detail_in_group,
                     sleep=sleep,
@@ -1439,6 +1538,14 @@ async def run_manual_rating_backfill(
             )[0]
     collected = [by_sequence[sequence] for sequence in expected_sequences]
 
+    if topology_recorder is not None:
+        mutable_job['ratingTopology'] = {
+            'sourcePath': MANUAL_RATING_TOPOLOGY_SOURCE_PATH,
+            'observationCount': len(topology_observations),
+            'confirmedCount': sum(item['confirmed'] for item in topology_observations),
+            'recordedCount': sum(item['recorded'] for item in topology_observations),
+            'observations': topology_observations,
+        }
     mutable_job.update({'phase': 'persisting', 'updatedAt': _now_iso()})
     atomic_write_json(job_path, mutable_job)
     processed: list[dict[str, Any]] = []

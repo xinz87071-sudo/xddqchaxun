@@ -25,6 +25,12 @@ from typing import Any
 _MONTH_RE = re.compile(r"^([0-9]{4})-([0-9]{2})$")
 _TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 _SERVER_ID_RE = re.compile(r"^[0-9]{6,7}$")
+_SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8), "Asia/Shanghai")
+
+
+def _current_shanghai_month() -> str:
+    """Return the current calendar month in Shanghai's UTC+08:00 timezone."""
+    return dt.datetime.now(_SHANGHAI_TZ).strftime("%Y-%m")
 
 
 def _validated_month_end(rating_month: str) -> str:
@@ -89,7 +95,7 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
 
 
 def init_rating_merge_schema(conn: sqlite3.Connection) -> None:
-    """Create only the merge-event/cutoff/archival tables; never commit conn."""
+    """Create merge/archival/check tables; never commit the caller's transaction."""
     if not conn.in_transaction:
         conn.execute("begin")
     conn.execute(
@@ -164,6 +170,20 @@ def init_rating_merge_schema(conn: sqlite3.Connection) -> None:
           archived_at text not null,
           invalidated_at text not null,
           event_key text not null default ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        create table if not exists member_monthly_rating_checks (
+          rating_month text not null,
+          region_id integer not null,
+          union_id text not null,
+          player_id text not null,
+          last_success_at text not null,
+          last_rate integer not null,
+          source text not null,
+          primary key (rating_month, region_id, union_id, player_id)
         )
         """
     )
@@ -634,6 +654,35 @@ def _cutoff_event_keys(
     return ",".join(keys)
 
 
+def _write_monthly_rating_check(
+    conn: sqlite3.Connection,
+    *,
+    rating_month: str,
+    region_id: int,
+    union_id: str,
+    player_id: str,
+    success_at: str,
+    rate: int,
+    source: str,
+) -> bool:
+    """Advance one member's current-month successful-rating watermark."""
+    updated = conn.execute(
+        """
+        insert into member_monthly_rating_checks (
+          rating_month, region_id, union_id, player_id,
+          last_success_at, last_rate, source
+        ) values (?, ?, ?, ?, ?, ?, ?)
+        on conflict(rating_month, region_id, union_id, player_id) do update set
+          last_success_at=excluded.last_success_at,
+          last_rate=excluded.last_rate,
+          source=excluded.source
+        where excluded.last_success_at > member_monthly_rating_checks.last_success_at
+        """,
+        (rating_month, region_id, union_id, player_id, success_at, rate, source),
+    ).rowcount
+    return updated == 1
+
+
 def store_monthly_rating(
     conn: sqlite3.Connection,
     *,
@@ -645,11 +694,17 @@ def store_monthly_rating(
     first_success_at: str,
     source: str,
     server_id: int | None = None,
+    refresh_current: bool = False,
 ) -> int:
-    """Insert an immutable monthly rating, replacing only a cutoff-expired row.
+    """Insert a monthly rating, replacing only an expired or current-month row.
 
     The original row is copied to the append-only archive immediately before
-    its first fresh replacement. The caller retains transaction ownership.
+    each accepted replacement. With ``refresh_current=True``, a changed
+    observation can also replace an older value for the current Shanghai
+    month, provided its timestamp is strictly newer than that member's
+    accepted-rating watermark. Same-rate observations advance that watermark
+    without changing the monthly snapshot. The caller retains transaction
+    ownership.
     The returned row count is 1 only for an insert/replacement.
     """
     month_end = _validated_month_end(rating_month)
@@ -667,14 +722,20 @@ def store_monthly_rating(
     normalized_source = str(source or "").strip()
     if not normalized_union or not normalized_player or not normalized_source:
         raise ValueError("union_id, player_id, and source are required")
+    if not isinstance(refresh_current, bool):
+        raise ValueError("refresh_current must be a boolean")
     if normalized_at[:7] != rating_month:
         raise ValueError("first_success_at must fall within rating_month")
     if not _table_exists(conn, "member_monthly_ratings"):
         raise RuntimeError("member_monthly_ratings schema is unavailable")
+    refresh_enabled = refresh_current and rating_month == _current_shanghai_month()
 
     if not conn.in_transaction:
         conn.execute("begin")
-    if not _table_exists(conn, "member_monthly_ratings_merge_archive"):
+    if (
+        not _table_exists(conn, "member_monthly_ratings_merge_archive")
+        or not _table_exists(conn, "member_monthly_rating_checks")
+    ):
         init_rating_merge_schema(conn)
     cutoff = get_rating_cutoff(conn, region_id, rating_month, server_id)
     if cutoff is not None and normalized_at < cutoff:
@@ -691,6 +752,26 @@ def store_monthly_rating(
             """,
             (rating_month, region_id, normalized_union, normalized_player),
         ).fetchone()
+        existing_at = _valid_timestamp(existing[1]) if existing is not None else None
+        stale_existing = cutoff is not None and (existing_at is None or existing_at < cutoff)
+        if refresh_enabled:
+            check = conn.execute(
+                """
+                select last_success_at
+                from member_monthly_rating_checks
+                where rating_month=? and region_id=? and union_id=? and player_id=?
+                """,
+                (rating_month, region_id, normalized_union, normalized_player),
+            ).fetchone()
+            watermark_at = _valid_timestamp(check[0]) if check is not None else None
+            # Before this watermark existed, the immutable monthly snapshot's
+            # first successful rating is the only valid fallback watermark.
+            if existing_at is not None and (watermark_at is None or existing_at > watermark_at):
+                watermark_at = existing_at
+            if watermark_at is not None and normalized_at <= watermark_at:
+                conn.execute(f"release savepoint {savepoint}")
+                return 0
+
         if existing is None:
             inserted = conn.execute(
                 """
@@ -700,19 +781,62 @@ def store_monthly_rating(
                 """,
                 (rating_month, region_id, normalized_union, normalized_player, rate, normalized_at, normalized_source),
             ).rowcount
+            if inserted and refresh_enabled and not _write_monthly_rating_check(
+                conn,
+                rating_month=rating_month,
+                region_id=region_id,
+                union_id=normalized_union,
+                player_id=normalized_player,
+                success_at=normalized_at,
+                rate=rate,
+                source=normalized_source,
+            ):
+                conn.execute(f"rollback to savepoint {savepoint}")
+                conn.execute(f"release savepoint {savepoint}")
+                return 0
             conn.execute(f"release savepoint {savepoint}")
             return max(0, inserted)
 
-        existing_at = _valid_timestamp(existing[1])
-        stale_existing = cutoff is not None and (existing_at is None or existing_at < cutoff)
-        if not stale_existing:
+        if refresh_enabled and not stale_existing and rate == existing[0]:
+            advanced = _write_monthly_rating_check(
+                conn,
+                rating_month=rating_month,
+                region_id=region_id,
+                union_id=normalized_union,
+                player_id=normalized_player,
+                success_at=normalized_at,
+                rate=rate,
+                source=normalized_source,
+            )
+            if not advanced:
+                conn.execute(f"release savepoint {savepoint}")
+                return 0
+            # Rating success is real and advances replay protection, but the
+            # monthly snapshot keeps its original first-success time/source.
             conn.execute(f"release savepoint {savepoint}")
             return 0
 
-        event_keys = _cutoff_event_keys(
-            conn, region_id=region_id, server_id=server_id,
-            cutoff=cutoff or "", month_end=month_end,
+        refresh_existing = (
+            refresh_enabled
+            and existing_at is not None
+            and normalized_at > existing_at
+            and rate != existing[0]
         )
+        if not stale_existing and not refresh_existing:
+            conn.execute(f"release savepoint {savepoint}")
+            return 0
+
+        if stale_existing:
+            # Confirmed merge invalidation keeps precedence over ordinary
+            # current-month revision so archive provenance remains factual.
+            event_keys = _cutoff_event_keys(
+                conn, region_id=region_id, server_id=server_id,
+                cutoff=cutoff or "", month_end=month_end,
+            )
+            invalidated_at = cutoff or ""
+        else:
+            event_keys = "rating-refresh"
+            invalidated_at = normalized_at
         conn.execute(
             """
             insert into member_monthly_ratings_merge_archive (
@@ -723,23 +847,52 @@ def store_monthly_rating(
             (
                 rating_month, region_id, normalized_union, normalized_player,
                 int(existing[0]), str(existing[1] or ""), existing[2], server_id,
-                cutoff, event_keys,
+                invalidated_at, event_keys,
             ),
         )
+        replacement_conditions: list[str] = []
+        replacement_params: list[Any] = []
+        if cutoff is not None:
+            replacement_conditions.append("(first_success_at is null or first_success_at < ?)")
+            replacement_params.append(cutoff)
+        if refresh_existing:
+            replacement_conditions.append(
+                "(rate <> ? and first_success_at = ? and ? > first_success_at)"
+            )
+            replacement_params.extend((rate, existing_at, normalized_at))
+        # Include the read row's values in the atomic predicate so a concurrent
+        # writer cannot cause us to archive one value and overwrite another.
+        replacement_predicate = " or ".join(replacement_conditions)
         updated = conn.execute(
-            """
+            f"""
             update member_monthly_ratings
             set rate=?, first_success_at=?, source=?
             where rating_month=? and region_id=? and union_id=? and player_id=?
-              and (first_success_at is null or first_success_at < ?)
+              and rate is ? and first_success_at is ? and source is ?
+              and ({replacement_predicate})
             """,
             (
                 rate, normalized_at, normalized_source,
-                rating_month, region_id, normalized_union, normalized_player, cutoff,
+                rating_month, region_id, normalized_union, normalized_player,
+                existing[0], existing[1], existing[2],
+                *replacement_params,
             ),
         ).rowcount
         if updated != 1:
             raise RuntimeError("expired monthly rating changed during replacement")
+        if refresh_enabled and not _write_monthly_rating_check(
+            conn,
+            rating_month=rating_month,
+            region_id=region_id,
+            union_id=normalized_union,
+            player_id=normalized_player,
+            success_at=normalized_at,
+            rate=rate,
+            source=normalized_source,
+        ):
+            conn.execute(f"rollback to savepoint {savepoint}")
+            conn.execute(f"release savepoint {savepoint}")
+            return 0
         conn.execute(f"release savepoint {savepoint}")
         return 1
     except Exception:

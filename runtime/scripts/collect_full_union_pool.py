@@ -17,7 +17,7 @@ import sys
 import time
 import uuid
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
@@ -119,6 +119,15 @@ class Session:
     candidate: Candidate
     websocket: Any
     session_source: str = "existing"
+    rating_topology_attempted: bool = field(
+        default=False, init=False, repr=False, compare=False
+    )
+    rating_topology_result: dict[str, Any] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    rating_topology_lock: asyncio.Lock = field(
+        default_factory=asyncio.Lock, init=False, repr=False, compare=False
+    )
 
 
 def candidate_from_login_path(
@@ -418,6 +427,165 @@ async def open_session(candidate: Candidate, timeout: float) -> Session:
     except Exception:
         await websocket.close()
         raise
+
+
+async def record_session_rating_topology(
+    session: Session,
+    *,
+    db_path: pathlib.Path | str,
+    timeout: float,
+    source_path: str = "full-union-pool#201651",
+) -> dict[str, Any]:
+    """Persist one exact 201651 topology observation for this logged-in session.
+
+    The observing account's home ``candidate.region_id`` is the source region.
+    The result is cached on the Session instance (not account ID) so callers
+    sharing a live socket do not send a duplicate protocol request; a newly
+    opened/reconnected Session can make a fresh observation.
+    """
+    async with session.rating_topology_lock:
+        if session.rating_topology_attempted:
+            previous = session.rating_topology_result or {
+                "confirmed": False,
+                "status": "already_attempted",
+                "reason": "session_attempt_already_started",
+            }
+            return {**previous, "alreadyAttempted": True}
+        # Record the attempt before awaiting the network request. The per-session
+        # lock prevents concurrent callers from duplicating it.
+        session.rating_topology_attempted = True
+        try:
+            result = await _record_session_rating_topology_once(
+                session, db_path=db_path, timeout=timeout, source_path=source_path,
+            )
+        except Exception as exc:
+            region_id = getattr(session.candidate, "region_id", None)
+            result = {
+                "confirmed": False,
+                "recorded": False,
+                "status": "collector_error",
+                "regionId": (
+                    region_id
+                    if isinstance(region_id, int) and not isinstance(region_id, bool)
+                    else None
+                ),
+                "reason": "topology_observation_failed",
+                "errorType": type(exc).__name__,
+            }
+        session.rating_topology_result = result
+        return dict(result)
+
+
+async def _record_session_rating_topology_once(
+    session: Session,
+    *,
+    db_path: pathlib.Path | str,
+    timeout: float,
+    source_path: str,
+) -> dict[str, Any]:
+
+    region_id = getattr(session.candidate, "region_id", None)
+    player_id = getattr(session.candidate, "player_id", None)
+    if isinstance(region_id, bool) or not isinstance(region_id, int) or region_id <= 0:
+        result = {
+            "confirmed": False,
+            "status": "invalid_home_region_id",
+            "reason": "candidate_region_id_must_be_positive_integer",
+        }
+        session.rating_topology_result = result
+        return dict(result)
+    if isinstance(player_id, bool) or not isinstance(player_id, int) or player_id <= 0:
+        result = {
+            "confirmed": False,
+            "status": "invalid_login_player_id",
+            "regionId": region_id,
+            "reason": "candidate_player_id_must_be_positive_integer",
+        }
+        session.rating_topology_result = result
+        return dict(result)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not timeout > 0
+    ):
+        result = {
+            "confirmed": False,
+            "status": "invalid_timeout",
+            "regionId": region_id,
+            "reason": "timeout_must_be_positive",
+        }
+        session.rating_topology_result = result
+        return dict(result)
+
+    try:
+        response = await cross.request_cross_servers(
+            session.websocket, player_id, timeout, []
+        )
+        # Keep this boundary explicit even though the protocol helper currently
+        # validates responses itself; it protects the ledger from mocked or
+        # alternate request implementations returning nonzero/empty scopes.
+        validated = cross.validate_cross_servers_response(response)
+    except Exception as exc:
+        result = {
+            "confirmed": False,
+            "status": "request_failed",
+            "regionId": region_id,
+            "reason": "topology_request_or_validation_failed",
+            "errorType": type(exc).__name__,
+        }
+        session.rating_topology_result = result
+        return dict(result)
+
+    server_ids = validated["serverList"]
+    recorded_at = cross.beijing_timestamp()
+    connection = None
+    try:
+        connection = history_db.connect_db(db_path)
+        connection.execute("BEGIN IMMEDIATE")
+        ledger_result = history_db.record_cross_region_observation(
+            connection,
+            region_id=region_id,
+            server_ids=server_ids,
+            recorded_at=recorded_at,
+            response_ret=validated["ret"],
+            source_path=source_path,
+        )
+        connection.commit()
+    except Exception as exc:
+        if connection is not None:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+        result = {
+            "confirmed": True,
+            "recorded": False,
+            "status": "ledger_write_failed",
+            "regionId": region_id,
+            "serverCount": len(server_ids),
+            "recordedAt": recorded_at,
+            "reason": "topology_was_received_but_ledger_write_failed",
+            "errorType": type(exc).__name__,
+        }
+        session.rating_topology_result = result
+        return dict(result)
+    finally:
+        if connection is not None:
+            connection.close()
+
+    ledger_status = str(ledger_result.get("status") or "unknown")
+    result = {
+        "confirmed": True,
+        "recorded": ledger_status in {"baseline", "same_topology", "upgrade"},
+        "status": ledger_status,
+        "regionId": region_id,
+        "serverCount": len(server_ids),
+        "serverIds": list(server_ids),
+        "recordedAt": recorded_at,
+        "ledger": ledger_result,
+    }
+    session.rating_topology_result = result
+    return dict(result)
 
 
 class RefreshCoordinator:
@@ -1065,6 +1233,45 @@ async def run(args: argparse.Namespace) -> int:
     )
     if not sessions:
         raise RuntimeError("no account session passed WebSocket login")
+
+    # Observe the actual cross-server set on each selected account's own live
+    # session before union work starts. A failed observation is diagnostic only:
+    # it must not turn an otherwise valid union collection into a task failure.
+    topology_results: list[dict[str, Any]] = []
+    for session in sessions:
+        topology_results.append(
+            await record_session_rating_topology(
+                session,
+                db_path=pathlib.Path(args.history_db),
+                timeout=args.request_timeout,
+            )
+        )
+    topology_status_counts: dict[str, int] = {}
+    for result in topology_results:
+        status = str(result.get("status") or "unknown")
+        topology_status_counts[status] = topology_status_counts.get(status, 0) + 1
+    topology_summary = {
+        "attemptedSessions": len(topology_results),
+        "confirmedResponses": sum(
+            result.get("confirmed") is True for result in topology_results
+        ),
+        "ledgerRecorded": sum(
+            result.get("recorded") is True for result in topology_results
+        ),
+        "unconfirmed": sum(
+            result.get("confirmed") is not True for result in topology_results
+        ),
+        "statusCounts": topology_status_counts,
+    }
+    print(
+        "[rating-topology] "
+        f"attempted={topology_summary['attemptedSessions']} "
+        f"confirmed={topology_summary['confirmedResponses']} "
+        f"ledgerRecorded={topology_summary['ledgerRecorded']} "
+        f"unconfirmed={topology_summary['unconfirmed']}",
+        flush=True,
+    )
+
     write_pool_config(pool_config_path, sessions)
 
     full_assignments = assign_rows(all_rows, sessions)
@@ -1230,6 +1437,7 @@ async def run(args: argparse.Namespace) -> int:
             "failed": progress.failed,
             "stale": stale_count,
             "history": history_result,
+            "ratingTopology": topology_summary,
         },
     )
     print(
