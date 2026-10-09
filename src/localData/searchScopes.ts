@@ -31,6 +31,12 @@ function hasMemberFilters(filters: MemberSearchFilters): boolean {
   return Boolean(filters.servers?.length || filters.unions?.length || filters.conditions?.length)
 }
 
+export function hasSearchCriteria(query: string, scope: LocalSearchScope, filters: MemberSearchFilters): boolean {
+  // A scope change, pagination or default sorting is not a search condition.
+  // Cross search currently accepts keywords only; it cannot apply member filters.
+  return Boolean(query.trim()) || (scope !== 'regions' && hasMemberFilters(filters))
+}
+
 export function submittedSearchScope(scope: LocalSearchScope, filters: MemberSearchFilters): LocalSearchScope {
   // Personal attribute/server filters must never redirect an explicit cross search.
   return scope !== 'regions' && hasMemberFilters(filters) ? 'members' : scope

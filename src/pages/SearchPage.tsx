@@ -9,7 +9,7 @@ import { formatAttrPercent } from '../utils/format'
 import { ArrowUpDown, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react'
 import { MemberSearchFilters } from '../components/MemberSearchFilters'
 import { parseMemberSearchFilters, type MemberSearchFilters as Filters } from '../localData/memberSearchFilters'
-import { canSearchCrossRegions, CROSS_SEARCH_PAGE_SIZE, readSearchOffset, readSearchScope, SEARCH_SCOPES, submittedSearchScope, withCrossSearchOffset } from '../localData/searchScopes'
+import { canSearchCrossRegions, CROSS_SEARCH_PAGE_SIZE, hasSearchCriteria, readSearchOffset, readSearchScope, SEARCH_SCOPES, submittedSearchScope, withCrossSearchOffset } from '../localData/searchScopes'
 import { SearchCrossResults } from '../components/SearchCrossResults'
 
 export function SearchPage() {
@@ -19,7 +19,6 @@ export function SearchPage() {
   const rawFilters = params.get('filters') || '{}'
   const offset = Math.max(0, Number(params.get('offset')) || 0)
   const crossOffset = readSearchOffset(params.get('cross_offset'))
-  const submitted = params.has('run') || Boolean(query.trim()) || rawFilters !== '{}'
   const [filters, setFilters] = useState<Filters>(() => { try { return parseMemberSearchFilters(rawFilters) } catch { return {} } })
   const [filterResetVersion, setFilterResetVersion] = useState(0)
   const [input, setInput] = useState(query)
@@ -36,7 +35,10 @@ export function SearchPage() {
     try { return parseMemberSearchFilters(rawFilters) }
     catch { return null }
   }, [rawFilters])
-  const crossVisible = appliedFilters != null && canSearchCrossRegions(scope, appliedFilters)
+  // Keep malformed filters on the existing error path, but never treat empty
+  // normalized filters or the URL's run marker as permission to list everything.
+  const submitted = appliedFilters == null || hasSearchCriteria(query, scope, appliedFilters)
+  const crossVisible = Boolean(query.trim()) && appliedFilters != null && canSearchCrossRegions(scope, appliedFilters)
 
   useEffect(() => {
     setInput(query)
@@ -130,7 +132,7 @@ export function SearchPage() {
         <div>
           <h1 className="page-title">搜索</h1>
         </div>
-        {(data || crossData) && !loading && !crossLoading && <span className="search-result-count">命中 {formatNumber(resultCount)} 项</span>}
+        {submitted && (data || crossData) && !loading && !crossLoading && <span className="search-result-count">命中 {formatNumber(resultCount)} 项</span>}
       </div>
 
       <form className="member-search-form" onSubmit={onSubmit}>
@@ -173,7 +175,7 @@ export function SearchPage() {
           </button>
         </div>
       )}
-      {loading && !data?.members.length && !alliancesReady && <div className="empty" role="status">搜索中…</div>}
+      {submitted && loading && !data?.members.length && !alliancesReady && <div className="empty" role="status">搜索中…</div>}
 
       {submitted && crossVisible && (
         <SearchCrossResults data={crossData} loading={crossLoading} error={crossError} offset={crossOffset}
@@ -181,7 +183,7 @@ export function SearchPage() {
           onRetry={() => setCrossRetryCount((count) => count + 1)} />
       )}
 
-      {data && (
+      {submitted && data && (
         <div className="search-results">
           {(scope === 'all' || scope === 'alliances') && (
             <ResultSection title={alliancesReady ? `妖盟 (${data.alliances.length})` : '妖盟（查询中…）'}>

@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { canSearchCrossRegions, readSearchOffset, readSearchScope, SEARCH_SCOPES, submittedSearchScope, withCrossSearchOffset } from './searchScopes'
+import { parseMemberSearchFilters } from './memberSearchFilters'
+import { canSearchCrossRegions, hasSearchCriteria, readSearchOffset, readSearchScope, SEARCH_SCOPES, submittedSearchScope, withCrossSearchOffset } from './searchScopes'
 
 describe('search scopes', () => {
+  it.each([
+    { label: 'empty input', query: '', scope: 'all' as const, filters: {}, expected: false },
+    { label: 'whitespace only', query: ' \t\n ', scope: 'all' as const, filters: {}, expected: false },
+    { label: 'scope alone', query: '', scope: 'regions' as const, filters: {}, expected: false },
+    { label: 'normalized default filters', query: '', scope: 'all' as const, filters: parseMemberSearchFilters('{}'), expected: false },
+    { label: 'sorting only', query: '', scope: 'all' as const, filters: { sort: 'power' as const, direction: 'asc' as const }, expected: false },
+    { label: 'server filter', query: '', scope: 'all' as const, filters: { servers: [3114415] }, expected: true },
+    { label: 'union filter', query: '', scope: 'members' as const, filters: { unions: ['31144154987'] }, expected: true },
+    { label: 'attribute condition', query: '', scope: 'all' as const, filters: { conditions: [{ field: 'power' as const, op: 'gte' as const, value: '1' }] }, expected: true },
+    { label: 'member filters retained in cross scope', query: '  ', scope: 'regions' as const, filters: { servers: [3114415], unions: ['31144154987'], conditions: [{ field: 'power' as const, op: 'gte' as const, value: '1' }] }, expected: false },
+    { label: 'real trimmed keyword', query: ' 雁霞山 ', scope: 'regions' as const, filters: {}, expected: true },
+  ])('treats $label as search criteria: $expected', ({ query, scope, filters, expected }) => {
+    expect(hasSearchCriteria(query, scope, filters)).toBe(expected)
+  })
+
   it('adds an explicit cross-server scope without changing the existing URL values', () => {
     expect(SEARCH_SCOPES).toEqual([
       { value: 'all', label: '全部' }, { value: 'regions', label: '跨服' },

@@ -24,6 +24,15 @@ describe('SearchPage cross integration', () => {
     expect(source).toContain('setParams(withCrossSearchOffset(params, nextOffset))')
   })
 
+  it('requires a non-empty trimmed keyword before rendering or requesting cross results', () => {
+    expect(source).toContain('const submitted = appliedFilters == null || hasSearchCriteria(query, scope, appliedFilters)')
+    expect(source).toContain('Boolean(query.trim()) && appliedFilters != null && canSearchCrossRegions(scope, appliedFilters)')
+    expect(source).toContain('if (!submitted || !crossVisible)')
+    expect(source).toContain('{submitted && loading && !data?.members.length && !alliancesReady &&')
+    expect(source).toContain('{submitted && (data || crossData) && !loading && !crossLoading &&')
+    expect(source).toContain('{submitted && data && (')
+  })
+
   it('hides the background batch-loading notice without changing progressive result handling', () => {
     expect(source).not.toContain('已显示先到达的结果，正在获取后续批次')
     expect(source).toContain('loading && !data?.members.length && !alliancesReady')
