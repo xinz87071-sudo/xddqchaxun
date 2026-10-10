@@ -687,6 +687,164 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertEqual(result['accountSuccess'], 1)
         self.assertNotIn('loginMode', json.dumps(public_job))
 
+    def test_existing_json_wss_failure_refreshes_once_then_collects_with_strict_batch_flags(self):
+        calls = []
+
+        async def fake_collect_live(args, _update):
+            calls.append({
+                'existingOnly': args.existing_login_json_only,
+                'forceRefresh': getattr(args, 'force_account_login_refresh', False),
+                'strict': args.strict_batch_runtime,
+                'groupsOnly': args.groups_only,
+                'skipGroupRetry': args.skip_group_retry,
+                'stopOnRequestError': args.stop_on_request_error,
+                'lock': args.account_library_lock,
+                'cancelEvent': args.login_cancel_event,
+            })
+            if len(calls) == 1:
+                raise collector.holy.WebSocketLoginError('login_no_response')
+            self.assertFalse(args.login_cancel_event.is_set())
+            return self._capture(args.account_id, [400001])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            account = self._account('account-json', 1)
+            account['loginMode'] = 'existing_json'
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), [account], fake_collect_live,
+            )
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0]['existingOnly'])
+        self.assertFalse(calls[0]['forceRefresh'])
+        self.assertFalse(calls[1]['existingOnly'])
+        self.assertTrue(calls[1]['forceRefresh'])
+        for key in ('strict', 'groupsOnly', 'skipGroupRetry', 'stopOnRequestError'):
+            self.assertTrue(calls[0][key])
+            self.assertTrue(calls[1][key])
+        self.assertIs(calls[0]['lock'], calls[1]['lock'])
+        self.assertIs(calls[0]['cancelEvent'], calls[1]['cancelEvent'])
+        row = result['accounts'][0]
+        self.assertEqual(row['status'], 'success')
+        self.assertTrue(row['sessionRefreshAttempted'])
+        self.assertTrue(row['sessionRefreshRecovered'])
+        self.assertEqual(row['originalWSFailureReason'], 'login_no_response')
+        self.assertNotIn('accountId', json.dumps(persisted_job))
+        self.assertNotIn('loginMode', json.dumps(persisted_job))
+
+    def test_existing_json_ret30_refresh_is_bounded_to_one_attempt_and_reports_safe_reason(self):
+        calls = []
+
+        async def fail_both_handshakes(args, _update):
+            calls.append((args.existing_login_json_only,
+                          getattr(args, 'force_account_login_refresh', False)))
+            if len(calls) == 1:
+                raise collector.holy.WebSocketLoginError('session_expired', numeric_ret=30)
+            raise collector.holy.WebSocketLoginError('login_no_response')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            account = self._account('account-json', 1)
+            account['loginMode'] = 'existing_json'
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), [account], fail_both_handshakes,
+            )
+
+        self.assertEqual(calls, [(True, False), (False, True)])
+        row = result['accounts'][0]
+        self.assertEqual(row['status'], 'failed')
+        self.assertTrue(row['sessionRefreshAttempted'])
+        self.assertFalse(row['sessionRefreshRecovered'])
+        self.assertEqual(row['originalWSFailureReason'], 'session_expired')
+        self.assertNotIn('loginMode', json.dumps(persisted_job))
+        self.assertNotIn('account-json', json.dumps(persisted_job))
+
+    def test_non_session_or_non_wss_failures_never_fall_back_to_sdk_login(self):
+        cases = [
+            ('login material missing', RuntimeError('missing login material')),
+            ('login material invalid', RuntimeError('invalid login material')),
+            ('account mismatch', RuntimeError('login material account or server mismatch')),
+            ('path outside root', RuntimeError('login material outside root')),
+            ('network connect timeout', TimeoutError('WebSocket connection timeout')),
+            ('group query error', RuntimeError('分组查询返回 ret=4')),
+            ('non-session login ret', collector.holy.WebSocketLoginError('login_rejected', 7)),
+        ]
+        for label, failure in cases:
+            with self.subTest(label=label):
+                calls = []
+
+                async def fail_without_session_signal(args, _update):
+                    calls.append((args.existing_login_json_only,
+                                  getattr(args, 'force_account_login_refresh', False)))
+                    raise failure
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    account = self._account('account-json', 1)
+                    account['loginMode'] = 'existing_json'
+                    result, _persisted_job, _database = self._run_with_temp_store(
+                        pathlib.Path(tmp), [account], fail_without_session_signal,
+                    )
+
+                self.assertEqual(calls, [(True, False)])
+                self.assertFalse(result['accounts'][0]['sessionRefreshAttempted'])
+                self.assertFalse(result['accounts'][0]['sessionRefreshRecovered'])
+                self.assertNotIn('originalWSFailureReason', result['accounts'][0])
+
+    def test_refresh_credentials_mode_never_uses_existing_json_recovery(self):
+        calls = []
+
+        async def fail_login(args, _update):
+            calls.append((args.existing_login_json_only,
+                          getattr(args, 'force_account_login_refresh', False)))
+            raise collector.holy.WebSocketLoginError('login_no_response')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), [self._account('account-refresh', 1)], fail_login,
+            )
+
+        self.assertEqual(calls, [(False, False)])
+        self.assertFalse(result['accounts'][0]['sessionRefreshAttempted'])
+        self.assertFalse(result['accounts'][0]['sessionRefreshRecovered'])
+
+    def test_captcha_during_one_shot_refresh_stops_batch_and_cancels_inflight_accounts(self):
+        blocker = None
+        calls = []
+        cancelled = []
+
+        async def fail_on_recovery(args, _update):
+            calls.append(args.account_id)
+            if args.account_id == 'account-0':
+                if calls.count('account-0') == 1:
+                    raise collector.holy.WebSocketLoginError('login_no_response')
+                raise RuntimeError('captcha challenge')
+            try:
+                await blocker.wait()
+            except asyncio.CancelledError:
+                cancelled.append(args.account_id)
+                raise
+            return self._capture(args.account_id, [500001])
+
+        async def scenario(job_id, accounts, jobs, database):
+            nonlocal blocker
+            blocker = asyncio.Event()
+            return await coordinator.run_batch(job_id, accounts)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [self._account(f'account-{index}', index + 1) for index in range(18)]
+            accounts[0]['loginMode'] = 'existing_json'
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), accounts, fail_on_recovery, scenario=scenario,
+            )
+
+        self.assertEqual(calls.count('account-0'), 2)
+        self.assertEqual(len(cancelled), 15)
+        self.assertEqual(result['accounts'][0]['failureCode'], 'risk_control_or_captcha')
+        self.assertTrue(result['accounts'][0]['sessionRefreshAttempted'])
+        self.assertFalse(result['accounts'][0]['sessionRefreshRecovered'])
+        self.assertEqual(result['accounts'][0]['originalWSFailureReason'], 'login_no_response')
+        self.assertEqual(result['accounts'][1]['status'], 'skipped')
+        self.assertIn('验证码或防刷', result['message'])
+        self.assertNotIn('loginMode', json.dumps(persisted_job))
+
     def test_shared_collection_lock_is_nonblocking_and_uses_configured_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock_path = pathlib.Path(tmp) / 'daily.lock'

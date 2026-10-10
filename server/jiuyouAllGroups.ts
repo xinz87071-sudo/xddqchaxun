@@ -223,6 +223,8 @@ const publicJobFields = [
   'failureCode', 'failureStage', 'failureType',
 ] as const
 const publicItemFields = ['index', 'label', 'status', 'groupCount', 'message', 'failureCode'] as const
+const publicItemBooleanFields = ['sessionRefreshAttempted', 'sessionRefreshRecovered'] as const
+const publicOriginalWsFailureReasons = new Set(['login_no_response', 'session_expired'])
 
 /** Never serialize a plan, account IDs, credentials or arbitrary collector fields. */
 export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record<string, unknown> {
@@ -237,6 +239,14 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
     for (const key of publicItemFields) {
       const value = (item as Record<string, unknown>)[key]
       if (['string', 'number'].includes(typeof value)) row[key] = value
+    }
+    for (const key of publicItemBooleanFields) {
+      const value = (item as Record<string, unknown>)[key]
+      if (typeof value === 'boolean') row[key] = value
+    }
+    const originalWSFailureReason = (item as Record<string, unknown>).originalWSFailureReason
+    if (typeof originalWSFailureReason === 'string' && publicOriginalWsFailureReasons.has(originalWSFailureReason)) {
+      row.originalWSFailureReason = originalWSFailureReason
     }
     return [row]
   }) : []

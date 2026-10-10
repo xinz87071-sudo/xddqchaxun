@@ -123,6 +123,37 @@ function displayJiuyouJobMessage(job: JiuyouCaptureJob) {
   return job.message
 }
 
+/** Ordinary capture coverage is shown alongside the original job message. */
+export function AdminJiuyouCaptureJobSummary({ job }: { job: JiuyouCaptureJob }) {
+  const powerMissingCount = job.powerMissingCount ?? job.missingPowerCount
+  const hasCounts = job.groupCount != null
+    || job.addedGroupCount != null
+    || job.powerCollectedCount != null
+    || job.warningCount != null
+  return (
+    <div className="jiuyou-capture-job-summary">
+      <span>{displayJiuyouJobMessage(job)}</span>
+      {hasCounts && (
+        <div className="jiuyou-capture-job-summary__counts">
+          {job.groupCount != null && <span>获取分组 {job.groupCount}</span>}
+          {job.addedGroupCount != null && <span>新增入库 {job.addedGroupCount}</span>}
+          {job.powerCollectedCount != null && <span>已读取妖盟战力 {job.powerCollectedCount} 项</span>}
+          {job.warningCount != null && <span>需核验 {job.warningCount} 项</span>}
+        </div>
+      )}
+      {job.partial === true ? (
+        <small role="alert">
+          部分数据未获取
+          {powerMissingCount != null ? `；妖盟战力缺失 ${powerMissingCount} 项` : ''}
+          {job.missingRankCount != null ? `；积分/排名缺失 ${job.missingRankCount} 项` : ''}
+        </small>
+      ) : job.requiresAdminAttention === true ? (
+        <small role="alert">本任务需管理员核验</small>
+      ) : null}
+    </div>
+  )
+}
+
 export function AdminJiuyouAllGroupCaptureControl({
   accountOptions,
   existingJsonAccountOptions,
@@ -151,7 +182,7 @@ export function AdminJiuyouAllGroupCaptureControl({
   const requestStart = () => {
     if (disabled) return
     const message = existingLoginJsonOnly
-      ? '将仅使用已有登录 JSON 获取九幽分组，不刷新登录、不回退密码。最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
+      ? '将优先使用已有登录 JSON 获取九幽分组；会话失效时仅重新登录一次，验证码立即停止。最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
       : '将使用跨服采集账号池已配置账号获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
     if (confirmed) onStart(existingLoginJsonOnly)
@@ -174,7 +205,7 @@ export function AdminJiuyouAllGroupCaptureControl({
           disabled={toggleDisabled}
           onChange={(event) => onExistingLoginJsonOnlyChange(event.currentTarget.checked)}
         />
-        仅使用已有登录 JSON
+        优先使用已有登录 JSON
       </label>
       <span className="hint">最多并发 16 个，自动去重</span>
       <small className="jiuyou-all-group-capture-control__counts">
@@ -246,6 +277,10 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
                 <span>{account.label || '采集账号'}（{account.index}）</span>
                 <strong>{jiuyouBatchAccountStatusLabel(account.status)}</strong>
                 {account.groupCount != null && <span>{account.groupCount} 个分组</span>}
+                {account.originalWSFailureReason === 'login_no_response' && <small>已有会话无响应</small>}
+                {account.originalWSFailureReason === 'session_expired' && <small>已有会话已失效</small>}
+                {account.sessionRefreshAttempted === true && <small>已尝试重新登录</small>}
+                {account.sessionRefreshRecovered === true && <small>重新登录后已恢复</small>}
                 {account.message && <small>{displayJiuyouJobFailure(account.message)}</small>}
               </li>
             ))}
@@ -506,7 +541,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       setJob(null)
       setActiveJobId(result.jobId)
       setMessage(useExistingLoginJsonOnly
-        ? '仅使用已有登录 JSON 的九幽分组采集已启动，最多并发 16 个账号。'
+        ? '优先使用已有登录 JSON 的九幽分组采集已启动，最多并发 16 个账号。'
         : '全部账号九幽分组采集已启动，最多并发 16 个账号。')
     } catch (reason) {
       setBatchError(reason instanceof Error ? reason.message : '启动全部账号九幽分组采集失败')
@@ -1005,14 +1040,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
 
       {job && job.type !== 'jiuyou-all-group-capture' && (
         <div className={`jiuyou-job-status is-${job.status}`} aria-live="polite">
-          <span>{displayJiuyouJobMessage(job)}</span>
-          {job.partial && Boolean(job.missingRankCount || job.missingPowerCount) && (
-            <small>
-              待补充：{job.missingRankCount ? `积分/排名 ${job.missingRankCount} 项` : ''}
-              {job.missingRankCount && job.missingPowerCount ? '；' : ''}
-              {job.missingPowerCount ? `妖盟战力 ${job.missingPowerCount} 项` : ''}
-            </small>
-          )}
+          <AdminJiuyouCaptureJobSummary job={job} />
           {failureStage && <small>失败阶段：{failureStage}</small>}
           {job.status === 'failed' ? <strong>已停止</strong> : <strong>{job.progress}%</strong>}
           {job.status !== 'failed' && <progress max={100} value={job.progress} />}

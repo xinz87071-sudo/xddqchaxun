@@ -41,7 +41,14 @@ import {
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
 type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data' | 'manual-rating'
-type JiuyouGroupAccountResult = { success: boolean; groupCount?: number }
+type JiuyouGroupAccountResult = {
+  success: boolean
+  groupCount?: number
+  addedGroupCount?: number
+  sessionRefreshAttempted?: boolean
+  sessionRefreshRecovered?: boolean
+  originalWSFailureReason?: 'login_no_response' | 'session_expired'
+}
 
 export function CrossAccountJiuyouGroupCaptureControl({
   account,
@@ -70,10 +77,21 @@ export function CrossAccountJiuyouGroupCaptureControl({
       </button>
       {(running || starting) && <small role="status">九幽分组采集中</small>}
       {!running && !starting && result && (
-        <small role="status">
-          {result.success ? '九幽分组采集成功' : '九幽分组采集失败'}
-          {result.groupCount != null ? ` · ${result.groupCount} 个分组` : ''}
-        </small>
+        <>
+          <small role="status">
+            {result.success ? '九幽分组采集成功' : '九幽分组采集失败'}
+            {result.groupCount != null ? ` · ${result.groupCount} 个分组` : ''}
+          </small>
+          {result.success && result.addedGroupCount != null && (
+            <small>
+              新增入库 {result.addedGroupCount} 个{result.addedGroupCount === 0 ? ' · 分组已存在' : ''}
+            </small>
+          )}
+          {result.originalWSFailureReason === 'login_no_response' && <small>已有会话无响应</small>}
+          {result.originalWSFailureReason === 'session_expired' && <small>已有会话已失效</small>}
+          {result.sessionRefreshAttempted === true && <small>已尝试重新登录</small>}
+          {result.sessionRefreshRecovered === true && <small>重新登录后已恢复</small>}
+        </>
       )}
     </>
   )
@@ -287,6 +305,20 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           [jobStatus.accountId]: {
             success: jobStatus.status === 'success',
             groupCount: jobStatus.groupCount,
+            ...(typeof jobStatus.addedGroupCount === 'number'
+              && Number.isSafeInteger(jobStatus.addedGroupCount)
+              && jobStatus.addedGroupCount >= 0
+              ? { addedGroupCount: jobStatus.addedGroupCount }
+              : {}),
+            ...(typeof jobStatus.sessionRefreshAttempted === 'boolean'
+              ? { sessionRefreshAttempted: jobStatus.sessionRefreshAttempted }
+              : {}),
+            ...(typeof jobStatus.sessionRefreshRecovered === 'boolean'
+              ? { sessionRefreshRecovered: jobStatus.sessionRefreshRecovered }
+              : {}),
+            ...(jobStatus.originalWSFailureReason
+              ? { originalWSFailureReason: jobStatus.originalWSFailureReason }
+              : {}),
           },
         }))
         setActiveJiuyouGroupJob(null)

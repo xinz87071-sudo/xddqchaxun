@@ -190,6 +190,8 @@ def _public_account_row(account: dict[str, Any]) -> dict[str, Any]:
         'index': account['index'],
         'label': account['label'],
         'status': account['status'],
+        'sessionRefreshAttempted': False,
+        'sessionRefreshRecovered': False,
     }
     if account.get('message'):
         result['message'] = account['message']
@@ -296,6 +298,9 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
         cancel_event: threading.Event,
     ) -> dict[str, Any]:
         progress = 0
+        session_refresh_attempted = False
+        session_refresh_recovered = False
+        original_ws_failure_reason: str | None = None
 
         def update(percent: int, _message: str) -> None:
             nonlocal progress
@@ -317,11 +322,42 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
             args.strict_batch_runtime = True
             args.account_library_lock = batch_account_library_lock
             args.login_cancel_event = cancel_event
-            capture = await collector.collect_live(args, update)
+            try:
+                capture = await collector.collect_live(args, update)
+            except collector.holy.WebSocketLoginError as error:
+                # Existing-JSON jobs may refresh once only after the material
+                # has passed binding/validation and the WSS login itself has
+                # produced an explicit missing-ack or expired-session signal.
+                # All setup, connect, cancellation and group-read failures stay
+                # on their original no-fallback path.
+                eligible_reasons = {'login_no_response', 'session_expired'}
+                if (
+                    account.get('loginMode') != 'existing_json'
+                    or not args.existing_login_json_only
+                    or error.reason not in eligible_reasons
+                ):
+                    raise
+                session_refresh_attempted = True
+                original_ws_failure_reason = error.reason
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError
+                args.existing_login_json_only = False
+                args.force_account_login_refresh = True
+                if hasattr(args, '_existing_login_material_payload'):
+                    delattr(args, '_existing_login_material_payload')
+                update(5, '现存九幽会话失效，正在刷新登录材料')
+                # The handshake error is raised before collect_live enters its
+                # group core, so this repeats the same groups-only flow with
+                # fresh SDK material and cannot duplicate a group mutation.
+                capture = await collector.collect_live(args, update)
+                session_refresh_recovered = True
             return {
                 'capture': capture,
                 'progress': progress,
                 'completionOrder': next(completion_order),
+                'sessionRefreshAttempted': session_refresh_attempted,
+                'sessionRefreshRecovered': session_refresh_recovered,
+                'originalWSFailureReason': original_ws_failure_reason,
             }
         except asyncio.CancelledError:
             cancel_event.set()
@@ -331,6 +367,9 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
                 'error': error,
                 'progress': progress,
                 'completionOrder': next(completion_order),
+                'sessionRefreshAttempted': session_refresh_attempted,
+                'sessionRefreshRecovered': session_refresh_recovered,
+                'originalWSFailureReason': original_ws_failure_reason,
             }
         finally:
             cancel_event.set()
@@ -342,6 +381,15 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
         public_row = public_rows[account_index]
         progress = int(outcome.get('progress') or 0)
         error = outcome.get('error')
+        session_refresh_attempted = bool(outcome.get('sessionRefreshAttempted'))
+        session_refresh_recovered = bool(outcome.get('sessionRefreshRecovered'))
+        public_row.update(
+            sessionRefreshAttempted=session_refresh_attempted,
+            sessionRefreshRecovered=session_refresh_recovered,
+        )
+        original_ws_failure_reason = outcome.get('originalWSFailureReason')
+        if original_ws_failure_reason in {'login_no_response', 'session_expired'}:
+            public_row['originalWSFailureReason'] = original_ws_failure_reason
 
         try:
             if error is not None:

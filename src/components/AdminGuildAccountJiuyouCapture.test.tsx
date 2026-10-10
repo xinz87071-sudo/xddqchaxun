@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { createJiuyouGroupAccountJobPoller, requestCurrentJsonJiuyouGroupCapture } from './adminGuildAccountJiuyou'
+import { createJiuyouGroupAccountJobPoller, requestCurrentJsonJiuyouGroupCapture, type JiuyouGroupAccountJobResponse, type JiuyouGroupAccountJobStatus } from './adminGuildAccountJiuyou'
 import {
   CrossAccountJiuyouGroupCaptureControl,
 } from './AdminGuildAccountPanel'
@@ -37,7 +37,7 @@ function renderCaptureControl(input: {
   busy?: boolean
   starting?: boolean
   running?: boolean
-  result?: { success: boolean; groupCount?: number }
+  result?: Pick<JiuyouGroupAccountJobStatus, 'groupCount' | 'addedGroupCount' | 'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'> & { success: boolean }
   onStart?: (account: SafeCrossAccount) => void | Promise<void>
 }) {
   return CrossAccountJiuyouGroupCaptureControl({
@@ -107,6 +107,9 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(confirmStart.mock.calls[0]?.[0]).toContain('跨服甲')
     expect(confirmStart.mock.calls[0]?.[0]).toContain('当前已有 JSON')
     expect(confirmStart.mock.calls[0]?.[0]).toContain('只采分组')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('会话失效时仅重新登录一次')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('验证码立即停止')
+    expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不回退密码')
     expect(startRequest).toHaveBeenCalledExactlyOnceWith('cross/account-a')
     expect(onConfirmed).toHaveBeenCalledOnce()
 
@@ -121,12 +124,17 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
   })
 
   it('independently polls queued and running Jiuyou status, then displays this account group count', async () => {
-    const responses: Array<Pick<JiuyouCaptureJob, 'status' | 'groupCount'>> = [
+    const responses: JiuyouGroupAccountJobResponse[] = [
       { status: 'queued' },
       { status: 'running' },
-      { status: 'success', groupCount: 12 },
+      {
+        status: 'success',
+        groupCount: 11,
+        addedGroupCount: 0,
+        accounts: [{ sessionRefreshAttempted: true, sessionRefreshRecovered: true, originalWSFailureReason: 'login_no_response' }],
+      },
     ]
-    const statuses: Array<{ accountId: string; status: 'queued' | 'running' | 'success' | 'failed'; groupCount?: number }> = []
+    const statuses: JiuyouGroupAccountJobStatus[] = []
     let timerTick: (() => Promise<void>) | undefined
     const fetchJob = vi.fn(async (jobId: string) => {
       expect(jobId).toBe('jiuyou-job-current-account')
@@ -152,33 +160,64 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(statuses.at(-1)).toEqual({ accountId: account.id, status: 'running' })
     await timerTick?.()
 
-    expect(statuses.at(-1)).toEqual({ accountId: account.id, status: 'success', groupCount: 12 })
+    expect(statuses.at(-1)).toEqual({ accountId: account.id, status: 'success', groupCount: 11, addedGroupCount: 0, sessionRefreshAttempted: true, sessionRefreshRecovered: true, originalWSFailureReason: 'login_no_response' })
     expect(fetchJob).toHaveBeenCalledTimes(3)
     expect(schedule).toHaveBeenCalledWith(expect.any(Function), 2000)
     expect(cancel).toHaveBeenCalledExactlyOnceWith('jiuyou-timer')
-    const completed = renderToStaticMarkup(renderCaptureControl({ result: { success: true, groupCount: 12 } }))
+    const completedStatus = statuses.at(-1)!
+    const completed = renderToStaticMarkup(renderCaptureControl({ result: {
+      success: completedStatus.status === 'success',
+      groupCount: completedStatus.groupCount,
+      addedGroupCount: completedStatus.addedGroupCount,
+      sessionRefreshAttempted: completedStatus.sessionRefreshAttempted,
+      sessionRefreshRecovered: completedStatus.sessionRefreshRecovered,
+      originalWSFailureReason: completedStatus.originalWSFailureReason,
+    } }))
     expect(completed).toContain('九幽分组采集成功')
-    expect(completed).toContain('12 个分组')
+    expect(completed).toContain('11 个分组')
+    expect(completed).toContain('新增入库 0 个')
+    expect(completed).toContain('分组已存在')
+    expect(completed).toContain('已有会话无响应')
+    expect(completed).toContain('已尝试重新登录')
+    expect(completed).toContain('重新登录后已恢复')
   })
 
   it('shows a failed terminal job and treats only defined successful statuses as success', async () => {
     expectTypeOf<JiuyouCaptureJob['status']>().toEqualTypeOf<'queued' | 'running' | 'success' | 'duplicate' | 'failed'>()
-    const statuses: Array<{ accountId: string; status: 'queued' | 'running' | 'success' | 'failed'; groupCount?: number }> = []
+    const statuses: JiuyouGroupAccountJobStatus[] = []
     const failedPoller = createJiuyouGroupAccountJobPoller({
       accountId: account.id,
       jobId: 'failed-jiuyou-job',
-      fetchJob: vi.fn(async () => ({ status: 'failed' as const, groupCount: 2 })),
+      fetchJob: vi.fn(async () => ({
+        status: 'failed' as const,
+        groupCount: 2,
+        addedGroupCount: 0,
+        accounts: [{ sessionRefreshAttempted: true, sessionRefreshRecovered: false, originalWSFailureReason: 'session_expired' as const }],
+      })),
       onStatus: (status) => statuses.push(status),
       schedule: () => 'failed-timer',
       cancel: vi.fn(),
     })
     await failedPoller.start()
-    expect(statuses).toEqual([{ accountId: account.id, status: 'failed', groupCount: 2 }])
-    const failed = renderToStaticMarkup(renderCaptureControl({ result: { success: false, groupCount: 2 } }))
+    expect(statuses).toEqual([{ accountId: account.id, status: 'failed', groupCount: 2, addedGroupCount: 0, sessionRefreshAttempted: true, sessionRefreshRecovered: false, originalWSFailureReason: 'session_expired' }])
+    const failedStatus = statuses[0]!
+    const failed = renderToStaticMarkup(renderCaptureControl({ result: {
+      success: failedStatus.status === 'success',
+      groupCount: failedStatus.groupCount,
+      addedGroupCount: failedStatus.addedGroupCount,
+      sessionRefreshAttempted: failedStatus.sessionRefreshAttempted,
+      sessionRefreshRecovered: failedStatus.sessionRefreshRecovered,
+      originalWSFailureReason: failedStatus.originalWSFailureReason,
+    } }))
     expect(failed).toContain('九幽分组采集失败')
     expect(failed).toContain('2 个分组')
+    expect(failed).toContain('已有会话已失效')
+    expect(failed).toContain('已尝试重新登录')
+    expect(failed).not.toContain('重新登录后已恢复')
+    expect(failed).not.toContain('新增入库')
+    expect(failed).not.toContain('分组已存在')
 
-    const duplicateStatuses: Array<{ accountId: string; status: 'queued' | 'running' | 'success' | 'failed'; groupCount?: number }> = []
+    const duplicateStatuses: JiuyouGroupAccountJobStatus[] = []
     const duplicatePoller = createJiuyouGroupAccountJobPoller({
       accountId: account.id,
       jobId: 'duplicate-jiuyou-job',
@@ -189,6 +228,53 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     })
     await duplicatePoller.start()
     expect(duplicateStatuses).toEqual([{ accountId: account.id, status: 'success', groupCount: 12 }])
+  })
+
+  it('prefers valid top-level recovery fields, including false, over the first batch-account row', async () => {
+    const statuses: JiuyouGroupAccountJobStatus[] = []
+    const poller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'top-level-recovery-job',
+      fetchJob: vi.fn(async () => ({
+        status: 'failed' as const,
+        sessionRefreshAttempted: false,
+        sessionRefreshRecovered: false,
+        originalWSFailureReason: 'session_expired' as const,
+        accounts: [{ sessionRefreshAttempted: true, sessionRefreshRecovered: true, originalWSFailureReason: 'login_no_response' as const }],
+      })),
+      onStatus: (status) => statuses.push(status),
+      schedule: () => 'top-level-timer',
+      cancel: vi.fn(),
+    })
+    await poller.start()
+
+    expect(statuses).toEqual([{
+      accountId: account.id,
+      status: 'failed',
+      sessionRefreshAttempted: false,
+      sessionRefreshRecovered: false,
+      originalWSFailureReason: 'session_expired',
+    }])
+  })
+
+  it('omits added-group counts that are not safe non-negative integers', async () => {
+    for (const invalidCount of ['0', -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const statuses: JiuyouGroupAccountJobStatus[] = []
+      const poller = createJiuyouGroupAccountJobPoller({
+        accountId: account.id,
+        jobId: `invalid-added-count-${String(invalidCount)}`,
+        fetchJob: vi.fn(async () => ({
+          status: 'success' as const,
+          addedGroupCount: invalidCount as number,
+        })),
+        onStatus: (status) => statuses.push(status),
+        schedule: () => 'invalid-added-count-timer',
+        cancel: vi.fn(),
+      })
+      await poller.start()
+
+      expect(statuses).toEqual([{ accountId: account.id, status: 'success' }])
+    }
   })
 
   it('clears its own polling timer when the account card unmounts', async () => {

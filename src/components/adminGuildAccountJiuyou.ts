@@ -4,6 +4,22 @@ export interface JiuyouGroupAccountJobStatus {
   accountId: string
   status: 'queued' | 'running' | 'success' | 'failed'
   groupCount?: number
+  addedGroupCount?: number
+  sessionRefreshAttempted?: boolean
+  sessionRefreshRecovered?: boolean
+  originalWSFailureReason?: 'login_no_response' | 'session_expired'
+}
+
+type JiuyouGroupAccountRecoveryFields = Pick<
+  NonNullable<NonNullable<JiuyouCaptureJob['accounts']>[number]>,
+  'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'
+>
+
+export type JiuyouGroupAccountJobResponse = Pick<
+  JiuyouCaptureJob,
+  'status' | 'groupCount' | 'addedGroupCount' | 'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'
+> & {
+  accounts?: JiuyouGroupAccountRecoveryFields[]
 }
 
 export async function requestCurrentJsonJiuyouGroupCapture(
@@ -17,7 +33,7 @@ export async function requestCurrentJsonJiuyouGroupCapture(
 ) {
   if (account.canUseExistingLoginJson !== true || options.busy) return null
   const name = account.crossServerName || account.label
-  if (!options.confirmStart(`仅使用“${name}”当前已有 JSON 采集九幽分组，只采分组、不采战力、不发布。继续吗？`)) return null
+  if (!options.confirmStart(`优先使用“${name}”当前已有 JSON 采集九幽分组；会话失效时仅重新登录一次，验证码立即停止。只采分组、不采战力、不发布。继续吗？`)) return null
   options.onConfirmed?.()
   return options.startRequest(account.id)
 }
@@ -25,7 +41,7 @@ export async function requestCurrentJsonJiuyouGroupCapture(
 export function createJiuyouGroupAccountJobPoller(options: {
   accountId: string
   jobId: string
-  fetchJob: (jobId: string) => Promise<Pick<JiuyouCaptureJob, 'status' | 'groupCount'>>
+  fetchJob: (jobId: string) => Promise<JiuyouGroupAccountJobResponse>
   onStatus: (status: JiuyouGroupAccountJobStatus) => void
   schedule?: (callback: () => Promise<void>, intervalMs: number) => unknown
   cancel?: (timer: unknown) => void
@@ -50,10 +66,31 @@ export function createJiuyouGroupAccountJobPoller(options: {
         return
       }
       finished = true
+      const accountResult = Array.isArray(job.accounts) ? job.accounts[0] : undefined
+      const sessionRefreshAttempted = typeof job.sessionRefreshAttempted === 'boolean'
+        ? job.sessionRefreshAttempted
+        : accountResult?.sessionRefreshAttempted
+      const sessionRefreshRecovered = typeof job.sessionRefreshRecovered === 'boolean'
+        ? job.sessionRefreshRecovered
+        : accountResult?.sessionRefreshRecovered
+      const originalWSFailureReason = job.originalWSFailureReason === 'login_no_response' || job.originalWSFailureReason === 'session_expired'
+        ? job.originalWSFailureReason
+        : accountResult?.originalWSFailureReason === 'login_no_response' || accountResult?.originalWSFailureReason === 'session_expired'
+          ? accountResult.originalWSFailureReason
+          : undefined
+      const addedGroupCount = typeof job.addedGroupCount === 'number'
+        && Number.isSafeInteger(job.addedGroupCount)
+        && job.addedGroupCount >= 0
+        ? job.addedGroupCount
+        : undefined
       options.onStatus({
         accountId: options.accountId,
         status: job.status === 'success' || job.status === 'duplicate' ? 'success' : 'failed',
         groupCount: job.groupCount,
+        ...(addedGroupCount != null ? { addedGroupCount } : {}),
+        ...(typeof sessionRefreshAttempted === 'boolean' ? { sessionRefreshAttempted } : {}),
+        ...(typeof sessionRefreshRecovered === 'boolean' ? { sessionRefreshRecovered } : {}),
+        ...(originalWSFailureReason ? { originalWSFailureReason } : {}),
       })
       dispose()
     } catch {

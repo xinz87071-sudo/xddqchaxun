@@ -55,11 +55,18 @@ LAST_SAVE_SUMMARY: dict[str, Any] = {
     'updated': False,
     'scoreUpdateCount': 0,
     'settledGroupCount': 0,
+    'addedGroupCount': 0,
+    'captureIDs': [],
+    'updatedCount': 0,
 }
 
 
 class CaptureBuildError(RuntimeError):
     """The game responses were read but could not be normalized into a draft."""
+
+
+class GroupDataEmptyError(RuntimeError):
+    """A successful group query contained no usable alliance identities."""
 
 
 class LocalExportWriteError(RuntimeError):
@@ -666,7 +673,40 @@ def capture_keys(capture: dict[str, Any]) -> set[str]:
     return {
         f"{prefix}:{clean_int(group.get('gameType'))}:{clean_int(group.get('groupId'))}"
         for group in capture.get('groups') or []
+        if isinstance(group, dict)
     }
+
+
+def _capture_group_key(capture: dict[str, Any], group: dict[str, Any]) -> str:
+    return (
+        f"{capture.get('eventMonth')}:{capture_schedule_week(capture)}:"
+        f"{clean_int(group.get('gameType'))}:{clean_int(group.get('groupId'))}"
+    )
+
+
+def _has_valid_union_identity(row: Any) -> bool:
+    if not isinstance(row, dict):
+        return False
+    return clean_int(row.get('unionId', row.get('union_id'))) > 0
+
+
+def _validate_capture_group_alliances(capture: Any) -> None:
+    """Reject captures that would persist an empty or unidentifiable group."""
+    if not isinstance(capture, dict):
+        raise CaptureBuildError('九幽采集未返回有效分组')
+    groups = capture.get('groups')
+    if not isinstance(groups, list) or not groups:
+        raise CaptureBuildError('九幽采集未返回有效分组')
+    for group in groups:
+        if not isinstance(group, dict):
+            raise CaptureBuildError('九幽采集分组格式无效')
+        alliances = group.get('alliances')
+        if (
+            not isinstance(alliances, list)
+            or not alliances
+            or not any(_has_valid_union_identity(row) for row in alliances)
+        ):
+            raise CaptureBuildError('九幽分组响应未包含有效妖盟')
 
 
 def _group_identity(group: dict[str, Any]) -> tuple[int, int]:
@@ -1324,20 +1364,62 @@ def save_capture(
     ``settledGroupCount`` for job reporting.
     """
     global LAST_SAVE_SUMMARY
+    _validate_capture_group_alliances(capture)
     with _capture_store_transaction(captures_file) as (store, persist_store):
         captures = store.get('captures') if isinstance(store, dict) else []
         if not isinstance(captures, list):
             captures = []
-        incoming_keys = capture_keys(capture)
-        duplicate: dict[str, Any] | None = next(
-            (
-                existing for existing in captures
-                if isinstance(existing, dict) and incoming_keys.intersection(capture_keys(existing))
-            ),
-            None,
-        )
-        summary = {'updated': False, 'scoreUpdateCount': 0, 'settledGroupCount': 0}
-        if duplicate is not None:
+        summary = {
+            'updated': False,
+            'scoreUpdateCount': 0,
+            'settledGroupCount': 0,
+            'addedGroupCount': 0,
+            'captureIDs': [],
+            'updatedCount': 0,
+        }
+
+        incoming_by_key: dict[str, dict[str, Any]] = {}
+        duplicate_input_keys: set[str] = set()
+        for group in capture.get('groups') or []:
+            key = _capture_group_key(capture, group)
+            if key in incoming_by_key:
+                duplicate_input_keys.add(key)
+            else:
+                incoming_by_key[key] = group
+
+        # Map every incoming group identity to all existing records that hold
+        # it. A corrupt duplicate key in the store is treated as ambiguous: it
+        # is neither merged into an arbitrary reviewed row nor re-created.
+        owners_by_key: dict[str, list[dict[str, Any]]] = {}
+        incoming_keys = set(incoming_by_key)
+        for existing in captures:
+            if not isinstance(existing, dict):
+                continue
+            try:
+                existing_keys = capture_keys(existing)
+            except Exception:
+                continue
+            for key in incoming_keys.intersection(existing_keys):
+                owners_by_key.setdefault(key, []).append(existing)
+
+        groups_by_capture: dict[int, list[dict[str, Any]]] = {}
+        duplicate_records: list[dict[str, Any]] = []
+        for key, group in incoming_by_key.items():
+            owners = owners_by_key.get(key, [])
+            for owner in owners:
+                if all(owner is not item for item in duplicate_records):
+                    duplicate_records.append(owner)
+            if len(owners) == 1 and key not in duplicate_input_keys:
+                groups_by_capture.setdefault(id(owners[0]), []).append(group)
+
+        updated_capture_ids: set[str] = set()
+        for duplicate in captures:
+            if not isinstance(duplicate, dict):
+                continue
+            matched_groups = groups_by_capture.get(id(duplicate), [])
+            if not matched_groups:
+                continue
+
             before = copy.deepcopy(duplicate)
             duplicate['weekIndex'] = capture_schedule_week(duplicate)
             baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
@@ -1347,37 +1429,42 @@ def save_capture(
                 identity = _group_identity(group)
                 for union_id, row in _rows_by_union(group).items():
                     baseline_overrides[(identity, union_id)] = _row_score(row)
+
+            incoming_slice = copy.deepcopy(capture)
+            incoming_slice['groups'] = copy.deepcopy(matched_groups)
+            # A normal capture may combine groups from more than one bracket.
+            # Give settlement the matched record's own scope instead of the
+            # incoming capture's primary-group scope.
+            incoming_slice['zone'] = duplicate.get('zone')
+            incoming_slice['half'] = duplicate.get('half')
             blocked_group_identities: set[tuple[int, int]] = set()
             blocked_union_ids: set[str] = set()
             existing_row_keys = _capture_row_keys(duplicate)
-            summary['scoreUpdateCount'] = _merge_capture_scores(
+            summary['scoreUpdateCount'] += _merge_capture_scores(
                 duplicate,
-                capture,
+                incoming_slice,
                 blocked_group_identities=blocked_group_identities,
                 blocked_union_ids=blocked_union_ids,
             )
-            # A first-week baseline is known to be zero.  Apply that fact only
-            # to rows that were genuinely appended from this post-match
-            # response; a missing/zero response still cannot invent a rank.
+
             result_week = optional_int(capture.get('resultWeekIndex')) or 0
             if result_week == 1 and optional_int(duplicate.get('weekIndex')) == 1:
                 for key in _capture_row_keys(duplicate) - existing_row_keys:
                     baseline_overrides[key] = 0
             settled_count, settlement_score_updates = _auto_settle(
                 captures,
-                capture,
+                incoming_slice,
                 target_id=str(duplicate.get('id') or ''),
                 baseline_overrides=baseline_overrides,
                 blocked_group_identities=blocked_group_identities,
                 blocked_union_ids=blocked_union_ids,
             )
-            summary['settledGroupCount'] = settled_count
+            summary['settledGroupCount'] += settled_count
             summary['scoreUpdateCount'] += settlement_score_updates
-            # Keep the reviewed capture's identity and publication fields
-            # untouched, but remember that a later duplicate response reached
-            # a newer result week.  This happens after settlement deliberately:
-            # the target's original resultWeekIndex is what distinguishes a
-            # same-week pre-match baseline from a post-match cumulative total.
+
+            # Keep reviewed/publication fields, factions and existing non-empty
+            # power values untouched. Only score evidence and result markers
+            # are allowed to advance on the matched existing capture.
             incoming_result_week = optional_int(capture.get('resultWeekIndex'))
             existing_result_week = optional_int(duplicate.get('resultWeekIndex'))
             if incoming_result_week is not None and (
@@ -1385,33 +1472,86 @@ def save_capture(
                 or incoming_result_week > existing_result_week
             ):
                 duplicate['resultWeekIndex'] = incoming_result_week
-            if (
-                duplicate.get('hasSettledScores') is True
-                or capture.get('hasSettledScores') is True
-            ):
+            if duplicate.get('hasSettledScores') is True or capture.get('hasSettledScores') is True:
                 duplicate['hasSettledScores'] = True
-            summary['updated'] = duplicate != before
-            if summary['updated']:
-                next_store = dict(store) if isinstance(store, dict) else {'version': 1}
-                next_store['captures'] = captures
-                persist_store(next_store)
-            duplicate_id = str(duplicate.get('id') or '') or None
-            LAST_SAVE_SUMMARY = copy.deepcopy(summary)
-            save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
-            result = (False, duplicate_id, summary) if detailed else (False, duplicate_id)
-            return result
+            if duplicate != before:
+                capture_id = str(duplicate.get('id') or '')
+                if capture_id:
+                    updated_capture_ids.add(capture_id)
 
-        captures.append(capture)
-        settled_count, settlement_score_updates = _auto_settle(captures, capture)
-        summary['settledGroupCount'] = settled_count
-        summary['scoreUpdateCount'] = settlement_score_updates
-        summary['updated'] = True
-        next_store = dict(store) if isinstance(store, dict) else {'version': 1}
-        next_store['captures'] = captures
-        persist_store(next_store)
+        # Preserve incoming groups that are not represented in the existing
+        # month/week store. Split them by their own bracket scope so each new
+        # pending-review record has consistent top-level metadata.
+        new_groups_by_scope: dict[tuple[int, str, str], list[dict[str, Any]]] = {}
+        for key, group in incoming_by_key.items():
+            if key in duplicate_input_keys or owners_by_key.get(key):
+                continue
+            location = classify_group_id(clean_int(group.get('groupId')))
+            half = 'final' if clean_int(group.get('gameType')) in (3, 4) else location['half']
+            scope = (location['zone'], half, location['half'])
+            new_groups_by_scope.setdefault(scope, []).append(copy.deepcopy(group))
+
+        created_capture_ids: list[str] = []
+        existing_ids = {
+            str(item.get('id') or '') for item in captures
+            if isinstance(item, dict) and str(item.get('id') or '')
+        }
+        incoming_id = str(capture.get('id') or '').strip()
+        preserve_full_capture_scope = (
+            not duplicate_records
+            and not duplicate_input_keys
+            and len(new_groups_by_scope) == 1
+            and sum(len(groups) for groups in new_groups_by_scope.values())
+            == len(capture.get('groups') or [])
+        )
+        for scope_index, (scope, new_groups) in enumerate(sorted(new_groups_by_scope.items())):
+            zone, half, detected_half = scope
+            new_groups.sort(key=lambda group: _group_identity(group))
+            new_capture = copy.deepcopy(capture)
+            proposed_id = incoming_id if scope_index == 0 else ''
+            if not proposed_id or proposed_id in existing_ids or proposed_id in created_capture_ids:
+                proposed_id = str(uuid.uuid4())
+            new_capture['id'] = proposed_id
+            new_capture['groups'] = new_groups
+            if not preserve_full_capture_scope:
+                new_capture['zone'] = zone
+                new_capture['half'] = half
+                new_capture['detectedZone'] = zone
+                new_capture['detectedHalf'] = detected_half
+                new_capture['primaryGameType'] = clean_int(new_groups[0].get('gameType'))
+                new_capture['primaryGroupId'] = clean_int(new_groups[0].get('groupId'))
+            # A new row has no review evidence even when its bracket scope was
+            # copied verbatim from a single full capture.
+            new_capture['status'] = 'pending_review'
+            new_capture['reviewedAt'] = None
+            new_capture['publishedAt'] = None
+            captures.append(new_capture)
+            created_capture_ids.append(proposed_id)
+            summary['addedGroupCount'] += len(new_groups)
+
+            settled_count, settlement_score_updates = _auto_settle(captures, new_capture)
+            summary['settledGroupCount'] += settled_count
+            summary['scoreUpdateCount'] += settlement_score_updates
+
+        summary['captureIDs'] = created_capture_ids
+        summary['updatedCount'] = len(updated_capture_ids)
+        summary['updatedCaptureCount'] = len(updated_capture_ids)
+        summary['updated'] = bool(updated_capture_ids or created_capture_ids)
+        if summary['updated']:
+            next_store = dict(store) if isinstance(store, dict) else {'version': 1}
+            next_store['captures'] = captures
+            persist_store(next_store)
+
+        duplicate_id = (
+            str(duplicate_records[0].get('id') or '') or None
+            if duplicate_records else None
+        )
         LAST_SAVE_SUMMARY = copy.deepcopy(summary)
         save_capture.last_summary = copy.deepcopy(summary)  # type: ignore[attr-defined]
-        result = (True, None, summary) if detailed else (True, None)
+        if created_capture_ids:
+            result = (True, None, summary) if detailed else (True, None)
+            return result
+        result = (False, duplicate_id, summary) if detailed else (False, duplicate_id)
         return result
 
 
@@ -1477,7 +1617,7 @@ def append_group_only_captures(
         seen_input_keys.add(identity)
 
         raw_alliances = raw_group.get('alliances')
-        if not isinstance(raw_alliances, list):
+        if not isinstance(raw_alliances, list) or not raw_alliances:
             raise ValueError('Invalid groups-only alliance list')
         alliances: list[dict[str, Any]] = []
         seen_union_ids: set[str] = set()
@@ -1489,6 +1629,8 @@ def append_group_only_captures(
             union_id = str(raw_alliance.get('unionId') or '').strip()
             if (seed_rank is None or not 1 <= seed_rank <= 12 or not union_id
                     or union_id in seen_union_ids or seed_rank in seen_seed_ranks):
+                raise ValueError('Invalid groups-only alliance identity')
+            if clean_int(union_id) <= 0:
                 raise ValueError('Invalid groups-only alliance identity')
             seen_union_ids.add(union_id)
             seen_seed_ranks.add(seed_rank)
@@ -1788,17 +1930,24 @@ def capture_collection_summary(capture: dict[str, Any]) -> dict[str, Any]:
         for row in group.get('alliances') or []
         if isinstance(row, dict)
     ]
-    warnings = capture.get('collectionWarnings') or []
-    missing_power_count = sum(1 for row in rows if row.get('power') is None)
+    raw_warnings = capture.get('collectionWarnings') or []
+    warnings = [warning for warning in raw_warnings if isinstance(warning, dict)]
+    power_collected_count = sum(1 for row in rows if _row_has_power(row))
+    missing_power_count = len(rows) - power_collected_count
     missing_rank_count = sum(
         1 for row in rows
         if row.get('score') is None or row.get('overallRank') is None
     )
+    partial = missing_power_count > 0 or missing_rank_count > 0
     return {
         # A short but otherwise complete group is valid game data. Keep its
         # warning for diagnostics without presenting the export as incomplete.
-        'partial': missing_power_count > 0 or missing_rank_count > 0,
+        'partial': partial,
+        'requiresAdminAttention': partial,
+        'warningCount': len(warnings),
         'collectionWarnings': warnings,
+        'powerCollectedCount': power_collected_count,
+        'powerMissingCount': missing_power_count,
         'missingPowerCount': missing_power_count,
         'missingRankCount': missing_rank_count,
     }
@@ -1808,6 +1957,13 @@ def partial_export_message(summary: dict[str, Any]) -> str:
     """Use an actionable but protocol-safe completion message for the panel."""
     if not summary.get('partial'):
         return '本地九幽采集包已导出，可在管理页导入审核'
+    if summary.get('powerMissingCount'):
+        count = clean_int(summary.get('powerMissingCount'))
+        rank_note = '；部分积分或排名也暂未获取' if summary.get('missingRankCount') else ''
+        return (
+            f'分组已采集并导出，但{count}个妖盟战力未获取{rank_note}；'
+            '导入后可由管理员补充或稍后重新采集结算'
+        )
     phases = {
         warning.get('phase')
         for warning in summary.get('collectionWarnings') or []
@@ -1998,6 +2154,13 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                             response,
                             retry_attempted=retry_attempted,
                         ))
+            valid_group_rows = _valid_group_info_rows(response)
+            if not valid_group_rows:
+                raise GroupDataEmptyError('九幽分组响应未包含有效妖盟')
+            # Keep only rows with a unique positive alliance id and seed rank;
+            # otherwise a ret=0 response containing placeholders could still
+            # become a persisted empty/ghost group.
+            response['groupInfo'] = valid_group_rows
             response['gameType'] = game_type
             response['groupId'] = group_id
             groups.append(response)
@@ -2050,6 +2213,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                     union_ids.append(union_id)
         powers: dict[int, str | None] = {}
         member_collection_stopped = False
+        power_collected_count = 0
         for index, union_id in enumerate(union_ids, 1):
             response: dict[str, Any] = {'ret': None, 'joinMemberList': []}
             if not member_collection_stopped:
@@ -2082,15 +2246,39 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                             break
             if response.get('ret') == 0:
                 power = 0
-                for member in response.get('joinMemberList') or []:
-                    value = holy.base.fight_to_int(member.get('fightValue'))
-                    if value is not None:
+                members = response.get('joinMemberList')
+                valid_member_count = 0
+                invalid_member_count = 0
+                if isinstance(members, list):
+                    for member in members:
+                        if not isinstance(member, dict):
+                            invalid_member_count += 1
+                            continue
+                        try:
+                            value = holy.base.fight_to_int(member.get('fightValue'))
+                        except Exception:
+                            value = None
+                        if value is None or value < 0:
+                            invalid_member_count += 1
+                            continue
+                        valid_member_count += 1
                         power += value
-                powers[union_id] = str(power)
+                if valid_member_count and not invalid_member_count:
+                    # An explicit numeric zero is a real value. Empty,
+                    # partial, and fully invalid rosters cannot establish a
+                    # complete alliance total.
+                    powers[union_id] = str(power)
+                    power_collected_count += 1
+                else:
+                    powers[union_id] = None
+                    add_collection_warning(collection_warnings, phase='member_power')
             else:
                 powers[union_id] = None
                 add_collection_warning(collection_warnings, phase='member_power')
-            update(50 + round(45 * index / max(1, len(union_ids))), f'已读取妖盟战力 {index}/{len(union_ids)}')
+            update(
+                50 + round(45 * index / max(1, len(union_ids))),
+                f'已处理妖盟战力请求 {index}/{len(union_ids)}，已获取 {power_collected_count}/{len(union_ids)}',
+            )
             if not member_collection_stopped:
                 await asyncio.sleep(args.sleep)
         try:
@@ -2149,6 +2337,23 @@ def safe_failure_details(
 ) -> dict[str, str]:
     text = holy._redact_error(error)
     lowered = text.lower()
+    websocket_login_error = getattr(holy, 'WebSocketLoginError', None)
+    if isinstance(websocket_login_error, type) and isinstance(error, websocket_login_error):
+        reason = str(getattr(error, 'reason', '') or '')
+        if reason == 'session_expired':
+            return {
+                'code': 'game_session_expired',
+                'message': '游戏会话已失效，本次采集已停止，请待管理员确认后再试',
+            }
+        return {
+            'code': 'game_session_error',
+            'message': '采集账号暂无法建立游戏会话，请待管理员确认后再处理',
+        }
+    if isinstance(error, GroupDataEmptyError):
+        return {
+            'code': 'group_data_error',
+            'message': '九幽分组响应未包含有效妖盟，采集已停止，请待管理员确认后再试',
+        }
     # asyncio/websocket connection timeouts commonly carry an empty message.
     # Classify them before matching text so the admin is not left with a
     # misleading generic error while no credentials or protocol details leak.
@@ -2270,6 +2475,11 @@ def safe_failure_stage(progress: int) -> str:
 
 
 def safe_failure_type(error: BaseException) -> str:
+    websocket_login_error = getattr(holy, 'WebSocketLoginError', None)
+    if isinstance(websocket_login_error, type) and isinstance(error, websocket_login_error):
+        return 'WebSocketLoginError'
+    if isinstance(error, GroupDataEmptyError):
+        return 'GroupDataEmptyError'
     if isinstance(error, TimeoutError):
         return 'TimeoutError'
     if isinstance(error, LocalExportWriteError):
@@ -2366,6 +2576,10 @@ def main(argv: list[str] | None = None) -> int:
                 'groupCount': len(capture['groups']),
                 'hasSettledScores': capture['hasSettledScores'],
                 'partial': collection_summary['partial'],
+                'requiresAdminAttention': collection_summary['requiresAdminAttention'],
+                'warningCount': collection_summary['warningCount'],
+                'powerCollectedCount': collection_summary['powerCollectedCount'],
+                'powerMissingCount': collection_summary['powerMissingCount'],
                 'missingPowerCount': collection_summary['missingPowerCount'],
                 'missingRankCount': collection_summary['missingRankCount'],
                 'collectionWarnings': collection_summary['collectionWarnings'],
@@ -2397,6 +2611,28 @@ def main(argv: list[str] | None = None) -> int:
             })
             return 0
         created, duplicate_id, summary = save_capture(capture, detailed=True)
+        collection_summary = capture_collection_summary(capture)
+        added_group_count = optional_int(summary.get('addedGroupCount'))
+        if added_group_count is None:
+            added_group_count = len(capture.get('groups') or []) if created else 0
+        capture_ids = summary.get('captureIDs')
+        if not isinstance(capture_ids, list):
+            capture_ids = [capture['id']] if created and capture.get('id') else []
+        capture_ids = [str(value) for value in capture_ids if str(value or '').strip()]
+        missing_power_count = collection_summary['powerMissingCount']
+        if created:
+            if missing_power_count:
+                rank_note = '；部分积分或排名也暂未获取' if collection_summary['missingRankCount'] else ''
+                message = (
+                    f'分组已保存，但{missing_power_count}个妖盟战力未获取'
+                    f'{rank_note}；等待管理员审核'
+                )
+            elif collection_summary['partial']:
+                message = '分组已保存，但部分积分或排名未获取；等待管理员审核'
+            elif added_group_count < len(capture.get('groups') or []):
+                message = f'分组已保存，新增{added_group_count}个待审核分组'
+            else:
+                message = '分组已采集，等待管理员审核'
         if not created:
             details: list[str] = []
             if summary.get('scoreUpdateCount'):
@@ -2410,6 +2646,15 @@ def main(argv: list[str] | None = None) -> int:
                     '普通九幽分组采集重复：同月同周的相同分组已存在，原记录未改动；'
                     '若要读取赛后结果，请从已有记录触发专用结算动作'
                 )
+            if missing_power_count:
+                rank_note = '；部分积分或排名也暂未获取' if collection_summary['missingRankCount'] else ''
+                duplicate_message = (
+                    f'已有分组，本次{missing_power_count}个妖盟战力未获取'
+                    f'{rank_note}；'
+                    f'{duplicate_message}'
+                )
+            elif collection_summary['partial']:
+                duplicate_message = f'已有分组，本次部分积分或排名未获取；{duplicate_message}'
             write_job(job_id, {
                 'id': job_id,
                 'accountId': account_id,
@@ -2420,9 +2665,21 @@ def main(argv: list[str] | None = None) -> int:
                 'message': duplicate_message,
                 'progress': 100,
                 'duplicateCaptureId': duplicate_id,
+                'groupCount': len(capture.get('groups') or []),
+                'addedGroupCount': 0,
+                'captureIDs': [],
                 'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
                 'settledGroupCount': summary.get('settledGroupCount', 0),
+                'updatedCount': summary.get('updatedCount', summary.get('updatedCaptureCount', 0)),
                 'updated': summary.get('updated', False),
+                'partial': collection_summary['partial'],
+                'requiresAdminAttention': collection_summary['requiresAdminAttention'],
+                'warningCount': collection_summary['warningCount'],
+                'powerCollectedCount': collection_summary['powerCollectedCount'],
+                'powerMissingCount': collection_summary['powerMissingCount'],
+                'missingPowerCount': collection_summary['missingPowerCount'],
+                'missingRankCount': collection_summary['missingRankCount'],
+                'collectionWarnings': collection_summary['collectionWarnings'],
             })
             return 0
         write_job(job_id, {
@@ -2432,14 +2689,25 @@ def main(argv: list[str] | None = None) -> int:
             'status': 'success',
             'createdAt': created_at,
             'finishedAt': now_iso(),
-            'message': '分组已采集，等待管理员审核',
+            'message': message,
             'progress': 100,
-            'captureId': capture['id'],
-            'groupCount': len(capture['groups']),
+            'captureId': capture_ids[0] if capture_ids else capture.get('id'),
+            'captureIDs': capture_ids,
+            'groupCount': len(capture.get('groups') or []),
+            'addedGroupCount': added_group_count,
             'hasSettledScores': capture['hasSettledScores'],
             'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
             'settledGroupCount': summary.get('settledGroupCount', 0),
+            'updatedCount': summary.get('updatedCount', summary.get('updatedCaptureCount', 0)),
             'updated': summary.get('updated', False),
+            'partial': collection_summary['partial'],
+            'requiresAdminAttention': collection_summary['requiresAdminAttention'],
+            'warningCount': collection_summary['warningCount'],
+            'powerCollectedCount': collection_summary['powerCollectedCount'],
+            'powerMissingCount': collection_summary['powerMissingCount'],
+            'missingPowerCount': collection_summary['missingPowerCount'],
+            'missingRankCount': collection_summary['missingRankCount'],
+            'collectionWarnings': collection_summary['collectionWarnings'],
         })
         return 0
     except Exception as error:

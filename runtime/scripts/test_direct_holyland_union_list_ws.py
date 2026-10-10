@@ -5,7 +5,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -134,6 +134,8 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
             'resolve_existing_login_material_data',
             return_value=(login_path, payload),
         ), patch.object(holy.base, 'load_login_material') as legacy_loader, patch.object(
+            holy, 'websocket_proxy', return_value=None,
+        ), patch.object(
             holy.base.websockets, 'connect', side_effect=fake_connect,
         ):
             result = asyncio.run(holy.ws_connect_and_login(args))
@@ -143,6 +145,67 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
         self.assertEqual(result[2], 'wss://fixture.invalid/ws')
         self.assertEqual(len(sockets), 1)
         legacy_loader.assert_not_called()
+
+    def test_wss_login_no_response_raises_credential_free_typed_failure(self):
+        args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1', '--no-send-ping'])
+        socket = FakeWebSocket()
+        material = {
+            'playerId': 123456,
+            'token': 'SECRET-FIXTURE-token-marker',
+            'wsAddress': 'wss://fixture.invalid/SECRET-FIXTURE-url-marker',
+        }
+
+        async def no_login_response(*_args):
+            return None, None, [(999999, 123456, 12)]
+
+        with patch.object(holy, 'websocket_proxy', return_value=None), patch.object(
+            holy, 'resolve_login_json', return_value=pathlib.Path('fixture-login.json'),
+        ), patch.object(
+            holy.base, 'load_login_material', return_value=material,
+        ), patch.object(
+            holy.base.websockets, 'connect', new=AsyncMock(return_value=socket),
+        ), patch.object(
+            holy.base, 'recv_until', side_effect=no_login_response,
+        ):
+            with self.assertRaises(holy.WebSocketLoginError) as caught:
+                asyncio.run(holy.ws_connect_and_login(args))
+
+        self.assertEqual(caught.exception.reason, 'login_no_response')
+        self.assertIsNone(caught.exception.numeric_ret)
+        self.assertNotIn('seen', str(caught.exception).lower())
+        self.assertNotIn('SECRET-FIXTURE', str(caught.exception))
+        self.assertTrue(socket.closed)
+
+    def test_wss_login_ret30_is_typed_session_expiry_but_other_ret_is_not(self):
+        for ret, expected_reason in ((30, 'session_expired'), (7, 'login_rejected')):
+            with self.subTest(ret=ret):
+                args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1', '--no-send-ping'])
+                socket = FakeWebSocket()
+                material = {
+                    'playerId': 123456,
+                    'token': 'fixture-token',
+                    'wsAddress': 'wss://fixture.invalid/ws',
+                }
+
+                async def rejected_response(*_args):
+                    return holy.base.R_PLAYER_LOGIN, holy.base.enc_int(1, ret), []
+
+                with patch.object(holy, 'websocket_proxy', return_value=None), patch.object(
+                    holy, 'resolve_login_json', return_value=pathlib.Path('fixture-login.json'),
+                ), patch.object(
+                    holy.base, 'load_login_material', return_value=material,
+                ), patch.object(
+                    holy.base.websockets, 'connect', new=AsyncMock(return_value=socket),
+                ), patch.object(
+                    holy.base, 'recv_until', side_effect=rejected_response,
+                ):
+                    with self.assertRaises(holy.WebSocketLoginError) as caught:
+                        asyncio.run(holy.ws_connect_and_login(args))
+
+                self.assertEqual(caught.exception.reason, expected_reason)
+                self.assertEqual(caught.exception.numeric_ret, ret)
+                self.assertEqual(('ret=30' in str(caught.exception)), ret == 30)
+                self.assertTrue(socket.closed)
 
     def test_account_source_forces_no_mumu_and_passes_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +261,33 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
             self.assertFalse(refresh.call_args_list[0].kwargs['strict_batch_runtime'])
             self.assertTrue(refresh.call_args_list[1].kwargs['strict_batch_runtime'])
 
+    def test_one_shot_recovery_forces_fresh_account_login_instead_of_cached_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            stale_path = root / 'stale.secrets.json'
+            fresh_path = root / 'fresh.secrets.json'
+            stale_path.write_text('{}', encoding='utf-8')
+            fresh_path.write_text('{}', encoding='utf-8')
+            args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1'])
+            args.strict_batch_runtime = True
+            args.force_account_login_refresh = True
+            key = holy._login_source_key(args, 'acct-1', '')
+            holy._LOGIN_PATH_CACHE[key] = stale_path
+
+            with patch.object(
+                holy.refresh_login_material_from_credentials,
+                'refresh_account_login_material',
+                return_value={'ok': True, 'loginMaterialPath': str(fresh_path)},
+            ) as refresh:
+                resolved = holy.resolve_login_json(args)
+                self.assertFalse(args.force_account_login_refresh)
+                reconnected = holy.resolve_login_json(args)
+
+            self.assertEqual(resolved, fresh_path)
+            self.assertEqual(reconnected, fresh_path)
+            refresh.assert_called_once()
+            self.assertTrue(refresh.call_args.kwargs['strict_batch_runtime'])
+
     def test_account_source_is_cached_for_wss_reconnects(self):
         with tempfile.TemporaryDirectory() as tmp:
             login_path = pathlib.Path(tmp) / 'fresh.secrets.json'
@@ -229,6 +319,8 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
                     'token': 'in-memory-test-token',
                     'wsAddress': 'wss://example.invalid/ws',
                 },
+            ), patch.object(
+                holy, 'websocket_proxy', return_value=None,
             ), patch.object(holy.base.websockets, 'connect', side_effect=fake_connect):
                 first = asyncio.run(holy.ws_connect_and_login(args))
                 second = asyncio.run(holy.ws_connect_and_login(args))

@@ -2,6 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  AdminJiuyouCaptureJobSummary,
   AdminJiuyouAllGroupCaptureControl,
   AdminJiuyouAllGroupCaptureSummary,
 } from './AdminJiuyouPanel'
@@ -53,6 +54,41 @@ const accountOptions: JiuyouAccountOption[] = [
 ]
 
 describe('Admin Jiuyou all-account batch behavior', () => {
+  it('shows ordinary partial power coverage and duplicate group counts without claiming new data was saved', () => {
+    const partialSuccess = renderToStaticMarkup(<AdminJiuyouCaptureJobSummary job={{
+      id: 'ordinary-partial', type: 'jiuyou-group-capture', status: 'success',
+      createdAt: '2026-10-09T00:00:00Z', finishedAt: '2026-10-09T00:01:00Z',
+      message: '分组采集完成', progress: 100, partial: true,
+      powerCollectedCount: 8, powerMissingCount: 2, warningCount: 1, groupCount: 12, addedGroupCount: 12,
+    }} />)
+    expect(partialSuccess).toContain('已读取妖盟战力 8 项')
+    expect(partialSuccess).toContain('部分数据未获取')
+    expect(partialSuccess).toContain('妖盟战力缺失 2 项')
+    expect(partialSuccess).toContain('需核验 1 项')
+
+    const duplicate = renderToStaticMarkup(<AdminJiuyouCaptureJobSummary job={{
+      id: 'ordinary-duplicate', type: 'jiuyou-group-capture', status: 'duplicate',
+      createdAt: '2026-10-09T00:00:00Z', finishedAt: '2026-10-09T00:01:00Z',
+      message: '普通九幽分组采集重复：原记录未改动', progress: 100,
+      groupCount: 12, addedGroupCount: 0,
+    }} />)
+    expect(duplicate).toContain('普通九幽分组采集重复：原记录未改动')
+    expect(duplicate).toContain('获取分组 12')
+    expect(duplicate).toContain('新增入库 0')
+    expect(duplicate).not.toContain('已保存 12')
+    expect(duplicate).not.toContain('全部成功')
+  })
+
+  it('keeps an older ordinary job message when new coverage fields are absent', () => {
+    const oldJob = renderToStaticMarkup(<AdminJiuyouCaptureJobSummary job={{
+      id: 'ordinary-old-job', type: 'jiuyou-group-capture', status: 'success',
+      createdAt: '2026-10-09T00:00:00Z', finishedAt: '2026-10-09T00:01:00Z',
+      message: '旧版本任务完成', progress: 100,
+    }} />)
+    expect(oldJob).toContain('旧版本任务完成')
+    expect(oldJob).not.toContain('部分数据未获取')
+  })
+
   it('distinguishes a short-group warning from an account failure', () => {
     const markup = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={{
       id: 'batch-warning', type: 'jiuyou-all-group-capture', status: 'success',
@@ -79,7 +115,7 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     }))
     const response = { rows, batchRows }
     const onStart = vi.fn()
-    const confirmStart = vi.fn(() => true)
+    const confirmStart = vi.fn((_message: string) => true)
     const control = AdminJiuyouAllGroupCaptureControl({
       accountOptions: response.batchRows,
       existingJsonAccountOptions: [],
@@ -96,7 +132,7 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(markup).toContain('跨服账号池 75 个 · 可用 50 个')
     expect(markup).not.toContain('673')
     expect(markup).toContain('最多并发 16 个，自动去重')
-    expect(markup).toContain('仅使用已有登录 JSON')
+    expect(markup).toContain('优先使用已有登录 JSON')
     expect(findCheckbox(control)?.props.checked).toBe(false)
     const button = findButton(control.props.children, '全部账号获取分组')
     expect(button?.props.disabled).toBe(false)
@@ -167,7 +203,7 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     ]
     const onStart = vi.fn()
     const onExistingLoginJsonOnlyChange = vi.fn()
-    const confirmStart = vi.fn(() => true)
+    const confirmStart = vi.fn((_message: string) => true)
     const control = AdminJiuyouAllGroupCaptureControl({
       accountOptions,
       existingJsonAccountOptions,
@@ -188,8 +224,10 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     const button = findButton(control.props.children, '全部账号获取分组')
     expect(button?.props.disabled).toBe(false)
     await button?.props.onClick?.()
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('仅使用已有登录 JSON'))
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('不刷新登录、不回退密码'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('优先使用已有登录 JSON'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('会话失效时仅重新登录一次'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('验证码立即停止'))
+    expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不刷新登录、不回退密码')
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组，不采战力、不发布'))
     expect(onStart).toHaveBeenCalledWith(true)
 
@@ -224,8 +262,8 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       addedGroupCount: 30,
       duplicateGroupCount: 12,
       accounts: [
-        { index: 1, label: '昆仑跨服', status: 'success', groupCount: 30 },
-        { index: 2, label: '瑶池跨服', status: 'failed', message: '网络失败' },
+        { index: 1, label: '昆仑跨服', status: 'success', groupCount: 30, sessionRefreshAttempted: true, sessionRefreshRecovered: true, originalWSFailureReason: 'login_no_response' },
+        { index: 2, label: '瑶池跨服', status: 'failed', message: '登录失败', sessionRefreshAttempted: true, sessionRefreshRecovered: false, originalWSFailureReason: 'session_expired' },
         { index: 3, label: '昆仑跨服', status: 'skipped' },
       ],
     }
@@ -239,8 +277,25 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(markup).toContain('本批次未全部成功')
     expect(markup).toContain('昆仑跨服（1）')
     expect(markup).toContain('昆仑跨服（3）')
+    expect(markup).toContain('已有会话无响应')
+    expect(markup).toContain('已有会话已失效')
+    expect(markup).toContain('已尝试重新登录')
+    expect(markup).toContain('重新登录后已恢复')
+    expect(markup).toContain('登录失败')
     expect(markup).toContain('<details class="jiuyou-all-group-capture-status__details">')
     expect(markup).not.toContain(' open')
+  })
+
+  it('keeps old job payloads compatible and does not render recovery indicators when fields are absent', () => {
+    const markup = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={{
+      id: 'old-batch', type: 'jiuyou-all-group-capture', status: 'success',
+      createdAt: '2026-10-09T00:00:00Z', finishedAt: '2026-10-09T00:01:00Z',
+      message: '完成', progress: 100,
+      accounts: [{ index: 1, label: '旧服务账号', status: 'success' }],
+    }} />)
+    expect(markup).toContain('旧服务账号（1）')
+    expect(markup).not.toContain('重新登录')
+    expect(markup).not.toContain('已有会话')
   })
 
   it('does not call a completed batch with zero successes partially completed', () => {

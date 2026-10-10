@@ -81,6 +81,27 @@ S_HOLY_LAND_ALL_JOIN_SERVER = 209519
 R_HOLY_LAND_ALL_JOIN_SERVER = 9519
 
 
+class WebSocketLoginError(RuntimeError):
+    """Credential-free, typed failure returned by the WSS login handshake."""
+
+    def __init__(self, reason: str, numeric_ret: Optional[int] = None) -> None:
+        if reason not in {
+            "login_no_response",
+            "session_expired",
+            "login_rejected",
+        }:
+            raise ValueError("Invalid WebSocket login failure reason")
+        self.reason = reason
+        self.numeric_ret = numeric_ret
+        if reason == "login_no_response":
+            message = "WSS 登录未收到响应"
+        elif numeric_ret is not None:
+            message = f"WSS 登录 ret={numeric_ret}"
+        else:
+            message = "WSS 登录响应状态无效"
+        super().__init__(message)
+
+
 DEFAULT_LOGIN_JSON = None
 DEFAULT_ACCOUNTS_FILE = pathlib.Path(
     getattr(refresh_login_material_from_credentials, "ACCOUNTS_FILE", ROOT / "secrets" / "cross_accounts.local.json")
@@ -206,7 +227,12 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
     strict_batch_runtime = bool(_arg(args, "strict_batch_runtime", False))
 
     key = _login_source_key(args, account_id, login_json)
-    cached = _LOGIN_PATH_CACHE.get(key)
+    # The batch's one-shot expired-session recovery must obtain a fresh SDK
+    # result rather than reuse a previously resolved account-id path.
+    force_refresh = bool(_arg(args, "force_account_login_refresh", False))
+    if force_refresh:
+        _LOGIN_PATH_CACHE.pop(key, None)
+    cached = None if force_refresh else _LOGIN_PATH_CACHE.get(key)
     if cached is not None and cached.is_file():
         return cached
 
@@ -257,6 +283,10 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
     if not path.is_file():
         raise RuntimeError(f"刷新后的登录材料文件不存在：{path}")
     _LOGIN_PATH_CACHE[key] = path
+    if force_refresh:
+        # Consume the one-shot override now that a fresh account-id result is
+        # cached. Any later WSS reconnect on these args reuses that result.
+        setattr(args, "force_account_login_refresh", False)
     return path
 
 
@@ -636,12 +666,18 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
     ws = await base.websockets.connect(ws_url, **connect_kwargs)
     try:
         await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
-        msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
+        msg_id, payload, _seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
         if msg_id != base.R_PLAYER_LOGIN or payload is None:
-            raise RuntimeError(f"WS 登录未收到响应；seen={seen[-20:]}")
+            # Do not expose packet IDs or payload-derived diagnostics here.
+            # The batch coordinator only uses this typed signal to decide
+            # whether the explicitly approved existing-JSON recovery applies.
+            raise WebSocketLoginError("login_no_response")
         login_rsp = base.decode_rsp_login(payload)
-        if login_rsp.get("ret") != 0:
-            raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
+        numeric_ret = login_rsp.get("ret")
+        if numeric_ret != 0:
+            safe_ret = numeric_ret if type(numeric_ret) is int else None
+            reason = "session_expired" if safe_ret == 30 else "login_rejected"
+            raise WebSocketLoginError(reason, numeric_ret=safe_ret)
         print(f"[2/6] WSS 登录 OK：ret={login_rsp.get('ret')}")
         if args.send_ping:
             await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))

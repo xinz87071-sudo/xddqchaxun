@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import datetime as dt
 import json
 import os
@@ -140,6 +141,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         retry_sleep=0,
         groups_only=False,
         request_calls=None,
+        member_responses=None,
+        progress_updates=None,
     ):
         class FakeWs:
             async def close(self):
@@ -185,7 +188,11 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             member_calls.append(True)
             if groups_only:
                 raise AssertionError('groups-only collection called 209503 members')
-            return {'ret': 0, 'joinMemberList': []}
+            if member_responses is not None:
+                return member_responses[min(len(member_calls) - 1, len(member_responses) - 1)]
+            # An explicit zero is valid evidence and keeps group-retry tests
+            # isolated from the separate empty-roster integrity condition.
+            return {'ret': 0, 'joinMemberList': [{'fightValue': '0'}]}
 
         collector.reconnect = fake_reconnect
         collector.holy.request_base_info = fake_base_info
@@ -203,7 +210,10 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                     skip_group_retry=groups_only,
                     stop_on_request_error=groups_only,
                 ),
-                lambda _progress, _message: None,
+                lambda progress, message: (
+                    progress_updates.append((progress, message))
+                    if progress_updates is not None else None
+                ),
             ))
         finally:
             collector.reconnect = original_reconnect
@@ -252,6 +262,13 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
+
+    @staticmethod
+    def _seed_json_captures(path, *captures):
+        path.write_text(
+            json.dumps({'version': 1, 'captures': list(captures)}, ensure_ascii=False),
+            encoding='utf-8',
+        )
 
     def test_game_type_only_identifies_the_activity_group_type(self):
         self.assertEqual(collector.classify_game_type(1), {'tier': 'elite', 'label': '精锐'})
@@ -395,6 +412,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(jobs[-1]['status'], 'success')
         self.assertEqual(jobs[-1]['type'], 'jiuyou-group-capture')
+        self.assertEqual(jobs[-1]['groupCount'], 1)
+        self.assertEqual(jobs[-1]['addedGroupCount'], 1)
 
     def test_cli_duplicate_without_changes_explains_dedicated_settlement_action(self):
         jobs = []
@@ -424,10 +443,172 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(jobs[-1]['status'], 'duplicate')
+        self.assertEqual(jobs[-1]['groupCount'], 1)
+        self.assertEqual(jobs[-1]['addedGroupCount'], 0)
+        self.assertEqual(jobs[-1]['powerCollectedCount'], 12)
+        self.assertEqual(jobs[-1]['powerMissingCount'], 0)
+        self.assertEqual(jobs[-1]['missingPowerCount'], 0)
+        self.assertEqual(jobs[-1]['missingRankCount'], 12)
+        self.assertEqual(jobs[-1]['collectionWarnings'], [])
+        self.assertTrue(jobs[-1]['partial'])
+        self.assertTrue(jobs[-1]['requiresAdminAttention'])
+        self.assertIn('已有分组，本次部分积分或排名未获取', jobs[-1]['message'])
         self.assertIn('普通九幽分组采集重复', jobs[-1]['message'])
         self.assertIn('原记录未改动', jobs[-1]['message'])
         self.assertIn('专用结算动作', jobs[-1]['message'])
         self.assertNotIn('已自动结算', jobs[-1]['message'])
+
+    def test_cli_saves_partial_capture_with_power_counts_and_safe_warning_fields(self):
+        jobs = []
+        capture = self._capture(week=2, result_week=0)
+        capture['collectionWarnings'] = [{'phase': 'member_power', 'code': 'game_session_error'}]
+        for row in capture['groups'][0]['alliances']:
+            row['power'] = None
+
+        async def fake_collect_live(_args, _update):
+            return capture
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        original_save_capture = collector.save_capture
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop('XDDQ_JIUYOU_DB', None)
+            captures_file = pathlib.Path(tmp) / 'captures.json'
+            collector.save_capture = lambda value, detailed=False: original_save_capture(
+                value,
+                captures_file,
+                detailed=detailed,
+            )
+            try:
+                exit_code = collector.main([
+                    '--account-id', 'fixture-account-id',
+                    '--job-id', 'partial-group-job',
+                ])
+                saved = json.loads(captures_file.read_text(encoding='utf-8'))
+            finally:
+                collector.collect_live = original_collect_live
+                collector.write_job = original_write_job
+                collector.save_capture = original_save_capture
+
+        job = jobs[-1]
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(job['status'], 'success')
+        self.assertTrue(job['partial'])
+        self.assertTrue(job['requiresAdminAttention'])
+        self.assertEqual(job['warningCount'], 1)
+        self.assertEqual(job['powerCollectedCount'], 0)
+        self.assertEqual(job['powerMissingCount'], 12)
+        self.assertEqual(job['missingPowerCount'], 12)
+        self.assertEqual(job['missingRankCount'], 12)
+        self.assertEqual(job['collectionWarnings'], [{'phase': 'member_power', 'code': 'game_session_error'}])
+        self.assertEqual(job['groupCount'], 1)
+        self.assertEqual(job['addedGroupCount'], 1)
+        self.assertEqual(job['captureIDs'], [capture['id']])
+        self.assertIn('分组已保存，但12个妖盟战力未获取', job['message'])
+        self.assertEqual(len(saved['captures']), 1)
+        self.assertEqual(len(saved['captures'][0]['groups'][0]['alliances']), 12)
+        self.assertTrue(all(row['power'] is None for row in saved['captures'][0]['groups'][0]['alliances']))
+        self.assertNotIn('private-error-detail', json.dumps(job, ensure_ascii=False))
+
+    def test_cli_partial_duplicate_names_missing_power_without_claiming_a_new_save(self):
+        jobs = []
+        capture = self._capture(week=2, result_week=0)
+        capture['id'] = 'incoming-no-power'
+        for row in capture['groups'][0]['alliances']:
+            row['power'] = None
+
+        async def fake_collect_live(_args, _update):
+            return capture
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        original_save_capture = collector.save_capture
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        existing = self._capture(week=2, result_week=0, status='confirmed')
+        existing['id'] = 'reviewed-existing'
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop('XDDQ_JIUYOU_DB', None)
+            captures_file = pathlib.Path(tmp) / 'captures.json'
+            self._seed_json_captures(captures_file, existing)
+            collector.save_capture = lambda value, detailed=False: original_save_capture(
+                value,
+                captures_file,
+                detailed=detailed,
+            )
+            try:
+                exit_code = collector.main([
+                    '--account-id', 'fixture-account-id',
+                    '--job-id', 'partial-duplicate-job',
+                ])
+                saved = json.loads(captures_file.read_text(encoding='utf-8'))['captures'][0]
+            finally:
+                collector.collect_live = original_collect_live
+                collector.write_job = original_write_job
+                collector.save_capture = original_save_capture
+
+        job = jobs[-1]
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(job['status'], 'duplicate')
+        self.assertEqual(job['groupCount'], 1)
+        self.assertEqual(job['addedGroupCount'], 0)
+        self.assertEqual(job['missingPowerCount'], 12)
+        self.assertEqual(job['missingRankCount'], 12)
+        self.assertEqual(job['captureIDs'], [])
+        self.assertTrue(job['partial'])
+        self.assertTrue(job['requiresAdminAttention'])
+        self.assertIn('已有分组，本次12个妖盟战力未获取', job['message'])
+        self.assertIn('部分积分或排名也暂未获取', job['message'])
+        self.assertNotIn('分组已保存', job['message'])
+        self.assertEqual(saved['status'], 'confirmed')
+        self.assertEqual(saved['reviewedAt'], existing['reviewedAt'])
+        self.assertEqual(saved['publishedAt'], existing['publishedAt'])
+        self.assertEqual(
+            [row['power'] for row in saved['groups'][0]['alliances']],
+            [row['power'] for row in existing['groups'][0]['alliances']],
+        )
+
+    def test_cli_empty_group_result_fails_job_without_writing_capture_rows(self):
+        jobs = []
+
+        async def fake_collect_live(_args, _update):
+            raise collector.GroupDataEmptyError('九幽分组响应未包含有效妖盟')
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            database = pathlib.Path(tmp) / 'empty-result.sqlite3'
+            os.environ['XDDQ_JIUYOU_DB'] = str(database)
+            try:
+                exit_code = collector.main([
+                    '--account-id', 'fixture-account-id',
+                    '--job-id', 'empty-group-job',
+                ])
+            finally:
+                collector.collect_live = original_collect_live
+                collector.write_job = original_write_job
+
+            job = jobs[-1]
+            self.assertEqual(exit_code, 1)
+            self.assertEqual(job['status'], 'failed')
+            self.assertEqual(job['failureCode'], 'group_data_error')
+            self.assertIn('未包含有效妖盟', job['message'])
+            self.assertNotIn('fixture-account-id', job['message'])
+            if database.exists():
+                conn = sqlite3.connect(database)
+                try:
+                    tables = {
+                        row[0] for row in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
+                    }
+                    self.assertNotIn('jiuyou_captures', tables)
+                finally:
+                    conn.close()
 
     def test_partial_local_export_remains_downloadable_without_runtime_diagnostics(self):
         jobs = []
@@ -700,6 +881,63 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(len(capture['groups'][0]['alliances']), 12)
         self.assertIn(0.25, sleep_calls)
 
+    def test_member_power_requires_valid_roster_values_but_accepts_explicit_zero(self):
+        empty_capture, _ = self._collect_live_with_group_responses(
+            [self._live_group_response(1)],
+            member_responses=[{'ret': 0, 'joinMemberList': []}],
+        )
+        empty_row = empty_capture['groups'][0]['alliances'][0]
+        empty_summary = collector.capture_collection_summary(empty_capture)
+        self.assertIsNone(empty_row['power'])
+        self.assertEqual(empty_summary['powerCollectedCount'], 0)
+        self.assertEqual(empty_summary['powerMissingCount'], 1)
+        self.assertIn('member_power', {item['phase'] for item in empty_capture['collectionWarnings']})
+
+        missing_value_capture, _ = self._collect_live_with_group_responses(
+            [self._live_group_response(1)],
+            member_responses=[{'ret': 0, 'joinMemberList': [{'name': '无战力字段'}]}],
+        )
+        self.assertIsNone(missing_value_capture['groups'][0]['alliances'][0]['power'])
+        self.assertIn(
+            'member_power',
+            {item['phase'] for item in missing_value_capture['collectionWarnings']},
+        )
+
+        zero_capture, _ = self._collect_live_with_group_responses(
+            [self._live_group_response(1)],
+            member_responses=[{'ret': 0, 'joinMemberList': [{'fightValue': '0'}]}],
+        )
+        zero_summary = collector.capture_collection_summary(zero_capture)
+        self.assertEqual(zero_capture['groups'][0]['alliances'][0]['power'], '0')
+        self.assertEqual(zero_summary['powerCollectedCount'], 1)
+        self.assertEqual(zero_summary['powerMissingCount'], 0)
+        self.assertNotIn('member_power', {item['phase'] for item in zero_capture.get('collectionWarnings', [])})
+
+        partial_capture, _ = self._collect_live_with_group_responses(
+            [self._live_group_response(1)],
+            member_responses=[{
+                'ret': 0,
+                'joinMemberList': [
+                    {'fightValue': '123'},
+                    {'fightValue': ''},
+                ],
+            }],
+        )
+        self.assertIsNone(partial_capture['groups'][0]['alliances'][0]['power'])
+        self.assertEqual(collector.capture_collection_summary(partial_capture)['powerMissingCount'], 1)
+        self.assertIn('member_power', {item['phase'] for item in partial_capture['collectionWarnings']})
+
+        progress_updates = []
+        progress_capture, _ = self._collect_live_with_group_responses(
+            [self._live_group_response(1)],
+            member_responses=[{'ret': 30, 'joinMemberList': []}],
+            progress_updates=progress_updates,
+        )
+        self.assertIsNone(progress_capture['groups'][0]['alliances'][0]['power'])
+        self.assertTrue(any('已处理妖盟战力请求 1/1，已获取 0/1' in message
+                            for _progress, message in progress_updates))
+        self.assertFalse(any('已读取妖盟战力' in message for _progress, message in progress_updates))
+
     def test_collect_live_still_fails_when_group_request_fails(self):
         class FakeWs:
             async def close(self):
@@ -739,6 +977,115 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             collector.holy.request_base_info = original_base_info
             collector.holy.request_group = original_group
 
+    def test_ret_zero_empty_group_fails_after_retry_and_empty_persistence_inputs_are_rejected(self):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+        group_calls = []
+
+        async def fake_reconnect(_args):
+            return FakeWs(), 99, []
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'gameType': 2,
+                'group': 100001,
+                'gameTypeGroupDataArray': [
+                    {'gameType': 2, 'groupIdArray': [100001]},
+                ],
+            }
+
+        async def empty_group(*_args):
+            group_calls.append(True)
+            return {'ret': 0, 'groupInfo': []}
+
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = empty_group
+        try:
+            with self.assertRaises(collector.GroupDataEmptyError) as error:
+                asyncio.run(collector.collect_live(
+                    SimpleNamespace(
+                        account_id='private-fixture-account',
+                        timeout=0.1,
+                        sleep=0,
+                        retry_sleep=0,
+                    ),
+                    lambda _progress, _message: None,
+                ))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+
+        self.assertEqual(len(group_calls), 2)
+        details = collector.safe_failure_details(error.exception)
+        self.assertEqual(details['code'], 'group_data_error')
+        self.assertEqual(collector.safe_failure_type(error.exception), 'GroupDataEmptyError')
+        self.assertNotIn('private-fixture-account', json.dumps(details))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            database = pathlib.Path(tmp) / 'jiuyou.sqlite3'
+            conn = sqlite3.connect(database)
+            try:
+                conn.execute('CREATE TABLE sentinel (value TEXT)')
+                conn.execute("INSERT INTO sentinel VALUES ('unchanged')")
+                conn.commit()
+            finally:
+                conn.close()
+            database_before = database.read_bytes()
+            captures_file = pathlib.Path(tmp) / 'captures.json'
+            os.environ['XDDQ_JIUYOU_DB'] = str(database)
+
+            invalid_captures = [
+                {
+                    'id': 'empty-group',
+                    'eventMonth': '2026-08',
+                    'weekIndex': 2,
+                    'groups': [{'gameType': 2, 'groupId': 100001, 'alliances': []}],
+                },
+                {
+                    'id': 'no-valid-union-id',
+                    'eventMonth': '2026-08',
+                    'weekIndex': 2,
+                    'groups': [{
+                        'gameType': 2,
+                        'groupId': 100001,
+                        'alliances': [{'seedRank': 1, 'unionId': 'invalid-id'}],
+                    }],
+                },
+            ]
+            for invalid in invalid_captures:
+                with self.subTest(capture_id=invalid['id']):
+                    with self.assertRaises(collector.CaptureBuildError):
+                        collector.save_capture(invalid, captures_file)
+
+            group_only = {
+                'id': 'group-only-empty',
+                'accountId': 'fixture-account',
+                'eventMonth': '2026-08',
+                'weekIndex': 2,
+                'createdAt': '2026-08-08T12:00:00Z',
+                'groups': [{'gameType': 2, 'groupId': 100001, 'alliances': []}],
+            }
+            with self.assertRaisesRegex(ValueError, 'alliance list'):
+                collector.append_group_only_captures(group_only, captures_file)
+            group_only['groups'][0]['alliances'] = [{'seedRank': 1, 'unionId': '0'}]
+            with self.assertRaisesRegex(ValueError, 'alliance identity'):
+                collector.append_group_only_captures(group_only, captures_file)
+
+            self.assertEqual(database.read_bytes(), database_before)
+            conn = sqlite3.connect(database)
+            try:
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM sentinel').fetchone()[0], 1)
+            finally:
+                conn.close()
+
     def test_failure_details_use_safe_actionable_categories(self):
         cases = [
             ('验证码', 'risk_control_or_captcha', None),
@@ -757,6 +1104,20 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                 self.assertEqual(details['code'], expected_code)
                 if redacted_fragment:
                     self.assertNotIn(redacted_fragment, details['message'])
+
+    def test_typed_websocket_login_errors_keep_session_and_login_failures_distinct(self):
+        cases = [
+            ('session_expired', 30, 'game_session_expired'),
+            ('login_no_response', None, 'game_session_error'),
+            ('login_rejected', 9999, 'game_session_error'),
+        ]
+        for reason, numeric_ret, expected_code in cases:
+            with self.subTest(reason=reason):
+                error = collector.holy.WebSocketLoginError(reason, numeric_ret=numeric_ret)
+                details = collector.safe_failure_details(error)
+                self.assertEqual(details['code'], expected_code)
+                self.assertEqual(collector.safe_failure_type(error), 'WebSocketLoginError')
+                self.assertNotIn(str(numeric_ret), details['message'])
 
     def test_blank_connection_timeout_is_not_reported_as_an_unknown_error(self):
         details = collector.safe_failure_details(TimeoutError())
@@ -1066,7 +1427,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             baseline = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
             current_scores = list(range(1, 13))
             incoming = self._capture(week=2, result_week=1, scores=current_scores)
-            self.assertEqual(collector.save_capture(baseline, path), (True, None))
+            self._seed_json_captures(path, baseline)
             created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
             self.assertTrue(created)
             self.assertIsNone(duplicate_id)
@@ -1431,7 +1792,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             incoming = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
             incoming['id'] = 'incoming-correct-week'
             incoming['createdAt'] = '2026-08-06T12:00:00Z'
-            collector.save_capture(legacy, path)
+            self._seed_json_captures(path, legacy)
             created, duplicate_id, _summary = collector.save_capture(incoming, path, detailed=True)
             self.assertFalse(created)
             self.assertEqual(duplicate_id, legacy['id'])
@@ -1554,7 +1915,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             path = pathlib.Path(tmp) / 'captures.json'
             pre_match = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
             post_match = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
-            collector.save_capture(pre_match, path)
+            self._seed_json_captures(path, pre_match)
             created, duplicate_id, summary = collector.save_capture(post_match, path, detailed=True)
             self.assertFalse(created)
             self.assertEqual(duplicate_id, pre_match['id'])
@@ -1583,7 +1944,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             incoming['groups'][0]['alliances'][0]['leaderName'] = '采集时的新盟主'
             incoming['groups'][0]['alliances'][0]['power'] = '补充战力'
 
-            self.assertEqual(collector.save_capture(target, path), (True, None))
+            self._seed_json_captures(path, target)
             created, duplicate_id, summary = collector.save_capture(
                 incoming, path, detailed=True,
             )
@@ -1714,7 +2075,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             for index, row in enumerate(incoming['groups'][0]['alliances'], 1):
                 row['overallRank'] = index
 
-            self.assertEqual(collector.save_capture(target, path), (True, None))
+            self._seed_json_captures(path, target)
             _, _, summary = collector.save_capture(incoming, path, detailed=True)
 
             self.assertEqual(summary['settledGroupCount'], 1)
@@ -1769,11 +2130,15 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             path = pathlib.Path(tmp) / 'captures.json'
             first = {
                 'id': 'first', 'eventMonth': '2026-08', 'weekIndex': 2,
-                'groups': [{'gameType': 2, 'groupId': 100001}],
+                'groups': [{'gameType': 2, 'groupId': 100001, 'alliances': [
+                    {'seedRank': 1, 'unionId': '3100010001'},
+                ]}],
             }
             duplicate = {
                 'id': 'second', 'eventMonth': '2026-08', 'weekIndex': 2,
-                'groups': [{'gameType': 2, 'groupId': 100001}],
+                'groups': [{'gameType': 2, 'groupId': 100001, 'alliances': [
+                    {'seedRank': 1, 'unionId': '3100010001'},
+                ]}],
             }
             self.assertEqual(collector.save_capture(first, path), (True, None))
             before = path.read_bytes()
@@ -1782,6 +2147,164 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             saved = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(len(saved['captures']), 1)
             self.assertNotIn('password', json.dumps(saved).lower())
+
+    def test_partial_overlap_preserves_two_reviewed_captures_and_persists_new_group(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop('XDDQ_JIUYOU_DB', None)
+            path = pathlib.Path(tmp) / 'captures.json'
+            first_group = self._group(group_id=100001, union_start=3100010001)
+            second_group = self._group(group_id=100002, union_start=3100020001)
+            new_group = self._group(group_id=100003, union_start=3100030001)
+            first_group['alliances'] = self._group(
+                group_id=100001,
+                union_start=3100010001,
+                scores=[None] * 12,
+            )['alliances']
+            second_group['alliances'] = self._group(
+                group_id=100002,
+                union_start=3100020001,
+                scores=[None] * 12,
+            )['alliances']
+            first_group['alliances'][0]['name'] = '已审核名称一'
+            first_group['alliances'][0]['leaderName'] = '已审核盟主一'
+            first_group['alliances'][0]['power'] = 'approved-power-one'
+            first_group['factions'] = [{
+                'label': '已审核阵营一',
+                'unionIds': [first_group['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            second_group['alliances'][0]['name'] = '已审核名称二'
+            second_group['alliances'][0]['leaderName'] = '已审核盟主二'
+            second_group['alliances'][0]['power'] = 'approved-power-two'
+            second_group['factions'] = [{
+                'label': '已审核阵营二',
+                'unionIds': [second_group['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+
+            first = self._capture(week=2, result_week=0, status='confirmed', groups=[first_group])
+            first['id'] = 'reviewed-first'
+            second = self._capture(week=2, result_week=0, status='confirmed', groups=[second_group])
+            second['id'] = 'reviewed-second'
+            self._seed_json_captures(path, first, second)
+            before_first, before_second = copy.deepcopy(first), copy.deepcopy(second)
+
+            incoming_first = copy.deepcopy(first_group)
+            incoming_second = copy.deepcopy(second_group)
+            for group in (incoming_first, incoming_second):
+                for index, row in enumerate(group['alliances'], 1):
+                    row['score'] = index
+                    row['name'] = '不可覆盖的采集名称'
+                    row['leaderName'] = '不可覆盖的采集盟主'
+                    row['power'] = 'untrusted-incoming-power'
+                group['factions'] = [{'label': '不可覆盖的采集阵营', 'unionIds': [], 'neutral': True}]
+            incoming = self._capture(
+                week=2,
+                result_week=0,
+                groups=[incoming_first, incoming_second, new_group],
+            )
+            incoming['id'] = 'incoming-new-group'
+
+            created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertTrue(created)
+            self.assertIsNone(duplicate_id)
+            self.assertEqual(summary['addedGroupCount'], 1)
+            self.assertEqual(summary['captureIDs'], ['incoming-new-group'])
+            self.assertEqual(summary['updatedCount'], 2)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures']
+            self.assertEqual(len(saved), 3)
+            saved_by_id = {capture['id']: capture for capture in saved}
+            for capture_id, original, expected_faction, expected_power in (
+                ('reviewed-first', before_first, '已审核阵营一', 'approved-power-one'),
+                ('reviewed-second', before_second, '已审核阵营二', 'approved-power-two'),
+            ):
+                actual = saved_by_id[capture_id]
+                self.assertEqual(actual['status'], 'confirmed')
+                self.assertEqual(actual['reviewedAt'], original['reviewedAt'])
+                self.assertEqual(actual['publishedAt'], original['publishedAt'])
+                self.assertEqual(actual['zone'], original['zone'])
+                self.assertEqual(actual['half'], original['half'])
+                self.assertEqual(actual['groups'][0]['factions'][0]['label'], expected_faction)
+                self.assertEqual(actual['groups'][0]['alliances'][0]['name'], original['groups'][0]['alliances'][0]['name'])
+                self.assertEqual(actual['groups'][0]['alliances'][0]['leaderName'], original['groups'][0]['alliances'][0]['leaderName'])
+                self.assertEqual(actual['groups'][0]['alliances'][0]['power'], expected_power)
+                self.assertEqual(
+                    [row['score'] for row in actual['groups'][0]['alliances']],
+                    list(range(1, 13)),
+                )
+
+            new_capture = saved_by_id['incoming-new-group']
+            self.assertEqual(new_capture['status'], 'pending_review')
+            self.assertIsNone(new_capture['reviewedAt'])
+            self.assertIsNone(new_capture['publishedAt'])
+            self.assertEqual([group['groupId'] for group in new_capture['groups']], [100003])
+            self.assertEqual(new_capture['primaryGroupId'], 100003)
+
+    def test_multiple_existing_captures_covering_all_input_groups_are_duplicate_without_append(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop('XDDQ_JIUYOU_DB', None)
+            path = pathlib.Path(tmp) / 'captures.json'
+            first = self._capture(
+                week=2,
+                result_week=0,
+                status='confirmed',
+                groups=[self._group(group_id=100001, union_start=3100010001)],
+            )
+            first['id'] = 'reviewed-first'
+            second = self._capture(
+                week=2,
+                result_week=0,
+                status='confirmed',
+                groups=[self._group(group_id=100002, union_start=3100020001)],
+            )
+            second['id'] = 'reviewed-second'
+            self._seed_json_captures(path, first, second)
+            before = path.read_bytes()
+
+            incoming = self._capture(
+                week=2,
+                result_week=0,
+                groups=[copy.deepcopy(first['groups'][0]), copy.deepcopy(second['groups'][0])],
+            )
+            incoming['id'] = 'incoming-covered-by-two'
+            created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertFalse(created)
+            self.assertIn(duplicate_id, {'reviewed-first', 'reviewed-second'})
+            self.assertEqual(summary['addedGroupCount'], 0)
+            self.assertEqual(summary['captureIDs'], [])
+            self.assertEqual(summary['updatedCount'], 0)
+            self.assertFalse(summary['updated'])
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(len(json.loads(before)['captures']), 2)
+
+    def test_ambiguous_group_key_in_multiple_existing_captures_is_neither_merged_nor_recreated(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop('XDDQ_JIUYOU_DB', None)
+            path = pathlib.Path(tmp) / 'captures.json'
+            group = self._group(group_id=100001, union_start=3100010001)
+            first = self._capture(week=2, result_week=0, status='confirmed', groups=[copy.deepcopy(group)])
+            first['id'] = 'reviewed-first'
+            second = self._capture(week=2, result_week=0, status='confirmed', groups=[copy.deepcopy(group)])
+            second['id'] = 'reviewed-second'
+            self._seed_json_captures(path, first, second)
+            before = path.read_bytes()
+
+            incoming_group = copy.deepcopy(group)
+            for index, row in enumerate(incoming_group['alliances'], 1):
+                row['score'] = index
+            incoming = self._capture(week=2, result_week=0, groups=[incoming_group])
+            incoming['id'] = 'ambiguous-incoming'
+            created, duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, 'reviewed-first')
+            self.assertEqual(summary['addedGroupCount'], 0)
+            self.assertEqual(summary['updatedCount'], 0)
+            self.assertEqual(summary['captureIDs'], [])
+            self.assertFalse(summary['updated'])
+            self.assertEqual(path.read_bytes(), before)
 
     def test_append_group_only_captures_preserves_existing_and_appends_partial_overlaps(self):
         def make_capture(month, week, account_id, groups):

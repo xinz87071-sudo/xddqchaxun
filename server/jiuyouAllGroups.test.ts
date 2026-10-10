@@ -179,13 +179,16 @@ describe('batch job public projection and interrupted process', () => {
       concurrency: 16, activeAccountCount: 2,
       accountId: 'private-id', password: 'fixture-password', planFile: 'private-path',
       accounts: [
-        { index: 1, label: 'Fixture山', status: 'success', groupCount: 2, accountId: 'private-id', password: 'fixture-password', details: { token: 'fixture-token' } },
-        { index: 2, label: { token: 'fixture-token' }, status: 'queued' }, null,
+        { index: 1, label: 'Fixture山', status: 'success', groupCount: 2, accountId: 'private-id', password: 'fixture-password', details: { token: 'fixture-token' }, sessionRefreshAttempted: false, sessionRefreshRecovered: true, originalWSFailureReason: 'session_expired', loginJson: 'fixture-session-json' },
+        { index: 2, label: { token: 'fixture-token' }, status: 'queued', sessionRefreshAttempted: 'false', sessionRefreshRecovered: { value: true }, originalWSFailureReason: 'fixture-password' }, null,
       ],
     })
-    expect(safe.accounts).toEqual([{ index: 1, label: 'Fixture山', status: 'success', groupCount: 2 }, { index: 2, status: 'queued' }])
+    expect(safe.accounts).toEqual([
+      { index: 1, label: 'Fixture山', status: 'success', groupCount: 2, sessionRefreshAttempted: false, sessionRefreshRecovered: true, originalWSFailureReason: 'session_expired' },
+      { index: 2, status: 'queued' },
+    ])
     expect(safe).toMatchObject({ concurrency: 16, activeAccountCount: 2 })
-    expect(JSON.stringify(safe)).not.toMatch(/private-id|fixture-password|fixture-token|private-path/)
+    expect(JSON.stringify(safe)).not.toMatch(/private-id|fixture-password|fixture-token|private-path|fixture-session-json/)
   })
 
   it('terminates pending rows but preserves successful counters and completed account results', () => {

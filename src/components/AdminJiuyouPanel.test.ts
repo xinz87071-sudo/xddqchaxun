@@ -103,6 +103,8 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('existingJsonAccountOptions={existingJsonBatchAccountOptions}')
     expect(source).toContain('existingLoginJsonOnly={existingLoginJsonOnly}')
     expect(source).toContain('onExistingLoginJsonOnlyChange={setExistingLoginJsonOnly}')
+    expect(source).toContain('优先使用已有登录 JSON')
+    expect(source).toContain('优先使用已有登录 JSON 的九幽分组采集已启动')
     expect(source).toContain('useExistingLoginJsonOnly ? { existingLoginJsonOnly: true } : undefined')
     expect(source).toContain('跨服账号池 ${selectedAccountOptions.length} 个 · 可用 ${readyCount} 个')
     expect(source).toContain('跨服账号池 ${selectedAccountOptions.length} 个 · JSON 可用 ${readyCount} 个')
@@ -122,11 +124,13 @@ describe('AdminJiuyouPanel', () => {
     expect(source).not.toContain('failureType')
   })
 
-  it('does not render an empty supplemental-data label when missing counts are zero', () => {
+  it('shows the ordinary summary partial state and preserves older missing-count fallback', () => {
     expect(source).toContain('displayJiuyouJobMessage(job)')
     expect(source).toContain("return '本地九幽采集包已导出，可在管理页导入审核'")
-    expect(source).toContain('job.partial && Boolean(job.missingRankCount || job.missingPowerCount)')
-    expect(source).not.toContain('{job.partial && (')
+    expect(source).toContain('AdminJiuyouCaptureJobSummary')
+    expect(source).toContain('job.partial === true ? (')
+    expect(source).toContain('部分数据未获取')
+    expect(source).toContain('job.powerMissingCount ?? job.missingPowerCount')
   })
 
   it('renders a Jiuyou final as ending ranks without weekly score columns', () => {

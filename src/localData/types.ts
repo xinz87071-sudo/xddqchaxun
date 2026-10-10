@@ -1227,6 +1227,10 @@ export interface JiuyouCaptureJob {
   failureCode?: string
   failureStage?: 'session' | 'group' | 'rank_snapshot' | 'member_power' | 'finalize'
   failureType?: string
+  /** Present on single-account recovery results; batch telemetry lives per account below. */
+  sessionRefreshAttempted?: boolean
+  sessionRefreshRecovered?: boolean
+  originalWSFailureReason?: 'login_no_response' | 'session_expired'
   createdAt: string
   finishedAt: string | null
   message: string
@@ -1239,6 +1243,10 @@ export interface JiuyouCaptureJob {
   partial?: boolean
   missingPowerCount?: number
   missingRankCount?: number
+  /** Ordinary collector power coverage fields; absent on older saved jobs. */
+  warningCount?: number
+  powerCollectedCount?: number
+  powerMissingCount?: number
   exportFileName?: string
   collectionWarnings?: Array<{
     phase: 'rank_snapshot' | 'member_power'
@@ -1267,6 +1275,10 @@ export interface JiuyouCaptureJob {
     groupCount?: number
     message?: string
     failureCode?: string
+    /** Safe recovery telemetry; absent on older jobs and never includes session material. */
+    sessionRefreshAttempted?: boolean
+    sessionRefreshRecovered?: boolean
+    originalWSFailureReason?: 'login_no_response' | 'session_expired'
   }>
 }
 
