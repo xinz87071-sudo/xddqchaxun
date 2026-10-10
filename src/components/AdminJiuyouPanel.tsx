@@ -348,12 +348,13 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
   )
 }
 
-function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage']) {
+export function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage']) {
   switch (stage) {
     case 'session': return '登录会话'
     case 'group': return '分组读取'
     case 'rank_snapshot': return '积分读取'
     case 'member_power': return '妖盟战力汇总'
+    case 'settlement': return '结算校验'
     case 'finalize': return '结果整理'
     default: return null
   }

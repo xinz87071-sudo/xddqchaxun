@@ -430,6 +430,133 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertIn('部分结果', jobs[-1]['message'])
         self.assertNotIn('已结算1个分组', jobs[-1]['message'])
 
+    def test_cli_targeted_settlement_validation_failures_are_safe_and_keep_capture_id(self):
+        cases = [
+            (
+                '缺少要结算的九幽分组记录',
+                'settlement_target_required',
+                '缺少要结算的九幽分组记录，请刷新页面后重试',
+            ),
+            (
+                '九幽分组记录格式无效',
+                'settlement_record_invalid',
+                '目标九幽分组记录暂不可用，本次未修改记录，请联系管理员检查',
+            ),
+            (
+                '未找到要结算的九幽分组记录',
+                'settlement_target_not_found',
+                '要结算的九幽分组记录不存在或不可用，请刷新页面后重试',
+            ),
+            (
+                '采集账号未返回有效的九幽结算结果',
+                'settlement_result_invalid',
+                '采集账号未返回可用于结算的九幽结果，本次未修改记录',
+            ),
+            (
+                '采集账号返回的战区或半区与要结算的记录不一致',
+                'settlement_scope_mismatch',
+                '采集结果的战区或半区与目标记录不一致，本次未修改记录',
+            ),
+            (
+                '采集结果周与要结算记录的赛程周不一致',
+                'settlement_week_mismatch',
+                '采集结果赛程周与目标记录不一致，本次未修改记录',
+            ),
+            (
+                '决赛结果尚未达到可结算时间或赛程周不一致',
+                'settlement_final_not_ready',
+                '决赛结果尚未到可结算时间或赛程周不匹配，本次未修改记录',
+            ),
+            (
+                '采集结果与要结算记录没有可靠的分组身份匹配',
+                'settlement_group_mismatch',
+                '采集结果与目标记录没有可靠的妖盟身份匹配，本次未修改记录',
+            ),
+        ]
+        for raw_message, expected_code, expected_message in cases:
+            with self.subTest(code=expected_code):
+                jobs = []
+                capture_id = 'target-capture-fixture'
+                capture = self._capture(week=1, result_week=1)
+
+                async def fake_collect_live(_args, update):
+                    update(95, '读取九幽结果完成')
+                    return capture
+
+                original_collect_live = collector.collect_live
+                original_write_job = collector.write_job
+                original_settle_capture = collector.settle_capture
+                collector.collect_live = fake_collect_live
+                collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+                collector.settle_capture = lambda _capture_id, _capture: (_ for _ in ()).throw(
+                    ValueError(raw_message)
+                )
+                try:
+                    exit_code = collector.main([
+                        '--account-id', 'fixture-account-id',
+                        '--job-id', 'targeted-settlement-failure-job',
+                        '--settlement-capture-id', capture_id,
+                    ])
+                finally:
+                    collector.collect_live = original_collect_live
+                    collector.write_job = original_write_job
+                    collector.settle_capture = original_settle_capture
+
+                self.assertEqual(exit_code, 1)
+                self.assertGreaterEqual(len(jobs), 3)
+                self.assertTrue(all(job.get('captureId') == capture_id for job in jobs))
+                self.assertTrue(all(job['status'] == 'running' for job in jobs[:-1]))
+                failed = jobs[-1]
+                self.assertEqual(failed['status'], 'failed')
+                self.assertEqual(failed['captureId'], capture_id)
+                self.assertEqual(failed['failureCode'], expected_code)
+                self.assertEqual(failed['failureStage'], 'settlement')
+                self.assertEqual(failed['failureType'], 'ValueError')
+                self.assertEqual(failed['message'], expected_message)
+
+    def test_cli_unknown_targeted_settlement_errors_remain_generic_and_safe(self):
+        cases = [
+            (ValueError, 'private parser detail; account=secret-fixture', 'settlement_runtime_error',
+             '九幽结算遇到运行异常，记录未修改，请由管理员检查后重试'),
+            (RuntimeError, 'private runtime detail; account=secret-fixture', 'settlement_runtime_error',
+             '九幽结算遇到运行异常，记录未修改，请由管理员检查后重试'),
+        ]
+        for error_type, raw_message, expected_code, expected_message in cases:
+            with self.subTest(error_type=error_type.__name__):
+                jobs = []
+                capture_id = 'target-capture-fixture'
+                capture = self._capture(week=1, result_week=1)
+
+                async def fake_collect_live(_args, update):
+                    update(95, '读取九幽结果完成')
+                    return capture
+
+                original_collect_live = collector.collect_live
+                original_write_job = collector.write_job
+                original_settle_capture = collector.settle_capture
+                collector.collect_live = fake_collect_live
+                collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+                collector.settle_capture = lambda _capture_id, _capture: (_ for _ in ()).throw(
+                    error_type(raw_message)
+                )
+                try:
+                    exit_code = collector.main([
+                        '--account-id', 'fixture-account-id',
+                        '--job-id', 'targeted-settlement-generic-failure-job',
+                        '--settlement-capture-id', capture_id,
+                    ])
+                finally:
+                    collector.collect_live = original_collect_live
+                    collector.write_job = original_write_job
+                    collector.settle_capture = original_settle_capture
+
+                self.assertEqual(exit_code, 1)
+                self.assertTrue(all(job.get('captureId') == capture_id for job in jobs))
+                self.assertEqual(jobs[-1]['failureStage'], 'settlement')
+                self.assertEqual(jobs[-1]['failureCode'], expected_code)
+                self.assertEqual(jobs[-1]['message'], expected_message)
+                self.assertNotIn(raw_message, json.dumps(jobs[-1], ensure_ascii=False))
+
     def test_cli_saves_a_normal_group_capture_after_collection(self):
         jobs = []
 
@@ -2047,6 +2174,130 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual(rows[1]['score'], 0)
             self.assertTrue(all('finalRank' not in row for row in rows))
 
+    def test_duplicate_same_member_set_with_reordered_seed_registers_source_without_touching_public_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            target['accountId'] = 'original-owner'
+            target['groups'][0]['alliances'][0]['name'] = '审核保留名称'
+            target['groups'][0]['alliances'][0]['power'] = 'reviewed-power'
+            target['groups'][0]['factions'] = [{
+                'label': '保留阵营',
+                'unionIds': [target['groups'][0]['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            incoming = self._capture(week=1, result_week=0, scores=[0] * 12)
+            incoming['id'] = 'reordered-duplicate'
+            incoming['accountId'] = 'reordered-source'
+            for row in incoming['groups'][0]['alliances']:
+                row['seedRank'] = 13 - row['seedRank']
+            self._seed_json_captures(path, target)
+
+            created, duplicate_id, summary = collector.save_capture(
+                incoming, path, detailed=True,
+            )
+
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, target['id'])
+            self.assertEqual(summary['settlementSourceRegistrationCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            self.assertEqual(saved['accountId'], 'original-owner')
+            self.assertEqual(saved['settlementAccountIds'], ['reordered-source'])
+            self.assertEqual(saved['status'], 'confirmed')
+            self.assertEqual(saved['reviewedAt'], target['reviewedAt'])
+            self.assertEqual(saved['publishedAt'], target['publishedAt'])
+            self.assertEqual(saved['groups'][0]['factions'], target['groups'][0]['factions'])
+            self.assertEqual(saved['groups'][0]['alliances'][0]['seedRank'], 1)
+            self.assertEqual(saved['groups'][0]['alliances'][0]['name'], '审核保留名称')
+            self.assertEqual(saved['groups'][0]['alliances'][0]['power'], 'reviewed-power')
+
+    def test_reordered_seed_targeted_settlement_aligns_only_a_copy_and_keeps_target_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            target['accountId'] = 'original-owner'
+            target['groups'][0]['alliances'][0]['name'] = '审核保留名称'
+            target['groups'][0]['alliances'][0]['power'] = 'reviewed-power'
+            target['groups'][0]['factions'] = [{
+                'label': '保留阵营',
+                'unionIds': [target['groups'][0]['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            target_seed_by_union = {
+                row['unionId']: row['seedRank']
+                for row in target['groups'][0]['alliances']
+            }
+            target_public_snapshot = copy.deepcopy(target)
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            incoming['accountId'] = 'reordered-settlement-source'
+            for row in incoming['groups'][0]['alliances']:
+                row['seedRank'] = 13 - row['seedRank']
+            incoming_before = copy.deepcopy(incoming)
+            self._seed_json_captures(path, target)
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            self.assertEqual(summary['settlementState'], 'settled')
+            self.assertEqual(summary['fullySettledGroupCount'], 1)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            self.assertEqual(incoming, incoming_before)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            self.assertEqual(saved['accountId'], 'original-owner')
+            self.assertEqual(saved['settlementAccountIds'], ['reordered-settlement-source'])
+            self.assertEqual(saved['status'], target_public_snapshot['status'])
+            self.assertEqual(saved['reviewedAt'], target_public_snapshot['reviewedAt'])
+            self.assertEqual(saved['publishedAt'], target_public_snapshot['publishedAt'])
+            self.assertEqual(saved['groups'][0]['factions'], target_public_snapshot['groups'][0]['factions'])
+            rows = saved['groups'][0]['alliances']
+            self.assertEqual(
+                {row['unionId']: row['seedRank'] for row in rows},
+                target_seed_by_union,
+            )
+            self.assertEqual(rows[0]['name'], '审核保留名称')
+            self.assertEqual(rows[0]['power'], 'reviewed-power')
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+
+    def test_reordered_seed_same_eleven_members_settles_partially_not_as_twelve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
+            target['groups'][0]['alliances'] = target['groups'][0]['alliances'][:11]
+            incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+            incoming['groups'][0]['alliances'] = incoming['groups'][0]['alliances'][:11]
+            for row in incoming['groups'][0]['alliances']:
+                row['seedRank'] = 12 - row['seedRank']
+            self._seed_json_captures(path, target)
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            self.assertEqual(summary['settlementState'], 'partial')
+            self.assertEqual(summary['fullySettledGroupCount'], 0)
+            self.assertEqual(summary['partialSettlementGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            rows = saved['groups'][0]['alliances']
+            self.assertEqual(len(rows), 11)
+            self.assertEqual(sum('finalRank' in row for row in rows), 11)
+            self.assertNotEqual(summary['settlementState'], 'settled')
+
+    def test_cross_group_duplicate_union_is_not_accepted_by_reordered_seed_match(self):
+        target = self._capture(week=1, result_week=0)
+        source = self._capture(week=1, result_week=0)
+        source_group = source['groups'][0]
+        for row in source_group['alliances']:
+            row['seedRank'] = 13 - row['seedRank']
+        duplicate_group = copy.deepcopy(source_group)
+        duplicate_group['groupId'] = 100002
+        duplicate_group['alliances'] = [copy.deepcopy(duplicate_group['alliances'][0])]
+        source['groups'].append(duplicate_group)
+
+        self.assertTrue(collector._reliable_group_identity_match(
+            target['groups'][0], source_group,
+        ))
+        self.assertFalse(collector._reliable_capture_group_match(
+            target, target['groups'][0], source, source_group,
+        ))
+
     def test_targeted_settlement_updates_only_the_requested_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'
@@ -2149,7 +2400,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             wrong_group['groups'][0]['groupId'] = 100002
             cases.append(('group', wrong_group))
             conflict = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
-            conflict['groups'][0]['alliances'][0]['seedRank'] = 2
+            conflict['groups'][0]['alliances'].pop()
+            conflict['groups'][0]['alliances'][0]['seedRank'] = 12
             cases.append(('identity', conflict))
 
             for _name, incoming in cases:
@@ -2226,7 +2478,8 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                     ),
                 ],
             )
-            identity_input['groups'][1]['alliances'][0]['seedRank'] = 2
+            identity_input['groups'][1]['alliances'].pop()
+            identity_input['groups'][1]['alliances'][0]['seedRank'] = 12
             self._seed_json_captures(identity_path, identity_target)
             identity_summary = collector.settle_capture(
                 identity_target['id'], identity_input, identity_path,

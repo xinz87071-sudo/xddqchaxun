@@ -1227,7 +1227,7 @@ export interface JiuyouCaptureJob {
   type: 'jiuyou-group-capture' | 'jiuyou-all-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
   failureCode?: string
-  failureStage?: 'session' | 'group' | 'rank_snapshot' | 'member_power' | 'finalize'
+  failureStage?: 'session' | 'group' | 'rank_snapshot' | 'member_power' | 'settlement' | 'finalize'
   failureType?: string
   /** Present on single-account recovery results; batch telemetry lives per account below. */
   sessionRefreshAttempted?: boolean

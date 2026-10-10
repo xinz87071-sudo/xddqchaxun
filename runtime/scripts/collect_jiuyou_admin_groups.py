@@ -832,7 +832,7 @@ def _unique_group_by_identity(
 def _reliable_group_identity_match(
     target_group: dict[str, Any], source_group: dict[str, Any]
 ) -> bool:
-    'Require one unambiguous matching union/seed pair for a group identity.'
+    'Require one unambiguous group; exact union membership permits seed reordering.'
     if _group_identity(target_group) != _group_identity(source_group):
         return False
 
@@ -862,6 +862,8 @@ def _reliable_group_identity_match(
         return False
     target_unions, target_seeds = target_maps
     source_unions, source_seeds = source_maps
+    if target_unions.keys() == source_unions.keys():
+        return True
     for union_id in target_unions.keys() & source_unions.keys():
         if target_unions[union_id] != source_unions[union_id]:
             return False
@@ -2272,7 +2274,28 @@ def settle_capture(
         if not matched_groups:
             raise ValueError('采集结果与要结算记录没有可靠的分组身份匹配')
         incoming_slice = copy.deepcopy(incoming)
-        incoming_slice['groups'] = matched_groups
+        incoming_slice['groups'] = copy.deepcopy(matched_groups)
+        for source_group in incoming_slice['groups']:
+            if not isinstance(source_group, dict):
+                continue
+            target_group = _unique_group_by_identity(target, _group_identity(source_group))
+            if target_group is None:
+                continue
+            source_rows = source_group.get('alliances')
+            target_rows = target_group.get('alliances')
+            source_by_union = _rows_by_union(source_group)
+            target_by_union = _rows_by_union(target_group)
+            if (
+                not isinstance(source_rows, list)
+                or not isinstance(target_rows, list)
+                or len(source_by_union) != len(source_rows)
+                or len(target_by_union) != len(target_rows)
+                or not source_by_union
+                or source_by_union.keys() != target_by_union.keys()
+            ):
+                continue
+            for union_id, source_row in source_by_union.items():
+                source_row['seedRank'] = _row_seed_rank(target_by_union[union_id])
 
         before = copy.deepcopy(target)
         target['weekIndex'] = target_week
@@ -2354,9 +2377,10 @@ def progress_writer(
     created_at: str,
     job_type: str = 'jiuyou-group-capture',
     account_id: str | None = None,
+    capture_id: str | None = None,
 ) -> Callable[[int, str], None]:
     def update(percent: int, message: str) -> None:
-        write_job(job_id, {
+        payload = {
             'id': job_id,
             'accountId': account_id,
             'type': job_type,
@@ -2365,7 +2389,10 @@ def progress_writer(
             'finishedAt': None,
             'message': message,
             'progress': max(0, min(100, percent)),
-        })
+        }
+        if capture_id:
+            payload['captureId'] = capture_id
+        write_job(job_id, payload)
     return update
 
 
@@ -2995,7 +3022,56 @@ def safe_failure_details(
     }
 
 
-def safe_failure_stage(progress: int) -> str:
+def safe_settlement_failure_details(error: BaseException) -> dict[str, str] | None:
+    # Map only the collector's stable validation text; never expose raw details.
+    if not isinstance(error, ValueError):
+        return None
+    known_failures = {
+        '缺少要结算的九幽分组记录': (
+            'settlement_target_required',
+            '缺少要结算的九幽分组记录，请刷新页面后重试',
+        ),
+        '九幽分组记录格式无效': (
+            'settlement_record_invalid',
+            '目标九幽分组记录暂不可用，本次未修改记录，请联系管理员检查',
+        ),
+        '未找到要结算的九幽分组记录': (
+            'settlement_target_not_found',
+            '要结算的九幽分组记录不存在或不可用，请刷新页面后重试',
+        ),
+        '采集账号未返回有效的九幽结算结果': (
+            'settlement_result_invalid',
+            '采集账号未返回可用于结算的九幽结果，本次未修改记录',
+        ),
+        '采集账号返回的战区或半区与要结算的记录不一致': (
+            'settlement_scope_mismatch',
+            '采集结果的战区或半区与目标记录不一致，本次未修改记录',
+        ),
+        '采集结果周与要结算记录的赛程周不一致': (
+            'settlement_week_mismatch',
+            '采集结果赛程周与目标记录不一致，本次未修改记录',
+        ),
+        '决赛结果尚未达到可结算时间或赛程周不一致': (
+            'settlement_final_not_ready',
+            '决赛结果尚未到可结算时间或赛程周不匹配，本次未修改记录',
+        ),
+        '采集结果与要结算记录没有可靠的分组身份匹配': (
+            'settlement_group_mismatch',
+            '采集结果与目标记录没有可靠的妖盟身份匹配，本次未修改记录',
+        ),
+    }
+    failure = known_failures.get(str(error))
+    if failure is None:
+        return {
+            'code': 'settlement_runtime_error',
+            'message': '九幽结算遇到运行异常，记录未修改，请由管理员检查后重试',
+        }
+    return {'code': failure[0], 'message': failure[1]}
+
+
+def safe_failure_stage(progress: int, *, settlement: bool = False) -> str:
+    if settlement:
+        return 'settlement'
     if progress < 15:
         return 'session'
     if progress < 40:
@@ -3062,8 +3138,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     created_at = now_iso()
     account_id = str(cli.account_id or '') or None
-    write_progress = progress_writer(job_id, created_at, job_type, account_id)
+    write_progress = progress_writer(
+        job_id, created_at, job_type, account_id,
+        str(cli.settlement_capture_id or '') or None,
+    )
     group_read_started = False
+    settlement_started = False
     last_progress = 1
 
     def update(percent: int, message: str) -> None:
@@ -3126,6 +3206,7 @@ def main(argv: list[str] | None = None) -> int:
             })
             return 0
         if cli.settlement_capture_id:
+            settlement_started = True
             summary = settle_capture(cli.settlement_capture_id, capture)
             status_message = settlement_status_message(
                 summary, scores_read=capture.get('hasSettledScores') is True
@@ -3279,8 +3360,18 @@ def main(argv: list[str] | None = None) -> int:
         })
         return 0
     except Exception as error:
-        failure = safe_failure_details(error, before_group_read=not group_read_started)
-        write_job(job_id, {
+        failure = (
+            safe_settlement_failure_details(error)
+            if settlement_started else None
+        )
+        if failure is None:
+            failure = safe_failure_details(error, before_group_read=not group_read_started)
+            if settlement_started and failure['code'] == 'collection_runtime_error':
+                failure = {
+                    'code': 'settlement_runtime_error',
+                    'message': '九幽结算遇到运行异常，记录未修改，请由管理员检查后重试',
+                }
+        failure_payload = {
             'id': job_id,
             'accountId': account_id,
             'type': job_type,
@@ -3289,7 +3380,9 @@ def main(argv: list[str] | None = None) -> int:
             'finishedAt': now_iso(),
             'message': failure['message'],
             'failureCode': failure['code'],
-            'failureStage': safe_failure_stage(last_progress),
+            'failureStage': safe_failure_stage(
+                last_progress, settlement=settlement_started
+            ),
             'failureType': safe_failure_type(error),
             'progress': last_progress,
             'settlementState': 'unsettled',
@@ -3298,7 +3391,10 @@ def main(argv: list[str] | None = None) -> int:
             'pendingSettlementGroupCount': 0,
             'settlementWarnings': [],
             'requiresAdminAttention': True,
-        })
+        }
+        if cli.settlement_capture_id:
+            failure_payload['captureId'] = cli.settlement_capture_id
+        write_job(job_id, failure_payload)
         return 1
 
 

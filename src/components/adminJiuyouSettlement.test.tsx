@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { JiuyouAccountOption, JiuyouCaptureJob } from '../localData/types'
-import { AdminJiuyouCaptureJobSummary, AdminJiuyouSettlementJobSummary } from './AdminJiuyouPanel'
+import { AdminJiuyouCaptureJobSummary, AdminJiuyouSettlementJobSummary, displayJiuyouFailureStage } from './AdminJiuyouPanel'
 import {
   buildJiuyouSettlementAccountOptions,
   defaultJiuyouSettlementAccountId,
@@ -26,6 +26,10 @@ function account(accountId: string, options: Partial<JiuyouAccountOption> = {}):
 }
 
 describe('admin Jiuyou settlement selection', () => {
+  it('distinguishes settlement validation from the member-power collection stage', () => {
+    expect(displayJiuyouFailureStage('settlement')).toBe('结算校验')
+    expect(displayJiuyouFailureStage('member_power')).toBe('妖盟战力汇总')
+  })
   it('keeps settlement failures visible instead of presenting failure defaults as pending result coverage', () => {
     const job: JiuyouCaptureJob = {
       id: 'failed-settlement', type: 'jiuyou-settlement', status: 'failed', progress: 100,
