@@ -100,6 +100,8 @@ export interface JiuyouGroupCapture {
 export interface JiuyouCapture {
   id: string
   accountId?: string
+  /** Verified, administrator-only sources for a capture imported without an account id. */
+  settlementAccountIds?: string[]
   eventMonth: string
   weekIndex: number
   resultWeekIndex: number
@@ -471,6 +473,25 @@ function normalizeJiuyouFactions(value: unknown, allowedUnionIds: Set<string>): 
   return factions
 }
 
+function normalizeJiuyouSettlementAccountIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const raw of value.slice(0, 1024)) {
+    if (typeof raw !== 'string') continue
+    const id = raw.trim()
+    const hasControl = [...id].some((character) => {
+      const code = character.codePointAt(0) || 0
+      return code <= 31 || (code >= 127 && code <= 159)
+    })
+    if (!id || id.length > 128 || hasControl || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+    if (ids.length >= 32) break
+  }
+  return ids.length ? ids : undefined
+}
+
 function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const storedZone = finiteInteger(rowValue(value, 'zone')) ?? 0
   const storedHalf = isJiuyouHalf(rowValue(value, 'half')) ? rowValue(value, 'half') as JiuyouHalf : 'upper'
@@ -529,6 +550,7 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   return {
     id: textValue(value.id),
     accountId: textValue(value.accountId || value.account_id) || undefined,
+    settlementAccountIds: normalizeJiuyouSettlementAccountIds(value.settlementAccountIds),
     eventMonth,
     weekIndex,
     resultWeekIndex,

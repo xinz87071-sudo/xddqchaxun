@@ -58,6 +58,12 @@ LAST_SAVE_SUMMARY: dict[str, Any] = {
     'addedGroupCount': 0,
     'captureIDs': [],
     'updatedCount': 0,
+    'settlementState': 'unsettled',
+    'fullySettledGroupCount': 0,
+    'partialSettlementGroupCount': 0,
+    'pendingSettlementGroupCount': 0,
+    'settlementWarnings': [],
+    'settlementSourceRegistrationCount': 0,
 }
 
 
@@ -362,9 +368,20 @@ def _capture_store_transaction(
                 for capture in captures
                 if isinstance(capture, dict) and str(capture.get('id') or '')
             }
-            if any(next_by_id.get(capture_id) != original
-                   for capture_id, original in original_by_id.items()):
-                raise RuntimeError('Append-only capture operation modified an existing capture')
+            updated_sources: list[dict[str, Any]] = []
+            for capture_id, original in original_by_id.items():
+                current = next_by_id.get(capture_id)
+                if current == original:
+                    continue
+                if not isinstance(current, dict):
+                    raise RuntimeError('Append-only capture operation modified an existing capture')
+                old_without_sources = dict(original)
+                new_without_sources = dict(current)
+                old_without_sources.pop('settlementAccountIds', None)
+                new_without_sources.pop('settlementAccountIds', None)
+                if old_without_sources != new_without_sources:
+                    raise RuntimeError('Append-only capture operation modified an existing capture')
+                updated_sources.append(current)
             appended = [
                 capture for capture in captures
                 if isinstance(capture, dict)
@@ -372,6 +389,12 @@ def _capture_store_transaction(
                 and str(capture.get('id') or '') not in original_by_id
             ]
             _append_sqlite_capture_rows(conn, appended)
+            for capture in updated_sources:
+                capture_id = str(capture.get('id') or '')
+                conn.execute(
+                    'UPDATE jiuyou_captures SET payload = ? WHERE id = ?',
+                    (json.dumps(capture, ensure_ascii=False, separators=(',', ':')), capture_id),
+                )
 
         yield store, persist
         conn.execute('COMMIT')
@@ -738,6 +761,351 @@ def _capture_scope(capture: dict[str, Any]) -> tuple[Any, Any, Any]:
 
 def _same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return _capture_scope(left) == _capture_scope(right)
+
+
+MAX_SETTLEMENT_ACCOUNT_IDS = 32
+MAX_SETTLEMENT_ACCOUNT_ID_LENGTH = 128
+
+
+def _safe_settlement_account_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return None
+    account_id = value.strip()
+    if (
+        not account_id
+        or len(account_id) > MAX_SETTLEMENT_ACCOUNT_ID_LENGTH
+    ):
+        return None
+    return account_id
+
+
+def _register_settlement_source(target: dict[str, Any], account_id: Any) -> bool:
+    'Record one server-side account source without changing its original owner.'
+    source_id = _safe_settlement_account_id(account_id)
+    if source_id is None:
+        return False
+    raw_ids = target.get('settlementAccountIds')
+    normalized: list[str] = []
+    if isinstance(raw_ids, list):
+        for value in raw_ids:
+            candidate = _safe_settlement_account_id(value)
+            if candidate and candidate not in normalized:
+                normalized.append(candidate)
+    if source_id in normalized:
+        retained = [value for value in normalized if value != source_id][-31:] + [source_id]
+    else:
+        retained = normalized[-31:] + [source_id]
+    if raw_ids == retained:
+        return False
+    target['settlementAccountIds'] = retained
+    return True
+
+
+def _same_capture_period(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return (
+        str(left.get('eventMonth') or '') == str(right.get('eventMonth') or '')
+        and capture_schedule_week(left) == capture_schedule_week(right)
+    )
+
+
+def _capture_group_scope_matches(capture: dict[str, Any], group: dict[str, Any]) -> bool:
+    try:
+        location = classify_group_id(clean_int(group.get('groupId')))
+    except (RuntimeError, TypeError, ValueError):
+        return False
+    half = 'final' if clean_int(group.get('gameType')) in (3, 4) else location['half']
+    return (capture.get('zone'), capture.get('half')) == (location['zone'], half)
+
+
+def _unique_group_by_identity(
+    capture: dict[str, Any], identity: tuple[int, int]
+) -> dict[str, Any] | None:
+    matches = [
+        group for group in capture.get('groups') or []
+        if isinstance(group, dict) and _group_identity(group) == identity
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _reliable_group_identity_match(
+    target_group: dict[str, Any], source_group: dict[str, Any]
+) -> bool:
+    'Require one unambiguous matching union/seed pair for a group identity.'
+    if _group_identity(target_group) != _group_identity(source_group):
+        return False
+
+    def maps(group: dict[str, Any]):
+        by_union: dict[str, int] = {}
+        by_seed: dict[int, str] = {}
+        rows = group.get('alliances')
+        if not isinstance(rows, list) or not rows:
+            return None
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            union_id = _row_union_id(row)
+            seed_rank = _row_seed_rank(row)
+            if (
+                not union_id or clean_int(union_id) <= 0 or seed_rank is None
+                or union_id in by_union or seed_rank in by_seed
+            ):
+                return None
+            by_union[union_id] = seed_rank
+            by_seed[seed_rank] = union_id
+        return by_union, by_seed
+
+    target_maps = maps(target_group)
+    source_maps = maps(source_group)
+    if target_maps is None or source_maps is None:
+        return False
+    target_unions, target_seeds = target_maps
+    source_unions, source_seeds = source_maps
+    for union_id in target_unions.keys() & source_unions.keys():
+        if target_unions[union_id] != source_unions[union_id]:
+            return False
+    for seed_rank in target_seeds.keys() & source_seeds.keys():
+        if target_seeds[seed_rank] != source_seeds[seed_rank]:
+            return False
+    return any(
+        target_unions[union_id] == source_unions[union_id]
+        for union_id in target_unions.keys() & source_unions.keys()
+    )
+
+
+def _reliable_capture_group_match(
+    target: dict[str, Any],
+    target_group: dict[str, Any],
+    source: dict[str, Any],
+    source_group: dict[str, Any],
+) -> bool:
+    if not _reliable_group_identity_match(target_group, source_group):
+        return False
+    identity = _group_identity(target_group)
+    target_union_ids = set(_rows_by_union(target_group))
+    source_union_ids = set(_rows_by_union(source_group))
+    matched = target_union_ids & source_union_ids
+    if not matched:
+        return False
+    for capture, expected_group in ((target, target_group), (source, source_group)):
+        locations: dict[str, set[tuple[int, int]]] = {}
+        counts: dict[str, int] = {}
+        for group in capture.get('groups') or []:
+            if not isinstance(group, dict):
+                continue
+            group_identity = _group_identity(group)
+            for row in group.get('alliances') or []:
+                if not isinstance(row, dict):
+                    continue
+                union_id = _row_union_id(row)
+                if union_id:
+                    counts[union_id] = counts.get(union_id, 0) + 1
+                    locations.setdefault(union_id, set()).add(group_identity)
+        for union_id in matched:
+            if (
+                counts.get(union_id) != 1
+                or locations.get(union_id) != {_group_identity(expected_group)}
+            ):
+                return False
+    return identity == _group_identity(source_group)
+
+
+def _settlement_group_state(group: dict[str, Any]) -> tuple[str, str]:
+    raw_rows = group.get('alliances')
+    if not isinstance(raw_rows, list):
+        return 'pending', 'incomplete_result_data'
+    rows = [row for row in raw_rows if isinstance(row, dict)]
+    all_rows_are_dicts = len(rows) == len(raw_rows)
+    union_ids = [_row_union_id(row) for row in rows]
+    final_ranks = [optional_int(row.get('finalRank')) for row in rows]
+    valid_ranks = [rank for rank in final_ranks if rank is not None and 1 <= rank <= 12]
+    fully_settled = (
+        len(raw_rows) == 12
+        and all_rows_are_dicts
+        and all(union_ids)
+        and len(set(union_ids)) == 12
+        and len(valid_ranks) == 12
+        and set(valid_ranks) == set(range(1, 13))
+    )
+    if fully_settled:
+        return 'settled', ''
+    if valid_ranks:
+        return 'partial', 'partial_final_rank'
+    if any(rank is not None for rank in final_ranks):
+        return 'pending', 'invalid_final_rank'
+    return 'pending', 'final_rank_missing'
+
+
+def settlement_summary(
+    captures: list[dict[str, Any]],
+    warning_codes: dict[tuple[int, int], str] | None = None,
+) -> dict[str, Any]:
+    'Summarize persisted final-rank coverage without treating score reads as settlement.'
+    groups = [
+        group
+        for capture in captures
+        if isinstance(capture, dict)
+        for group in capture.get('groups') or []
+        if isinstance(group, dict)
+    ]
+    fully_settled = 0
+    partial = 0
+    pending = 0
+    warnings: list[dict[str, Any]] = []
+    for group in groups:
+        state, code = _settlement_group_state(group)
+        if state == 'settled':
+            fully_settled += 1
+            continue
+        if state == 'partial':
+            partial += 1
+        else:
+            pending += 1
+        if len(warnings) < 24:
+            identity = _group_identity(group)
+            warnings.append({
+                'gameType': identity[0],
+                'groupId': identity[1],
+                'code': (warning_codes or {}).get(identity, code),
+            })
+    if groups and fully_settled == len(groups):
+        state = 'settled'
+    elif fully_settled or partial:
+        state = 'partial'
+    else:
+        state = 'unsettled'
+    return {
+        'settlementState': state,
+        'fullySettledGroupCount': fully_settled,
+        'partialSettlementGroupCount': partial,
+        'pendingSettlementGroupCount': pending,
+        'settlementWarnings': warnings,
+    }
+
+
+def _add_settlement_summary(
+    summary: dict[str, Any],
+    captures: list[dict[str, Any]],
+    warning_codes: dict[tuple[int, int], str] | None = None,
+) -> None:
+    summary.update(settlement_summary(captures, warning_codes))
+
+
+
+
+def _settlement_warning_codes(
+    captures: list[dict[str, Any]],
+    target: dict[str, Any],
+    incoming: dict[str, Any],
+    *,
+    baseline_overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+    blocked_group_identities: set[tuple[int, int]] | None = None,
+    blocked_union_ids: set[str] | None = None,
+) -> dict[tuple[int, int], str]:
+    'Explain unsettled groups using only bounded, non-sensitive reason codes.'
+    result: dict[tuple[int, int], str] = {}
+    incoming_groups: dict[tuple[int, int], dict[str, Any]] = {}
+    incoming_ambiguous: set[tuple[int, int]] = set()
+    for group in incoming.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        identity = _group_identity(group)
+        if identity in incoming_groups:
+            incoming_ambiguous.add(identity)
+        incoming_groups[identity] = group
+    current_map = _build_rank_map(incoming, complete_groups_only=False)
+    for target_group in target.get('groups') or []:
+        if not isinstance(target_group, dict):
+            continue
+        identity = _group_identity(target_group)
+        state, _default_code = _settlement_group_state(target_group)
+        if state == 'settled':
+            continue
+        target_rows = target_group.get('alliances')
+        if (
+            blocked_group_identities and identity in blocked_group_identities
+        ) or (
+            blocked_union_ids and isinstance(target_rows, list) and any(
+                _row_union_id(row) in blocked_union_ids
+                for row in target_rows if isinstance(row, dict)
+            )
+        ):
+            result[identity] = 'identity_conflict'
+            continue
+        if identity in incoming_ambiguous:
+            result[identity] = 'identity_conflict'
+            continue
+        incoming_group = incoming_groups.get(identity)
+        if incoming_group is None:
+            result[identity] = 'incomplete_result_data'
+            continue
+        raw_target_rows = target_group.get('alliances')
+        target_rows = [row for row in raw_target_rows or [] if isinstance(row, dict)]
+        if not isinstance(raw_target_rows, list) or len(target_rows) != len(raw_target_rows):
+            result[identity] = 'incomplete_result_data'
+            continue
+        if target.get('half') == 'final':
+            if _incoming_group_rank_map(target_group, incoming_group) is None:
+                result[identity] = 'incomplete_result_data'
+            else:
+                result[identity] = 'no_valid_score_delta'
+            continue
+        target_unions = _rows_by_union(target_group)
+        if not target_unions or any(
+            union_id not in current_map or current_map[union_id].get('score') is None
+            for union_id in target_unions
+        ):
+            result[identity] = 'incomplete_result_data'
+            continue
+        baseline = _snapshot_baseline_scores(
+            captures, target, target_group, baseline_overrides
+        )
+        if any(union_id not in baseline for union_id in target_unions):
+            result[identity] = 'missing_baseline'
+            continue
+        deltas = {
+            union_id: current_map[union_id]['score'] - baseline[union_id]
+            for union_id in target_unions
+        }
+        counts = {delta: list(deltas.values()).count(delta) for delta in set(deltas.values())}
+        valid = [
+            delta for delta in deltas.values()
+            if 1 <= delta <= 12 and counts[delta] == 1
+        ]
+        if not valid or len(valid) < len(target_unions):
+            result[identity] = 'no_valid_score_delta'
+    return result
+
+
+def settlement_job_fields(summary: dict[str, Any]) -> dict[str, Any]:
+    'Return the stable settlement summary fields used by final job records.'
+    defaults = {
+        'settlementState': 'unsettled',
+        'fullySettledGroupCount': 0,
+        'partialSettlementGroupCount': 0,
+        'pendingSettlementGroupCount': 0,
+        'settlementWarnings': [],
+    }
+    return {
+        key: copy.deepcopy(summary.get(key, default))
+        for key, default in defaults.items()
+    }
+
+
+def settlement_status_message(
+    summary: dict[str, Any], *, scores_read: bool = False
+) -> str:
+    fields = settlement_job_fields(summary)
+    state = fields['settlementState']
+    complete = clean_int(fields['fullySettledGroupCount'])
+    partial = clean_int(fields['partialSettlementGroupCount'])
+    pending = clean_int(fields['pendingSettlementGroupCount'])
+    if state == 'settled':
+        return f'完整结算{complete}个分组'
+    if state == 'partial':
+        return f'部分结果：完整{complete}组、部分{partial}组、待结算{pending}组'
+    return '积分已读但尚未结算' if scores_read else '尚未读取到可确认的结算结果'
 
 
 def _group_by_identity(capture: dict[str, Any], identity: tuple[int, int]) -> dict[str, Any] | None:
@@ -1220,7 +1588,16 @@ def _settle_group_from_rank_map(
     for union_id, target_row in target_rows.items():
         weekly_points = supported_deltas.get(union_id)
         if weekly_points is None:
-            if union_id in deltas:
+            existing_points = optional_int(target_row.get('weeklyPoints'))
+            existing_rank = optional_int(target_row.get('finalRank'))
+            if (
+                union_id in deltas
+                and not (
+                    current_scores[union_id] == baseline[union_id]
+                    and existing_points is not None and 1 <= existing_points <= 12
+                    and existing_rank is not None and 1 <= existing_rank <= 12
+                )
+            ):
                 target_row.pop('weeklyPoints', None)
                 target_row.pop('finalRank', None)
             continue
@@ -1376,7 +1753,10 @@ def save_capture(
             'addedGroupCount': 0,
             'captureIDs': [],
             'updatedCount': 0,
+            'settlementSourceRegistrationCount': 0,
         }
+        settlement_target_ids: set[str] = set()
+        settlement_warning_codes: dict[tuple[int, int], str] = {}
 
         incoming_by_key: dict[str, dict[str, Any]] = {}
         duplicate_input_keys: set[str] = set()
@@ -1432,6 +1812,28 @@ def save_capture(
 
             incoming_slice = copy.deepcopy(capture)
             incoming_slice['groups'] = copy.deepcopy(matched_groups)
+            duplicate_capture_id = str(duplicate.get('id') or '')
+            if duplicate_capture_id:
+                settlement_target_ids.add(duplicate_capture_id)
+            source_account_id = _safe_settlement_account_id(capture.get('accountId'))
+            if _same_capture_period(duplicate, capture):
+                source_registered = False
+                for source_group in matched_groups:
+                    target_group = _unique_group_by_identity(duplicate, _group_identity(source_group))
+                    if (
+                        target_group is None
+                        or not _capture_group_scope_matches(duplicate, target_group)
+                        or not _capture_group_scope_matches(capture, source_group)
+                        or not _reliable_capture_group_match(
+                            duplicate, target_group, capture, source_group
+                        )
+                    ):
+                        continue
+                    source_registered = _register_settlement_source(
+                        duplicate, source_account_id
+                    ) or source_registered
+                if source_registered:
+                    summary['settlementSourceRegistrationCount'] += 1
             # A normal capture may combine groups from more than one bracket.
             # Give settlement the matched record's own scope instead of the
             # incoming capture's primary-group scope.
@@ -1449,6 +1851,13 @@ def save_capture(
 
             result_week = optional_int(capture.get('resultWeekIndex')) or 0
             if result_week == 1 and optional_int(duplicate.get('weekIndex')) == 1:
+                for group in before.get('groups') or []:
+                    if not isinstance(group, dict):
+                        continue
+                    identity = _group_identity(group)
+                    for union_id, row in _rows_by_union(group).items():
+                        if _row_score(row) is None:
+                            baseline_overrides[(identity, union_id)] = 0
                 for key in _capture_row_keys(duplicate) - existing_row_keys:
                     baseline_overrides[key] = 0
             settled_count, settlement_score_updates = _auto_settle(
@@ -1461,6 +1870,14 @@ def save_capture(
             )
             summary['settledGroupCount'] += settled_count
             summary['scoreUpdateCount'] += settlement_score_updates
+            settlement_warning_codes.update(_settlement_warning_codes(
+                captures,
+                duplicate,
+                incoming_slice,
+                baseline_overrides=baseline_overrides,
+                blocked_group_identities=blocked_group_identities,
+                blocked_union_ids=blocked_union_ids,
+            ))
 
             # Keep reviewed/publication fields, factions and existing non-empty
             # power values untouched. Only score evidence and result markers
@@ -1525,8 +1942,19 @@ def save_capture(
             new_capture['status'] = 'pending_review'
             new_capture['reviewedAt'] = None
             new_capture['publishedAt'] = None
+            # This local-only association is generated from the collector's
+            # account argument, never trusted from an uploaded import payload.
+            new_capture.pop('settlementAccountIds', None)
+            source_registered = any(
+                _capture_group_scope_matches(new_capture, group)
+                and _register_settlement_source(new_capture, capture.get('accountId'))
+                for group in new_groups
+            )
+            if source_registered:
+                summary['settlementSourceRegistrationCount'] += 1
             captures.append(new_capture)
             created_capture_ids.append(proposed_id)
+            settlement_target_ids.add(proposed_id)
             summary['addedGroupCount'] += len(new_groups)
 
             settled_count, settlement_score_updates = _auto_settle(captures, new_capture)
@@ -1537,6 +1965,12 @@ def save_capture(
         summary['updatedCount'] = len(updated_capture_ids)
         summary['updatedCaptureCount'] = len(updated_capture_ids)
         summary['updated'] = bool(updated_capture_ids or created_capture_ids)
+        settlement_target_ids.update(updated_capture_ids)
+        settled_records = [
+            item for item in captures
+            if isinstance(item, dict) and str(item.get('id') or '') in settlement_target_ids
+        ]
+        _add_settlement_summary(summary, settled_records, settlement_warning_codes)
         if summary['updated']:
             next_store = dict(store) if isinstance(store, dict) else {'version': 1}
             next_store['captures'] = captures
@@ -1588,7 +2022,7 @@ def append_group_only_captures(
     scheduled_month, scheduled_week = event_schedule(captured_at)
     if (event_month, week_index) != (scheduled_month, scheduled_week):
         raise ValueError('Groups-only capture period changed')
-    account_id = str(capture.get('accountId') or '').strip()
+    account_id = _safe_settlement_account_id(capture.get('accountId'))
     if not account_id:
         raise ValueError('Groups-only capture has no account ID')
 
@@ -1665,16 +2099,23 @@ def append_group_only_captures(
         existing_captures = store.get('captures') if isinstance(store, dict) else []
         if not isinstance(existing_captures, list):
             existing_captures = []
-        existing_keys: set[str] = set()
+        existing_by_key: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
         for existing in existing_captures:
             if not isinstance(existing, dict):
                 continue
-            try:
-                existing_keys.update(capture_keys(existing))
-            except Exception:
-                continue
+            for existing_group in existing.get('groups') or []:
+                if not isinstance(existing_group, dict):
+                    continue
+                try:
+                    group_key = _capture_group_key(existing, existing_group)
+                except Exception:
+                    continue
+                existing_by_key.setdefault(group_key, []).append((existing, existing_group))
 
         groups_by_scope: dict[tuple[int, str, str], list[dict[str, Any]]] = {}
+        settlement_target_ids: set[str] = set()
+        source_registration_ids: set[str] = set()
+        new_source_registration_count = 0
         incoming_seen: set[str] = set()
         for group in sorted(prepared_groups, key=lambda row: (row['gameType'], row['groupId'])):
             group_key = (
@@ -1684,8 +2125,24 @@ def append_group_only_captures(
                 duplicate_input_count += 1
                 continue
             incoming_seen.add(group_key)
-            if group_key in existing_keys:
+            if group_key in existing_by_key:
                 existing_group_count += 1
+                owners = existing_by_key[group_key]
+                if len(owners) == 1:
+                    existing_capture, existing_group = owners[0]
+                    existing_id = str(existing_capture.get('id') or '')
+                    if (
+                        existing_id
+                        and _same_capture_period(existing_capture, capture)
+                        and _capture_group_scope_matches(existing_capture, existing_group)
+                        and _capture_group_scope_matches(capture, group)
+                        and _reliable_capture_group_match(
+                            existing_capture, existing_group, capture, group
+                        )
+                    ):
+                        if _register_settlement_source(existing_capture, account_id):
+                            source_registration_ids.add(existing_id)
+                        settlement_target_ids.add(existing_id)
                 continue
             scope = (group['_zone'], group['_half'], group['_detectedHalf'])
             groups_by_scope.setdefault(scope, []).append({
@@ -1718,14 +2175,22 @@ def append_group_only_captures(
                 'hasSettledScores': False,
                 'groups': groups,
             }
+            if _register_settlement_source(new_capture, account_id):
+                new_source_registration_count += 1
             new_captures.append(new_capture)
             created_capture_ids.append(new_capture['id'])
+            settlement_target_ids.add(new_capture['id'])
             added_group_count += len(groups)
 
-        if new_captures:
+        if new_captures or source_registration_ids:
             next_store = dict(store) if isinstance(store, dict) else {'version': 1}
             next_store['captures'] = [*existing_captures, *new_captures]
             persist_store(next_store)
+        settlement_records = [
+            item for item in [*existing_captures, *new_captures]
+            if isinstance(item, dict) and str(item.get('id') or '') in settlement_target_ids
+        ]
+        settlement = settlement_summary(settlement_records)
 
     return {
         'addedGroupCount': added_group_count,
@@ -1738,6 +2203,10 @@ def append_group_only_captures(
         'createdCaptureCount': len(created_capture_ids),
         'captureIds': created_capture_ids,
         'uniqueInputGroupCount': len(prepared_groups),
+        'settlementSourceRegistrationCount': (
+            len(source_registration_ids) + new_source_registration_count
+        ),
+        **settlement,
     }
 
 
@@ -1768,11 +2237,45 @@ def settle_capture(
         )
         if target is None:
             raise ValueError('未找到要结算的九幽分组记录')
+        if not isinstance(incoming, dict):
+            raise ValueError('采集账号未返回有效的九幽结算结果')
         if not _same_scope(target, incoming):
             raise ValueError('采集账号返回的战区或半区与要结算的记录不一致')
+        target_week = capture_schedule_week(target)
+        result_week_value = optional_int(incoming.get('resultWeekIndex'))
+        is_final = target.get('half') == 'final'
+        if not is_final and result_week_value != target_week:
+            raise ValueError('采集结果周与要结算记录的赛程周不一致')
+        if is_final and (
+            optional_int(incoming.get('weekIndex')) != target_week
+            or not final_settlement_ready(incoming)
+        ):
+            raise ValueError('决赛结果尚未达到可结算时间或赛程周不一致')
+
+        matched_groups: list[dict[str, Any]] = []
+        identity_conflicts: set[tuple[int, int]] = set()
+        for source_group in incoming.get('groups') or []:
+            if not isinstance(source_group, dict):
+                continue
+            target_group = _unique_group_by_identity(target, _group_identity(source_group))
+            if target_group is None:
+                continue
+            if not (
+                _capture_group_scope_matches(target, target_group)
+                and _capture_group_scope_matches(incoming, source_group)
+            ):
+                continue
+            if _reliable_capture_group_match(target, target_group, incoming, source_group):
+                matched_groups.append(source_group)
+            else:
+                identity_conflicts.add(_group_identity(target_group))
+        if not matched_groups:
+            raise ValueError('采集结果与要结算记录没有可靠的分组身份匹配')
+        incoming_slice = copy.deepcopy(incoming)
+        incoming_slice['groups'] = matched_groups
 
         before = copy.deepcopy(target)
-        target['weekIndex'] = capture_schedule_week(target)
+        target['weekIndex'] = target_week
         baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
         for group in before.get('groups') or []:
             if not isinstance(group, dict):
@@ -1781,34 +2284,64 @@ def settle_capture(
             for union_id, row in _rows_by_union(group).items():
                 baseline_overrides[(identity, union_id)] = _row_score(row)
 
+        source_registered = any(
+            _register_settlement_source(target, incoming.get('accountId'))
+            for _group in matched_groups
+        )
         blocked_group_identities: set[tuple[int, int]] = set()
         blocked_union_ids: set[str] = set()
         existing_row_keys = _capture_row_keys(target)
         score_update_count = _merge_capture_scores(
             target,
-            incoming,
+            incoming_slice,
             blocked_group_identities=blocked_group_identities,
             blocked_union_ids=blocked_union_ids,
         )
-        result_week = optional_int(incoming.get('resultWeekIndex')) or 0
-        if result_week == 1 and optional_int(target.get('weekIndex')) == 1:
+        blocked_group_identities.update(identity_conflicts)
+        result_week = result_week_value or 0
+        if result_week == 1 and target_week == 1:
+            for group in before.get('groups') or []:
+                if not isinstance(group, dict):
+                    continue
+                identity = _group_identity(group)
+                for union_id, row in _rows_by_union(group).items():
+                    if _row_score(row) is None:
+                        baseline_overrides[(identity, union_id)] = 0
             for key in _capture_row_keys(target) - existing_row_keys:
                 baseline_overrides[key] = 0
         settled_group_count, settlement_score_updates = _auto_settle(
             captures,
-            incoming,
+            incoming_slice,
             target_id=target_id,
             baseline_overrides=baseline_overrides,
             blocked_group_identities=blocked_group_identities,
             blocked_union_ids=blocked_union_ids,
         )
         score_update_count += settlement_score_updates
+        incoming_result_week = optional_int(incoming.get('resultWeekIndex'))
+        existing_result_week = optional_int(target.get('resultWeekIndex'))
+        if incoming_result_week is not None and (
+            existing_result_week is None or incoming_result_week > existing_result_week
+        ):
+            target['resultWeekIndex'] = incoming_result_week
+        if target.get('hasSettledScores') is True or incoming.get('hasSettledScores') is True:
+            target['hasSettledScores'] = True
         updated = target != before
         summary = {
             'updated': updated,
             'scoreUpdateCount': score_update_count,
             'settledGroupCount': settled_group_count,
+            'settlementSourceRegistrationCount': int(source_registered),
         }
+        warning_codes = _settlement_warning_codes(
+            captures,
+            target,
+            incoming_slice,
+            baseline_overrides=baseline_overrides,
+            blocked_group_identities=blocked_group_identities,
+            blocked_union_ids=blocked_union_ids,
+        )
+        _add_settlement_summary(summary, [target], warning_codes)
         if updated:
             next_store = dict(store) if isinstance(store, dict) else {'version': 1}
             next_store['captures'] = captures
@@ -2564,6 +3097,7 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as error:
                 raise LocalExportWriteError('本地采集包写入失败') from error
             collection_summary = capture_collection_summary(capture)
+            local_settlement_summary = settlement_summary([capture])
             write_job(job_id, {
                 'id': job_id,
                 'accountId': account_id,
@@ -2571,7 +3105,10 @@ def main(argv: list[str] | None = None) -> int:
                 'status': 'success',
                 'createdAt': created_at,
                 'finishedAt': now_iso(),
-                'message': partial_export_message(collection_summary),
+                'message': (
+                    f"{partial_export_message(collection_summary)}；"
+                    f"{settlement_status_message(local_settlement_summary, scores_read=capture.get('hasSettledScores') is True)}"
+                ),
                 'progress': 100,
                 'groupCount': len(capture['groups']),
                 'hasSettledScores': capture['hasSettledScores'],
@@ -2583,18 +3120,21 @@ def main(argv: list[str] | None = None) -> int:
                 'missingPowerCount': collection_summary['missingPowerCount'],
                 'missingRankCount': collection_summary['missingRankCount'],
                 'collectionWarnings': collection_summary['collectionWarnings'],
+                **settlement_job_fields(local_settlement_summary),
                 'exportFileName': export_filename,
                 'storedExportFileName': final_export_path.name,
             })
             return 0
         if cli.settlement_capture_id:
             summary = settle_capture(cli.settlement_capture_id, capture)
+            status_message = settlement_status_message(
+                summary, scores_read=capture.get('hasSettledScores') is True
+            )
             details: list[str] = []
             if summary.get('scoreUpdateCount'):
                 details.append(f"已更新{summary['scoreUpdateCount']}个妖盟累计积分/总榜")
-            if summary.get('settledGroupCount'):
-                details.append(f"已结算{summary['settledGroupCount']}个分组")
-            suffix = f"；{'，'.join(details)}" if details else '；尚未满足完整结算条件，可稍后重试'
+            details.append(status_message)
+            suffix = f"；{'，'.join(details)}"
             write_job(job_id, {
                 'id': job_id,
                 'accountId': account_id,
@@ -2602,11 +3142,14 @@ def main(argv: list[str] | None = None) -> int:
                 'status': 'success',
                 'createdAt': created_at,
                 'finishedAt': now_iso(),
-                'message': f'已读取赛后积分{suffix}',
+                'message': (
+                    f"{'已读取赛后积分' if capture.get('hasSettledScores') is True else '已读取九幽分组结果'}{suffix}"
+                ),
                 'progress': 100,
                 'captureId': cli.settlement_capture_id,
                 'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
                 'settledGroupCount': summary.get('settledGroupCount', 0),
+                **settlement_job_fields(summary),
                 'updated': summary.get('updated', False),
             })
             return 0
@@ -2633,18 +3176,41 @@ def main(argv: list[str] | None = None) -> int:
                 message = f'分组已保存，新增{added_group_count}个待审核分组'
             else:
                 message = '分组已采集，等待管理员审核'
+            settlement_note = settlement_status_message(
+                summary, scores_read=capture.get('hasSettledScores') is True
+            )
+            message = f'{message}；{settlement_note}'
         if not created:
             details: list[str] = []
             if summary.get('scoreUpdateCount'):
                 details.append(f"已更新{summary['scoreUpdateCount']}个妖盟积分/总榜")
             if summary.get('settledGroupCount'):
-                details.append(f"已自动结算{summary['settledGroupCount']}个分组")
+                details.append(f"本次自动结算{summary['settledGroupCount']}个分组")
+            source_registration_count = clean_int(
+                summary.get('settlementSourceRegistrationCount')
+            )
+            if source_registration_count:
+                details.append(f'本次账号已登记为{source_registration_count}个分组的结算来源')
+            state = summary.get('settlementState', 'unsettled')
+            if state in ('settled', 'partial'):
+                details.append(settlement_status_message(summary))
             if details:
                 duplicate_message = f"同月同周的相同分组已存在，原审核数据未覆盖；{'，'.join(details)}"
+                if state == 'unsettled':
+                    duplicate_message += '；若要读取赛后结果，请从已有记录触发专用结算动作'
+            elif source_registration_count:
+                duplicate_message = (
+                    '普通九幽分组采集重复：同月同周的相同分组已存在，原审核、发布、阵营和战力数据未覆盖；'
+                    '本次账号已登记为结算来源，若要读取赛后结果请从已有记录触发专用结算动作'
+                )
             else:
                 duplicate_message = (
                     '普通九幽分组采集重复：同月同周的相同分组已存在，原记录未改动；'
                     '若要读取赛后结果，请从已有记录触发专用结算动作'
+                )
+            if state == 'unsettled':
+                duplicate_message += '；' + settlement_status_message(
+                    summary, scores_read=capture.get('hasSettledScores') is True
                 )
             if missing_power_count:
                 rank_note = '；部分积分或排名也暂未获取' if collection_summary['missingRankCount'] else ''
@@ -2670,6 +3236,7 @@ def main(argv: list[str] | None = None) -> int:
                 'captureIDs': [],
                 'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
                 'settledGroupCount': summary.get('settledGroupCount', 0),
+                **settlement_job_fields(summary),
                 'updatedCount': summary.get('updatedCount', summary.get('updatedCaptureCount', 0)),
                 'updated': summary.get('updated', False),
                 'partial': collection_summary['partial'],
@@ -2698,6 +3265,7 @@ def main(argv: list[str] | None = None) -> int:
             'hasSettledScores': capture['hasSettledScores'],
             'scoreUpdateCount': summary.get('scoreUpdateCount', 0),
             'settledGroupCount': summary.get('settledGroupCount', 0),
+            **settlement_job_fields(summary),
             'updatedCount': summary.get('updatedCount', summary.get('updatedCaptureCount', 0)),
             'updated': summary.get('updated', False),
             'partial': collection_summary['partial'],
@@ -2724,6 +3292,11 @@ def main(argv: list[str] | None = None) -> int:
             'failureStage': safe_failure_stage(last_progress),
             'failureType': safe_failure_type(error),
             'progress': last_progress,
+            'settlementState': 'unsettled',
+            'fullySettledGroupCount': 0,
+            'partialSettlementGroupCount': 0,
+            'pendingSettlementGroupCount': 0,
+            'settlementWarnings': [],
             'requiresAdminAttention': True,
         })
         return 1

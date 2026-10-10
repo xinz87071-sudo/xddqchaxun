@@ -383,6 +383,53 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(jobs[-1]['exportFileName'], '问鼎台-九幽分组-2026-08-第2周-第1战区上半区.json')
         self.assertEqual(jobs[-1]['storedExportFileName'], named_output.name)
 
+    def test_cli_mocked_settlement_branch_reports_partial_state_without_overclaiming(self):
+        jobs = []
+        capture = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+        summary = {
+            'updated': True,
+            'scoreUpdateCount': 12,
+            'settledGroupCount': 0,
+            'settlementState': 'partial',
+            'fullySettledGroupCount': 0,
+            'partialSettlementGroupCount': 1,
+            'pendingSettlementGroupCount': 0,
+            'settlementWarnings': [{
+                'gameType': 2, 'groupId': 100001, 'code': 'partial_final_rank',
+            }],
+        }
+
+        async def fake_collect_live(_args, _update):
+            return capture
+
+        original_collect_live = collector.collect_live
+        original_write_job = collector.write_job
+        original_settle_capture = collector.settle_capture
+        collector.collect_live = fake_collect_live
+        collector.write_job = lambda _job_id, payload, **_kwargs: jobs.append(payload)
+        collector.settle_capture = lambda _capture_id, _capture: summary
+        try:
+            exit_code = collector.main([
+                '--account-id', 'settlement-source',
+                '--job-id', 'partial-settlement-job',
+                '--settlement-capture-id', 'existing-capture',
+            ])
+        finally:
+            collector.collect_live = original_collect_live
+            collector.write_job = original_write_job
+            collector.settle_capture = original_settle_capture
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(jobs[-1]['status'], 'success')
+        self.assertEqual(jobs[-1]['settlementState'], 'partial')
+        self.assertEqual(jobs[-1]['fullySettledGroupCount'], 0)
+        self.assertEqual(jobs[-1]['partialSettlementGroupCount'], 1)
+        self.assertEqual(jobs[-1]['pendingSettlementGroupCount'], 0)
+        self.assertEqual(jobs[-1]['settlementWarnings'][0]['code'], 'partial_final_rank')
+        self.assertIn('已读取赛后积分', jobs[-1]['message'])
+        self.assertIn('部分结果', jobs[-1]['message'])
+        self.assertNotIn('已结算1个分组', jobs[-1]['message'])
+
     def test_cli_saves_a_normal_group_capture_after_collection(self):
         jobs = []
 
@@ -2017,6 +2064,243 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual([row['score'] for row in rows], list(range(1, 13)))
             self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
 
+    def test_targeted_first_week_settlement_uses_zero_for_group_only_null_scores_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(
+                week=1, result_week=0, scores=[None] * 12, status='confirmed',
+            )
+            target['accountId'] = 'original-import-owner'
+            target['hasSettledScores'] = False
+            incoming = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            incoming['accountId'] = 'settlement-source-1'
+            self._seed_json_captures(path, target)
+
+            first = collector.settle_capture(target['id'], incoming, path)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            rows = saved['groups'][0]['alliances']
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+            self.assertEqual(saved['accountId'], 'original-import-owner')
+            self.assertEqual(saved['settlementAccountIds'], ['settlement-source-1'])
+            self.assertEqual(first['settlementState'], 'settled')
+            self.assertEqual(first['fullySettledGroupCount'], 1)
+
+            before_retry = path.read_bytes()
+            second = collector.settle_capture(target['id'], incoming, path)
+            self.assertEqual(second['settlementState'], 'settled')
+            self.assertEqual(second['settledGroupCount'], 0)
+            self.assertFalse(second['updated'])
+            self.assertEqual(path.read_bytes(), before_retry)
+
+    def test_duplicate_capture_registers_new_source_without_overwriting_reviewed_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(
+                week=1, result_week=0, scores=[None] * 12, status='confirmed',
+            )
+            target['accountId'] = 'original-owner'
+            target['groups'][0]['factions'] = [{
+                'label': 'reviewed-faction',
+                'unionIds': [target['groups'][0]['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            target['groups'][0]['alliances'][0]['power'] = 'reviewed-power'
+            incoming = self._capture(week=1, result_week=0, scores=[None] * 12)
+            incoming['id'] = 'duplicate-import'
+            incoming['accountId'] = 'new-settlement-source'
+            self._seed_json_captures(path, target)
+
+            created, duplicate_id, summary = collector.save_capture(
+                incoming, path, detailed=True,
+            )
+            self.assertFalse(created)
+            self.assertEqual(duplicate_id, target['id'])
+            self.assertEqual(summary['settlementSourceRegistrationCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            self.assertEqual(saved['accountId'], 'original-owner')
+            self.assertEqual(saved['settlementAccountIds'], ['new-settlement-source'])
+            self.assertEqual(saved['status'], 'confirmed')
+            self.assertEqual(saved['reviewedAt'], target['reviewedAt'])
+            self.assertEqual(saved['publishedAt'], target['publishedAt'])
+            self.assertEqual(saved['groups'][0]['factions'], target['groups'][0]['factions'])
+            self.assertEqual(saved['groups'][0]['alliances'][0]['power'], 'reviewed-power')
+
+            before_retry = path.read_bytes()
+            _created, _duplicate_id, repeated = collector.save_capture(
+                incoming, path, detailed=True,
+            )
+            self.assertFalse(repeated['updated'])
+            self.assertEqual(repeated['settlementSourceRegistrationCount'], 0)
+            self.assertEqual(path.read_bytes(), before_retry)
+
+    def test_targeted_settlement_rejects_wrong_month_week_group_and_identity_conflict_without_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target = self._capture(week=1, result_week=0, scores=[None] * 12)
+            self._seed_json_captures(path, target)
+            cases = []
+            wrong_month = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            wrong_month['eventMonth'] = '2026-09'
+            cases.append(('month', wrong_month))
+            wrong_week = self._capture(week=2, result_week=2, scores=list(range(1, 13)))
+            cases.append(('week', wrong_week))
+            wrong_group = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            wrong_group['groups'][0]['groupId'] = 100002
+            cases.append(('group', wrong_group))
+            conflict = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            conflict['groups'][0]['alliances'][0]['seedRank'] = 2
+            cases.append(('identity', conflict))
+
+            for _name, incoming in cases:
+                before = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    collector.settle_capture(target['id'], incoming, path)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_targeted_settlement_warnings_explain_baseline_data_delta_and_identity_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            no_baseline_path = root / 'no-baseline.json'
+            no_baseline = self._capture(week=2, result_week=0, scores=[None] * 12)
+            no_baseline_input = self._capture(week=2, result_week=2, scores=list(range(1, 13)))
+            self._seed_json_captures(no_baseline_path, no_baseline)
+            no_baseline_summary = collector.settle_capture(
+                no_baseline['id'], no_baseline_input, no_baseline_path,
+            )
+            self.assertEqual(no_baseline_summary['settlementState'], 'unsettled')
+            self.assertEqual(no_baseline_summary['settlementWarnings'][0]['code'], 'missing_baseline')
+
+            no_delta_path = root / 'no-delta.json'
+            no_delta = self._capture(week=1, result_week=0, scores=[0] * 12)
+            no_delta_input = self._capture(week=1, result_week=1, scores=[0] * 12)
+            self._seed_json_captures(no_delta_path, no_delta)
+            no_delta_summary = collector.settle_capture(
+                no_delta['id'], no_delta_input, no_delta_path,
+            )
+            self.assertEqual(no_delta_summary['settlementState'], 'unsettled')
+            self.assertEqual(no_delta_summary['settlementWarnings'][0]['code'], 'no_valid_score_delta')
+            no_delta_before_retry = no_delta_path.read_bytes()
+            no_delta_retry = collector.settle_capture(
+                no_delta['id'], no_delta_input, no_delta_path,
+            )
+            self.assertEqual(no_delta_retry['settlementState'], 'unsettled')
+            self.assertFalse(no_delta_retry['updated'])
+            self.assertEqual(no_delta_path.read_bytes(), no_delta_before_retry)
+
+            incomplete_path = root / 'incomplete.json'
+            incomplete = self._capture(week=1, result_week=0, scores=[0] * 12)
+            incomplete_input = self._capture(week=1, result_week=1, scores=list(range(1, 13)))
+            incomplete_input['groups'][0]['alliances'].pop()
+            self._seed_json_captures(incomplete_path, incomplete)
+            incomplete_summary = collector.settle_capture(
+                incomplete['id'], incomplete_input, incomplete_path,
+            )
+            self.assertEqual(incomplete_summary['settlementState'], 'partial')
+            self.assertEqual(incomplete_summary['settlementWarnings'][0]['code'], 'incomplete_result_data')
+            incomplete_before_retry = incomplete_path.read_bytes()
+            incomplete_retry = collector.settle_capture(
+                incomplete['id'], incomplete_input, incomplete_path,
+            )
+            self.assertEqual(incomplete_retry['settlementState'], 'partial')
+            self.assertFalse(incomplete_retry['updated'])
+            self.assertEqual(incomplete_path.read_bytes(), incomplete_before_retry)
+
+            identity_path = root / 'identity-conflict.json'
+            first_group = self._group(group_id=100001, scores=[0] * 12)
+            second_group = self._group(
+                game_type=1, group_id=100002, tier='elite',
+                union_start=3100020001, scores=[0] * 12,
+            )
+            identity_target = self._capture(
+                week=1, result_week=0, scores=None, groups=[first_group, second_group],
+            )
+            identity_input = self._capture(
+                week=1, result_week=1, scores=None,
+                groups=[
+                    self._group(group_id=100001, scores=list(range(1, 13))),
+                    self._group(
+                        game_type=1, group_id=100002, tier='elite',
+                        union_start=3100020001, scores=list(range(1, 13)),
+                    ),
+                ],
+            )
+            identity_input['groups'][1]['alliances'][0]['seedRank'] = 2
+            self._seed_json_captures(identity_path, identity_target)
+            identity_summary = collector.settle_capture(
+                identity_target['id'], identity_input, identity_path,
+            )
+            saved = json.loads(identity_path.read_text(encoding='utf-8'))['captures'][0]
+            self.assertEqual(identity_summary['settlementState'], 'partial')
+            self.assertEqual(
+                next(row['code'] for row in identity_summary['settlementWarnings']
+                     if row['groupId'] == 100002),
+                'identity_conflict',
+            )
+            self.assertTrue(all(
+                'finalRank' not in row for row in saved['groups'][1]['alliances']
+            ))
+
+    def test_settlement_summary_distinguishes_whole_partial_unsettled_and_caps_warnings(self):
+        full = self._group()
+        for index, row in enumerate(full['alliances'], 1):
+            row['finalRank'] = index
+        partial = self._group(group_id=100002)
+        for index, row in enumerate(partial['alliances'][:3], 1):
+            row['finalRank'] = index
+        pending = self._group(group_id=100003)
+        whole = collector.settlement_summary([{'groups': [copy.deepcopy(full)]}])
+        self.assertEqual(whole['settlementState'], 'settled')
+        self.assertEqual(whole['fullySettledGroupCount'], 1)
+        self.assertEqual(whole['settlementWarnings'], [])
+
+        mixed = collector.settlement_summary([{'groups': [full, partial, pending]}])
+        self.assertEqual(mixed['settlementState'], 'partial')
+        self.assertEqual(mixed['fullySettledGroupCount'], 1)
+        self.assertEqual(mixed['partialSettlementGroupCount'], 1)
+        self.assertEqual(mixed['pendingSettlementGroupCount'], 1)
+        self.assertEqual(
+            [warning['code'] for warning in mixed['settlementWarnings']],
+            ['partial_final_rank', 'final_rank_missing'],
+        )
+        unsettled = collector.settlement_summary([{'groups': [pending]}])
+        self.assertEqual(unsettled['settlementState'], 'unsettled')
+
+        malformed = copy.deepcopy(full)
+        malformed['alliances'][0] = None
+        malformed_summary = collector.settlement_summary([{'groups': [malformed]}])
+        self.assertEqual(malformed_summary['settlementState'], 'partial')
+        self.assertEqual(malformed_summary['fullySettledGroupCount'], 0)
+
+        many = [self._group(group_id=200001 + index) for index in range(30)]
+        bounded = collector.settlement_summary([{'groups': many}])
+        self.assertEqual(len(bounded['settlementWarnings']), 24)
+        self.assertTrue(all(set(row) == {'gameType', 'groupId', 'code'} for row in bounded['settlementWarnings']))
+
+    def test_settlement_account_ids_are_safe_bounded_and_excluded_from_local_import(self):
+        target = {'accountId': 'original-owner'}
+        values = [f'account-{index}' for index in range(35)]
+        target['settlementAccountIds'] = values
+        self.assertTrue(collector._register_settlement_source(target, ' fresh-account '))
+        self.assertEqual(target['accountId'], 'original-owner')
+        self.assertEqual(len(target['settlementAccountIds']), 32)
+        self.assertEqual(target['settlementAccountIds'][-1], 'fresh-account')
+        self.assertEqual(target['settlementAccountIds'][:2], ['account-4', 'account-5'])
+        self.assertFalse(collector._register_settlement_source(target, 'fresh-account'))
+        self.assertFalse(collector._register_settlement_source(target, 7))
+        self.assertFalse(collector._register_settlement_source(target, 'bad\x00account'))
+        self.assertFalse(collector._register_settlement_source(target, 'bad\n'))
+        self.assertFalse(collector._register_settlement_source(target, 'x' * 129))
+
+        capture = self._capture(week=1, result_week=0)
+        capture['accountId'] = 'internal-owner'
+        capture['settlementAccountIds'] = ['settlement-source']
+        package = collector.build_local_import_package(capture)
+        serialized = json.dumps(package, ensure_ascii=False)
+        self.assertNotIn('accountId', package['capture'])
+        self.assertNotIn('settlementAccountIds', serialized)
+
     def test_targeted_settlement_appends_missing_row_before_delta_settlement(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'
@@ -2147,6 +2431,53 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             saved = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(len(saved['captures']), 1)
             self.assertNotIn('password', json.dumps(saved).lower())
+
+    def test_append_group_only_duplicate_registers_source_and_preserves_capture_in_sqlite(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            db_path = pathlib.Path(tmp) / 'jiuyou.sqlite3'
+            os.environ['XDDQ_JIUYOU_DB'] = str(db_path)
+            captures_file = pathlib.Path(tmp) / 'legacy-captures.json'
+            target = self._capture(
+                week=1, result_week=0, scores=[None] * 12, status='confirmed',
+            )
+            target['accountId'] = 'original-import-owner'
+            target['groups'][0]['alliances'][0]['power'] = 'reviewed-power'
+            target['groups'][0]['factions'] = [{
+                'label': 'reviewed-faction',
+                'unionIds': [target['groups'][0]['alliances'][0]['unionId']],
+                'neutral': False,
+            }]
+            self._seed_sqlite_capture(db_path, target)
+            incoming = {
+                'accountId': 'pool-source-1',
+                'eventMonth': '2026-08',
+                'weekIndex': 1,
+                'createdAt': '2026-08-01T12:00:00Z',
+                'zone': 1,
+                'half': 'upper',
+                'groups': [copy.deepcopy(target['groups'][0])],
+            }
+
+            summary = collector.append_group_only_captures(incoming, captures_file)
+            self.assertEqual(summary['addedGroupCount'], 0)
+            self.assertEqual(summary['duplicateGroupCount'], 1)
+            self.assertEqual(summary['settlementSourceRegistrationCount'], 1)
+            self.assertFalse(captures_file.exists())
+            conn = sqlite3.connect(db_path)
+            try:
+                payload = json.loads(conn.execute(
+                    'SELECT payload FROM jiuyou_captures WHERE id = ?',
+                    (target['id'],),
+                ).fetchone()[0])
+            finally:
+                conn.close()
+            self.assertEqual(payload['accountId'], 'original-import-owner')
+            self.assertEqual(payload['settlementAccountIds'], ['pool-source-1'])
+            self.assertEqual(payload['status'], 'confirmed')
+            self.assertEqual(payload['reviewedAt'], target['reviewedAt'])
+            self.assertEqual(payload['publishedAt'], target['publishedAt'])
+            self.assertEqual(payload['groups'][0]['factions'], target['groups'][0]['factions'])
+            self.assertEqual(payload['groups'][0]['alliances'][0]['power'], 'reviewed-power')
 
     def test_partial_overlap_preserves_two_reviewed_captures_and_persists_new_group(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):

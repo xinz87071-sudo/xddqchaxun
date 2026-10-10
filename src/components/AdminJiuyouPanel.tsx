@@ -31,7 +31,15 @@ import type {
   JiuyouHalf,
 } from '../localData/types'
 import { formatDate, formatPower } from '../utils/format'
-import { filterAdminJiuyouCaptures, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
+import { filterAdminJiuyouCaptures, hasAdminJiuyouSettlementResult, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
+import {
+  buildJiuyouSettlementAccountOptions,
+  jiuyouSettlementAccountLabel,
+  jiuyouSettlementStateLabel,
+  jiuyouSettlementWarningLabel,
+  requestJiuyouSettlementIfAvailable,
+  selectedJiuyouSettlementAccountId,
+} from './adminJiuyouSettlement'
 
 const EMPTY_FORM = { account: '', password: '' }
 type CaptureMode = 'local_export' | 'local_chained_export' | 'local_mumu_export' | 'local_import' | 'catalog' | 'credentials'
@@ -58,8 +66,17 @@ export function AdminJiuyouCaptureHeading({ capture }: {
   // the subset left by the "unsettled" filter. Publication is independent.
   const total = capture.groups.length
   const settled = capture.groups.filter(isAdminJiuyouGroupSettled).length
-  const state = total > 0 && settled === total ? 'settled' : settled > 0 ? 'partial' : 'unsettled'
-  const label = state === 'settled' ? '已结算' : state === 'partial' ? `部分结算（${settled}/${total}）` : '未结算'
+  const partialResultCount = capture.groups.filter((group) => !isAdminJiuyouGroupSettled(group) && hasAdminJiuyouSettlementResult(group)).length
+  const state = total > 0 && settled === total
+    ? 'settled'
+    : settled > 0 || partialResultCount > 0
+      ? 'partial'
+      : 'unsettled'
+  const label = state === 'settled'
+    ? '已结算'
+    : state === 'partial'
+      ? settled > 0 ? `部分结算（完整 ${settled}/${total} 组）` : `部分结果（完整 0/${total} 组）`
+      : '未结算'
   return (
     <div className="jiuyou-capture-record__title">
       <strong>第 {capture.zone} 战区 · {halfLabel(capture.half)}</strong>
@@ -98,6 +115,13 @@ function displayJiuyouJobFailure(message: string) {
 }
 
 function displayJiuyouJobMessage(job: JiuyouCaptureJob) {
+  if (job.type === 'jiuyou-settlement' && job.status === 'failed') {
+    return displayJiuyouJobFailure(job.message)
+  }
+  if (job.type === 'jiuyou-settlement' && (job.status === 'success' || job.status === 'duplicate')) {
+    const settlementLabel = jiuyouSettlementStateLabel(job.settlementState)
+    if (settlementLabel) return settlementLabel
+  }
   if (job.type === 'jiuyou-all-group-capture') {
     const accounts = job.accounts || []
     const total = job.accountTotal ?? accounts.length
@@ -150,6 +174,39 @@ export function AdminJiuyouCaptureJobSummary({ job }: { job: JiuyouCaptureJob })
       ) : job.requiresAdminAttention === true ? (
         <small role="alert">本任务需管理员核验</small>
       ) : null}
+    </div>
+  )
+}
+
+/** Explicit server coverage prevents reading scores from being presented as complete settlement. */
+export function AdminJiuyouSettlementJobSummary({ job }: { job: JiuyouCaptureJob }) {
+  if (job.type !== 'jiuyou-settlement' || (job.status !== 'success' && job.status !== 'duplicate')) return null
+  const hasSummary = job.settlementState != null
+    || job.fullySettledGroupCount != null
+    || job.partialSettlementGroupCount != null
+    || job.pendingSettlementGroupCount != null
+    || Boolean(job.settlementWarnings?.length)
+  if (!hasSummary) return null
+
+  const warnings = (job.settlementWarnings || []).slice(0, 6)
+  return (
+    <div className="jiuyou-settlement-job-summary" aria-label="赛后结算覆盖">
+      <strong>{jiuyouSettlementStateLabel(job.settlementState) || '结算覆盖待核对'}</strong>
+      <div className="jiuyou-capture-job-summary__counts">
+        {job.fullySettledGroupCount != null && <span>完整 {job.fullySettledGroupCount}</span>}
+        {job.partialSettlementGroupCount != null && <span>部分 {job.partialSettlementGroupCount}</span>}
+        {job.pendingSettlementGroupCount != null && <span>待结果 {job.pendingSettlementGroupCount}</span>}
+      </div>
+      {warnings.length > 0 && (
+        <small role={job.settlementState === 'settled' ? 'status' : 'alert'}>
+          {warnings.map((warning) => {
+            const group = Number.isFinite(warning.groupId)
+              ? `分组 ${warning.groupId}：`
+              : ''
+            return `${group}${jiuyouSettlementWarningLabel(warning.code)}`
+          }).join('；')}
+        </small>
+      )}
     </div>
   )
 }
@@ -341,6 +398,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [matchExportScope, setMatchExportScope] = useState<'zone' | JiuyouHalf>('zone')
   const [accountOptions, setAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [batchAccountOptions, setBatchAccountOptions] = useState<JiuyouAccountOption[]>([])
+  const [settlementAccountSelections, setSettlementAccountSelections] = useState<Record<string, string>>({})
   const [existingJsonBatchAccountOptions, setExistingJsonBatchAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [existingLoginJsonOnly, setExistingLoginJsonOnly] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
@@ -649,12 +707,19 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     }
   }
 
-  async function settle(capture: JiuyouCapture) {
+  async function settle(capture: JiuyouCapture, accountId: string) {
+    if (accountsLoading || activeJobId) return
     setBusyKey(`settlement:${capture.id}`)
     setError(null)
     setMessage(null)
     try {
-      const result = await settleJiuyouCapture(capture.id)
+      const result = await requestJiuyouSettlementIfAvailable(
+        capture.id,
+        accountId,
+        settlementAccountOptions,
+        settleJiuyouCapture,
+      )
+      if (!result) return
       setJob(null)
       setActiveJobId(result.jobId)
       setMessage('正在获取赛后累计积分并结算分组')
@@ -734,6 +799,11 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         return 0
       })
   }, [accountListMode, accountOptions, accountQuery, recentAccountIds])
+
+  const settlementAccountOptions = useMemo(
+    () => buildJiuyouSettlementAccountOptions(batchAccountOptions, accountOptions),
+    [accountOptions, batchAccountOptions],
+  )
 
   const emptyAccountLabel = accountListMode === 'recent'
     ? '暂无最近九幽采集账号'
@@ -1041,6 +1111,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       {job && job.type !== 'jiuyou-all-group-capture' && (
         <div className={`jiuyou-job-status is-${job.status}`} aria-live="polite">
           <AdminJiuyouCaptureJobSummary job={job} />
+          <AdminJiuyouSettlementJobSummary job={job} />
           {failureStage && <small>失败阶段：{failureStage}</small>}
           {job.status === 'failed' ? <strong>已停止</strong> : <strong>{job.progress}%</strong>}
           {job.status !== 'failed' && <progress max={100} value={job.progress} />}
@@ -1061,6 +1132,13 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           const draft = classification[capture.id] || { zone: String(capture.zone), half: capture.half }
           const selectedSettled = selected ? isAdminJiuyouGroupSettled(selected) : false
           const isFinalCapture = capture.half === 'final'
+          const settlementAccountId = selectedJiuyouSettlementAccountId(capture, settlementAccountSelections, settlementAccountOptions)
+          const settlementUnavailable = accountsLoading
+            || Boolean(activeJobId)
+            || busyKey === 'all-group-capture'
+            || settlementAccountOptions.length === 0
+            || !settlementAccountId
+            || busyKey === `settlement:${capture.id}`
           const canPublish = capture.status === 'confirmed' && !capture.publishedAt
           const selectedFactions = selected ? factionsFor(capture, selected) : []
           return (
@@ -1074,21 +1152,49 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                   <span className={`jiuyou-review-state is-${capture.status}`}>
                     {capture.publishedAt ? '已发布' : capture.status === 'confirmed' ? '已审核' : '待审核'}
                   </span>
-                  {capture.accountId ? (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      disabled={Boolean(activeJobId) || busyKey === `settlement:${capture.id}`}
-                      onClick={() => void settle(capture)}
+                  <label className="jiuyou-settlement-account">
+                    <span>结算账号</span>
+                    <select
+                      aria-label="结算账号"
+                      value={settlementAccountId}
+                      disabled={accountsLoading || Boolean(activeJobId) || busyKey === 'all-group-capture' || settlementAccountOptions.length === 0 || busyKey === `settlement:${capture.id}`}
+                      style={{ width: '10rem', maxWidth: '12rem', minWidth: 0 }}
+                      onChange={(event) => {
+                        const accountId = event.currentTarget.value
+                        setSettlementAccountSelections((current) => ({
+                          ...current,
+                          [capture.id]: accountId,
+                        }))
+                      }}
                     >
-                      <RefreshCw size={15} aria-hidden="true" />
-                      {busyKey === `settlement:${capture.id}`
-                        ? '结算启动中…'
-                        : isFinalCapture
-                          ? selectedSettled ? '重新读取结束排名' : '读取结束排名'
-                          : selectedSettled ? '重新获取结束分数' : '结算并获取结束分数'}
-                    </button>
-                  ) : <span className="muted">请在本机结算后导入采集包</span>}
+                      <option value="">
+                        {accountsLoading ? '正在加载账号…' : settlementAccountOptions.length ? '选择结算账号' : '暂无可用账号'}
+                      </option>
+                      {settlementAccountOptions.map((option) => (
+                        <option key={option.accountId} value={option.accountId}>
+                          {jiuyouSettlementAccountLabel(option)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={settlementUnavailable}
+                    onClick={() => void settle(capture, settlementAccountId)}
+                  >
+                    <RefreshCw size={15} aria-hidden="true" />
+                    {busyKey === `settlement:${capture.id}`
+                      ? '结算启动中…'
+                      : isFinalCapture
+                        ? selectedSettled ? '重新读取结束排名' : '读取结束排名'
+                        : selectedSettled ? '重新获取结束分数' : '结算并获取结束分数'}
+                  </button>
+                  {accountsLoading && <small className="muted">正在加载可用结算账号</small>}
+                  {!accountsLoading && settlementAccountOptions.length === 0 && <small className="muted">暂无可用结算账号</small>}
+                  {(busyKey === 'all-group-capture' || (activeJobId && job?.type === 'jiuyou-all-group-capture' && (job.status === 'queued' || job.status === 'running'))) && (
+                    <small className="muted">批采任务运行中，暂不可结算</small>
+                  )}
                   {canPublish && (
                     <button
                       type="button"
@@ -1195,7 +1301,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                     : selectedSettled
                       ? `已按第 ${capture.resultWeekIndex} 周结束累计积分结算`
                       : capture.hasSettledScores
-                        ? `已读取第 ${capture.resultWeekIndex} 周累计积分，等待结算校验`
+                        ? `已读取第 ${capture.resultWeekIndex} 周赛后积分；完整结算仍以分组校验为准`
                         : '游戏累计积分暂未返回'}
                 </span>
               </div>

@@ -28,7 +28,7 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('确认审核')
     expect(source).toContain('初始排名')
     expect(source).toContain('累计积分')
-    expect(source).toContain('等待结算校验')
+    expect(source).toContain('完整结算仍以分组校验为准')
     expect(source).toContain('selectedSettled')
     expect(source).toContain('结束排名')
     expect(source).toContain('本周加分')

@@ -31,6 +31,21 @@ export function isAdminJiuyouGroupSettled(group: JiuyouGroupCapture): boolean {
   return finalRanks.size === 12
 }
 
+/** True when at least one alliance has a usable post-event rank or score, even if the group is incomplete. */
+export function hasAdminJiuyouSettlementResult(group: JiuyouGroupCapture): boolean {
+  return group.alliances.some((alliance) => (
+    typeof alliance.finalRank === 'number'
+      && Number.isInteger(alliance.finalRank)
+      && alliance.finalRank >= 1
+      && alliance.finalRank <= 12
+  ) || (
+    typeof alliance.weeklyPoints === 'number'
+      && Number.isInteger(alliance.weeklyPoints)
+      && alliance.weeklyPoints >= 1
+      && alliance.weeklyPoints <= 12
+  ))
+}
+
 export function filterAdminJiuyouCaptures(
   captures: JiuyouCapture[],
   filters: JiuyouAdminCaptureFilters,

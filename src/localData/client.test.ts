@@ -1115,6 +1115,7 @@ describe('local data client', () => {
       factions: [{ label: '青龙阵营', unionIds: ['u-1'], neutral: false }],
     })
     await settleJiuyouCapture('capture-1')
+    await settleJiuyouCapture('capture-2', 'pool-account-2')
     await confirmJiuyouCapture('capture-1')
     await publishJiuyouCapture('capture-1')
     await revokeJiuyouPublication('capture-1')
@@ -1141,7 +1142,8 @@ describe('local data client', () => {
           factions: [{ label: '青龙阵营', unionIds: ['u-1'], neutral: false }],
         },
       },
-      { url: '/local-admin/jiuyou/captures/capture-1/settlement', method: 'POST', body: undefined },
+      { url: '/local-admin/jiuyou/captures/capture-1/settlement', method: 'POST', body: {} },
+      { url: '/local-admin/jiuyou/captures/capture-2/settlement', method: 'POST', body: { accountId: 'pool-account-2' } },
       { url: '/local-admin/jiuyou/captures/capture-1/confirm', method: 'POST', body: undefined },
       { url: '/local-admin/jiuyou/captures/capture-1/publish', method: 'POST', body: undefined },
       { url: '/local-admin/jiuyou/captures/capture-1/publish/revoke', method: 'POST', body: undefined },

@@ -992,6 +992,8 @@ export interface JiuyouGroupCapture {
 export interface JiuyouCapture {
   id: string
   accountId?: string
+  /** Server-verified account-pool candidates that can read this capture's result. */
+  settlementAccountIds?: string[]
   eventMonth: string
   weekIndex: number
   resultWeekIndex: number
@@ -1254,6 +1256,17 @@ export interface JiuyouCaptureJob {
   }>
   scoreUpdateCount?: number
   settledGroupCount?: number
+  /** Authoritative settlement coverage; absent on jobs from older servers. */
+  settlementState?: 'settled' | 'partial' | 'unsettled'
+  fullySettledGroupCount?: number
+  partialSettlementGroupCount?: number
+  pendingSettlementGroupCount?: number
+  /** Bounded safe identifiers only; UI maps codes to local copy instead of rendering them. */
+  settlementWarnings?: Array<{
+    code: JiuyouSettlementWarningCode
+    groupId: number
+    gameType: number
+  }>
   updated?: boolean
   requiresAdminAttention?: boolean
   accountTotal?: number
@@ -1281,6 +1294,15 @@ export interface JiuyouCaptureJob {
     originalWSFailureReason?: 'login_no_response' | 'session_expired'
   }>
 }
+
+export type JiuyouSettlementWarningCode =
+  | 'partial_final_rank'
+  | 'final_rank_missing'
+  | 'invalid_final_rank'
+  | 'missing_baseline'
+  | 'identity_conflict'
+  | 'incomplete_result_data'
+  | 'no_valid_score_delta'
 
 export interface FullUnionUpdateJob {
   id: string

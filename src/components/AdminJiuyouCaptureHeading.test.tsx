@@ -77,7 +77,7 @@ describe('AdminJiuyouCaptureHeading', () => {
 
     expect(renderHeading(noSettledGroups)).toContain('未结算')
     expect(renderHeading(allSettled)).toContain('已结算')
-    expect(renderHeading(partiallySettled)).toContain('部分结算（1/3）')
+    expect(renderHeading(partiallySettled)).toContain('部分结算（完整 1/3 组）')
   })
 
   it('does not infer settlement from publication or hasSettledScores and keeps an empty capture unsettled', () => {
@@ -91,7 +91,7 @@ describe('AdminJiuyouCaptureHeading', () => {
       groups: [],
     })
 
-    expect(renderHeading(publishedWithoutAValidSettledGroup)).toContain('未结算')
+    expect(renderHeading(publishedWithoutAValidSettledGroup)).toContain('部分结果（完整 0/1 组）')
     expect(renderHeading(emptyCaptureWithHistoricalScoreFlag)).toContain('未结算')
     expect(renderHeading(emptyCaptureWithHistoricalScoreFlag)).not.toContain('已结算</span>')
   })
@@ -109,7 +109,7 @@ describe('AdminJiuyouCaptureHeading', () => {
 
     expect(filtered).toHaveLength(1)
     expect(filtered[0].groups).toHaveLength(1)
-    expect(renderHeading(filtered[0].capture)).toContain('部分结算（1/2）')
+    expect(renderHeading(filtered[0].capture)).toContain('部分结算（完整 1/2 组）')
   })
 
   it('treats a valid final capture as settled without weekly points or the aggregate score flag', () => {
@@ -130,6 +130,28 @@ describe('AdminJiuyouCaptureHeading', () => {
     expect(markup).toContain('已结算')
   })
 
+  it('distinguishes a few result rows from both all-null groups and a complete unique 12-rank group', () => {
+    const allNull = captureFixture({ groups: [groupFixture({ groupId: 490001 })] })
+    const oneResult = groupFixture({ groupId: 490002 })
+    oneResult.alliances[0].weeklyPoints = 4
+    const partial = captureFixture({ groups: [oneResult] })
+    const complete = captureFixture({ groups: [groupFixture({ groupId: 490003, settled: true })] })
+
+    expect(renderHeading(allNull)).toContain('未结算')
+    expect(renderHeading(partial)).toContain('部分结果（完整 0/1 组）')
+    expect(renderHeading(complete)).toContain('已结算')
+  })
+
+  it('ignores out-of-range and non-positive weekly point rows when identifying partial results', () => {
+    const outOfRange = groupFixture({ groupId: 490004 })
+    outOfRange.alliances[0].weeklyPoints = 13
+    const zero = groupFixture({ groupId: 490005 })
+    zero.alliances[0].weeklyPoints = 0
+
+    expect(renderHeading(captureFixture({ groups: [outOfRange] }))).toContain('未结算')
+    expect(renderHeading(captureFixture({ groups: [zero] }))).toContain('未结算')
+  })
+
   it.each([
     ['upper', '上半区'],
     ['lower', '下半区'],
@@ -143,11 +165,11 @@ describe('AdminJiuyouCaptureHeading', () => {
     const markup = renderHeading(capture)
     const captureHeading = `<strong>第 8 战区 · ${halfLabel}</strong>`
     const headingIndex = markup.indexOf(captureHeading)
-    const statusIndex = markup.indexOf('部分结算（1/2）')
+    const statusIndex = markup.indexOf('部分结算（完整 1/2 组）')
 
     expect(headingIndex).toBeGreaterThanOrEqual(0)
     expect(statusIndex).toBeGreaterThan(headingIndex)
-    expect(markup).toContain('aria-label="结算状态：部分结算（1/2）"')
+    expect(markup).toContain('aria-label="结算状态：部分结算（完整 1/2 组）"')
   })
 
   it('keeps the card wired to the full capture and leaves the date line structure unchanged', () => {

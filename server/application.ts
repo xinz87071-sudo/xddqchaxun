@@ -125,6 +125,7 @@ import {
   type JiuyouMatchExportRequest,
   type JiuyouMatchExportScope,
 } from './jiuyouMatchExport.ts'
+import { sanitizeJiuyouRegularCaptureJob, selectJiuyouSettlementAccount } from './jiuyouSettlement.ts'
 import {
   isLocalJiuyouMumuCaptureRequest,
   resolveMumuLoginMaterialPath,
@@ -2710,8 +2711,7 @@ async function loadJiuyouLocalExportUsage(): Promise<Array<Record<string, unknow
 
 function sanitizeJiuyouCaptureJob(job: Record<string, unknown>) {
   if (job.type === 'jiuyou-all-group-capture') return sanitizeJiuyouAllGroupsJob(job)
-  const { accountId: _accountId, ...safe } = job
-  return safe
+  return sanitizeJiuyouRegularCaptureJob(job)
 }
 
 function usedJiuyouAccountIds(options: Array<{ accountId: string; captureCount: number; lastCaptureAt: string | null }>) {
@@ -5604,23 +5604,68 @@ function localDataMiddleware(): HttpMiddleware {
           const jiuyouSettlementMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/settlement$/)
           if (jiuyouSettlementMatch && req.method === 'POST') {
             const captureId = decodeURIComponent(jiuyouSettlementMatch[1])
+            let input: unknown = {}
+            const hasRequestBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding'])
+            if (hasRequestBody) {
+              try {
+                input = await readRequestJson(req)
+              } catch {
+                auditRequest(req, 'admin_jiuyou_settlement_started', false, { captureId, reason: 'invalid_request' }, authUser)
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'invalid_jiuyou_settlement_request',
+                  message: '九幽结算请求无效，只能选择已配置的结算账号',
+                })
+              }
+            }
             const store = await loadJiuyouCaptureStore()
             const capture = store.captures.find((item) => item.id === captureId)
-            const accountId = cleanText(capture?.accountId)
             if (!capture) {
               return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到要结算的九幽分组记录' })
             }
-            if (!accountId) {
-              return sendJson(res, 409, {
+
+            let selection: ReturnType<typeof selectJiuyouSettlementAccount>
+            try {
+              const [privateRows, runtimeAccounts, regions, localExportUsage] = await Promise.all([
+                readPrivateAccountRows().catch(() => [] as Record<string, string>[]),
+                loadStoredAccounts(),
+                loadRoutingRegions(),
+                loadJiuyouLocalExportUsage(),
+              ])
+              const usage = [...localExportUsage, ...store.captures]
+              selection = selectJiuyouSettlementAccount({
+                body: input,
+                captureAccountId: capture.accountId,
+                settlementAccountIds: capture.settlementAccountIds,
+                poolAccountOptions: buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions, usage),
+                legacyAccountOptions: buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions, usage),
+              })
+            } catch {
+              auditRequest(req, 'admin_jiuyou_settlement_started', false, { captureId, reason: 'account_catalog_unavailable' }, authUser)
+              return sendJson(res, 503, {
                 ok: false,
-                error: 'jiuyou_settlement_account_unavailable',
-                message: '该分组缺少可用的采集账号，无法获取结束分数',
+                error: 'jiuyou_account_catalog_unavailable',
+                message: '九幽结算账号列表暂不可用，请稍后重试',
               })
             }
+            if (!selection.ok) {
+              auditRequest(req, 'admin_jiuyou_settlement_started', false, { captureId, reason: selection.error }, authUser)
+              return sendJson(res, selection.status, {
+                ok: false,
+                error: selection.error,
+                message: selection.message,
+              })
+            }
+
             let reserved = false
             try {
               reserveJiuyouStart()
               reserved = true
+              let accountId = selection.accountId
+              if (selection.source === 'legacy') {
+                const saved = await saveJiuyouCredentialByAccountId(accountId)
+                if (saved.accountId !== accountId) throw new Error('九幽结算账号配置发生变化，请重试')
+              }
               await backupJiuyouCaptureStoreForSettlement()
               const jobId = await startJiuyouSettlementJob(captureId, accountId)
               auditRequest(req, 'admin_jiuyou_settlement_started', true, { captureId, jobId })
@@ -5628,7 +5673,7 @@ function localDataMiddleware(): HttpMiddleware {
             } catch (error) {
               const rawMessage = error instanceof Error ? error.message : '九幽赛后结算启动失败'
               const busy = rawMessage.includes('正在执行') || rawMessage.includes('稍后重试')
-              const sensitive = /runtime|secrets|password|token|workbook|xlsx|csv|login_material/i.test(rawMessage)
+              const sensitive = /runtime|secrets|password|token|session|json|workbook|xlsx|csv|login_material|credential/i.test(rawMessage)
               const message = busy || !sensitive ? rawMessage : '九幽结算账号暂不可用，请稍后重试'
               auditRequest(req, 'admin_jiuyou_settlement_started', false, { captureId, reason: busy ? 'busy' : 'unavailable' })
               return sendJson(res, busy ? 409 : 400, {

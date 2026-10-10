@@ -832,13 +832,30 @@ describe('local Jiuyou import packages', () => {
   })
 
   it('rejects account or session-shaped fields instead of accepting a raw collector state file', () => {
-    const packageWithAccount = localImportFixture() as { capture: Record<string, unknown> }
-    packageWithAccount.capture.accountId = 'must-not-upload'
-    expect(() => importJiuyouLocalPackage(
-      { version: 1, captures: [] },
-      packageWithAccount,
-      { id: 'local-import-1' },
-    )).toThrow('包含不允许的字段')
+    for (const field of ['accountId', 'settlementAccountIds']) {
+      const packageWithAccount = localImportFixture() as { capture: Record<string, unknown> }
+      packageWithAccount.capture[field] = field === 'accountId' ? 'must-not-upload' : ['must-not-upload']
+      expect(() => importJiuyouLocalPackage(
+        { version: 1, captures: [] },
+        packageWithAccount,
+        { id: `local-import-${field}` },
+      )).toThrow('包含不允许的字段')
+    }
+  })
+
+  it('normalizes private settlement source metadata without changing the original account id', () => {
+    const normalized = normalizeJiuyouCaptureStore({
+      version: 1,
+      captures: [{
+        ...captureFixture(),
+        accountId: 'legacy-account',
+        settlementAccountIds: ['  pool-new  ', 'pool-new', '', 'pool-old', 'x'.repeat(129), 4],
+      }],
+    }).captures[0]
+    expect(normalized).toMatchObject({
+      accountId: 'legacy-account',
+      settlementAccountIds: ['pool-new', 'pool-old'],
+    })
   })
 })
 
@@ -1382,6 +1399,7 @@ describe('jiuyou public projection', () => {
     const capture = captureFixture()
     capture.status = 'confirmed'
     capture.publishedAt = '2026-08-05T03:00:00Z'
+    capture.settlementAccountIds = ['private-source-id']
     capture.groups = [{
       gameType: 2,
       groupId: 100001,
@@ -1397,6 +1415,7 @@ describe('jiuyou public projection', () => {
       half: 'upper',
       groups: [{ key: '神威A', label: '神威A', tier: 'divine', alliances: [] }],
     })
+    expect(buildJiuyouPublicCapture([capture])).not.toHaveProperty('settlementAccountIds')
     capture.publishedAt = null
     expect(buildJiuyouPublicCapture([capture])).toBeNull()
   })

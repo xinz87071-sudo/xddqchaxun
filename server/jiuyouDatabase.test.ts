@@ -18,7 +18,7 @@ function databasePath() {
   return file
 }
 
-function capture(id: string) {
+function capture(id: string, settlementAccountIds?: string[]) {
   return normalizeJiuyouCaptureStore({
     version: 1,
     captures: [{
@@ -37,6 +37,8 @@ function capture(id: string) {
       primaryGameType: 1,
       primaryGroupId: 1,
       hasSettledScores: false,
+      accountId: 'legacy-account-id',
+      settlementAccountIds,
       groups: [],
     }],
   }).captures[0]
@@ -59,5 +61,20 @@ describe('Jiuyou SQLite store', () => {
     loadJiuyouDatabaseStore(file, { version: 1, captures: [capture('legacy')] })
     saveJiuyouDatabaseStoreAtPath(file, { version: 1, captures: [capture('database')] })
     expect(loadJiuyouDatabaseStore(file, { version: 1, captures: [capture('stale')] }).captures.map((item) => item.id)).toEqual(['database'])
+  })
+
+  it('preserves normalized settlement source ids through JSON normalization and SQLite persistence', () => {
+    const file = databasePath()
+    const sourced = capture('sourced', ['  pool-a  ', 'pool-a', '', 'pool-b'])
+    expect(sourced).toMatchObject({
+      accountId: 'legacy-account-id',
+      settlementAccountIds: ['pool-a', 'pool-b'],
+    })
+
+    saveJiuyouDatabaseStoreAtPath(file, { version: 1, captures: [sourced] })
+    expect(loadJiuyouDatabaseStore(file, { version: 1, captures: [] }).captures[0]).toMatchObject({
+      accountId: 'legacy-account-id',
+      settlementAccountIds: ['pool-a', 'pool-b'],
+    })
   })
 })

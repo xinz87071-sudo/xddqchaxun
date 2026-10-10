@@ -814,10 +814,10 @@ export async function downloadJiuyouLocalExport(jobId: string) {
   }
 }
 
-export async function settleJiuyouCapture(captureId: string) {
+export async function settleJiuyouCapture(captureId: string, accountId?: string) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/settlement`,
-    { method: 'POST' },
+    { method: 'POST', body: JSON.stringify(accountId ? { accountId } : {}) },
   )
 }
 
