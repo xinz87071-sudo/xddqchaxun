@@ -962,6 +962,11 @@ export interface ManualRatingBackfillJob {
 export type JiuyouHalf = 'upper' | 'lower' | 'final'
 export type JiuyouTier = 'elite' | 'divine'
 
+export interface JiuyouCapturedScope {
+  zone: number
+  half: JiuyouHalf
+}
+
 export interface JiuyouAllianceRow {
   seedRank: number
   unionId: string
@@ -1026,6 +1031,10 @@ export interface JiuyouAccountOption {
   label: string
   crossServerName: string
   regionId: number | null
+  /** Maintained mountain/server order position; absent metadata remains unknown. */
+  minSid?: number | null
+  /** First game server ID in the configured range, without truncating seven-digit IDs. */
+  serverStart?: number | null
   maskedAccount: string
   mountainName?: string | null
   ready: boolean
@@ -1275,7 +1284,9 @@ export interface JiuyouCaptureJob {
   accountFailed?: number
   accountSkipped?: number
   concurrency?: number
+  intervalSeconds?: number
   activeAccountCount?: number
+  capturedScopes?: JiuyouCapturedScope[]
   /** Number of unique groups newly added to the store by this batch. */
   addedGroupCount?: number
   /** Number of repeated groups deduplicated across accounts. */
@@ -1286,6 +1297,7 @@ export interface JiuyouCaptureJob {
     label: string
     status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed' | 'skipped'
     groupCount?: number
+    capturedScopes?: JiuyouCapturedScope[]
     message?: string
     failureCode?: string
     /** Safe recovery telemetry; absent on older jobs and never includes session material. */

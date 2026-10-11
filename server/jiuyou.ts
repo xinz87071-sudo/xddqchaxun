@@ -256,6 +256,10 @@ export interface JiuyouPublicFilter {
 export interface JiuyouAccountOption {
   accountId: string
   regionId: number | null
+  /** Maintained mountain/server sequence position, never a region identifier. */
+  minSid?: number | null
+  /** First game server ID in the resolved account range; preserves six/seven digits. */
+  serverStart?: number | null
   crossServerName: string
   maskedAccount: string
   label: string
@@ -304,6 +308,7 @@ export interface JiuyouRuntimeAccountRow {
   server_range?: unknown
   serverStart?: unknown
   serverEnd?: unknown
+  min_sid?: unknown
   tokenStatus?: unknown
   lastVerifiedAt?: unknown
   lastError?: unknown
@@ -316,6 +321,8 @@ export interface JiuyouAccountRegion {
   displayName?: string
   bid?: number | string
   eid?: number | string
+  min_sid?: number | string
+  minSid?: number | string
 }
 
 export function classifyJiuyouGameType(gameType: number): JiuyouClassification | null {
@@ -1836,6 +1843,14 @@ export function buildJiuyouAccountOptions(
     const parsedRange = parseServerRange(serverRange)
     const regionStart = finiteInteger(region?.bid)
     const regionEnd = finiteInteger(region?.eid)
+    const rawMinSid = region
+      ? finiteInteger(rowValue(region as unknown as Record<string, unknown>, 'min_sid', 'minSid'))
+      : null
+    const minSid = rawMinSid != null && rawMinSid >= 1 ? rawMinSid : null
+    const explicitServerStart = finiteInteger(rowValue(runtimeRow, 'serverStart', 'server_start'))
+    const serverStart = [explicitServerStart, parsedRange?.start, regionStart].find((value) => (
+      value != null && value >= 100_000 && value <= 9_999_999
+    )) ?? null
     const hasRange = Boolean(parsedRange && parsedRange.start > 0 && parsedRange.end >= parsedRange.start)
       || (regionStart != null && regionEnd != null && regionEnd >= regionStart)
     const status = !accountId
@@ -1854,6 +1869,8 @@ export function buildJiuyouAccountOptions(
     return {
       accountId,
       regionId: regionId > 0 ? regionId : null,
+      minSid,
+      serverStart,
       crossServerName,
       maskedAccount: maskJiuyouAccount(account),
       label: crossServerName,

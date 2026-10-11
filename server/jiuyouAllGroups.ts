@@ -16,6 +16,11 @@ export interface JiuyouAllGroupsPlanItem {
   message?: string
 }
 
+export interface JiuyouCapturedScope {
+  zone: number
+  half: 'upper' | 'lower' | 'final'
+}
+
 const skipMessages: Record<string, string> = {
   missing_account: '未配置游戏账号，已跳过',
   missing_password: '未配置游戏密码，已跳过',
@@ -157,6 +162,12 @@ export function buildJiuyouPoolAccountOptions(
     ))
     const regionIsValid = regionId != null && regionId > 0 && Boolean(region)
     const hasRange = Boolean(accountServerRange(runtime, credential))
+    const regionRecord = record(region)
+    const rawMinSid = integer(rowValue(regionRecord, 'min_sid', 'minSid'))
+    const minSid = rawMinSid != null && rawMinSid >= 1 ? rawMinSid : null
+    const serverStart = accountServerRange(runtime, credential)?.start
+      ?? gameServerRange(regionRecord.bid, regionRecord.eid)?.start
+      ?? null
     let status = 'ready'
     if ((runtimeCountById.get(id) || 0) > 1 || matchingCredentials.length > 1) status = 'duplicate_config'
     else if (runtimeDisabled || credentialDisabled) status = 'disabled'
@@ -174,6 +185,8 @@ export function buildJiuyouPoolAccountOptions(
     return {
       accountId: id,
       regionId: regionId != null && regionId > 0 ? regionId : null,
+      minSid,
+      serverStart,
       crossServerName,
       maskedAccount,
       label: crossServerName,
@@ -218,13 +231,37 @@ export function buildJiuyouAllGroupsPlan(
 const publicJobFields = [
   'id', 'type', 'status', 'createdAt', 'finishedAt', 'message', 'progress',
   'accountTotal', 'accountCompleted', 'accountSuccess', 'accountFailed', 'accountSkipped',
-  'concurrency', 'activeAccountCount',
+  'activeAccountCount',
   'groupCount', 'addedGroupCount', 'duplicateGroupCount', 'partial', 'requiresAdminAttention',
   'failureCode', 'failureStage', 'failureType',
 ] as const
 const publicItemFields = ['index', 'label', 'status', 'groupCount', 'message', 'failureCode'] as const
 const publicItemBooleanFields = ['sessionRefreshAttempted', 'sessionRefreshRecovered'] as const
 const publicOriginalWsFailureReasons = new Set(['login_no_response', 'session_expired'])
+const MAX_JIUYOU_ZONE = 99
+const MAX_CAPTURED_SCOPES = MAX_JIUYOU_ZONE * 3
+const MAX_CAPTURED_SCOPE_INPUT = MAX_CAPTURED_SCOPES * 2
+const JIUYOU_HALF_ORDER: Record<JiuyouCapturedScope['half'], number> = { upper: 0, lower: 1, final: 2 }
+
+/** Project only bounded, legal zone/half pairs; collector extras are never serialized. */
+export function sanitizeJiuyouCapturedScopes(value: unknown): JiuyouCapturedScope[] {
+  if (!Array.isArray(value)) return []
+  const scopes = new Map<string, JiuyouCapturedScope>()
+  for (const raw of value.slice(0, MAX_CAPTURED_SCOPE_INPUT)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const row = raw as Record<string, unknown>
+    const zone = row.zone
+    const half = row.half
+    if (typeof zone !== 'number' || !Number.isSafeInteger(zone) || zone < 1 || zone > MAX_JIUYOU_ZONE) continue
+    if (half !== 'upper' && half !== 'lower' && half !== 'final') continue
+    const key = `${zone}:${half}`
+    if (!scopes.has(key)) scopes.set(key, { zone, half })
+    if (scopes.size >= MAX_CAPTURED_SCOPES) break
+  }
+  return [...scopes.values()].sort((left, right) => (
+    left.zone - right.zone || JIUYOU_HALF_ORDER[left.half] - JIUYOU_HALF_ORDER[right.half]
+  ))
+}
 
 /** Never serialize a plan, account IDs, credentials or arbitrary collector fields. */
 export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record<string, unknown> {
@@ -233,7 +270,11 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
     const value = job[key]
     if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) result[key] = value
   }
-  result.accounts = Array.isArray(job.accounts) ? job.accounts.flatMap((item) => {
+  if (typeof job.concurrency === 'number' && Number.isInteger(job.concurrency)
+    && job.concurrency >= 1 && job.concurrency <= 16) result.concurrency = job.concurrency
+  if (typeof job.intervalSeconds === 'number' && Number.isFinite(job.intervalSeconds)
+    && job.intervalSeconds >= 0 && job.intervalSeconds <= 300) result.intervalSeconds = job.intervalSeconds
+  const accounts = Array.isArray(job.accounts) ? job.accounts.flatMap((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return []
     const row: Record<string, unknown> = {}
     for (const key of publicItemFields) {
@@ -248,8 +289,24 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
     if (typeof originalWSFailureReason === 'string' && publicOriginalWsFailureReasons.has(originalWSFailureReason)) {
       row.originalWSFailureReason = originalWSFailureReason
     }
+    if (row.status === 'success' || row.status === 'duplicate') {
+      const capturedScopes = sanitizeJiuyouCapturedScopes((item as Record<string, unknown>).capturedScopes)
+      if (capturedScopes.length) row.capturedScopes = capturedScopes
+    }
     return [row]
   }) : []
+  result.accounts = accounts
+  // Every row has already been bounded and sanitized. Deduplicate before the
+  // final projection so a large repeated prefix cannot hide a later account's
+  // distinct scope behind the raw-input scan limit.
+  const uniqueScopes = new Map<string, JiuyouCapturedScope>()
+  for (const row of accounts) {
+    if (row.status !== 'success' && row.status !== 'duplicate') continue
+    const scopes = Array.isArray(row.capturedScopes) ? row.capturedScopes as JiuyouCapturedScope[] : []
+    for (const scope of scopes) uniqueScopes.set(`${scope.zone}:${scope.half}`, scope)
+  }
+  const capturedScopes = sanitizeJiuyouCapturedScopes([...uniqueScopes.values()])
+  if (capturedScopes.length) result.capturedScopes = capturedScopes
   return result
 }
 

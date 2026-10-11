@@ -1882,6 +1882,24 @@ describe('jiuyou account selector projection', () => {
     expect(serialized).not.toContain('player-a')
   })
 
+  it('exposes actual mountain ordering and full-width server IDs for the single-account catalog', () => {
+    const rows = buildJiuyouAccountOptions([
+      { accountId: 'acct-a', regionId: 9003, serverRange: '7123456-7123499', account: 'fixture-a', password: 'fixture-pw-a' },
+      { accountId: 'acct-b', regionId: 9004, serverRange: '8123456-8123499', account: 'fixture-b', password: 'fixture-pw-b' },
+    ], [
+      { id: 'acct-a', regionId: 9003, serverStart: 7_123_456, serverEnd: 7_123_499 },
+      { id: 'acct-b', regionId: 9004, serverStart: 8_123_456, serverEnd: 8_123_499 },
+    ], [
+      { id: 9003, min_sid: 1, bid: 7_123_456, eid: 7_123_499 },
+      { id: 9004, bid: 8_123_456, eid: 8_123_499 },
+    ])
+
+    expect(rows.find((row) => row.accountId === 'acct-a')).toMatchObject({ minSid: 1, serverStart: 7_123_456 })
+    expect(rows.find((row) => row.accountId === 'acct-b')).toMatchObject({ minSid: null, serverStart: 8_123_456 })
+    expect(rows.find((row) => row.accountId === 'acct-b')?.minSid).not.toBe(9004)
+    expect(JSON.stringify(rows)).not.toContain('fixture-pw')
+  })
+
   it('marks accounts already used for Jiuyou capture without exposing credentials', () => {
     const rows = buildJiuyouAccountOptions([
       {

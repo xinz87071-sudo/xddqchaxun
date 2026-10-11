@@ -728,12 +728,21 @@ export async function startJiuyouCapture(input:
   )
 }
 
-export async function startJiuyouAllGroupCapture(input?: { existingLoginJsonOnly?: boolean }) {
+export async function startJiuyouAllGroupCapture(input?: {
+  existingLoginJsonOnly?: boolean
+  concurrency?: number
+  intervalSeconds?: number
+}) {
+  const body = {
+    ...(input?.existingLoginJsonOnly !== undefined ? { existingLoginJsonOnly: input.existingLoginJsonOnly } : {}),
+    ...(input?.concurrency !== undefined ? { concurrency: input.concurrency } : {}),
+    ...(input?.intervalSeconds !== undefined ? { intervalSeconds: input.intervalSeconds } : {}),
+  }
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     '/local-admin/jiuyou/all-group-captures',
     {
       method: 'POST',
-      body: JSON.stringify(input?.existingLoginJsonOnly === true ? { existingLoginJsonOnly: true } : {}),
+      body: JSON.stringify(body),
     },
   )
 }

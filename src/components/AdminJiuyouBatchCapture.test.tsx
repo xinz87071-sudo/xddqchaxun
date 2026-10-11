@@ -47,6 +47,22 @@ function findCheckbox(node: ReactNode): ReactElement<{
   return findCheckbox(node.props.children)
 }
 
+function findInput(node: ReactNode, label: string): ReactElement<{
+  value?: string
+  onChange?: (event: { currentTarget: { value: string } }) => void
+}> | null {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const match = findInput(item, label)
+      if (match) return match
+    }
+    return null
+  }
+  if (!isValidElement<{ children?: ReactNode; 'aria-label'?: string; onChange?: (event: { currentTarget: { value: string } }) => void; type?: string; value?: string }>(node)) return null
+  if (node.type === 'input' && node.props['aria-label'] === label) return node as ReactElement<{ value?: string; onChange?: (event: { currentTarget: { value: string } }) => void }>
+  return findInput(node.props.children, label)
+}
+
 const accountOptions: JiuyouAccountOption[] = [
   { accountId: 'pool-1', label: '跨服甲', crossServerName: '跨服甲', regionId: 1, maskedAccount: 'a***', ready: true, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
   { accountId: 'pool-2', label: '跨服乙', crossServerName: '跨服乙', regionId: 2, maskedAccount: 'b***', ready: false, lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null },
@@ -60,11 +76,13 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       createdAt: '2026-10-09T00:00:00Z', finishedAt: '2026-10-09T00:01:00Z',
       message: '分组采集完成', progress: 100, partial: true,
       powerCollectedCount: 8, powerMissingCount: 2, warningCount: 1, groupCount: 12, addedGroupCount: 12,
+      capturedScopes: [{ zone: 3, half: 'final' }],
     }} />)
     expect(partialSuccess).toContain('已读取妖盟战力 8 项')
     expect(partialSuccess).toContain('部分数据未获取')
     expect(partialSuccess).toContain('妖盟战力缺失 2 项')
     expect(partialSuccess).toContain('需核验 1 项')
+    expect(partialSuccess).toContain('实际采集范围：第3战区·九幽决赛')
 
     const duplicate = renderToStaticMarkup(<AdminJiuyouCaptureJobSummary job={{
       id: 'ordinary-duplicate', type: 'jiuyou-group-capture', status: 'duplicate',
@@ -122,7 +140,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountsLoading: false,
       busy: false,
       existingLoginJsonOnly: false,
+      concurrencyValue: '16',
+      intervalSecondsValue: '0',
       onExistingLoginJsonOnlyChange: vi.fn(),
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
       onStart,
       confirmStart,
     })
@@ -131,16 +153,17 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(response.batchRows).toHaveLength(75)
     expect(markup).toContain('跨服账号池 75 个 · 可用 50 个')
     expect(markup).not.toContain('673')
-    expect(markup).toContain('最多并发 16 个，自动去重')
-    expect(markup).toContain('优先使用已有登录 JSON')
+    expect(markup).toContain('并发数')
+    expect(markup).toContain('max="16"')
+    expect(markup).toContain('只使用已有登录 JSON 的账号')
     expect(findCheckbox(control)?.props.checked).toBe(false)
     const button = findButton(control.props.children, '全部账号获取分组')
     expect(button?.props.disabled).toBe(false)
     await button?.props.onClick?.()
-    expect(onStart).toHaveBeenCalledWith(false)
+    expect(onStart).toHaveBeenCalledWith({ existingLoginJsonOnly: false, concurrency: 16, intervalSeconds: 0 })
     expect(confirmStart).toHaveBeenCalledTimes(1)
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('跨服采集账号池已配置账号'))
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('最多并发 16 个账号'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('跨服采集账号池采集九幽分组'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('并发 16，账号启动间隔 0 秒'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('不采战力、不发布'))
     expect(onStart).toHaveBeenCalledTimes(1)
@@ -151,7 +174,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountsLoading: false,
       busy: true,
       existingLoginJsonOnly: false,
+      concurrencyValue: '16',
+      intervalSecondsValue: '0',
       onExistingLoginJsonOnlyChange: vi.fn(),
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
       onStart,
     })
     const busyButton = findButton(busyControl.props.children, '全部账号获取分组')
@@ -171,12 +198,16 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountsLoading: false,
       busy: false,
       existingLoginJsonOnly: true,
+      concurrencyValue: '16',
+      intervalSecondsValue: '0',
       onExistingLoginJsonOnlyChange: vi.fn(),
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
       onStart,
     })
     const oldServerMarkup = renderToStaticMarkup(oldServerControl)
     expect(oldServerOptions).toHaveLength(0)
-    expect(oldServerMarkup).toContain('跨服账号池 0 个 · JSON 可用 0 个')
+    expect(oldServerMarkup).toContain('已有登录 JSON 0 个 · 可用 0 个')
     expect(findButton(oldServerControl.props.children, '全部账号获取分组')?.props.disabled).toBe(true)
     expect(oldServerMarkup).not.toContain('历史目录账号')
     expect(oldServerMarkup).not.toContain('跨服账号池 75 个')
@@ -187,7 +218,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountsLoading: false,
       busy: false,
       existingLoginJsonOnly: false,
+      concurrencyValue: '16',
+      intervalSecondsValue: '0',
       onExistingLoginJsonOnlyChange: vi.fn(),
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
       onStart,
       confirmStart: vi.fn(() => false),
     })
@@ -210,7 +245,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountsLoading: false,
       busy: false,
       existingLoginJsonOnly: true,
+      concurrencyValue: '16',
+      intervalSecondsValue: '0',
       onExistingLoginJsonOnlyChange,
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
       onStart,
       confirmStart,
     })
@@ -220,16 +259,16 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(onExistingLoginJsonOnlyChange).toHaveBeenCalledWith(false)
 
     const markup = renderToStaticMarkup(control)
-    expect(markup).toContain('跨服账号池 3 个 · JSON 可用 2 个')
+    expect(markup).toContain('已有登录 JSON 3 个 · 可用 2 个')
     const button = findButton(control.props.children, '全部账号获取分组')
     expect(button?.props.disabled).toBe(false)
     await button?.props.onClick?.()
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('优先使用已有登录 JSON'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只使用已有登录 JSON 账号'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('会话失效时仅重新登录一次'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('验证码立即停止'))
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不刷新登录、不回退密码')
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组，不采战力、不发布'))
-    expect(onStart).toHaveBeenCalledWith(true)
+    expect(onStart).toHaveBeenCalledWith({ existingLoginJsonOnly: true, concurrency: 16, intervalSeconds: 0 })
 
     const loadingControl = AdminJiuyouAllGroupCaptureControl({
       accountOptions,
@@ -237,7 +276,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountsLoading: true,
       busy: false,
       existingLoginJsonOnly: true,
+      concurrencyValue: '16',
+      intervalSecondsValue: '0',
       onExistingLoginJsonOnlyChange,
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
       onStart,
     })
     expect(findCheckbox(loadingControl)?.props.disabled).toBe(true)
@@ -259,10 +302,11 @@ describe('Admin Jiuyou all-account batch behavior', () => {
       accountFailed: 1,
       accountSkipped: 1,
       groupCount: 42,
+      capturedScopes: [{ zone: 2, half: 'lower' }, { zone: 1, half: 'upper' }],
       addedGroupCount: 30,
       duplicateGroupCount: 12,
       accounts: [
-        { index: 1, label: '昆仑跨服', status: 'success', groupCount: 30, sessionRefreshAttempted: true, sessionRefreshRecovered: true, originalWSFailureReason: 'login_no_response' },
+        { index: 1, label: '昆仑跨服', status: 'success', groupCount: 30, capturedScopes: [{ zone: 2, half: 'lower' }], sessionRefreshAttempted: true, sessionRefreshRecovered: true, originalWSFailureReason: 'login_no_response' },
         { index: 2, label: '瑶池跨服', status: 'failed', message: '登录失败', sessionRefreshAttempted: true, sessionRefreshRecovered: false, originalWSFailureReason: 'session_expired' },
         { index: 3, label: '昆仑跨服', status: 'skipped' },
       ],
@@ -274,8 +318,10 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(markup).toContain('唯一分组 42')
     expect(markup).toContain('新增入库 30')
     expect(markup).toContain('跨账号重复 12')
+    expect(markup).toContain('实际采集范围：第1战区·上半区、第2战区·下半区')
     expect(markup).toContain('本批次未全部成功')
     expect(markup).toContain('昆仑跨服（1）')
+    expect(markup).toContain('实际采集范围：第2战区·下半区')
     expect(markup).toContain('昆仑跨服（3）')
     expect(markup).toContain('已有会话无响应')
     expect(markup).toContain('已有会话已失效')
@@ -296,6 +342,53 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(markup).toContain('旧服务账号（1）')
     expect(markup).not.toContain('重新登录')
     expect(markup).not.toContain('已有会话')
+    expect(markup).not.toContain('实际采集范围')
+  })
+
+  it('validates blank settings only on submit and sends configured concurrency and launch spacing', async () => {
+    const onStart = vi.fn()
+    const confirmStart = vi.fn((_message: string) => true)
+    const onSettingsError = vi.fn()
+    const invalid = AdminJiuyouAllGroupCaptureControl({
+      accountOptions: [accountOptions[0]],
+      existingJsonAccountOptions: [],
+      accountsLoading: false,
+      busy: false,
+      existingLoginJsonOnly: false,
+      concurrencyValue: '',
+      intervalSecondsValue: '',
+      onExistingLoginJsonOnlyChange: vi.fn(),
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
+      onSettingsError,
+      onStart,
+      confirmStart,
+    })
+    expect(findInput(invalid, '并发数')?.props.value).toBe('')
+    expect(findInput(invalid, '账号启动间隔（秒）')?.props.value).toBe('')
+    await findButton(invalid, '全部账号获取分组')?.props.onClick?.()
+    expect(onSettingsError).toHaveBeenCalledWith('并发数须为 1–16 的整数')
+    expect(confirmStart).not.toHaveBeenCalled()
+    expect(onStart).not.toHaveBeenCalled()
+
+    const valid = AdminJiuyouAllGroupCaptureControl({
+      accountOptions: [accountOptions[0]],
+      existingJsonAccountOptions: [],
+      accountsLoading: false,
+      busy: false,
+      existingLoginJsonOnly: false,
+      concurrencyValue: '3',
+      intervalSecondsValue: '1.25',
+      onExistingLoginJsonOnlyChange: vi.fn(),
+      onConcurrencyChange: vi.fn(),
+      onIntervalSecondsChange: vi.fn(),
+      onSettingsError,
+      onStart,
+      confirmStart,
+    })
+    await findButton(valid, '全部账号获取分组')?.props.onClick?.()
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('并发 3，账号启动间隔 1.25 秒'))
+    expect(onStart).toHaveBeenCalledWith({ existingLoginJsonOnly: false, concurrency: 3, intervalSeconds: 1.25 })
   })
 
   it('does not call a completed batch with zero successes partially completed', () => {

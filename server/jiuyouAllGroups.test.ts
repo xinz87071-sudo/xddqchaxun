@@ -170,6 +170,24 @@ describe('configured-pool Jiuyou account options', () => {
     expect(options[0]).toMatchObject({ captureCount: 1, lastCaptureAt: '2026-10-08T12:00:00Z' })
     expect(plan.accounts.map((row) => row.accountId)).toEqual(['pool-a'])
   })
+
+  it('returns genuine mountain/server ordering metadata without treating region IDs as mountain SIDs', () => {
+    const options = buildJiuyouPoolAccountOptions([
+      credential('pool-seven-digit'),
+      credential('pool-unknown', { server_range: '' }),
+    ], [
+      runtime('pool-seven-digit', { regionId: 7001, serverStart: 7_234_567, serverEnd: 7_234_599 }),
+      runtime('pool-unknown', { regionId: 9003, serverStart: null, serverEnd: null, serverRange: '' }),
+    ], [
+      { id: 7001, name: '后序山跨服', min_sid: 12, bid: 7_234_567, eid: 7_234_599 },
+      { id: 9003, name: '无山头数据' },
+    ])
+    const byId = new Map(options.map((row) => [row.accountId, row]))
+
+    expect(byId.get('pool-seven-digit')).toMatchObject({ minSid: 12, serverStart: 7_234_567 })
+    expect(byId.get('pool-unknown')).toMatchObject({ minSid: null, serverStart: null })
+    expect(byId.get('pool-unknown')?.minSid).not.toBe(9003)
+  })
 })
 
 describe('batch job public projection and interrupted process', () => {
@@ -189,6 +207,76 @@ describe('batch job public projection and interrupted process', () => {
     ])
     expect(safe).toMatchObject({ concurrency: 16, activeAccountCount: 2 })
     expect(JSON.stringify(safe)).not.toMatch(/private-id|fixture-password|fixture-token|private-path|fixture-session-json/)
+  })
+
+  it('aggregates scopes only from successful account rows, even when the batch is failed and partial', () => {
+    const safe = sanitizeJiuyouAllGroupsJob({
+      id: 'fixture-id', type: 'jiuyou-all-group-capture', status: 'failed', partial: true,
+      concurrency: 3, intervalSeconds: 1.5,
+      capturedScopes: [
+        { zone: 88, half: 'lower', secret: 'top-level-forgery' },
+        { zone: 2, half: 'lower', secret: 'fixture-token' },
+      ],
+      accounts: [
+        {
+          index: 1, label: '安全跨服名', status: 'success',
+          capturedScopes: [
+            { zone: 4, half: 'upper' },
+            { zone: 4, half: 'upper', loginMaterialPath: 'private/path' },
+            { zone: -1, half: 'lower' },
+            { zone: 99, half: 'final' },
+          ],
+        },
+        { index: 2, label: '重复跨服', status: 'duplicate', capturedScopes: [{ zone: 2, half: 'lower' }] },
+        { index: 3, label: '失败跨服', status: 'failed', capturedScopes: [{ zone: 5, half: 'upper' }] },
+        { index: 4, label: '跳过跨服', status: 'skipped', capturedScopes: [{ zone: 6, half: 'final' }] },
+        { index: 5, label: '排队跨服', status: 'queued', capturedScopes: [{ zone: 7, half: 'lower' }] },
+      ],
+      planFile: 'private/path', password: 'fixture-password',
+    })
+
+    expect(safe).toMatchObject({
+      status: 'failed',
+      partial: true,
+      concurrency: 3,
+      intervalSeconds: 1.5,
+      capturedScopes: [
+        { zone: 2, half: 'lower' },
+        { zone: 4, half: 'upper' },
+        { zone: 99, half: 'final' },
+      ],
+      accounts: [
+        { index: 1, status: 'success', capturedScopes: [{ zone: 4, half: 'upper' }, { zone: 99, half: 'final' }] },
+        { index: 2, status: 'duplicate', capturedScopes: [{ zone: 2, half: 'lower' }] },
+        { index: 3, status: 'failed' },
+        { index: 4, status: 'skipped' },
+        { index: 5, status: 'queued' },
+      ],
+    })
+    expect(safe).not.toHaveProperty('accounts.2.capturedScopes')
+    expect(safe).not.toHaveProperty('accounts.3.capturedScopes')
+    expect(safe).not.toHaveProperty('accounts.4.capturedScopes')
+    expect(JSON.stringify(safe)).not.toMatch(/top-level-forgery|fixture-token|private\/path|fixture-password/)
+    expect(sanitizeJiuyouAllGroupsJob({
+      status: 'success',
+      capturedScopes: [{ zone: 7, half: 'upper' }],
+      accounts: [{ index: 1, status: 'failed', capturedScopes: [{ zone: 8, half: 'lower' }] }],
+    })).not.toHaveProperty('capturedScopes')
+    expect(sanitizeJiuyouAllGroupsJob({ concurrency: 0, intervalSeconds: 301 })).not.toHaveProperty('concurrency')
+    expect(sanitizeJiuyouAllGroupsJob({ concurrency: 0, intervalSeconds: 301 })).not.toHaveProperty('intervalSeconds')
+  })
+
+  it('retains a later successful scope after hundreds of repeated account scopes', () => {
+    const safe = sanitizeJiuyouAllGroupsJob({
+      status: 'success',
+      accounts: [
+        ...Array.from({ length: 673 }, (_, index) => ({
+          index: index + 1, status: 'success', capturedScopes: [{ zone: 1, half: 'upper' }],
+        })),
+        { index: 674, status: 'success', capturedScopes: [{ zone: 12, half: 'lower' }] },
+      ],
+    })
+    expect(safe.capturedScopes).toEqual([{ zone: 1, half: 'upper' }, { zone: 12, half: 'lower' }])
   })
 
   it('terminates pending rows but preserves successful counters and completed account results', () => {

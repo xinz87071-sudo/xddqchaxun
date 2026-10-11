@@ -14,7 +14,7 @@ const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? '
 const route = '/local-admin/jiuyou/all-group-captures'
 
 const fixtureAccounts = [
-  { id: 'fixture-ready-a', regionId: 901, crossServerName: '测试跨服甲', serverRange: '901001-901099', account: 'fixture-login-a-not-real', password: 'fixture-password-a-not-real' },
+  { id: 'fixture-ready-a', regionId: 901, crossServerName: '测试跨服甲', serverRange: '9001001-9001099', account: 'fixture-login-a-not-real', password: 'fixture-password-a-not-real' },
   { id: 'fixture-ready-b', regionId: 902, crossServerName: '测试跨服乙', serverRange: '902001-902099', account: 'fixture-login-b-not-real', password: 'fixture-password-b-not-real' },
   { id: 'fixture-missing-password', regionId: 903, crossServerName: '测试缺密跨服', serverRange: '903001-903099', account: 'fixture-login-c-not-real', password: '' },
   { id: 'fixture-duplicate', regionId: 904, crossServerName: '测试重复跨服', serverRange: '904001-904099', account: 'fixture-login-d1-not-real', password: 'fixture-password-d1-not-real' },
@@ -49,6 +49,8 @@ import time
 parser = argparse.ArgumentParser()
 parser.add_argument('--plan-file', required=True)
 parser.add_argument('--job-id', required=True)
+parser.add_argument('--concurrency', type=int, required=True)
+parser.add_argument('--interval-seconds', type=float, required=True)
 args = parser.parse_args()
 
 plan_path = Path(args.plan_file)
@@ -103,6 +105,17 @@ for index, row in enumerate(planned):
         item.update({'status': 'failed', 'message': 'fixture failure', 'failureCode': 'fixture_failure'})
     results.append(item)
 
+for item in results:
+    if item['status'] == 'success':
+        item['capturedScopes'] = [
+            {'zone': 1, 'half': 'final'},
+            {'zone': 1, 'half': 'final', 'loginMaterialPath': 'runtime/secrets/fake.json'},
+            {'zone': -1, 'half': 'upper'},
+        ]
+    elif item['status'] == 'failed':
+        # Failed rows must never claim locations even if a child leaves stale scopes behind.
+        item['capturedScopes'] = [{'zone': 7, 'half': 'lower'}]
+
 success = sum(row['status'] == 'success' for row in results)
 failed = sum(row['status'] == 'failed' for row in results)
 skipped_count = sum(row['status'] == 'skipped' for row in results)
@@ -115,7 +128,8 @@ atomic_json(job_path, {
     'finishedAt': now,
     'message': 'offline fixture partial result',
     'progress': 100,
-    'concurrency': 16,
+    'concurrency': args.concurrency,
+    'intervalSeconds': args.interval_seconds,
     'activeAccountCount': 0,
     'accountTotal': len(planned),
     'accountCompleted': len(planned),
@@ -127,10 +141,82 @@ atomic_json(job_path, {
     'duplicateGroupCount': 1,
     'partial': True,
     'requiresAdminAttention': True,
+    'capturedScopes': [
+        # The first scope reflects the successful account row above; the next
+        # is a forged job-only value and must not be surfaced.
+        {'zone': 1, 'half': 'final'},
+        {'zone': 2, 'half': 'lower', 'token': 'fixture-scope-token'},
+        {'zone': 2, 'half': 'lower'},
+        {'zone': 0, 'half': 'upper'},
+        {'zone': 3, 'half': 'not-a-half'},
+        {'zone': 100, 'half': 'final'},
+    ],
     'accounts': results,
     'plan': plan,
     'credentials': {'account': 'top-level nested secret', 'password': 'top-level nested secret'},
 })
+`
+
+const singleCapturePythonSource = String.raw`
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+account_id = args[args.index('--account-id') + 1]
+job_id = args[args.index('--job-id') + 1]
+outputs = Path(os.environ['XDDQ_OUTPUTS_ROOT'])
+captures_path = outputs / 'jiuyou_admin' / 'captures.json'
+job_path = outputs / 'jiuyou_jobs' / (job_id + '.json')
+captures_path.parent.mkdir(parents=True, exist_ok=True)
+job_path.parent.mkdir(parents=True, exist_ok=True)
+
+capture = {
+    'id': 'fixture-saved-capture',
+    'accountId': account_id,
+    'eventMonth': '2026-10',
+    'weekIndex': 1,
+    'resultWeekIndex': 0,
+    'createdAt': '2026-10-10T00:00:00.000Z',
+    'reviewedAt': None,
+    'status': 'pending_review',
+    # These administrator-editable fields deliberately disagree with the real groups.
+    'zone': 9,
+    'half': 'upper',
+    'detectedZone': 1,
+    'detectedHalf': 'lower',
+    'primaryGameType': 3,
+    'primaryGroupId': 200001,
+    'hasSettledScores': False,
+    'groups': [] if (Path(os.environ['XDDQ_TEST_CAPTURE_DIR']) / 'single-capture-empty-groups').exists() else [
+        {'gameType': 3, 'groupId': 200001, 'groupLabel': '群英对决', 'tier': 'elite', 'alliances': []},
+        {'gameType': 1, 'groupId': 300001, 'groupLabel': '精锐A', 'tier': 'elite', 'alliances': []},
+        # Valid-looking group IDs outside the explicitly supported gameType domain must not contribute scopes.
+        {'gameType': 0, 'groupId': 500001, 'groupLabel': '无效类型甲', 'tier': 'elite', 'alliances': []},
+        {'gameType': 5, 'groupId': 400001, 'groupLabel': '无效类型乙', 'tier': 'elite', 'alliances': []},
+    ],
+}
+captures_path.write_text(json.dumps({'version': 1, 'captures': [capture]}), encoding='utf-8')
+
+counter_path = Path(os.environ['XDDQ_TEST_CAPTURE_DIR']) / 'single-job-counter'
+counter = int(counter_path.read_text(encoding='utf-8')) + 1 if counter_path.exists() else 1
+counter_path.write_text(str(counter), encoding='utf-8')
+job = {
+    'id': job_id,
+    'accountId': account_id,
+    'type': 'jiuyou-group-capture',
+    'status': 'success' if counter == 1 else 'duplicate',
+    'createdAt': '2026-10-10T00:00:00.000Z',
+    'finishedAt': '2026-10-10T00:00:01.000Z',
+    'message': 'offline fixture capture result',
+    'progress': 100,
+    'captureId': 'fixture-saved-capture' if counter == 1 else None,
+    'duplicateCaptureId': 'fixture-saved-capture' if counter != 1 else None,
+    # Must be ignored in favor of actual saved capture group IDs.
+    'capturedScopes': [{'zone': 99, 'half': 'final', 'token': 'fake-job-scope-token'}],
+}
+job_path.write_text(json.dumps(job), encoding='utf-8')
 `
 
 interface RunningFixture {
@@ -193,12 +279,12 @@ async function start(directory: string, adminPassword: string): Promise<RunningF
       : account
   )))
   await putJson(path.join(directory, 'regions.json'), [
-    { id: 901, name: '测试跨服甲', display_name: '测试跨服甲', bid: 901001, eid: 901099 },
-    { id: 902, name: '测试跨服乙', display_name: '测试跨服乙', bid: 902001, eid: 902099 },
-    { id: 903, name: '测试缺密跨服', display_name: '测试缺密跨服', bid: 903001, eid: 903099 },
-    { id: 904, name: '测试重复跨服', display_name: '测试重复跨服', bid: 904001, eid: 904099 },
+    { id: 901, name: '测试跨服甲', display_name: '测试跨服甲', bid: 9001001, eid: 9001099, min_sid: 1 },
+    { id: 902, name: '测试跨服乙', display_name: '测试跨服乙', bid: 902001, eid: 902099, min_sid: 2 },
+    { id: 903, name: '测试缺密跨服', display_name: '测试缺密跨服', bid: 903001, eid: 903099, min_sid: 3 },
+    { id: 904, name: '测试重复跨服', display_name: '测试重复跨服', bid: 904001, eid: 904099, min_sid: 4 },
     { id: 905, name: '仅存储库账号', display_name: '仅存储库账号', bid: 905001, eid: 905099 },
-    { id: 906, name: '仅私密目录账号', display_name: '仅私密目录账号', bid: 906001, eid: 906099 },
+    { id: 906, name: '仅私密目录账号', display_name: '仅私密目录账号', bid: 906001, eid: 906099, min_sid: 6 },
   ])
   await putJson(path.join(directory, 'mountains.json'), { mountains: [] })
   // The manual schedule selects only one primary account. The all-groups route
@@ -210,6 +296,7 @@ async function start(directory: string, adminPassword: string): Promise<RunningF
     primaryAccounts: { '1:upper': 'fixture-ready-a' }, refreshLogin: false,
   })
   await writeFile(path.join(scriptsRoot, 'collect_jiuyou_all_groups.py'), pythonSource, 'utf8')
+  await writeFile(path.join(scriptsRoot, 'collect_jiuyou_admin_groups.py'), singleCapturePythonSource, 'utf8')
   await writeFile(path.join(scriptsRoot, 'private_accounts_workbook.py'), 'import sys\nsys.exit(0)\n', 'utf8')
 
   const applicationBundle = path.join(directory, 'application.mjs')
@@ -382,7 +469,12 @@ with open(sys.argv[1], 'a', encoding='utf-8') as lock_file:
 async function removeFixture(directory: string) {
   const resolved = path.resolve(directory)
   const tempRoot = path.resolve(os.tmpdir())
-  const expectedPrefixes = ['xddq-jiuyou-all-groups-http-', 'xddq-jiuyou-all-groups-json-http-']
+  const expectedPrefixes = [
+    'xddq-jiuyou-all-groups-http-',
+    'xddq-jiuyou-all-groups-json-http-',
+    'xddq-jiuyou-capture-scope-http-',
+    'xddq-jiuyou-empty-groups-scope-http-',
+  ]
   if (!resolved.startsWith(`${tempRoot}${path.sep}`)
     || !expectedPrefixes.some(prefix => path.basename(resolved).startsWith(prefix))) {
     throw new Error('refusing to remove fixture directory outside its verified temporary prefix')
@@ -433,6 +525,16 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       { accountId: 'fixture-ready-a' },
       { password: 'fixture-forbidden-password' },
       { input: { accountQuery: 'fixture-ready-a' } },
+      { concurrency: 0 },
+      { concurrency: 1.5 },
+      { concurrency: 17 },
+      { concurrency: '4' },
+      { intervalSeconds: -0.1 },
+      { intervalSeconds: 300.1 },
+      { intervalSeconds: '1' },
+      { intervalSeconds: null },
+      { existingLoginJsonOnly: 'true' },
+      { unexpected: true },
       [],
       null,
     ]) {
@@ -445,9 +547,9 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       headers: { Origin: fixture.base },
     })
     const accountCatalog = await accountCatalogResponse.json() as {
-      rows?: Array<{ accountId: string }>
-      batchRows?: Array<{ accountId: string; ready: boolean }>
-      existingJsonBatchRows?: Array<{ accountId: string; ready: boolean; status: string }>
+      rows?: Array<{ accountId: string; minSid?: number | null; serverStart?: number | null }>
+      batchRows?: Array<{ accountId: string; ready: boolean; minSid?: number | null; serverStart?: number | null }>
+      existingJsonBatchRows?: Array<{ accountId: string; ready: boolean; status: string; minSid?: number | null; serverStart?: number | null }>
     }
     expect(accountCatalogResponse.status, JSON.stringify(accountCatalog)).toBe(200)
     expect(accountCatalog.rows?.some((row) => row.accountId === 'fixture-catalog-only')).toBe(true)
@@ -461,6 +563,9 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
     expect(accountCatalog.existingJsonBatchRows?.filter((row) => row.ready).map((row) => row.accountId)).toEqual([
       'fixture-stored-only',
     ])
+    expect(accountCatalog.rows?.find((row) => row.accountId === 'fixture-ready-a')).toMatchObject({ minSid: 1, serverStart: 9_001_001 })
+    expect(accountCatalog.batchRows?.find((row) => row.accountId === 'fixture-ready-a')).toMatchObject({ minSid: 1, serverStart: 9_001_001 })
+    expect(accountCatalog.existingJsonBatchRows?.find((row) => row.accountId === 'fixture-stored-only')).toMatchObject({ minSid: null, serverStart: 905_001 })
     expect(JSON.stringify(accountCatalog)).not.toContain('fixture-existing-json-token-not-real')
     expect(JSON.stringify(accountCatalog)).not.toContain('loginMaterialPath')
 
@@ -478,13 +583,18 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       type: 'jiuyou-all-group-capture',
       status: 'queued',
       concurrency: 16,
+      intervalSeconds: 0,
       activeAccountCount: 0,
     })
     const invocation = JSON.parse(await readFile(invocationFile, 'utf8')) as {
       argv: string[]
       plan: { version: number; accounts: Array<Record<string, unknown>> }
     }
-    expect(invocation.argv).toEqual(['--plan-file', expect.stringMatching(new RegExp(`${started.jobId}\\.plan\\.json$`)), '--job-id', started.jobId])
+    expect(invocation.argv).toEqual([
+      '--plan-file', expect.stringMatching(new RegExp(`${started.jobId}\\.plan\\.json$`)),
+      '--job-id', started.jobId,
+      '--concurrency', '16', '--interval-seconds', '0',
+    ])
     expect(invocation.plan.version).toBe(1)
     expect(invocation.plan).not.toHaveProperty('loginMode')
     const plannedAccounts = invocation.plan.accounts
@@ -536,14 +646,16 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       accountFailed: 1,
       accountSkipped: 3,
       concurrency: 16,
+      intervalSeconds: 0,
       activeAccountCount: 0,
       groupCount: 2,
       addedGroupCount: 1,
       duplicateGroupCount: 1,
       partial: true,
+      capturedScopes: [{ zone: 1, half: 'final' }],
     })
     expect(summaryJob.accounts).toEqual([
-      { index: 1, label: '测试跨服甲', status: 'success', groupCount: 2, message: 'fixture collected' },
+      { index: 1, label: '测试跨服甲', status: 'success', groupCount: 2, message: 'fixture collected', capturedScopes: [{ zone: 1, half: 'final' }] },
       { index: 2, label: '测试跨服乙', status: 'failed', message: 'fixture failure', failureCode: 'fixture_failure' },
       { index: 3, label: '测试缺密跨服', status: 'skipped', message: '未配置游戏密码，已跳过', failureCode: 'missing_password' },
       { index: 4, label: '测试重复跨服', status: 'skipped', message: '账号配置重复，已跳过', failureCode: 'duplicate_config' },
@@ -556,6 +668,8 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       'fixture-nested-login-must-not-escape', 'fixture-nested-password-must-not-escape', 'nested-secret',
       'top-level nested secret', 'credentials', 'accountId', 'plan',
     ]) expect(publicJobJson).not.toContain(forbidden)
+    expect(publicJobJson).not.toContain('fixture-scope-token')
+    expect(publicJobJson).not.toContain('"zone":2')
     await waitForIdle(fixture)
 
     if (process.platform === 'linux') {
@@ -682,8 +796,11 @@ it('starts single-account and pool-wide existing-JSON captures from runtime fixt
     const singleJsonInvocationFile = path.join(fixture.captureRoot, `${singleJsonStart.jobId}.json`)
     await waitForFile(singleJsonInvocationFile)
     const singleJsonInvocation = JSON.parse(await readFile(singleJsonInvocationFile, 'utf8')) as {
+      argv: string[]
       plan: { version: number; loginMode?: string; accounts: Array<Record<string, unknown>> }
     }
+    expect(singleJsonInvocation.argv.slice(-4)).toEqual(['--concurrency', '1', '--interval-seconds', '0'])
+    expect(await getJob(fixture, singleJsonStart.jobId!)).toMatchObject({ concurrency: 1, intervalSeconds: 0 })
     expect(singleJsonInvocation.plan.version).toBe(1)
     expect(singleJsonInvocation.plan.loginMode).toBe('existing_json')
     expect(singleJsonInvocation.plan.accounts).toHaveLength(1)
@@ -705,15 +822,22 @@ it('starts single-account and pool-wide existing-JSON captures from runtime fixt
     expect(singleJsonJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1 })
     await waitForIdle(fixture)
 
-    const existingJsonBatchResponse = await postAllGroups(fixture, { existingLoginJsonOnly: true })
+    const existingJsonBatchResponse = await postAllGroups(fixture, {
+      existingLoginJsonOnly: true,
+      concurrency: 4,
+      intervalSeconds: 2.5,
+    })
     const existingJsonBatchStart = await existingJsonBatchResponse.json() as { jobId?: string; status?: string }
     expect(existingJsonBatchResponse.status, JSON.stringify(existingJsonBatchStart)).toBe(202)
     expect(existingJsonBatchStart.jobId).toMatch(/^[0-9a-f-]{36}$/i)
     const existingJsonBatchInvocationFile = path.join(fixture.captureRoot, `${existingJsonBatchStart.jobId}.json`)
     await waitForFile(existingJsonBatchInvocationFile)
     const existingJsonBatchInvocation = JSON.parse(await readFile(existingJsonBatchInvocationFile, 'utf8')) as {
+      argv: string[]
       plan: { version: number; loginMode?: string; accounts: Array<Record<string, unknown>> }
     }
+    expect(existingJsonBatchInvocation.argv.slice(-4)).toEqual(['--concurrency', '4', '--interval-seconds', '2.5'])
+    expect(await getJob(fixture, existingJsonBatchStart.jobId!)).toMatchObject({ concurrency: 4, intervalSeconds: 2.5 })
     expect(existingJsonBatchInvocation.plan.version).toBe(1)
     expect(existingJsonBatchInvocation.plan.loginMode).toBe('existing_json')
     expect(existingJsonBatchInvocation.plan.accounts.map((account) => account.accountId)).toEqual([
@@ -731,7 +855,7 @@ it('starts single-account and pool-wide existing-JSON captures from runtime fixt
     expect(existingBatchPlanJson).not.toContain('login_materials')
     expect(existingBatchPlanJson).not.toContain('loginMaterialPath')
     const existingJsonBatchJob = await waitForStatus(fixture, existingJsonBatchStart.jobId!, 'success')
-    expect(existingJsonBatchJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1 })
+    expect(existingJsonBatchJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1, concurrency: 4, intervalSeconds: 2.5 })
     await waitForIdle(fixture)
 
     const invocationFilesBeforeUnreadyPost = await readdir(fixture.captureRoot)
@@ -741,6 +865,84 @@ it('starts single-account and pool-wide existing-JSON captures from runtime fixt
     expect(noReadyJsonResponse.status, JSON.stringify(noReadyJsonBody)).toBe(400)
     expect(noReadyJsonBody.error).toBe('jiuyou_accounts_unavailable')
     expect(await readdir(fixture.captureRoot)).toEqual(invocationFilesBeforeUnreadyPost)
+  } finally {
+    await stop(serverChild)
+    await removeFixture(directory)
+  }
+})
+
+it('resolves ordinary successful capture scopes from the saved capture IDs and group IDs only', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-jiuyou-capture-scope-http-'))
+  let serverChild: ChildProcess | undefined
+  try {
+    const adminPassword = `FixtureAdmin-${randomBytes(16).toString('hex')}`
+    const fixture = await start(directory, adminPassword)
+    serverChild = fixture.child
+
+    const startCapture = async () => fixture.adminRequest('/local-admin/jiuyou/captures', {
+      method: 'POST',
+      headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: 'fixture-ready-a' }),
+    })
+    const firstResponse = await startCapture()
+    const first = await firstResponse.json() as { jobId?: string; status?: string }
+    expect(firstResponse.status, JSON.stringify(first)).toBe(202)
+    expect(first.jobId).toMatch(/^[0-9a-f-]{36}$/i)
+    const firstJob = await waitForStatus(fixture, first.jobId!, 'success')
+    expect(firstJob).toMatchObject({
+      type: 'jiuyou-group-capture',
+      captureId: 'fixture-saved-capture',
+      capturedScopes: [
+        { zone: 1, half: 'final' },
+        { zone: 2, half: 'upper' },
+      ],
+    })
+    expect(JSON.stringify(firstJob)).not.toContain('fake-job-scope-token')
+    expect(JSON.stringify(firstJob)).not.toContain('zone":99')
+    await waitForIdle(fixture)
+
+    const duplicateResponse = await startCapture()
+    const duplicate = await duplicateResponse.json() as { jobId?: string; status?: string }
+    expect(duplicateResponse.status, JSON.stringify(duplicate)).toBe(202)
+    expect(duplicate.jobId).toMatch(/^[0-9a-f-]{36}$/i)
+    const duplicateJob = await waitForStatus(fixture, duplicate.jobId!, 'duplicate')
+    expect(duplicateJob).toMatchObject({
+      type: 'jiuyou-group-capture',
+      duplicateCaptureId: 'fixture-saved-capture',
+      capturedScopes: [
+        { zone: 1, half: 'final' },
+        { zone: 2, half: 'upper' },
+      ],
+    })
+    expect(JSON.stringify(duplicateJob)).not.toContain('fake-job-scope-token')
+    expect(JSON.stringify(duplicateJob)).not.toContain('zone":99')
+  } finally {
+    await stop(serverChild)
+    await removeFixture(directory)
+  }
+})
+
+it('does not report a detected scope when the saved capture has no actual groups', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-jiuyou-empty-groups-scope-http-'))
+  let serverChild: ChildProcess | undefined
+  try {
+    const adminPassword = `FixtureAdmin-${randomBytes(16).toString('hex')}`
+    const fixture = await start(directory, adminPassword)
+    serverChild = fixture.child
+    await writeFile(path.join(fixture.captureRoot, 'single-capture-empty-groups'), 'offline fixture', 'utf8')
+
+    const response = await fixture.adminRequest('/local-admin/jiuyou/captures', {
+      method: 'POST',
+      headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: 'fixture-ready-a' }),
+    })
+    const started = await response.json() as { jobId?: string }
+    expect(response.status, JSON.stringify(started)).toBe(202)
+    expect(started.jobId).toMatch(/^[0-9a-f-]{36}$/i)
+
+    const job = await waitForStatus(fixture, started.jobId!, 'success')
+    expect(job).toMatchObject({ type: 'jiuyou-group-capture', captureId: 'fixture-saved-capture' })
+    expect(job).not.toHaveProperty('capturedScopes')
   } finally {
     await stop(serverChild)
     await removeFixture(directory)

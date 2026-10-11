@@ -1190,32 +1190,35 @@ describe('local data client', () => {
       })
     }))
 
-    await startJiuyouAllGroupCapture({ existingLoginJsonOnly: true })
+    await startJiuyouAllGroupCapture({ existingLoginJsonOnly: true, concurrency: 3, intervalSeconds: 2.5 })
 
     expect(requests).toEqual([{
       url: '/local-admin/jiuyou/all-group-captures',
       method: 'POST',
-      body: { existingLoginJsonOnly: true },
+      body: { existingLoginJsonOnly: true, concurrency: 3, intervalSeconds: 2.5 },
     }])
   })
 
   it('loads sanitized Jiuyou account options and sends accountId without exposing credentials', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []
-    const rows = Array.from({ length: 673 }, (_, index) => ({
+    const rows: Array<{ accountId: string; label: string; ready: boolean; minSid?: number; serverStart?: number }> = Array.from({ length: 673 }, (_, index) => ({
       accountId: `history-${index + 1}`,
       label: `历史账号 ${index + 1}`,
       ready: true,
     }))
-    const batchRows = Array.from({ length: 75 }, (_, index) => ({
+    rows[0] = { ...rows[0], minSid: 1, serverStart: 1_234_567 }
+    const batchRows: Array<{ accountId: string; label: string; ready: boolean; minSid?: number; serverStart?: number }> = Array.from({ length: 75 }, (_, index) => ({
       accountId: `pool-${index + 1}`,
       label: `跨服账号 ${index + 1}`,
       ready: index < 52,
     }))
-    const existingJsonBatchRows = Array.from({ length: 20 }, (_, index) => ({
+    batchRows[0] = { ...batchRows[0], minSid: 2, serverStart: 2_345_678 }
+    const existingJsonBatchRows: Array<{ accountId: string; label: string; ready: boolean; minSid?: number; serverStart?: number }> = Array.from({ length: 20 }, (_, index) => ({
       accountId: `existing-json-${index + 1}`,
       label: `已有 JSON ${index + 1}`,
       ready: index < 16,
     }))
+    existingJsonBatchRows[0] = { ...existingJsonBatchRows[0], minSid: 3, serverStart: 3_456_789 }
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1238,11 +1241,12 @@ describe('local data client', () => {
 
     const accounts = await fetchJiuyouAccounts()
     expect(accounts.rows).toHaveLength(673)
-    expect(accounts.rows[0]).toEqual({ accountId: 'history-1', label: '历史账号 1', ready: true })
+    expect(accounts.rows[0]).toEqual({ accountId: 'history-1', label: '历史账号 1', ready: true, minSid: 1, serverStart: 1_234_567 })
     expect(accounts.batchRows).toHaveLength(75)
-    expect(accounts.batchRows?.[0]).toEqual({ accountId: 'pool-1', label: '跨服账号 1', ready: true })
+    expect(accounts.batchRows?.[0]).toEqual({ accountId: 'pool-1', label: '跨服账号 1', ready: true, minSid: 2, serverStart: 2_345_678 })
     expect(accounts.batchRows?.filter((account) => account.ready)).toHaveLength(52)
     expect(accounts.existingJsonBatchRows).toHaveLength(20)
+    expect(accounts.existingJsonBatchRows?.[0]).toMatchObject({ minSid: 3, serverStart: 3_456_789 })
     expect(accounts.existingJsonBatchRows?.filter((account) => account.ready)).toHaveLength(16)
     await startJiuyouCapture({ accountId: 'history-1' })
 

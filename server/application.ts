@@ -72,7 +72,7 @@ import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
-import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes } from './jiuyouAllGroups.ts'
 import { buildJiuyouExistingJsonPoolOptions } from './jiuyouExistingLoginJson.ts'
 import {
   buildCurrentRegistrationRegions,
@@ -109,6 +109,7 @@ import {
   buildJiuyouMonthlyBoard,
   buildJiuyouPublicCapture,
   buildJiuyouPublicNavigation,
+  classifyJiuyouGroupId,
   confirmJiuyouCapture,
   currentJiuyouPeriod,
   importJiuyouLocalPackage,
@@ -117,6 +118,7 @@ import {
   revokeJiuyouPublication,
   resolveJiuyouServerRange,
   type JiuyouCaptureStore,
+  type JiuyouCapture,
   type JiuyouHalf,
 } from './jiuyou.ts'
 import {
@@ -2723,6 +2725,59 @@ function usedJiuyouAccountIds(options: Array<{ accountId: string; captureCount: 
     .map((option) => option.accountId)
 }
 
+function positiveSafeInteger(value: unknown): number | null {
+  const candidate = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value.trim() ? Number(value.trim()) : NaN
+  return Number.isSafeInteger(candidate) && candidate > 0 ? candidate : null
+}
+
+function gameServerId(value: unknown): number | null {
+  const candidate = positiveSafeInteger(value)
+  return candidate != null && candidate >= 100_000 && candidate <= 9_999_999 ? candidate : null
+}
+
+function jiuyouAccountOrderingMetadata<T extends { accountId: string; regionId: number | null; minSid?: number | null; serverStart?: number | null }>(
+  options: T[],
+  runtimeAccounts: unknown[],
+  regions: unknown[],
+): T[] {
+  const runtimeById = new Map(runtimeAccounts.map((raw) => {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+    return [cleanText(row.id ?? row.accountId ?? row.account_id), row] as const
+  }))
+  const regionById = new Map(regions.map((raw) => {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+    return [cleanNumber(row.id), row] as const
+  }))
+  return options.map((option) => {
+    const runtime = runtimeById.get(option.accountId) || {}
+    const region = option.regionId != null ? regionById.get(option.regionId) || {} : {}
+    const regionMinSid = positiveSafeInteger(region.min_sid ?? region.minSid)
+    const runtimeServerStart = gameServerId(runtime.serverStart ?? runtime.server_start)
+    const serverRange = cleanText(runtime.serverRange ?? runtime.server_range).match(/(\d{6,7})\s*[-–]\s*(\d{6,7})/)
+    const rangeServerStart = serverRange ? gameServerId(serverRange[1]) : null
+    const regionServerStart = gameServerId(region.bid)
+    return {
+      ...option,
+      minSid: option.minSid ?? regionMinSid,
+      serverStart: option.serverStart ?? runtimeServerStart ?? rangeServerStart ?? regionServerStart,
+    }
+  })
+}
+
+function actualJiuyouCaptureScopes(capture: JiuyouCapture) {
+  if (!Array.isArray(capture.groups) || capture.groups.length === 0) return []
+  const groupScopes = capture.groups.flatMap((group) => {
+    if (!Number.isInteger(group.gameType) || group.gameType < 1 || group.gameType > 4) return []
+    const location = classifyJiuyouGroupId(group.groupId)
+    if (!location) return []
+    const half = group.gameType === 3 || group.gameType === 4 ? 'final' : location.half
+    return [{ zone: location.zone, half }]
+  })
+  return sanitizeJiuyouCapturedScopes(groupScopes)
+}
+
 async function backupJiuyouCaptureStoreForSettlement() {
   await loadJiuyouCaptureStore()
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -2826,7 +2881,15 @@ async function assertJiuyouChainedNetworkAvailable() {
   }
 }
 
-async function startJiuyouAllGroupsJob(plan: ReturnType<typeof buildJiuyouAllGroupsPlan>) {
+interface JiuyouAllGroupsSettings {
+  concurrency: number
+  intervalSeconds: number
+}
+
+async function startJiuyouAllGroupsJob(
+  plan: ReturnType<typeof buildJiuyouAllGroupsPlan>,
+  settings: JiuyouAllGroupsSettings = { concurrency: 16, intervalSeconds: 0 },
+) {
   const jobId = randomUUID()
   const jobFile = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`)
   const planFile = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.plan.json`)
@@ -2839,7 +2902,8 @@ async function startJiuyouAllGroupsJob(plan: ReturnType<typeof buildJiuyouAllGro
     finishedAt: null,
     message: plan.loginMode === 'existing_json' ? '已有登录 JSON 分组任务等待启动' : '全部账号分组任务等待启动',
     progress: 0,
-    concurrency: 16,
+    concurrency: settings.concurrency,
+    intervalSeconds: settings.intervalSeconds,
     activeAccountCount: 0,
     accountTotal: plan.accounts.length,
     accountCompleted: skipped,
@@ -2856,7 +2920,11 @@ async function startJiuyouAllGroupsJob(plan: ReturnType<typeof buildJiuyouAllGro
   await writeJsonAtomic(planFile, plan)
   await writeJsonAtomic(jobFile, initialJob)
   const child = spawn(PYTHON_COMMAND, [
-    LOCAL_JIUYOU_ALL_GROUPS_SCRIPT, '--plan-file', planFile, '--job-id', jobId,
+    LOCAL_JIUYOU_ALL_GROUPS_SCRIPT,
+    '--plan-file', planFile,
+    '--job-id', jobId,
+    '--concurrency', String(settings.concurrency),
+    '--interval-seconds', String(settings.intervalSeconds),
   ], {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
@@ -5299,10 +5367,22 @@ function localDataMiddleware(): HttpMiddleware {
                   regions,
                   [...localExportUsage, ...captureStore.captures],
                 )
+              const batchRows = buildJiuyouPoolAccountOptions(
+                privateRows,
+                runtimeAccounts,
+                regions,
+                [...localExportUsage, ...captureStore.captures],
+              )
+              const existingJsonBatchRows = await buildJiuyouExistingJsonPoolOptions(
+                runtimeAccounts,
+                regions,
+                LOCAL_SECRETS_ROOT,
+                [...localExportUsage, ...captureStore.captures],
+              )
               return sendJson(res, 200, {
-                rows,
-                batchRows: buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions, [...localExportUsage, ...captureStore.captures]),
-                existingJsonBatchRows: await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT, [...localExportUsage, ...captureStore.captures]),
+                rows: jiuyouAccountOrderingMetadata(rows, runtimeAccounts, regions),
+                batchRows: jiuyouAccountOrderingMetadata(batchRows, runtimeAccounts, regions),
+                existingJsonBatchRows: jiuyouAccountOrderingMetadata(existingJsonBatchRows, runtimeAccounts, regions),
                 recentAccountIds: usedJiuyouAccountIds(rows).slice(0, 20),
               })
             } catch {
@@ -5491,12 +5571,28 @@ function localDataMiddleware(): HttpMiddleware {
 
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/all-group-captures') {
             const input = await readRequestJson(req)
-            if (!input || typeof input !== 'object' || Array.isArray(input)
-              || Object.keys(input).some(key => key !== 'existingLoginJsonOnly')
-              || ('existingLoginJsonOnly' in input && typeof input.existingLoginJsonOnly !== 'boolean')) {
+            if (!input || typeof input !== 'object' || Array.isArray(input)) {
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_batch_input', message: '此入口使用已配置的跨服采集账号池，不接受账号或筛选参数' })
             }
-            const existingLoginJsonOnly = input.existingLoginJsonOnly === true
+            const body = input as Record<string, unknown>
+            const validKeys = new Set(['existingLoginJsonOnly', 'concurrency', 'intervalSeconds'])
+            const validExistingLoginJsonOnly = !('existingLoginJsonOnly' in body)
+              || typeof body.existingLoginJsonOnly === 'boolean'
+            const validConcurrency = !('concurrency' in body)
+              || (typeof body.concurrency === 'number' && Number.isInteger(body.concurrency)
+                && body.concurrency >= 1 && body.concurrency <= 16)
+            const validIntervalSeconds = !('intervalSeconds' in body)
+              || (typeof body.intervalSeconds === 'number' && Number.isFinite(body.intervalSeconds)
+                && body.intervalSeconds >= 0 && body.intervalSeconds <= 300)
+            if (Object.keys(body).some(key => !validKeys.has(key))
+              || !validExistingLoginJsonOnly || !validConcurrency || !validIntervalSeconds) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_batch_input', message: '此入口仅接受有效的账号池采集模式、并发数和请求间隔参数' })
+            }
+            const existingLoginJsonOnly = body.existingLoginJsonOnly === true
+            const settings: JiuyouAllGroupsSettings = {
+              concurrency: body.concurrency === undefined ? 16 : body.concurrency as number,
+              intervalSeconds: body.intervalSeconds === undefined ? 0 : body.intervalSeconds as number,
+            }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
             let reserved = false
             try {
@@ -5516,8 +5612,8 @@ function localDataMiddleware(): HttpMiddleware {
               if (!plan.accounts.some(row => row.status === 'queued')) {
                 return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: existingLoginJsonOnly ? '跨服采集账号池没有可用的已有登录 JSON' : '跨服采集账号池没有可用账号，请先补全账号配置' })
               }
-              const jobId = await startJiuyouAllGroupsJob(plan)
-              auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length, existingLoginJsonOnly }, authUser)
+              const jobId = await startJiuyouAllGroupsJob(plan, settings)
+              auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length, existingLoginJsonOnly, ...settings }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {
               const raw = error instanceof Error ? error.message : ''
@@ -5559,7 +5655,7 @@ function localDataMiddleware(): HttpMiddleware {
               if (!plan.accounts.some(row => row.status === 'queued')) {
                 return sendJson(res, 400, { ok: false, error: 'jiuyou_login_json_unavailable', message: '当前账号没有可用的已有登录 JSON' })
               }
-              const jobId = await startJiuyouAllGroupsJob(plan)
+              const jobId = await startJiuyouAllGroupsJob(plan, { concurrency: 1, intervalSeconds: 0 })
               auditRequest(req, 'admin_jiuyou_account_json_started', true, { jobId, accountId }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {
@@ -5694,7 +5790,27 @@ function localDataMiddleware(): HttpMiddleware {
             }
             const job = await readJson(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
             if (!job) return sendJson(res, 404, { ok: false, error: 'job_not_found', message: '九幽采集任务不存在' })
-            return sendJson(res, 200, sanitizeJiuyouCaptureJob(job))
+            const publicJob = sanitizeJiuyouCaptureJob(job)
+            if (job.type === 'jiuyou-group-capture') {
+              // Do not trust collector-supplied scope fields here. The public
+              // result is resolved only through the saved capture IDs and its
+              // actual group IDs, never account routing, detected-only guesses, or an
+              // administrator's later zone/half reclassification.
+              delete publicJob.capturedScopes
+              if (job.status === 'success' || job.status === 'duplicate') {
+                const captureIds = [job.captureId, job.duplicateCaptureId]
+                  .filter((value): value is string => typeof value === 'string' && value.length > 0)
+                if (captureIds.length) {
+                  const store = await loadJiuyouCaptureStore()
+                  const capture = store.captures.find((row) => captureIds.includes(row.id))
+                  if (capture) {
+                    const capturedScopes = actualJiuyouCaptureScopes(capture)
+                    if (capturedScopes.length) publicJob.capturedScopes = capturedScopes
+                  }
+                }
+              }
+            }
+            return sendJson(res, 200, publicJob)
           }
 
           const jiuyouClassificationMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/classification$/)

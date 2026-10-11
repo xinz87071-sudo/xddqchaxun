@@ -8376,7 +8376,7 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 
 .jiuyou-capture-form {
   display: grid;
-  grid-template-columns: minmax(10rem, 0.75fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(8rem, 0.8fr) minmax(8rem, 0.8fr) minmax(10rem, 1fr) minmax(12rem, 1.35fr) auto;
   align-items: end;
   gap: 0.75rem;
   padding: 1rem;
@@ -8386,7 +8386,7 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 }
 
 .jiuyou-capture-form.is-local-import {
-  grid-template-columns: minmax(10rem, 0.75fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(9rem, 0.75fr) minmax(0, 1fr) auto;
 }
 
 .jiuyou-mumu-capture-note {
@@ -8470,6 +8470,31 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   font-size: 0.82rem;
 }
 
+.jiuyou-account-picker {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.jiuyou-account-picker > label { display: grid; gap: 0.35rem; min-width: 0; }
+.jiuyou-existing-json-only {
+  display: flex !important;
+  align-items: center;
+  gap: 0.4rem !important;
+  min-height: 1.35rem;
+  color: var(--fg-secondary) !important;
+  font-size: 0.76rem !important;
+  line-height: 1.25;
+}
+
+.jiuyou-capture-form .jiuyou-existing-json-only input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 1rem;
+  min-height: 1rem;
+  margin: 0;
+  padding: 0;
+}
+
 .jiuyou-capture-form input,
 .jiuyou-classification-row select,
 .jiuyou-group-toolbar select,
@@ -8532,8 +8557,33 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 .jiuyou-job-status .btn { justify-self: end; }
 
 .jiuyou-all-group-capture-entry { margin-top: 0.7rem; }
-.jiuyou-all-group-capture-control { margin-top: 0; min-width: 0; }
-.jiuyou-all-group-capture-control__counts { color: var(--fg-tertiary); }
+.jiuyou-all-group-capture-control { margin-top: 0; min-width: 0; flex-wrap: wrap; }
+.jiuyou-all-group-capture-control > label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--fg-secondary);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.jiuyou-all-group-capture-control > label input[type='checkbox'] { width: 1rem; height: 1rem; margin: 0; }
+.jiuyou-all-group-capture-control .jiuyou-batch-setting {
+  display: grid;
+  grid-template-columns: auto 4.3rem;
+  justify-content: start;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--fg-secondary);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.jiuyou-all-group-capture-control .jiuyou-batch-setting input {
+  width: 4.3rem;
+  min-height: 2.1rem;
+  padding: 0.3rem 0.4rem;
+}
+.jiuyou-all-group-capture-control__error { flex-basis: 100%; color: var(--danger); }
+.jiuyou-all-group-capture-control__counts { max-width: 100%; color: var(--fg-tertiary); overflow-wrap: anywhere; }
 .jiuyou-all-group-capture-control__empty { flex-basis: 100%; color: var(--danger); }
 .jiuyou-all-group-capture-status > strong,
 .jiuyou-all-group-capture-status > small,
@@ -8577,6 +8627,7 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 }
 .jiuyou-all-group-capture-status__details li > small { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .jiuyou-all-group-capture-status__details li > strong { white-space: nowrap; }
+.jiuyou-captured-scopes { display: block; color: var(--fg-secondary); }
 
 @media (max-width: 980px) {
   .jiuyou-all-group-capture-status__details > ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -8920,6 +8971,8 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 
 @media (max-width: 980px) {
   .jiuyou-capture-form { grid-template-columns: 1fr 1fr; }
+  .jiuyou-account-picker { grid-column: span 2; }
+  .jiuyou-capture-form .jiuyou-capture-submit { justify-self: end; }
   .jiuyou-classification-row { grid-template-columns: 1fr 1fr; }
   .jiuyou-admin-filters { grid-template-columns: 1fr 1fr; }
   .jiuyou-schedule-row { grid-template-columns: 1fr 1fr; }
@@ -9095,6 +9148,8 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-capture-form,
   .jiuyou-classification-row,
   .jiuyou-admin-filters { grid-template-columns: 1fr; }
+  .jiuyou-capture-form.is-local-import { grid-template-columns: 1fr; }
+  .jiuyou-account-picker { grid-column: auto; }
   .jiuyou-schedule-settings,
   .jiuyou-schedule-row { grid-template-columns: 1fr; }
   .jiuyou-schedule-row__account { grid-column: auto; }

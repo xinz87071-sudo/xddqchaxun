@@ -13,6 +13,7 @@ from contextlib import contextmanager
 import datetime as dt
 import itertools
 import json
+import math
 import os
 import pathlib
 import re
@@ -125,7 +126,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan-file', type=pathlib.Path, required=True)
     parser.add_argument('--job-id', required=True)
+    parser.add_argument('--concurrency', type=_parse_concurrency, default=MAX_CONCURRENCY)
+    parser.add_argument('--interval-seconds', type=_parse_interval_seconds, default=0.0)
     return parser.parse_args(argv)
+
+
+def _parse_concurrency(value: str) -> int:
+    try:
+        concurrency = int(value)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError('must be an integer from 1 to 16') from error
+    if not 1 <= concurrency <= MAX_CONCURRENCY:
+        raise argparse.ArgumentTypeError('must be an integer from 1 to 16')
+    return concurrency
+
+
+def _parse_interval_seconds(value: str) -> float:
+    try:
+        interval_seconds = float(value)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError('must be a finite number from 0 to 300') from error
+    if not math.isfinite(interval_seconds) or not 0 <= interval_seconds <= 300:
+        raise argparse.ArgumentTypeError('must be a finite number from 0 to 300')
+    return interval_seconds
+
+
+def _validate_batch_options(concurrency: Any, interval_seconds: Any) -> tuple[int, float]:
+    if type(concurrency) is not int or not 1 <= concurrency <= MAX_CONCURRENCY:
+        raise ValueError('concurrency must be an integer from 1 to 16')
+    if (isinstance(interval_seconds, bool)
+            or not isinstance(interval_seconds, (int, float))
+            or not 0 <= interval_seconds <= 300
+            or not math.isfinite(interval_seconds)):
+        raise ValueError('interval_seconds must be a finite number from 0 to 300')
+    return concurrency, float(interval_seconds)
 
 
 def _safe_public_label(value: Any, index: int) -> str:
@@ -192,6 +226,7 @@ def _public_account_row(account: dict[str, Any]) -> dict[str, Any]:
         'status': account['status'],
         'sessionRefreshAttempted': False,
         'sessionRefreshRecovered': False,
+        'capturedScopes': [],
     }
     if account.get('message'):
         result['message'] = account['message']
@@ -200,7 +235,13 @@ def _public_account_row(account: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _initial_job(job_id: str, accounts: list[dict[str, Any]], created_at: str) -> dict[str, Any]:
+def _initial_job(
+    job_id: str,
+    accounts: list[dict[str, Any]],
+    created_at: str,
+    concurrency: int = MAX_CONCURRENCY,
+    interval_seconds: float = 0.0,
+) -> dict[str, Any]:
     skipped = sum(account['status'] == 'skipped' for account in accounts)
     return {
         'id': job_id,
@@ -210,7 +251,8 @@ def _initial_job(job_id: str, accounts: list[dict[str, Any]], created_at: str) -
         'finishedAt': None,
         'message': '正在并发读取账号池中的九幽分组',
         'progress': 1,
-        'concurrency': MAX_CONCURRENCY,
+        'concurrency': concurrency,
+        'intervalSeconds': interval_seconds,
         'activeAccountCount': 0,
         'accountTotal': len(accounts),
         'accountCompleted': skipped,
@@ -220,6 +262,7 @@ def _initial_job(job_id: str, accounts: list[dict[str, Any]], created_at: str) -
         'groupCount': 0,
         'addedGroupCount': 0,
         'duplicateGroupCount': 0,
+        'capturedScopes': [],
         'accounts': [_public_account_row(account) for account in accounts],
         'partial': False,
         'requiresAdminAttention': False,
@@ -237,6 +280,12 @@ def _refresh_counts(job: dict[str, Any]) -> None:
     job['accountSkipped'] = sum(row['status'] == 'skipped' for row in rows)
     job['accountCompleted'] = job['accountSuccess'] + job['accountFailed'] + job['accountSkipped']
     job['activeAccountCount'] = sum(row['status'] == 'running' for row in rows)
+    job['capturedScopes'] = _merge_captured_scopes(
+        scope
+        for row in rows if row.get('status') == 'success'
+        for scope in row.get('capturedScopes', [])
+        if isinstance(scope, dict)
+    )
     total = job['accountTotal']
     job['progress'] = 99 if total == 0 else min(99, 1 + round(97 * job['accountCompleted'] / total))
     # Warnings (for example an incomplete 209502 group response) make a batch
@@ -273,15 +322,57 @@ def _capture_period(capture: dict[str, Any]) -> tuple[str, int]:
     return collector.event_schedule(timestamp)
 
 
-async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, Any]:
-    # This CLI owns a fresh asyncio.run() loop.  Giving its SDK refreshes 16
-    # workers prevents asyncio's CPU-derived default from silently capping the
-    # advertised 16 live account sessions.
+def _scope_for_group(game_type: int, group_id: int) -> dict[str, Any] | None:
+    """Return a scope only for a validated concrete Jiuyou group identity."""
+    try:
+        collector.classify_game_type(game_type)
+        location = collector.classify_group_id(group_id)
+    except (TypeError, ValueError, RuntimeError):
+        return None
+    zone = collector.clean_int(location.get('zone'))
+    detected_half = location.get('half')
+    half = 'final' if game_type in (3, 4) else detected_half
+    if zone < 1 or half not in ('upper', 'lower', 'final'):
+        return None
+    return {'zone': zone, 'half': half}
+
+
+def _merge_captured_scopes(scopes: Any) -> list[dict[str, Any]]:
+    """Deduplicate and sort the credential-free scopes derived from group IDs."""
+    half_order = {'upper': 0, 'lower': 1, 'final': 2}
+    unique: set[tuple[int, str]] = set()
+    if not isinstance(scopes, (list, tuple, set)):
+        try:
+            scopes = list(scopes) if scopes is not None else []
+        except TypeError:
+            scopes = []
+    for scope in scopes:
+        if not isinstance(scope, dict):
+            continue
+        zone = scope.get('zone')
+        half = scope.get('half')
+        if type(zone) is int and zone >= 1 and half in half_order:
+            unique.add((zone, half))
+    return [
+        {'zone': zone, 'half': half}
+        for zone, half in sorted(unique, key=lambda value: (value[0], half_order[value[1]]))
+    ]
+
+
+async def run_batch(
+    job_id: str,
+    accounts: list[dict[str, Any]],
+    concurrency: int = MAX_CONCURRENCY,
+    interval_seconds: float = 0.0,
+) -> dict[str, Any]:
+    concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
+    # This CLI owns a fresh asyncio.run() loop.  Match SDK refresh capacity to
+    # the selected account-session cap rather than asyncio's CPU-derived default.
     asyncio.get_running_loop().set_default_executor(
-        ThreadPoolExecutor(max_workers=MAX_CONCURRENCY, thread_name_prefix='jiuyou-login')
+        ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='jiuyou-login')
     )
     created_at = collector.now_iso()
-    job = _initial_job(job_id, accounts, created_at)
+    job = _initial_job(job_id, accounts, created_at, concurrency, interval_seconds)
     _write_job(job_id, job)
     public_rows = job['accounts']
     expected_period = _current_period()
@@ -292,11 +383,14 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
     in_flight: dict[asyncio.Task[dict[str, Any]], tuple[int, threading.Event]] = {}
     batch_account_library_lock = threading.RLock()
     completion_order = itertools.count()
+    loop = asyncio.get_running_loop()
+    last_start_time: float | None = None
 
     async def collect_account(
         account: dict[str, Any],
         cancel_event: threading.Event,
     ) -> dict[str, Any]:
+        nonlocal last_start_time
         progress = 0
         session_refresh_attempted = False
         session_refresh_recovered = False
@@ -322,6 +416,10 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
             args.strict_batch_runtime = True
             args.account_library_lock = batch_account_library_lock
             args.login_cancel_event = cancel_event
+            # Anchor the throttle to the actual first collector invocation,
+            # rather than task creation or completion. A one-shot login refresh
+            # remains part of this same account start.
+            last_start_time = loop.time()
             try:
                 capture = await collector.collect_live(args, update)
             except collector.holy.WebSocketLoginError as error:
@@ -434,6 +532,12 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
             else:
                 append_summary = {'addedGroupCount': 0}
 
+            captured_scopes = _merge_captured_scopes(
+                scope
+                for _month, _week, game_type, group_id in account_group_keys
+                if (scope := _scope_for_group(game_type, group_id)) is not None
+            )
+
             seen_batch_keys.update(account_group_keys)
             job['groupCount'] = len(seen_batch_keys)
             job['addedGroupCount'] += int(append_summary.get('addedGroupCount') or 0)
@@ -452,7 +556,12 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
                 job['partial'] = True
                 has_group_response_warnings = True
             account['message'] = message
-            public_row.update(status='success', groupCount=len(account_group_keys), message=message)
+            public_row.update(
+                status='success',
+                groupCount=len(account_group_keys),
+                message=message,
+                capturedScopes=captured_scopes,
+            )
             consecutive_network_session_failures = 0
             return None
         except PeriodChangedError:
@@ -484,13 +593,17 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
 
     def start_available() -> bool:
         """Fill free slots. This function never awaits or mutates shared stores."""
-        nonlocal stop_reason_code
+        nonlocal stop_reason_code, last_start_time
         started_any = False
         for account_index, account in enumerate(accounts):
-            if len(in_flight) >= MAX_CONCURRENCY:
+            if len(in_flight) >= concurrency:
                 break
             if account['status'] != 'queued':
                 continue
+            now = loop.time()
+            if (last_start_time is not None
+                    and now - last_start_time < interval_seconds):
+                break
             if _current_period() != expected_period:
                 stop_reason_code = 'batch_stopped_period_changed'
                 break
@@ -500,12 +613,21 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
             cancel_event = threading.Event()
             task = asyncio.create_task(collect_account(account, cancel_event))
             in_flight[task] = (account_index, cancel_event)
+            last_start_time = now
             started_any = True
         if started_any:
             _refresh_counts(job)
-            job['message'] = f"正在并发读取九幽分组，活跃账号 {job['activeAccountCount']}/{MAX_CONCURRENCY}"
+            job['message'] = f"正在并发读取九幽分组，活跃账号 {job['activeAccountCount']}/{concurrency}"
             _write_job(job_id, job)
         return started_any
+
+    def admission_delay() -> float | None:
+        """Time until another queued account can be admitted, or None if blocked."""
+        if len(in_flight) >= concurrency or not any(account['status'] == 'queued' for account in accounts):
+            return None
+        if interval_seconds <= 0 or last_start_time is None:
+            return 0.0
+        return max(0.0, last_start_time + interval_seconds - loop.time())
 
     async def cancel_and_drain() -> list[tuple[int, dict[str, Any]]]:
         """Signal every login helper before cancelling and awaiting WSS tasks."""
@@ -526,11 +648,6 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
         return drained
 
     try:
-        if _current_period() != expected_period:
-            stop_reason_code = 'batch_stopped_period_changed'
-        else:
-            start_available()
-
         while in_flight or any(account['status'] == 'queued' for account in accounts):
             if stop_reason_code is None and _current_period() != expected_period:
                 stop_reason_code = 'batch_stopped_period_changed'
@@ -547,18 +664,27 @@ async def run_batch(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, An
                 _write_job(job_id, job)
                 break
 
-            if not in_flight:
-                if not start_available() and stop_reason_code is None:
-                    # A period transition can occur immediately before slot fill.
-                    if _current_period() != expected_period:
-                        stop_reason_code = 'batch_stopped_period_changed'
-                    else:
-                        break
+            start_available()
+            if stop_reason_code is not None:
                 continue
 
+            if not in_flight:
+                delay = admission_delay()
+                if delay is None:
+                    break
+                # No active account is available to complete during this
+                # throttle window; wake periodically so activity changes are
+                # still observed before another admission.
+                await asyncio.sleep(min(PERIOD_CHECK_INTERVAL_SECONDS, delay))
+                continue
+
+            timeout = PERIOD_CHECK_INTERVAL_SECONDS
+            delay = admission_delay()
+            if delay is not None:
+                timeout = min(timeout, delay)
             done, _pending = await asyncio.wait(
                 tuple(in_flight),
-                timeout=PERIOD_CHECK_INTERVAL_SECONDS,
+                timeout=timeout,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if not done:
@@ -643,8 +769,11 @@ def _lock_busy_job(
     job_id: str,
     accounts: list[dict[str, Any]],
     reason_code: str = 'collection_lock_busy',
+    concurrency: int = MAX_CONCURRENCY,
+    interval_seconds: float = 0.0,
 ) -> dict[str, Any]:
-    job = _initial_job(job_id, accounts, collector.now_iso())
+    concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
+    job = _initial_job(job_id, accounts, collector.now_iso(), concurrency, interval_seconds)
     _mark_unfinished_skipped(accounts, job['accounts'], reason_code)
     _refresh_counts(job)
     job.update(
@@ -658,13 +787,31 @@ def _lock_busy_job(
     return job
 
 
-def _interrupted_job(job_id: str, accounts: list[dict[str, Any]]) -> dict[str, Any]:
+def _interrupted_job(
+    job_id: str,
+    accounts: list[dict[str, Any]],
+    concurrency: int | None = None,
+    interval_seconds: float | None = None,
+) -> dict[str, Any]:
     """Fail unfinished rows while preserving already-written batch progress."""
     failed = collector.read_json(JOBS_DIR / f'{job_id}.json', None)
     if (not isinstance(failed, dict)
             or failed.get('type') != 'jiuyou-all-group-capture'
             or not isinstance(failed.get('accounts'), list)):
-        failed = _initial_job(job_id, accounts, collector.now_iso())
+        failed = _initial_job(
+            job_id,
+            accounts,
+            collector.now_iso(),
+            MAX_CONCURRENCY if concurrency is None else concurrency,
+            0.0 if interval_seconds is None else interval_seconds,
+        )
+    if concurrency is None:
+        concurrency = failed.get('concurrency', MAX_CONCURRENCY)
+    if interval_seconds is None:
+        interval_seconds = failed.get('intervalSeconds', 0.0)
+    concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
+    failed['concurrency'] = concurrency
+    failed['intervalSeconds'] = interval_seconds
     for row in failed['accounts']:
         if isinstance(row, dict) and row.get('status') in ('queued', 'running'):
             row.update(
@@ -696,16 +843,29 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with collection_lock(), shared_account_pool_lock():
-            job = asyncio.run(run_batch(job_id, accounts))
+            job = asyncio.run(run_batch(
+                job_id,
+                accounts,
+                concurrency=cli.concurrency,
+                interval_seconds=cli.interval_seconds,
+            ))
     except CollectionLockBusy:
-        job = _lock_busy_job(job_id, accounts)
+        job = _lock_busy_job(
+            job_id, accounts, concurrency=cli.concurrency, interval_seconds=cli.interval_seconds,
+        )
     except AccountPoolLockBusy:
-        job = _lock_busy_job(job_id, accounts, 'account_pool_busy')
+        job = _lock_busy_job(
+            job_id,
+            accounts,
+            'account_pool_busy',
+            concurrency=cli.concurrency,
+            interval_seconds=cli.interval_seconds,
+        )
     except asyncio.CancelledError:
-        _interrupted_job(job_id, accounts)
+        _interrupted_job(job_id, accounts, cli.concurrency, cli.interval_seconds)
         return 1
     except Exception:
-        _interrupted_job(job_id, accounts)
+        _interrupted_job(job_id, accounts, cli.concurrency, cli.interval_seconds)
         return 1
     return 0 if job['status'] == 'success' else 1
 

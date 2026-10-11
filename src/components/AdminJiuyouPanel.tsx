@@ -14,6 +14,7 @@ import {
   publishJiuyouCapture,
   revokeJiuyouPublication,
   settleJiuyouCapture,
+  startCrossAccountJiuyouGroupCapture,
   startJiuyouAllGroupCapture,
   startJiuyouCapture,
   startJiuyouLocalExport,
@@ -31,6 +32,15 @@ import type {
   JiuyouHalf,
 } from '../localData/types'
 import { formatDate, formatPower } from '../utils/format'
+import {
+  formatJiuyouBatchIntervalSeconds,
+  parseJiuyouBatchConcurrency,
+  parseJiuyouBatchIntervalSeconds,
+  recentJiuyouAccountIdsFromOptions,
+  requestJiuyouCatalogCapture,
+  selectJiuyouAccountOptionPool,
+  sortJiuyouAccountOptions,
+} from './adminJiuyouAccountSelection'
 import { filterAdminJiuyouCaptures, hasAdminJiuyouSettlementResult, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
 import {
   buildJiuyouSettlementAccountOptions,
@@ -82,6 +92,42 @@ export function AdminJiuyouCaptureHeading({ capture }: {
       <strong>第 {capture.zone} 战区 · {halfLabel(capture.half)}</strong>
       <span className={`jiuyou-capture-settlement is-${state}`} aria-label={`结算状态：${label}`}>{label}</span>
     </div>
+  )
+}
+
+export function AdminJiuyouConfirmCaptureButton({ capture, busy, onConfirm }: {
+  capture: Pick<JiuyouCapture, 'status' | 'publishedAt'>
+  busy: boolean
+  onConfirm: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className="btn btn-sm jiuyou-confirm-button"
+      disabled={capture.status === 'confirmed' || Boolean(capture.publishedAt) || busy}
+      onClick={onConfirm}
+    >
+      <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+      {capture.status === 'confirmed' ? '已审核' : '确认审核'}
+    </button>
+  )
+}
+
+export function AdminJiuyouExistingJsonAccountToggle({ checked, disabled, onChange }: {
+  checked: boolean
+  disabled: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <label className="jiuyou-existing-json-only">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.checked)}
+      />
+      只使用已有登录 JSON 的账号
+    </label>
   )
 }
 
@@ -165,6 +211,7 @@ export function AdminJiuyouCaptureJobSummary({ job }: { job: JiuyouCaptureJob })
           {job.warningCount != null && <span>需核验 {job.warningCount} 项</span>}
         </div>
       )}
+      {job.status !== 'queued' && job.status !== 'running' && renderCapturedScopeSummary(job.capturedScopes)}
       {job.partial === true ? (
         <small role="alert">
           部分数据未获取
@@ -217,7 +264,13 @@ export function AdminJiuyouAllGroupCaptureControl({
   accountsLoading,
   busy,
   existingLoginJsonOnly,
+  concurrencyValue,
+  intervalSecondsValue,
+  settingsError,
   onExistingLoginJsonOnlyChange,
+  onConcurrencyChange,
+  onIntervalSecondsChange,
+  onSettingsError,
   onStart,
   confirmStart,
 }: {
@@ -226,8 +279,14 @@ export function AdminJiuyouAllGroupCaptureControl({
   accountsLoading: boolean
   busy: boolean
   existingLoginJsonOnly: boolean
+  concurrencyValue: string
+  intervalSecondsValue: string
+  settingsError?: string | null
   onExistingLoginJsonOnlyChange: (checked: boolean) => void
-  onStart: (existingLoginJsonOnly: boolean) => void
+  onConcurrencyChange: (value: string) => void
+  onIntervalSecondsChange: (value: string) => void
+  onSettingsError?: (message: string | null) => void
+  onStart: (settings: { existingLoginJsonOnly: boolean; concurrency: number; intervalSeconds: number }) => void
   confirmStart?: (message: string) => boolean
 }) {
   // Keep the two server-provided batch pools separate; neither uses the
@@ -238,11 +297,22 @@ export function AdminJiuyouAllGroupCaptureControl({
   const toggleDisabled = busy || accountsLoading
   const requestStart = () => {
     if (disabled) return
+    const concurrency = parseJiuyouBatchConcurrency(concurrencyValue)
+    if (concurrency == null) {
+      onSettingsError?.('并发数须为 1–16 的整数')
+      return
+    }
+    const intervalSeconds = parseJiuyouBatchIntervalSeconds(intervalSecondsValue)
+    if (intervalSeconds == null) {
+      onSettingsError?.('账号启动间隔须为 0–300 秒')
+      return
+    }
+    onSettingsError?.(null)
     const message = existingLoginJsonOnly
-      ? '将优先使用已有登录 JSON 获取九幽分组；会话失效时仅重新登录一次，验证码立即停止。最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
-      : '将使用跨服采集账号池已配置账号获取九幽分组，最多并发 16 个账号并自动去重。只采集分组，不采战力、不发布。开始吗？'
+      ? `将只使用已有登录 JSON 账号采集九幽分组；会话失效时仅重新登录一次，验证码立即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重；只采集分组，不采战力、不发布。开始吗？`
+      : `将使用跨服采集账号池采集九幽分组。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重；只采集分组，不采战力、不发布。开始吗？`
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
-    if (confirmed) onStart(existingLoginJsonOnly)
+    if (confirmed) onStart({ existingLoginJsonOnly, concurrency, intervalSeconds })
   }
   return (
     <div className="jiuyou-schedule-toolbar jiuyou-all-group-capture-control">
@@ -262,14 +332,43 @@ export function AdminJiuyouAllGroupCaptureControl({
           disabled={toggleDisabled}
           onChange={(event) => onExistingLoginJsonOnlyChange(event.currentTarget.checked)}
         />
-        优先使用已有登录 JSON
+        只使用已有登录 JSON 的账号
       </label>
-      <span className="hint">最多并发 16 个，自动去重</span>
+      <label className="jiuyou-batch-setting">
+        <span>并发数</span>
+        <input
+          aria-label="并发数"
+          type="number"
+          min={1}
+          max={16}
+          step={1}
+          inputMode="numeric"
+          value={concurrencyValue}
+          disabled={toggleDisabled}
+          onChange={(event) => { onSettingsError?.(null); onConcurrencyChange(event.currentTarget.value) }}
+        />
+      </label>
+      <label className="jiuyou-batch-setting">
+        <span>账号启动间隔（秒）</span>
+        <input
+          aria-label="账号启动间隔（秒）"
+          type="number"
+          min={0}
+          max={300}
+          step="any"
+          inputMode="decimal"
+          value={intervalSecondsValue}
+          disabled={toggleDisabled}
+          onChange={(event) => { onSettingsError?.(null); onIntervalSecondsChange(event.currentTarget.value) }}
+        />
+      </label>
+      {settingsError && <small className="jiuyou-all-group-capture-control__error" role="alert">{settingsError}</small>}
+      <span className="hint">并发 1–16 · 间隔 0–300 秒</span>
       <small className="jiuyou-all-group-capture-control__counts">
         {accountsLoading
           ? existingLoginJsonOnly ? '正在读取已有登录 JSON 账号…' : '正在读取跨服采集账号池…'
           : existingLoginJsonOnly
-            ? `跨服账号池 ${selectedAccountOptions.length} 个 · JSON 可用 ${readyCount} 个`
+            ? `已有登录 JSON ${selectedAccountOptions.length} 个 · 可用 ${readyCount} 个`
             : `跨服账号池 ${selectedAccountOptions.length} 个 · 可用 ${readyCount} 个`}
       </small>
       {!accountsLoading && readyCount === 0 && (
@@ -301,6 +400,7 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
   const failed = job.accountFailed ?? accounts.filter((account) => account.status === 'failed').length
   const skipped = job.accountSkipped ?? accounts.filter((account) => account.status === 'skipped').length
   const partial = job.partial === true || job.status === 'failed' || failed > 0 || skipped > 0 || completed < total
+  const completedJob = job.status !== 'queued' && job.status !== 'running'
 
   return (
     <section className={`jiuyou-job-status jiuyou-all-group-capture-status is-${job.status}`} aria-live="polite">
@@ -318,6 +418,7 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
         <span>新增入库 {job.addedGroupCount ?? 0}</span>
         <span>跨账号重复 {job.duplicateGroupCount ?? 0}</span>
       </div>
+      {completedJob && renderCapturedScopeSummary(job.capturedScopes)}
       {partial && (job.status !== 'queued' && job.status !== 'running') && (
         <small role="alert">
           {failed > 0 || skipped > 0 || job.status === 'failed'
@@ -339,6 +440,7 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
                 {account.sessionRefreshAttempted === true && <small>已尝试重新登录</small>}
                 {account.sessionRefreshRecovered === true && <small>重新登录后已恢复</small>}
                 {account.message && <small>{displayJiuyouJobFailure(account.message)}</small>}
+                {completedJob && renderCapturedScopeSummary(account.capturedScopes)}
               </li>
             ))}
           </ul>
@@ -358,6 +460,24 @@ export function displayJiuyouFailureStage(stage: JiuyouCaptureJob['failureStage'
     case 'finalize': return '结果整理'
     default: return null
   }
+}
+
+function capturedScopeLabels(scopes?: Array<{ zone: number; half: JiuyouHalf }>) {
+  if (!scopes?.length) return []
+  const halfOrder: Record<JiuyouHalf, number> = { upper: 0, lower: 1, final: 2 }
+  const validScopes = scopes.filter((scope) => Number.isSafeInteger(scope.zone) && scope.zone > 0
+    && (scope.half === 'upper' || scope.half === 'lower' || scope.half === 'final'))
+  const uniqueScopes = new Map(validScopes.map((scope) => [`${scope.zone}:${scope.half}`, scope]))
+  return [...uniqueScopes.values()]
+    .sort((left, right) => left.zone - right.zone || halfOrder[left.half] - halfOrder[right.half])
+    .map((scope) => `第${scope.zone}战区·${halfLabel(scope.half)}`)
+}
+
+function renderCapturedScopeSummary(scopes?: Array<{ zone: number; half: JiuyouHalf }>) {
+  const labels = capturedScopeLabels(scopes)
+  return labels.length > 0
+    ? <small className="jiuyou-captured-scopes">实际采集范围：{labels.join('、')}</small>
+    : null
 }
 
 export function AdminJiuyouReviewDisclosure({ captureId, children }: {
@@ -402,6 +522,10 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [settlementAccountSelections, setSettlementAccountSelections] = useState<Record<string, string>>({})
   const [existingJsonBatchAccountOptions, setExistingJsonBatchAccountOptions] = useState<JiuyouAccountOption[]>([])
   const [existingLoginJsonOnly, setExistingLoginJsonOnly] = useState(false)
+  const [singleAccountExistingJsonOnly, setSingleAccountExistingJsonOnly] = useState(false)
+  const [batchConcurrencyInput, setBatchConcurrencyInput] = useState('16')
+  const [batchIntervalSecondsInput, setBatchIntervalSecondsInput] = useState('0')
+  const [batchSettingsError, setBatchSettingsError] = useState<string | null>(null)
   const [batchError, setBatchError] = useState<string | null>(null)
   const [recentAccountIds, setRecentAccountIds] = useState<string[]>([])
   const [mode, setMode] = useState<CaptureMode>(isLocalJiuyouExportHost() ? 'local_export' : 'local_import')
@@ -461,11 +585,6 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   }, [])
 
   useEffect(() => { void load() }, [load])
-
-  useEffect(() => {
-    if (!selectedAccountId || accountOptions.some((option) => option.accountId === selectedAccountId)) return
-    setSelectedAccountId('')
-  }, [accountOptions, selectedAccountId])
 
   useEffect(() => {
     if (!activeJobId) return
@@ -568,7 +687,12 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           ...input,
           ...(mode === 'local_chained_export' ? { collectionMode: 'vpn_chained_socks5' as const } : {}),
         })
-        : await startJiuyouCapture(input)
+        : mode === 'catalog'
+          ? await requestJiuyouCatalogCapture(selectedAccountId, singleAccountExistingJsonOnly, {
+            startCatalog: startJiuyouCapture,
+            startExistingJson: startCrossAccountJiuyouGroupCapture,
+          })
+          : await startJiuyouCapture(input)
       setForm(EMPTY_FORM)
       setSelectedAccountId('')
       setJob(null)
@@ -588,20 +712,22 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     }
   }
 
-  async function startAllGroupCapture(useExistingLoginJsonOnly: boolean) {
+  async function startAllGroupCapture(settings: {
+    existingLoginJsonOnly: boolean
+    concurrency: number
+    intervalSeconds: number
+  }) {
     setBusyKey('all-group-capture')
     setBatchError(null)
     setError(null)
     setMessage(null)
     try {
-      const result = await startJiuyouAllGroupCapture(
-        useExistingLoginJsonOnly ? { existingLoginJsonOnly: true } : undefined,
-      )
+      const result = await startJiuyouAllGroupCapture(settings)
       setJob(null)
       setActiveJobId(result.jobId)
-      setMessage(useExistingLoginJsonOnly
-        ? '优先使用已有登录 JSON 的九幽分组采集已启动，最多并发 16 个账号。'
-        : '全部账号九幽分组采集已启动，最多并发 16 个账号。')
+      setMessage(settings.existingLoginJsonOnly
+        ? `已有登录 JSON 账号采集已启动，并发 ${settings.concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(settings.intervalSeconds)} 秒。`
+        : `全部账号九幽分组采集已启动，并发 ${settings.concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(settings.intervalSeconds)} 秒。`)
     } catch (reason) {
       setBatchError(reason instanceof Error ? reason.message : '启动全部账号九幽分组采集失败')
     } finally {
@@ -779,8 +905,10 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
 
   const visibleAccountOptions = useMemo(() => {
     const query = accountQuery.trim().toLocaleLowerCase()
-    const recentIds = new Set(recentAccountIds)
-    return accountOptions
+    const recentIds = new Set(mode === 'catalog' && singleAccountExistingJsonOnly
+      ? recentJiuyouAccountIdsFromOptions(existingJsonBatchAccountOptions)
+      : recentAccountIds)
+    return selectJiuyouAccountOptionPool(accountOptions, existingJsonBatchAccountOptions, mode === 'catalog' && singleAccountExistingJsonOnly)
       .filter((option) => (
         (accountListMode === 'all'
           || (accountListMode === 'recent' && recentIds.has(option.accountId))
@@ -788,21 +916,10 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         && (!query || [option.accountId, option.label, option.crossServerName, option.maskedAccount]
         .some((value) => value.toLocaleLowerCase().includes(query)))
       ))
-      .sort((left, right) => {
-        if (accountListMode === 'recent') {
-          return recentAccountIds.indexOf(left.accountId) - recentAccountIds.indexOf(right.accountId)
-        }
-        if (accountListMode === 'used') {
-          return (right.lastCaptureAt || '').localeCompare(left.lastCaptureAt || '')
-            || right.captureCount - left.captureCount
-            || left.label.localeCompare(right.label, 'zh-CN')
-        }
-        return 0
-      })
-  }, [accountListMode, accountOptions, accountQuery, recentAccountIds])
+  }, [accountListMode, accountOptions, accountQuery, existingJsonBatchAccountOptions, mode, recentAccountIds, singleAccountExistingJsonOnly])
 
   const settlementAccountOptions = useMemo(
-    () => buildJiuyouSettlementAccountOptions(batchAccountOptions, accountOptions),
+    () => sortJiuyouAccountOptions(buildJiuyouSettlementAccountOptions(batchAccountOptions, accountOptions)),
     [accountOptions, batchAccountOptions],
   )
 
@@ -992,26 +1109,37 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                 placeholder="采集编号、跨服或账号"
               />
             </label>
-            <label>
-              <span>九幽账号</span>
-            <select
-              required
-              value={selectedAccountId}
-              disabled={accountsLoading || !visibleAccountOptions.length}
-              onChange={(event) => setSelectedAccountId(event.target.value)}
-            >
-              <option value="">{accountsLoading ? '正在加载账号库…' : visibleAccountOptions.length ? '请选择账号' : emptyAccountLabel}</option>
-              {visibleAccountOptions.map((option) => (
-                <option key={option.accountId} value={option.accountId} disabled={!option.ready}>
-                  {option.label || option.crossServerName || '未命名账号'}
-                  {' · 编号 ' + option.accountId}
-                  {option.maskedAccount && ' · ' + option.maskedAccount}
-                  {option.captureCount > 0 && ` · 已采集 ${option.captureCount} 次`}
-                  {!option.ready && ' · 暂不可用'}
-                </option>
-              ))}
-            </select>
-            </label>
+            <div className="jiuyou-account-picker">
+              {mode === 'catalog' && (
+                <AdminJiuyouExistingJsonAccountToggle
+                  checked={singleAccountExistingJsonOnly}
+                  disabled={accountsLoading || Boolean(activeJobId) || busyKey === 'capture'}
+                  onChange={(checked) => {
+                    setSingleAccountExistingJsonOnly(checked)
+                    setSelectedAccountId('')
+                  }}
+                />
+              )}
+              <label>
+                <span>九幽账号</span>
+                <select
+                  required
+                  value={selectedAccountId}
+                  disabled={accountsLoading || !visibleAccountOptions.length}
+                  onChange={(event) => setSelectedAccountId(event.target.value)}
+                >
+                  <option value="">{accountsLoading ? '正在加载账号库…' : visibleAccountOptions.length ? '请选择账号' : emptyAccountLabel}</option>
+                  {visibleAccountOptions.map((option) => (
+                    <option key={option.accountId} value={option.accountId}>
+                      {option.label || option.crossServerName || '未命名账号'}
+                      {' · 编号 ' + option.accountId}
+                      {option.maskedAccount && ' · ' + option.maskedAccount}
+                      {option.captureCount > 0 && ` · 已采集 ${option.captureCount} 次`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </>
         ) : (
           <>
@@ -1056,8 +1184,14 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
             accountsLoading={accountsLoading}
             busy={Boolean(activeJobId || busyKey)}
             existingLoginJsonOnly={existingLoginJsonOnly}
+            concurrencyValue={batchConcurrencyInput}
+            intervalSecondsValue={batchIntervalSecondsInput}
+            settingsError={batchSettingsError}
             onExistingLoginJsonOnlyChange={setExistingLoginJsonOnly}
-            onStart={(useExistingLoginJsonOnly) => void startAllGroupCapture(useExistingLoginJsonOnly)}
+            onConcurrencyChange={setBatchConcurrencyInput}
+            onIntervalSecondsChange={setBatchIntervalSecondsInput}
+            onSettingsError={setBatchSettingsError}
+            onStart={(settings) => void startAllGroupCapture(settings)}
           />
           {busyKey === 'all-group-capture' && <p className="hint" role="status">正在启动分组任务…</p>}
           {batchError && <p className="error" role="alert">{batchError}</p>}
@@ -1153,6 +1287,11 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                   <span className={`jiuyou-review-state is-${capture.status}`}>
                     {capture.publishedAt ? '已发布' : capture.status === 'confirmed' ? '已审核' : '待审核'}
                   </span>
+                  <AdminJiuyouConfirmCaptureButton
+                    capture={capture}
+                    busy={busyKey === 'confirm:' + capture.id}
+                    onConfirm={() => void confirm(capture)}
+                  />
                   <label className="jiuyou-settlement-account">
                     <span>结算账号</span>
                     <select
@@ -1259,15 +1398,6 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                 >
                   <Save size={15} aria-hidden="true" />
                   保存划分
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm jiuyou-confirm-button"
-                  disabled={capture.status === 'confirmed' || Boolean(capture.publishedAt) || busyKey === 'confirm:' + capture.id}
-                  onClick={() => void confirm(capture)}
-                >
-                  <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-                  {capture.status === 'confirmed' ? '已审核' : '确认审核'}
                 </button>
               </div>
 

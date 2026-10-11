@@ -77,6 +77,8 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         scenario=None,
         append_hook=None,
         period_provider=None,
+        concurrency=coordinator.MAX_CONCURRENCY,
+        interval_seconds=0.0,
     ):
         jobs = root / 'jiuyou_jobs'
         jobs.mkdir(parents=True, exist_ok=True)
@@ -89,7 +91,12 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         async def invoke():
             if scenario is not None:
                 return await scenario(job_id, accounts, jobs, database)
-            return await coordinator.run_batch(job_id, accounts)
+            return await coordinator.run_batch(
+                job_id,
+                accounts,
+                concurrency=concurrency,
+                interval_seconds=interval_seconds,
+            )
 
         read_period = period_provider or (lambda: collector.event_schedule())
         patchers = [
@@ -157,9 +164,14 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertEqual(result['groupCount'], 3)
             self.assertEqual(result['addedGroupCount'], 3)
             self.assertEqual(result['duplicateGroupCount'], 1)
+            expected_scope = [{'zone': 1, 'half': 'upper'}]
+            self.assertEqual(result['accounts'][0]['capturedScopes'], expected_scope)
+            self.assertEqual(result['accounts'][2]['capturedScopes'], expected_scope)
+            self.assertEqual(result['capturedScopes'], expected_scope)
             self.assertNotIn('accountId', json.dumps(persisted_job))
             self.assertEqual(persisted_job['accounts'][0]['status'], 'success')
             self.assertEqual(persisted_job['accounts'][1]['status'], 'skipped')
+            self.assertEqual(persisted_job['accounts'][2]['capturedScopes'], expected_scope)
             self.assertTrue(all(row['status'] not in ('queued', 'running') for row in persisted_job['accounts']))
 
             conn = sqlite3.connect(database)
@@ -277,6 +289,189 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             saved = [json.loads(row[0]) for row in rows]
             self.assertEqual({group['groupId'] for item in saved for group in item['groups']},
                              set(range(200000, 200010)))
+
+    def test_custom_concurrency_limits_sessions_and_is_reflected_in_jobs(self):
+        for concurrency in (1, 3, 16):
+            with self.subTest(concurrency=concurrency):
+                active = 0
+                peak_active = 0
+
+                async def fake_collect_live(args, _update):
+                    nonlocal active, peak_active
+                    active += 1
+                    peak_active = max(peak_active, active)
+                    try:
+                        await asyncio.sleep(0.01)
+                        return self._capture(args.account_id, [100001])
+                    finally:
+                        active -= 1
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    accounts = [self._account(f'account-{index}', index) for index in range(1, 21)]
+                    result, persisted_job, _database = self._run_with_temp_store(
+                        pathlib.Path(tmp),
+                        accounts,
+                        fake_collect_live,
+                        concurrency=concurrency,
+                    )
+
+                self.assertEqual(peak_active, concurrency)
+                self.assertEqual(result['concurrency'], concurrency)
+                self.assertEqual(persisted_job['concurrency'], concurrency)
+                self.assertEqual(result['intervalSeconds'], 0.0)
+                self.assertLessEqual(peak_active, concurrency)
+
+    def test_global_start_interval_does_not_pause_already_running_accounts(self):
+        interval_seconds = 0.04
+        started = []
+        active = set()
+        release_first = None
+
+        async def fake_collect_live(args, _update):
+            name = args.account_id
+            started.append((name, asyncio.get_running_loop().time()))
+            active.add(name)
+            try:
+                if name == 'account-1':
+                    await release_first.wait()
+                else:
+                    await asyncio.sleep(0.003)
+                return self._capture(name, [100001])
+            finally:
+                active.remove(name)
+
+        async def scenario(job_id, accounts, _jobs, _database):
+            nonlocal release_first
+            release_first = asyncio.Event()
+            batch = asyncio.create_task(coordinator.run_batch(
+                job_id,
+                accounts,
+                concurrency=3,
+                interval_seconds=interval_seconds,
+            ))
+            await self._wait_until(lambda: len(started) == 4)
+            self.assertIn('account-1', active)
+            release_first.set()
+            return await batch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [self._account(f'account-{index}', index) for index in range(1, 5)]
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), accounts, fake_collect_live, scenario=scenario,
+            )
+
+        start_times = [started_at for _name, started_at in started]
+        self.assertEqual(len(start_times), 4)
+        self.assertTrue(all(
+            later - earlier >= interval_seconds - 0.002
+            for earlier, later in zip(start_times, start_times[1:])
+        ))
+        self.assertEqual(result['concurrency'], 3)
+        self.assertEqual(result['intervalSeconds'], interval_seconds)
+        self.assertEqual(persisted_job['intervalSeconds'], interval_seconds)
+
+    def test_period_change_during_interval_wait_stops_without_refilling(self):
+        calls = []
+        initial_period = collector.event_schedule()
+        clock_period = [initial_period]
+
+        async def fake_collect_live(args, _update):
+            calls.append(args.account_id)
+            return self._capture(args.account_id, [100001])
+
+        async def scenario(job_id, accounts, _jobs, _database):
+            batch = asyncio.create_task(coordinator.run_batch(
+                job_id,
+                accounts,
+                concurrency=1,
+                interval_seconds=0.2,
+            ))
+            await self._wait_until(lambda: len(calls) == 1)
+            clock_period[0] = ('2099-01', 1)
+            return await batch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [self._account(f'account-{index}', index) for index in range(1, 5)]
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp),
+                accounts,
+                fake_collect_live,
+                scenario=scenario,
+                period_provider=lambda: clock_period[0],
+            )
+
+        self.assertEqual(calls, ['account-1'])
+        self.assertEqual(result['accountSuccess'], 1)
+        self.assertEqual(result['accountSkipped'], 3)
+        self.assertEqual(result['accounts'][0]['capturedScopes'], [{'zone': 1, 'half': 'upper'}])
+        self.assertTrue(all(row['status'] == 'skipped' for row in persisted_job['accounts'][1:]))
+        self.assertIn('活动月份或周次发生变化', result['message'])
+
+    def test_existing_json_batch_reports_only_verified_group_scopes_including_duplicates(self):
+        async def fake_collect_live(args, _update):
+            capture = self._capture(args.account_id, [100001, 200001, 500001])
+            capture['groups'][2]['gameType'] = 4
+            return capture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            account = self._account('account-json', 1)
+            account['loginMode'] = 'existing_json'
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), [account], fake_collect_live,
+            )
+
+        expected = [
+            {'zone': 1, 'half': 'upper'},
+            {'zone': 1, 'half': 'lower'},
+            {'zone': 3, 'half': 'final'},
+        ]
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['accounts'][0]['capturedScopes'], expected)
+        self.assertEqual(result['capturedScopes'], expected)
+        self.assertEqual(persisted_job['accounts'][0]['capturedScopes'], expected)
+        self.assertEqual(persisted_job['capturedScopes'], expected)
+        self.assertNotIn('account-json', json.dumps(persisted_job))
+        self.assertNotIn('loginMode', json.dumps(persisted_job))
+
+    def test_failed_or_empty_group_responses_do_not_report_captured_scopes(self):
+        async def fake_collect_live(args, _update):
+            capture = self._capture(args.account_id, [])
+            if args.account_id == 'invalid':
+                capture['groups'] = [{'gameType': 2, 'groupId': 99999}]
+            return capture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [self._account('empty', 1), self._account('invalid', 2)]
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), accounts, fake_collect_live,
+            )
+
+        self.assertEqual(result['accountSuccess'], 0)
+        self.assertTrue(all(row['status'] == 'failed' for row in result['accounts']))
+        self.assertTrue(all(row['capturedScopes'] == [] for row in result['accounts']))
+        self.assertEqual(result['capturedScopes'], [])
+        self.assertTrue(all(row['capturedScopes'] == [] for row in persisted_job['accounts']))
+
+    def test_cli_options_validate_ranges_and_keep_default_settings(self):
+        base = ['--plan-file', 'plan.json', '--job-id', 'job-id']
+        defaults = coordinator.parse_args(base)
+        self.assertEqual(defaults.concurrency, 16)
+        self.assertEqual(defaults.interval_seconds, 0.0)
+        parsed = coordinator.parse_args(base + ['--concurrency', '3', '--interval-seconds', '1.25'])
+        self.assertEqual(parsed.concurrency, 3)
+        self.assertEqual(parsed.interval_seconds, 1.25)
+        for option, value in (
+            ('--concurrency', '0'),
+            ('--concurrency', '17'),
+            ('--concurrency', '1.5'),
+            ('--interval-seconds', '-0.1'),
+            ('--interval-seconds', '300.1'),
+            ('--interval-seconds', 'nan'),
+            ('--interval-seconds', 'inf'),
+        ):
+            with self.subTest(option=option, value=value):
+                with self.assertRaises(SystemExit):
+                    coordinator.parse_args(base + [option, value])
 
     def test_risk_control_stops_refill_and_cancels_every_inflight_session(self):
         calls = []
@@ -571,7 +766,9 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             jobs.mkdir()
             job_id = '7c45c8af-040d-4c35-a5c1-5ad19fc512aa'
             accounts = [self._account('account-a', 1), self._account('account-b', 2)]
-            job = coordinator._initial_job(job_id, accounts, '2026-10-09T00:00:00Z')
+            job = coordinator._initial_job(
+                job_id, accounts, '2026-10-09T00:00:00Z', concurrency=3, interval_seconds=1.25,
+            )
             job['accounts'][0].update(status='success', groupCount=2, message='已读取 2 个分组')
             job['accounts'][1].update(status='running', message='正在连接并读取九幽分组')
             job.update(
@@ -591,6 +788,8 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertEqual(interrupted['accountFailed'], 1)
             self.assertEqual(interrupted['groupCount'], 2)
             self.assertEqual(interrupted['addedGroupCount'], 2)
+            self.assertEqual(interrupted['concurrency'], 3)
+            self.assertEqual(interrupted['intervalSeconds'], 1.25)
             self.assertEqual(interrupted['activeAccountCount'], 0)
             self.assertEqual(interrupted['accounts'][0]['status'], 'success')
             self.assertEqual(interrupted['accounts'][1]['failureCode'], 'collection_runtime_error')
@@ -854,6 +1053,20 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                     with self.assertRaises(coordinator.CollectionLockBusy):
                         with coordinator.collection_lock():
                             self.fail('second batch unexpectedly acquired the collection lock')
+
+    def test_lock_busy_job_preserves_requested_scheduler_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = pathlib.Path(tmp) / 'jiuyou_jobs'
+            jobs.mkdir()
+            accounts = [self._account('account-a', 1)]
+            job_id = '7c45c8af-040d-4c35-a5c1-5ad19fc512aa'
+            with mock.patch.object(coordinator, 'JOBS_DIR', jobs):
+                job = coordinator._lock_busy_job(
+                    job_id, accounts, concurrency=1, interval_seconds=2.5,
+                )
+            self.assertEqual(job['concurrency'], 1)
+            self.assertEqual(job['intervalSeconds'], 2.5)
+            self.assertEqual(job['status'], 'failed')
 
     def test_shared_account_pool_lock_uses_holy_private_csv_and_normalizes_busy_state(self):
         locked_paths = []
