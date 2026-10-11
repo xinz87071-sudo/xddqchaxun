@@ -15,6 +15,7 @@ import {
   confirmJiuyouCapture,
   currentJiuyouPeriod,
   importJiuyouLocalPackage,
+  isJiuyouGroupSettled,
   normalizeJiuyouCaptureStore,
   publishJiuyouCapture,
   revokeJiuyouPublication,
@@ -777,7 +778,7 @@ describe('local Jiuyou import packages', () => {
       publishJiuyouCapture(confirmJiuyouCapture(imported.capture, '2026-08-08T14:05:00Z'), '2026-08-08T14:10:00Z'),
     ]).rows[0].groups[0]
     expect(result.resultAvailable).toBe(true)
-    expect(result.settled).not.toBe(true)
+    expect(result.settled).toBe(true)
   })
 
   it('uses the pre-merge baseline when importing a second-week result into a pre-match capture', () => {
@@ -990,7 +991,8 @@ describe('jiuyou result projection', () => {
     }] })
     const result = buildJiuyouPublicView(store.captures).rows[0].groups[0]
     expect(result.resultAvailable).toBe(true)
-    expect(result.settled).not.toBe(true)
+    if (size === 11) expect(result.settled).toBe(true)
+    else expect(result.settled).not.toBe(true)
     expect(result.alliances.find((row) => row.name === group.alliances[0].name)).toMatchObject({ finalRank: 1, weeklyPoints: 12 })
     if (size === 12) {
       const missing = result.alliances.find((row) => row.name === group.alliances[11].name)!
@@ -1129,7 +1131,7 @@ describe('jiuyou result projection', () => {
     )
     const publicGroup = buildJiuyouPublicView(store.captures).rows[0].groups[0]
     expect(publicGroup.resultAvailable).toBe(true)
-    expect(publicGroup.settled).not.toBe(true)
+    expect(publicGroup.settled).toBe(true)
   })
 
   it('keeps valid member deltas when one group member has an invalid delta', () => {
@@ -1273,6 +1275,63 @@ describe('jiuyou result projection', () => {
       expect.objectContaining({ name: '部分采样妖盟2', score: 22, overallRank: 2 }),
     ]))
     expect(view?.groups[0]?.alliances.find((alliance) => alliance.name === '部分采样妖盟2')).not.toHaveProperty('weeklyPoints')
+  })
+})
+
+describe('jiuyou group settlement completeness', () => {
+  function rankedGroup(memberCount: number): JiuyouCapture['groups'][number] {
+    return {
+      gameType: 2,
+      groupId: 100001,
+      groupLabel: '神威G',
+      tier: 'divine' as const,
+      alliances: Array.from({ length: memberCount }, (_, index) => ({
+        seedRank: index + 1,
+        unionId: `u-${index + 1}`,
+        name: `妖盟${index + 1}`,
+        leaderName: `盟主${index + 1}`,
+        power: '100',
+        score: null,
+        overallRank: null,
+        finalRank: index + 1,
+      })),
+    }
+  }
+
+  it.each([1, 8, 11, 12])('settles %i fully identified rows without requiring a 12-member group or rank coverage', (memberCount) => {
+    expect(isJiuyouGroupSettled(rankedGroup(memberCount))).toBe(true)
+  })
+
+  it('does not require consecutive or complete rank coverage for the existing members', () => {
+    const sparseRanks = rankedGroup(3)
+    sparseRanks.alliances.forEach((alliance, index) => {
+      alliance.finalRank = [2, 7, 12][index]
+    })
+    expect(isJiuyouGroupSettled(sparseRanks)).toBe(true)
+  })
+
+  it('keeps empty, incomplete, duplicate-rank, and invalid-membership groups unsettled', () => {
+    expect(isJiuyouGroupSettled(rankedGroup(0))).toBe(false)
+
+    const missingRank = rankedGroup(2)
+    missingRank.alliances[1].finalRank = null
+    expect(isJiuyouGroupSettled(missingRank)).toBe(false)
+
+    const duplicateRank = rankedGroup(2)
+    duplicateRank.alliances[1].finalRank = duplicateRank.alliances[0].finalRank
+    expect(isJiuyouGroupSettled(duplicateRank)).toBe(false)
+
+    const outOfRangeRank = rankedGroup(1)
+    outOfRangeRank.alliances[0].finalRank = 13
+    expect(isJiuyouGroupSettled(outOfRangeRank)).toBe(false)
+
+    const missingUnionId = rankedGroup(2)
+    missingUnionId.alliances[1].unionId = '  '
+    expect(isJiuyouGroupSettled(missingUnionId)).toBe(false)
+
+    const duplicateUnionId = rankedGroup(2)
+    duplicateUnionId.alliances[1].unionId = duplicateUnionId.alliances[0].unionId
+    expect(isJiuyouGroupSettled(duplicateUnionId)).toBe(false)
   })
 })
 
@@ -1469,6 +1528,48 @@ describe('jiuyou public projection', () => {
       guildPath: '/guild/cross/1/u-1',
     })
     expect(JSON.stringify(result)).not.toMatch(/unionId|gameType|groupId/)
+  })
+
+  it('marks a fully resolved short group settled but leaves a missing member result partial', () => {
+    const capture = captureFixture()
+    capture.status = 'confirmed'
+    capture.publishedAt = '2026-08-05T03:00:00Z'
+    capture.resultWeekIndex = 2
+    capture.groups = [{
+      gameType: 2,
+      groupId: 100007,
+      groupLabel: '神威G',
+      tier: 'divine',
+      alliances: Array.from({ length: 11 }, (_, index) => ({
+        seedRank: index + 1,
+        unionId: `u-${index + 1}`,
+        name: `妖盟${index + 1}`,
+        leaderName: `盟主${index + 1}`,
+        power: '100',
+        score: 12 - index,
+        overallRank: index + 1,
+        finalRank: index + 1,
+        weeklyPoints: 12 - index,
+      })),
+    }]
+
+    const complete = buildJiuyouPublicCapture([capture], { eventMonth: '2026-08', weekIndex: 2 })
+    expect(complete?.groups[0]).toMatchObject({ settled: true, resultAvailable: true })
+    expect(complete?.groups[0].alliances).toHaveLength(11)
+
+    const partial = {
+      ...capture,
+      id: 'capture-short-partial',
+      groups: [{
+        ...capture.groups[0],
+        alliances: capture.groups[0].alliances.map((alliance, index) => (
+          index === 10 ? { ...alliance, finalRank: null } : alliance
+        )),
+      }],
+    }
+    const partialProjection = buildJiuyouPublicCapture([partial], { eventMonth: '2026-08', weekIndex: 2 })
+    expect(partialProjection?.groups[0]).not.toHaveProperty('settled')
+    expect(partialProjection?.groups[0]).toMatchObject({ resultAvailable: true })
   })
 
   it('builds navigation only from published zone and half captures', () => {

@@ -174,7 +174,7 @@ export interface JiuyouPublicGroup {
   tier: JiuyouTier
   alliances: JiuyouPublicAlliance[]
   factions?: JiuyouPublicFaction[]
-  /** 只有 12 个妖盟都完成唯一的 1-12 名次时才会出现。 */
+  /** 现有成员均有非空唯一 unionId 和有效且唯一的 1-12 名次时才会出现。 */
   settled?: boolean
   /** At least one verified result can be viewed, even if the group is incomplete. */
   resultAvailable?: boolean
@@ -1005,7 +1005,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     seenGroups.add(key)
     if (!Array.isArray(group.alliances)) throw new Error('分组妖盟列表格式无效')
     // 游戏侧在分组阶段可能已返回少于 12 个妖盟（例如部分精锐组）。
-    // 保留真实名单供审核/发布；成员结果逐行验证，完整结算仍要求 12 盟。
+    // 保留真实名单供审核/发布；完整结算状态按现有成员逐行验证，不要求固定成员数。
     if (group.alliances.length < 1) throw new Error('每个分组至少包含 1 个妖盟')
     if (group.alliances.length > 12) throw new Error('每个分组最多包含 12 个妖盟')
     const seedRanks = new Set<number>()
@@ -1300,9 +1300,9 @@ function normalizeRankForSettlement(value: unknown): number | null {
   return rank != null && rank >= 1 && rank <= 12 ? rank : null
 }
 
-/** A group is fully settled only when all twelve rows have unique 1-12 ranks. */
+/** A group is fully settled when every listed row has a unique unionId and a unique 1-12 rank. */
 export function isJiuyouGroupSettled(group: JiuyouGroupCapture): boolean {
-  if (group.alliances.length !== 12) return false
+  if (group.alliances.length === 0) return false
   const unionIds = new Set<string>()
   const ranks = new Set<number>()
   for (const alliance of group.alliances) {
@@ -1312,7 +1312,7 @@ export function isJiuyouGroupSettled(group: JiuyouGroupCapture): boolean {
     unionIds.add(unionId)
     ranks.add(finalRank)
   }
-  return ranks.size === 12 && [...ranks].every((rank) => rank >= 1 && rank <= 12)
+  return true
 }
 
 interface JiuyouMonthlyIndexEntry {

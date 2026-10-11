@@ -2258,7 +2258,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
             self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
 
-    def test_reordered_seed_same_eleven_members_settles_partially_not_as_twelve(self):
+    def test_reordered_seed_same_eleven_members_settles_without_twelve_member_threshold(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'
             target = self._capture(week=1, result_week=0, scores=[0] * 12, status='confirmed')
@@ -2271,14 +2271,14 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
 
             summary = collector.settle_capture(target['id'], incoming, path)
 
-            self.assertEqual(summary['settlementState'], 'partial')
-            self.assertEqual(summary['fullySettledGroupCount'], 0)
-            self.assertEqual(summary['partialSettlementGroupCount'], 1)
+            self.assertEqual(summary['settlementState'], 'settled')
+            self.assertEqual(summary['fullySettledGroupCount'], 1)
+            self.assertEqual(summary['partialSettlementGroupCount'], 0)
             saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
             rows = saved['groups'][0]['alliances']
             self.assertEqual(len(rows), 11)
             self.assertEqual(sum('finalRank' in row for row in rows), 11)
-            self.assertNotEqual(summary['settlementState'], 'settled')
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 1, -1)))
 
     def test_cross_group_duplicate_union_is_not_accepted_by_reordered_seed_match(self):
         target = self._capture(week=1, result_week=0)
@@ -2530,6 +2530,71 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         bounded = collector.settlement_summary([{'groups': many}])
         self.assertEqual(len(bounded['settlementWarnings']), 24)
         self.assertTrue(all(set(row) == {'gameType', 'groupId', 'code'} for row in bounded['settlementWarnings']))
+
+    def test_settlement_accepts_any_nonempty_roster_with_unique_valid_ranks(self):
+        cases = [
+            (1, [1.0]),
+            (1, [12]),
+            (8, [1, 3, 4, 6, 7, 9, 10, 12]),
+            (11, list(range(1, 12))),
+            (12, list(range(12, 0, -1))),
+        ]
+        for row_count, final_ranks in cases:
+            with self.subTest(row_count=row_count, final_ranks=final_ranks):
+                group = self._group()
+                group['alliances'] = group['alliances'][:row_count]
+                for row, final_rank in zip(group['alliances'], final_ranks):
+                    row['finalRank'] = final_rank
+
+                summary = collector.settlement_summary([{'groups': [group]}])
+
+                self.assertEqual(summary['settlementState'], 'settled')
+                self.assertEqual(summary['fullySettledGroupCount'], 1)
+                self.assertEqual(summary['partialSettlementGroupCount'], 0)
+                self.assertEqual(summary['pendingSettlementGroupCount'], 0)
+                self.assertEqual(summary['settlementWarnings'], [])
+                job_fields = collector.settlement_job_fields(summary)
+                self.assertEqual(job_fields['settlementState'], 'settled')
+                self.assertEqual(
+                    collector.settlement_status_message(summary), '完整结算1个分组'
+                )
+
+    def test_settlement_rejects_fractional_nonfinite_and_boolean_final_ranks(self):
+        invalid_ranks = [1.5, float('nan'), float('inf'), True]
+        for final_rank in invalid_ranks:
+            with self.subTest(final_rank=final_rank):
+                group = self._group()
+                group['alliances'] = group['alliances'][:1]
+                group['alliances'][0]['finalRank'] = final_rank
+
+                summary = collector.settlement_summary([{'groups': [group]}])
+
+                self.assertNotEqual(summary['settlementState'], 'settled')
+                self.assertEqual(summary['fullySettledGroupCount'], 0)
+
+    def test_short_roster_still_needs_unique_union_ids_and_valid_unique_final_ranks(self):
+        def one_group(rows):
+            return {'groups': [{'gameType': 2, 'groupId': 100001, 'alliances': rows}]}
+
+        valid_row = {'unionId': '3100010001', 'finalRank': 1}
+        cases = [
+            ([], 'unsettled', 0, 'final_rank_missing'),
+            ([{'unionId': '3100010001'}], 'unsettled', 0, 'final_rank_missing'),
+            ([{'unionId': '3100010001', 'finalRank': 13}], 'unsettled', 0, 'invalid_final_rank'),
+            ([valid_row, {'unionId': '3100010002', 'finalRank': 1}], 'partial', 1, 'partial_final_rank'),
+            ([valid_row, {'unionId': '', 'finalRank': 2}], 'partial', 1, 'partial_final_rank'),
+            ([valid_row, {'unionId': '   ', 'finalRank': 2}], 'partial', 1, 'partial_final_rank'),
+            ([valid_row, {'unionId': '3100010001', 'finalRank': 2}], 'partial', 1, 'partial_final_rank'),
+            ([valid_row, {'unionId': ' 3100010001 ', 'finalRank': 2}], 'partial', 1, 'partial_final_rank'),
+            ([valid_row, None], 'partial', 1, 'partial_final_rank'),
+        ]
+        for rows, expected_state, expected_partial_count, expected_code in cases:
+            with self.subTest(rows=rows):
+                summary = collector.settlement_summary([one_group(rows)])
+                self.assertEqual(summary['settlementState'], expected_state)
+                self.assertEqual(summary['fullySettledGroupCount'], 0)
+                self.assertEqual(summary['partialSettlementGroupCount'], expected_partial_count)
+                self.assertEqual(summary['settlementWarnings'][0]['code'], expected_code)
 
     def test_settlement_account_ids_are_safe_bounded_and_excluded_from_local_import(self):
         target = {'accountId': 'original-owner'}

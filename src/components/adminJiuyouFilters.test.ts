@@ -51,9 +51,39 @@ function captureFixture(options: {
 }
 
 describe('admin Jiuyou capture filters', () => {
-  it('recognizes only a complete unique 1-12 final ranking as settled', () => {
-    expect(isAdminJiuyouGroupSettled(groupFixture({ groupId: 100001, settled: true }))).toBe(true)
-    expect(isAdminJiuyouGroupSettled(groupFixture({ groupId: 100002, settled: true, size: 11 }))).toBe(false)
+  it.each([1, 8, 11, 12])('recognizes all %i saved alliances with unique valid results as settled', (size) => {
+    expect(isAdminJiuyouGroupSettled(groupFixture({ groupId: 100001, settled: true, size }))).toBe(true)
+  })
+
+  it('does not require final ranks to cover all twelve places', () => {
+    const group = groupFixture({ groupId: 100001, settled: true, size: 3 })
+    group.alliances.forEach((alliance, index) => { alliance.finalRank = [2, 4, 9][index] })
+    expect(isAdminJiuyouGroupSettled(group)).toBe(true)
+  })
+
+  it('does not settle an empty group or a group missing one result', () => {
+    expect(isAdminJiuyouGroupSettled(groupFixture({ groupId: 100001, settled: true, size: 0 }))).toBe(false)
+    const group = groupFixture({ groupId: 100001, settled: true, size: 11 })
+    group.alliances[10].finalRank = null
+    expect(isAdminJiuyouGroupSettled(group)).toBe(false)
+  })
+
+  it.each([0, 13, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid final rank %s', (rank) => {
+    const group = groupFixture({ groupId: 100001, settled: true, size: 3 })
+    group.alliances[2].finalRank = rank
+    expect(isAdminJiuyouGroupSettled(group)).toBe(false)
+  })
+
+  it('rejects duplicate final ranks and missing or duplicate alliance identities', () => {
+    const duplicateRank = groupFixture({ groupId: 100001, settled: true, size: 3 })
+    duplicateRank.alliances[2].finalRank = duplicateRank.alliances[0].finalRank
+    expect(isAdminJiuyouGroupSettled(duplicateRank)).toBe(false)
+    const missingUnion = groupFixture({ groupId: 100001, settled: true, size: 3 })
+    missingUnion.alliances[2].unionId = '  '
+    expect(isAdminJiuyouGroupSettled(missingUnion)).toBe(false)
+    const duplicateUnion = groupFixture({ groupId: 100001, settled: true, size: 3 })
+    duplicateUnion.alliances[2].unionId = duplicateUnion.alliances[0].unionId
+    expect(isAdminJiuyouGroupSettled(duplicateUnion)).toBe(false)
   })
 
   it('filters capture records by month, week and zone', () => {
@@ -77,13 +107,15 @@ describe('admin Jiuyou capture filters', () => {
   it('keeps only unautomatically-settled groups for local package follow-up', () => {
     const settled = groupFixture({ groupId: 100001, settled: true })
     const pending = groupFixture({ groupId: 100002 })
-    const partial = groupFixture({ groupId: 100003, size: 11, settled: true })
+    const shortSettled = groupFixture({ groupId: 100003, size: 11, settled: true })
+    const partial = groupFixture({ groupId: 100004, size: 11, settled: true })
+    partial.alliances[10].finalRank = null
     const capture = captureFixture({
       id: 'mixed',
       eventMonth: '2026-08',
       weekIndex: 2,
       zone: 1,
-      groups: [settled, pending, partial],
+      groups: [settled, pending, shortSettled, partial],
     })
 
     const filtered = filterAdminJiuyouCaptures([capture], {
@@ -94,6 +126,6 @@ describe('admin Jiuyou capture filters', () => {
     })
 
     expect(filtered).toHaveLength(1)
-    expect(filtered[0].groups.map((group) => group.groupId)).toEqual([100002, 100003])
+    expect(filtered[0].groups.map((group) => group.groupId)).toEqual([100002, 100004])
   })
 })

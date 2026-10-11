@@ -14,9 +14,9 @@ export interface FilteredAdminJiuyouCapture {
   groups: JiuyouGroupCapture[]
 }
 
-/** Mirrors the server-side automatic settlement invariant without exposing admin-only data. */
+/** Every saved alliance must have a unique valid result; the roster need not fill twelve seats. */
 export function isAdminJiuyouGroupSettled(group: JiuyouGroupCapture): boolean {
-  if (group.alliances.length !== 12) return false
+  if (group.alliances.length === 0) return false
   const unionIds = new Set<string>()
   const finalRanks = new Set<number>()
   for (const alliance of group.alliances) {
@@ -28,7 +28,7 @@ export function isAdminJiuyouGroupSettled(group: JiuyouGroupCapture): boolean {
     unionIds.add(unionId)
     finalRanks.add(finalRank)
   }
-  return finalRanks.size === 12
+  return true
 }
 
 /** True when at least one alliance has a usable post-event rank or score, even if the group is incomplete. */

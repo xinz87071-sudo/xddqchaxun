@@ -77,7 +77,33 @@ describe('AdminJiuyouCaptureHeading', () => {
 
     expect(renderHeading(noSettledGroups)).toContain('未结算')
     expect(renderHeading(allSettled)).toContain('已结算')
-    expect(renderHeading(partiallySettled)).toContain('部分结算（完整 1/3 组）')
+    expect(renderHeading(partiallySettled)).toContain('部分结算（完整 2/3 组）')
+  })
+
+  it.each([1, 8, 11])('shows a fully ranked %i-alliance roster as settled', (size) => {
+    const capture = captureFixture({ groups: [groupFixture({ groupId: 350001, settled: true, size })] })
+    const markup = renderHeading(capture)
+    expect(markup).toContain('aria-label="结算状态：已结算"')
+    expect(markup).not.toContain('部分结算')
+    expect(markup).not.toContain('部分结果')
+  })
+
+  it('settles an eleven-group capture when all results are present in its three short groups', () => {
+    const capture = captureFixture({
+      half: 'lower',
+      groups: Array.from({ length: 11 }, (_, index) => groupFixture({
+        groupId: 360001 + index,
+        settled: true,
+        size: index >= 5 && index <= 7 ? 11 : 12,
+      })),
+    })
+    expect(renderHeading(capture)).toContain('aria-label="结算状态：已结算"')
+    expect(filterAdminJiuyouCaptures([capture], {
+      eventMonth: capture.eventMonth,
+      weekIndex: capture.weekIndex,
+      zone: null,
+      settlement: 'unsettled',
+    })).toEqual([])
   })
 
   it('does not infer settlement from publication or hasSettledScores and keeps an empty capture unsettled', () => {
@@ -90,6 +116,7 @@ describe('AdminJiuyouCaptureHeading', () => {
       hasSettledScores: true,
       groups: [],
     })
+    publishedWithoutAValidSettledGroup.groups[0].alliances[10].finalRank = null
 
     expect(renderHeading(publishedWithoutAValidSettledGroup)).toContain('部分结果（完整 0/1 组）')
     expect(renderHeading(emptyCaptureWithHistoricalScoreFlag)).toContain('未结算')

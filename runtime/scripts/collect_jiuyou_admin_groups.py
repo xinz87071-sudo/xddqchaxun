@@ -743,6 +743,17 @@ def _row_union_id(row: dict[str, Any]) -> str:
     return str(value)
 
 
+def _settlement_final_rank(value: Any) -> int | None:
+    """Parse a persisted final rank without truncating invalid float values."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and (
+        not math.isfinite(value) or not value.is_integer()
+    ):
+        return None
+    return optional_int(value)
+
+
 def _row_score(row: dict[str, Any]) -> int | None:
     value = row.get('score', row.get('unionScore'))
     parsed = optional_int(value)
@@ -919,16 +930,16 @@ def _settlement_group_state(group: dict[str, Any]) -> tuple[str, str]:
         return 'pending', 'incomplete_result_data'
     rows = [row for row in raw_rows if isinstance(row, dict)]
     all_rows_are_dicts = len(rows) == len(raw_rows)
-    union_ids = [_row_union_id(row) for row in rows]
-    final_ranks = [optional_int(row.get('finalRank')) for row in rows]
+    union_ids = [_row_union_id(row).strip() for row in rows]
+    final_ranks = [_settlement_final_rank(row.get('finalRank')) for row in rows]
     valid_ranks = [rank for rank in final_ranks if rank is not None and 1 <= rank <= 12]
     fully_settled = (
-        len(raw_rows) == 12
+        bool(rows)
         and all_rows_are_dicts
         and all(union_ids)
-        and len(set(union_ids)) == 12
-        and len(valid_ranks) == 12
-        and set(valid_ranks) == set(range(1, 13))
+        and len(set(union_ids)) == len(rows)
+        and len(valid_ranks) == len(rows)
+        and len(set(valid_ranks)) == len(rows)
     )
     if fully_settled:
         return 'settled', ''
