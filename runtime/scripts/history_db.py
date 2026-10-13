@@ -1489,6 +1489,52 @@ def query_departed_union_members(
     return [dict(row) for row in rows]
 
 
+def query_joined_union_members(
+    region_id: int,
+    union_id: int | str,
+    *,
+    days: int = 30,
+    as_of: str | None = None,
+    db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    """Observed joins, one latest event per player; baseline sightings are not joins."""
+    normalized_as_of = normalize_recorded_at(as_of)
+    end = dt.datetime.strptime(normalized_as_of[:19], '%Y-%m-%d %H:%M:%S')
+    time_where = 'and event_at <= ?'
+    time_params: list[Any] = [normalized_as_of]
+    if days > 0:
+        cutoff = (end - dt.timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+        time_where += ' and event_at >= ?'
+        time_params.append(cutoff)
+    with closing(connect_db(db_path)) as conn:
+        rows = conn.execute(
+            f'''
+            with latest_join as (
+              select player_id, max(event_at) as joined_at
+              from member_union_events
+              where region_id = ? and union_id = ? and event_type = 'joined' {time_where}
+              group by player_id
+            )
+            select event.player_id, event.player_name, event.last_power as joined_power,
+                   event.realm_id, latest.joined_at,
+                   case when status.player_id is null then null
+                        when status.departed_at is null then 1 else 0 end as current_member
+            from latest_join latest
+            join member_union_events event
+              on event.region_id = ? and event.union_id = ?
+              and event.player_id = latest.player_id and event.event_type = 'joined'
+              and event.event_at = latest.joined_at
+            left join member_union_status status
+              on status.region_id = event.region_id and status.union_id = event.union_id
+              and status.player_id = event.player_id
+            order by latest.joined_at desc, length(event.last_power) desc,
+                     event.last_power desc, event.player_id
+            ''',
+            [int(region_id), to_text(union_id), *time_params, int(region_id), to_text(union_id)],
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def query_union_member_changes(
     region_id: int,
     union_id: int | str,
@@ -3226,6 +3272,7 @@ def parse_args() -> argparse.Namespace:
     query_changes.add_argument('--region-id', type=int, required=True)
     query_changes.add_argument('--union-id', required=True)
     query_changes.add_argument('--days', type=int, default=30)
+    query_changes.add_argument('--include-joined-members', action='store_true')
 
     query_trends = sub.add_parser('query-union-monthly-trends')
     query_trends.add_argument('--region-id', type=int, required=True)
@@ -3325,12 +3372,19 @@ def main() -> int:
         )})
         return 0
     if args.cmd == 'query-union-member-changes':
-        print_json(query_union_member_changes(
+        as_of = normalize_recorded_at(None)
+        changes: dict[str, Any] = query_union_member_changes(
             args.region_id,
             args.union_id,
             days=args.days,
+            as_of=as_of,
             db_path=db_path,
-        ))
+        )
+        if args.include_joined_members:
+            changes['joinedMembers'] = query_joined_union_members(
+                args.region_id, args.union_id, days=args.days, as_of=as_of, db_path=db_path,
+            )
+        print_json(changes)
         return 0
     if args.cmd == 'query-union-monthly-trends':
         print_json(query_union_monthly_trends(

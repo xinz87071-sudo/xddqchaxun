@@ -35,6 +35,8 @@
 .history-range-tab { display: flex !important; flex: 1 1 0; align-items: center; justify-content: center; width: auto !important; min-width: 0; max-width: none; box-sizing: border-box; margin: 0; padding: 0; line-height: 1; white-space: nowrap; }
 .history-range-tab::after { border: 0; }
 .member-tab { flex: 1; }
+.member-row__power--joined { display: flex; flex-direction: column; align-items: flex-end; gap: 7rpx; }
+.member-row__power--joined text:first-child { color: var(--fg-tertiary); font-size: 22rpx; }
 .history-range-tab--active, .member-tab--active { border-color: var(--primary); color: var(--primary); background: rgba(36, 107, 99, .08); font-weight: 700; }
 .detail-chart-card { position: relative; padding: 18rpx; }
 .history-comparison-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 22rpx; margin: 0 0 4rpx; color: var(--fg-secondary); font-size: 23rpx; }.history-comparison-legend text { display: flex; align-items: center; gap: 8rpx; }.history-comparison-legend i { width: 20rpx; height: 4rpx; border-radius: 4rpx; background: #6c8cff; }.history-comparison-legend .history-comparison-legend__secondary { background: #d29a35; }

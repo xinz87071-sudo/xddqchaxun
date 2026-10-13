@@ -144,6 +144,16 @@ function normalizeDeparted(member) {
   }
 }
 
+function normalizeJoined(member) {
+  return {
+    ...member,
+    powerText: formatPower(member.joined_power),
+    levelText: formatNumber(member.role_level),
+    joinedAtText: displayDate(member.joined_at),
+    statusText: member.current_member == null ? '待确认' : member.current_member ? '在盟' : '已退盟',
+  }
+}
+
 function normalizeHistory(rows) {
   const daily = new Map()
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -188,6 +198,7 @@ function normalizeGuildPayload(payload) {
     },
     members,
     departed: premiumAccess ? (payload.departed || []).map(normalizeDeparted) : [],
+    joined: premiumAccess ? (payload.joined || []).map(normalizeJoined) : [],
     changes: payload?.changes || { days: 30, joined: 0, left: 0 },
     premiumAccess,
     ownGuild,
@@ -554,6 +565,7 @@ Page({
     memberSortField: 'latest_power',
     memberSortDirection: 'desc',
     departed: [],
+    joined: [],
     changes: { days: 30, joined: 0, left: 0 },
     history: [],
     historyDays: 30,
@@ -666,7 +678,8 @@ Page({
   },
 
   selectMemberTab(event) {
-    const tab = event.currentTarget.dataset.tab === 'departed' ? 'departed' : 'active'
+    const requested = event.currentTarget.dataset.tab
+    const tab = ['departed', 'joined'].includes(requested) ? requested : 'active'
     this.setData({ activeTab: tab })
   },
 

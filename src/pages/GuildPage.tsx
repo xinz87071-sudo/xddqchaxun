@@ -13,6 +13,7 @@ import {
 import type {
   DepartedMember,
   GuildDetail,
+  JoinedMember,
   Member,
   MemberChanges,
   MemberHistoryRow,
@@ -21,6 +22,7 @@ import type {
 import type { ExportScope } from '../localData/exportScope'
 import type { LocalExportOption, ManualGuildRating } from '../localData/types'
 import { MemberTable } from '../components/MemberTable'
+import { JoinedMembersTable } from '../components/JoinedMembersTable'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
 import { GuildCompareDialog } from '../components/GuildCompareDialog'
@@ -44,7 +46,7 @@ import { formatDate, formatNumber } from '../utils/format'
 import { buildGuildPowerChartData } from './guildPowerChart'
 import { resolveGuildViewCapabilities } from './guildViewCapabilities'
 
-type Tab = 'active' | 'departed'
+type Tab = 'active' | 'departed' | 'joined'
 
 interface GuildComparisonState {
   regionId: number
@@ -77,6 +79,7 @@ export function GuildPage() {
   const [guild, setGuild] = useState<GuildDetail | null>(null)
   const [members, setMembers] = useState<Member[]>([])
   const [departed, setDeparted] = useState<DepartedMember[]>([])
+  const [joined, setJoined] = useState<JoinedMember[]>([])
   const [changes, setChanges] = useState<MemberChanges | null>(null)
   const [history, setHistory] = useState<PowerHistoryRow[]>([])
   const [days, setDays] = useState(30)
@@ -142,6 +145,8 @@ export function GuildPage() {
       setLoading(true)
       setError(null)
       setErrorStatus(null)
+      setJoined([])
+      setTab('active')
       if (!isLocalCrossGuild) {
         setOwnGuild(false)
         setCanConfigureRatingAccount(false)
@@ -157,6 +162,7 @@ export function GuildPage() {
           setGuild(data.guild)
           setMembers(data.members)
           setDeparted(data.departed)
+          setJoined(data.access?.premium === false ? [] : data.joined || [])
           setChanges(data.changes)
           setPremiumAccess(data.access?.premium !== false)
           setOwnGuild(data.access?.ownGuild === true)
@@ -537,7 +543,7 @@ export function GuildPage() {
           <div>
             <span className="role-badge role-user">普通用户</span>
             <h2>成员详情属于妖盟会员功能</h2>
-            <p>绑定妖盟的会员有效期内，已验证成员账号可查看成员、六维、历史与退盟记录。</p>
+            <p>绑定妖盟的会员有效期内，已验证成员账号可查看成员、六维、历史与入退盟记录。</p>
           </div>
           <Link to="/me" className="btn">查看账号状态</Link>
         </section>
@@ -664,6 +670,13 @@ export function GuildPage() {
             >
               在盟 ({members.length})
             </button>
+            {isLocalCrossGuild && <button
+              type="button"
+              className={`tab ${tab === 'joined' ? 'active' : ''}`}
+              onClick={() => setTab('joined')}
+            >
+              新入盟 ({joined.length})
+            </button>}
             <button
               type="button"
               className={`tab ${tab === 'departed' ? 'active' : ''}`}
@@ -681,7 +694,7 @@ export function GuildPage() {
             showRating={guild.has_rating}
             manualRatingEditor={manualRatingEditor}
           />
-        ) : (
+        ) : tab === 'joined' ? <JoinedMembersTable members={joined} /> : (
           <div className="table-wrap">
             <table className="data">
               <thead>

@@ -35,6 +35,8 @@ interface CrossResponse {
 }
 interface Detail {
   guild: { region_id: number; region_name: string }
+  joined: Array<{ id: string; role_name: string; joined_power: string; joined_at: string; current_member: boolean | null }>
+  access: { premium: boolean }
   members: Array<{
     id: string; role_name: string; parry: string | null; reduce_parry: string | null
     breaking_armor: string | null; reduce_breaking_armor: string | null
@@ -179,6 +181,14 @@ it('serves standard groups consistently through cross cards, registration, detai
         insertExisting.run(existingGuild.unionId, `${server}1234`, server,
           `fixture普通角色${server}`, existingGuild.name, observedAt, observedAt)
       }
+      // Dates are relative to the query clock; never depend on the real database.
+      const joinedAt = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace('T', ' ')
+      const event = db.prepare(`insert into member_union_events
+        (region_id,union_id,player_id,event_type,event_at,player_name,last_power,realm_id)
+        values (900,?,?,'joined',?,?,?,100)`)
+      event.run(guilds[0].unionId, `${guilds[0].first}${guilds[0].unionId.slice(-4)}`,
+        joinedAt, 'fixture新入盟', '1234567890123')
+      event.run(guilds[0].unionId, '900719925474099312345', joinedAt, 'fixture状态待确认', '100')
     } finally { db.close() }
     // Replay a synthetic 109 wire response through the real decoder, collector
     // and SQLite importer. Never use a real game session or private runtime.
@@ -282,6 +292,10 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
       const blocked = await running.request('/local-data/cross/regions?all=1')
       expect(blocked.status).toBe(403)
       await blocked.arrayBuffer()
+      const restrictedDetail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
+      expect(restrictedDetail.access.premium).toBe(false)
+      expect(restrictedDetail.joined).toEqual([])
+      expect(JSON.stringify(restrictedDetail)).not.toContain('fixture新入盟')
     } finally {
       policy.prepare("update site_users set base_role='admin' where username='fixtureadmin'").run()
       policy.close()
@@ -312,6 +326,12 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     const detail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
     expect(detail.guild).toMatchObject({ region_id: 900, region_name: groupA.label })
     expect(detail.members).toHaveLength(4)
+    expect(detail.joined).toHaveLength(2)
+    expect(detail.joined[0]).toMatchObject({ role_name: 'fixture新入盟', joined_power: '1234567890123', current_member: true })
+    expect(detail.joined[1]).toMatchObject({ role_name: 'fixture状态待确认', current_member: null })
+    expect(detail.joined.every(member => isMemberPublicId(member.id))).toBe(true)
+    expect(detail.joined[0].id).toBe(detail.members.find(member => member.role_name === `fixture角色${guilds[0].first}`)!.id)
+    expect(JSON.stringify(detail.joined)).not.toContain('900719925474099312345')
     const combatMember = detail.members.find(member => member.role_name === `fixture角色${guilds[0].first}`)!
     expect(combatMember).toMatchObject({
       parry: '0', reduce_parry: '1234', breaking_armor: '900719925474099312345', reduce_breaking_armor: '12.50',
@@ -353,9 +373,11 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     }
     const aliasDetail = await json<Detail>(`/local-data/cross/2252/union/${guilds[0].unionId}`)
     expect(aliasDetail.guild.region_name).toBe(groupA.label)
+    expect(aliasDetail.joined).toEqual(detail.joined)
     const standardDetail = await json<Detail>(`/local-data/cross/${groupA.id}/union/${guilds[0].unionId}`)
     expect(standardDetail.guild).toMatchObject({ region_id: 900, region_name: groupA.label })
     expect(standardDetail.members).toHaveLength(4)
+    expect(standardDetail.joined).toEqual(detail.joined)
     const search = await json<{ alliances: Array<{ unionId: string; regionName: string }> }>(`/local-data/search?q=${guilds[0].unionId}&scope=alliances`)
     expect(search.alliances.find((row: { unionId: string }) => row.unionId === guilds[0].unionId)?.regionName)
       .toBe(groupA.label)

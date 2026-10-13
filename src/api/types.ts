@@ -279,6 +279,15 @@ export interface DepartedMember {
   departed_at: string
 }
 
+export interface JoinedMember {
+  id: number | string
+  role_name: string
+  role_level: number
+  joined_power: string
+  joined_at: string
+  current_member: boolean | null
+}
+
 export interface PowerHistoryRow {
   total_power: string
   member_count: number

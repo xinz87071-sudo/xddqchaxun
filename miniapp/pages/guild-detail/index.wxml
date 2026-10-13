@@ -35,7 +35,7 @@
 
     <view wx:if="{{!premiumAccess}}" class="surface membership-callout">
       <view class="membership-callout__head"><text>普通用户</text><strong>成员详情属于妖盟会员功能</strong></view>
-      <view class="muted">开通网站会员后，可查看成员、六维属性、历史变化、车头和退盟记录。</view>
+      <view class="muted">开通网站会员后，可查看成员、六维属性、历史变化、车头和入退盟记录。</view>
       <button class="button-secondary" bindtap="goProfile">查看账号状态</button>
     </view>
 
@@ -117,6 +117,7 @@
           <view class="detail-section__title">成员</view>
           <view class="member-tabs">
             <button data-tab="active" class="member-tab {{activeTab === 'active' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">在盟成员 {{members.length}}</button>
+            <button data-tab="joined" class="member-tab {{activeTab === 'joined' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">新入盟 {{joined.length}}</button>
             <button data-tab="departed" class="member-tab {{activeTab === 'departed' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">退盟成员 {{departed.length}}</button>
           </view>
         </view>
@@ -148,6 +149,13 @@
               <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
             </view>
           </scroll-view>
+        </view>
+        <view wx:elif="{{activeTab === 'joined'}}" class="surface member-list">
+          <view wx:for="{{joined}}" wx:key="id" class="member-row">
+            <view class="member-row__identity"><strong>{{item.role_name}}</strong><text>入盟时 Lv.{{item.levelText}} · {{item.statusText}}</text><text>{{item.joinedAtText}}</text></view>
+            <view class="member-row__power member-row__power--joined"><text>入盟时战力</text><text>{{item.powerText}}</text></view>
+          </view>
+          <view wx:if="{{!joined.length}}" class="empty">近 30 日暂无已确认的新入盟记录</view>
         </view>
         <view wx:else class="surface member-list">
           <view wx:for="{{departed}}" wx:key="id" class="member-row member-row--departed">

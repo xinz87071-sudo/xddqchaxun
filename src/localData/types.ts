@@ -1,6 +1,7 @@
 import type {
   DepartedMember,
   GuildDetail,
+  JoinedMember,
   Member,
   MemberChanges,
   PowerHistoryRow,
@@ -107,6 +108,8 @@ export interface LocalGuildData {
   guild: GuildDetail
   members: Member[]
   departed: DepartedMember[]
+  /** Latest observed join per player in the last 30 days; absent on legacy payloads. */
+  joined?: JoinedMember[]
   changes: MemberChanges
   history: PowerHistoryRow[]
   supreme: SupremePrediction | null

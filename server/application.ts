@@ -755,6 +755,10 @@ function protectGuildMemberIds(data: LocalGuildData): LocalGuildData {
       ...member,
       id: publicMemberId(regionId, unionId, member.id),
     })),
+    joined: (data.joined || []).map((member) => ({
+      ...member,
+      id: publicMemberId(regionId, unionId, member.id),
+    })),
   }
 }
 
@@ -1187,7 +1191,8 @@ async function loadOwnedCrossGuild(
       unionId,
       '--days',
       '30',
-    ]) as Promise<{ days?: unknown; joined?: unknown; left?: unknown }>,
+      '--include-joined-members',
+    ]) as Promise<{ days?: unknown; joined?: unknown; left?: unknown; joinedMembers?: Array<Record<string, unknown>> }>,
   ])
   const effectiveRegion = routingRegions.find((row) => row.id === effectiveRegionId)
   const output: LocalCrossTopOutput = {
@@ -1265,6 +1270,14 @@ async function loadOwnedCrossGuild(
       joined: localSearchNumber(memberChanges.joined) || 0,
       left: localSearchNumber(memberChanges.left) || 0,
     },
+    joined: (memberChanges.joinedMembers || []).map((row) => ({
+      id: localSearchText(row.player_id),
+      role_name: localSearchText(row.player_name),
+      role_level: localSearchNumber(row.realm_id) || 0,
+      joined_power: localSearchText(row.joined_power) || '0',
+      joined_at: localSearchText(row.joined_at),
+      current_member: row.current_member == null ? null : Number(row.current_member) === 1,
+    })),
   }
 }
 
@@ -4978,6 +4991,7 @@ function localDataMiddleware(): HttpMiddleware {
                 },
                 members: [],
                 departed: [],
+                joined: [],
                 history: [],
                 supreme: null,
                 changes: { days: 30, joined: 0, left: 0 },

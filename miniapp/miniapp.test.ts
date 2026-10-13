@@ -1263,6 +1263,62 @@ describe('miniapp project', () => {
     })
   })
 
+  it('loads joined members and switches the new arrivals tab without another request', async () => {
+    const requests: string[] = []
+    let payload: Record<string, unknown> = {
+      guild: { name: 'fixture对面妖盟', total_power: '5000000000000' }, members: [],
+      access: { premium: true, ownGuild: false },
+      joined: [true, false, null].map((current_member, index) => ({
+        id: `public-${index}`, role_name: `fixture新人${index}`, role_level: 1024,
+        joined_power: '1250000000000', joined_at: '2026-10-13 10:00:00', current_member,
+      })),
+    }
+    const page = miniPage('pages/guild-detail/index.js', {
+      '../../services/api': { get: async (requestPath: string) => { requests.push(requestPath); return payload } },
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/format': miniFormatters(),
+    }) as Record<string, unknown>
+    const instance = Object.assign({}, page, {
+      data: { ...(page.data as Record<string, unknown>) }, _regionId: 371, _unionId: '3100040043',
+      setData(update: Record<string, unknown>, callback?: () => void) {
+        Object.assign(this.data, update)
+        callback?.()
+      },
+      drawCharts() {}, loadHistory() {},
+    }) as {
+      data: Record<string, unknown>; load: () => Promise<void>
+      selectMemberTab: (event: { currentTarget: { dataset: { tab: string } } }) => void
+    }
+    await instance.load()
+    expect(instance.data.joined).toMatchObject([
+      { id: 'public-0', role_name: 'fixture新人0', powerText: '1.25万亿', levelText: '1,024', joinedAtText: '2026-10-13 10:00', statusText: '在盟' },
+      { id: 'public-1', statusText: '已退盟' },
+      { id: 'public-2', statusText: '待确认' },
+    ])
+    instance.selectMemberTab({ currentTarget: { dataset: { tab: 'joined' } } })
+    expect(instance.data.activeTab).toBe('joined')
+    expect(requests).toEqual(['/api/mini/data/cross/371/union/3100040043'])
+    instance.selectMemberTab({ currentTarget: { dataset: { tab: 'departed' } } })
+    expect(instance.data.activeTab).toBe('departed')
+    instance.selectMemberTab({ currentTarget: { dataset: { tab: 'invalid' } } })
+    expect(instance.data.activeTab).toBe('active')
+    const view = read('pages/guild-detail/index.wxml')
+    expect(view).toContain('新入盟 {{joined.length}}')
+    expect(view).toContain('wx:elif="{{activeTab === \'joined\'}}"')
+    expect(view).toContain('近 30 日暂无已确认的新入盟记录')
+    expect(view).not.toContain('member-joined-note')
+    // A permission downgrade must not keep the previous premium arrivals.
+    payload = { ...payload, access: { premium: false } }
+    await instance.load()
+    expect(instance.data.joined).toEqual([])
+    expect(instance.data.premiumAccess).toBe(false)
+    // Compatibility with an older backend lacking the new field.
+    delete payload.joined
+    payload.access = { premium: true }
+    await instance.load()
+    expect(instance.data.joined).toEqual([])
+  })
+
   it('loads the selected comparison guild history for the current range', async () => {
     const requests: string[] = []
     const page = miniPage('pages/guild-detail/index.js', {
