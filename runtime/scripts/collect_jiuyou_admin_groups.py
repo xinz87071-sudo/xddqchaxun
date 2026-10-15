@@ -1247,6 +1247,13 @@ def _snapshot_baseline_scores(
     result: dict[str, int] = {}
     target_rows = _rows_by_union(target_group)
     target_result_week = optional_int(target.get('resultWeekIndex')) or 0
+    # Retain the real pre-match observation after a duplicate merge replaces
+    # the cumulative score. Otherwise a reload/recollection sees only the
+    # post-match total and can no longer reproduce the valid weekly delta.
+    for union_id, row in target_rows.items():
+        saved_baseline = optional_int(row.get('settlementBaselineScore'))
+        if saved_baseline is not None and saved_baseline >= 0:
+            result[union_id] = saved_baseline
     # ``resultWeekIndex >= 2`` identifies a post-match snapshot after the
     # first week.  Its rows contain the current cumulative totals, never the
     # pre-match baseline.  A duplicate same-week capture keeps the original
@@ -1255,6 +1262,8 @@ def _snapshot_baseline_scores(
     use_target_rows = target.get('half') == 'final' or target_result_week < 2
     if use_target_rows:
         for union_id, row in target_rows.items():
+            if union_id in result:
+                continue
             if overrides and (identity, union_id) in overrides:
                 score = overrides[(identity, union_id)]
             else:
@@ -1615,6 +1624,7 @@ def _settle_group_from_rank_map(
                 target_row.pop('finalRank', None)
             continue
         final_rank = 13 - weekly_points
+        target_row['settlementBaselineScore'] = baseline[union_id]
         if target_row.get('finalRank') != final_rank or target_row.get('weeklyPoints') != weekly_points:
             target_row['finalRank'] = final_rank
             target_row['weeklyPoints'] = weekly_points

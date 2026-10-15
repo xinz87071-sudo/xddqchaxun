@@ -6,6 +6,7 @@ import {
   type JiuyouPrivateAccountRow,
   type JiuyouRuntimeAccountRow,
 } from './jiuyou.ts'
+import { sanitizeJiuyouSettlementSummary } from './jiuyouSettlement.ts'
 
 export interface JiuyouAllGroupsPlanItem {
   index: number
@@ -236,7 +237,18 @@ const publicJobFields = [
   'failureCode', 'failureStage', 'failureType',
 ] as const
 const publicItemFields = ['index', 'label', 'status', 'groupCount', 'message', 'failureCode'] as const
-const publicItemBooleanFields = ['sessionRefreshAttempted', 'sessionRefreshRecovered'] as const
+const publicItemBooleanFields = ['sessionRefreshAttempted', 'sessionRefreshRecovered', 'partial'] as const
+const publicCollectionCountFields = ['powerCollectedCount', 'powerMissingCount', 'missingRankCount',
+  'warningCount', 'scoreUpdateCount', 'updatedCount', 'settledGroupCount'] as const
+
+function safeCollectionCounts(value: Record<string, unknown>) {
+  const result: Record<string, number> = {}
+  for (const key of publicCollectionCountFields) {
+    const number = value[key]
+    if (typeof number === 'number' && Number.isSafeInteger(number) && number >= 0) result[key] = number
+  }
+  return result
+}
 const publicOriginalWsFailureReasons = new Set(['login_no_response', 'session_expired'])
 const MAX_JIUYOU_ZONE = 99
 const MAX_CAPTURED_SCOPES = MAX_JIUYOU_ZONE * 3
@@ -270,6 +282,7 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
     const value = job[key]
     if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) result[key] = value
   }
+  Object.assign(result, safeCollectionCounts(job), sanitizeJiuyouSettlementSummary(job))
   if (typeof job.concurrency === 'number' && Number.isInteger(job.concurrency)
     && job.concurrency >= 1 && job.concurrency <= 16) result.concurrency = job.concurrency
   if (typeof job.intervalSeconds === 'number' && Number.isFinite(job.intervalSeconds)
@@ -285,6 +298,9 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
       const value = (item as Record<string, unknown>)[key]
       if (typeof value === 'boolean') row[key] = value
     }
+    Object.assign(row, safeCollectionCounts(item as Record<string, unknown>))
+    const state = (item as Record<string, unknown>).settlementState
+    if (state === 'settled' || state === 'partial' || state === 'unsettled') row.settlementState = state
     const originalWSFailureReason = (item as Record<string, unknown>).originalWSFailureReason
     if (typeof originalWSFailureReason === 'string' && publicOriginalWsFailureReasons.has(originalWSFailureReason)) {
       row.originalWSFailureReason = originalWSFailureReason

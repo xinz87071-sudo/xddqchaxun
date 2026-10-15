@@ -1280,6 +1280,7 @@ export interface JiuyouCaptureJob {
     gameType: number
   }>
   updated?: boolean
+  updatedCount?: number
   requiresAdminAttention?: boolean
   accountTotal?: number
   accountCompleted?: number
@@ -1301,6 +1302,13 @@ export interface JiuyouCaptureJob {
     status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed' | 'skipped'
     groupCount?: number
     capturedScopes?: JiuyouCapturedScope[]
+    partial?: boolean
+    powerCollectedCount?: number
+    powerMissingCount?: number
+    missingRankCount?: number
+    warningCount?: number
+    updatedCount?: number
+    settlementState?: 'settled' | 'partial' | 'unsettled'
     message?: string
     failureCode?: string
     /** Safe recovery telemetry; absent on older jobs and never includes session material. */

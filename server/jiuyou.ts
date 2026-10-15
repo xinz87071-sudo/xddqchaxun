@@ -79,6 +79,8 @@ export interface JiuyouAllianceRow {
   finalRank?: number | null
   /** 由赛前、赛后累计积分差得到的本周积分。 */
   weeklyPoints?: number | null
+  /** Internal observed pre-match score, not accepted from uploaded packages. */
+  settlementBaselineScore?: number
 }
 
 export interface JiuyouFaction {
@@ -422,6 +424,7 @@ function normalizeJiuyouAlliance(value: unknown, fallbackRank: number): JiuyouAl
   const finalRankRaw = finiteInteger(rowValue(row, 'finalRank', 'final_rank'))
   const finalRank = finalRankRaw != null && finalRankRaw >= 1 && finalRankRaw <= 12 ? finalRankRaw : null
   const weeklyPoints = finalRank != null ? 13 - finalRank : null
+  const settlementBaselineScore = finiteInteger(row.settlementBaselineScore)
   return {
     seedRank: finiteInteger(rowValue(row, 'seedRank', 'seed_rank', 'rank')) ?? fallbackRank,
     unionId: textValue(rowValue(row, 'unionId', 'union_id')),
@@ -432,6 +435,7 @@ function normalizeJiuyouAlliance(value: unknown, fallbackRank: number): JiuyouAl
     overallRank: finiteInteger(rowValue(row, 'overallRank', 'unionRank', 'union_rank')),
     finalRank,
     weeklyPoints,
+    ...(settlementBaselineScore != null && settlementBaselineScore >= 0 ? { settlementBaselineScore } : {}),
   }
 }
 
@@ -791,9 +795,14 @@ function baselineScores(
   overrides: Map<string, number | null>,
 ): Map<string, number> {
   const result = new Map<string, number>()
+  for (const row of targetGroup.alliances) {
+    const observed = finiteInteger(row.settlementBaselineScore)
+    if (observed != null && observed >= 0) result.set(row.unionId, observed)
+  }
   // A post-match total cannot also be its own pre-match baseline.
   const useTargetScores = target.half === 'final' || target.resultWeekIndex < 2
   for (const row of useTargetScores ? targetGroup.alliances : []) {
+    if (result.has(row.unionId)) continue
     const score = overrides.has(`${groupIdentity(targetGroup)}:${row.unionId}`)
       ? overrides.get(`${groupIdentity(targetGroup)}:${row.unionId}`)
       : row.score
@@ -909,6 +918,7 @@ function settleImportedGroup(
     const weeklyPoints = supportedDeltas.get(row.unionId)
     if (weeklyPoints == null) continue
     const finalRank = 13 - weeklyPoints
+    row.settlementBaselineScore = baseline.get(row.unionId)
     if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
       row.weeklyPoints = weeklyPoints
       row.finalRank = finalRank

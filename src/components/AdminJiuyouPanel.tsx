@@ -309,8 +309,8 @@ export function AdminJiuyouAllGroupCaptureControl({
     }
     onSettingsError?.(null)
     const message = existingLoginJsonOnly
-      ? `将只使用已有登录 JSON 账号采集九幽分组；会话失效时仅重新登录一次，验证码立即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重；只采集分组，不采战力、不发布。开始吗？`
-      : `将使用跨服采集账号池采集九幽分组。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重；只采集分组，不采战力、不发布。开始吗？`
+      ? `将只使用已有登录 JSON 账号采集九幽分组、积分排名与妖盟战力；会话失效时仅重新登录一次，验证码立即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
+      : `将使用跨服采集账号池采集九幽分组、积分排名与妖盟战力。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
     if (confirmed) onStart({ existingLoginJsonOnly, concurrency, intervalSeconds })
   }
@@ -417,13 +417,20 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
         <span>唯一分组 {job.groupCount ?? 0}</span>
         <span>新增入库 {job.addedGroupCount ?? 0}</span>
         <span>跨账号重复 {job.duplicateGroupCount ?? 0}</span>
+        {job.powerCollectedCount != null && <span>已读取妖盟战力 {job.powerCollectedCount} 项</span>}
+        {job.powerMissingCount != null && <span>战力缺失 {job.powerMissingCount} 项</span>}
+        {job.missingRankCount != null && <span>积分/排名缺失 {job.missingRankCount} 项</span>}
+        {job.updatedCount != null && <span>更新已有记录 {job.updatedCount} 条</span>}
       </div>
+      {completedJob && <AdminJiuyouSettlementJobSummary job={job} />}
       {completedJob && renderCapturedScopeSummary(job.capturedScopes)}
       {partial && (job.status !== 'queued' && job.status !== 'running') && (
         <small role="alert">
           {failed > 0 || skipped > 0 || job.status === 'failed'
             ? '本批次未全部成功；已完成的账号结果已刷新，请展开核对失败或跳过项。'
-            : '本批次存在需核验的分组响应；已保留返回数据，请展开核对逐账号说明。'}
+            : (job.powerMissingCount ?? 0) > 0 || (job.missingRankCount ?? 0) > 0
+              ? '本批次存在战力或积分/排名缺失；已保留返回数据，请展开核对逐账号说明。'
+              : '本批次存在需核验的分组响应；已保留返回数据，请展开核对逐账号说明。'}
         </small>
       )}
       {accounts.length > 0 && (

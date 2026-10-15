@@ -164,8 +164,8 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(confirmStart).toHaveBeenCalledTimes(1)
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('跨服采集账号池采集九幽分组'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('并发 16，账号启动间隔 0 秒'))
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组'))
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('不采战力、不发布'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('积分排名与妖盟战力'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('不自动发布'))
     expect(onStart).toHaveBeenCalledTimes(1)
 
     const busyControl = AdminJiuyouAllGroupCaptureControl({
@@ -267,7 +267,7 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('会话失效时仅重新登录一次'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('验证码立即停止'))
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不刷新登录、不回退密码')
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只采集分组，不采战力、不发布'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('自动去重并补齐已有分组'))
     expect(onStart).toHaveBeenCalledWith({ existingLoginJsonOnly: true, concurrency: 16, intervalSeconds: 0 })
 
     const loadingControl = AdminJiuyouAllGroupCaptureControl({

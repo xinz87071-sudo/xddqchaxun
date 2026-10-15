@@ -56,6 +56,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             'accountId': account_id,
             'eventMonth': event_month or actual_month,
             'weekIndex': week_index or actual_week,
+            'resultWeekIndex': 0,
             'createdAt': captured_at.isoformat().replace('+00:00', 'Z'),
             'groups': [cls._group(group_id) for group_id in group_ids],
         }
@@ -109,7 +110,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             mock.patch.dict(os.environ, {'XDDQ_JIUYOU_DB': str(database)}),
         ]
         if append_hook is not None:
-            patchers.append(mock.patch.object(collector, 'append_group_only_captures', side_effect=append_hook))
+            patchers.append(mock.patch.object(collector, 'save_capture', side_effect=append_hook))
         with ExitStack() as stack:
             for patcher in patchers:
                 stack.enter_context(patcher)
@@ -123,7 +124,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
 
         async def fake_collect_live(args, update):
             calls.append(args.account_id)
-            self.assertTrue(args.groups_only)
+            self.assertFalse(args.groups_only)
             self.assertTrue(args.skip_group_retry)
             self.assertTrue(args.stop_on_request_error)
             self.assertTrue(args.async_login_refresh)
@@ -185,8 +186,9 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertTrue(all(item['status'] == 'pending_review' for item in saved))
             self.assertTrue(all(item['resultWeekIndex'] == 0 for item in saved))
             self.assertTrue(all(
-                alliance['power'] is None and alliance['score'] is None
-                and alliance['overallRank'] is None
+                alliance['power'] == str(alliance['seedRank'] * 1000)
+                and alliance['score'] == alliance['seedRank']
+                and alliance['overallRank'] == alliance['seedRank']
                 for item in saved for group in item['groups'] for alliance in group['alliances']
             ))
 
@@ -201,15 +203,15 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         append_calls = []
         append_active = 0
         append_peak = 0
-        original_append = collector.append_group_only_captures
+        original_append = collector.save_capture
 
-        def append_hook(capture):
+        def append_hook(capture, *, detailed=False):
             nonlocal append_active, append_peak
             append_active += 1
             append_peak = max(append_peak, append_active)
             append_calls.append(tuple(group['groupId'] for group in capture['groups']))
             try:
-                return original_append(capture)
+                return original_append(capture, detailed=detailed)
             finally:
                 append_active -= 1
 
@@ -265,7 +267,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertEqual(len({id(event) for event in cancel_events.values()}), 20)
             self.assertTrue(all(event.is_set() for event in cancel_events.values()))
             self.assertEqual(append_peak, 1)
-            self.assertEqual(len(append_calls), 10)
+            self.assertEqual(len(append_calls), 20)
             self.assertEqual(result['status'], 'success')
             self.assertFalse(result['partial'])
             self.assertEqual(result['concurrency'], 16)
@@ -917,7 +919,9 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertFalse(calls[0]['forceRefresh'])
         self.assertFalse(calls[1]['existingOnly'])
         self.assertTrue(calls[1]['forceRefresh'])
-        for key in ('strict', 'groupsOnly', 'skipGroupRetry', 'stopOnRequestError'):
+        self.assertFalse(calls[0]['groupsOnly'])
+        self.assertFalse(calls[1]['groupsOnly'])
+        for key in ('strict', 'skipGroupRetry', 'stopOnRequestError'):
             self.assertTrue(calls[0][key])
             self.assertTrue(calls[1][key])
         self.assertIs(calls[0]['lock'], calls[1]['lock'])

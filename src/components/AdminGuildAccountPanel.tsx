@@ -27,7 +27,8 @@ import {
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
-import { createJiuyouGroupAccountJobPoller, requestCurrentJsonJiuyouGroupCapture } from './adminGuildAccountJiuyou'
+import { createJiuyouGroupAccountJobPoller, projectJiuyouGroupAccountData, requestCurrentJsonJiuyouGroupCapture, type JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
+import { jiuyouSettlementStateLabel } from './adminJiuyouSettlement'
 import { MountainRangeFilter } from './MountainRangeFilter'
 import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
 import {
@@ -41,7 +42,7 @@ import {
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
 type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data' | 'manual-rating'
-type JiuyouGroupAccountResult = {
+type JiuyouGroupAccountResult = JiuyouGroupAccountData & {
   success: boolean
   groupCount?: number
   addedGroupCount?: number
@@ -79,9 +80,15 @@ export function CrossAccountJiuyouGroupCaptureControl({
       {!running && !starting && result && (
         <>
           <small role="status">
-            {result.success ? '九幽分组采集成功' : '九幽分组采集失败'}
+            {result.success ? result.partial ? '九幽采集完成，部分数据未齐' : '九幽分组采集成功' : '九幽分组采集失败'}
             {result.groupCount != null ? ` · ${result.groupCount} 个分组` : ''}
           </small>
+          {result.powerCollectedCount != null && <small>已读取妖盟战力 {result.powerCollectedCount} 项</small>}
+          {result.powerMissingCount != null && result.powerMissingCount > 0 && <small role="alert">战力缺失 {result.powerMissingCount} 项</small>}
+          {result.missingRankCount != null && result.missingRankCount > 0 && <small role="alert">积分/排名缺失 {result.missingRankCount} 项</small>}
+          {result.settlementState && <small>{jiuyouSettlementStateLabel(result.settlementState)}</small>}
+          {result.success && result.partial === false && <small>可在九幽管理中审核发布</small>}
+          {result.updatedCount != null && result.updatedCount > 0 && <small>已更新已有记录 {result.updatedCount} 条</small>}
           {result.success && result.addedGroupCount != null && (
             <small>
               新增入库 {result.addedGroupCount} 个{result.addedGroupCount === 0 ? ' · 分组已存在' : ''}
@@ -319,6 +326,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
             ...(jobStatus.originalWSFailureReason
               ? { originalWSFailureReason: jobStatus.originalWSFailureReason }
               : {}),
+            ...projectJiuyouGroupAccountData(jobStatus),
           },
         }))
         setActiveJiuyouGroupJob(null)

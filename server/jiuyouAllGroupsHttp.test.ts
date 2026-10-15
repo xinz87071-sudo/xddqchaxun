@@ -100,7 +100,9 @@ for index, row in enumerate(planned):
         item['message'] = row.get('message', 'fixture skipped')
         item['failureCode'] = row.get('reasonCode', 'fixture_skipped')
     elif index == next(i for i, candidate in enumerate(planned) if candidate['status'] == 'queued'):
-        item.update({'status': 'success', 'groupCount': 2, 'message': 'fixture collected'})
+        item.update({'status': 'success', 'groupCount': 2, 'message': 'fixture collected',
+                     'powerCollectedCount': 24, 'powerMissingCount': 0, 'missingRankCount': 0,
+                     'partial': False, 'settlementState': 'settled'})
     else:
         item.update({'status': 'failed', 'message': 'fixture failure', 'failureCode': 'fixture_failure'})
     results.append(item)
@@ -140,6 +142,14 @@ atomic_json(job_path, {
     'addedGroupCount': 1,
     'duplicateGroupCount': 1,
     'partial': True,
+    'powerCollectedCount': 24,
+    'powerMissingCount': 0,
+    'missingRankCount': 0,
+    'updatedCount': 1,
+    'settlementState': 'settled',
+    'fullySettledGroupCount': 2,
+    'partialSettlementGroupCount': 0,
+    'pendingSettlementGroupCount': 0,
     'requiresAdminAttention': True,
     'capturedScopes': [
         # The first scope reflects the successful account row above; the next
@@ -652,10 +662,18 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       addedGroupCount: 1,
       duplicateGroupCount: 1,
       partial: true,
+      powerCollectedCount: 24,
+      powerMissingCount: 0,
+      missingRankCount: 0,
+      updatedCount: 1,
+      settlementState: 'settled',
+      fullySettledGroupCount: 2,
       capturedScopes: [{ zone: 1, half: 'final' }],
     })
     expect(summaryJob.accounts).toEqual([
-      { index: 1, label: '测试跨服甲', status: 'success', groupCount: 2, message: 'fixture collected', capturedScopes: [{ zone: 1, half: 'final' }] },
+      { index: 1, label: '测试跨服甲', status: 'success', groupCount: 2, message: 'fixture collected',
+        capturedScopes: [{ zone: 1, half: 'final' }], powerCollectedCount: 24, powerMissingCount: 0,
+        missingRankCount: 0, partial: false, settlementState: 'settled' },
       { index: 2, label: '测试跨服乙', status: 'failed', message: 'fixture failure', failureCode: 'fixture_failure' },
       { index: 3, label: '测试缺密跨服', status: 'skipped', message: '未配置游戏密码，已跳过', failureCode: 'missing_password' },
       { index: 4, label: '测试重复跨服', status: 'skipped', message: '账号配置重复，已跳过', failureCode: 'duplicate_config' },

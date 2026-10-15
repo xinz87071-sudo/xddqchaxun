@@ -1,6 +1,22 @@
 import type { JiuyouCaptureJob, SafeCrossAccount } from '../localData/types'
 
-export interface JiuyouGroupAccountJobStatus {
+export type JiuyouGroupAccountData = Pick<JiuyouCaptureJob,
+  'partial' | 'powerCollectedCount' | 'powerMissingCount' | 'missingRankCount' | 'updatedCount' | 'settlementState'>
+
+export function projectJiuyouGroupAccountData(job: JiuyouGroupAccountData): JiuyouGroupAccountData {
+  const data: JiuyouGroupAccountData = {}
+  for (const key of ['powerCollectedCount', 'powerMissingCount', 'missingRankCount', 'updatedCount'] as const) {
+    const value = job[key]
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) data[key] = value
+  }
+  if (typeof job.partial === 'boolean') data.partial = job.partial
+  if (job.settlementState === 'settled' || job.settlementState === 'partial' || job.settlementState === 'unsettled') {
+    data.settlementState = job.settlementState
+  }
+  return data
+}
+
+export interface JiuyouGroupAccountJobStatus extends JiuyouGroupAccountData {
   accountId: string
   status: 'queued' | 'running' | 'success' | 'failed'
   groupCount?: number
@@ -18,7 +34,7 @@ type JiuyouGroupAccountRecoveryFields = Pick<
 export type JiuyouGroupAccountJobResponse = Pick<
   JiuyouCaptureJob,
   'status' | 'groupCount' | 'addedGroupCount' | 'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'
-> & {
+> & JiuyouGroupAccountData & {
   accounts?: JiuyouGroupAccountRecoveryFields[]
 }
 
@@ -33,7 +49,7 @@ export async function requestCurrentJsonJiuyouGroupCapture(
 ) {
   if (account.canUseExistingLoginJson !== true || options.busy) return null
   const name = account.crossServerName || account.label
-  if (!options.confirmStart(`优先使用“${name}”当前已有 JSON 采集九幽分组；会话失效时仅重新登录一次，验证码立即停止。只采分组、不采战力、不发布。继续吗？`)) return null
+  if (!options.confirmStart(`优先使用“${name}”当前已有 JSON 采集九幽分组、积分排名与妖盟战力，链路与本地 MuMu 一致；会话失效时仅重新登录一次，验证码立即停止。采集后入库并补齐已有分组，结果齐全时结算，可由管理员审核发布，不自动发布。继续吗？`)) return null
   options.onConfirmed?.()
   return options.startRequest(account.id)
 }
@@ -91,6 +107,7 @@ export function createJiuyouGroupAccountJobPoller(options: {
         ...(typeof sessionRefreshAttempted === 'boolean' ? { sessionRefreshAttempted } : {}),
         ...(typeof sessionRefreshRecovered === 'boolean' ? { sessionRefreshRecovered } : {}),
         ...(originalWSFailureReason ? { originalWSFailureReason } : {}),
+        ...projectJiuyouGroupAccountData(job),
       })
       dispose()
     } catch {

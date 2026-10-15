@@ -37,7 +37,7 @@ function renderCaptureControl(input: {
   busy?: boolean
   starting?: boolean
   running?: boolean
-  result?: Pick<JiuyouGroupAccountJobStatus, 'groupCount' | 'addedGroupCount' | 'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'> & { success: boolean }
+  result?: Parameters<typeof CrossAccountJiuyouGroupCaptureControl>[0]['result']
   onStart?: (account: SafeCrossAccount) => void | Promise<void>
 }) {
   return CrossAccountJiuyouGroupCaptureControl({
@@ -51,6 +51,34 @@ function renderCaptureControl(input: {
 }
 
 describe('current-JSON Jiuyou group capture on cross-account cards', () => {
+  it('reports full data and persisted settlement coverage rather than treating group success as completion', async () => {
+    const statuses: JiuyouGroupAccountJobStatus[] = []
+    const poller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id, jobId: 'full-data-fixture',
+      fetchJob: async () => ({ status: 'success', groupCount: 1, partial: true,
+        powerCollectedCount: 3, powerMissingCount: 1, missingRankCount: 2,
+        updatedCount: 1, settlementState: 'unsettled' }),
+      onStatus: status => statuses.push(status), schedule: () => 'timer', cancel: vi.fn(),
+    })
+    await poller.start()
+    expect(statuses[0]).toMatchObject({ partial: true, powerCollectedCount: 3,
+      powerMissingCount: 1, missingRankCount: 2, updatedCount: 1, settlementState: 'unsettled' })
+    const incomplete = renderToStaticMarkup(renderCaptureControl({ result: { ...statuses[0], success: true } }))
+    expect(incomplete).toContain('部分数据未齐')
+    expect(incomplete).toContain('已读取妖盟战力 3 项')
+    expect(incomplete).toContain('战力缺失 1 项')
+    expect(incomplete).toContain('积分/排名缺失 2 项')
+    expect(incomplete).toContain('已更新已有记录 1 条')
+    expect(incomplete).not.toContain('可在九幽管理中审核发布')
+    expect(incomplete).not.toContain('全部分组已结算')
+    const complete = renderToStaticMarkup(renderCaptureControl({ result: {
+      success: true, partial: false, powerCollectedCount: 4, powerMissingCount: 0,
+      missingRankCount: 0, settlementState: 'settled',
+    } }))
+    expect(complete).toContain('可在九幽管理中审核发布')
+    expect(complete).toContain('全部分组已结算')
+    expect(complete).not.toContain('部分数据未齐')
+  })
   it('fails closed when eligibility is missing or false, and when another account job is busy', async () => {
     const confirmStart = vi.fn((_message: string) => true)
     const startRequest = vi.fn(async () => ({ ok: true as const, jobId: 'should-not-start', status: 'queued' as const }))
@@ -106,7 +134,9 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(confirmStart).toHaveBeenCalledTimes(1)
     expect(confirmStart.mock.calls[0]?.[0]).toContain('跨服甲')
     expect(confirmStart.mock.calls[0]?.[0]).toContain('当前已有 JSON')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('只采分组')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('积分排名与妖盟战力')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('不自动发布')
+    expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不采战力')
     expect(confirmStart.mock.calls[0]?.[0]).toContain('会话失效时仅重新登录一次')
     expect(confirmStart.mock.calls[0]?.[0]).toContain('验证码立即停止')
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不回退密码')

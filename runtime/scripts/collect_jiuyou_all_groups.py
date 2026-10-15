@@ -1,4 +1,4 @@
-"""Collect and append unique Jiuyou grouping snapshots across the account pool.
+"""Collect full Jiuyou snapshots through the same core as local MuMu exports.
 
 The backend supplies a credential-free plan file containing account IDs and
 display labels. Account IDs are consumed only by this process for the login
@@ -249,7 +249,7 @@ def _initial_job(
         'status': 'running',
         'createdAt': created_at,
         'finishedAt': None,
-        'message': '正在并发读取账号池中的九幽分组',
+        'message': '正在并发读取账号池中的九幽分组、积分与妖盟战力',
         'progress': 1,
         'concurrency': concurrency,
         'intervalSeconds': interval_seconds,
@@ -262,6 +262,13 @@ def _initial_job(
         'groupCount': 0,
         'addedGroupCount': 0,
         'duplicateGroupCount': 0,
+        'powerCollectedCount': 0,
+        'powerMissingCount': 0,
+        'missingRankCount': 0,
+        'warningCount': 0,
+        'scoreUpdateCount': 0,
+        'updatedCount': 0,
+        'settledGroupCount': 0,
         'capturedScopes': [],
         'accounts': [_public_account_row(account) for account in accounts],
         'partial': False,
@@ -288,9 +295,12 @@ def _refresh_counts(job: dict[str, Any]) -> None:
     )
     total = job['accountTotal']
     job['progress'] = 99 if total == 0 else min(99, 1 + round(97 * job['accountCompleted'] / total))
-    # Warnings (for example an incomplete 209502 group response) make a batch
-    # partial even when every account completed without a hard failure.
-    job['partial'] = bool(job.get('partial') or job['accountFailed'] or job['accountSkipped'])
+    for field in ('powerCollectedCount', 'powerMissingCount', 'missingRankCount', 'warningCount'):
+        job[field] = sum(int(row.get(field) or 0) for row in rows if row['status'] == 'success')
+    # A valid short group is not incomplete just because it has fewer than 12
+    # alliances. Use the same power/rank completeness decision as MuMu exports.
+    job['partial'] = bool(job['accountFailed'] or job['accountSkipped']
+                          or any(row.get('partial') is True for row in rows))
     job['requiresAdminAttention'] = bool(job['partial'])
 
 
@@ -378,7 +388,6 @@ async def run_batch(
     expected_period = _current_period()
     seen_batch_keys: set[tuple[str, int, int, int]] = set()
     consecutive_network_session_failures = 0
-    has_group_response_warnings = False
     stop_reason_code: str | None = None
     in_flight: dict[asyncio.Task[dict[str, Any]], tuple[int, threading.Event]] = {}
     batch_account_library_lock = threading.RLock()
@@ -406,7 +415,7 @@ async def run_batch(
         try:
             args = collector.build_holy_args(account['accountId'], '')
             args.existing_login_json_only = account.get('loginMode', 'refresh_credentials') == 'existing_json'
-            args.groups_only = True
+            args.groups_only = False
             args.skip_group_retry = True
             args.stop_on_request_error = True
             args.async_login_refresh = True
@@ -445,7 +454,7 @@ async def run_batch(
                     delattr(args, '_existing_login_material_payload')
                 update(5, '现存九幽会话失效，正在刷新登录材料')
                 # The handshake error is raised before collect_live enters its
-                # group core, so this repeats the same groups-only flow with
+                # group core, so this repeats the same full capture flow with
                 # fresh SDK material and cannot duplicate a group mutation.
                 capture = await collector.collect_live(args, update)
                 session_refresh_recovered = True
@@ -474,7 +483,7 @@ async def run_batch(
 
     async def process_outcome(account_index: int, outcome: dict[str, Any]) -> str | None:
         """Persist one finished account on the scheduler coroutine only."""
-        nonlocal consecutive_network_session_failures, has_group_response_warnings
+        nonlocal consecutive_network_session_failures
         account = accounts[account_index]
         public_row = public_rows[account_index]
         progress = int(outcome.get('progress') or 0)
@@ -522,15 +531,18 @@ async def run_batch(
                 account_group_keys.add(key)
                 if key in seen_batch_keys:
                     cross_account_duplicates += 1
-                else:
-                    unique_for_account.append(group)
+                unique_for_account.append(group)
 
-            if unique_for_account:
-                capture_for_append = dict(capture)
-                capture_for_append['groups'] = unique_for_account
-                append_summary = collector.append_group_only_captures(capture_for_append)
-            else:
-                append_summary = {'addedGroupCount': 0}
+            # Count duplicates, but do not discard their evidence. A later
+            # account can fill a missing power/rank value from an earlier one.
+            # The ordinary collector preserves review/publication/factions and
+            # non-empty power values, and settles only authoritative results.
+            capture_for_append = dict(capture)
+            capture_for_append['groups'] = unique_for_account
+            _created, _duplicate_id, append_summary = collector.save_capture(
+                capture_for_append, detailed=True,
+            )
+            collection_summary = collector.capture_collection_summary(capture_for_append)
 
             captured_scopes = _merge_captured_scopes(
                 scope
@@ -542,25 +554,44 @@ async def run_batch(
             job['groupCount'] = len(seen_batch_keys)
             job['addedGroupCount'] += int(append_summary.get('addedGroupCount') or 0)
             job['duplicateGroupCount'] += cross_account_duplicates
-            warnings = capture.get('collectionWarnings')
-            warning_count = sum(
-                isinstance(warning, dict) and warning.get('phase') == 'group_info'
-                for warning in warnings
-            ) if isinstance(warnings, list) else 0
+            for field in ('scoreUpdateCount', 'updatedCount', 'settledGroupCount'):
+                job[field] += int(append_summary.get(field) or 0)
+            # Settlement coverage must describe the saved rows, not just
+            # whether an intermediate score request returned successfully.
+            with collector._capture_store_transaction(collector.CAPTURES_FILE) as (store, _persist):
+                touched = []
+                for stored in store.get('captures') or []:
+                    if (stored.get('eventMonth'), stored.get('weekIndex')) != expected_period:
+                        continue
+                    relevant = [group for group in stored.get('groups') or []
+                                if (*expected_period, collector.clean_int(group.get('gameType')),
+                                    collector.clean_int(group.get('groupId'))) in seen_batch_keys]
+                    if relevant:
+                        touched.append({**stored, 'groups': relevant})
+                job.update(collector.settlement_summary(touched))
             account['status'] = 'success'
-            message = f'已读取 {len(account_group_keys)} 个分组'
+            message = (f'已读取 {len(account_group_keys)} 个分组，'
+                       f"妖盟战力 {collection_summary['powerCollectedCount']} 项")
             if cross_account_duplicates:
                 message += f'，其中 {cross_account_duplicates} 个与前序账号重复'
-            if warning_count:
-                message += f'，{warning_count} 个分组响应未满 12 个妖盟'
-                job['partial'] = True
-                has_group_response_warnings = True
+            if collection_summary['powerMissingCount']:
+                message += f"，战力缺失 {collection_summary['powerMissingCount']} 项"
+            if collection_summary['missingRankCount']:
+                message += f"，积分/排名缺失 {collection_summary['missingRankCount']} 项"
+            message += '；' + collector.settlement_status_message(append_summary)
             account['message'] = message
             public_row.update(
                 status='success',
                 groupCount=len(account_group_keys),
                 message=message,
                 capturedScopes=captured_scopes,
+                partial=collection_summary['partial'],
+                powerCollectedCount=collection_summary['powerCollectedCount'],
+                powerMissingCount=collection_summary['powerMissingCount'],
+                missingRankCount=collection_summary['missingRankCount'],
+                warningCount=collection_summary['warningCount'],
+                updatedCount=append_summary.get('updatedCount', 0),
+                settlementState=append_summary.get('settlementState', 'unsettled'),
             )
             consecutive_network_session_failures = 0
             return None
@@ -732,20 +763,14 @@ async def run_batch(
     else:
         job['status'] = 'success'
         if job['partial']:
-            if has_group_response_warnings and not (job['accountFailed'] or job['accountSkipped']):
-                job['message'] = (
-                    f"已读取 {job['groupCount']} 个唯一分组；存在分组响应未满 12 个妖盟，"
-                    '已保留并需管理员核验'
-                )
-            else:
-                job['message'] = (
-                    f"部分完成：成功 {job['accountSuccess']}，失败 {job['accountFailed']}，"
-                    f"跳过 {job['accountSkipped']}；共读取 {job['groupCount']} 个唯一分组"
-                )
-                if has_group_response_warnings:
-                    job['message'] += '；另有分组响应未满 12 个妖盟，已保留并需管理员核验'
+            job['message'] = (
+                f"部分完成：成功 {job['accountSuccess']}，失败 {job['accountFailed']}，"
+                f"跳过 {job['accountSkipped']}；共读取 {job['groupCount']} 个唯一分组；"
+                f"战力缺失 {job['powerMissingCount']} 项，积分/排名缺失 {job['missingRankCount']} 项"
+            )
         else:
-            job['message'] = f"完成：已读取 {job['groupCount']} 个唯一九幽分组"
+            job['message'] = f"完成：已读取 {job['groupCount']} 个唯一九幽分组及妖盟战力，可在管理页审核发布"
+        job['message'] += '；' + collector.settlement_status_message(job)
     if stop_reason_code:
         job['message'] += f"；{SKIP_MESSAGES[stop_reason_code]}"
     job['finishedAt'] = collector.now_iso()

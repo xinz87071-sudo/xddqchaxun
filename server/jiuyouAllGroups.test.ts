@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
 
+it('projects bounded full-data coverage and settlement fields without leaking capture or login payloads', () => {
+  const safe = sanitizeJiuyouAllGroupsJob({ status: 'success',
+    powerCollectedCount: 4, powerMissingCount: 0, missingRankCount: 0, updatedCount: 1,
+    settlementState: 'settled', fullySettledGroupCount: 1, pendingSettlementGroupCount: 0,
+    settlementWarnings: [{ gameType: 2, groupId: 100001, code: 'missing_baseline', token: 'secret' }],
+    accounts: [{ index: 1, status: 'success', powerCollectedCount: 4, powerMissingCount: 0,
+      partial: false, settlementState: 'settled', loginJson: { token: 'secret' }, capture: { accountId: 'private-id' } }],
+    capture: { accountId: 'private-id' }, loginJson: { token: 'secret' },
+  })
+  expect(safe).toMatchObject({ powerCollectedCount: 4, powerMissingCount: 0, updatedCount: 1,
+    settlementState: 'settled', fullySettledGroupCount: 1,
+    accounts: [{ powerCollectedCount: 4, powerMissingCount: 0, partial: false, settlementState: 'settled' }],
+    settlementWarnings: [{ gameType: 2, groupId: 100001, code: 'missing_baseline' }],
+  })
+  expect(JSON.stringify(safe)).not.toMatch(/secret|private-id|loginJson|capture/)
+  expect(sanitizeJiuyouAllGroupsJob({ powerMissingCount: -1, updatedCount: 1.5,
+    accounts: [{ index: 1, status: 'success', powerCollectedCount: NaN, settlementState: 'forged' }],
+  })).not.toHaveProperty('updatedCount')
+})
+
 function runtime(id: string, overrides: Record<string, unknown> = {}) {
   return {
     id,
