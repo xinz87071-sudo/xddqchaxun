@@ -826,9 +826,12 @@ export function queryLatestAlliancePowerRows(dbPath: string, snapshotDb?: Databa
   const db = snapshotDb ?? getReadDatabase(dbPath)
   if (snapshotDb && !db.prepare("select 1 from sqlite_master where type='table' and name='union_power_history'").get()) return []
   try {
+    const columns = new Set((db.prepare('pragma table_info(union_power_history)').all() as DatabaseRow[])
+      .map((row) => text(row.name)))
+    const serverIdColumn = columns.has('server_id') ? 'server_id' : 'null'
     const rows = db.prepare(`
       with latest as (
-        select region_id, union_id, union_name, total_power, member_count,
+        select region_id, union_id, ${serverIdColumn} as server_id, union_name, total_power, member_count,
                leader_name, recorded_at,
                row_number() over (
                  partition by region_id, union_id
@@ -836,7 +839,7 @@ export function queryLatestAlliancePowerRows(dbPath: string, snapshotDb?: Databa
                ) as row_num
         from union_power_history
       )
-      select region_id, union_id, union_name, total_power, member_count,
+      select region_id, union_id, server_id, union_name, total_power, member_count,
              leader_name, recorded_at
       from latest
       where row_num = 1
@@ -851,6 +854,7 @@ export function queryLatestAlliancePowerRows(dbPath: string, snapshotDb?: Databa
         status: 'success' as const,
         source_region_id: regionId,
         union_id: unionId,
+        server_id: row.server_id == null ? undefined : number(row.server_id),
         alliance_name: text(row.union_name),
         total_power_raw: power,
         total_power: power,

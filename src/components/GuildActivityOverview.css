@@ -116,7 +116,6 @@
 }
 
 .guild-overview-account-note { margin: 0.65rem 0 0.85rem; }
-.guild-overview-account-label { margin: 0 0 0.8rem; color: var(--fg-tertiary); font-size: 0.8rem; }
 .guild-overview-snapshot-note { margin: 0.6rem 0 0.9rem; }
 .guild-overview-snapshot-time { color: var(--fg-tertiary); font-size: 0.78rem; text-align: right; }
 
@@ -173,7 +172,6 @@
 }
 
 .guild-overview-account-dialog__note { margin-top: 0.9rem; }
-.guild-overview-account-dialog .guild-overview-account-label { margin-top: 0.7rem; }
 .guild-overview-account-dialog .guild-overview-account-actions { margin-top: 0.15rem; }
 .guild-overview-account-dialog > .guild-overview-error { margin-top: 0.8rem; }
 

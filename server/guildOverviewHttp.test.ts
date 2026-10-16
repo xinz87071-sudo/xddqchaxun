@@ -194,6 +194,16 @@ server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.ad
 process.stdin.once('data', () => { const stopped = app.close(); server.closeAllConnections(); server.close(async () => { await stopped; process.exit(0); }); });
 `, 'utf8')
     fixture = await start(directory, password)
+    // Warm and verify the projection before exercising overview routes. The
+    // application starts its projection worker asynchronously after listening;
+    // account configuration must never depend on the first-request timing.
+    const snapshotsReady = await fixture.request('/local-data/cross/snapshots')
+    expect(snapshotsReady.status).toBe(200)
+    const snapshotsBody = await snapshotsReady.json() as {
+      rows?: Array<{ output?: { topUnions?: Array<{ unionId?: string | number; serverId?: number | string }> } }>
+    }
+    expect(snapshotsBody.rows?.flatMap((row) => row.output?.topUnions || []))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ unionId, serverId: 311154 })]))
     const downloadWorkbook = async (route: string, expectedTables: number, expectedHeaders: string[]) => {
       const response = await fixture!.request(route)
       expect(response.status).toBe(200)
@@ -235,13 +245,13 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     const detail = await fixture.json(`/local-data/cross/${regionId}/union/${unionId}`)
     expect(detail.status, JSON.stringify(detail.body)).toBe(200)
     expect(detail.body.access.canOpenOverview).toBe(true)
-    const configured = await fixture.json(`${overviewPath}/account`, { method: 'PUT', body: JSON.stringify(account) })
+    const configured = await fixture.json(`${overviewPath}/account`, { method: 'PUT', body: JSON.stringify({ username: account.username, password: account.password }) })
     expect(configured.status, JSON.stringify(configured.body)).toBe(200)
-    expect(configured.body.account).toMatchObject({ configured: true, label: account.label, serverId: account.serverId })
+    expect(configured.body.account).toMatchObject({ configured: true, label: '共用评级账号', serverId: account.serverId })
     for (const secret of [account.username, account.password]) expect(JSON.stringify(configured.body)).not.toContain(secret)
-    const sharedPool = JSON.parse(await readFile(path.join(runtime, 'secrets', 'cross_accounts.local.json'), 'utf8')) as Array<{ id: string; ratingAccount: boolean }>
+    const sharedPool = JSON.parse(await readFile(path.join(runtime, 'secrets', 'cross_accounts.local.json'), 'utf8')) as Array<{ id: string; ratingAccount: boolean; serverId: number }>
     expect(sharedPool).toHaveLength(1)
-    expect(sharedPool[0]).toMatchObject({ id: 'fixture-shared-rating', ratingAccount: true })
+    expect(sharedPool[0]).toMatchObject({ id: 'fixture-shared-rating', ratingAccount: true, serverId: account.serverId })
     expect((await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"not-allowed"}' })).status).toBe(400)
     const started = await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"wanmeng"}' })
     expect(started.status, JSON.stringify(started.body)).toBe(202)

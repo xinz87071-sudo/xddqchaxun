@@ -34,7 +34,7 @@ function publicApiError(error: unknown, fallback: string): string {
   if (!(error instanceof GuildOverviewApiError)) return fallback
   if (error.status === 401) return '登录状态已失效，请重新登录。'
   if (error.code === 'guild_overview_disabled' || error.code === 'guild_disabled') return '管理员尚未为该妖盟开通概览。'
-  if (error.code === 'account_required') return '尚未确认本盟可复用的评级账号及服号，请先在账号池配置窗口中填写账号信息确认。'
+  if (error.code === 'account_required') return '尚未确认本盟可复用的评级账号，请先在账号池配置窗口中填写账号信息确认。'
   if (error.code === 'collection_busy') return error.message
   if (error.status === 403) return '当前账号无权访问该妖盟概览。'
   if (error.status === 404) return '该妖盟概览尚未开通，或目标妖盟不存在。'
@@ -277,7 +277,7 @@ export function GuildOverviewActivities({
           {exportError && <p className="guild-overview-error" role="alert">{exportError}</p>}
 
           {!accountIsKnown && (
-            <p className="guild-overview-empty" role="status">尚未确认本盟可复用的评级账号及服号，请先在账号池配置窗口中填写账号信息确认。</p>
+            <p className="guild-overview-empty" role="status">尚未确认本盟可复用的评级账号，请先在账号池配置窗口中填写账号信息确认。</p>
           )}
           {queryError && <p className="guild-overview-error" role="alert">{queryError}</p>}
           {activeJob && (
@@ -416,6 +416,69 @@ export function GuildOverviewAccountDialog({
   )
 }
 
+export function GuildOverviewAccountForm({
+  username,
+  password,
+  accountIsKnown,
+  accountConfigured,
+  accountSaving,
+  queryBusy,
+  onUsernameChange,
+  onPasswordChange,
+  onSubmit,
+  onRemove,
+}: {
+  username: string
+  password: string
+  accountIsKnown: boolean
+  accountConfigured: boolean
+  accountSaving: boolean
+  queryBusy: boolean
+  onUsernameChange: (value: string) => void
+  onPasswordChange: (value: string) => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+  onRemove: () => void
+}) {
+  const disabled = accountSaving || queryBusy
+
+  return (
+    <form className="guild-overview-account-form" onSubmit={onSubmit}>
+      <label>
+        <span>37 渠道游戏账号</span>
+        <input
+          data-dialog-autofocus
+          value={username}
+          onChange={(event) => onUsernameChange(event.target.value)}
+          autoComplete="username"
+          placeholder={accountIsKnown ? '输入新账号以更换' : '输入评级账号进行本盟关联确认'}
+          disabled={disabled}
+        />
+      </label>
+      <label>
+        <span>游戏密码</span>
+        <input
+          type="password"
+          value={password}
+          onChange={(event) => onPasswordChange(event.target.value)}
+          autoComplete="new-password"
+          placeholder="游戏密码"
+          disabled={disabled}
+        />
+      </label>
+      <div className="guild-overview-account-actions">
+        <button className="btn" type="submit" disabled={disabled}>
+          {accountSaving ? '保存中…' : accountIsKnown ? '保存并更换账号' : '确认并关联账号'}
+        </button>
+        {accountConfigured && (
+          <button className="btn btn-ghost" type="button" onClick={onRemove} disabled={disabled}>
+            解除本盟关联
+          </button>
+        )}
+      </div>
+    </form>
+  )
+}
+
 export function GuildActivityOverviewPage() {
   const { regionId: regionParam = '', unionId: unionParam = '' } = useParams()
   const regionId = Number(regionParam)
@@ -431,8 +494,6 @@ export function GuildActivityOverviewPage() {
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [serverIdInput, setServerIdInput] = useState('')
-  const [label, setLabel] = useState('')
   const [accountSaving, setAccountSaving] = useState(false)
   const [accountDialogOpen, setAccountDialogOpen] = useState(false)
   const [accountError, setAccountError] = useState<string | null>(null)
@@ -504,8 +565,6 @@ export function GuildActivityOverviewPage() {
     setFilters({})
     setUsername('')
     setPassword('')
-    setServerIdInput('')
-    setLabel('')
     setAccountSaving(false)
     setAccountError(null)
     setAccountMessage(null)
@@ -539,13 +598,6 @@ export function GuildActivityOverviewPage() {
       if (targetControllerRef.current === controller) targetControllerRef.current = null
     }
   }, [regionId, targetKey, unionId, validTarget])
-
-  useEffect(() => {
-    const accountServerId = overview?.account?.serverId
-    const accountLabel = overview?.account?.label
-    setServerIdInput(accountServerId == null ? '' : String(accountServerId))
-    setLabel(accountLabel || '')
-  }, [targetKey, overview?.account?.label, overview?.account?.serverId])
 
   const runningJobId = overview?.job?.status === 'running' ? overview.job.id : null
   useEffect(() => {
@@ -611,14 +663,8 @@ export function GuildActivityOverviewPage() {
   async function submitAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const normalizedUsername = username.trim()
-    const serverId = Number(serverIdInput)
     if (!normalizedUsername || !password) {
       setAccountError('请输入游戏账号和密码。')
-      setAccountMessage(null)
-      return
-    }
-    if (!Number.isSafeInteger(serverId) || serverId <= 0) {
-      setAccountError('请输入有效的游戏服编号。')
       setAccountMessage(null)
       return
     }
@@ -634,8 +680,6 @@ export function GuildActivityOverviewPage() {
         unionId,
         username: normalizedUsername,
         password,
-        serverId,
-        ...(label.trim() ? { label: label.trim() } : {}),
         signal: controller.signal,
       })
       if (currentTargetKeyRef.current !== targetKey) return
@@ -840,69 +884,20 @@ export function GuildActivityOverviewPage() {
           onClose={closeAccountDialog}
         >
           <p className="guild-overview-account-note guild-overview-account-dialog__note">
-            优先复用本站已知属于本盟且服号明确的评级账号；也可在此填写账号进行关联。保存会写入评级与采集共用的账号池，不会自动登录；活动查询时仍会校验账号角色是否在本盟。
+            只需填写游戏账号和密码。默认使用当前妖盟、当前跨服配置，共用评级与采集账号池；保存不会自动登录，查询时会核对本盟。
           </p>
-          {accountIsKnown && (
-            <p className="guild-overview-account-label">当前账号备注：{overview.account.label || '未填写'}</p>
-          )}
-          <form className="guild-overview-account-form" onSubmit={(event) => void submitAccount(event)}>
-            <label>
-              <span>37 渠道游戏账号</span>
-              <input
-                data-dialog-autofocus
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-                autoComplete="username"
-                placeholder={accountIsKnown ? '输入新账号以更换' : '输入评级账号进行本盟关联确认'}
-                disabled={accountSaving || queryBusy}
-              />
-            </label>
-            <label>
-              <span>游戏密码</span>
-              <input
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                autoComplete="new-password"
-                placeholder="游戏密码"
-                disabled={accountSaving || queryBusy}
-              />
-            </label>
-            <label>
-              <span>完整游戏服编号（不是跨区编号）</span>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                inputMode="numeric"
-                value={serverIdInput}
-                onChange={(event) => setServerIdInput(event.target.value)}
-                placeholder="例如 311176（或完整七位服号）"
-                disabled={accountSaving || queryBusy}
-              />
-            </label>
-            <label>
-              <span>账号备注（可选）</span>
-              <input
-                value={label}
-                onChange={(event) => setLabel(event.target.value)}
-                autoComplete="off"
-                maxLength={64}
-                placeholder="便于区分用途"
-                disabled={accountSaving || queryBusy}
-              />
-            </label>
-            <div className="guild-overview-account-actions">
-              <button className="btn" type="submit" disabled={accountSaving || queryBusy}>
-                {accountSaving ? '保存中…' : accountIsKnown ? '保存并更换账号' : '确认并关联账号'}
-              </button>
-              {overview.account.configured && (
-                <button className="btn btn-ghost" type="button" onClick={() => void deleteAccount()} disabled={accountSaving || queryBusy}>
-                  解除本盟关联
-                </button>
-              )}
-            </div>
-          </form>
+          <GuildOverviewAccountForm
+            username={username}
+            password={password}
+            accountIsKnown={accountIsKnown}
+            accountConfigured={overview.account.configured}
+            accountSaving={accountSaving}
+            queryBusy={queryBusy}
+            onUsernameChange={setUsername}
+            onPasswordChange={setPassword}
+            onSubmit={(event) => void submitAccount(event)}
+            onRemove={() => void deleteAccount()}
+          />
           {accountError && <p className="guild-overview-error" role="alert">{accountError}</p>}
         </GuildOverviewAccountDialog>
       )}

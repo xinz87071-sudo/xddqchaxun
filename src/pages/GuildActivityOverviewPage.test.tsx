@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { GuildOverviewActivity, GuildOverviewActivitySnapshot } from '../localData/guildOverview'
-import { GuildOverviewAccountDialog, GuildOverviewActivities, GuildOverviewLoadFailure, GuildOverviewSnapshotTables } from './GuildActivityOverviewPage'
+import { GuildOverviewAccountDialog, GuildOverviewAccountForm, GuildOverviewActivities, GuildOverviewLoadFailure, GuildOverviewSnapshotTables } from './GuildActivityOverviewPage'
 
 describe('GuildOverviewLoadFailure', () => {
   it('renders a blocking access error without exposing a cached account or snapshot', () => {
@@ -37,6 +37,38 @@ describe('GuildOverviewAccountDialog', () => {
     )
 
     expect(html).toContain('aria-label="关闭账号配置窗口" disabled=""')
+  })
+
+  it('renders only username and password inputs, with credential and action controls disabled while saving', () => {
+    const html = renderToStaticMarkup(
+      <GuildOverviewAccountDialog title="共用账号池配置" closeDisabled onClose={() => undefined}>
+        <p>只需填写游戏账号和密码。默认使用当前妖盟、当前跨服配置，共用评级与采集账号池；保存不会自动登录，查询时会核对本盟。</p>
+        <GuildOverviewAccountForm
+          username=""
+          password=""
+          accountIsKnown={false}
+          accountConfigured
+          accountSaving
+          queryBusy={false}
+          onUsernameChange={() => undefined}
+          onPasswordChange={() => undefined}
+          onSubmit={() => undefined}
+          onRemove={() => undefined}
+        />
+      </GuildOverviewAccountDialog>,
+    )
+
+    expect((html.match(/<input\b/g) || []).length).toBe(2)
+    expect(html).toContain('<span>37 渠道游戏账号</span>')
+    expect(html).toContain('<span>游戏密码</span>')
+    expect(html).toContain('type="password"')
+    expect(html).toContain('保存中…')
+    expect(html).toContain('解除本盟关联')
+    expect((html.match(/<input\b[^>]* disabled=""/g) || []).length).toBe(2)
+    expect((html.match(/<button\b[^>]* disabled=""/g) || []).length).toBe(3)
+    expect(html).toContain('只需填写游戏账号和密码。默认使用当前妖盟、当前跨服配置，共用评级与采集账号池；保存不会自动登录，查询时会核对本盟。')
+    expect(html).not.toContain('完整游戏服编号')
+    expect(html).not.toContain('账号备注')
   })
 })
 

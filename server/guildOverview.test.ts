@@ -164,6 +164,47 @@ describe('guild overview service', () => {
     await service.close()
   })
 
+  it('uses the trusted guild server for a new credentials-only account and ignores injected server and label fields', async () => {
+    const roots = await createRoots()
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
+    await service.setEnabled(411, 'union-new-account', true, '测试妖盟')
+
+    const state = await service.configureAccount(411, 'union-new-account', {
+      username: 'new-login', password: 'new-password', serverId: 311176, label: 'new-login',
+    }, 311154)
+    const saved = [...roots.pool.values()].find(({ input }) => input.username === 'new-login')
+
+    expect(state.account).toMatchObject({ configured: true, serverId: 311154, label: '共用评级账号' })
+    expect(saved?.input).toEqual({ username: 'new-login', password: 'new-password', serverId: '311154', label: '共用评级账号' })
+    expect(JSON.stringify(state)).not.toContain('new-login')
+    await service.close()
+  })
+
+  it('keeps a precisely resolved account login server and old note on password rotation, but uses guild server for a changed login', async () => {
+    const roots = await createRoots()
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
+    await configure(service)
+
+    const rotated = await service.configureAccount(411, 'union-411', {
+      username: ` ${credentials.username} `, password: 'rotated-password', serverId: 999999, label: 'injected-login-label',
+    }, 311154)
+    expect(rotated.account).toMatchObject({ configured: true, serverId: 311176, label: '只读账号' })
+    expect([...roots.pool.values()].find(({ input }) => input.username === credentials.username)?.input).toEqual({
+      username: credentials.username,
+      password: 'rotated-password',
+      serverId: '311176',
+      label: '只读账号',
+    })
+
+    const changed = await service.configureAccount(411, 'union-411', {
+      username: 'replacement-login', password: 'replacement-password', serverId: 311176, label: 'replacement-login',
+    }, 311154)
+    expect(changed.account).toMatchObject({ configured: true, serverId: 311154, label: '共用评级账号' })
+    expect([...roots.pool.values()].find(({ input }) => input.username === 'replacement-login')?.input.serverId).toBe('311154')
+    expect(JSON.stringify(changed)).not.toContain('replacement-login')
+    await service.close()
+  })
+
   it('reuses the region unique rating account when a new guild has no detached account reference', async () => {
     const roots = await createRoots()
     roots.setDefaultAccount(411, { ...credentials, serverId: String(credentials.serverId) })

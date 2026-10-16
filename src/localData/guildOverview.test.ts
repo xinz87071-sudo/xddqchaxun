@@ -66,14 +66,16 @@ describe('guild overview API', () => {
       return jsonResponse({ ok: true, enabled: true, account: { configured: true } })
     }))
 
-    await saveGuildOverviewAccount({
+    // Runtime callers can still carry stale attributes from an older client.
+    const legacyInput = {
       regionId: 4,
       unionId: '3111222333',
       username: 'game-user',
       password: 'secret-password',
       serverId: 3111222333,
-      label: '活动小号',
-    })
+      label: 'legacy label',
+    }
+    await saveGuildOverviewAccount(legacyInput)
     await removeGuildOverviewAccount(4, '3111222333')
 
     expect(requests[0].url).toBe('/local-data/cross/4/union/3111222333/overview/account')
@@ -81,8 +83,6 @@ describe('guild overview API', () => {
     expect(JSON.parse(String(requests[0].init?.body))).toEqual({
       username: 'game-user',
       password: 'secret-password',
-      serverId: 3111222333,
-      label: '活动小号',
     })
     expect(requests[0].url).not.toContain('game-user')
     expect(requests[0].url).not.toContain('secret-password')
@@ -224,5 +224,17 @@ describe('guild overview API', () => {
       code: 'collection_busy',
       message: '其他采集任务正在执行，请稍后查询，避免账号顶号。',
     } satisfies Partial<GuildOverviewApiError>)
+  })
+
+  it('maps account validation failures without asking the user to enter a game server ID', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'invalid_account' }, 400)))
+
+    await expect(fetchGuildOverview(5, '3111907704'))
+      .rejects.toMatchObject({
+        name: 'GuildOverviewApiError',
+        status: 400,
+        code: 'invalid_account',
+        message: '账号配置无效，请检查账号和密码。',
+      } satisfies Partial<GuildOverviewApiError>)
   })
 })

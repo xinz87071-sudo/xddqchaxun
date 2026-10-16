@@ -104,7 +104,7 @@ const SAFE_API_ERROR_MESSAGES: Record<string, string> = {
   rate_limited: '查询过于频繁，请稍后再试。',
   guild_disabled: '管理员尚未为该妖盟开通概览。',
   account_required: '请先配置该妖盟的活动查询账号。',
-  invalid_account: '账号配置无效，请检查账号、密码和完整游戏服编号。',
+  invalid_account: '账号配置无效，请检查账号和密码。',
   guild_server_unknown: '妖盟原始服号缺失，请先更新该妖盟的数据。',
   invalid_guild_name: '妖盟名称无效，请刷新后重试。',
   service_closed: '妖盟概览服务暂不可用，请稍后重试。',
@@ -179,15 +179,13 @@ export function saveGuildOverviewAccount(input: {
   unionId: string
   username: string
   password: string
-  serverId: number
-  label?: string
   signal?: AbortSignal
 }) {
-  const { regionId, unionId, signal, ...account } = input
+  const { regionId, unionId, signal } = input
   return requestJson<GuildOverviewState>(`${overviewPath(regionId, unionId)}/account`, '保存妖盟概览账号失败', {
     method: 'PUT',
     signal,
-    body: JSON.stringify(account),
+    body: JSON.stringify({ username: input.username, password: input.password }),
   })
 }
 

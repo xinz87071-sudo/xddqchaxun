@@ -736,17 +736,24 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
 
   function sanitizeAccountInput(value: unknown): GuildOverviewAccountInput {
     if (!isRecord(value)) throw new GuildOverviewError(400, 'invalid_account', SAFE_MESSAGES.invalidAccount)
-    const username = asNonEmptyString(value.username, 256)
-    const password = typeof value.password === 'string' && value.password.length > 0 && value.password.length <= 1_024
-      && !containsControlCharacter(value.password) ? value.password : null
+    const { username, password } = sanitizeAccountCredentials(value)
     const serverId = normalizeServerId(value.serverId)
     const rawLabel = value.label === undefined ? undefined : asNonEmptyString(value.label, 80)
-    if (!username || !password || !serverId || (value.label !== undefined && !rawLabel)) {
+    if (!serverId || (value.label !== undefined && !rawLabel)) {
       throw new GuildOverviewError(400, 'invalid_account', SAFE_MESSAGES.invalidAccount)
     }
     const accountBase = { username, password, serverId }
     const label = rawLabel ? sanitizePublicText(rawLabel, accountBase, rootOptions) : undefined
     return { username, password, serverId, ...(label ? { label } : {}) }
+  }
+
+  function sanitizeAccountCredentials(value: unknown): Pick<GuildOverviewAccountInput, 'username' | 'password'> {
+    if (!isRecord(value)) throw new GuildOverviewError(400, 'invalid_account', SAFE_MESSAGES.invalidAccount)
+    const username = asNonEmptyString(value.username, 256)
+    const password = typeof value.password === 'string' && value.password.length > 0 && value.password.length <= 1_024
+      && !containsControlCharacter(value.password) ? value.password : null
+    if (!username || !password) throw new GuildOverviewError(400, 'invalid_account', SAFE_MESSAGES.invalidAccount)
+    return { username, password }
   }
 
   async function resolveAccount(guild: StoredGuild): Promise<ResolvedAccount | null> {
@@ -1000,10 +1007,15 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     return await getState(target.regionId, target.unionId)
   }
 
-  async function configureAccount(regionId: number, unionId: string, input: unknown): Promise<GuildOverviewState> {
+  async function configureAccount(regionId: number, unionId: string, input: unknown, defaultServerId?: number): Promise<GuildOverviewState> {
     ensureOpen()
     const target = normalizeTarget(regionId, unionId)
-    const parsedAccount = sanitizeAccountInput(input)
+    const credentials = defaultServerId === undefined ? null : sanitizeAccountCredentials(input)
+    const legacyAccount = defaultServerId === undefined ? sanitizeAccountInput(input) : null
+    const trustedDefaultServerId = defaultServerId === undefined ? null : normalizeServerId(defaultServerId)
+    if (defaultServerId !== undefined && !trustedDefaultServerId) {
+      throw new GuildOverviewError(409, 'guild_server_unknown', '妖盟原始服号缺失，请先更新该妖盟的数据')
+    }
     const key = guildKey(target.regionId, target.unionId)
     await withLock(async () => {
       ensureOpen()
@@ -1012,6 +1024,19 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       const previous = findGuild(store, target)
       if (!previous?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
       const oldAccount = await resolveAccount(previous)
+      let parsedAccount: GuildOverviewAccountInput
+      if (defaultServerId !== undefined) {
+        const sameAccount = oldAccount?.username === credentials!.username
+        parsedAccount = sanitizeAccountInput({
+          ...credentials!,
+          serverId: sameAccount ? oldAccount.serverId : trustedDefaultServerId!,
+          label: sameAccount ? oldAccount.label ?? '共用评级账号' : '共用评级账号',
+        })
+      } else {
+        // Retain the legacy internal API contract for callers that still provide
+        // an explicit login server and optional account label.
+        parsedAccount = legacyAccount!
+      }
       let savedAccount: { accountId: string }
       try {
         savedAccount = await options.accountStore.save(target, parsedAccount)
