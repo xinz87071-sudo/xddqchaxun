@@ -2,6 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { constants as fsConstants, promises as fs } from 'node:fs'
 import path from 'node:path'
+import { sanitizeLoginDiagnostics, type LoginDiagnostics } from '../src/localData/loginDiagnostics.js'
 
 export type GuixuSource = 'pool' | 'mumu'
 export type GuixuJobStatus = 'running' | 'success' | 'partial' | 'error'
@@ -33,6 +34,7 @@ export interface GuixuJob {
   optionalFailedCount: number
   workbookReady: boolean
   allianceSummaries: GuixuAllianceSummary[]
+  loginDiagnostics?: LoginDiagnostics
 }
 
 export type GuixuCollectionInput =
@@ -236,6 +238,7 @@ function normalizeManifest(value: unknown, expectedId: string, now: string): Int
     optionalFailedCount: safeInteger(value.optionalFailedCount),
     workbookReady: value.workbookReady === true,
     allianceSummaries: summaries,
+    ...(value.loginDiagnostics ? { loginDiagnostics: sanitizeLoginDiagnostics(value.loginDiagnostics) } : {}),
     ...(internalAccountId ? { accountId: internalAccountId } : {}),
   }
 }
@@ -259,6 +262,7 @@ function diskProjection(job: InternalJob): Record<string, unknown> {
     optionalFailedCount: job.optionalFailedCount,
     workbookReady: job.workbookReady,
     allianceSummaries: job.allianceSummaries.map(summary => ({ ...summary })),
+    ...(job.loginDiagnostics ? { loginDiagnostics: sanitizeLoginDiagnostics(job.loginDiagnostics) } : {}),
   }
 }
 
@@ -280,6 +284,7 @@ function publicProjection(job: InternalJob, workbookReady: boolean): GuixuJob {
     optionalFailedCount: job.optionalFailedCount,
     workbookReady,
     allianceSummaries: job.allianceSummaries.map(summary => ({ ...summary })),
+    ...(job.loginDiagnostics ? { loginDiagnostics: sanitizeLoginDiagnostics(job.loginDiagnostics) } : {}),
   }
 }
 

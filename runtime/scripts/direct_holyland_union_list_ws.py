@@ -34,6 +34,11 @@ import sys
 import time
 from urllib.parse import quote
 from typing import Any, Dict, List, Optional, Tuple
+from contextlib import nullcontext
+from login_diagnostics import (
+    LoginStageError, MESSAGES, failure_details, merge_account_evidence,
+    record_runtime_stage, sanitize_diagnostics,
+)
 
 
 try:
@@ -81,7 +86,7 @@ S_HOLY_LAND_ALL_JOIN_SERVER = 209519
 R_HOLY_LAND_ALL_JOIN_SERVER = 9519
 
 
-class WebSocketLoginError(RuntimeError):
+class WebSocketLoginError(LoginStageError):
     """Credential-free, typed failure returned by the WSS login handshake."""
 
     def __init__(self, reason: str, numeric_ret: Optional[int] = None) -> None:
@@ -91,15 +96,16 @@ class WebSocketLoginError(RuntimeError):
             "login_rejected",
         }:
             raise ValueError("Invalid WebSocket login failure reason")
+        numeric_ret = numeric_ret if type(numeric_ret) is int else None
+        if reason == 'session_expired' and numeric_ret != 30:
+            reason = 'login_rejected'
         self.reason = reason
         self.numeric_ret = numeric_ret
-        if reason == "login_no_response":
-            message = "WSS 登录未收到响应"
-        elif numeric_ret is not None:
-            message = f"WSS 登录 ret={numeric_ret}"
-        else:
-            message = "WSS 登录响应状态无效"
-        super().__init__(message)
+        status = ('no_response' if reason == 'login_no_response' else 'expired'
+                  if reason == 'session_expired' else 'rejected' if numeric_ret is not None else 'invalid_response')
+        super().__init__('wss_login', status, numeric_ret,
+                         'WSS 登录未收到响应' if reason == 'login_no_response' else 'WSS 登录响应状态无效'
+                         if numeric_ret is None else 'WSS 登录拒绝')
 
 
 DEFAULT_LOGIN_JSON = None
@@ -274,6 +280,13 @@ def resolve_login_json(args: argparse.Namespace) -> pathlib.Path:
         raise RuntimeError(f"账号登录材料刷新失败：{_redact_error(exc)}") from exc
 
     if not isinstance(result, dict) or not result.get("ok"):
+        if isinstance(result, dict) and result.get('loginDiagnostics'):
+            args._login_diagnostics = sanitize_diagnostics(result['loginDiagnostics'])
+            detail = args._login_diagnostics.get('lastFailure')
+            if detail:
+                raise LoginStageError(detail['phase'], detail['status'], detail.get('code'),
+                                      f"账号登录材料刷新失败：{MESSAGES[detail['status']]}",
+                                      http_status=detail.get('httpStatus'))
         error = result.get("error") if isinstance(result, dict) else "返回结构异常"
         raise RuntimeError(f"账号登录材料刷新失败：{_redact_error(error)}")
     raw_path = result.get("loginMaterialPath")
@@ -606,6 +619,47 @@ def decode_all_join_server(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def persist_login_evidence(args: argparse.Namespace) -> None:
+    """Owner-enabled metadata write; never refresh credentials or touch the CSV."""
+    if not getattr(args, 'record_account_diagnostics', False):
+        return
+    account_id = str(_arg(args, 'account_id', '') or '').strip()
+    used_path = str(_arg(args, '_resolved_login_material_path', '') or '').strip()
+    if not account_id or not used_path:
+        return
+    accounts_file = _path_from_arg(_arg(args, 'accounts_file'), DEFAULT_ACCOUNTS_FILE)
+    lock = getattr(args, 'account_library_lock', None)
+    try:
+        with lock if lock is not None else nullcontext():
+            accounts = refresh_login_material_from_credentials.read_accounts(accounts_file)
+            matching = [item for item in accounts if item.get('id') == account_id]
+            if len(matching) != 1:
+                return
+            current = matching[0]
+            current_path = str(current.get('loginMaterialPath') or '')
+            pointer = pathlib.Path(current_path)
+            if not pointer.is_absolute():
+                pointer = accounts_file.parent / pointer
+            if not current_path or pointer.resolve() != pathlib.Path(used_path).resolve():
+                return  # A newer refresh won; never attach old-session evidence to it.
+            updated = merge_account_evidence(current, getattr(args, '_login_diagnostics', None))
+            if updated.get('loginDiagnostics', {}).get('stages', {}).get('wss_login', {}).get('status') == 'passed':
+                updated['tokenStatus'] = 'valid'
+            failure = updated.get('loginDiagnostics', {}).get('lastFailure')
+            if failure:
+                updated['lastError'] = MESSAGES[failure['status']]
+                if failure['status'] == 'expired':
+                    updated['tokenStatus'] = 'expired'
+            elif updated.get('loginDiagnostics', {}).get('stages', {}).get('wss_login', {}).get('status') == 'passed':
+                updated['lastError'] = None
+            refresh_login_material_from_credentials.write_accounts(
+                refresh_login_material_from_credentials.replace_account(accounts, updated), accounts_file,
+            )
+    except OSError:
+        # Preserve auth evidence; this is a local persistence failure, not risk control.
+        record_runtime_stage(args, 'account_storage', 'storage_error')
+
+
 def websocket_proxy(args: argparse.Namespace) -> Optional[str]:
     profiles, bindings = network_profiles.load_network_profiles(
         _path_from_arg(_arg(args, 'network_profiles_json'), DEFAULT_NETWORK_PROFILES_JSON)
@@ -624,6 +678,7 @@ def websocket_proxy(args: argparse.Namespace) -> Optional[str]:
 
 
 async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
+    from game_ws_session import open_authenticated_websocket
     proxy = websocket_proxy(args)
     connect_kwargs = dict(max_size=None, ping_interval=None, close_timeout=2)
     if 'proxy' in inspect.signature(base.websockets.connect).parameters:
@@ -652,6 +707,7 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
             raise
     else:
         login_path = resolve_login_json(args)
+    args._resolved_login_material_path = str(login_path)
     if bool(_arg(args, "existing_login_json_only", False)):
         login = getattr(args, "_existing_login_material_payload", None)
         if not isinstance(login, dict):
@@ -663,33 +719,23 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
     ws_url = str(args.ws_url or login["wsAddress"])
     raw_frames: List[Dict[str, Any]] = []
     print(f"[1/6] Login material ready; proxy={bool(proxy)}")
-    ws = await base.websockets.connect(ws_url, **connect_kwargs)
     try:
-        await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
-        msg_id, payload, _seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
-        if msg_id != base.R_PLAYER_LOGIN or payload is None:
-            # Do not expose packet IDs or payload-derived diagnostics here.
-            # The batch coordinator only uses this typed signal to decide
-            # whether the explicitly approved existing-JSON recovery applies.
-            raise WebSocketLoginError("login_no_response")
-        login_rsp = base.decode_rsp_login(payload)
-        numeric_ret = login_rsp.get("ret")
-        if numeric_ret != 0:
-            safe_ret = numeric_ret if type(numeric_ret) is int else None
-            reason = "session_expired" if safe_ret == 30 else "login_rejected"
-            raise WebSocketLoginError(reason, numeric_ret=safe_ret)
+        ws, login_rsp, raw_frames = await open_authenticated_websocket(
+            base, args, ws_url=ws_url, player_id=player_id, token=token, language=args.language,
+            login_timeout=args.login_timeout, ping=args.send_ping, ping_wait=getattr(args, 'ping_wait', 1),
+            connect_kwargs=connect_kwargs, raw_frames=raw_frames,
+        )
         print(f"[2/6] WSS 登录 OK：ret={login_rsp.get('ret')}")
-        if args.send_ping:
-            await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
-            await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
-    except BaseException:
-        # collect_live does not own the socket until this function returns.
-        # Close here on cancellation as well as handshake/protocol errors.
-        try:
-            await ws.close()
-        except Exception:
-            pass
+    except LoginStageError as exc:
+        persist_login_evidence(args)
+        if exc.phase == 'wss_login' and exc.status in {'no_response', 'expired', 'rejected', 'invalid_response'}:
+            if exc.status == 'no_response':
+                raise WebSocketLoginError('login_no_response') from None
+            if exc.status in {'expired', 'rejected'} or '缺少有效返回码' in str(exc):
+                raise WebSocketLoginError('session_expired' if exc.status == 'expired' else 'login_rejected',
+                                          numeric_ret=exc.numeric_code) from None
         raise
+    persist_login_evidence(args)
     return ws, player_id, ws_url, login_rsp, raw_frames
 
 
@@ -1109,6 +1155,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="直连 WSS 获取九幽争霸妖盟列表")
     add_login_source_arguments(p)
     p.add_argument("--ws-url", default="")
+    p.add_argument("--login-diagnostics-file", default="", help="脱敏登录证据文件（不包含认证材料）")
     p.add_argument("--login-player-id", type=int, default=0)
     p.add_argument("--language", default="zh_cn")
     p.add_argument("--login-timeout", type=float, default=10)

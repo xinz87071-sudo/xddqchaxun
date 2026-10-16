@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import game_session
+
 import argparse
 import json
 import os
@@ -123,16 +125,7 @@ def build_login_request(
 
 
 def normalize_login_response(response: dict[str, Any]) -> dict[str, Any]:
-    required = ('playerId', 'token', 'wsAddress')
-    if response.get('ret') != 0 or not all(response.get(key) for key in required):
-        raise ValueError('player/login 未返回完整登录材料')
-    return {
-        key: response.get(key)
-        for key in (
-            'ret', 'playerId', 'token', 'wsAddress', 'openId', 'nickName',
-            'roleId', 'realmsId', 'createPlayer', 'white', 'forbiddenEndTime',
-        )
-    }
+    return game_session.normalize_player_login_response(response)
 
 
 def mask_value(value: Any) -> str:
@@ -269,28 +262,7 @@ def extract_server_id(logcat: str, preferences: dict[str, str], explicit: int = 
 
 
 def post_player_login(server_id: int, payload: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
-    url = f'https://proxy-xddq.hdnd01.com/s{server_id}_http/player/login'
-    body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    request = urllib.request.Request(url, data=body, method='POST')
-    request.add_header('Content-Type', 'application/json')
-    request.add_header('Accept', '*/*')
-    request.add_header('User-Agent', 'Mozilla/5.0 (Linux; Android 15; SM-A156E)')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            text = response.read().decode('utf-8', 'ignore')
-    except urllib.error.HTTPError as exc:
-        text = exc.read().decode('utf-8', 'ignore')
-        raise RuntimeError(f'player/login HTTP {exc.code}: {text[:160]}') from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f'player/login 网络错误：{exc.reason}') from exc
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError('player/login 返回非 JSON') from exc
-    if not isinstance(parsed, dict):
-        raise RuntimeError('player/login 返回结构异常')
-    return parsed
+    return game_session.post_player_login(server_id, payload, timeout=timeout)
 
 
 def write_json(path: pathlib.Path, value: Any) -> None:

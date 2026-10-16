@@ -1299,6 +1299,12 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(details['code'], 'network_error')
         self.assertEqual(details['message'], '连接游戏服务失败，采集已停止，请检查本机网络后由管理员重试')
 
+    def test_business_ret30_text_and_unconfirmed_expiry_are_not_login_expiry(self):
+        for error in (RuntimeError('分组查询返回 ret=30'), RuntimeError('business ret=300'),
+                      collector.holy.WebSocketLoginError('session_expired'),
+                      collector.holy.LoginStageError('business', 'rejected', 30)):
+            self.assertNotEqual(collector.safe_failure_details(error)['code'], 'game_session_expired')
+
     def test_account_library_sync_failures_have_a_distinct_safe_category(self):
         expected_message = '登录材料或账号库同步失败，采集已停止，请检查账号库文件是否被占用后再试'
         cases = [

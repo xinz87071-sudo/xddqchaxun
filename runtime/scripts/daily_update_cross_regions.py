@@ -18,6 +18,9 @@ from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 import history_db
+from login_diagnostics import (
+    LoginStageError, MESSAGES, is_explicit_session_expiry, material_ready, sanitize_diagnostics,
+)
 
 from collect_cross_region import (
     OUTPUT_DIR,
@@ -58,14 +61,7 @@ def sanitize_message(value: object) -> str:
 
 
 def is_token_expired_message(message: str) -> bool:
-    lower = message.lower()
-    return (
-        'ws 登录 ret=' in lower
-        or 'ws 登录未收到响应' in lower
-        or '登录材料文件不含有效 token' in message
-        or 'token' in lower
-        or 'authorization' in lower
-    )
+    return is_explicit_session_expiry(message)
 
 
 def account_region_id(account: dict[str, Any]) -> int:
@@ -516,6 +512,11 @@ def run_existing_login_once(
     except Exception as exc:
         return False, sanitize_message(exc)
     if proc.returncode != 0:
+        failure = sanitize_diagnostics(account.get('loginDiagnostics')).get('lastFailure')
+        if failure:
+            prefix = 'WS 登录' if failure['phase'] == 'wss_login' else '当前阶段未完成'
+            return False, str(LoginStageError(failure['phase'], failure['status'], failure.get('code'),
+                                             f"{prefix}：{MESSAGES[failure['status']]}"))
         return False, failure_message(proc.stdout, proc.stderr)
     return True, '跨服 Top 更新完成'
 
@@ -525,10 +526,17 @@ def apply_refreshed_login_result(account: dict[str, Any], refresh_result: dict[s
     login_path = str(refresh_result.get('loginMaterialPath') or '').strip()
     if login_path:
         updated['loginMaterialPath'] = login_path
+        updated['tokenStatus'] = 'valid'  # fresh material, WSS still unverified
+        updated['lastError'] = None
+    else:
+        updated['loginMaterialPath'] = ''  # never silently reuse an old path after a malformed refresh result
     for key in ('serverId', 'playerId'):
         if refresh_result.get(key) not in (None, ''):
             updated[key] = refresh_result[key]
     updated['updatedAt'] = now_iso()
+    updated['loginDiagnostics'] = sanitize_diagnostics(refresh_result['loginDiagnostics']) if refresh_result.get('loginDiagnostics') else material_ready()
+    updated['loginMaterialCapturedAt'] = now_iso()
+    updated['lastVerifiedAt'] = None
     return updated
 
 
@@ -539,11 +547,14 @@ def refresh_login_material_for_daily(account: dict[str, Any]) -> dict[str, Any]:
     # SDK 登录会触发渠道风控，所有刷新必须单通道执行；同时保护运行态账号 JSON 与私密 CSV。
     with SDK_REFRESH_GATE:
         with SAVE_ACCOUNT_LOCK:
-            return refresh_account_login_material(
+            result = refresh_account_login_material(
                 account_id,
                 job_id=f'daily-refresh-{account_region_id(account)}-{uuid.uuid4().hex[:8]}',
                 allow_mumu_context=False,
             )
+            if result.get('loginDiagnostics'):
+                account['loginDiagnostics'] = sanitize_diagnostics(result['loginDiagnostics'])
+            return result
 
 
 def run_one_account(

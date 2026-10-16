@@ -21,6 +21,9 @@ import re
 import sys
 import tempfile
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from login_diagnostics import (
+    LoginStageError, failure_details, record_runtime_stage, sanitize_diagnostics, persist_account_evidence,
+)
 
 
 SCHEMA_VERSION = 2
@@ -184,7 +187,7 @@ def _load_login_material(path: pathlib.Path) -> dict[str, Any] | None:
         if not isinstance(result, dict):
             continue
         parsed = result.get('parsed')
-        if not isinstance(parsed, dict) or parsed.get('ret') != 0:
+        if not isinstance(parsed, dict) or type(parsed.get('ret')) is not int or parsed['ret'] != 0:
             continue
         player_id = _positive_int(parsed.get('playerId'))
         token = _text(parsed.get('token'))
@@ -664,6 +667,8 @@ def _attempt_payload(
 
 
 def _exception_category(error: BaseException, *, login_stage: bool) -> str:
+    if isinstance(error, LoginStageError) and error.status in {'no_response', 'network_error'}:
+        return 'timeout' if error.status == 'no_response' else 'login_unavailable' if login_stage else 'protocol_error'
     message = f'{type(error).__name__}: {error}'.lower()
     if isinstance(error, (asyncio.TimeoutError, TimeoutError)) or 'timeout' in message or '超时' in message:
         return 'timeout'
@@ -732,6 +737,8 @@ async def collect_account_targets(
     db_path: pathlib.Path | str | None = None,
     topology_recorder: TopologyRecorder | None = None,
     topology_results: list[dict[str, Any]] | None = None,
+    login_diagnostics_results: list[dict[str, Any]] | None = None,
+    accounts_file: pathlib.Path | str | None = None,
     request_union_detail: RequestUnionDetail | None = None,
     request_union_detail_cross: RequestUnionDetail | None = None,
     request_union_detail_in_group: RequestUnionDetail | None = None,
@@ -772,8 +779,18 @@ async def collect_account_targets(
         login_timeout=max(1.0, float(request_timeout)),
         ping_wait=1.0,
         send_ping=False,
+        record_account_diagnostics=accounts_file is not None,
+        accounts_file=str(accounts_file or ''),
+        account_id=account.account_id,
+        _resolved_login_material_path=str(account.login_material_path),
     )
     ws: Any = None
+
+    def publish_login_evidence() -> None:
+        evidence = sanitize_diagnostics(getattr(connection_args, '_login_diagnostics', None))
+        if login_diagnostics_results is not None:
+            login_diagnostics_results.append({'accountId': account.account_id, 'loginDiagnostics': evidence})
+        persist_account_evidence(connection_args)
 
     async def connect_session() -> tuple[Any, int, list[dict[str, Any]], _ManualTopologySession]:
         connected_ws, connected_player_id, _ws_url, _login_rsp, connected_frames = await connect_and_login(
@@ -857,6 +874,10 @@ async def collect_account_targets(
     except BaseException as error:  # account-level failure must not cancel peers
         if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise
+        detail = failure_details(error, 'wss_login')
+        record_runtime_stage(connection_args, detail['phase'], detail['status'], code=detail['code'],
+                             http_status=detail.get('httpStatus'))
+        publish_login_evidence()
         category = _exception_category(error, login_stage=True)
         return _failure_attempts(
             job_id,
@@ -899,6 +920,9 @@ async def collect_account_targets(
                 response = await send_request(cross_request, item)
                 classification = classify_rating_response(response)
                 if classification.get('ret') == 30:
+                    # This is a business-response retry, NOT login expiry.
+                    # Reuse the same material once; never call SDK refresh or
+                    # mark tokenStatus expired from a union-detail return code.
                     await close_session(ws)
                     ws = None
                     if request_sleep > 0:
@@ -975,7 +999,11 @@ async def collect_account_targets(
                     ))
                 break
     finally:
+        record_runtime_stage(connection_args, 'business',
+            'passed' if len(results) == len(items) and all(row.get('status') == 'success' for row in results) else 'failed')
         await close_session(ws)
+        record_runtime_stage(connection_args, 'connection', 'closed')
+        publish_login_evidence()
     return results
 
 
@@ -1404,6 +1432,7 @@ async def run_manual_rating_backfill(
     max_account_concurrency: int,
     request_timeout: float,
     request_sleep: float = 0,
+    accounts_file: pathlib.Path | str | None = None,
     connect_and_login: ConnectAndLogin | None = None,
     request_union_detail: RequestUnionDetail | None = None,
     request_union_detail_cross: RequestUnionDetail | None = None,
@@ -1478,6 +1507,7 @@ async def run_manual_rating_backfill(
         items_by_account.setdefault(item.account.account_id, []).append(item)
     semaphore = asyncio.Semaphore(max_account_concurrency)
     topology_observations: list[dict[str, Any]] = []
+    login_observations: list[dict[str, Any]] = []
 
     async def account_worker(account_id: str) -> list[dict[str, Any]]:
         account = account_by_id.get(account_id)
@@ -1501,6 +1531,8 @@ async def run_manual_rating_backfill(
                     db_path=db_path,
                     topology_recorder=topology_recorder,
                     topology_results=topology_observations,
+                    login_diagnostics_results=login_observations,
+                    accounts_file=accounts_file,
                     request_union_detail_cross=request_union_detail_cross,
                     request_union_detail_in_group=request_union_detail_in_group,
                     sleep=sleep,
@@ -1546,6 +1578,7 @@ async def run_manual_rating_backfill(
             'recordedCount': sum(item['recorded'] for item in topology_observations),
             'observations': topology_observations,
         }
+    mutable_job['loginDiagnosticsByAccount'] = login_observations
     mutable_job.update({'phase': 'persisting', 'updatedAt': _now_iso()})
     atomic_write_json(job_path, mutable_job)
     processed: list[dict[str, Any]] = []
@@ -1769,6 +1802,7 @@ async def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         max_account_concurrency=args.max_account_concurrency,
         request_timeout=args.request_timeout,
         request_sleep=args.request_sleep,
+        accounts_file=args.accounts_file,
     )
 
 

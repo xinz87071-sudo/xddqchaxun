@@ -151,10 +151,10 @@ class CollectGuixuAdminTests(unittest.TestCase):
             sleep.assert_not_called()
             self.assertEqual(path.read_text(encoding="utf-8"), '{"state":"old"}')
 
-    def run_job(self, client: FakeClient, outputs: pathlib.Path) -> dict:
+    def run_job(self, client: FakeClient, outputs: pathlib.Path, login_resolver=None, client_factory=None) -> dict:
         runtime = outputs.parent / "runtime"
 
-        def resolver(source: str, account_id: str):
+        def default_resolver(source: str, account_id: str):
             self.assertEqual(source, "pool")
             self.assertEqual(account_id, "known-account")
             return guixu.LoginMaterial(77, "never-write-this-token", "wss://never-write-this-host")
@@ -167,8 +167,8 @@ class CollectGuixuAdminTests(unittest.TestCase):
                 job_id=JOB_ID,
                 source="pool",
                 account_id="known-account",
-                login_resolver=resolver,
-                client_factory=lambda _login: client,
+                login_resolver=login_resolver or default_resolver,
+                client_factory=client_factory or (lambda _login: client),
             ))
 
     def test_complete_collection_writes_only_whitelisted_job_and_sanitized_capture(self) -> None:
@@ -187,6 +187,8 @@ class CollectGuixuAdminTests(unittest.TestCase):
             self.assertEqual(job_data["collectedAllianceCount"], 16)
             self.assertEqual(job_data["memberCount"], 16)
             self.assertEqual(job_data["optionalFailedCount"], 0)
+            self.assertEqual(job_data["loginDiagnostics"]["stages"]["material"]["status"], "ready")
+            self.assertEqual(job_data["loginDiagnostics"]["stages"]["connection"]["status"], "closed")
             self.assertTrue(job_data["workbookReady"])
             self.assertEqual(job["status"], "success")
             self.assertEqual(capture_data["schemaVersion"], 1)
@@ -277,6 +279,108 @@ class CollectGuixuAdminTests(unittest.TestCase):
             self.assertFalse(job["workbookReady"])
             self.assertEqual(job["allianceCount"], 15)
             self.assertFalse((job_dir / "result.xlsx").exists())
+
+    def test_typed_material_refresh_failure_preserves_phase_and_code_without_message_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outputs = pathlib.Path(tmp) / "outputs"
+
+            def fail_refresh(_source: str, _account_id: str):
+                raise guixu.diagnostics.LoginStageError(
+                    "channel", "risk_control", 429, "private token=do-not-persist wss://private.invalid"
+                )
+
+            job = self.run_job(FakeClient(object()), outputs, login_resolver=fail_refresh)
+            job_path = outputs / "guixu_jobs" / JOB_ID / "job.json"
+            job_data = json.loads(job_path.read_text(encoding="utf-8"))
+            self.assertEqual(job["status"], "error")
+            failure = job_data["loginDiagnostics"]["lastFailure"]
+            self.assertEqual((failure["phase"], failure["status"], failure["code"]), ("channel", "risk_control", 429))
+            serialized = json.dumps(job_data, ensure_ascii=False).lower()
+            for secret_text in ("do-not-persist", "wss://", "private.invalid", "loginmaterialpath", "token="):
+                self.assertNotIn(secret_text, serialized)
+            self.assertNotIn("connection", job_data["loginDiagnostics"]["stages"])
+
+    def test_diagnostics_writeback_is_bound_to_the_exact_material_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outputs = pathlib.Path(tmp) / "outputs"
+            runtime = outputs.parent / "runtime"
+            secrets = runtime / "secrets"
+            material_path = secrets / "login_materials" / "active.secrets.json"
+            material_path.parent.mkdir(parents=True, exist_ok=True)
+            material_path.write_text("{}", encoding="utf-8")
+            other_material = secrets / "login_materials" / "other.secrets.json"
+            other_material.write_text("{}", encoding="utf-8")
+            accounts_path = secrets / "cross_accounts.local.json"
+            accounts_path.write_text(json.dumps([
+                {"id": "known-account", "loginMaterialPath": str(material_path), "tokenStatus": "unknown"},
+                {"id": "other-account", "loginMaterialPath": str(other_material), "tokenStatus": "unknown"},
+            ]), encoding="utf-8")
+
+            class DiagnosticsFakeClient(FakeClient):
+                def __init__(self, login, *, diagnostics_owner):
+                    super().__init__(login)
+                    self.diagnostics_owner = diagnostics_owner
+
+                def record(self, phase, status, **kwargs):
+                    guixu.diagnostics.record_runtime_stage(
+                        self.diagnostics_owner, phase, status, **kwargs
+                    )
+
+                async def connect(self):
+                    self.record("wss_connect", "passed")
+                    self.record("wss_login", "passed", code=0)
+                    return await super().connect()
+
+                async def close(self):
+                    await super().close()
+                    self.record("connection", "closed")
+
+            def resolver(_source, _account_id):
+                return guixu.LoginMaterial(
+                    77,
+                    "never-write-this-token",
+                    "wss://never-write-this-host",
+                    _material_path=material_path,
+                    _diagnostics=guixu.diagnostics.mark_stage(None, "material", "ready"),
+                )
+
+            def factory(login, *, diagnostics_owner):
+                return DiagnosticsFakeClient(login, diagnostics_owner=diagnostics_owner)
+
+            job = self.run_job(FakeClient(object()), outputs, login_resolver=resolver, client_factory=factory)
+            accounts = json.loads(accounts_path.read_text(encoding="utf-8"))
+            known = next(account for account in accounts if account["id"] == "known-account")
+            other = next(account for account in accounts if account["id"] == "other-account")
+            self.assertEqual(known["loginDiagnostics"]["stages"]["wss_login"]["status"], "passed")
+            self.assertEqual(known["loginDiagnostics"]["stages"]["wss_login"]["code"], 0)
+            self.assertNotIn("loginDiagnostics", other)
+            serialized = json.dumps({"job": job, "accounts": accounts}, ensure_ascii=False).lower()
+            for secret_text in ("never-write-this-token", "wss://", "secrets\\login_materials", "rawpayload"):
+                self.assertNotIn(secret_text, serialized)
+
+    def test_cli_summary_prints_only_safe_diagnostic_phase_and_code(self) -> None:
+        job = {
+            "status": "error",
+            "allianceCount": 0,
+            "collectedAllianceCount": 0,
+            "memberCount": 0,
+            "optionalFailedCount": 0,
+            "workbookReady": False,
+            "loginDiagnostics": guixu.diagnostics.mark_stage(None, "wss_login", "expired", code=30),
+        }
+        def fake_run(coroutine):
+            coroutine.close()
+            return job
+
+        with patch.object(collector.asyncio, "run", side_effect=fake_run), patch("builtins.print") as output:
+            result = collector.main([
+                "--job-id", JOB_ID, "--source", "pool", "--account-id", "known-account"
+            ])
+        self.assertEqual(result, 1)
+        rendered = output.call_args.args[0]
+        self.assertIn("stage=wss_login:expired ret=30", rendered)
+        self.assertNotIn("token", rendered.lower())
+        self.assertNotIn("wss://", rendered.lower())
 
 
 async def _async_result(value):

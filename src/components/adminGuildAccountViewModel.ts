@@ -2,7 +2,7 @@ import { classifyCrossAccountLoginState } from '../localData/crossAccountState'
 import type { ManualRatingScope, SafeCrossAccount } from '../localData/types'
 import type { MountainRangeValue } from './mountainRange'
 
-export type AccountPoolStatusFilter = 'all' | 'available' | 'unavailable' | 'risk' | 'rating' | 'player-submitted'
+export type AccountPoolStatusFilter = 'all' | 'available' | 'verified' | 'unavailable' | 'risk' | 'rating' | 'player-submitted'
 
 type PlayerSubmittedAccount = SafeCrossAccount & {
   playerSubmittedAt?: string | null
@@ -62,8 +62,9 @@ export function filterCrossAccounts(
   const filtered = accounts.filter((account) => {
     const loginState = classifyCrossAccountLoginState(account)
     const statusMatches = options.status === 'all'
-      || (options.status === 'available' && loginState === 'available')
-      || (options.status === 'unavailable' && loginState !== 'available')
+      || (options.status === 'available' && (loginState === 'available' || loginState === 'verified'))
+      || (options.status === 'verified' && loginState === 'verified')
+      || (options.status === 'unavailable' && loginState !== 'available' && loginState !== 'verified')
       || (options.status === 'risk' && loginState === 'risk')
       || (options.status === 'rating' && account.ratingAccount === true)
       || (options.status === 'player-submitted' && isPlayerSubmittedAccount(account))

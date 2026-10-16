@@ -18,6 +18,10 @@ import uuid
 from typing import Any
 
 import history_db
+from login_diagnostics import (
+    failure_details, is_explicit_session_expiry, mark_failure, mark_stage, material_ready,
+    merge_account_evidence, read_diagnostics, sanitize_diagnostics, stage,
+)
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -101,19 +105,40 @@ def apply_job_result(
 ) -> dict[str, Any]:
     updated = dict(account)
     updated['updatedAt'] = now_iso()
+    diagnostics = sanitize_diagnostics(account.get('loginDiagnostics'))
     if ok:
+        if login_path and login_path != account.get('loginMaterialPath'):
+            diagnostics = material_ready()
+            updated['loginMaterialCapturedAt'] = now_iso()
+            updated['lastVerifiedAt'] = None
+        elif stage(diagnostics, 'material').get('status') != 'ready':
+            diagnostics = mark_stage(diagnostics, 'material', 'ready')
         updated['tokenStatus'] = 'valid'
         updated['loginMaterialPath'] = login_path or updated.get('loginMaterialPath')
         updated['playerId'] = player_id if player_id is not None else updated.get('playerId')
         if token:
             updated['token'] = token
-        updated['lastVerifiedAt'] = now_iso()
+        verified = stage(diagnostics, 'wss_login')
+        if verified.get('status') == 'passed':
+            updated['lastVerifiedAt'] = verified['at']
         if collected:
             updated['lastCollectedAt'] = now_iso()
         updated['lastError'] = None
     else:
-        updated['tokenStatus'] = 'expired' if expired else 'error'
+        wss_status = stage(diagnostics, 'wss_login').get('status')
+        if wss_status and wss_status != 'checking':
+            # Dedicated evidence from this connection wins over text from
+            # optional workers/warnings printed elsewhere in the process.
+            expired = wss_status == 'expired'
+        if not diagnostics.get('lastFailure'):
+            diagnostics = mark_failure(diagnostics, error)
+        failure = diagnostics.get('lastFailure', {})
+        transient = failure.get('status') in {'network_error', 'no_response'}
+        authenticated = stage(diagnostics, 'wss_login').get('status') == 'passed'
+        updated['tokenStatus'] = ('expired' if expired else account.get('tokenStatus', 'pending')
+                                  if transient or authenticated else 'error')
         updated['lastError'] = error or '采集失败'
+    updated['loginDiagnostics'] = diagnostics
     return updated
 
 
@@ -338,14 +363,23 @@ def run_cross_top_and_publish(
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
     expected_range = account_server_range(account)
-    proc = runner(build_cross_top_command(
+    diagnostic_file = stage_dir / 'login-diagnostics.json'
+    account['loginDiagnostics'] = mark_stage(account.get('loginDiagnostics'), 'wss_connect', 'checking')
+    command = build_cross_top_command(
         login_path,
         str(stage_dir),
         top_n=account_top_n(account),
         rating_region_id=region_id,
         rating_db_path=str(HISTORY_DB_PATH),
         expected_server_range=expected_range,
-    ))
+    )
+    command.extend(['--login-diagnostics-file', str(diagnostic_file)])
+    try:
+        proc = runner(command)
+    finally:
+        evidence = read_diagnostics(diagnostic_file)
+        if evidence['stages']:
+            account.update(merge_account_evidence(account, evidence))
     if proc.returncode != 0:
         return proc
     publish_staged_cross_region_output(stage_dir, final_dir, account)
@@ -464,12 +498,7 @@ def find_account(account_id: str) -> tuple[dict[str, Any], int]:
 
 
 def is_expired_error(message: str) -> bool:
-    return (
-        'WS 登录 ret=' in message
-        or '登录材料不含有效 token' in message
-        or '登录材料文件不含有效 token' in message
-        or 'token' in message.lower()
-    )
+    return is_explicit_session_expiry(message)
 
 
 def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[str, Any]:
@@ -505,6 +534,7 @@ def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[s
 
         updated = apply_job_result(account, ok=True, login_path=str(login_path), token=token)
         save_account(updated)
+        job['loginDiagnostics'] = updated['loginDiagnostics']
         job.update({
             'status': 'success',
             'finishedAt': now_iso(),
@@ -521,7 +551,9 @@ def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[s
         return job
     except Exception as exc:
         message = str(exc).replace('\n', ' ')[:240]
-        save_account(apply_job_result(account, ok=False, error=message, expired=is_expired_error(message)))
+        updated = apply_job_result(account, ok=False, error=message, expired=is_expired_error(message))
+        save_account(updated)
+        job['loginDiagnostics'] = updated['loginDiagnostics']
         job.update({'status': 'failed', 'finishedAt': now_iso(), 'message': message})
         write_job(job_id, job)
         return job
@@ -574,10 +606,11 @@ def collect(account_id: str, job_id: str = '') -> dict[str, Any]:
             login_path=str(login_path),
             player_id=captured_player_id,
             token=token,
+            collected=False,
         )
         save_account(latest_account)
         job.update({
-            'message': '登录 JSON 已校验，正在采集跨区 Top',
+            'message': '登录 JSON 已保存，正在验证游戏 WSS 并采集跨区 Top',
             'progress': {
                 'phase': 'cross-top',
                 'current': 1,
@@ -599,6 +632,7 @@ def collect(account_id: str, job_id: str = '') -> dict[str, Any]:
             token=token,
         )
         save_account(updated)
+        job['loginDiagnostics'] = updated['loginDiagnostics']
         job.update({
             'status': 'success',
             'finishedAt': now_iso(),
@@ -615,7 +649,9 @@ def collect(account_id: str, job_id: str = '') -> dict[str, Any]:
         return job
     except Exception as exc:
         message = str(exc).replace('\n', ' ')[:240]
-        save_account(apply_job_result(latest_account, ok=False, error=message, expired=is_expired_error(message)))
+        updated = apply_job_result(latest_account, ok=False, error=message, expired=is_expired_error(message))
+        save_account(updated)
+        job['loginDiagnostics'] = updated['loginDiagnostics']
         job.update({'status': 'failed', 'finishedAt': now_iso(), 'message': message})
         write_job(job_id, job)
         return job
@@ -660,6 +696,7 @@ def capture_login_material_only(account_id: str, job_id: str = '') -> dict[str, 
             collected=False,
         )
         save_account(latest_account)
+        job['loginDiagnostics'] = latest_account['loginDiagnostics']
         job.update({
             'status': 'success',
             'finishedAt': now_iso(),
@@ -669,7 +706,7 @@ def capture_login_material_only(account_id: str, job_id: str = '') -> dict[str, 
                 'current': 8,
                 'total': 8,
                 'percent': 100,
-                'message': '登录 JSON 已验证并保存',
+                'message': '登录 JSON 已保存，游戏 WSS 尚未验证',
             },
         })
         write_job(job_id, job)

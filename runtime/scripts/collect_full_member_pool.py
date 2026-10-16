@@ -501,6 +501,62 @@ def annotate_query_account(members: list[dict[str, Any]], session: pool.Session)
         member["queryAccountId"] = session.candidate.account_id
 
 
+def record_session_diagnostics(
+    session: pool.Session,
+    phase: str,
+    status: str,
+    *,
+    code: Any = None,
+    http_status: int | None = None,
+    persist: bool = False,
+) -> None:
+    """Keep per-request evidence in memory; persist at connection/task boundaries.
+
+    A member batch can contain thousands of responses. Never rewrite the whole
+    account library once per member merely to update diagnostic timestamps.
+    """
+    owner = getattr(session, "diagnostic_owner", None)
+    if owner is None:
+        return
+    pool.login_diagnostics.record_runtime_stage(
+        owner, phase, status, code=code, http_status=http_status
+    )
+    session.loginDiagnostics = pool.login_diagnostics.sanitize_diagnostics(
+        getattr(owner, "_login_diagnostics", None)
+    )
+    if persist:
+        pool.login_diagnostics.persist_account_evidence(owner)
+
+
+def record_business_exception(session: pool.Session, exc: BaseException) -> None:
+    owner = getattr(session, "diagnostic_owner", None)
+    if owner is None:
+        return
+    details = pool.login_diagnostics.failure_details(exc, "business")
+    record_session_diagnostics(
+        session,
+        details["phase"],
+        details["status"],
+        code=details.get("code"),
+        http_status=details.get("httpStatus"),
+    )
+
+
+def record_business_response(session: pool.Session, response: Any) -> None:
+    if not isinstance(response, dict):
+        record_session_diagnostics(session, "business", "invalid_response")
+        return
+    ret = response.get("ret")
+    if type(ret) is int and ret == 0:
+        record_session_diagnostics(session, "business", "passed", code=0)
+    elif type(ret) is int:
+        # A business ret=30 is evidence about this operation only, not the
+        # authenticated login session and never an SDK-refresh trigger.
+        record_session_diagnostics(session, "business", "failed", code=ret)
+    else:
+        record_session_diagnostics(session, "business", "invalid_response")
+
+
 async def query_union_members(
     session: pool.Session,
     source: dict[str, Any],
@@ -508,19 +564,27 @@ async def query_union_members(
 ) -> tuple[list[dict[str, Any]], str]:
     union_id = pool.to_int(source.get("union_id"))
     server_id = pool.to_int(source.get("server_id")) or pool.server_id_from_union_id(union_id)
-    await session.websocket.send(
-        pool.base.build_packet(
-            pool.base.S_UNION_DETAIL,
-            session.candidate.player_id,
-            pool.base.payload_union_detail(union_id, server_id),
+    record_session_diagnostics(session, "business", "checking", persist=False)
+    try:
+        await session.websocket.send(
+            pool.base.build_packet(
+                pool.base.S_UNION_DETAIL,
+                session.candidate.player_id,
+                pool.base.payload_union_detail(union_id, server_id),
+            )
         )
-    )
-    msg_id, payload, seen = await pool.base.recv_until(
-        session.websocket, [pool.base.R_UNION_DETAIL], timeout, []
-    )
-    if msg_id != pool.base.R_UNION_DETAIL or payload is None:
-        raise RuntimeError(f"union detail missing; seen={seen[-10:]}")
-    decoded = pool.base.decode_rsp_union_detail(payload)
+        msg_id, payload, seen = await pool.base.recv_until(
+            session.websocket, [pool.base.R_UNION_DETAIL], timeout, []
+        )
+        if msg_id != pool.base.R_UNION_DETAIL or payload is None:
+            raise pool.login_diagnostics.LoginStageError(
+                "business", "no_response", message="妖盟详情业务响应缺失"
+            )
+        decoded = pool.base.decode_rsp_union_detail(payload)
+    except Exception as exc:
+        record_business_exception(session, exc)
+        raise
+    record_business_response(session, decoded)
     if pool.to_int(decoded.get("ret"), -1) != 0:
         return [], f"union detail ret={decoded.get('ret')}"
     detail_name = str(decoded.get("allianceName") or "").strip() \
@@ -541,15 +605,17 @@ async def reconnect_session(
     timeout: float,
     coordinator: pool.RefreshCoordinator,
 ) -> pool.Session | None:
-    try:
-        await session.websocket.close()
-    except Exception:
-        pass
+    await pool.close_session(session)
     try:
         return await pool.open_session(session.candidate, timeout)
-    except Exception:
+    except Exception as reconnect_error:
+        record_business_exception(session, reconnect_error)
+        if not pool.is_explicit_wss_expiry(reconnect_error):
+            return None
         try:
-            refreshed, _ = await coordinator.refresh(session.candidate)
+            refreshed, _ = await coordinator.refresh(
+                session.candidate, cause=reconnect_error
+            )
             return refreshed
         except Exception:
             return None
@@ -608,6 +674,10 @@ class CollectionProgress:
                 "failedUnionCount": 0,
                 "persistedUnionCount": 0,
                 "persistedMemberCount": 0,
+                "loginDiagnostics": pool.login_diagnostics.sanitize_diagnostics(
+                    getattr(session, "loginDiagnostics", None)
+                    or getattr(getattr(session, "diagnostic_owner", None), "_login_diagnostics", None)
+                ),
             }
             self.accounts.append(item)
             self.accounts_by_id[account_id] = item
@@ -616,7 +686,17 @@ class CollectionProgress:
         account = self.accounts_by_id.get(session.candidate.account_id)
         if account and getattr(session, "session_source", "existing") == "refreshed":
             account["sessionSource"] = "refreshed"
+        if account:
+            owner = getattr(session, "diagnostic_owner", None)
+            diagnostics = getattr(owner, "_login_diagnostics", None) if owner is not None else None
+            if diagnostics is None:
+                diagnostics = getattr(session, "loginDiagnostics", None)
+            account["loginDiagnostics"] = pool.login_diagnostics.sanitize_diagnostics(diagnostics)
         return account
+
+    def capture_session_diagnostics(self, sessions: list[pool.Session]) -> None:
+        for session in sessions:
+            self._account(session)
 
     def payload(self, phase: str, message: str, status: str = "running") -> dict[str, Any]:
         return {
@@ -853,11 +933,16 @@ async def request_attribute_batch(
     batch: list[dict[str, Any]],
     timeout: float,
 ) -> list[tuple[dict[str, Any] | None, str]]:
-    for member in batch:
-        payload = attrs.payload_get_player_detail(int(member["player_id"]), int(member["server_id"]))
-        await session.websocket.send(
-            pool.base.build_packet(attrs.S_GET_PLAYER_DETAIL_DATA, session.candidate.player_id, payload)
-        )
+    record_session_diagnostics(session, "business", "checking", persist=False)
+    try:
+        for member in batch:
+            payload = attrs.payload_get_player_detail(int(member["player_id"]), int(member["server_id"]))
+            await session.websocket.send(
+                pool.base.build_packet(attrs.S_GET_PLAYER_DETAIL_DATA, session.candidate.player_id, payload)
+            )
+    except Exception as exc:
+        record_business_exception(session, exc)
+        raise
     responses: list[dict[str, Any]] = []
     errors: list[str] = []
     for _ in batch:
@@ -890,6 +975,23 @@ async def request_attribute_batch(
             results.append((unassigned.pop(0), ""))
         else:
             results.append((None, errors.pop(0) if errors else "response unmatched"))
+    ret_codes = [response.get("ret") for response in responses]
+    numeric_codes = [code for code in ret_codes if type(code) is int]
+    if any(code != 0 for code in numeric_codes):
+        record_session_diagnostics(
+            session, "business", "failed", code=next(code for code in numeric_codes if code != 0)
+        )
+    elif errors or len(responses) < len(batch):
+        if errors and "response missing" in errors[0].lower():
+            record_session_diagnostics(session, "business", "no_response")
+        elif errors:
+            record_business_exception(session, RuntimeError(errors[0]))
+        else:
+            record_session_diagnostics(session, "business", "no_response")
+    elif len(numeric_codes) == len(batch):
+        record_session_diagnostics(session, "business", "passed", code=0)
+    else:
+        record_session_diagnostics(session, "business", "invalid_response")
     return results
 
 
@@ -901,6 +1003,7 @@ async def retry_attribute_member(
 ) -> tuple[bool, pool.Session]:
     target = {"playerId": member["player_id"], "serverId": member["server_id"]}
     reconnect_needed = False
+    record_session_diagnostics(current, "business", "checking", persist=False)
     try:
         response, seen = await attrs.request_detail(
             current.websocket,
@@ -914,10 +1017,15 @@ async def retry_attribute_member(
             response,
             "" if response is not None else f"retry timeout; seen={seen[-10:]}",
         )
+        if response is None:
+            record_session_diagnostics(current, "business", "no_response")
+        else:
+            record_business_response(current, response)
         if success or response is not None:
             return success, current
         reconnect_needed = True
     except Exception as exc:
+        record_business_exception(current, exc)
         member["attrs_ok"] = False
         member["attr_error"] = f"{type(exc).__name__}: {exc}"
         reconnect_needed = True
@@ -929,6 +1037,7 @@ async def retry_attribute_member(
         return False, current
     current = replacement
     try:
+        record_session_diagnostics(current, "business", "checking", persist=False)
         response, seen = await attrs.request_detail(
             current.websocket,
             current.candidate.player_id,
@@ -936,12 +1045,17 @@ async def retry_attribute_member(
             timeout,
             [],
         )
+        if response is None:
+            record_session_diagnostics(current, "business", "no_response")
+        else:
+            record_business_response(current, response)
         return apply_attribute_response(
             member,
             response,
             "" if response is not None else f"reconnect retry timeout; seen={seen[-10:]}",
         ), current
     except Exception as exc:
+        record_business_exception(current, exc)
         member["attrs_ok"] = False
         member["attr_error"] = f"reconnect retry {type(exc).__name__}: {exc}"
         return False, current
@@ -1382,10 +1496,8 @@ async def run(args: argparse.Namespace) -> int:
 
     if args.rating_probe:
         for session in sessions:
-            try:
-                await session.websocket.close()
-            except Exception:
-                pass
+            await pool.close_session(session)
+        progress.capture_session_diagnostics(sessions)
         completed_at = now_iso()
         probe = {
             "status": "complete" if not union_failures else "partial",
@@ -1429,10 +1541,8 @@ async def run(args: argparse.Namespace) -> int:
     else:
         members = member_spool
     for session in sessions:
-        try:
-            await session.websocket.close()
-        except Exception:
-            pass
+        await pool.close_session(session)
+    progress.capture_session_diagnostics(sessions)
 
     completed_at = now_iso()
     db_result = progress.database_summary()

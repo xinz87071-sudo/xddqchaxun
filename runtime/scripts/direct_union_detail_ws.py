@@ -29,6 +29,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import websockets
+from game_ws_session import open_authenticated_websocket, close_game_websocket, load_game_login_material
+from login_diagnostics import record_runtime_stage, sanitize_diagnostics, failure_details
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -373,11 +375,29 @@ def union_name_from_members(members: list[Dict[str, Any]]) -> str:
 
 
 def load_login_material(path: pathlib.Path) -> Dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    from login_diagnostics import LoginStageError
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        raise LoginStageError('material', 'storage_error', message='本地登录材料文件不可访问') from None
+    except ValueError:
+        raise LoginStageError('material', 'invalid_response', message='本地登录材料 JSON 格式无效') from None
+    if not isinstance(data, dict):
+        raise LoginStageError('material', 'invalid_response', message='本地登录材料结构无效')
     results = data.get("results") or []
+    if not isinstance(results, list):
+        results = []
     for r in results:
+        if not isinstance(r, dict):
+            continue
         p = r.get("parsed") or {}
-        if p.get("ret") == 0 and p.get("token") and p.get("playerId") and p.get("wsAddress"):
+        if not isinstance(p, dict):
+            continue
+        player = p.get('playerId')
+        valid_player = (type(player) is int and player > 0) or (isinstance(player, str) and player.isascii() and player.isdecimal() and int(player) > 0)
+        if (type(p.get('ret')) is int and p['ret'] == 0 and valid_player
+                and isinstance(p.get('token'), str) and p['token'].strip()
+                and isinstance(p.get('wsAddress'), str) and urlparse(p['wsAddress']).scheme in {'ws', 'wss'}):
             return {
                 "playerId": int(p["playerId"]),
                 "token": str(p["token"]),
@@ -387,7 +407,7 @@ def load_login_material(path: pathlib.Path) -> Dict[str, Any]:
                 "roleId": p.get("roleId"),
                 "realmsId": p.get("realmsId"),
             }
-    raise RuntimeError(f"未在 {path} 找到 ret=0 的 player login 结果")
+    raise LoginStageError('material', 'invalid_response', message='登录材料未包含有效的游戏会话字段')
 
 
 def load_server_name_map() -> Dict[int, str]:
@@ -520,7 +540,7 @@ async def recv_until(
 
 
 async def run(args: argparse.Namespace) -> int:
-    login = load_login_material(pathlib.Path(args.login_json))
+    login = load_game_login_material(sys.modules[__name__], args, pathlib.Path(args.login_json))
     player_id = int(args.player_id or login["playerId"])
     token = str(args.token or login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
@@ -534,7 +554,7 @@ async def run(args: argparse.Namespace) -> int:
         ssl_context = None
 
     raw_frames: List[Dict[str, Any]] = []
-    print(f"[1/5] 登录材料 OK：playerId={player_id}, ws={ws_url}, token=<redacted len={len(token)}>")
+    print('[1/5] 登录材料已读取，等待游戏 WSS 认证')
     print(f"[2/5] 准备连接 WSS：serverId={server_id}, unionId={union_id}, language={language}")
 
     connect_kwargs: Dict[str, Any] = {
@@ -545,39 +565,29 @@ async def run(args: argparse.Namespace) -> int:
     if ssl_context is not None and urlparse(ws_url).scheme == "wss":
         connect_kwargs["ssl"] = ssl_context
 
-    async with websockets.connect(ws_url, **connect_kwargs) as ws:
-        print("[3/5] WSS 已连接，发送 S_PLAYER_LOGIN=20001")
-        await ws.send(build_packet(S_PLAYER_LOGIN, player_id, payload_login(token, language, args.live_show_type)))
-
-        msg_id, payload, seen = await recv_until(ws, [R_PLAYER_LOGIN], args.login_timeout, raw_frames)
-        if msg_id != R_PLAYER_LOGIN or payload is None:
-            print(f"[ERR] 登录响应超时/未命中；已看到包：{seen[:30]}")
-            return 2
-        login_rsp = decode_rsp_login(payload)
+    ws, login_rsp, raw_frames = await open_authenticated_websocket(
+        sys.modules[__name__], args, ws_url=ws_url, player_id=player_id, token=token, language=language,
+        login_timeout=args.login_timeout, live_show_type=args.live_show_type,
+        ping=args.send_ping, ping_wait=args.ping_wait, connect_kwargs=connect_kwargs,
+    )
+    try:
         print(f"[4/5] 收到登录响应 R_PLAYER_LOGIN=1：ret={login_rsp.get('ret')}, timeData={login_rsp.get('timeData')}")
-        if login_rsp.get("ret") != 0:
-            print("[ERR] WS 登录 ret 非 0，停止。")
-            return 3
-
-        if args.send_ping:
-            await ws.send(build_packet(S_PLAYER_PING, player_id, b""))
-            # 心跳响应不是必须，短等一下即可，避免挡住后续妖盟请求。
-            ping_msg, ping_payload, ping_seen = await recv_until(ws, [R_PLAYER_PING], args.ping_wait, raw_frames)
-            if ping_msg == R_PLAYER_PING and ping_payload is not None:
-                try:
-                    print(f"[4/5] 心跳响应 OK：{decode_time_data(read_fields(ping_payload)[0].value) if ping_payload else {}}")
-                except Exception:
-                    print("[4/5] 心跳响应 OK：解析略过")
-            else:
-                print(f"[4/5] 心跳未等到明确 R_PLAYER_PING，继续请求妖盟；已看到包：{ping_seen[:10]}")
-
         print("[5/5] 发送 S_UNION_DETAIL=22106，等待 R_UNION_DETAIL=2106")
         await ws.send(build_packet(S_UNION_DETAIL, player_id, payload_union_detail(union_id, server_id)))
         msg_id, payload, seen = await recv_until(ws, [R_UNION_DETAIL], args.union_timeout, raw_frames)
         if msg_id != R_UNION_DETAIL or payload is None:
+            record_runtime_stage(args, 'business', 'no_response')
             print(f"[ERR] 妖盟详情响应超时/未命中；已看到包：{seen[:50]}")
             return 4
         union_rsp = decode_rsp_union_detail(payload)
+        ret = union_rsp.get('ret')
+        record_runtime_stage(args, 'business', 'passed' if type(ret) is int and ret == 0 else 'rejected', code=ret)
+    except Exception as exc:
+        detail = failure_details(exc, 'business')
+        record_runtime_stage(args, detail['phase'], detail['status'], code=detail['code'])
+        raise
+    finally:
+        await close_game_websocket(ws, args)
 
     server_map = load_server_name_map()
     rows = normalize_rows(union_rsp.get("memberList") or [], server_map)
@@ -593,6 +603,7 @@ async def run(args: argparse.Namespace) -> int:
         "serverId": server_id,
         "unionId": union_id,
         "loginResponse": login_rsp,
+        "loginDiagnostics": sanitize_diagnostics(getattr(args, '_login_diagnostics', None)),
         "unionRet": union_rsp.get("ret"),
         "slogan": union_rsp.get("slogan", ""),
         "memberCount": len(rows),
@@ -639,6 +650,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Direct WSS request for XDDQ union detail")
     p.add_argument("--login-json", default=str(DEFAULT_LOGIN_JSON))
     p.add_argument("--ws-url", default="")
+    p.add_argument('--login-diagnostics-file', default='')
     p.add_argument("--player-id", type=int, default=0)
     p.add_argument("--token", default="", help="可选；默认从 login-json 读取，不建议在命令行明文传")
     p.add_argument("--server-id", type=int, default=DEFAULT_SERVER_ID)

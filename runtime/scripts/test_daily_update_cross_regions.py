@@ -28,8 +28,10 @@ def write_cross_snapshot(path: pathlib.Path, start: int, end: int, marker: str) 
 
 
 class DailyUpdateCrossRegionsTests(unittest.TestCase):
-    def test_ws_no_response_is_treated_as_expired_login_material(self):
-        self.assertTrue(is_token_expired_message('WS 登录未收到响应；seen=[]'))
+    def test_ws_no_response_and_unknown_rejections_are_not_expiry(self):
+        self.assertFalse(is_token_expired_message('WS 登录未收到响应；seen=[]'))
+        self.assertFalse(is_token_expired_message('WS 登录 ret=10001 token=fixture'))
+        self.assertTrue(is_token_expired_message('WS 登录 ret=30'))
 
     def test_rating_update_only_selects_rating_accounts_pending_this_month(self):
         accounts = [
@@ -617,7 +619,7 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
                     args,
                     1,
                     stdout=b'',
-                    stderr='WS 登录 ret=10001 token=abc123 password=pwd456'.encode('gbk'),
+                    stderr='WS 登录 ret=30 token=abc123 password=pwd456'.encode('gbk'),
                 )
 
             with (
@@ -676,7 +678,7 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
                         args,
                         1,
                         stdout=b'',
-                        stderr='WS 登录 ret=10001 token=old-token'.encode('gbk'),
+                        stderr='WS 登录 ret=30 token=old-token'.encode('gbk'),
                     )
                 self.assertEqual(login_json, new_login_path)
                 write_cross_snapshot(
@@ -720,7 +722,7 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
             self.assertEqual(saved_accounts[-1]['loginMaterialPath'], str(new_login_path))
             self.assertEqual(saved_accounts[-1]['tokenStatus'], 'valid')
 
-    def test_utf8_ws_no_response_failure_is_decoded_and_triggers_refresh(self):
+    def test_utf8_ws_no_response_is_decoded_without_refreshing_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             old_login_path = root / '411-old.secrets.json'
@@ -780,10 +782,10 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
             ):
                 job = run_daily_update(job_id='job-utf8-ws-timeout-refresh')
 
-            refresh.assert_called_once()
-            self.assertEqual(len(commands), 2)
-            self.assertEqual(job['status'], 'success')
-            self.assertIn('已刷新登录 JSON', job['results'][0]['message'])
+            refresh.assert_not_called()
+            self.assertEqual(len(commands), 1)
+            self.assertEqual(job['status'], 'failed')
+            self.assertIn('WS 登录未收到响应', job['results'][0]['message'])
             self.assertNotIn('鐧诲綍', json.dumps(job, ensure_ascii=False))
 
     def test_mismatched_cross_servers_do_not_overwrite_existing_daily_snapshot(self):

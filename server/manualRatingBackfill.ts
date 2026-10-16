@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { sanitizeLoginDiagnostics } from '../src/localData/loginDiagnostics.js'
 import type { StoredCrossAccount } from '../src/localData/types.ts'
 
 /** A persisted, inclusive responsibility range for one cross-server account. */
@@ -1180,6 +1181,14 @@ export function projectManualRatingBackfillJob(value: unknown, attempts: readonl
     .map(projectManualRatingAttempt)
     .filter((attempt): attempt is NonNullable<typeof attempt> => attempt != null)
     .sort((left, right) => left.attemptSequence - right.attemptSequence)
+  const loginDiagnosticsByAccount = Array.isArray(row.loginDiagnosticsByAccount)
+    ? row.loginDiagnosticsByAccount.slice(0, 512).flatMap((value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+      const item = value as Record<string, unknown>
+      const accountId = text(item.accountId)
+      const loginDiagnostics = sanitizeLoginDiagnostics(item.loginDiagnostics)
+      return accountId && loginDiagnostics ? [{ accountId, loginDiagnostics }] : []
+    }) : []
   const phaseText = text(row.phase)
   const phase = ['planning', 'collecting', 'persisting', 'summarizing'].includes(phaseText)
     ? phaseText
@@ -1224,6 +1233,7 @@ export function projectManualRatingBackfillJob(value: unknown, attempts: readonl
     unassignedMountainRanges: publicRangeList(row.unassignedMountainRanges),
     participatingAccountCount: nonNegativeInteger(row.participatingAccountCount),
     participatingAccounts: publicParticipatingAccounts(row.participatingAccounts),
+    ...(loginDiagnosticsByAccount.length ? { loginDiagnosticsByAccount } : {}),
     stateUpdated: row.stateUpdated === true,
     stateUpdateError: publicDiagnosticText(row.stateUpdateError) || null,
     attempts: projectedAttempts,

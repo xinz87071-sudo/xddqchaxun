@@ -15,6 +15,7 @@ import pathlib
 import sys
 import time
 from typing import Any, Dict, List, Tuple
+from login_diagnostics import record_runtime_stage, sanitize_diagnostics
 
 
 try:
@@ -109,6 +110,7 @@ async def connect(args: argparse.Namespace):
 
 
 async def collect(args: argparse.Namespace) -> Dict[str, Any]:
+    args.record_account_diagnostics = bool(getattr(args, 'account_id', ''))
     targets = load_union_targets(
         [
             ("上半区", pathlib.Path(args.upper_json)),
@@ -151,6 +153,8 @@ async def collect(args: argparse.Namespace) -> Dict[str, Any]:
                         await ws.close()
                     except Exception:
                         pass
+                    record_runtime_stage(args, 'connection', 'closed')
+                    holy.persist_login_evidence(args)
                     await asyncio.sleep(args.retry_sleep)
                     ws, player_id, raw_frames = await connect(args)
 
@@ -191,6 +195,9 @@ async def collect(args: argparse.Namespace) -> Dict[str, Any]:
             await ws.close()
         except Exception:
             pass
+        record_runtime_stage(args, 'business', 'passed' if ok_count == len(targets) else 'failed')
+        record_runtime_stage(args, 'connection', 'closed')
+        holy.persist_login_evidence(args)
 
     return {
         "createdAt": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -198,6 +205,7 @@ async def collect(args: argparse.Namespace) -> Dict[str, Any]:
         "playerId": player_id,
         "unionCount": len(out),
         "okCount": ok_count,
+        "loginDiagnostics": sanitize_diagnostics(getattr(args, '_login_diagnostics', None)),
         "inputs": {
             "upper": str(pathlib.Path(args.upper_json)),
             "lower": str(pathlib.Path(args.lower_json)),

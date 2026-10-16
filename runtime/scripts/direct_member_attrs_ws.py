@@ -21,14 +21,13 @@ import sys
 import time
 from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from game_ws_session import open_authenticated_websocket, close_game_websocket, load_game_login_material
+from login_diagnostics import record_runtime_stage, sanitize_diagnostics
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "outputs"
-BASE_SCRIPT = ROOT / "work" / "direct_union_detail_ws.py"
-if not BASE_SCRIPT.exists():
-    # 兼容从当前脚本目录直接运行。
-    BASE_SCRIPT = pathlib.Path(__file__).resolve().with_name("direct_union_detail_ws.py")
+BASE_SCRIPT = pathlib.Path(__file__).resolve().with_name("direct_union_detail_ws.py")
 
 spec = importlib.util.spec_from_file_location("direct_union_detail_ws_base", BASE_SCRIPT)
 base = importlib.util.module_from_spec(spec)
@@ -226,7 +225,7 @@ def select_attribute_values(
 
 
 async def ws_login(args: argparse.Namespace):
-    login = base.load_login_material(pathlib.Path(args.login_json))
+    login = load_game_login_material(base, args, pathlib.Path(args.login_json))
     player_id = int(args.login_player_id or login["playerId"])
     token = str(args.token or login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
@@ -236,20 +235,11 @@ async def ws_login(args: argparse.Namespace):
         "ping_interval": None,
         "close_timeout": 2,
     }
-    raw_frames: List[Dict[str, Any]] = []
-    ws = await base.websockets.connect(ws_url, **connect_kwargs)
-    await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
-    msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
-    if msg_id != base.R_PLAYER_LOGIN or payload is None:
-        await ws.close()
-        raise RuntimeError(f"WS 登录未收到响应；seen={seen[:20]}")
-    login_rsp = base.decode_rsp_login(payload)
-    if login_rsp.get("ret") != 0:
-        await ws.close()
-        raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
-    if args.send_ping:
-        await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
-        await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
+    ws, login_rsp, raw_frames = await open_authenticated_websocket(
+        base, args, ws_url=ws_url, player_id=player_id, token=token, language=args.language,
+        login_timeout=args.login_timeout, ping=args.send_ping, ping_wait=args.ping_wait,
+        connect_kwargs=connect_kwargs,
+    )
     return ws, player_id, ws_url, login_rsp, raw_frames
 
 
@@ -279,7 +269,7 @@ async def run(args: argparse.Namespace) -> int:
 
     print(f"[1/4] 成员列表 OK：{len(members)} 人；selected={selected_types}")
     ws, login_player_id, ws_url, login_rsp, raw_frames = await ws_login(args)
-    print(f"[2/4] WSS 登录 OK：ret={login_rsp.get('ret')} ws={ws_url}")
+    print(f"[2/4] 最近 WSS 认证通过：ret={login_rsp.get('ret')}（非持续在线状态）")
 
     results: List[Dict[str, Any]] = []
     try:
@@ -334,7 +324,8 @@ async def run(args: argparse.Namespace) -> int:
             if args.sleep > 0:
                 await asyncio.sleep(args.sleep)
     finally:
-        await ws.close()
+        record_runtime_stage(args, 'business', 'passed' if all(row.get('ok') for row in results) else 'failed')
+        await close_game_websocket(ws, args)
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_json = OUT_DIR / f"direct_member_attrs_{stamp}.json"
@@ -348,6 +339,7 @@ async def run(args: argparse.Namespace) -> int:
         "wsAddress": ws_url,
         "memberCount": len(results),
         "okCount": sum(1 for r in results if r.get("ok")),
+        "loginDiagnostics": sanitize_diagnostics(getattr(args, '_login_diagnostics', None)),
         "selectedTypes": selected_types,
         "results": results,
     }
@@ -399,6 +391,7 @@ def main() -> int:
     ap.add_argument("--login-json", default=str(OUT_DIR / "player_login_variant_probe_20260720.secrets.json"))
     ap.add_argument("--members-json", default=str(OUT_DIR / "shushan_union_members_direct_latest.json"))
     ap.add_argument("--ws-url", default="")
+    ap.add_argument('--login-diagnostics-file', default='')
     ap.add_argument("--login-player-id", type=int, default=0)
     ap.add_argument("--token", default="")
     ap.add_argument("--language", default="zh_cn")

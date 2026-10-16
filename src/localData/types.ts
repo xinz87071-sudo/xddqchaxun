@@ -722,6 +722,9 @@ export interface StoredCrossAccount {
   token?: string
   tokenStatus?: 'pending' | 'valid' | 'expired' | 'error'
   lastVerifiedAt?: string | null
+  /** Capturing HTTP material and authenticating WSS are separate events. */
+  loginMaterialCapturedAt?: string | null
+  loginDiagnostics?: import('./loginDiagnostics.js').LoginDiagnostics
   lastCollectedAt?: string | null
   lastError?: string | null
   note?: string
@@ -733,6 +736,7 @@ export interface StoredCrossAccount {
 export interface SafeCrossAccount extends Omit<StoredCrossAccount, 'token' | 'loginMaterialPath' | 'ratingReviewStatus'> {
   hasToken: boolean
   hasLoginMaterial: boolean
+  loginMaterialFileExists?: boolean
   canUseExistingLoginJson?: boolean
   homeMountainSid?: number | null
   homeMountainName?: string | null
@@ -763,6 +767,7 @@ export interface CollectionJob {
   createdAt: string
   finishedAt: string | null
   message: string
+  loginDiagnostics?: import('./loginDiagnostics.js').LoginDiagnostics
   requiresAdminAttention?: boolean
   requestedMinSid?: number
   requestedMaxSid?: number

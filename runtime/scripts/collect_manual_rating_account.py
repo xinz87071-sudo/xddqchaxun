@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 from typing import Any, Mapping, Sequence
+from login_diagnostics import sanitize_diagnostics
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -86,6 +87,11 @@ def public_job(
     result: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     summary = result if isinstance(result, Mapping) else {}
+    evidence = summary.get('loginDiagnostics')
+    for row in summary.get('loginDiagnosticsByAccount', []) if isinstance(summary.get('loginDiagnosticsByAccount'), list) else []:
+        if isinstance(row, Mapping) and row.get('accountId') == account_id:
+            evidence = row.get('loginDiagnostics')
+            break
     return {
         'id': job_id,
         'type': 'manual-rating-account-update',
@@ -96,6 +102,7 @@ def public_job(
         'finishedAt': None if status == 'running' else now_iso(),
         'message': str(message).replace('\n', ' ')[:500],
         'requiresAdminAttention': status == 'failed',
+        **({'loginDiagnostics': sanitize_diagnostics(evidence)} if evidence else {}),
         'requestedMinSid': min_sid,
         'requestedMaxSid': max_sid,
         'targetUnionTotal': non_negative_int(summary.get('targetUnionTotal')),
@@ -196,6 +203,7 @@ def collect_manual_rating_account(
     )
     refresh_job_id = f'{job_id}-refresh'
     current_step = 0
+    manual_job: Mapping[str, Any] = {}
     try:
         refreshed = run_child([
             sys.executable,
@@ -257,6 +265,8 @@ def collect_manual_rating_account(
             phase='refresh-login' if current_step == 0 else 'collect-rating',
             current=current_step,
             message=message,
+            result=(read_json(collection_job_path(refresh_job_id, pathlib.Path(jobs_dir)), {})
+                    if current_step == 0 else manual_job),
         )
 
 

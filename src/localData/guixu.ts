@@ -17,6 +17,7 @@ export interface GuixuJob {
   optionalFailedCount: number
   workbookReady: boolean
   allianceSummaries: Array<{ rank: number; unionId: string; name: string; memberCount: number; totalPower: string }>
+  loginDiagnostics?: import('./loginDiagnostics').LoginDiagnostics
 }
 
 export interface GuixuSummary {

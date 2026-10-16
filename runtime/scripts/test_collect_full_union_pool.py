@@ -5,9 +5,12 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import collect_full_union_pool as collector
+import game_ws_session
+import login_diagnostics
 
 
 class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
@@ -184,6 +187,137 @@ class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
                     "select region_id from rating_merge_region_baselines order by region_id"
                 ).fetchall()
             self.assertEqual(regions, [(430,)])
+
+
+class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
+    def candidate(self, account_id: str = "fixture") -> collector.Candidate:
+        return collector.Candidate(
+            account_id=account_id,
+            region_id=401,
+            login_path=pathlib.Path("fixture-login.json"),
+            player_id=123456789,
+            ws_url="wss://fixture.invalid",
+            token="fixture-token",
+            modified_at=0,
+        )
+
+    async def test_shared_handshake_accepts_only_integer_ret_zero_and_closes_every_rejection(self):
+        cases = [
+            ({"ret": 0}, None, False),
+            ({"ret": 30}, "expired", True),
+            ({"ret": 401}, "rejected", False),
+            ({}, "invalid_response", False),
+            ({"ret": False}, "invalid_response", False),
+            (None, "no_response", False),
+        ]
+        for payload, expected_status, is_expiry in cases:
+            with self.subTest(payload=payload):
+                socket = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
+                protocol = SimpleNamespace(
+                    websockets=SimpleNamespace(connect=AsyncMock(return_value=socket)),
+                    S_PLAYER_LOGIN=1,
+                    R_PLAYER_LOGIN=2,
+                    S_PLAYER_PING=3,
+                    R_PLAYER_PING=4,
+                    build_packet=lambda *_args: b"fixture-packet",
+                    payload_login=lambda *_args: b"fixture-login",
+                    recv_until=AsyncMock(
+                        return_value=(2, payload, []) if payload is not None else (None, None, [])
+                    ),
+                    decode_rsp_login=lambda value: value,
+                )
+                owner = SimpleNamespace(_login_diagnostics=None)
+                if expected_status is None:
+                    ws, response, _frames = await game_ws_session.open_authenticated_websocket(
+                        protocol,
+                        owner,
+                        ws_url="wss://fixture.invalid",
+                        player_id=1,
+                        token="fixture-token",
+                    )
+                    self.assertIs(ws, socket)
+                    self.assertEqual(response, {"ret": 0})
+                    self.assertEqual(owner._login_diagnostics["stages"]["wss_login"]["code"], 0)
+                    self.assertFalse(socket.close.await_count)
+                    continue
+
+                with self.assertRaises(login_diagnostics.LoginStageError) as raised:
+                    await game_ws_session.open_authenticated_websocket(
+                        protocol,
+                        owner,
+                        ws_url="wss://fixture.invalid",
+                        player_id=1,
+                        token="fixture-token",
+                    )
+                self.assertEqual(raised.exception.status, expected_status)
+                self.assertEqual(login_diagnostics.is_explicit_session_expiry(raised.exception), is_expiry)
+                socket.close.assert_awaited_once()
+                self.assertEqual(owner._login_diagnostics["lastFailure"]["status"], expected_status)
+
+    async def test_pool_refresh_occurs_once_only_for_explicit_expiry(self):
+        class RefreshStub:
+            def __init__(self):
+                self.calls = []
+
+            async def refresh(self, candidate, *, cause=None):
+                self.calls.append((candidate, cause))
+                return collector.Session(candidate, object(), session_source="refreshed"), ""
+
+        rejected = [
+            login_diagnostics.LoginStageError("wss_login", "rejected", 401),
+            login_diagnostics.LoginStageError("wss_login", "invalid_response"),
+            login_diagnostics.LoginStageError("wss_login", "invalid_response"),
+            login_diagnostics.LoginStageError("wss_login", "no_response"),
+            login_diagnostics.LoginStageError("wss_connect", "network_error"),
+            RuntimeError("WS 登录 ret=30"),
+        ]
+        for error in rejected:
+            with self.subTest(error=str(error)):
+                coordinator = RefreshStub()
+
+                async def fail_open(_candidate, _timeout, error=error):
+                    raise error
+
+                with patch.object(collector, "open_session", new=fail_open):
+                    sessions, failures = await collector.select_pool(
+                        [self.candidate()], 1, 1, 1, coordinator
+                    )
+                self.assertEqual(sessions, [])
+                self.assertEqual(len(failures), 1)
+                self.assertEqual(coordinator.calls, [])
+
+        expiry = login_diagnostics.LoginStageError("wss_login", "expired", 30)
+        coordinator = RefreshStub()
+
+        async def expired_open(_candidate, _timeout):
+            raise expiry
+
+        with patch.object(collector, "open_session", new=expired_open):
+            sessions, failures = await collector.select_pool(
+                [self.candidate()], 1, 1, 1, coordinator
+            )
+        self.assertEqual(failures, [])
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].session_source, "refreshed")
+        self.assertEqual(len(coordinator.calls), 1)
+        self.assertIs(coordinator.calls[0][1], expiry)
+
+    async def test_refresh_coordinator_rejects_non_expiry_even_if_called_directly(self):
+        candidate = self.candidate()
+        coordinator = collector.RefreshCoordinator(True, timeout=1)
+        with patch.object(collector.refresh_login, "refresh_account_login_material", new=AsyncMock()) as refresh:
+            session, reason = await coordinator.refresh(
+                candidate,
+                cause=login_diagnostics.LoginStageError("wss_connect", "network_error"),
+            )
+            text_session, text_reason = await coordinator.refresh(
+                candidate, cause=RuntimeError("WS 登录 ret=30")
+            )
+        self.assertIsNone(session)
+        self.assertIn("explicit WSS ret=30", reason)
+        self.assertIsNone(text_session)
+        self.assertIn("explicit WSS ret=30", text_reason)
+        refresh.assert_not_awaited()
 
 
 if __name__ == "__main__":

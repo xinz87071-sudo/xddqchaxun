@@ -26,6 +26,8 @@ PROJECT_RUNTIME = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import login_diagnostics as diagnostics
+
 
 def runtime_root() -> pathlib.Path:
     configured = os.environ.get("XDDQ_RUNTIME_ROOT", "").strip()
@@ -92,6 +94,8 @@ class LoginMaterial:
     player_id: int
     token: str = field(repr=False)
     ws_url: str = field(repr=False)
+    _material_path: Optional[pathlib.Path] = field(default=None, repr=False, compare=False)
+    _diagnostics: Any = field(default=None, repr=False, compare=False)
 
     def __repr__(self) -> str:
         return f"LoginMaterial(player_id={self.player_id}, token=<redacted>, ws_url=<redacted>)"
@@ -113,6 +117,7 @@ def resolve_login_material(source: str, account_id: str = "") -> LoginMaterial:
     rt = runtime_root()
     out = outputs_root()
     login_dir = rt / "secrets" / "login_materials"
+    material_diagnostics: Any = None
     try:
         if source == "pool":
             account = str(account_id or "").strip()
@@ -150,7 +155,15 @@ def resolve_login_material(source: str, account_id: str = "") -> LoginMaterial:
                 )
             finally:
                 refresh_module.candidate_server_ids = old_candidates
+            if isinstance(result, dict):
+                material_diagnostics = diagnostics.sanitize_diagnostics(result.get("loginDiagnostics"))
             if not isinstance(result, dict) or not result.get("ok") or not result.get("loginMaterialPath"):
+                failure = material_diagnostics.get("lastFailure", {})
+                if failure and failure.get("phase") in diagnostics.PHASES and failure.get("status") in diagnostics.FAILURES:
+                    raise diagnostics.LoginStageError(
+                        failure["phase"], failure["status"], failure.get("code"),
+                        "账号池登录材料刷新失败", http_status=failure.get("httpStatus"),
+                    )
                 raise LoginMaterialError("账号池登录材料刷新失败")
             material_path = pathlib.Path(str(result["loginMaterialPath"]))
         elif source == "mumu":
@@ -174,6 +187,7 @@ def resolve_login_material(source: str, account_id: str = "") -> LoginMaterial:
             )
             captured = mumu_module.capture(capture_args)
             material_path = pathlib.Path(captured.login_material_path)
+            material_diagnostics = diagnostics.mark_stage(None, "material", "ready")
         else:
             raise LoginMaterialError("未知登录来源")
 
@@ -183,7 +197,19 @@ def resolve_login_material(source: str, account_id: str = "") -> LoginMaterial:
         ws_url = str(material["wsAddress"])
         if player_id <= 0 or not token or not ws_url:
             raise LoginMaterialError("登录材料不完整")
-        return LoginMaterial(player_id=player_id, token=token, ws_url=ws_url)
+        if not material_diagnostics or not material_diagnostics.get("stages", {}).get("material"):
+            material_diagnostics = diagnostics.mark_stage(material_diagnostics, "material", "ready")
+        return LoginMaterial(
+            player_id=player_id,
+            token=token,
+            ws_url=ws_url,
+            _material_path=material_path,
+            _diagnostics=diagnostics.sanitize_diagnostics(material_diagnostics),
+        )
+    except diagnostics.LoginStageError:
+        # Preserve typed channel/player-login/storage classifications from
+        # material refresh helpers rather than flattening them to one error.
+        raise
     except GuixuError:
         raise
     except Exception:
@@ -396,6 +422,15 @@ def _is_transport_exception(exc: BaseException) -> bool:
         return False
 
 
+def _websocket_handshake_http_status(exc: BaseException) -> int | None:
+    """Extract only a valid HTTP status from a websocket handshake error."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    return status if type(status) is int and 100 <= status <= 599 else None
+
+
 class WarSeasonClient:
     """Serial request client that caches 17500 even when it arrives pre-login."""
 
@@ -422,6 +457,7 @@ class WarSeasonClient:
         throttle_seconds: float = 0.12,
         max_transport_attempts: int = 3,
         sleep: Callable[[float], Any] = asyncio.sleep,
+        diagnostics_owner: Any = None,
     ) -> None:
         self.login = login
         self.login_timeout = login_timeout
@@ -436,6 +472,61 @@ class WarSeasonClient:
         self.enter_names: list[str] = []
         self.discovered_alliances: list[dict[str, Any]] = []
         self._last_request_time = 0.0
+        self._diagnostics_owner = diagnostics_owner if diagnostics_owner is not None else self
+        self._diagnostics_owner._login_diagnostics = diagnostics.sanitize_diagnostics(
+            getattr(self._diagnostics_owner, "_login_diagnostics", None)
+        )
+        self._pending_group_error: Optional[GuixuError] = None
+
+    @property
+    def login_diagnostics(self) -> dict[str, Any]:
+        return diagnostics.sanitize_diagnostics(
+            getattr(self._diagnostics_owner, "_login_diagnostics", None)
+        )
+
+    def _record_stage(
+        self,
+        phase: str,
+        status: str,
+        *,
+        code: Any = None,
+        http_status: int | None = None,
+    ) -> None:
+        diagnostics.record_runtime_stage(
+            self._diagnostics_owner, phase, status, code=code, http_status=http_status
+        )
+
+    def _record_failure(self, error: BaseException, default_phase: str) -> None:
+        details = diagnostics.failure_details(error, default_phase)
+        self._record_stage(
+            details.get("phase", default_phase),
+            details.get("status", "failed"),
+            code=details.get("code"),
+            http_status=details.get("httpStatus"),
+        )
+
+    def _record_business_failure(self, error: BaseException) -> None:
+        # Business/group failures are separate evidence from a successful WSS
+        # authentication; never demote or replace the wss_login stage.
+        if diagnostics.stage(self.login_diagnostics, "wss_login").get("status") != "passed":
+            return
+        details = diagnostics.failure_details(error, "business")
+        self._record_stage(
+            "business",
+            details.get("status", "failed"),
+            code=details.get("code"),
+            http_status=details.get("httpStatus"),
+        )
+
+    def _defer_group_error(self, error: GuixuError) -> None:
+        if self._pending_group_error is None:
+            self._pending_group_error = error
+
+    def _raise_pending_group_error(self) -> None:
+        error, self._pending_group_error = self._pending_group_error, None
+        if error is not None:
+            self._record_business_failure(error)
+            raise error
 
     def _observe_group_push(self, player_id: int, payload: bytes) -> None:
         if player_id != self.login.player_id:
@@ -466,7 +557,12 @@ class WarSeasonClient:
             target: Optional[tuple[int, bytes]] = None
             for msg_id, header_player_id, payload, _full in packets:
                 if msg_id == self.GROUP_PUSH:
-                    self._observe_group_push(header_player_id, payload)
+                    try:
+                        self._observe_group_push(header_player_id, payload)
+                    except GuixuError as exc:
+                        # Keep parsing this custom grouped receive: a valid
+                        # login response may share the frame with a bad push.
+                        self._defer_group_error(exc)
                 if msg_id == wanted_id and target is None:
                     target = (header_player_id, payload)
             if target is not None:
@@ -474,6 +570,7 @@ class WarSeasonClient:
 
     async def _wait_for_group(self, timeout: float) -> GroupSnapshot:
         if self.group is not None:
+            self._raise_pending_group_error()
             return self.group
         if self.ws is None:
             raise TransportError("WSS 会话不可用")
@@ -481,8 +578,13 @@ class WarSeasonClient:
         while self.group is None:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
+                self._raise_pending_group_error()
                 raise TimeoutError("归墟分组推送超时")
-            frame = await asyncio.wait_for(self.ws.recv(), timeout=remaining)
+            try:
+                frame = await asyncio.wait_for(self.ws.recv(), timeout=remaining)
+            except (TimeoutError, asyncio.TimeoutError):
+                self._raise_pending_group_error()
+                raise
             frame_bytes = frame.encode("utf-8") if isinstance(frame, str) else bytes(frame)
             try:
                 packets = list(base.split_packets(frame_bytes))
@@ -490,12 +592,18 @@ class WarSeasonClient:
                 raise ProtocolError("WSS 返回无效协议帧") from None
             for msg_id, header_player_id, payload, _full in packets:
                 if msg_id == self.GROUP_PUSH:
-                    self._observe_group_push(header_player_id, payload)
+                    try:
+                        self._observe_group_push(header_player_id, payload)
+                    except GuixuError as exc:
+                        self._defer_group_error(exc)
+        self._raise_pending_group_error()
         assert self.group is not None
         return self.group
 
     async def _connect_once(self) -> GroupSnapshot:
         self.group = None
+        self._pending_group_error = None
+        self._record_stage("wss_connect", "checking")
         try:
             self.ws = await base.websockets.connect(
                 self.login.ws_url,
@@ -503,6 +611,8 @@ class WarSeasonClient:
                 ping_interval=None,
                 close_timeout=2,
             )
+            self._record_stage("wss_connect", "passed")
+            self._record_stage("wss_login", "checking")
             await self.ws.send(
                 base.build_packet(
                     self.PLAYER_LOGIN_REQ,
@@ -510,12 +620,32 @@ class WarSeasonClient:
                     base.payload_login(self.login.token, "zh_cn", 0),
                 )
             )
-            header_player_id, payload = await self._recv_target(self.PLAYER_LOGIN_RESP, self.login_timeout)
+            try:
+                header_player_id, payload = await self._recv_target(self.PLAYER_LOGIN_RESP, self.login_timeout)
+            except (TimeoutError, asyncio.TimeoutError):
+                self._record_stage("wss_login", "no_response")
+                raise
             if header_player_id != self.login.player_id:
+                self._record_stage("wss_login", "invalid_response")
                 raise ProtocolError("登录响应头 playerId 与登录会话不一致")
-            login_response = base.decode_rsp_login(payload)
-            if login_response.get("ret") != 0:
-                raise ResponseRejected("WSS 登录响应 ret 非 0")
+            try:
+                login_response = base.decode_rsp_login(payload)
+            except Exception:
+                self._record_stage("wss_login", "invalid_response")
+                raise ProtocolError("WSS 登录响应解析失败") from None
+            try:
+                diagnostics.validate_wss_login_response(login_response)
+            except diagnostics.LoginStageError as exc:
+                self._record_stage(
+                    exc.phase,
+                    exc.status,
+                    code=exc.numeric_code,
+                    http_status=exc.http_status,
+                )
+                # Keep the established public connector contract.
+                raise ResponseRejected("WSS 登录响应未通过认证校验") from None
+            self._record_stage("wss_login", "passed", code=0)
+            self._raise_pending_group_error()
             await self.ws.send(
                 base.build_packet(base.S_PLAYER_PING, self.login.player_id, b"")
             )
@@ -531,11 +661,37 @@ class WarSeasonClient:
             else:
                 if ping_player_id != self.login.player_id:
                     raise ProtocolError("心跳响应头 playerId 与登录会话不一致")
-            return await self._wait_for_group(self.group_timeout)
-        except GuixuError:
+            self._raise_pending_group_error()
+            group = await self._wait_for_group(self.group_timeout)
+            self._record_stage("business", "passed")
+            return group
+        except GuixuError as exc:
+            if diagnostics.stage(self.login_diagnostics, "wss_login").get("status") == "checking":
+                self._record_stage("wss_login", "invalid_response")
+            else:
+                self._record_business_failure(exc)
+            await self.close()
+            raise
+        except asyncio.CancelledError:
+            # Cancellation is not authentication success or a protocol result,
+            # but the direct socket still must not leak on task cancellation.
             await self.close()
             raise
         except Exception as exc:
+            if self.ws is None:
+                http_status = _websocket_handshake_http_status(exc)
+                if http_status is None:
+                    self._record_failure(exc, "wss_connect")
+                else:
+                    status = "rejected" if 400 <= http_status < 500 else "network_error"
+                    self._record_stage("wss_connect", status, http_status=http_status)
+            elif diagnostics.stage(self.login_diagnostics, "wss_login").get("status") == "checking":
+                status = "network_error" if _is_transport_exception(exc) else "invalid_response"
+                if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+                    status = "no_response"
+                self._record_stage("wss_login", status)
+            else:
+                self._record_business_failure(exc)
             await self.close()
             if _is_transport_exception(exc):
                 raise TransportError("WSS 登录或分组发现失败") from None
@@ -564,15 +720,30 @@ class WarSeasonClient:
             if elapsed < self.throttle_seconds:
                 await self.sleep(self.throttle_seconds - elapsed)
         self._last_request_time = time.monotonic()
-        await self.ws.send(base.build_packet(request_id, self.login.player_id, body))
-        header_player_id, payload = await self._recv_target(response_id, self.request_timeout)
-        if header_player_id != self.login.player_id:
-            raise ProtocolError("WarSeason 响应头 playerId 与登录会话不一致")
-        decoded = decode_generic(payload)
-        ret = extract_ret(decoded)
-        if ret != 0:
-            raise ResponseRejected("WarSeason 响应 ret 缺失或非 0")
-        return decoded
+        try:
+            await self.ws.send(base.build_packet(request_id, self.login.player_id, body))
+            header_player_id, payload = await self._recv_target(response_id, self.request_timeout)
+            self._raise_pending_group_error()
+            if header_player_id != self.login.player_id:
+                raise ProtocolError("WarSeason 响应头 playerId 与登录会话不一致")
+            decoded = decode_generic(payload)
+            ret = extract_ret(decoded)
+            if ret != 0:
+                self._record_stage(
+                    "business",
+                    "invalid_response" if ret is None else "rejected",
+                    code=ret,
+                )
+                raise ResponseRejected("WarSeason 响应 ret 缺失或非 0")
+            self._record_stage("business", "passed")
+            return decoded
+        except GuixuError as exc:
+            if not isinstance(exc, ResponseRejected):
+                self._record_business_failure(exc)
+            raise
+        except Exception as exc:
+            self._record_business_failure(exc)
+            raise
 
     async def request(self, request_id: int, response_id: int, body: bytes) -> dict[str, Any]:
         attempts = 0
@@ -627,3 +798,4 @@ class WarSeasonClient:
                 await ws.close()
             except Exception:
                 pass
+        self._record_stage("connection", "closed")

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import copy
 import importlib.util
 import json
 import os
@@ -21,6 +22,9 @@ import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Tuple
+
+import game_ws_session
+import login_diagnostics
 
 
 try:
@@ -57,6 +61,7 @@ ANTI_ABUSE_MARKERS = (
     "防刷",
 )
 NO_LOGIN_MATERIAL_ERROR = "所选评级账号没有可用的现有 WSS 登录材料"
+NO_REFRESH_AFTER_NETWORK_FAILURE = "existing WSS login material failed without confirmed session expiry"
 
 
 def _load_module(name: str, path: pathlib.Path):
@@ -183,11 +188,38 @@ def looks_like_anti_abuse(value: Any) -> bool:
     return any(marker in text for marker in ANTI_ABUSE_MARKERS)
 
 
+def is_local_material_error(error: BaseException) -> bool:
+    details = login_diagnostics.failure_details(error, "material")
+    return (
+        isinstance(error, FileNotFoundError)
+        or (details.get("phase") == "material" and details.get("status") == "invalid_response")
+    )
+
+
+def is_explicit_wss_expiry(error: BaseException) -> bool:
+    return (
+        isinstance(error, login_diagnostics.LoginStageError)
+        and login_diagnostics.is_explicit_session_expiry(error)
+    )
+
+
+def should_use_sdk_fallback(login_paths: Iterable[pathlib.Path], failures: Iterable[BaseException]) -> bool:
+    paths = list(login_paths)
+    if not paths:
+        return True
+    return any(
+        is_explicit_wss_expiry(error) or is_local_material_error(error)
+        for error in failures
+    )
+
+
 def safe_failure_message(exc: Exception) -> str:
     if looks_like_anti_abuse(exc):
         return "[停止] 账号 SDK 登录触发验证码或风控，请完成验证或稍后再试"
     if NO_LOGIN_MATERIAL_ERROR in str(exc):
         return "[停止] 所选账号没有可用的现有 WSS 登录材料；已跳过 SDK 登录"
+    if NO_REFRESH_AFTER_NETWORK_FAILURE in str(exc):
+        return "[停止] 现有 WSS 登录材料失败且未确认会话失效；未调用 SDK 刷新"
     return f"[异常] {type(exc).__name__}"
 
 
@@ -302,6 +334,7 @@ def prepare_rating_login_source(args: argparse.Namespace) -> List[str]:
 def resolve_existing_rating_login_paths(
     accounts_file: pathlib.Path,
     account_ids: Iterable[str],
+    owner_args: argparse.Namespace | None = None,
 ) -> List[pathlib.Path]:
     """Reuse current login JSONs for the selected rating accounts without SDK login."""
     try:
@@ -309,6 +342,10 @@ def resolve_existing_rating_login_paths(
     except Exception as exc:
         raise RuntimeError("评级账号登录材料索引无法读取") from exc
     by_id = {candidate.account_id: candidate.login_path for candidate in candidates}
+    if owner_args is not None:
+        owner_args._candidate_by_login_path = {
+            str(candidate.login_path.resolve()): candidate for candidate in candidates
+        }
     return [by_id[account_id] for account_id in account_ids if account_id in by_id]
 
 
@@ -318,37 +355,51 @@ def refresh_one_rating_login(args: argparse.Namespace, account_id: str) -> pathl
     return holy.resolve_login_json(args)
 
 
-async def connect_worker(args: argparse.Namespace, login_path: pathlib.Path) -> Tuple[Any, int, List[Dict[str, Any]]]:
+def connection_owner(args: argparse.Namespace, login_path: pathlib.Path) -> argparse.Namespace:
+    """Give every socket an isolated diagnostic namespace, even across accounts."""
+    owner = copy.copy(args)
+    owner._login_diagnostics = None
+    owner._quiet_login_diagnostics = False
+    owner.login_diagnostics_file = ""
+    candidate_map = getattr(args, "_candidate_by_login_path", {})
+    candidate = candidate_map.get(str(login_path.resolve())) if isinstance(candidate_map, dict) else None
+    owner.account_id = getattr(candidate, "account_id", "") or getattr(args, "account_id", "")
+    accounts_file = getattr(candidate, "accounts_file", None)
+    owner.accounts_file = str(accounts_file or getattr(args, "rating_accounts_file", "") or "")
+    owner._resolved_login_material_path = str(login_path.resolve())
+    owner.record_account_diagnostics = bool(owner.account_id and owner.accounts_file)
+    if hasattr(args, "account_library_lock"):
+        owner.account_library_lock = args.account_library_lock
+    return owner
+
+
+async def connect_worker(args: argparse.Namespace, login_path: pathlib.Path) -> Tuple[Any, int, List[Dict[str, Any]], Any]:
+    if not login_path.is_file():
+        raise FileNotFoundError("login material file not found")
     login = holy.base.load_login_material(login_path)
     player_id = int(args.login_player_id or login["playerId"])
     ws_url = str(args.ws_url or login["wsAddress"])
     token = str(login["token"])
-    raw_frames: List[Dict[str, Any]] = []
-    ws = await holy.base.websockets.connect(
-        ws_url,
-        max_size=None,
-        ping_interval=None,
-        close_timeout=2,
-    )
+    owner = connection_owner(args, login_path)
     try:
-        await ws.send(holy.base.build_packet(holy.base.S_PLAYER_LOGIN, player_id, holy.base.payload_login(token, args.language, 0)))
-        msg_id, payload, seen = await holy.base.recv_until(
-            ws,
-            [holy.base.R_PLAYER_LOGIN],
-            args.login_timeout,
-            raw_frames,
+        ws, _login_response, raw_frames = await game_ws_session.open_authenticated_websocket(
+            holy.base,
+            owner,
+            ws_url=ws_url,
+            player_id=player_id,
+            token=token,
+            language=args.language,
+            login_timeout=args.login_timeout,
+            ping=bool(args.send_ping),
+            ping_wait=args.ping_wait,
+            live_show_type=0,
+            connect_kwargs={"close_timeout": 2},
         )
-        if msg_id != holy.base.R_PLAYER_LOGIN or payload is None:
-            raise RuntimeError(f"登录响应超时，帧数={len(seen)}")
-        login_response = holy.base.decode_rsp_login(payload)
-        if login_response.get("ret") != 0:
-            raise RuntimeError(f"登录 ret={login_response.get('ret')}")
-        if args.send_ping:
-            await ws.send(holy.base.build_packet(holy.base.S_PLAYER_PING, player_id, b""))
-            await holy.base.recv_until(ws, [holy.base.R_PLAYER_PING], args.ping_wait, raw_frames)
-        return ws, player_id, raw_frames
+        login_diagnostics.record_runtime_stage(owner, "connection", "ready")
+        login_diagnostics.persist_account_evidence(owner)
+        return ws, player_id, raw_frames, owner
     except Exception:
-        await ws.close()
+        login_diagnostics.persist_account_evidence(owner)
         raise
 
 
@@ -359,24 +410,41 @@ async def close_socket(ws: Any) -> None:
         pass
 
 
+def unpack_connection(connection: Tuple[Any, ...]) -> Tuple[Any, int, List[Dict[str, Any]], Any]:
+    if len(connection) >= 4:
+        return connection[0], connection[1], connection[2], connection[3]
+    return connection[0], connection[1], connection[2], None
+
+
+async def close_connection(connection: Tuple[Any, ...]) -> None:
+    ws, _player_id, _raw_frames, owner = unpack_connection(connection)
+    if owner is None:
+        await close_socket(ws)
+        return
+    await game_ws_session.close_game_websocket(ws, owner)
+    login_diagnostics.persist_account_evidence(owner)
+
+
 async def open_existing_connections(
     args: argparse.Namespace,
     login_paths: Iterable[pathlib.Path],
-) -> Tuple[List[Tuple[pathlib.Path, Tuple[Any, int, List[Dict[str, Any]]]]], bool]:
+) -> Tuple[List[Tuple[pathlib.Path, Tuple[Any, ...]]], bool, List[BaseException]]:
     """Open one WSS connection per existing rating-account login material."""
     paths = list(login_paths)
     attempts = await asyncio.gather(
         *(connect_worker(args, path) for path in paths),
         return_exceptions=True,
     )
-    connections: List[Tuple[pathlib.Path, Tuple[Any, int, List[Dict[str, Any]]]]] = []
+    connections: List[Tuple[pathlib.Path, Tuple[Any, ...]]] = []
     anti_abuse = False
+    failures: List[BaseException] = []
     for path, result in zip(paths, attempts):
         if isinstance(result, Exception):
+            failures.append(result)
             anti_abuse = anti_abuse or looks_like_anti_abuse(result)
             continue
         connections.append((path, result))
-    return connections, anti_abuse
+    return connections, anti_abuse, failures
 
 
 async def request_official_rank_power(
@@ -436,14 +504,27 @@ async def request_regular_detail_power(
     return str(sum_regular_member_power(members))
 
 
+def mark_connection_business(owner: Any, status: str, error: BaseException | None = None) -> None:
+    if owner is None:
+        return
+    details = login_diagnostics.failure_details(error, "business") if error is not None else {}
+    login_diagnostics.record_runtime_stage(
+        owner,
+        details.get("phase", "business"),
+        details.get("status", status),
+        code=details.get("code"),
+        http_status=details.get("httpStatus"),
+    )
+
+
 async def request_target(
     args: argparse.Namespace,
     target: Dict[str, Any],
-    connection: Tuple[Any, int, List[Dict[str, Any]]],
+    connection: Tuple[Any, ...],
     login_path: pathlib.Path,
     stop_event: asyncio.Event,
-) -> Tuple[Dict[str, Any], Tuple[Any, int, List[Dict[str, Any]]]]:
-    ws, player_id, raw_frames = connection
+) -> Tuple[Dict[str, Any], Tuple[Any, ...]]:
+    ws, player_id, raw_frames, owner = unpack_connection(connection)
     last_error = ""
     attempts = max(1, args.ret_retries + 1)
 
@@ -457,6 +538,7 @@ async def request_target(
                 raw_frames,
             )
             if official_power is not None:
+                mark_connection_business(owner, "passed")
                 return {
                     **target,
                     "power": official_power,
@@ -464,7 +546,7 @@ async def request_target(
                     "ok": True,
                     "error": "",
                     "collectedAt": timestamp_now(),
-                }, (ws, player_id, raw_frames)
+                }, connection
 
             detail_power = await request_regular_detail_power(
                 ws,
@@ -474,6 +556,7 @@ async def request_target(
                 raw_frames,
             )
             if detail_power is not None:
+                mark_connection_business(owner, "passed")
                 return {
                     **target,
                     "power": detail_power,
@@ -481,13 +564,14 @@ async def request_target(
                     "ok": True,
                     "error": "",
                     "collectedAt": timestamp_now(),
-                }, (ws, player_id, raw_frames)
+                }, connection
             # The regular ranking and detail services can briefly disagree while
             # their snapshots are being refreshed. Treat one unavailable result
             # exactly like other retryable collection failures: reconnect once
             # (according to --ret-retries) before recording a final omission.
             last_error = "regular_union_unavailable"
         except Exception as exc:
+            mark_connection_business(owner, "failed", exc)
             # Keep error details out of logs. The exception text is used only to
             # recognise a captcha/risk-control signal and stop subsequent work.
             last_error = "anti_abuse" if looks_like_anti_abuse(exc) else type(exc).__name__
@@ -498,9 +582,10 @@ async def request_target(
         if attempt >= attempts:
             break
 
-        await close_socket(ws)
+        await close_connection(connection)
         await asyncio.sleep(args.reconnect_sleep)
-        ws, player_id, raw_frames = await connect_worker(args, login_path)
+        connection = await connect_worker(args, login_path)
+        ws, player_id, raw_frames, owner = unpack_connection(connection)
 
     return {
         **target,
@@ -509,7 +594,7 @@ async def request_target(
         "ok": False,
         "error": last_error or "unknown_error",
         "collectedAt": timestamp_now(),
-    }, (ws, player_id, raw_frames)
+    }, connection
 
 
 async def worker(
@@ -519,7 +604,7 @@ async def worker(
     queue: asyncio.Queue[Dict[str, Any]],
     results: List[Dict[str, Any]],
     stop_event: asyncio.Event,
-    initial_connection: Tuple[Any, int, List[Dict[str, Any]]] | None = None,
+    initial_connection: Tuple[Any, ...] | None = None,
 ) -> None:
     connection = initial_connection
     try:
@@ -544,7 +629,7 @@ async def worker(
         print(f"[worker {worker_id}] 连接失败：{type(exc).__name__}", file=sys.stderr)
     finally:
         if connection is not None:
-            await close_socket(connection[0])
+            await close_connection(connection)
 
 
 async def collect(args: argparse.Namespace) -> Tuple[List[Dict[str, Any]], int, bool]:
@@ -555,18 +640,20 @@ async def collect(args: argparse.Namespace) -> Tuple[List[Dict[str, Any]], int, 
         raise RuntimeError("妖盟清单为空")
     account_ids = prepare_rating_login_source(args)
     login_paths = resolve_existing_rating_login_paths(
-        pathlib.Path(args.rating_accounts_file), account_ids
+        pathlib.Path(args.rating_accounts_file), account_ids, args
     )
-    connections, stopped_for_safety = await open_existing_connections(args, login_paths)
+    connections, stopped_for_safety, failures = await open_existing_connections(args, login_paths)
     if stopped_for_safety:
         return [], len(targets), True
     if not connections:
         if args.no_sdk_refresh:
             raise RuntimeError(NO_LOGIN_MATERIAL_ERROR)
+        if not should_use_sdk_fallback(login_paths, failures):
+            raise RuntimeError(NO_REFRESH_AFTER_NETWORK_FAILURE)
         # Existing login JSONs are preferred. SDK refresh is deliberately a single
         # fallback operation so multiple accounts never authenticate concurrently.
         login_path = refresh_one_rating_login(args, account_ids[0])
-        connections, stopped_for_safety = await open_existing_connections(args, [login_path])
+        connections, stopped_for_safety, _fallback_failures = await open_existing_connections(args, [login_path])
         if stopped_for_safety or not connections:
             return [], len(targets), stopped_for_safety
     concurrency = min(len(connections), len(targets))

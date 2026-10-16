@@ -201,7 +201,8 @@ class CollectCrossRegionTests(unittest.TestCase):
             self.assertGreaterEqual(len(saved), 2)
             self.assertEqual(saved[0]['tokenStatus'], 'valid')
             self.assertEqual(saved[0]['loginMaterialPath'], str(login_path))
-            self.assertEqual(saved[-1]['tokenStatus'], 'error')
+            self.assertEqual(saved[-1]['tokenStatus'], 'valid')
+            self.assertEqual(saved[-1]['loginDiagnostics']['lastFailure']['status'], 'network_error')
             self.assertEqual(saved[-1]['loginMaterialPath'], str(login_path))
             self.assertEqual(saved[-1]['token'], 'fresh-token')
 

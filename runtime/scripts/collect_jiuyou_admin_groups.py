@@ -2876,12 +2876,20 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             raise CaptureBuildError('九幽分组整理失败') from error
         if collection_warnings:
             capture['collectionWarnings'] = collection_warnings
+        holy.record_runtime_stage(args, 'business', 'passed')
+        capture['loginDiagnostics'] = holy.sanitize_diagnostics(getattr(args, '_login_diagnostics', None))
         return capture
+    except Exception as error:
+        detail = holy.failure_details(error, 'business')
+        holy.record_runtime_stage(args, detail['phase'], detail['status'], code=detail['code'])
+        raise
     finally:
         try:
             await ws.close()
         except Exception:
             pass
+        holy.record_runtime_stage(args, 'connection', 'closed')
+        holy.persist_login_evidence(args)
 
 
 def build_holy_args(
@@ -2908,7 +2916,9 @@ def build_holy_args(
             '--network-profiles-json', network_profiles_json,
             '--network-profile-id', network_profile_id,
         ])
-    return parser.parse_args(args)
+    parsed = parser.parse_args(args)
+    parsed.record_account_diagnostics = bool(account_id)
+    return parsed
 
 
 def safe_failure_details(
@@ -2918,10 +2928,21 @@ def safe_failure_details(
 ) -> dict[str, str]:
     text = holy._redact_error(error)
     lowered = text.lower()
+    if isinstance(error, holy.LoginStageError) and not isinstance(error, holy.WebSocketLoginError):
+        if error.phase == 'wss_login' and error.status == 'expired' and error.numeric_code == 30:
+            return {'code': 'game_session_expired', 'message': '游戏会话已失效，本次采集已停止，请待管理员确认后再试'}
+        if error.status in {'risk_control', 'captcha_required'}:
+            return {'code': 'risk_control_or_captcha', 'message': f"{error.phase}：{holy.MESSAGES[error.status]}"}
+        if error.status == 'network_error':
+            return {'code': 'network_error', 'message': f"{error.phase}：连接失败，认证状态未知"}
+        if error.status == 'storage_error':
+            return {'code': 'account_library_sync_error', 'message': '本地材料/账号库保存失败，不能据此判断认证失败'}
+        return {'code': 'game_session_error' if error.phase.startswith('wss') else 'server_verification',
+                'message': f"{error.phase}：{holy.MESSAGES[error.status]}"}
     websocket_login_error = getattr(holy, 'WebSocketLoginError', None)
     if isinstance(websocket_login_error, type) and isinstance(error, websocket_login_error):
         reason = str(getattr(error, 'reason', '') or '')
-        if reason == 'session_expired':
+        if reason == 'session_expired' and getattr(error, 'numeric_ret', None) == 30:
             return {
                 'code': 'game_session_expired',
                 'message': '游戏会话已失效，本次采集已停止，请待管理员确认后再试',
@@ -2947,11 +2968,6 @@ def safe_failure_details(
         return {
             'code': 'risk_control_or_captcha',
             'message': '采集账号遇到验证码或防刷限制，已停止重试',
-        }
-    if 'ret=30' in lowered:
-        return {
-            'code': 'game_session_expired',
-            'message': '游戏会话已失效，本次采集已停止，请待管理员确认后再试',
         }
     if any(marker in lowered for marker in (
         '未找到跨区账号', '账号密码为空', '账号或密码为空', '私密 csv',
@@ -3166,6 +3182,7 @@ def main(argv: list[str] | None = None) -> int:
     group_read_started = False
     settlement_started = False
     last_progress = 1
+    holy_args = None
 
     def update(percent: int, message: str) -> None:
         nonlocal group_read_started, last_progress
@@ -3176,15 +3193,11 @@ def main(argv: list[str] | None = None) -> int:
 
     update(1, '九幽分组采集任务已启动')
     try:
-        capture = asyncio.run(collect_live(
-            build_holy_args(
-                str(cli.account_id or ''),
-                cli.login_json,
-                cli.network_profiles_json,
-                cli.network_profile_id,
-            ),
-            update,
-        ))
+        holy_args = build_holy_args(
+            str(cli.account_id or ''), cli.login_json,
+            cli.network_profiles_json, cli.network_profile_id,
+        )
+        capture = asyncio.run(collect_live(holy_args, update))
         if cli.export_file:
             export_path = pathlib.Path(cli.export_file).expanduser().resolve()
             if export_path.suffix.lower() != '.json':
@@ -3401,6 +3414,7 @@ def main(argv: list[str] | None = None) -> int:
             'finishedAt': now_iso(),
             'message': failure['message'],
             'failureCode': failure['code'],
+            'loginDiagnostics': holy.sanitize_diagnostics(getattr(holy_args, '_login_diagnostics', None)),
             'failureStage': safe_failure_stage(
                 last_progress, settlement=settlement_started
             ),

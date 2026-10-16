@@ -223,6 +223,125 @@ class Zone1PowerTests(unittest.TestCase):
         self.assertTrue(self.module.looks_like_anti_abuse("risk control"))
         self.assertFalse(self.module.looks_like_anti_abuse("ret=30"))
 
+    def test_sdk_fallback_requires_missing_local_material_or_confirmed_expiry(self):
+        path = pathlib.Path("fixture-login.json")
+        diag = self.module.login_diagnostics
+        self.assertTrue(self.module.should_use_sdk_fallback([], []))
+        for error in (
+            diag.LoginStageError("wss_connect", "network_error"),
+            diag.LoginStageError("wss_login", "no_response"),
+            diag.LoginStageError("wss_login", "rejected", 401),
+            diag.LoginStageError("wss_login", "invalid_response"),
+            RuntimeError("WS 登录 ret=401"),
+            RuntimeError("WS 登录 ret=30"),
+        ):
+            with self.subTest(error=str(error)):
+                self.assertFalse(self.module.should_use_sdk_fallback([path], [error]))
+        self.assertTrue(self.module.should_use_sdk_fallback(
+            [path], [diag.LoginStageError("wss_login", "expired", 30)]
+        ))
+        self.assertTrue(self.module.should_use_sdk_fallback([path], [FileNotFoundError()]))
+
+    def test_concurrent_connections_have_isolated_account_diagnostic_owners(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            first_path = root / "one.json"
+            second_path = root / "two.json"
+            first_path.write_text("{}", encoding="utf-8")
+            second_path.write_text("{}", encoding="utf-8")
+            accounts_file = root / "accounts.json"
+            args = SimpleNamespace(
+                login_player_id=0,
+                ws_url="",
+                language="zh_cn",
+                login_timeout=1,
+                send_ping=False,
+                ping_wait=0,
+                rating_accounts_file=str(accounts_file),
+            )
+            args._candidate_by_login_path = {
+                str(first_path.resolve()): SimpleNamespace(
+                    account_id="account-one", accounts_file=accounts_file
+                ),
+                str(second_path.resolve()): SimpleNamespace(
+                    account_id="account-two", accounts_file=accounts_file
+                ),
+            }
+            owners = []
+
+            async def fake_open(_protocol, owner, **_kwargs):
+                owners.append(owner)
+                return SimpleNamespace(close=AsyncMock()), {"ret": 0}, []
+
+            with (
+                patch.object(self.module.holy.base, "load_login_material", return_value={
+                    "playerId": 123456789, "wsAddress": "wss://fixture.invalid", "token": "fixture-only",
+                }),
+                patch.object(self.module.game_ws_session, "open_authenticated_websocket", new=fake_open),
+                patch.object(self.module.login_diagnostics, "persist_account_evidence"),
+            ):
+                async def connect_both():
+                    return await asyncio.gather(
+                        self.module.connect_worker(args, first_path),
+                        self.module.connect_worker(args, second_path),
+                    )
+
+                first, second = asyncio.run(connect_both())
+
+        self.assertEqual({owner.account_id for owner in owners}, {"account-one", "account-two"})
+        self.assertEqual(len({id(owner) for owner in owners}), 2)
+        self.assertIsNot(owners[0]._login_diagnostics, owners[1]._login_diagnostics)
+        self.assertEqual(first[3].account_id, "account-one")
+        self.assertEqual(second[3].account_id, "account-two")
+
+
+class Zone1LoginFallbackTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_module()
+
+    def args(self):
+        return SimpleNamespace(
+            input_csv="fixture-input.csv",
+            limit=0,
+            rating_accounts_file="fixture-accounts.json",
+            no_sdk_refresh=False,
+        )
+
+    async def test_existing_network_failures_do_not_trigger_sdk_login(self):
+        module = self.module
+        error = module.login_diagnostics.LoginStageError("wss_connect", "network_error")
+        with (
+            patch.object(module, "load_targets", return_value=[{"unionId": 1, "unionName": "fixture"}]),
+            patch.object(module, "prepare_rating_login_source", return_value=["acct"]),
+            patch.object(module, "resolve_existing_rating_login_paths", return_value=[pathlib.Path("fixture.json")]),
+            patch.object(module, "open_existing_connections", new=AsyncMock(return_value=([], False, [error]))),
+            patch.object(module, "refresh_one_rating_login") as refresh,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "existing WSS login material"):
+                await module.collect(self.args())
+        refresh.assert_not_called()
+
+    async def test_explicit_expiry_allows_exactly_one_existing_sdk_fallback(self):
+        module = self.module
+        path = pathlib.Path("fixture.json")
+        expiry = module.login_diagnostics.LoginStageError("wss_login", "expired", 30)
+        socket_tuple = (object(), 123, [], None)
+        with (
+            patch.object(module, "load_targets", return_value=[{"unionId": 1, "unionName": "fixture"}]),
+            patch.object(module, "prepare_rating_login_source", return_value=["acct"]),
+            patch.object(module, "resolve_existing_rating_login_paths", return_value=[path]),
+            patch.object(module, "open_existing_connections", new=AsyncMock(side_effect=[
+                ([], False, [expiry]), ([(path, socket_tuple)], False, []),
+            ])) as open_connections,
+            patch.object(module, "refresh_one_rating_login", return_value=path) as refresh,
+            patch.object(module, "worker", new=AsyncMock()),
+        ):
+            results, target_count, stopped = await module.collect(self.args())
+        self.assertEqual(refresh.call_count, 1)
+        self.assertEqual(open_connections.await_count, 2)
+        self.assertEqual((results, target_count, stopped), ([], 1, False))
+
     def test_safe_failure_message_hides_sdk_error_details(self):
         message = self.module.safe_failure_message(RuntimeError("验证码：private detail"))
         self.assertEqual(message, "[停止] 账号 SDK 登录触发验证码或风控，请完成验证或稍后再试")
@@ -230,6 +349,10 @@ class Zone1PowerTests(unittest.TestCase):
     def test_safe_failure_message_explains_no_refresh_login_material_stop(self):
         message = self.module.safe_failure_message(RuntimeError(self.module.NO_LOGIN_MATERIAL_ERROR))
         self.assertEqual(message, "[停止] 所选账号没有可用的现有 WSS 登录材料；已跳过 SDK 登录")
+
+    def test_safe_failure_message_explains_no_refresh_after_unknown_wss_failure(self):
+        message = self.module.safe_failure_message(RuntimeError(self.module.NO_REFRESH_AFTER_NETWORK_FAILURE))
+        self.assertEqual(message, "[停止] 现有 WSS 登录材料失败且未确认会话失效；未调用 SDK 刷新")
 
     def test_parser_uses_rating_account_pool_without_plaintext_credentials(self):
         parser = self.module.build_arg_parser()

@@ -57,4 +57,14 @@ describe('local replica sync', () => {
     expect(result.plannedCopies).toBe(3)
     expect(await readFile(path.join(target, 'server', 'application.ts'), 'utf8')).toBe('old source')
   })
+
+  it('never copies stale Python bytecode into the runtime replica', async () => {
+    const { source, target } = await fixture()
+    await mkdir(path.join(source, 'runtime', 'scripts', '__pycache__'), { recursive: true })
+    await writeFile(path.join(source, 'runtime', 'scripts', '__pycache__', 'collector.cpython-312.pyc'), 'stale')
+    await writeFile(path.join(source, 'runtime', 'scripts', 'collector.pyc'), 'stale')
+    const plan = await buildLocalReplicaSyncPlan(source, target)
+    expect(plan.files.some(file => file.relativePath.includes('__pycache__') || file.relativePath.endsWith('.pyc'))).toBe(false)
+    expect(plan.files.map(file => file.relativePath)).toContain('runtime/scripts/collector.py')
+  })
 })

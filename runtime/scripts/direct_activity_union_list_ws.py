@@ -28,6 +28,8 @@ import pathlib
 import sys
 import time
 from typing import Any, Dict, List, Tuple
+from game_ws_session import open_authenticated_websocket, close_game_websocket, load_game_login_material
+from login_diagnostics import failure_details, record_runtime_stage, sanitize_diagnostics
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "outputs"
@@ -82,26 +84,16 @@ def flatten_rows(unions: List[Dict[str, Any]], ret: Any, my_rank: Any) -> List[D
 
 
 async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
-    login = base.load_login_material(pathlib.Path(args.login_json))
+    login = load_game_login_material(base, args, pathlib.Path(args.login_json))
     player_id = int(args.login_player_id or login["playerId"])
     token = str(args.token or login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
-    raw_frames: List[Dict[str, Any]] = []
-    print(f"[1/4] 登录材料 OK：playerId={player_id}, ws={ws_url}, token=<redacted len={len(token)}>")
-    ws = await base.websockets.connect(ws_url, max_size=None, ping_interval=None, close_timeout=2)
-    await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
-    msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
-    if msg_id != base.R_PLAYER_LOGIN or payload is None:
-        await ws.close()
-        raise RuntimeError(f"WS 登录未收到响应；seen={seen[-20:]}")
-    login_rsp = base.decode_rsp_login(payload)
-    if login_rsp.get("ret") != 0:
-        await ws.close()
-        raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
+    print('[1/4] 登录材料已读取，等待游戏 WSS 认证')
+    ws, login_rsp, raw_frames = await open_authenticated_websocket(
+        base, args, ws_url=ws_url, player_id=player_id, token=token, language=args.language,
+        login_timeout=args.login_timeout, ping=args.send_ping, ping_wait=args.ping_wait,
+    )
     print(f"[2/4] WSS 登录 OK：ret={login_rsp.get('ret')}")
-    if args.send_ping:
-        await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
-        await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
     return ws, player_id, ws_url, login_rsp, raw_frames
 
 
@@ -127,8 +119,14 @@ async def run(args: argparse.Namespace) -> int:
     try:
         print(f"[3/4] 请求活动妖盟列表：S={S_UNION_FIGHT_GET_UNION_RANK_LIST}, R={R_UNION_FIGHT_GET_UNION_RANK_LIST}, unionId={args.union_id}")
         rsp, seen = await request_activity_union_list(ws, player_id, int(args.union_id), args.timeout, raw_frames)
+        ret = rsp.get('ret')
+        record_runtime_stage(args, 'business', 'passed' if type(ret) is int and ret == 0 else 'rejected', code=ret)
+    except Exception as exc:
+        detail = failure_details(exc, 'business')
+        record_runtime_stage(args, detail['phase'], detail['status'], code=detail['code'])
+        raise
     finally:
-        await ws.close()
+        await close_game_websocket(ws, args)
 
     raw_unions = rsp.get("unionList") or []
     unions = [normalize_activity_union(x, i + 1, server_map) for i, x in enumerate(raw_unions)]
@@ -148,6 +146,7 @@ async def run(args: argparse.Namespace) -> int:
         "playerId": player_id,
         "unionId": int(args.union_id),
         "loginResponse": login_rsp,
+        "loginDiagnostics": sanitize_diagnostics(getattr(args, '_login_diagnostics', None)),
         "ret": rsp.get("ret"),
         "myRank": rsp.get("myRank"),
         "unionCount": len(unions),
@@ -205,6 +204,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="直连 WSS 获取活动妖盟列表")
     p.add_argument("--login-json", default=str(OUT_DIR / "player_login_variant_probe_20260720.secrets.json"))
     p.add_argument("--ws-url", default="")
+    p.add_argument('--login-diagnostics-file', default='')
     p.add_argument("--login-player-id", type=int, default=0)
     p.add_argument("--token", default="", help="可选；默认从 login-json 读取，不建议在命令行明文传")
     p.add_argument("--union-id", type=int, default=DEFAULT_UNION_ID, help="当前/本盟 unionId，默认蜀山")

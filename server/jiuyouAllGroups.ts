@@ -1,3 +1,4 @@
+import { sanitizeLoginDiagnostics } from '../src/localData/loginDiagnostics.js'
 import {
   buildJiuyouAccountOptions,
   type JiuyouAccountOption,
@@ -299,6 +300,8 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
       if (typeof value === 'boolean') row[key] = value
     }
     Object.assign(row, safeCollectionCounts(item as Record<string, unknown>))
+    const diagnostics = sanitizeLoginDiagnostics((item as Record<string, unknown>).loginDiagnostics)
+    if (diagnostics) row.loginDiagnostics = diagnostics
     const state = (item as Record<string, unknown>).settlementState
     if (state === 'settled' || state === 'partial' || state === 'unsettled') row.settlementState = state
     const originalWSFailureReason = (item as Record<string, unknown>).originalWSFailureReason

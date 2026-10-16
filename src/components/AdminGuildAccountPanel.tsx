@@ -25,6 +25,7 @@ import {
   updateCrossAccountManualRatingScope,
 } from '../localData/client'
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
+import { loginDiagnosticLines, wssVerificationText } from '../localData/loginDiagnostics'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
 import { createJiuyouGroupAccountJobPoller, projectJiuyouGroupAccountData, requestCurrentJsonJiuyouGroupCapture, type JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
@@ -747,9 +748,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
             />
             <select value={accountPoolStatus} onChange={(event) => setAccountPoolStatus(event.target.value as AccountPoolStatusFilter)} aria-label="账号状态">
               <option value="all">全部状态</option>
-              <option value="available">采集成功（登录 JSON 可用）</option>
-              <option value="unavailable">采集未成功（登录 JSON 不可用）</option>
-              <option value="risk">风控拦截</option>
+              <option value="available">材料已获取（含 WSS 未验证）</option>
+              <option value="verified">最近 WSS 认证通过</option>
+              <option value="unavailable">待验证或最近任务未完成</option>
+              <option value="risk">验证码/防刷限制</option>
               <option value="rating">评级账号</option>
               <option value="player-submitted">玩家提交</option>
             </select>
@@ -807,7 +809,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               const loginState = classifyCrossAccountLoginState(account)
               const playerSubmittedAt = getPlayerSubmittedAt(account)
               const collecting = activeAccountJob?.accountId === account.id
-              const canUseLoginMaterial = loginState === 'available'
+              const canUseLoginMaterial = account.hasLoginMaterial && account.loginMaterialFileExists !== false
+                && account.tokenStatus !== 'expired'
+              const diagnosticLines = loginDiagnosticLines(account.loginDiagnostics)
+              const capturedAt = account.loginMaterialCapturedAt || account.loginDiagnostics?.stages.material?.at
               const scopeDraft = manualRatingScopeDraft(account)
               const savingScope = busyKey === `scope:${account.id}`
               const accountJobBusy = Boolean(activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId)
@@ -823,9 +828,24 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     <small>所在山头：{formatAccountHomeMountain(account)}</small>
                     <small>手动补评级范围：{formatManualRatingScope(account.manualRatingScope)}</small>
                     {playerSubmittedAt ? <small>玩家提交时间：{formatDate(playerSubmittedAt, true)}</small> : null}
-                    <small>登录 JSON 采集：{account.lastVerifiedAt ? formatDate(account.lastVerifiedAt, true) : '尚未获取'}</small>
+                    <small>登录 JSON 采集：{capturedAt ? formatDate(capturedAt, true) : '未记录（旧资料不推断验证阶段）'}</small>
+                    <small>游戏 WSS：{wssVerificationText(account.loginDiagnostics)}</small>
+                    {account.loginMaterialFileExists === false ? <small className="admin-account-error">登录材料文件缺失或不可访问</small> : null}
+                    {diagnosticLines.length > 0 ? (
+                      <details className="admin-account-login-diagnostics">
+                        <summary>分阶段登录诊断</summary>
+                        {diagnosticLines.map((entry) => (
+                          <small key={entry.phase}>
+                            {entry.label}：{entry.text}
+                            {entry.code != null ? ` · 返回码 ${entry.code}` : ''}
+                            {entry.httpStatus != null ? ` · HTTP ${entry.httpStatus}` : ''}
+                            {` · ${formatDate(entry.at, true)}`}
+                          </small>
+                        ))}
+                      </details>
+                    ) : null}
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
-                    {account.lastError ? <small className="admin-account-error">最近采集失败原因：{account.lastError}</small> : null}
+                    {account.lastError ? <small className="admin-account-error">最近任务失败原因：{account.lastError}</small> : null}
                     <span className="admin-account-scope-editor" aria-label={`${account.label} 手动补评级范围`}>
                       <label>
                         <span>起始山头</span>

@@ -17,6 +17,7 @@ import urllib.request
 import collect_jiuyou_admin_groups as collector
 import network_profiles
 import network_transport
+from login_diagnostics import failure_details, record_runtime_stage
 
 
 DEFAULT_API_URL_FILE = pathlib.Path('D:/桌面/问鼎台5199/runtime/secrets/jiuyou_proxy_api.url')
@@ -139,11 +140,18 @@ async def discover(args: argparse.Namespace) -> dict:
             raise RuntimeError('Ambiguous Jiuyou zone/half; no assignment saved')
         zone, half = next(iter(scopes))
         month, week = collector.event_schedule(dt.datetime.now(collector.CHINA_TZ))
+        record_runtime_stage(args, 'business', 'passed')
         return {'eventMonth': month, 'weekIndex': week, 'zone': zone, 'half': half,
                 'groupCount': len(targets), 'gameTypes': sorted({kind for kind, _ in targets})}
+    except Exception as exc:
+        detail = failure_details(exc, 'business')
+        record_runtime_stage(args, detail['phase'], detail['status'], code=detail['code'])
+        raise
     finally:
         if ws is not None:
             await ws.close()
+            record_runtime_stage(args, 'connection', 'closed')
+        collector.holy.persist_login_evidence(args)
 
 
 def main(argv=None) -> int:

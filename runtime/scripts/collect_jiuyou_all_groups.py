@@ -24,6 +24,7 @@ from typing import Any, Iterator
 
 import collect_jiuyou_admin_groups as collector
 import account_pool_lock
+from login_diagnostics import sanitize_diagnostics
 
 
 JOBS_DIR = collector.JOBS_DIR
@@ -404,6 +405,7 @@ async def run_batch(
         session_refresh_attempted = False
         session_refresh_recovered = False
         original_ws_failure_reason: str | None = None
+        args = None
 
         def update(percent: int, _message: str) -> None:
             nonlocal progress
@@ -433,11 +435,12 @@ async def run_batch(
                 capture = await collector.collect_live(args, update)
             except collector.holy.WebSocketLoginError as error:
                 # Existing-JSON jobs may refresh once only after the material
-                # has passed binding/validation and the WSS login itself has
-                # produced an explicit missing-ack or expired-session signal.
+                # has passed binding/validation and WSS explicitly reported
+                # session expiry. Missing acknowledgements do not prove expiry
+                # and must not cause another channel password login.
                 # All setup, connect, cancellation and group-read failures stay
                 # on their original no-fallback path.
-                eligible_reasons = {'login_no_response', 'session_expired'}
+                eligible_reasons = {'session_expired'}
                 if (
                     account.get('loginMode') != 'existing_json'
                     or not args.existing_login_json_only
@@ -452,7 +455,7 @@ async def run_batch(
                 args.force_account_login_refresh = True
                 if hasattr(args, '_existing_login_material_payload'):
                     delattr(args, '_existing_login_material_payload')
-                update(5, '现存九幽会话失效，正在刷新登录材料')
+                update(5, '游戏 WSS 明确返回会话失效，正在单次刷新登录材料')
                 # The handshake error is raised before collect_live enters its
                 # group core, so this repeats the same full capture flow with
                 # fresh SDK material and cannot duplicate a group mutation.
@@ -465,6 +468,7 @@ async def run_batch(
                 'sessionRefreshAttempted': session_refresh_attempted,
                 'sessionRefreshRecovered': session_refresh_recovered,
                 'originalWSFailureReason': original_ws_failure_reason,
+                'loginDiagnostics': sanitize_diagnostics(getattr(args, '_login_diagnostics', None)),
             }
         except asyncio.CancelledError:
             cancel_event.set()
@@ -477,6 +481,7 @@ async def run_batch(
                 'sessionRefreshAttempted': session_refresh_attempted,
                 'sessionRefreshRecovered': session_refresh_recovered,
                 'originalWSFailureReason': original_ws_failure_reason,
+                'loginDiagnostics': sanitize_diagnostics(getattr(args, '_login_diagnostics', None)),
             }
         finally:
             cancel_event.set()
@@ -494,6 +499,8 @@ async def run_batch(
             sessionRefreshAttempted=session_refresh_attempted,
             sessionRefreshRecovered=session_refresh_recovered,
         )
+        if outcome.get('loginDiagnostics'):
+            public_row['loginDiagnostics'] = sanitize_diagnostics(outcome['loginDiagnostics'])
         original_ws_failure_reason = outcome.get('originalWSFailureReason')
         if original_ws_failure_reason in {'login_no_response', 'session_expired'}:
             public_row['originalWSFailureReason'] = original_ws_failure_reason

@@ -28,6 +28,7 @@ function normalizeRelative(value) {
 
 function isExcluded(relativePath) {
   const normalized = normalizeRelative(relativePath)
+  if (normalized.split('/').includes('__pycache__') || /\.py[co]$/i.test(normalized)) return true
   return EXCLUDED_DIRECTORIES.some((excluded) => normalized === excluded || normalized.startsWith(`${excluded}/`))
 }
 

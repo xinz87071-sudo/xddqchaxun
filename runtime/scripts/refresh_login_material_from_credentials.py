@@ -24,6 +24,10 @@ import device_profiles
 import game_session
 import network_profiles
 import network_transport
+from login_diagnostics import (
+    LoginStageError, failure_details, mark_failure, mark_stage, material_ready,
+    sanitize_diagnostics,
+)
 from runtime_paths import runtime_root
 from private_accounts_workbook import (
     PRIVATE_ACCOUNT_HEADER,
@@ -602,6 +606,7 @@ def player_login_once(
         'loginMaterialPath': str(path),
         'wsAddress': parsed['wsAddress'],
         'token': parsed['token'],
+        'loginDiagnostics': material_ready(at=artifact['capturedAt']),
     }
 
 
@@ -620,6 +625,7 @@ def player_login_probe(
     cancel_event: Any | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = []
+    last_error: Exception | None = None
     total = len(server_ids)
     for index, server_id in enumerate(server_ids, start=1):
         _check_cancelled(cancel_event)
@@ -637,14 +643,25 @@ def player_login_probe(
                 opener=opener,
             )
         except Exception as exc:
+            last_error = exc
+            if isinstance(exc, LoginStageError) and exc.status in {
+                'network_error', 'risk_control', 'captcha_required', 'invalid_response', 'storage_error',
+            }:
+                # Retrying another server cannot repair a network/challenge/parser failure.
+                raise
             errors.append(f's{server_id}: {str(exc).replace(chr(10), " ")[:120]}')
     joined = '; '.join(errors[-5:])
+    if isinstance(last_error, LoginStageError):
+        raise LoginStageError(last_error.phase, last_error.status, last_error.numeric_code,
+                              f'所有候选区服 player/login 均失败：{joined}',
+                              http_status=last_error.http_status) from last_error
     raise RuntimeError(f'所有候选区服 player/login 均失败：{joined}')
 
 
 def apply_success_account(
     account: Mapping[str, Any],
     result: Mapping[str, Any],
+    diagnostics: Any = None,
 ) -> dict[str, Any]:
     updated = dict(account)
     updated.update({
@@ -652,18 +669,24 @@ def apply_success_account(
         'playerId': int(result['playerId']),
         'loginMaterialPath': clean_text(result['loginMaterialPath']),
         'token': clean_text(result.get('token')),
+        # Legacy compatibility: valid means a material exists, not game login proof.
         'tokenStatus': 'valid',
-        'lastVerifiedAt': now_iso(),
+        'lastVerifiedAt': None,
+        'loginMaterialCapturedAt': now_iso(),
+        'loginDiagnostics': material_ready(diagnostics or result.get('loginDiagnostics')),
         'lastError': None,
         'updatedAt': now_iso(),
     })
     return updated
 
 
-def apply_failure_account(account: Mapping[str, Any], error: str) -> dict[str, Any]:
+def apply_failure_account(account: Mapping[str, Any], error: str, diagnostics: Any = None) -> dict[str, Any]:
     updated = dict(account)
     updated['tokenStatus'] = 'error'
     updated['lastError'] = error[:240]
+    updated['loginDiagnostics'] = sanitize_diagnostics(diagnostics) if diagnostics else mark_failure(
+        account.get('loginDiagnostics'), error, 'channel',
+    )
     updated['updatedAt'] = now_iso()
     return updated
 
@@ -677,7 +700,6 @@ def update_private_success(
     account_id: str,
     result: Mapping[str, Any],
 ) -> list[dict[str, str]]:
-    now = now_iso()
     next_rows: list[dict[str, str]] = []
     for row in rows:
         if clean_text(row.get('account_id')) == account_id:
@@ -685,8 +707,8 @@ def update_private_success(
             row['login_material_path'] = clean_text(result.get('loginMaterialPath'))
             row['player_id'] = clean_text(result.get('playerId'))
             row['token_status'] = 'valid'
-            row['last_verified_at'] = now
-            row['note'] = clean_text(row.get('note')) or '已通过账号密码刷新登录 JSON'
+            row['last_verified_at'] = ''
+            row['note'] = clean_text(row.get('note')) or '已获取登录 JSON，尚未验证游戏 WSS'
         next_rows.append(row)
     return next_rows
 
@@ -743,6 +765,8 @@ def refresh_account_login_material(
     private_rows: list[dict[str, str]] = []
     strict_credential_identity: tuple[str, str] | None = None
     runtime_account_persisted = False
+    diagnostics = sanitize_diagnostics(None)
+    phase = 'account_storage'
     try:
         set_progress(job, 1, '读取跨服账号与私密 CSV')
         write_job(job_id, job, jobs_dir)
@@ -799,6 +823,7 @@ def refresh_account_login_material(
         login_opener = transport.opener if transport.uses_proxy else None
 
         set_progress(job, 3, '正在执行渠道 SDK 账号密码登录')
+        phase = 'channel'
         write_job(job_id, job, jobs_dir)
         _check_cancelled(cancel_event)
         sdk_material = channel_login.channel_login(
@@ -808,6 +833,8 @@ def refresh_account_login_material(
             timeout=timeout,
             opener=login_opener,
         )
+        diagnostics = mark_stage(diagnostics, 'channel', 'passed', code=sdk_material.get('responseCode'))
+        job['loginDiagnostics'] = diagnostics
         _check_cancelled(cancel_event)
 
         server_ids = candidate_server_ids(
@@ -817,6 +844,7 @@ def refresh_account_login_material(
             probe_range=probe_range,
             max_probe=max_probe,
         )
+        phase = 'player_login'
         result = player_login_probe(
             region_id=region_id,
             server_ids=server_ids,
@@ -833,6 +861,9 @@ def refresh_account_login_material(
             opener=login_opener,
             **({'cancel_event': cancel_event} if cancel_event is not None else {}),
         )
+        diagnostics = material_ready(diagnostics)
+        job['loginDiagnostics'] = diagnostics
+        phase = 'account_storage'
 
         set_progress(job, 5, '写入登录 JSON 并更新账号状态')
         write_job(job_id, job, jobs_dir)
@@ -855,18 +886,23 @@ def refresh_account_login_material(
                 for row in private_rows:
                     if clean_text(row.get('account_id')) == account_id and not clean_text(row.get('device_profile_id')):
                         row['device_profile_id'] = device_profile_id
-            updated = apply_success_account(account, result)
+            updated = apply_success_account(account, result, diagnostics)
             write_accounts(replace_account(accounts, updated), accounts_file)
             runtime_account_persisted = True
             latest_account = updated
             write_private_rows(update_private_success(private_rows, account_id, result), private_csv)
-        set_progress(job, 6, '登录 JSON 刷新完成')
+            diagnostics = mark_stage(updated['loginDiagnostics'], 'account_storage', 'passed')
+            # Keep this write under the same shared catalog lock.
+            updated['loginDiagnostics'] = diagnostics
+            write_accounts(replace_account(accounts, updated), accounts_file)
+        set_progress(job, 6, '登录 JSON 已获取，游戏 WSS 尚未验证')
         job.update({
             'status': 'success',
             'finishedAt': now_iso(),
             'loginMaterialPath': result['loginMaterialPath'],
             'playerId': result['playerId'],
             'serverId': result['serverId'],
+            'loginDiagnostics': diagnostics,
         })
         write_job(job_id, job, jobs_dir)
         return {
@@ -877,18 +913,36 @@ def refresh_account_login_material(
             'serverId': result['serverId'],
             'playerId': result['playerId'],
             'loginMaterialPath': result['loginMaterialPath'],
+            'loginDiagnostics': diagnostics,
         }
     except Exception as exc:
+        if isinstance(exc, LoginStageError) and exc.phase == 'material':
+            diagnostics = mark_stage(diagnostics, 'player_login', 'passed', code=0)
+        diagnostics = mark_failure(diagnostics, exc, phase)
+        job['loginDiagnostics'] = diagnostics
         account_library_error = isinstance(exc, AccountLibrarySyncError)
         if account_library_error:
             message = str(exc)
             error_code = exc.error_code
             error_phase = exc.phase
         else:
-            message = str(exc).replace('\n', ' ')[:240]
-            error_code = ''
-            error_phase = ''
+            message = channel_login.redact_text(str(exc)).replace('\n', ' ')[:240]
+            detail = failure_details(exc, phase)
+            error_code = f"{detail['phase']}_{detail['status']}"
+            error_phase = detail['phase']
         cancelled = isinstance(exc, LoginRefreshCancelled) or bool(cancel_event is not None and cancel_event.is_set())
+        if runtime_account_persisted and latest_account is not None and not cancelled:
+            # A library-sync failure must not erase already-issued HTTP material.
+            # Still expose its distinct storage phase instead of a false green row.
+            try:
+                with account_library_lock if account_library_lock is not None else nullcontext():
+                    current_accounts = read_accounts(accounts_file)
+                    current = next((item for item in current_accounts if clean_text(item.get('id')) == account_id), None)
+                    if current and current.get('loginMaterialPath') == latest_account.get('loginMaterialPath'):
+                        current['loginDiagnostics'] = diagnostics
+                        write_accounts(replace_account(current_accounts, current), accounts_file)
+            except Exception:
+                pass
         if (strict_batch_runtime and latest_account is not None and strict_credential_identity is not None
                 and not runtime_account_persisted and not cancelled):
             try:
@@ -900,7 +954,7 @@ def refresh_account_login_material(
                         expected_identity=strict_credential_identity,
                     )
                     write_accounts(
-                        replace_account(accounts, apply_failure_account(latest_account, message)),
+                        replace_account(accounts, apply_failure_account(latest_account, message, diagnostics)),
                         accounts_file,
                     )
                     if private_rows and not account_library_error:
@@ -916,7 +970,7 @@ def refresh_account_login_material(
                     if account_library_lock is not None or not accounts:
                         accounts = read_accounts(accounts_file)
                         latest_account = next((row for row in accounts if clean_text(row.get('id')) == account_id), latest_account)
-                    write_accounts(replace_account(accounts, apply_failure_account(latest_account, message)), accounts_file)
+                    write_accounts(replace_account(accounts, apply_failure_account(latest_account, message, diagnostics)), accounts_file)
             except Exception:
                 pass
         # A private-library sync failure means the preceding write may already
@@ -948,6 +1002,7 @@ def refresh_account_login_material(
             'jobId': job_id,
             'accountId': account_id,
             'error': message,
+            'loginDiagnostics': diagnostics,
         }
         if error_code:
             result.update({'errorCode': error_code, 'phase': error_phase})

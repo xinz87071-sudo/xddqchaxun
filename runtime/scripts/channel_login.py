@@ -26,6 +26,7 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable, Mapping, MutableMapping
 
 from runtime_paths import runtime_root
+from login_diagnostics import LoginStageError, safe_code
 
 ROOT = runtime_root(__file__)
 SECRETS_DIR = ROOT / 'secrets'
@@ -314,15 +315,25 @@ def post_channel_login(
             text = response.read().decode('utf-8', 'ignore')
     except urllib.error.HTTPError as exc:
         text = exc.read().decode('utf-8', 'ignore')
-        raise RuntimeError(f'渠道登录 HTTP {exc.code}: {redact_text(text)[:180]}') from exc
+        parsed_error = parse_jsonish(text)
+        code = None
+        if isinstance(parsed_error, Mapping):
+            code = parsed_error.get('code', parsed_error.get('ret', parsed_error.get('status')))
+            msg = response_message(parsed_error)
+            if is_anti_abuse_response(code, msg):
+                raise LoginStageError('channel', 'risk_control', code, '渠道登录触发防刷封禁', http_status=exc.code) from exc
+            if is_captcha_response(code, msg):
+                raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码', http_status=exc.code) from exc
+        raise LoginStageError('channel', 'network_error' if exc.code >= 500 else 'rejected', code,
+                              message='渠道登录 HTTP 请求失败', http_status=exc.code) from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f'渠道登录网络错误：{exc.reason}') from exc
+        raise LoginStageError('channel', 'network_error', message='渠道登录网络错误') from exc
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f'渠道登录返回非 JSON：{redact_text(text)[:180]}') from exc
+        raise LoginStageError('channel', 'invalid_response', message='渠道登录返回非 JSON') from exc
     if not isinstance(parsed, dict):
-        raise RuntimeError('渠道登录返回结构异常')
+        raise LoginStageError('channel', 'invalid_response', message='渠道登录返回结构异常')
     return parsed
 
 
@@ -363,9 +374,12 @@ def normalize_channel_login_response(
     code = response.get('code', response.get('ret', response.get('status')))
     msg = response_message(response)
     if is_anti_abuse_response(code, msg):
-        raise RuntimeError(f'渠道登录触发防刷封禁：{msg or code}')
+        raise LoginStageError('channel', 'risk_control', code, '渠道登录触发防刷封禁')
     if is_captcha_response(code, msg):
-        raise RuntimeError(f'渠道登录需要验证码：{msg or code}')
+        raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码')
+    if safe_code(code) != 1:
+        raise LoginStageError('channel', 'rejected' if safe_code(code) is not None else 'invalid_response',
+                              code, '渠道登录未返回明确成功码')
 
     data = parse_jsonish(response.get('data'))
     if not isinstance(data, Mapping):
@@ -384,11 +398,11 @@ def normalize_channel_login_response(
     normalized_client_id = clean_text(client_id) or context_value(data, 'clientId', 'client_id', 'clientid')
 
     if not (app_pst and uid and uname):
-        reason = msg or f'code={code}' if code is not None else ''
-        raise RuntimeError(f'渠道登录未返回完整渠道登录材料{("：" + reason) if reason else ""}')
+        raise LoginStageError('channel', 'invalid_response', code, '渠道登录未返回完整渠道登录材料')
 
     return {
         'ok': True,
+        'responseCode': safe_code(code),
         'app_pst': app_pst,
         'uid': uid,
         'uname': uname,

@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 from typing import Any
+from login_diagnostics import sanitize_diagnostics
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -88,6 +89,9 @@ def write_job(
             "message": message,
         },
     }
+    previous = read_json(job_path(job_id), {})
+    if isinstance(previous, dict) and previous.get('loginDiagnostics'):
+        payload['loginDiagnostics'] = sanitize_diagnostics(previous['loginDiagnostics'])
     write_json(job_path(job_id), payload)
     return payload
 
@@ -113,10 +117,14 @@ def record_account_failure(account_id: str, message: str) -> None:
         if isinstance(account, dict) and account.get("id") == account_id:
             account = {
                 **account,
-                "tokenStatus": "error",
                 "lastError": message[:300],
                 "updatedAt": now_iso(),
             }
+            # A failed business task does not invalidate an authenticated WSS
+            # session or prove the saved material expired. The child owns the
+            # precise stage/token transition; this wrapper only keeps its error.
+            if not account.get('loginMaterialPath'):
+                account['tokenStatus'] = 'error'
             changed = True
         updated_rows.append(account)
     if changed:

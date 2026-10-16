@@ -18,6 +18,7 @@ import urllib.request
 from typing import Any
 
 from runtime_paths import runtime_root
+from login_diagnostics import LoginStageError, material_ready, safe_code
 
 ROOT = runtime_root(__file__)
 DEFAULT_OUTPUT_DIR = ROOT / 'secrets' / 'login_materials'
@@ -65,10 +66,25 @@ def build_player_login_payload(
     }
 
 
+def player_login_rejection_status(response: dict[str, Any]) -> str:
+    text = str(response.get('msg') or response.get('message') or '').lower()
+    if any(marker in text for marker in ('防刷', '风控', 'anti_abuse', 'anti-abuse')):
+        return 'risk_control'
+    if '验证码' in text or 'captcha' in text:
+        return 'captcha_required'
+    return 'rejected'
+
+
 def normalize_player_login_response(response: dict[str, Any]) -> dict[str, Any]:
     required = ('playerId', 'token', 'wsAddress')
-    if response.get('ret') != 0 or not all(response.get(key) for key in required):
-        raise ValueError('player/login 未返回完整登录材料')
+    ret = response.get('ret')
+    if type(ret) is not int:
+        raise LoginStageError('player_login', 'invalid_response', message='player/login 缺少有效返回码')
+    if ret != 0:
+        status = player_login_rejection_status(response)
+        raise LoginStageError('player_login', status, ret, 'player/login 业务拒绝')
+    if not all(response.get(key) for key in required):
+        raise LoginStageError('player_login', 'invalid_response', ret, 'player/login 未返回完整登录材料')
     return {
         key: response.get(key)
         for key in (
@@ -96,15 +112,27 @@ def post_player_login(
             text = response.read().decode('utf-8', 'ignore')
     except urllib.error.HTTPError as exc:
         text = exc.read().decode('utf-8', 'ignore')
-        raise RuntimeError(f'player/login HTTP {exc.code}: {text[:160]}') from exc
+        try:
+            parsed_error = json.loads(text)
+        except ValueError:
+            parsed_error = None
+        code = None
+        status = 'network_error' if exc.code >= 500 else 'rejected'
+        if isinstance(parsed_error, dict):
+            code = safe_code(parsed_error.get('ret'))
+            explicit_status = player_login_rejection_status(parsed_error)
+            if explicit_status in {'risk_control', 'captcha_required'}:
+                status = explicit_status
+        raise LoginStageError('player_login', status, code,
+                              message='player/login HTTP 请求失败', http_status=exc.code) from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f'player/login 网络错误：{exc.reason}') from exc
+        raise LoginStageError('player_login', 'network_error', message='player/login 网络错误') from exc
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise RuntimeError('player/login 返回非 JSON') from exc
+        raise LoginStageError('player_login', 'invalid_response', message='player/login 返回非 JSON') from exc
     if not isinstance(parsed, dict):
-        raise RuntimeError('player/login 返回结构异常')
+        raise LoginStageError('player_login', 'invalid_response', message='player/login 返回结构异常')
     return parsed
 
 
@@ -141,7 +169,10 @@ def write_login_material(
     player_id = int(parsed['playerId'])
     region_id = int(artifact['regionId'])
     path = pathlib.Path(output_dir) / f'{region_id}-{player_id}-{stamp or local_stamp()}.secrets.json'
-    write_json(path, artifact)
+    try:
+        write_json(path, artifact)
+    except OSError as exc:
+        raise LoginStageError('material', 'storage_error', message='登录 JSON 保存失败') from exc
     return path
 
 
@@ -202,6 +233,7 @@ def refresh_game_session(
         'playerId': int(parsed['playerId']),
         'loginMaterialPath': str(path),
         'wsAddress': parsed['wsAddress'],
+        'loginDiagnostics': material_ready(at=artifact['capturedAt']),
     }
 
 

@@ -2,6 +2,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from login_diagnostics import LoginStageError
 from unittest.mock import patch
 
 from game_session import (
@@ -45,7 +46,7 @@ class GameSessionTests(unittest.TestCase):
         self.assertEqual(parsed['playerId'], 3111907704)
         self.assertEqual(parsed['token'], 'game-token')
         self.assertEqual(parsed['wsAddress'], 'wss://example/ws')
-        with self.assertRaisesRegex(ValueError, '完整登录材料'):
+        with self.assertRaisesRegex(LoginStageError, '完整登录材料'):
             normalize_player_login_response({'ret': 0, 'playerId': 1, 'token': 'x'})
 
     def test_refresh_game_session_posts_player_login_and_writes_reusable_material(self):

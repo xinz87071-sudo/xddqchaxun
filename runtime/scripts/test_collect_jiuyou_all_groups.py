@@ -888,7 +888,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertEqual(result['accountSuccess'], 1)
         self.assertNotIn('loginMode', json.dumps(public_job))
 
-    def test_existing_json_wss_failure_refreshes_once_then_collects_with_strict_batch_flags(self):
+    def test_existing_json_confirmed_expiry_refreshes_once_then_collects_with_strict_batch_flags(self):
         calls = []
 
         async def fake_collect_live(args, _update):
@@ -903,7 +903,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                 'cancelEvent': args.login_cancel_event,
             })
             if len(calls) == 1:
-                raise collector.holy.WebSocketLoginError('login_no_response')
+                raise collector.holy.WebSocketLoginError('session_expired', numeric_ret=30)
             self.assertFalse(args.login_cancel_event.is_set())
             return self._capture(args.account_id, [400001])
 
@@ -930,7 +930,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertEqual(row['status'], 'success')
         self.assertTrue(row['sessionRefreshAttempted'])
         self.assertTrue(row['sessionRefreshRecovered'])
-        self.assertEqual(row['originalWSFailureReason'], 'login_no_response')
+        self.assertEqual(row['originalWSFailureReason'], 'session_expired')
         self.assertNotIn('accountId', json.dumps(persisted_job))
         self.assertNotIn('loginMode', json.dumps(persisted_job))
 
@@ -969,6 +969,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             ('network connect timeout', TimeoutError('WebSocket connection timeout')),
             ('group query error', RuntimeError('分组查询返回 ret=4')),
             ('non-session login ret', collector.holy.WebSocketLoginError('login_rejected', 7)),
+            ('missing ack is unknown, not expired', collector.holy.WebSocketLoginError('login_no_response')),
         ]
         for label, failure in cases:
             with self.subTest(label=label):
@@ -1017,7 +1018,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             calls.append(args.account_id)
             if args.account_id == 'account-0':
                 if calls.count('account-0') == 1:
-                    raise collector.holy.WebSocketLoginError('login_no_response')
+                    raise collector.holy.WebSocketLoginError('session_expired', numeric_ret=30)
                 raise RuntimeError('captcha challenge')
             try:
                 await blocker.wait()
@@ -1043,7 +1044,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertEqual(result['accounts'][0]['failureCode'], 'risk_control_or_captcha')
         self.assertTrue(result['accounts'][0]['sessionRefreshAttempted'])
         self.assertFalse(result['accounts'][0]['sessionRefreshRecovered'])
-        self.assertEqual(result['accounts'][0]['originalWSFailureReason'], 'login_no_response')
+        self.assertEqual(result['accounts'][0]['originalWSFailureReason'], 'session_expired')
         self.assertEqual(result['accounts'][1]['status'], 'skipped')
         self.assertIn('验证码或防刷', result['message'])
         self.assertNotIn('loginMode', json.dumps(persisted_job))

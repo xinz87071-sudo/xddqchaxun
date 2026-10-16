@@ -6891,7 +6891,9 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-managed-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; text-align: right; }
 .admin-managed-actions em { color: var(--fg-secondary); font-size: 0.8rem; font-style: normal; white-space: nowrap; }
 .admin-account-list .admin-managed-actions { flex-wrap: wrap; }
-.admin-account-row.is-available { background: color-mix(in srgb, #3ca879 9%, transparent); }
+.admin-account-row.is-available { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.admin-account-row.is-verified { background: color-mix(in srgb, #3ca879 9%, transparent); }
+.admin-account-row.is-unknown { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .admin-account-row.is-risk { background: color-mix(in srgb, #d96b6b 10%, transparent); }
 .admin-account-row.is-failed { background: color-mix(in srgb, var(--danger) 7%, transparent); }
 .admin-account-status {
@@ -6903,7 +6905,10 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
 }
-.admin-cross-account-status.is-available { color: #55bf8b; border-color: color-mix(in srgb, #55bf8b 42%, var(--border)); background: color-mix(in srgb, #55bf8b 11%, transparent); }
+.admin-cross-account-status.is-available,
+.admin-cross-account-status.is-unknown { color: var(--fg-secondary); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.admin-cross-account-status.is-verified { color: #55bf8b; border-color: color-mix(in srgb, #55bf8b 42%, var(--border)); background: color-mix(in srgb, #55bf8b 11%, transparent); }
+.admin-account-login-diagnostics { margin-top: 0.35rem; overflow-wrap: anywhere; }
 .admin-cross-account-status.is-risk { color: #e58b8b; border-color: color-mix(in srgb, #e58b8b 48%, var(--border)); background: color-mix(in srgb, #e58b8b 12%, transparent); }
 .admin-cross-account-status.is-failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 44%, var(--border)); background: color-mix(in srgb, var(--danger) 9%, transparent); }
 .admin-account-purpose { margin-left: 0.45rem; color: var(--accent); font-size: 0.76rem; font-weight: 600; }

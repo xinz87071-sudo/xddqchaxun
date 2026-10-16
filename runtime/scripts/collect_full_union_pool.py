@@ -18,7 +18,11 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable
+
+import game_ws_session
+import login_diagnostics
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -54,6 +58,13 @@ history_db = load_module("full_union_pool_history", SCRIPT_DIR / "history_db.py"
 
 def now_iso() -> str:
     return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+
+
+def is_explicit_wss_expiry(error: Any) -> bool:
+    return (
+        isinstance(error, login_diagnostics.LoginStageError)
+        and login_diagnostics.is_explicit_session_expiry(error)
+    )
 
 
 def read_json(path: pathlib.Path) -> Any:
@@ -112,6 +123,7 @@ class Candidate:
     ws_url: str
     token: str
     modified_at: float
+    accounts_file: pathlib.Path | None = None
 
 
 @dataclass
@@ -119,6 +131,8 @@ class Session:
     candidate: Candidate
     websocket: Any
     session_source: str = "existing"
+    loginDiagnostics: dict[str, Any] | None = None
+    diagnostic_owner: Any = field(default=None, repr=False, compare=False)
     rating_topology_attempted: bool = field(
         default=False, init=False, repr=False, compare=False
     )
@@ -131,7 +145,8 @@ class Session:
 
 
 def candidate_from_login_path(
-    account_id: str, region_id: int, login_path: pathlib.Path
+    account_id: str, region_id: int, login_path: pathlib.Path,
+    accounts_file: pathlib.Path | None = None,
 ) -> Candidate:
     material = base.load_login_material(login_path)
     player_id = int(material.get("playerId") or 0)
@@ -147,6 +162,7 @@ def candidate_from_login_path(
         ws_url=ws_url,
         token=token,
         modified_at=login_path.stat().st_mtime,
+        accounts_file=accounts_file,
     )
 
 
@@ -165,7 +181,8 @@ def load_candidates(accounts_path: pathlib.Path) -> list[Candidate]:
             continue
         try:
             candidate = candidate_from_login_path(
-                account_id, to_int(account.get("regionId")), login_path
+                account_id, to_int(account.get("regionId")), login_path,
+                accounts_file=accounts_path,
             )
         except Exception:
             continue
@@ -398,35 +415,50 @@ def load_successful_today(
 
 
 async def open_session(candidate: Candidate, timeout: float) -> Session:
-    import websockets
-
-    websocket = await websockets.connect(
-        candidate.ws_url,
-        max_size=None,
-        ping_interval=None,
-        open_timeout=timeout,
-        close_timeout=3,
+    owner = SimpleNamespace(
+        _login_diagnostics=None,
+        account_id=candidate.account_id,
+        accounts_file=str(candidate.accounts_file or ""),
+        _resolved_login_material_path=str(candidate.login_path),
+        record_account_diagnostics=candidate.accounts_file is not None,
     )
     try:
-        await websocket.send(
-            base.build_packet(
-                base.S_PLAYER_LOGIN,
-                candidate.player_id,
-                base.payload_login(candidate.token, "zh_cn", 0),
-            )
+        websocket, _response, _frames = await game_ws_session.open_authenticated_websocket(
+            base,
+            owner,
+            ws_url=candidate.ws_url,
+            player_id=candidate.player_id,
+            token=candidate.token,
+            language="zh_cn",
+            login_timeout=timeout,
+            connect_kwargs={"open_timeout": timeout, "close_timeout": 3},
         )
-        msg_id, payload, seen = await base.recv_until(
-            websocket, [base.R_PLAYER_LOGIN], timeout, []
+        login_diagnostics.record_runtime_stage(owner, "connection", "ready")
+        login_diagnostics.persist_account_evidence(owner)
+        return Session(
+            candidate=candidate,
+            websocket=websocket,
+            loginDiagnostics=login_diagnostics.sanitize_diagnostics(getattr(owner, "_login_diagnostics", None)),
+            diagnostic_owner=owner,
         )
-        if msg_id != base.R_PLAYER_LOGIN or payload is None:
-            raise RuntimeError(f"login response missing; seen={seen}")
-        response = base.decode_rsp_login(payload)
-        if response.get("ret") != 0:
-            raise RuntimeError(f"login ret={response.get('ret')}")
-        return Session(candidate=candidate, websocket=websocket)
     except Exception:
-        await websocket.close()
+        login_diagnostics.persist_account_evidence(owner)
         raise
+
+
+async def close_session(session: Session) -> None:
+    owner = session.diagnostic_owner
+    if owner is None:
+        try:
+            await session.websocket.close()
+        except Exception:
+            pass
+        return
+    await game_ws_session.close_game_websocket(session.websocket, owner)
+    session.loginDiagnostics = login_diagnostics.sanitize_diagnostics(
+        getattr(owner, "_login_diagnostics", None)
+    )
+    login_diagnostics.persist_account_evidence(owner)
 
 
 async def record_session_rating_topology(
@@ -619,13 +651,20 @@ class RefreshCoordinator:
             for marker in (
                 "防刷",
                 "anti_abuse",
+                "验证码",
+                "captcha",
+                "verification",
                 "账号或密码错误",
                 "密码错误",
                 "credential",
             )
         )
 
-    async def refresh(self, candidate: Candidate) -> tuple[Session | None, str]:
+    async def refresh(
+        self, candidate: Candidate, *, cause: BaseException | None = None
+    ) -> tuple[Session | None, str]:
+        if not is_explicit_wss_expiry(cause):
+            return None, "automatic login JSON refresh requires explicit WSS ret=30 expiry"
         if not self.enabled:
             return None, "automatic login JSON refresh is disabled"
         allowed, reason = self.can_refresh(candidate)
@@ -644,6 +683,7 @@ class RefreshCoordinator:
                 result = await asyncio.to_thread(
                     refresh_login.refresh_account_login_material,
                     candidate.account_id,
+                    accounts_file=candidate.accounts_file or refresh_login.ACCOUNTS_FILE,
                     timeout=self.timeout,
                     job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
                 )
@@ -665,6 +705,7 @@ class RefreshCoordinator:
                     candidate.account_id,
                     to_int(result.get("regionId"), candidate.region_id),
                     login_path,
+                    accounts_file=candidate.accounts_file,
                 )
                 session = await open_session(refreshed, self.timeout)
                 session.session_source = "refreshed"
@@ -709,18 +750,20 @@ async def select_pool(
             on_progress(dict(progress))
     semaphore = asyncio.Semaphore(max(1, validation_concurrency))
 
-    async def validate(candidate: Candidate) -> tuple[Candidate, Session | None, str]:
+    async def validate(
+        candidate: Candidate,
+    ) -> tuple[Candidate, Session | None, BaseException | None]:
         async with semaphore:
             try:
-                return candidate, await open_session(candidate, timeout), ""
+                return candidate, await open_session(candidate, timeout), None
             except Exception as exc:
-                return candidate, None, f"{type(exc).__name__}: {exc}"
+                return candidate, None, exc
 
     batch_size = max(pool_size, validation_concurrency)
     for start in range(0, len(candidates), batch_size):
         batch = candidates[start : start + batch_size]
         results = await asyncio.gather(*(validate(candidate) for candidate in batch))
-        refresh_queue: list[tuple[Candidate, str]] = []
+        refresh_queue: list[tuple[Candidate, BaseException]] = []
         for candidate, session, error in results:
             if session is not None and len(selected) < pool_size:
                 selected.append(session)
@@ -732,12 +775,20 @@ async def select_pool(
                 )
             elif session is not None:
                 report(candidate, "validated_but_pool_full")
-                await session.websocket.close()
+                await close_session(session)
             else:
                 report(candidate, "validation_failed")
-                print(f"[pool] rejected account={candidate.account_id}: {error}")
-                refresh_queue.append((candidate, error))
-        for candidate, validation_error in refresh_queue:
+                error_text = f"{type(error).__name__}: {error}"
+                print(f"[pool] rejected account={candidate.account_id}: {error_text}")
+                if is_explicit_wss_expiry(error):
+                    refresh_queue.append((candidate, error))
+                else:
+                    rejected.append({"account_id": candidate.account_id, "error": error_text})
+                    progress["rejected"] += 1
+                    if on_progress is not None:
+                        on_progress(dict(progress))
+        for candidate, validation_exception in refresh_queue:
+            validation_error = f"{type(validation_exception).__name__}: {validation_exception}"
             if len(selected) >= pool_size:
                 rejected.append(
                     {"account_id": candidate.account_id, "error": validation_error}
@@ -749,7 +800,9 @@ async def select_pool(
             progress["refreshAttempted"] += 1
             if on_progress is not None:
                 on_progress({**progress, "lastAccountId": candidate.account_id, "lastResult": "refreshing"})
-            refreshed_session, refresh_error = await refresh_coordinator.refresh(candidate)
+            refreshed_session, refresh_error = await refresh_coordinator.refresh(
+                candidate, cause=validation_exception
+            )
             if refreshed_session is not None:
                 selected.append(refreshed_session)
                 progress["accepted"] += 1
@@ -786,6 +839,34 @@ def assign_rows(
 
 
 async def query_union(session: Session, source: dict[str, Any], timeout: float) -> dict[str, Any]:
+    owner = session.diagnostic_owner
+    if owner is not None:
+        login_diagnostics.record_runtime_stage(owner, "business", "checking")
+    try:
+        result = await _query_union_once(session, source, timeout)
+    except Exception as exc:
+        if owner is not None:
+            details = login_diagnostics.failure_details(exc, "business")
+            login_diagnostics.record_runtime_stage(
+                owner,
+                details["phase"],
+                details["status"],
+                code=details.get("code"),
+                http_status=details.get("httpStatus"),
+            )
+            session.loginDiagnostics = login_diagnostics.sanitize_diagnostics(
+                getattr(owner, "_login_diagnostics", None)
+            )
+        raise
+    if owner is not None:
+        login_diagnostics.record_runtime_stage(owner, "business", "passed" if result.get('status') == 'success' else 'failed')
+        session.loginDiagnostics = login_diagnostics.sanitize_diagnostics(
+            getattr(owner, "_login_diagnostics", None)
+        )
+    return result
+
+
+async def _query_union_once(session: Session, source: dict[str, Any], timeout: float) -> dict[str, Any]:
     union_id = to_int(source.get("union_id"))
     payload = base.enc_int(1, union_id)
     await session.websocket.send(
@@ -1019,23 +1100,26 @@ async def worker(
                 error = f"{type(exc).__name__}: {exc}"
                 if attempt >= retries:
                     break
-                try:
-                    await current.websocket.close()
-                except Exception:
-                    pass
+                await close_session(current)
                 try:
                     current = await open_session(current.candidate, timeout)
                 except Exception as reconnect_exc:
-                    refreshed, refresh_error = await refresh_coordinator.refresh(
-                        current.candidate
-                    )
-                    if refreshed is not None:
-                        current = refreshed
-                        continue
-                    error = (
-                        f"{error}; reconnect={type(reconnect_exc).__name__}: "
-                        f"{reconnect_exc}; refresh={refresh_error}"
-                    )
+                    if is_explicit_wss_expiry(reconnect_exc):
+                        refreshed, refresh_error = await refresh_coordinator.refresh(
+                            current.candidate, cause=reconnect_exc
+                        )
+                        if refreshed is not None:
+                            current = refreshed
+                            continue
+                        error = (
+                            f"{error}; reconnect={type(reconnect_exc).__name__}: "
+                            f"{reconnect_exc}; refresh={refresh_error}"
+                        )
+                    else:
+                        error = (
+                            f"{error}; reconnect={type(reconnect_exc).__name__}: "
+                            f"{reconnect_exc}; no automatic refresh: explicit WSS ret=30 required"
+                        )
                     break
         if result is None:
             result = {
@@ -1050,10 +1134,7 @@ async def worker(
         await progress.add(result)
         if sleep_seconds > 0:
             await asyncio.sleep(sleep_seconds)
-    try:
-        await current.websocket.close()
-    except Exception:
-        pass
+    await close_session(current)
     print(
         f"[worker {worker_index}] account={current.candidate.account_id} "
         f"finished assigned={len(rows)}",

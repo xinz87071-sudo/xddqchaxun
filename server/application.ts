@@ -1445,10 +1445,19 @@ async function loadManualRatingProjectionContext() {
 async function sanitizeStoredCrossAccounts(accounts: StoredCrossAccount[]): Promise<ReturnType<typeof sanitizeCrossAccount>[]> {
   const { regions, mountains } = await loadManualRatingProjectionContext()
   const resolveHomeMountain = createAccountHomeMountainResolver(regions as unknown as SourceRegion[], mountains)
-  return accounts.map((account) => sanitizeCrossAccount(
-    account,
-    resolveHomeMountain(account),
-  ))
+  return Promise.all(accounts.map(async (account) => {
+    const safe = sanitizeCrossAccount(account, resolveHomeMountain(account))
+    const rawPath = cleanText(account.loginMaterialPath)
+    if (!rawPath) return safe
+    const materialPath = path.isAbsolute(rawPath) ? rawPath : path.resolve(path.dirname(LOCAL_ACCOUNTS_FILE), rawPath)
+    try {
+      // Metadata only: listing accounts never logs in or reads authentication contents.
+      const stat = await fs.stat(materialPath)
+      return { ...safe, loginMaterialFileExists: stat.isFile() && stat.size <= 4 * 1024 * 1024 }
+    } catch {
+      return { ...safe, loginMaterialFileExists: false }
+    }
+  }))
 }
 
 async function hasUsableManualRatingLoginMaterial(account: StoredCrossAccount): Promise<boolean> {

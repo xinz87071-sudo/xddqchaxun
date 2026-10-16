@@ -1,5 +1,6 @@
 import json
 import unittest
+from login_diagnostics import LoginStageError
 
 from capture_mumu_login_material import (
     CAPTURE_STEPS,
@@ -41,7 +42,7 @@ class CaptureLoginMaterialTests(unittest.TestCase):
         self.assertNotIn('private-token', redact(parsed))
 
     def test_incomplete_login_response_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, '完整登录材料'):
+        with self.assertRaisesRegex(LoginStageError, '完整登录材料'):
             normalize_login_response({'ret': 0, 'playerId': 3111851, 'token': 'private-token'})
 
     def test_redact_handles_nested_lists(self):

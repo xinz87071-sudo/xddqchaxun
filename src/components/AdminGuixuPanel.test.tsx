@@ -13,6 +13,18 @@ const fixture: GuixuJob = {
 }
 
 describe('guixu admin view', () => {
+  it('shows a failed business task without pretending WSS authentication failed or remains online', () => {
+    const html = renderToStaticMarkup(<GuixuJobCard job={{ ...fixture, status: 'error', loginDiagnostics: {
+      version: 1, stages: {
+        wss_login: { status: 'passed', code: 0, at: '2026-10-15T00:00:00Z' },
+        business: { status: 'rejected', code: 9999, at: '2026-10-15T00:00:01Z' },
+      }, lastFailure: { phase: 'business', status: 'rejected', code: 9999, at: '2026-10-15T00:00:01Z' },
+    } }} onDownload={() => {}} />)
+    expect(html).toContain('分阶段登录诊断')
+    expect(html).toContain('不代表此刻仍在线')
+    expect(html).toContain('返回码 9999')
+    expect(html).toContain('游戏 WSS 认证')
+  })
   it('shows the two collection sources, starts disabled while loading, and omits legacy review features', () => {
     const html = renderToStaticMarkup(<AdminGuixuPanel />)
     expect(html).toContain('归墟战场管理')

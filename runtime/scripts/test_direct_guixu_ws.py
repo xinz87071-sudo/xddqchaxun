@@ -53,6 +53,11 @@ class FakeWs:
         self.closed = True
 
 
+class CancelOnRecvWs(FakeWs):
+    async def recv(self) -> bytes:
+        raise asyncio.CancelledError
+
+
 class PingGatedWs(FakeWs):
     """Offline fake server that withholds 17500 until game ping is sent."""
 
@@ -115,12 +120,16 @@ class DirectGuixuTests(unittest.TestCase):
         client = guixu.WarSeasonClient(login, throttle_seconds=0)
         with patch.object(guixu.base.websockets, "connect", fake_connect):
             result = asyncio.run(client.connect())
+            asyncio.run(client.close())
         self.assertEqual(result, guixu.GroupSnapshot(group_id=group_id, joined=True))
         self.assertEqual(len(ws.sent), 2)
         self.assertEqual(guixu.base.split_packets(ws.sent[0]).__iter__().__next__()[0], 20001)
         self.assertEqual(guixu.base.split_packets(ws.sent[1]).__iter__().__next__()[0], guixu.base.S_PLAYER_PING)
         self.assertNotIn("secret-token", repr(login))
         self.assertNotIn("private.example", repr(login))
+        self.assertEqual(client.login_diagnostics["stages"]["wss_login"]["status"], "passed")
+        self.assertEqual(client.login_diagnostics["stages"]["wss_login"]["code"], 0)
+        self.assertEqual(client.login_diagnostics["stages"]["connection"]["status"], "closed")
 
     def test_group_discovery_is_unblocked_only_by_game_ping(self) -> None:
         player_id = 123457
@@ -320,6 +329,8 @@ class DirectGuixuTests(unittest.TestCase):
                     ):
                         pool = guixu.resolve_login_material("pool", "known-account")
                 self.assertEqual(pool.player_id, 8)
+                self.assertEqual(pool._material_path, pool_path)
+                self.assertEqual(pool._diagnostics["stages"]["material"]["status"], "ready")
                 refresh.assert_called_once()
                 self.assertEqual(refresh.call_args.args[0], "known-account")
                 self.assertFalse(refresh.call_args.kwargs["probe_range"])
@@ -342,6 +353,216 @@ class DirectGuixuTests(unittest.TestCase):
                 self.assertEqual(guixu.mumu_module.SECRETS_DIR, runtime / "secrets" / "login_materials")
                 self.assertEqual(guixu.mumu_module.OUTPUT_DIR, output / "login_captures")
                 self.assertEqual(mumu.player_id, 9)
+
+    def test_pool_refresh_returned_diagnostics_keep_channel_phase_and_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = pathlib.Path(tmp) / "runtime"
+            output = pathlib.Path(tmp) / "outputs"
+            evidence = guixu.diagnostics.mark_stage(None, "channel", "risk_control", code=429)
+            with patch.dict(os.environ, {"XDDQ_RUNTIME_ROOT": str(runtime), "XDDQ_OUTPUTS_ROOT": str(output)}):
+                with patch.object(
+                    guixu.refresh_module,
+                    "find_account",
+                    return_value=({"serverId": 311005}, []),
+                ), patch.object(
+                    guixu.refresh_module,
+                    "refresh_account_login_material",
+                    return_value={"ok": False, "loginDiagnostics": evidence},
+                ):
+                    with self.assertRaises(guixu.diagnostics.LoginStageError) as raised:
+                        guixu.resolve_login_material("pool", "known-account")
+            self.assertEqual(raised.exception.phase, "channel")
+            self.assertEqual(raised.exception.status, "risk_control")
+            self.assertEqual(raised.exception.numeric_code, 429)
+            self.assertNotIn(str(runtime), str(raised.exception))
+
+    def _diagnostic_owner(self):
+        return SimpleNamespace(
+            _login_diagnostics=guixu.diagnostics.sanitize_diagnostics(None),
+            login_diagnostics_file="",
+            record_account_diagnostics=False,
+        )
+
+    def test_wss_login_requires_explicit_integer_ret_and_records_each_failure(self) -> None:
+        player_id = 404
+        cases = (
+            (30, "expired", 30),
+            (17, "rejected", 17),
+        )
+        for ret, status, expected_code in cases:
+            with self.subTest(ret=ret):
+                owner = self._diagnostic_owner()
+                ws = FakeWs([_login_frame(player_id, ret)])
+
+                async def fake_connect(*_args, **_kwargs):
+                    return ws
+
+                client = guixu.WarSeasonClient(
+                    guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+                    throttle_seconds=0,
+                    diagnostics_owner=owner,
+                )
+                with patch.object(guixu.base.websockets, "connect", fake_connect):
+                    with self.assertRaises(guixu.ResponseRejected):
+                        asyncio.run(client.connect())
+                login = client.login_diagnostics["stages"]["wss_login"]
+                self.assertEqual(login["status"], status)
+                self.assertEqual(login["code"], expected_code)
+                self.assertEqual(client.login_diagnostics["stages"]["wss_connect"]["status"], "passed")
+                self.assertEqual(client.login_diagnostics["stages"]["connection"]["status"], "closed")
+
+        # A missing ret and a non-integer ret are both invalid responses, not success.
+        for label, payload, decoded in (
+            ("missing", b"", None),
+            ("non-integer", guixu.base.enc_int(1, 0), {"ret": False}),
+        ):
+            with self.subTest(label=label):
+                owner = self._diagnostic_owner()
+                ws = FakeWs([guixu.base.build_packet(1, player_id, payload)])
+
+                async def fake_connect(*_args, **_kwargs):
+                    return ws
+
+                client = guixu.WarSeasonClient(
+                    guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+                    throttle_seconds=0,
+                    diagnostics_owner=owner,
+                )
+                patcher = patch.object(guixu.base, "decode_rsp_login", return_value=decoded) if decoded is not None else None
+                with patch.object(guixu.base.websockets, "connect", fake_connect):
+                    if patcher:
+                        patcher.start()
+                    try:
+                        with self.assertRaises(guixu.ResponseRejected):
+                            asyncio.run(client.connect())
+                    finally:
+                        if patcher:
+                            patcher.stop()
+                self.assertEqual(client.login_diagnostics["stages"]["wss_login"]["status"], "invalid_response")
+                self.assertNotIn("code", client.login_diagnostics["stages"]["wss_login"])
+
+    def test_wss_login_parse_error_and_timeout_have_distinct_safe_stages(self) -> None:
+        player_id = 405
+        malformed = FakeWs([guixu.base.build_packet(1, player_id, b"\x0a\x80")])
+        async def malformed_connect(*_args, **_kwargs):
+            return malformed
+        parse_client = guixu.WarSeasonClient(
+            guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+            throttle_seconds=0,
+            diagnostics_owner=self._diagnostic_owner(),
+        )
+        with patch.object(guixu.base.websockets, "connect", malformed_connect):
+            with self.assertRaises(guixu.ProtocolError):
+                asyncio.run(parse_client.connect())
+        self.assertEqual(parse_client.login_diagnostics["stages"]["wss_login"]["status"], "invalid_response")
+
+        timeout_sockets: list[FakeWs] = []
+        async def timeout_connect(*_args, **_kwargs):
+            socket = FakeWs([])
+            timeout_sockets.append(socket)
+            return socket
+        timeout_client = guixu.WarSeasonClient(
+            guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+            throttle_seconds=0,
+            login_timeout=0.01,
+            max_transport_attempts=2,
+            diagnostics_owner=self._diagnostic_owner(),
+        )
+        with patch.object(guixu.base.websockets, "connect", timeout_connect):
+            with self.assertRaises(guixu.TransportError):
+                asyncio.run(timeout_client.connect())
+        self.assertEqual(len(timeout_sockets), 2)
+        self.assertTrue(all(socket.closed for socket in timeout_sockets))
+        self.assertEqual(timeout_client.login_diagnostics["stages"]["wss_login"]["status"], "no_response")
+        self.assertEqual(timeout_client.login_diagnostics["stages"]["connection"]["status"], "closed")
+
+    def test_wss_connect_failure_and_post_auth_group_failure_preserve_layered_evidence(self) -> None:
+        player_id = 406
+        connect_client = guixu.WarSeasonClient(
+            guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+            throttle_seconds=0,
+            max_transport_attempts=1,
+            diagnostics_owner=self._diagnostic_owner(),
+        )
+        with patch.object(guixu.base.websockets, "connect", side_effect=OSError("secret path must not escape")):
+            with self.assertRaises(guixu.TransportError):
+                asyncio.run(connect_client.connect())
+        connect_stages = connect_client.login_diagnostics["stages"]
+        self.assertEqual(connect_stages["wss_connect"]["status"], "network_error")
+        self.assertNotIn("wss_login", connect_stages)
+        self.assertEqual(connect_stages["connection"]["status"], "closed")
+
+        ws = FakeWs([
+            _group_frame(player_id + 1, 888),
+            _login_frame(player_id, 0),
+        ])
+        async def grouped_connect(*_args, **_kwargs):
+            return ws
+        auth_client = guixu.WarSeasonClient(
+            guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+            throttle_seconds=0,
+            diagnostics_owner=self._diagnostic_owner(),
+        )
+        with patch.object(guixu.base.websockets, "connect", grouped_connect):
+            with self.assertRaises(guixu.ProtocolError):
+                asyncio.run(auth_client.connect())
+        stages = auth_client.login_diagnostics["stages"]
+        self.assertEqual(stages["wss_login"]["status"], "passed")
+        self.assertEqual(stages["wss_login"]["code"], 0)
+        self.assertEqual(stages["business"]["status"], "failed")
+        self.assertEqual(stages["connection"]["status"], "closed")
+        serialized = str(auth_client.login_diagnostics)
+        for secret in ("fixture-token", "fixture.invalid", "secret path", "payload", "frames"):
+            self.assertNotIn(secret, serialized)
+
+    def test_wss_http_handshake_failures_keep_status_and_classify_without_guessing(self) -> None:
+        player_id = 407
+        cases = (
+            ("response.status_code", 403, "rejected"),
+            ("status_code", 502, "network_error"),
+        )
+        for attribute, http_status, expected_status in cases:
+            with self.subTest(attribute=attribute, http_status=http_status):
+                error = RuntimeError("fixture handshake failure")
+                if attribute == "response.status_code":
+                    error.response = SimpleNamespace(status_code=http_status)
+                else:
+                    error.status_code = http_status
+                client = guixu.WarSeasonClient(
+                    guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+                    throttle_seconds=0,
+                    max_transport_attempts=1,
+                    diagnostics_owner=self._diagnostic_owner(),
+                )
+                with patch.object(guixu.base.websockets, "connect", side_effect=error):
+                    with self.assertRaises(guixu.ProtocolError):
+                        asyncio.run(client.connect())
+                stages = client.login_diagnostics["stages"]
+                self.assertEqual(stages["wss_connect"]["status"], expected_status)
+                self.assertEqual(stages["wss_connect"]["httpStatus"], http_status)
+                self.assertNotIn("wss_login", stages)
+                self.assertEqual(stages["connection"]["status"], "closed")
+                self.assertNotIn("fixture handshake failure", str(client.login_diagnostics))
+
+    def test_wss_cancellation_closes_socket_without_marking_login_passed(self) -> None:
+        player_id = 408
+        ws = CancelOnRecvWs([])
+
+        async def fake_connect(*_args, **_kwargs):
+            return ws
+
+        client = guixu.WarSeasonClient(
+            guixu.LoginMaterial(player_id, "fixture-token", "wss://fixture.invalid/ws"),
+            throttle_seconds=0,
+            diagnostics_owner=self._diagnostic_owner(),
+        )
+        with patch.object(guixu.base.websockets, "connect", fake_connect):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(client.connect())
+        self.assertTrue(ws.closed)
+        stages = client.login_diagnostics["stages"]
+        self.assertNotEqual(stages.get("wss_login", {}).get("status"), "passed")
+        self.assertEqual(stages["connection"]["status"], "closed")
 
 
 if __name__ == "__main__":

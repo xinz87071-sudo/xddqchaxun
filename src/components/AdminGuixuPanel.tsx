@@ -7,6 +7,7 @@ import {
 } from '../localData/guixu'
 import type { JiuyouAccountOption } from '../localData/types'
 import { formatDate, formatNumber, formatPower } from '../utils/format'
+import { loginDiagnosticLines, wssVerificationText } from '../localData/loginDiagnostics'
 
 const STATUS_LABELS = { running: '采集中', success: '已完成', partial: '未完整', error: '失败' }
 const STAGE_LABELS = {
@@ -25,6 +26,13 @@ export function GuixuJobCard({ job, downloading = false, onDownload }: {
       </button>
     </div>
     <p role="status">{job.message}</p>
+    {job.loginDiagnostics && <details className="admin-account-login-diagnostics">
+      <summary>分阶段登录诊断 · {wssVerificationText(job.loginDiagnostics)}</summary>
+      {loginDiagnosticLines(job.loginDiagnostics).map(entry => <small key={entry.phase}>
+        {entry.label}：{entry.text}{entry.code != null ? ` · 返回码 ${entry.code}` : ''}
+        {entry.httpStatus != null ? ` · HTTP ${entry.httpStatus}` : ''} · {formatDate(entry.at, true)}
+      </small>)}
+    </details>}
     {job.status === 'running' && <progress aria-label="归墟采集进度" max={100} value={job.progress.percent} />}
     <div className="guixu-job-stats">
       <span>妖盟 <strong>{job.collectedAllianceCount}/{job.allianceCount || 16}</strong></span>

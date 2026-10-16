@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as dt
+import inspect
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import re
 import sys
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import direct_guixu_ws as guixu
@@ -23,7 +25,7 @@ PROJECT_RUNTIME = pathlib.Path(__file__).resolve().parents[1]
 JOB_FIELDS = (
     "id", "type", "source", "status", "createdAt", "updatedAt", "message", "stage", "progress",
     "groupId", "allianceCount", "collectedAllianceCount", "memberCount", "optionalFailedCount",
-    "workbookReady", "allianceSummaries",
+    "workbookReady", "allianceSummaries", "loginDiagnostics",
 )
 
 
@@ -83,6 +85,7 @@ def _new_job(job_id: str, source: str) -> dict[str, Any]:
         "optionalFailedCount": 0,
         "workbookReady": False,
         "allianceSummaries": [],
+        "loginDiagnostics": guixu.diagnostics.sanitize_diagnostics(None),
     }
 
 
@@ -181,6 +184,17 @@ def _member_count(alliances: list[dict[str, Any]]) -> int:
     return sum(len(alliance.get("members") or []) for alliance in alliances)
 
 
+def _accepts_keyword(factory: Callable[..., Any], name: str) -> bool:
+    try:
+        parameters = inspect.signature(factory).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.name == name or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+
+
 async def collect_job(
     *,
     job_id: str,
@@ -215,6 +229,14 @@ async def collect_job(
     resolver = login_resolver or guixu.resolve_login_material
     factory = client_factory or guixu.WarSeasonClient
     builder = workbook_builder or guixu_workbook.build_workbook
+    diagnostics_owner = SimpleNamespace(
+        _login_diagnostics=guixu.diagnostics.sanitize_diagnostics(None),
+        login_diagnostics_file="",
+        record_account_diagnostics=(source == "pool"),
+        account_id=str(account_id or "") if source == "pool" else "",
+        accounts_file=str(runtime / "secrets" / "cross_accounts.local.json") if source == "pool" else "",
+        _resolved_login_material_path="",
+    )
     client: Any = None
     alliances: list[dict[str, Any]] = []
     caught_error: BaseException | None = None
@@ -225,13 +247,36 @@ async def collect_job(
         job["stage"] = name
         job["progress"] = _bounded_progress(current, total)
         job["message"] = message
+        job["loginDiagnostics"] = guixu.diagnostics.sanitize_diagnostics(
+            diagnostics_owner._login_diagnostics
+        )
         _write_job(job_path, job)
+
+    def record_stage(phase: str, status: str, *, code: Any = None, http_status: int | None = None) -> None:
+        guixu.diagnostics.record_runtime_stage(
+            diagnostics_owner, phase, status, code=code, http_status=http_status
+        )
 
     try:
         stage("login", 0, 1, "准备登录会话")
         # login_resolver's result is never added to job/capture/workbook.
         login = await asyncio.to_thread(resolver, source, str(account_id or ""))
-        client = factory(login)
+        diagnostics_owner._resolved_login_material_path = str(
+            getattr(login, "_material_path", "") or ""
+        )
+        material_evidence = guixu.diagnostics.sanitize_diagnostics(
+            getattr(login, "_diagnostics", None)
+        )
+        if not material_evidence.get("stages", {}).get("material"):
+            material_evidence = guixu.diagnostics.mark_stage(material_evidence, "material", "ready")
+        diagnostics_owner._login_diagnostics = material_evidence
+        job["loginDiagnostics"] = guixu.diagnostics.sanitize_diagnostics(
+            diagnostics_owner._login_diagnostics
+        )
+        if _accepts_keyword(factory, "diagnostics_owner"):
+            client = factory(login, diagnostics_owner=diagnostics_owner)
+        else:
+            client = factory(login)
         await client.connect()
         group = client.group
         if group is None:
@@ -348,27 +393,71 @@ async def collect_job(
             terminal_status = "success"
             terminal_message = "16 盟成员与工作簿采集完成"
         stage("export", 1, 1, "工作簿生成完成")
+    except guixu.diagnostics.LoginStageError as exc:
+        caught_error = exc
+        terminal_status = "error"
+        terminal_message = "登录材料或认证阶段失败；敏感细节已隐藏"
+        if not diagnostics_owner._login_diagnostics.get("lastFailure"):
+            record_stage(
+                exc.phase,
+                exc.status,
+                code=exc.numeric_code,
+                http_status=exc.http_status,
+            )
     except guixu.PartialCollectionError:
         caught_error = sys.exc_info()[1]
         terminal_status = "partial"
         terminal_message = "名单或成员数据不完整；已拒绝生成完整 16 盟工作簿"
+        if guixu.diagnostics.stage(diagnostics_owner._login_diagnostics, "wss_login").get("status") == "passed":
+            details = guixu.diagnostics.failure_details(caught_error, "business")
+            record_stage(
+                "business", details["status"], code=details.get("code"),
+                http_status=details.get("httpStatus"),
+            )
+    except guixu.LoginMaterialError as exc:
+        caught_error = exc
+        terminal_status = "error"
+        terminal_message = "登录材料准备失败；敏感细节已隐藏"
+        if not diagnostics_owner._login_diagnostics.get("lastFailure"):
+            details = guixu.diagnostics.failure_details(exc, "material")
+            record_stage(
+                "material", details["status"], code=details.get("code"),
+                http_status=details.get("httpStatus"),
+            )
     except guixu.NonParticipantError:
         caught_error = sys.exc_info()[1]
         terminal_status = "error"
         terminal_message = "当前会话未加入归墟战场，采集已拒绝"
+        if not diagnostics_owner._login_diagnostics.get("lastFailure"):
+            record_stage("business", "failed")
     except guixu.GuixuError:
         caught_error = sys.exc_info()[1]
         terminal_status = "error"
         terminal_message = "归墟协议或响应校验失败；敏感细节已隐藏"
+        if not diagnostics_owner._login_diagnostics.get("lastFailure"):
+            details = guixu.diagnostics.failure_details(caught_error, "business")
+            record_stage(
+                details["phase"], details["status"],
+                code=details.get("code"), http_status=details.get("httpStatus"),
+            )
     except guixu_workbook.WorkbookDataError:
         caught_error = sys.exc_info()[1]
         terminal_status = "partial"
         terminal_message = "成员数据存在非法或重复字段；已拒绝生成完整工作簿"
+        if guixu.diagnostics.stage(diagnostics_owner._login_diagnostics, "wss_login").get("status") == "passed":
+            record_stage("business", "failed")
     except Exception as exc:
         caught_error = exc
         # Exception strings are deliberately never copied into stdout or files.
         terminal_status = "error"
         terminal_message = "采集失败；敏感细节已隐藏"
+        if not diagnostics_owner._login_diagnostics.get("lastFailure"):
+            default_phase = "business" if client is not None else "material"
+            details = guixu.diagnostics.failure_details(exc, default_phase)
+            record_stage(
+                details["phase"], details["status"],
+                code=details.get("code"), http_status=details.get("httpStatus"),
+            )
     finally:
         group = getattr(client, "group", None) if client is not None else None
         if capture["groupId"] is None and group is not None:
@@ -380,6 +469,16 @@ async def collect_job(
                 await client.close()
             except Exception:
                 pass
+            # The concrete client records this itself. For compatible injected
+            # clients, preserve the collector's terminal connection evidence.
+            if guixu.diagnostics.stage(diagnostics_owner._login_diagnostics, "connection").get("status") != "closed":
+                record_stage("connection", "closed")
+        # Write the final sanitized evidence once per task instead of taking a
+        # repeated account-library read/write lock for every request response.
+        try:
+            guixu.diagnostics.persist_account_evidence(diagnostics_owner)
+        except Exception:
+            pass
         if not capture["alliances"] and alliances:
             capture["alliances"] = [
                 {
@@ -405,6 +504,9 @@ async def collect_job(
         job["status"] = terminal_status
         job["message"] = terminal_message
         job["progress"] = _bounded_progress(1, 1)
+        job["loginDiagnostics"] = guixu.diagnostics.sanitize_diagnostics(
+            diagnostics_owner._login_diagnostics
+        )
         _write_job(job_path, job)
 
     return {key: job[key] for key in JOB_FIELDS}
@@ -425,10 +527,20 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("[ERR] invalid collector arguments", file=sys.stderr)
         return 2
+    diagnostic_suffix = ""
+    safe_diagnostics = guixu.diagnostics.sanitize_diagnostics(job.get("loginDiagnostics"))
+    failure = safe_diagnostics.get("lastFailure")
+    if failure:
+        diagnostic_suffix = f" stage={failure['phase']}:{failure['status']}"
+        if "code" in failure:
+            diagnostic_suffix += f" ret={failure['code']}"
+        if "httpStatus" in failure:
+            diagnostic_suffix += f" http={failure['httpStatus']}"
     print(
         f"[{job['status']}] Guixu collection; alliances={job['allianceCount']} "
         f"collected={job['collectedAllianceCount']} members={job['memberCount']} "
         f"optionalMissing={job['optionalFailedCount']} workbookReady={str(job['workbookReady']).lower()}"
+        f"{diagnostic_suffix}"
     )
     return 0 if job["status"] in {"success", "partial"} else 1
 

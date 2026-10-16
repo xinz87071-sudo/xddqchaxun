@@ -533,7 +533,9 @@ class JiuyouConcurrentLoginTests(unittest.TestCase):
                 self.assertEqual(row['note'], f'preserve-private-note-{index}')
                 self.assertEqual(row['device_profile_id'], refresh.device_profiles.default_profile_id(account_id))
                 self.assertEqual(pathlib.Path(row['login_material_path']), pathlib.Path(saved_by_id[account_id]['loginMaterialPath']))
-                self.assertTrue(row['last_verified_at'])
+                self.assertEqual(row['last_verified_at'], '')
+                self.assertIsNone(saved_by_id[account_id]['lastVerifiedAt'])
+                self.assertNotIn('wss_login', saved_by_id[account_id]['loginDiagnostics']['stages'])
 
 
 if __name__ == '__main__':

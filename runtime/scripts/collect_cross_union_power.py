@@ -25,6 +25,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 import direct_cross_top_unions_ws as cross
+import game_ws_session
+import login_diagnostics
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -199,16 +201,32 @@ def ws_args(login_json: str, timeout: float) -> SimpleNamespace:
 
 async def fetch_top_unions(account: dict[str, Any], timeout: float) -> list[dict[str, Any]]:
     login_json = account_login_material_path(account)
-    if not login_json:
-        raise RuntimeError('缺少登录 JSON')
-    login_path = pathlib.Path(login_json)
-    if not login_path.exists():
-        raise RuntimeError('登录 JSON 文件不存在')
-
     args = ws_args(login_json, timeout)
+    args.account_id = clean_text(account.get('id'))
+    args.accounts_file = clean_text(account.get('_accountsFile'))
+    args.record_account_diagnostics = bool(args.account_id and args.accounts_file)
+    args.account_library_lock = account.get('_accountLibraryLock')
+    login_path = pathlib.Path(login_json) if login_json else None
+    args._resolved_login_material_path = str(login_path.resolve()) if login_path else ''
     ws: Any | None = None
+    if login_path is None:
+        error = RuntimeError('缺少登录 JSON')
+        login_diagnostics.record_runtime_stage(args, 'material', 'invalid_response')
+        login_diagnostics.persist_account_evidence(args)
+        raise error
+    if not login_path.is_file():
+        error = login_diagnostics.LoginStageError(
+            'material', 'invalid_response', message='本地登录材料文件不存在'
+        )
+        login_diagnostics.record_runtime_stage(args, error.phase, error.status)
+        login_diagnostics.persist_account_evidence(args)
+        raise error
+
     try:
         ws, player_id, _, _, frames = await cross.ws_connect_and_login(args)
+        login_diagnostics.record_runtime_stage(args, 'connection', 'ready')
+        login_diagnostics.persist_account_evidence(args)
+        login_diagnostics.record_runtime_stage(args, 'business', 'checking')
         cross_servers = await cross.request_cross_servers(ws, player_id, timeout, frames)
         if cross_servers.get('ret') not in (0, None):
             raise RuntimeError(f'跨服信息返回 ret={cross_servers.get("ret")}')
@@ -217,25 +235,41 @@ async def fetch_top_unions(account: dict[str, Any], timeout: float) -> list[dict
             raise RuntimeError(f'妖盟榜返回 ret={response.get("ret")}')
         server_map = cross.base.load_server_name_map()
         ranked = [cross.normalize_union_rank(item, 0, server_map) for item in response.get('unionList') or []]
+        login_diagnostics.record_runtime_stage(args, 'business', 'passed')
         return sorted(ranked, key=union_power, reverse=True)[:TOP_N]
+    except Exception as exc:
+        details = login_diagnostics.failure_details(exc, 'business')
+        login_diagnostics.record_runtime_stage(
+            args, details['phase'], details['status'], code=details.get('code'),
+            http_status=details.get('httpStatus'),
+        )
+        login_diagnostics.persist_account_evidence(args)
+        raise
     finally:
         if ws is not None:
-            await ws.close()
+            await game_ws_session.close_game_websocket(ws, args)
+        login_diagnostics.persist_account_evidence(args)
 
 
 def is_login_material_error(error: BaseException) -> bool:
+    if (
+        isinstance(error, login_diagnostics.LoginStageError)
+        and login_diagnostics.is_explicit_session_expiry(error)
+    ):
+        return True
+    if isinstance(error, FileNotFoundError):
+        return True
+    if isinstance(error, login_diagnostics.LoginStageError):
+        return error.phase == 'material' and error.status == 'invalid_response'
     text = clean_text(error).lower()
-    return any(marker in text for marker in (
-        'ws 登录 ret=',
-        'ws 登录未收到响应',
-        '登录材料不含有效',
-        '登录材料文件不含有效',
-        '登录 json 文件不存在',
-        '缺少登录 json',
-        'ret=0 的 player login',
-        'invalid token',
-        'token expired',
-    ))
+    exact_local_markers = (
+        '\u7f3a\u5c11\u767b\u5f55 json',
+        '\u767b\u5f55 json \u6587\u4ef6\u4e0d\u5b58\u5728',
+        '\u767b\u5f55\u6750\u6599\u4e0d\u542b\u6709\u6548',
+        '\u767b\u5f55\u6750\u6599\u6587\u4ef6\u4e0d\u542b\u6709\u6548',
+        '\u672a\u627e\u5230 ret=0 \u7684 player login \u6570\u636e',
+    )
+    return any(marker in text for marker in exact_local_markers)
 
 
 def refresh_account_login_material(account: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -251,9 +285,10 @@ def refresh_account_login_material(account: dict[str, Any], timeout: float) -> d
         or (ROOT.parent.parent / 'xddq妖盟网页' / 'secrets' / 'cross_accounts.private.xlsx')
     )
     refresher.PRIVATE_WORKBOOK = external_workbook
+    configured_accounts_file = clean_text(account.get('_accountsFile'))
     result = refresher.refresh_account_login_material(
         account_id,
-        accounts_file=refresher.ACCOUNTS_FILE,
+        accounts_file=pathlib.Path(configured_accounts_file) if configured_accounts_file else refresher.ACCOUNTS_FILE,
         private_csv=refresher.PRIVATE_CSV,
         context_path=refresher.CONTEXT_PATH,
         device_profiles_path=refresher.DEVICE_PROFILES_PATH,
@@ -262,6 +297,11 @@ def refresh_account_login_material(account: dict[str, Any], timeout: float) -> d
         timeout=max(20, float(timeout)),
     )
     if not result.get('ok'):
+        evidence = login_diagnostics.sanitize_diagnostics(result.get('loginDiagnostics'))
+        failure = evidence.get('lastFailure')
+        if failure:
+            raise login_diagnostics.LoginStageError(failure['phase'], failure['status'], failure.get('code'),
+                http_status=failure.get('httpStatus'))
         raise RuntimeError(clean_text(result.get('error')) or '自动刷新登录 JSON 失败')
     updated = dict(account)
     if result.get('loginMaterialPath'):
@@ -421,6 +461,9 @@ def main() -> int:
         selected = select_accounts(read_accounts(args.accounts_file), args.account_id)
         if not selected:
             raise RuntimeError('没有找到可用登录 JSON 的跨服账号')
+        accounts_file = str(pathlib.Path(args.accounts_file).resolve())
+        for account in selected:
+            account['_accountsFile'] = accounts_file
         rows = asyncio.run(collect_accounts(selected, timeout=max(1, float(args.timeout))))
         paths = write_export(rows, output_dir=args.output_dir)
     except KeyboardInterrupt:

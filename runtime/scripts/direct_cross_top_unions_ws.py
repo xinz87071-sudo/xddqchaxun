@@ -31,6 +31,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from rating_merge_epochs import init_rating_merge_schema, record_cross_region_observation
+from login_diagnostics import LoginStageError, failure_details, record_runtime_stage
+from game_ws_session import open_authenticated_websocket, load_game_login_material
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "outputs"
@@ -418,26 +420,16 @@ async def ws_connect_and_login(
     args: argparse.Namespace,
     send_ping: Optional[bool] = None,
 ) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
-    login = base.load_login_material(pathlib.Path(args.login_json))
+    login = load_game_login_material(base, args, pathlib.Path(args.login_json))
     player_id = int(args.login_player_id or login["playerId"])
     token = str(args.token or login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
     connect_kwargs: Dict[str, Any] = {"max_size": None, "ping_interval": None, "close_timeout": 2}
-    ws = await base.websockets.connect(ws_url, **connect_kwargs)
-    raw_frames: List[Dict[str, Any]] = []
-    await ws.send(base.build_packet(base.S_PLAYER_LOGIN, player_id, base.payload_login(token, args.language, 0)))
-    msg_id, payload, seen = await base.recv_until(ws, [base.R_PLAYER_LOGIN], args.login_timeout, raw_frames)
-    if msg_id != base.R_PLAYER_LOGIN or payload is None:
-        await ws.close()
-        raise RuntimeError(f"WS 登录未收到响应；seen={seen[:20]}")
-    login_rsp = base.decode_rsp_login(payload)
-    if login_rsp.get("ret") != 0:
-        await ws.close()
-        raise RuntimeError(f"WS 登录 ret={login_rsp.get('ret')}")
-    should_send_ping = args.send_ping if send_ping is None else send_ping
-    if should_send_ping:
-        await ws.send(base.build_packet(base.S_PLAYER_PING, player_id, b""))
-        await base.recv_until(ws, [base.R_PLAYER_PING], args.ping_wait, raw_frames)
+    ws, login_rsp, raw_frames = await open_authenticated_websocket(
+        base, args, ws_url=ws_url, player_id=player_id, token=token, language=args.language,
+        login_timeout=args.login_timeout, ping=args.send_ping if send_ping is None else send_ping,
+        ping_wait=getattr(args, 'ping_wait', 1), connect_kwargs=connect_kwargs,
+    )
     return ws, player_id, ws_url, login_rsp, raw_frames
 
 
@@ -627,7 +619,9 @@ async def build_member_attr_requesters(
     requesters: List[MemberAttrPoolRequester] = []
     try:
         for _ in range(concurrency):
-            worker_ws, worker_player_id, _, _, worker_raw_frames = await ws_connect_and_login(args, send_ping=False)
+            worker_args = argparse.Namespace(**vars(args))
+            worker_args._quiet_login_diagnostics = True
+            worker_ws, worker_player_id, _, _, worker_raw_frames = await ws_connect_and_login(worker_args, send_ping=False)
             worker_sockets.append(worker_ws)
             requesters.append(make_member_attr_pool_requester(worker_ws, worker_player_id, worker_raw_frames, args))
         return requesters, worker_sockets
@@ -646,7 +640,7 @@ async def run(args: argparse.Namespace) -> int:
     server_map = base.load_server_name_map()
     console_print(f"[1/6] 准备获取跨区常规妖盟榜 topN={args.top_n}；selected={selected_types}")
     ws, login_player_id, ws_url, login_rsp, raw_frames = await ws_connect_and_login(args)
-    console_print(f"[2/6] WSS 登录 OK：ret={login_rsp.get('ret')} ws={ws_url}")
+    console_print(f"[2/6] WSS 登录已验证：ret={login_rsp.get('ret')}（非持续在线状态）")
 
     unions_result: List[Dict[str, Any]] = []
     cross_servers: Dict[str, Any] = {}
@@ -720,6 +714,10 @@ async def run(args: argparse.Namespace) -> int:
                 "okCount": sum(1 for r in member_results if r.get("ok")),
                 "memberResults": member_results,
             })
+    except Exception as exc:
+        details = failure_details(exc, 'business')
+        record_runtime_stage(args, details['phase'], details['status'], code=details['code'])
+        raise
     finally:
         for worker_ws in member_worker_sockets:
             try:
@@ -727,6 +725,8 @@ async def run(args: argparse.Namespace) -> int:
             except Exception:
                 pass
         await ws.close()
+
+        record_runtime_stage(args, 'connection', 'closed')
 
     flat_rows = flatten_result(unions_result, selected_types)
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -784,9 +784,11 @@ async def run(args: argparse.Namespace) -> int:
     console_print(f"[6/6] 稳定 CSV : {stable_csv}")
     completion_error = member_attr_completion_error(artifact)
     if completion_error and not args.allow_partial_attrs:
+        record_runtime_stage(args, 'business', 'failed')
         console_print(f"[ERROR] {completion_error}", file=sys.stderr)
         return 2
 
+    record_runtime_stage(args, 'business', 'passed')
     console_print(f"[OK] unions={len(unions_result)} members={artifact['memberCount']} ok={artifact['okCount']}")
     if completion_error:
         console_print(f"[WARN] {completion_error}")
@@ -815,6 +817,7 @@ def main() -> int:
     ap.add_argument("--member-concurrency", type=int, default=1, help="成员属性 worker 数；默认单连接，避免同账号多 WS 踢线")
     ap.add_argument("--allow-partial-attrs", action="store_true", help="允许成员属性不完整时仍返回成功码")
     ap.add_argument("--output-dir", default="", help="可选；默认写入 outputs")
+    ap.add_argument("--login-diagnostics-file", default="", help="仅保存脱敏的分阶段登录证据")
     ap.add_argument("--rating-region-id", type=int, default=0, help="可选；由跨区账号 wrapper 显式传入以记录评级合区 epoch")
     ap.add_argument("--rating-db-path", default="", help="可选；评级合区 epoch SQLite 路径")
     ap.add_argument("--expected-server-start", type=int, default=0, help="可选；账号预期服段起始区服")

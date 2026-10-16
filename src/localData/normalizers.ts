@@ -1,3 +1,4 @@
+import { sanitizeLoginDiagnostics } from './loginDiagnostics.js'
 import type {
   CrossCoverage,
   CrossCoverageRow,
@@ -963,12 +964,13 @@ export function sanitizeCrossAccount(
   account: StoredCrossAccount,
   homeMountain?: { sid: number; name: string } | null | number,
 ): SafeCrossAccount {
-  const { token, loginMaterialPath, ratingReviewStatus: _legacyReviewStatus, ...safe } = account
+  const { token, loginMaterialPath, loginDiagnostics, ratingReviewStatus: _legacyReviewStatus, ...safe } = account
   const projection = typeof homeMountain === 'number' ? undefined : homeMountain
   return {
     ...safe,
     hasToken: Boolean(token),
     hasLoginMaterial: safe.tokenStatus === 'valid' && Boolean(loginMaterialPath),
+    ...(loginDiagnostics ? { loginDiagnostics: sanitizeLoginDiagnostics(loginDiagnostics) } : {}),
     ...(projection === undefined
       ? {}
       : {
