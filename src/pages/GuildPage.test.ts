@@ -55,3 +55,12 @@ describe('guild trend entry', () => {
     expect(source).toContain('{canViewGuildTrend && (')
   })
 })
+
+describe('guild activity overview entry', () => {
+  it('shows the overview button only when the server grants per-guild access', () => {
+    expect(source).toContain('setCanOpenOverview(data.access?.canOpenOverview === true)')
+    expect(source).toContain('{isLocalCrossGuild && canOpenOverview && (')
+    expect(source).toContain('/overview`')
+    expect(source).toContain('妖盟概览')
+  })
+})

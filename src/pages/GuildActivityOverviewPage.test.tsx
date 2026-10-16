@@ -1,0 +1,190 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type { GuildOverviewActivity, GuildOverviewActivitySnapshot } from '../localData/guildOverview'
+import { GuildOverviewAccountDialog, GuildOverviewActivities, GuildOverviewLoadFailure, GuildOverviewSnapshotTables } from './GuildActivityOverviewPage'
+
+describe('GuildOverviewLoadFailure', () => {
+  it('renders a blocking access error without exposing a cached account or snapshot', () => {
+    const html = renderToStaticMarkup(<GuildOverviewLoadFailure message="当前账号无权访问该妖盟概览。" />)
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('当前账号无权访问该妖盟概览。')
+    expect(html).not.toContain('快照')
+    expect(html).not.toContain('账号备注')
+  })
+})
+
+describe('GuildOverviewAccountDialog', () => {
+  it('renders an accessible dialog shell with a named heading and close control', () => {
+    const html = renderToStaticMarkup(
+      <GuildOverviewAccountDialog title="共用账号池配置" onClose={() => undefined}>
+        <p>评级与采集共用的账号池</p>
+      </GuildOverviewAccountDialog>,
+    )
+
+    expect(html).toContain('role="dialog"')
+    expect(html).toContain('aria-modal="true"')
+    expect(html).toContain('aria-labelledby="guild-overview-account-dialog-title"')
+    expect(html).toContain('<h2 id="guild-overview-account-dialog-title">共用账号池配置</h2>')
+    expect(html).toContain('aria-label="关闭账号配置窗口"')
+    expect(html).toContain('评级与采集共用的账号池')
+  })
+
+  it('disables the close control while a save is in progress', () => {
+    const html = renderToStaticMarkup(
+      <GuildOverviewAccountDialog title="共用账号池配置" closeDisabled onClose={() => undefined}>
+        <p>保存中</p>
+      </GuildOverviewAccountDialog>,
+    )
+
+    expect(html).toContain('aria-label="关闭账号配置窗口" disabled=""')
+  })
+})
+
+describe('GuildOverviewSnapshotTables', () => {
+  it('renders every schema-provided table and supports generic searchable columns', () => {
+    const snapshot: GuildOverviewActivitySnapshot = {
+      activity: 'rotating-event-A',
+      regionId: 4,
+      unionId: '3111222333',
+      queriedAt: '2026-10-16T03:00:00Z',
+      roundId: null,
+      roundLabel: '',
+      tables: [
+        { id: 'self', title: '本盟', columns: ['排名', '成员'], rows: [[1, '玩家甲']] },
+        { id: 'enemy', title: '对手', columns: ['排名', '成员'], rows: [[2, '玩家乙']] },
+        { id: 'summary', title: '战况汇总', columns: ['指标', '差值'], rows: [['总积分', null]] },
+        { id: 'tasks', title: '累计任务', columns: ['任务 ID', '进度'], rows: [['task-1', 50]] },
+      ],
+      warnings: [],
+    }
+
+    const html = renderToStaticMarkup(
+      <GuildOverviewSnapshotTables snapshot={snapshot} filters={{}} onFilterChange={() => undefined} />,
+    )
+
+    expect((html.match(/<section class="guild-overview-table-card"/g) || []).length).toBe(4)
+    expect(html).toContain('本盟')
+    expect(html).toContain('对手')
+    expect(html).toContain('战况汇总')
+    expect(html).toContain('累计任务')
+    expect(html).toContain('玩家甲')
+    expect(html).toContain('玩家乙')
+    expect(html).toContain('type="search"')
+    expect(html).toContain('—')
+    expect(html).not.toContain('guild-overview-table-count')
+    expect(html).not.toContain('1 / 1 行')
+    expect(html).not.toContain('导出本表')
+  })
+
+  it('renders whole-table export controls only when an export callback is supplied', () => {
+    const snapshot: GuildOverviewActivitySnapshot = {
+      activity: 'wanmeng',
+      regionId: 4,
+      unionId: '3111222333',
+      queriedAt: '2026-10-16T03:00:00Z',
+      roundId: null,
+      roundLabel: '',
+      tables: [
+        { id: 'enemy', title: '对手', columns: ['排名'], rows: [[1], [2]] },
+      ],
+      warnings: [],
+    }
+
+    const html = renderToStaticMarkup(
+      <GuildOverviewSnapshotTables
+        snapshot={snapshot}
+        filters={{ 'wanmeng:enemy': 'no-match' }}
+        onFilterChange={() => undefined}
+        onExportTable={() => undefined}
+        exportingId="table:enemy"
+      />,
+    )
+
+    expect(html).toContain('导出本表')
+    expect(html).toContain('导出对手整表（不受搜索筛选影响）')
+    expect(html).toContain('导出本表全部数据，不受搜索筛选影响')
+    expect(html).toContain('type="search"')
+    expect(html).toContain('disabled=""')
+    expect(html).toContain('没有匹配的行。')
+    expect(html).not.toContain('guild-overview-table-count')
+    expect(html).not.toContain('0 / 2 行')
+  })
+
+  it('renders an empty result without assuming a fixed activity table count', () => {
+    const html = renderToStaticMarkup(
+      <GuildOverviewSnapshotTables
+        snapshot={{
+          activity: 'future-event-id',
+          regionId: 1,
+          unionId: '123456',
+          queriedAt: '2026-10-16T03:00:00Z',
+          roundId: null,
+          roundLabel: '',
+          tables: [],
+          warnings: [],
+        }}
+        filters={{}}
+        onFilterChange={() => undefined}
+      />,
+    )
+    expect(html).toContain('本次查询没有返回活动表格。')
+  })
+})
+
+describe('GuildOverviewActivities', () => {
+  it('keeps the snapshot badge, rotation guidance, query and export/search controls without redundant copy', () => {
+    const activity: GuildOverviewActivity = {
+      id: 'yushu-temple',
+      name: '玉树神坛',
+      description: '玉树神坛发放记录、领取记录与发放领取对照',
+    }
+    const snapshot: GuildOverviewActivitySnapshot = {
+      activity: activity.id,
+      regionId: 4,
+      unionId: '3111222333',
+      queriedAt: '2026-10-16T03:00:00Z',
+      roundId: null,
+      roundLabel: '',
+      tables: [
+        { id: 'distribution', title: '发放记录', columns: ['排名', '成员'], rows: [[1, '玩家甲']] },
+      ],
+      warnings: ['部分成员没有发放记录'],
+    }
+
+    const html = renderToStaticMarkup(
+      <GuildOverviewActivities
+        activities={[activity]}
+        activeActivity={activity}
+        activeSnapshot={snapshot}
+        activeJob={null}
+        enabled
+        accountIsKnown
+        queryBusy={false}
+        accountSaving={false}
+        querySubmitting={false}
+        queryError={null}
+        exportError={null}
+        filters={{}}
+        exportingId={null}
+        onActivitySelect={() => undefined}
+        onQuery={() => undefined}
+        onExportActivity={() => undefined}
+        onFilterChange={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('快照：')
+    expect(html).toContain('切换活动只读取该活动已缓存的快照；查询需要手动点击，不会自动轮换或自动登录。')
+    expect(html).toContain('使用账号查询')
+    expect(html).toContain('导出当前活动 Excel')
+    expect(html).toContain('导出发放记录整表（不受搜索筛选影响）')
+    expect(html).toContain('搜索发放记录表格')
+    expect(html).toContain('部分成员没有发放记录')
+    expect(html).not.toContain(activity.description)
+    expect(html).not.toContain('当前显示上次查询快照，不代表实时状态')
+    expect(html).not.toContain('查询时间：')
+    expect(html).not.toContain('轮次未提供')
+    expect(html).not.toContain('guild-overview-old-snapshot')
+    expect(html).not.toContain('guild-overview-table-count')
+  })
+})

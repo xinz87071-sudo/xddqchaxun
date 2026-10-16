@@ -12,6 +12,7 @@ import {
   UsersRound,
   Waypoints,
   KeyRound,
+  PanelsTopLeft,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -23,6 +24,7 @@ const items = [
   { id: 'admin-memberships', label: '会员管理', detail: '妖盟会员续费', icon: Crown },
   { id: 'admin-alliance-tags', label: '联盟标签', detail: '联盟归属维护', icon: Tags },
   { id: 'admin-alliances', label: '妖盟管理', detail: '采集清单维护', icon: Waypoints },
+  { id: 'admin-guild-overviews', label: '妖盟概览', detail: '功能开通与配置', icon: PanelsTopLeft },
   { id: 'admin-cross-accounts', label: '跨服采集账号', detail: '采集账号配置', icon: KeyRound },
   { id: 'admin-daily-updates', label: '更新概览', detail: '今日数据进度', icon: RefreshCw },
   { id: 'admin-rating-management', label: '评级管理', detail: '当月缺失与范围', icon: ClipboardList },

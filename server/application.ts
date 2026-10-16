@@ -72,6 +72,9 @@ import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
+import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
+import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
+import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOverviewRoutes.ts'
 import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes } from './jiuyouAllGroups.ts'
 import { buildJiuyouExistingJsonPoolOptions } from './jiuyouExistingLoginJson.ts'
 import {
@@ -371,8 +374,21 @@ let jiuyouStartPending = false
 let activeManualRatingJobId: string | null = null
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
+const guildOverviewService = createGuildOverviewService({
+  runtimeRoot: RUNTIME_ROOT,
+  secretsRoot: LOCAL_SECRETS_ROOT,
+  outputsRoot: LOCAL_OUTPUTS_ROOT,
+  scriptsRoot: LOCAL_SCRIPTS_ROOT,
+  pythonCommand: PYTHON_COMMAND,
+  isExternalBusy: legacyActivityCollectionBusy,
+  collectionLockFile: COLLECTION_LOCK_FILE,
+  accountStore: { resolve: resolveSharedGuildOverviewAccount, save: saveSharedGuildOverviewAccount },
+})
 const registrationDiscoveryRate = new Map<string, number[]>()
 let privateWorkbookSyncQueue = Promise.resolve()
+interface OverviewSharedPoolSnapshot { version: string; accounts: StoredCrossAccount[]; credentials: Record<string, string>[] }
+let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
+let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
 const jsonFileCache = new Map<string, { version: string; value: unknown }>()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
 let crossProjectionCache: CrossProjectionCache | null = null
@@ -608,8 +624,38 @@ function localGuixuMumuAvailable(req: IncomingMessage) {
 }
 
 function ensureGuixuNotCollecting() {
+  if (guildOverviewService.isBusy()) throw new Error('妖盟活动查询正在执行，请稍后重试')
   if (guixuStartPending || guixuService.isBusy()) throw new Error('归墟战场采集正在执行，请稍后重试')
 }
+
+function legacyActivityCollectionBusy() {
+  return Boolean(guixuStartPending || guixuService.isBusy() || activeJiuyouJobId || jiuyouStartPending
+    || activeManualRatingJobId || activeCollectionAccounts.size || activeRatingUpdateJobId
+    || activeFullUnionUpdateJobId || activeFullMemberUpdateJobId || activeRegistrationDiscoveries.size)
+}
+
+const guildOverviewRouteHandler = createGuildOverviewRouteHandler({
+  service: guildOverviewService,
+  readJson: readRequestJson,
+  sendJson,
+  sendXlsx,
+  collectionBusy: async () => legacyActivityCollectionBusy() || isDailyCollectionServiceActive()
+    || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
+  resolveTarget: async (requestedRegionId, unionId) => {
+    const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
+    const data = identity ? await loadOwnedCrossGuild(requestedRegionId, unionId, identity) : null
+    if (!data) return null
+    const regionId = data.guild.region_id
+    return {
+      regionId,
+      unionId,
+      guildName: data.guild.name,
+      unionServerId: cleanInteger(identity?.union.serverId),
+      accessRegionIds: resolvedGuildRegionIds(requestedRegionId, identity, regionId),
+    }
+  },
+  audit: (req, event, details) => auditRequest(req, event, true, details, requestSiteUser(req)),
+})
 
 async function loadGuixuAccountOptions() {
   const [privateRows, runtimeAccounts, regions] = await Promise.all([
@@ -1867,6 +1913,10 @@ function syncPrivateWorkbook(direction: 'to-csv' | 'to-xlsx'): Promise<void> {
 
 async function readPrivateAccountRows(): Promise<Record<string, string>[]> {
   await syncPrivateWorkbook('to-csv')
+  return readPrivateAccountCsvRows()
+}
+
+async function readPrivateAccountCsvRows(): Promise<Record<string, string>[]> {
   try {
     const text = decodeLocalCsvBuffer(await fs.readFile(LOCAL_PRIVATE_ACCOUNTS_FILE))
     const lines = text.split(/\r?\n/).filter((line) => line.trim())
@@ -1883,6 +1933,67 @@ async function readPrivateAccountRows(): Promise<Record<string, string>[]> {
   } catch {
     return []
   }
+}
+
+async function guildOverviewSharedPoolVersion() {
+  return (await Promise.all([LOCAL_ACCOUNTS_FILE, LOCAL_PRIVATE_ACCOUNTS_FILE, LOCAL_PRIVATE_WORKBOOK_FILE].map(fileVersion))).join('|')
+}
+
+async function loadGuildOverviewSharedPool() {
+  const version = await guildOverviewSharedPoolVersion()
+  if (overviewSharedPoolCache?.version === version) return overviewSharedPoolCache
+  if (overviewSharedPoolRead) return overviewSharedPoolRead
+  overviewSharedPoolRead = (async () => {
+    // Keep the existing XLSX -> CSV synchronization, but do not spawn it on
+    // every 1.5-second overview poll when all three pool files are unchanged.
+    await syncPrivateWorkbook('to-csv')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await guildOverviewSharedPoolVersion()
+      const [accounts, credentials] = await Promise.all([loadStoredAccounts(), readPrivateAccountCsvRows()])
+      const after = await guildOverviewSharedPoolVersion()
+      if (before === after) {
+        overviewSharedPoolCache = { version: after, accounts, credentials }
+        return overviewSharedPoolCache
+      }
+    }
+    throw new GuildOverviewError(503, 'storage_failure', '账号池正在更新，请稍后重试')
+  })()
+  try { return await overviewSharedPoolRead } finally { overviewSharedPoolRead = null }
+}
+
+async function resolveSharedGuildOverviewAccount(target: GuildOverviewAccountTarget, reference: GuildOverviewAccountReference | null) {
+  const pool = await loadGuildOverviewSharedPool()
+  let accounts = pool.accounts
+  if (!reference) {
+    // A regional rating account need not be a member of this guild. Only
+    // auto-reuse it when the current local member snapshot proves an exact ID.
+    const guild = await loadOwnedCrossGuild(target.regionId, target.unionId).catch(() => null)
+    const memberIds = new Set(guild?.members.map(member => String(member.id)) || [])
+    accounts = accounts.filter(account => account.playerId != null && memberIds.has(String(account.playerId)))
+  }
+  return resolveGuildOverviewPoolAccount(target, reference, accounts, pool.credentials)
+}
+
+async function saveSharedGuildOverviewAccount(target: GuildOverviewAccountTarget, input: GuildOverviewAccountInput) {
+  // Same persistence path and rating marker as the existing guild rating form;
+  // no separate activity credentials or game login material are written.
+  const region = (await loadRoutingRegions()).find(row => row.id === target.regionId)
+  if (!region) throw new GuildOverviewError(404, 'guild_not_found', '未找到对应跨服')
+  const serverStart = cleanInteger(region.bid)
+  const serverEnd = cleanInteger(region.eid)
+  const serverId = Number(input.serverId)
+  if ((serverStart != null && serverId < serverStart) || (serverEnd != null && serverId > serverEnd)) {
+    throw new GuildOverviewError(400, 'invalid_account', '账号游戏服号不属于该跨服，请核对完整服号')
+  }
+  const result = await saveCrossRegionCredential({
+    regionId: target.regionId,
+    crossServerName: region.display_name || region.name || `跨服 ${target.regionId}`,
+    serverRange: serverStart != null && serverEnd != null ? `${serverStart}-${serverEnd}` : '',
+    serverStart, serverEnd, account: input.username, password: input.password,
+    ratingAccount: true, playerSubmitted: true,
+  })
+  overviewSharedPoolCache = null
+  return { accountId: result.account.id }
 }
 
 async function sortPrivateAccountRows(rows: Record<string, string>[]): Promise<Record<string, string>[]> {
@@ -2276,7 +2387,7 @@ function submitPublicRegistrationDiscovery(unionId: unknown, req: IncomingMessag
   return submitRegistrationDiscovery(unionId, registrationDiscoveryClientKey(req), {
     isExcluded: (id) => siteAuth.excludedAllianceIds().has(id),
     activeJobId: (id) => activeRegistrationDiscoveries.get(id),
-    isBusy: () => guixuStartPending || guixuService.isBusy() || Boolean(activeJiuyouJobId || jiuyouStartPending),
+    isBusy: () => guildOverviewService.isBusy() || guixuStartPending || guixuService.isBusy() || Boolean(activeJiuyouJobId || jiuyouStartPending),
     consumeRate: consumeRegistrationDiscoveryRate,
     start: startRegistrationDiscoveryJob,
     read: readRegistrationDiscoveryJob,
@@ -4336,6 +4447,8 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
+          if (await guildOverviewRouteHandler({ req, res, pathname, user: miniIdentity ? null : cookieUser })) return
+
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/jiuyou') {
             if (!premiumAllowed) {
               return sendJson(res, 403, {
@@ -4976,6 +5089,8 @@ function localDataMiddleware(): HttpMiddleware {
             const access = {
               premium: premiumAllowed,
               ownGuild,
+              canOpenOverview: !miniIdentity && canUseGuildOverview(authUser, { accessRegionIds, unionId })
+                && await guildOverviewService.isEnabled(regionId, unionId),
               canConfigureRatingAccount: !miniIdentity?.reviewAccess && accessRegionIds.some((candidateRegionId) => (
                 canConfigureGuildRatingAccount(authUser, candidateRegionId, unionId)
               )),
@@ -7243,7 +7358,7 @@ function apiMiddleware(): HttpMiddleware {
 
 export interface WendingtaiApplication {
   handler: (req: IncomingMessage, res: ServerResponse, next?: (error?: Error) => void) => void
-  close: () => void
+  close: () => Promise<void>
 }
 
 /**
@@ -7268,12 +7383,12 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       localDataMiddleware(),
       apiMiddleware(),
     ), sendJson),
-    close() {
+    async close() {
       adminQueryAbort.abort()
-      void guixuService.close()
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
+      await Promise.all([guixuService.close(), guildOverviewService.close()])
     },
   }
 }

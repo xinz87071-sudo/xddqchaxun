@@ -118,6 +118,8 @@ export interface LocalGuildData {
     ownGuild: boolean
     canConfigureRatingAccount: boolean
     canExportMembers: boolean
+    /** True only when the server authorizes this user to open this guild's activity overview. */
+    canOpenOverview?: boolean
     exportOptions: LocalExportOption[]
   }
   manualRatingManagement?: {

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GitCompareArrows, TrendingUp } from 'lucide-react'
+import { GitCompareArrows, LayoutDashboard, TrendingUp } from 'lucide-react'
 import { Link, useParams } from '../router'
 import {
   downloadExport,
@@ -91,6 +91,8 @@ export function GuildPage() {
   const [premiumAccess, setPremiumAccess] = useState(user?.role === 'member' || user?.role === 'admin')
   const [ownGuild, setOwnGuild] = useState(false)
   const [canConfigureRatingAccount, setCanConfigureRatingAccount] = useState(false)
+  const [canOpenOverview, setCanOpenOverview] = useState(false)
+  const overviewRegionId = guild?.region_id ?? localCrossRegionId
   const [canExportMembers, setCanExportMembers] = useState(false)
   const [exportOptions, setExportOptions] = useState<LocalExportOption[]>([])
   const [ratingConfigured, setRatingConfigured] = useState(false)
@@ -147,6 +149,7 @@ export function GuildPage() {
       setErrorStatus(null)
       setJoined([])
       setTab('active')
+      setCanOpenOverview(false)
       if (!isLocalCrossGuild) {
         setOwnGuild(false)
         setCanConfigureRatingAccount(false)
@@ -167,6 +170,7 @@ export function GuildPage() {
           setPremiumAccess(data.access?.premium !== false)
           setOwnGuild(data.access?.ownGuild === true)
           setCanConfigureRatingAccount(data.access?.canConfigureRatingAccount === true)
+          setCanOpenOverview(data.access?.canOpenOverview === true)
            setCanExportMembers(data.access?.canExportMembers === true)
            setExportOptions(data.access?.exportOptions || [])
            setRatingConfigured(data.meta.ratingConfigured === true)
@@ -499,6 +503,15 @@ export function GuildPage() {
               <Link to={guildTrendPath} className="btn btn-ghost btn-sm guild-trend-action">
                 <TrendingUp size={16} aria-hidden="true" />
                 妖盟趋势
+              </Link>
+            )}
+            {isLocalCrossGuild && canOpenOverview && (
+              <Link
+                to={`/guild/cross/${encodeURIComponent(String(overviewRegionId))}/${encodeURIComponent(unionId || '')}/overview`}
+                className="btn btn-ghost btn-sm guild-overview-action"
+              >
+                <LayoutDashboard size={16} aria-hidden="true" />
+                妖盟概览
               </Link>
             )}
           </div>

@@ -1,0 +1,1167 @@
+import { spawn } from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import type {
+  GuildOverviewAccountInput,
+  GuildOverviewAccountReference,
+  GuildOverviewAccountStore,
+  GuildOverviewSharedAccount,
+} from './guildOverviewAccounts.ts'
+
+export type GuildOverviewActivityId = 'wanmeng' | 'weiyang'
+export type GuildOverviewJobStatus = 'running' | 'success' | 'unavailable' | 'error'
+export type GuildOverviewCell = string | number | null
+
+export interface GuildOverviewTable {
+  id: string
+  title: string
+  columns: string[]
+  rows: GuildOverviewCell[][]
+}
+
+export interface GuildOverviewSnapshot {
+  activity: GuildOverviewActivityId
+  regionId: number
+  unionId: string
+  queriedAt: string
+  roundId: string | null
+  roundLabel: string
+  tables: GuildOverviewTable[]
+  warnings: string[]
+}
+
+export type ActivitySnapshot = GuildOverviewSnapshot
+
+export interface GuildOverviewJob {
+  id: string
+  activity: GuildOverviewActivityId
+  status: GuildOverviewJobStatus
+  message: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type OverviewJob = GuildOverviewJob
+
+export interface GuildOverviewState {
+  enabled: boolean
+  account: { configured: boolean; label?: string; serverId?: number }
+  activities: Array<{ id: GuildOverviewActivityId; name: string; description: string }>
+  snapshots: Record<GuildOverviewActivityId, GuildOverviewSnapshot | null>
+  job: GuildOverviewJob | null
+}
+
+export interface GuildOverviewListItem {
+  regionId: number
+  unionId: string
+  guildName: string
+  enabled: boolean
+  accountConfigured: boolean
+  updatedAt: string
+}
+
+export interface GuildOverviewRunnerRequest {
+  activity: GuildOverviewActivityId
+  regionId: number
+  unionId: string
+  unionServerId: number
+  account: { username: string; password: string; serverId: number }
+}
+
+export interface GuildOverviewRunnerContext {
+  signal: AbortSignal
+  pythonCommand: string
+  scriptsRoot: string
+  runtimeRoot: string
+  outputsRoot: string
+  secretsRoot: string
+  collectionLockFile: string
+  timeoutMs: number
+}
+
+/** A runner returns the child's raw, single-line JSON so integer tokens are not rounded by JSON.parse. */
+export type GuildOverviewRunner = (
+  request: GuildOverviewRunnerRequest,
+  context: GuildOverviewRunnerContext,
+) => Promise<string>
+
+export interface GuildOverviewServiceOptions {
+  accountStore: GuildOverviewAccountStore
+  secretsRoot: string
+  outputsRoot: string
+  scriptsRoot: string
+  runtimeRoot: string
+  pythonCommand: string
+  collectionLockFile?: string
+  runner?: GuildOverviewRunner
+  clock?: () => number
+  /** Test seam; production defaults to the required 150 second child-process limit. */
+  timeoutMs?: number
+  /** Optional guard for existing collectors that share the game account session. */
+  isExternalBusy?: () => boolean
+}
+
+interface StoredGuild {
+  regionId: number
+  unionId: string
+  guildName: string
+  enabled: boolean
+  updatedAt: string
+  account: GuildOverviewAccountReference | null
+  accountDetached: boolean
+}
+
+interface PrivateStore {
+  version: 2
+  guilds: StoredGuild[]
+}
+
+interface JobRecord {
+  guildKey: string
+  job: GuildOverviewJob
+}
+
+interface ActiveRun {
+  id: string
+  guildKey: string
+  regionId: number
+  unionId: string
+  activity: GuildOverviewActivityId
+  accountGeneration: string
+  epoch: number
+  controller: AbortController
+  done: Promise<void>
+  resolveDone: () => void
+}
+
+interface LaunchPlan {
+  guildKey: string
+  regionId: number
+  unionId: string
+  unionServerId: number
+  activity: GuildOverviewActivityId
+  account: ResolvedAccount
+  epoch: number
+  job: GuildOverviewJob
+  active: ActiveRun
+}
+
+interface ResolvedAccount extends GuildOverviewAccountInput {
+  accountId: string
+  generation: string
+}
+
+const MAX_STORE_BYTES = 2 * 1024 * 1024
+const MAX_STDOUT_BYTES = 3 * 1024 * 1024
+const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
+const MAX_SNAPSHOT_TABLES = 32
+const MAX_SNAPSHOT_COLUMNS = 80
+const MAX_ROWS_PER_TABLE = 2_000
+const MAX_TOTAL_ROWS = 10_000
+const MAX_CELL_CHARS = 8_192
+const QUERY_TIMEOUT_MS = 150_000
+const GUILD_QUERY_INTERVAL_MS = 30_000
+const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
+const UNSAFE_INTEGER_SENTINEL = '\u0000guild_overview_unsafe_integer:'
+const DEFAULT_ACTIVITIES: Array<{ id: GuildOverviewActivityId; name: string; description: string }> = [
+  { id: 'wanmeng', name: '万盟争锋', description: '本盟与对手积分排名、战况汇总、盟级累计任务' },
+  { id: 'weiyang', name: '未央仙境', description: '玉树神坛发放记录、领取记录与发放领取对照' },
+]
+
+const SAFE_MESSAGES = {
+  serviceClosed: '妖盟查询服务暂不可用',
+  storageFailure: '妖盟查询服务暂不可用',
+  invalidTarget: '妖盟标识无效',
+  invalidGuildName: '妖盟名称无效',
+  invalidAccount: '账号配置无效',
+  invalidActivity: '活动类型无效',
+  invalidUnionServerId: '妖盟服务器标识无效',
+  guildDisabled: '请先启用该妖盟概览',
+  accountRequired: '请先配置该妖盟查询账号',
+  queryBusy: '查询服务正在处理其他妖盟任务',
+  guildBusy: '该妖盟正在查询，暂不能修改账号',
+  rateLimited: '查询过于频繁，请稍后再试',
+} as const
+
+export class GuildOverviewError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'GuildOverviewError'
+    this.status = status
+    this.code = code
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function containsControlCharacter(value: string) {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+function replaceControlCharacters(value: string) {
+  let result = ''
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index]
+    const code = value.charCodeAt(index)
+    result += code < 0x20 || code === 0x7f ? ' ' : character
+  }
+  return result
+}
+
+function asNonEmptyString(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string') return null
+  const result = value.trim()
+  if (!result || result.length > maxLength || containsControlCharacter(result)) return null
+  return result
+}
+
+function normalizeServerId(value: unknown): string | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? String(value) : null
+  }
+  if (typeof value !== 'string' || !/^\d{1,16}$/.test(value)) return null
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? String(parsed) : null
+}
+
+function normalizeTarget(regionId: unknown, unionId: unknown) {
+  const region = typeof regionId === 'number' ? regionId : Number.NaN
+  const union = asNonEmptyString(unionId, 128)
+  if (!Number.isSafeInteger(region) || region <= 0 || !union) {
+    throw new GuildOverviewError(400, 'invalid_guild_target', SAFE_MESSAGES.invalidTarget)
+  }
+  return { regionId: region, unionId: union }
+}
+
+function guildKey(regionId: number, unionId: string) {
+  return `${regionId}:${Buffer.from(unionId, 'utf8').toString('base64url')}`
+}
+
+function guildDigest(regionId: number, unionId: string) {
+  return createHash('sha256').update(`${regionId}\0${unionId}`).digest('hex')
+}
+
+function isActivity(value: unknown): value is GuildOverviewActivityId {
+  return value === 'wanmeng' || value === 'weiyang'
+}
+
+function fixedJobMessage(status: GuildOverviewJobStatus): string {
+  if (status === 'running') return '正在查询该妖盟活动数据'
+  if (status === 'success') return '查询完成'
+  if (status === 'unavailable') return '当前暂不可查询该活动数据'
+  return '查询失败，请稍后重试'
+}
+
+function safeIsoTime(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 64 || !Number.isFinite(Date.parse(value))) return null
+  return value
+}
+
+function safeNow(clock: () => number): { millis: number; iso: string } {
+  const millis = clock()
+  if (!Number.isFinite(millis)) throw new GuildOverviewError(500, 'clock_failure', SAFE_MESSAGES.storageFailure)
+  return { millis, iso: new Date(millis).toISOString() }
+}
+
+function safeReplaceAll(text: string, secret: string | undefined) {
+  if (!secret) return text
+  return text.split(secret).join('[已隐藏]')
+}
+
+function sanitizePublicText(
+  value: string,
+  account?: Pick<ResolvedAccount, 'username' | 'password'> | null,
+  roots?: Pick<GuildOverviewServiceOptions, 'secretsRoot' | 'outputsRoot' | 'scriptsRoot' | 'runtimeRoot' | 'collectionLockFile'>,
+) {
+  let result = replaceControlCharacters(value).slice(0, MAX_CELL_CHARS)
+  if (account) {
+    result = safeReplaceAll(result, account.username)
+    result = safeReplaceAll(result, account.password)
+  }
+  if (roots) {
+    for (const root of [roots.secretsRoot, roots.outputsRoot, roots.scriptsRoot, roots.runtimeRoot, roots.collectionLockFile]) {
+      result = safeReplaceAll(result, root)
+    }
+  }
+  result = result
+    .replace(/\b(?:username|password|passwd|token|authorization|cookie)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+/gi, '[已隐藏]')
+    .replace(/(?:[A-Za-z]:\\|\\\\)[^\s"'<>|]+/g, '[路径已隐藏]')
+    .replace(/\/(?:home|tmp|var|opt|srv|workspace|app)\/[^\s"'<>|]+/g, '[路径已隐藏]')
+    .replace(/Traceback \(most recent call last\):[\s\S]*/i, '[查询异常已隐藏]')
+  return result.trim().slice(0, MAX_CELL_CHARS)
+}
+
+function storedAccountReferenceFrom(value: unknown): GuildOverviewAccountReference | null {
+  if (value === null) return null
+  if (!isRecord(value)) return null
+  const accountId = asNonEmptyString(value.accountId, 256)
+  const serverId = normalizeServerId(value.serverId)
+  const selectionGeneration = asNonEmptyString(value.selectionGeneration, 36)
+  const label = value.label === undefined ? undefined : asNonEmptyString(value.label, 80)
+  if (!accountId || !serverId || !selectionGeneration || !/^[0-9a-f-]{36}$/i.test(selectionGeneration)) return null
+  if (value.label !== undefined && !label) return null
+  return { accountId, serverId, ...(label ? { label } : {}), selectionGeneration }
+}
+
+function parsePrivateStore(value: unknown): PrivateStore | null {
+  if (!isRecord(value) || (value.version !== 1 && value.version !== 2) || !Array.isArray(value.guilds)) return null
+  const legacy = value.version === 1
+  const guilds: StoredGuild[] = []
+  const seen = new Set<string>()
+  for (const item of value.guilds) {
+    if (!isRecord(item)) return null
+    const target = normalizeStoreTarget(item.regionId, item.unionId)
+    const guildName = asNonEmptyString(item.guildName, 160)
+    const updatedAt = safeIsoTime(item.updatedAt)
+    const account = legacy ? null : storedAccountReferenceFrom(item.account)
+    if (!target || !guildName || typeof item.enabled !== 'boolean' || !updatedAt
+      || (!legacy && typeof item.accountDetached !== 'boolean')
+      || (!legacy && item.account !== null && !account)
+      || (!legacy && item.accountDetached === true && account !== null)) return null
+    const accountDetached = legacy || item.accountDetached === true
+    const key = guildKey(target.regionId, target.unionId)
+    if (seen.has(key)) return null
+    seen.add(key)
+    guilds.push({ ...target, guildName, enabled: item.enabled, updatedAt, account, accountDetached })
+  }
+  return { version: 2, guilds }
+}
+
+function normalizeStoreTarget(regionId: unknown, unionId: unknown): { regionId: number; unionId: string } | null {
+  const region = typeof regionId === 'number' ? regionId : Number.NaN
+  const union = asNonEmptyString(unionId, 128)
+  return Number.isSafeInteger(region) && region > 0 && union ? { regionId: region, unionId: union } : null
+}
+
+function quoteUnsafeIntegerTokens(text: string): string {
+  let output = ''
+  let index = 0
+  let inString = false
+  while (index < text.length) {
+    const char = text[index]
+    if (inString) {
+      output += char
+      index += 1
+      if (char === '\\' && index < text.length) {
+        output += text[index]
+        index += 1
+      } else if (char === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      output += char
+      index += 1
+      continue
+    }
+    if (char === '-' || (char >= '0' && char <= '9')) {
+      const start = index
+      if (text[index] === '-') index += 1
+      while (index < text.length && text[index] >= '0' && text[index] <= '9') index += 1
+      const integerToken = text.slice(start, index)
+      if (/^-?(?:0|[1-9]\d*)$/.test(integerToken)) {
+        try {
+          const integer = BigInt(integerToken)
+          if (integer > MAX_SAFE_INTEGER_BIGINT || integer < -MAX_SAFE_INTEGER_BIGINT) {
+            output += JSON.stringify(`${UNSAFE_INTEGER_SENTINEL}${integerToken}`)
+            continue
+          }
+        } catch {
+          // Let JSON.parse report malformed numeric tokens without exposing input.
+        }
+      }
+      output += integerToken
+      continue
+    }
+    output += char
+    index += 1
+  }
+  return output
+}
+
+function parseJsonPreservingUnsafeIntegers(text: string): unknown {
+  return JSON.parse(quoteUnsafeIntegerTokens(text)) as unknown
+}
+
+function normalizeRegionId(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^\d{1,16}$/.test(value)) {
+    const parsed = Number(value)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+function normalizeId(value: unknown, maxLength = 160): string | null {
+  if (typeof value === 'string') return value.startsWith(UNSAFE_INTEGER_SENTINEL) ? null : asNonEmptyString(value, maxLength)
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  return null
+}
+
+function normalizeCell(value: unknown, account: ResolvedAccount, roots: GuildOverviewServiceOptions): GuildOverviewCell | null | undefined {
+  if (value === null) return null
+  if (typeof value === 'string') {
+    if (value.length > MAX_CELL_CHARS || value.startsWith(UNSAFE_INTEGER_SENTINEL)) return undefined
+    return sanitizePublicText(value, account, roots)
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) return undefined
+    return value
+  }
+  return undefined
+}
+
+function normalizeSnapshot(
+  value: unknown,
+  expected: { regionId: number; unionId: string; activity: GuildOverviewActivityId },
+  account: ResolvedAccount,
+  roots: GuildOverviewServiceOptions,
+): GuildOverviewSnapshot | null {
+  if (!isRecord(value)) return null
+  if (value.activity !== expected.activity || normalizeRegionId(value.regionId) !== expected.regionId || value.unionId !== expected.unionId) return null
+  const queriedAt = safeIsoTime(value.queriedAt)
+  const roundLabel = typeof value.roundLabel === 'string' && value.roundLabel.length <= 300
+    && !value.roundLabel.startsWith(UNSAFE_INTEGER_SENTINEL)
+    ? sanitizePublicText(value.roundLabel, account, roots) : null
+  const roundId = value.roundId === null ? null : normalizeId(value.roundId, 160)
+  if (!queriedAt || roundLabel === null || (value.roundId !== null && !roundId)) return null
+  if (!Array.isArray(value.tables) || value.tables.length > MAX_SNAPSHOT_TABLES || !Array.isArray(value.warnings) || value.warnings.length > 64) return null
+
+  let totalRows = 0
+  const tables: GuildOverviewTable[] = []
+  for (const rawTable of value.tables) {
+    if (!isRecord(rawTable)) return null
+    const id = normalizeId(rawTable.id, 160)
+    const title = typeof rawTable.title === 'string' && rawTable.title.length <= 300
+      && !rawTable.title.startsWith(UNSAFE_INTEGER_SENTINEL)
+      ? sanitizePublicText(rawTable.title, account, roots) : null
+    if (!id || title === null || !Array.isArray(rawTable.columns) || rawTable.columns.length > MAX_SNAPSHOT_COLUMNS
+      || !Array.isArray(rawTable.rows) || rawTable.rows.length > MAX_ROWS_PER_TABLE) return null
+    const columns: string[] = []
+    for (const column of rawTable.columns) {
+      if (typeof column !== 'string' || column.length > 300 || column.startsWith(UNSAFE_INTEGER_SENTINEL)) return null
+      columns.push(sanitizePublicText(column, account, roots))
+    }
+    totalRows += rawTable.rows.length
+    if (totalRows > MAX_TOTAL_ROWS) return null
+    const rows: GuildOverviewCell[][] = []
+    for (const rawRow of rawTable.rows) {
+      if (!Array.isArray(rawRow) || rawRow.length !== columns.length) return null
+      const row: GuildOverviewCell[] = []
+      for (const cell of rawRow) {
+        const normalizedCell = normalizeCell(cell, account, roots)
+        if (normalizedCell === undefined) return null
+        row.push(normalizedCell)
+      }
+      rows.push(row)
+    }
+    tables.push({ id, title, columns, rows })
+  }
+
+  const warnings: string[] = []
+  for (const warning of value.warnings) {
+    if (typeof warning !== 'string' || warning.length > 2_000 || warning.startsWith(UNSAFE_INTEGER_SENTINEL)) return null
+    const safeWarning = sanitizePublicText(warning, account, roots)
+    if (safeWarning) warnings.push(safeWarning)
+  }
+  const snapshot: GuildOverviewSnapshot = {
+    activity: expected.activity,
+    regionId: expected.regionId,
+    unionId: expected.unionId,
+    queriedAt,
+    roundId,
+    roundLabel,
+    tables,
+    warnings: warnings.slice(0, 32),
+  }
+  if (Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > MAX_SNAPSHOT_BYTES) return null
+  return snapshot
+}
+
+function isSafeJobStatus(value: unknown): value is Exclude<GuildOverviewJobStatus, 'running'> {
+  return value === 'success' || value === 'unavailable' || value === 'error'
+}
+
+function publicJob(job: GuildOverviewJob | null | undefined): GuildOverviewJob | null {
+  return job ? { ...job } : null
+}
+
+function accountPublic(account: ResolvedAccount | null, enabled: boolean, roots: GuildOverviewServiceOptions) {
+  if (!enabled || !account) return { configured: false }
+  const label = account.label ? sanitizePublicText(account.label, account, roots) : undefined
+  return {
+    configured: true,
+    ...(label ? { label } : {}),
+    serverId: Number(account.serverId),
+  }
+}
+
+async function runPythonJson(
+  request: GuildOverviewRunnerRequest,
+  context: GuildOverviewRunnerContext,
+): Promise<string> {
+  if (context.signal.aborted) throw new Error('aborted')
+  const script = path.join(context.scriptsRoot, 'collect_guild_overview.py')
+  const environment: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    Path: process.env.Path,
+    SystemRoot: process.env.SystemRoot,
+    WINDIR: process.env.WINDIR,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    PYTHONIOENCODING: 'utf-8',
+    XDDQ_RUNTIME_ROOT: context.runtimeRoot,
+    XDDQ_OUTPUTS_ROOT: context.outputsRoot,
+    XDDQ_SECRETS_ROOT: context.secretsRoot,
+    XDDQ_SCRIPTS_ROOT: context.scriptsRoot,
+    XDDQ_COLLECTION_LOCK_FILE: context.collectionLockFile,
+  }
+  const child = spawn(context.pythonCommand, [script], {
+    cwd: context.scriptsRoot,
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    env: environment,
+  })
+  const input = JSON.stringify(request)
+  return await new Promise<string>((resolve, reject) => {
+    let failure: string | null = null
+    let stdoutBytes = 0
+    const chunks: Buffer[] = []
+    let forceKill: ReturnType<typeof setTimeout> | undefined
+    const kill = (reason: string) => {
+      failure ??= reason
+      if (!child.killed) child.kill()
+      forceKill ??= setTimeout(() => child.kill('SIGKILL'), 1_000)
+      forceKill.unref()
+    }
+    const onAbort = () => kill('aborted')
+    context.signal.addEventListener('abort', onAbort, { once: true })
+    if (context.signal.aborted) onAbort()
+    const timeout = setTimeout(() => kill('timeout'), context.timeoutMs)
+    timeout.unref()
+    child.stdout.on('data', (chunk: Buffer | string) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      stdoutBytes += bytes.byteLength
+      if (stdoutBytes > MAX_STDOUT_BYTES) {
+        kill('output_limit')
+        return
+      }
+      chunks.push(bytes)
+    })
+    child.stdin.on('error', () => { /* close/error handling below maps this to a fixed failure */ })
+    child.once('error', () => {
+      failure ??= 'process_failed'
+    })
+    child.once('close', (code) => {
+      clearTimeout(timeout)
+      if (forceKill) clearTimeout(forceKill)
+      context.signal.removeEventListener('abort', onAbort)
+      if (failure) {
+        reject(new Error(failure))
+        return
+      }
+      if (code !== 0) {
+        reject(new Error('process_failed'))
+        return
+      }
+      resolve(Buffer.concat(chunks, stdoutBytes).toString('utf8'))
+    })
+    child.stdin.end(input)
+  })
+}
+
+export function createGuildOverviewService(options: GuildOverviewServiceOptions) {
+  const secretsRoot = path.resolve(options.secretsRoot)
+  const outputsRoot = path.resolve(options.outputsRoot)
+  const scriptsRoot = path.resolve(options.scriptsRoot)
+  const runtimeRoot = path.resolve(options.runtimeRoot)
+  const collectionLockFile = path.resolve(options.collectionLockFile ?? path.join(runtimeRoot, 'locks', 'daily-collection.lock'))
+  const rootOptions = { ...options, secretsRoot, outputsRoot, scriptsRoot, runtimeRoot, collectionLockFile }
+  const secretsFile = path.join(secretsRoot, 'guild_overviews.local.json')
+  const snapshotsRoot = path.join(outputsRoot, 'guild_overviews')
+  const clock = options.clock ?? Date.now
+  const runner = options.runner ?? runPythonJson
+  const jobs = new Map<string, JobRecord>()
+  const lastStartByGuild = new Map<string, number>()
+  const epochs = new Map<string, number>()
+  let active: ActiveRun | null = null
+  let closed = false
+  let closingPromise: Promise<void> | null = null
+  let lockTail: Promise<void> = Promise.resolve()
+
+  const ensureOpen = () => {
+    if (closed || closingPromise) throw new GuildOverviewError(503, 'service_closed', SAFE_MESSAGES.serviceClosed)
+  }
+
+  const nextEpoch = (key: string) => {
+    const next = (epochs.get(key) ?? 0) + 1
+    epochs.set(key, next)
+    return next
+  }
+
+  const currentEpoch = (key: string) => epochs.get(key) ?? 0
+
+  async function withLock<T>(operation: () => Promise<T> | T): Promise<T> {
+    let release!: () => void
+    const previous = lockTail
+    lockTail = new Promise<void>((resolve) => { release = resolve })
+    await previous
+    try {
+      return await operation()
+    } finally {
+      release()
+    }
+  }
+
+  async function readStore(): Promise<PrivateStore> {
+    let content: string
+    try {
+      const stat = await fs.stat(secretsFile)
+      if (stat.size > MAX_STORE_BYTES) throw new Error('oversized')
+      content = await fs.readFile(secretsFile, 'utf8')
+    } catch (error) {
+      if (isRecord(error) && error.code === 'ENOENT') return { version: 2, guilds: [] }
+      throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+    }
+    try {
+      const parsed = parsePrivateStore(JSON.parse(content) as unknown)
+      if (!parsed) throw new Error('invalid')
+      return parsed
+    } catch {
+      throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+    }
+  }
+
+  async function writeStore(store: PrivateStore): Promise<void> {
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined
+    const temporary = `${secretsFile}.${process.pid}.${randomUUID()}.tmp`
+    try {
+      await fs.mkdir(secretsRoot, { recursive: true, mode: 0o700 })
+      await fs.chmod(secretsRoot, 0o700).catch(() => undefined)
+      const text = JSON.stringify({ version: 2, guilds: store.guilds })
+      if (Buffer.byteLength(text, 'utf8') > MAX_STORE_BYTES) throw new Error('oversized')
+      handle = await fs.open(temporary, 'wx', 0o600)
+      await handle.writeFile(text, 'utf8')
+      await handle.sync()
+      await handle.chmod(0o600)
+      await handle.close()
+      handle = undefined
+      await fs.rename(temporary, secretsFile)
+      await fs.chmod(secretsFile, 0o600)
+    } catch {
+      if (handle) await handle.close().catch(() => undefined)
+      await fs.rm(temporary, { force: true }).catch(() => undefined)
+      throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+    }
+  }
+
+  const findGuild = (store: PrivateStore, target: { regionId: number; unionId: string }) =>
+    store.guilds.find((item) => item.regionId === target.regionId && item.unionId === target.unionId)
+
+  function snapshotFile(target: { regionId: number; unionId: string }, account: ResolvedAccount, activity: GuildOverviewActivityId) {
+    return path.join(snapshotsRoot, String(target.regionId), guildDigest(target.regionId, target.unionId), account.generation, `${activity}.json`)
+  }
+
+  async function readSnapshot(
+    target: { regionId: number; unionId: string },
+    account: ResolvedAccount | null,
+    activity: GuildOverviewActivityId,
+  ): Promise<GuildOverviewSnapshot | null> {
+    if (!account) return null
+    const file = snapshotFile(target, account, activity)
+    try {
+      const stat = await fs.stat(file)
+      if (stat.size > MAX_SNAPSHOT_BYTES) return null
+      const text = await fs.readFile(file, 'utf8')
+      const raw = parseJsonPreservingUnsafeIntegers(text)
+      return normalizeSnapshot(raw, { ...target, activity }, account, rootOptions)
+    } catch {
+      return null
+    }
+  }
+
+  async function writeSnapshot(file: string, snapshot: GuildOverviewSnapshot): Promise<void> {
+    const directory = path.dirname(file)
+    const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined
+    try {
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+      await fs.chmod(directory, 0o700).catch(() => undefined)
+      const text = JSON.stringify(snapshot)
+      if (Buffer.byteLength(text, 'utf8') > MAX_SNAPSHOT_BYTES) throw new Error('oversized')
+      handle = await fs.open(temporary, 'wx', 0o600)
+      await handle.writeFile(text, 'utf8')
+      await handle.sync()
+      await handle.chmod(0o600)
+      await handle.close()
+      handle = undefined
+      await fs.rename(temporary, file)
+      await fs.chmod(file, 0o600)
+    } catch {
+      if (handle) await handle.close().catch(() => undefined)
+      await fs.rm(temporary, { force: true }).catch(() => undefined)
+      throw new Error('snapshot_store_failed')
+    }
+  }
+
+  async function removeSnapshotGeneration(target: { regionId: number; unionId: string }, generation: string | null) {
+    if (!generation) return
+    const directory = path.join(snapshotsRoot, String(target.regionId), guildDigest(target.regionId, target.unionId), generation)
+    await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined)
+  }
+
+  function makeJob(activity: GuildOverviewActivityId, status: GuildOverviewJobStatus, id?: string, createdAt?: string): GuildOverviewJob {
+    const now = safeNow(clock).iso
+    return {
+      id: id ?? randomUUID(),
+      activity,
+      status,
+      message: fixedJobMessage(status),
+      createdAt: createdAt ?? now,
+      updatedAt: now,
+    }
+  }
+
+  function sanitizeAccountInput(value: unknown): GuildOverviewAccountInput {
+    if (!isRecord(value)) throw new GuildOverviewError(400, 'invalid_account', SAFE_MESSAGES.invalidAccount)
+    const username = asNonEmptyString(value.username, 256)
+    const password = typeof value.password === 'string' && value.password.length > 0 && value.password.length <= 1_024
+      && !containsControlCharacter(value.password) ? value.password : null
+    const serverId = normalizeServerId(value.serverId)
+    const rawLabel = value.label === undefined ? undefined : asNonEmptyString(value.label, 80)
+    if (!username || !password || !serverId || (value.label !== undefined && !rawLabel)) {
+      throw new GuildOverviewError(400, 'invalid_account', SAFE_MESSAGES.invalidAccount)
+    }
+    const accountBase = { username, password, serverId }
+    const label = rawLabel ? sanitizePublicText(rawLabel, accountBase, rootOptions) : undefined
+    return { username, password, serverId, ...(label ? { label } : {}) }
+  }
+
+  async function resolveAccount(guild: StoredGuild): Promise<ResolvedAccount | null> {
+    if (guild.accountDetached) return null
+    let shared: GuildOverviewSharedAccount | null
+    try {
+      shared = await options.accountStore.resolve(
+        { regionId: guild.regionId, unionId: guild.unionId },
+        guild.account,
+      )
+    } catch {
+      throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+    }
+    if (!shared || !isRecord(shared)) return null
+    const accountId = asNonEmptyString(shared.accountId, 256)
+    const generation = asNonEmptyString(shared.generation, 64)
+    if (!accountId || !generation || !/^[0-9a-f]{64}$/i.test(generation)) return null
+    let account: GuildOverviewAccountInput
+    try {
+      account = sanitizeAccountInput(shared)
+    } catch {
+      return null
+    }
+    if (guild.account && (accountId !== guild.account.accountId || account.serverId !== guild.account.serverId)) return null
+    const label = account.label ?? guild.account?.label
+    return { ...account, ...(label ? { label } : {}), accountId, generation }
+  }
+
+  function noExternalBusy() {
+    try {
+      return !(options.isExternalBusy?.() ?? false)
+    } catch {
+      return false
+    }
+  }
+
+  async function finishRun(
+    plan: LaunchPlan,
+    output: string | null,
+    processFailed: boolean,
+  ) {
+    await withLock(async () => {
+      const stillActive = active === plan.active
+      try {
+        const store = await readStore()
+        const row = findGuild(store, { regionId: plan.regionId, unionId: plan.unionId })
+        const current = jobs.get(plan.guildKey)
+        const mayFinish = stillActive && !closed && !closingPromise && !plan.active.controller.signal.aborted
+          && currentEpoch(plan.guildKey) === plan.epoch
+          && current?.job.id === plan.job.id
+        if (!mayFinish) return
+
+        const resolvedAccount = row?.enabled ? await resolveAccount(row) : null
+        if (!row?.enabled || !resolvedAccount || resolvedAccount.generation !== plan.account.generation) {
+          jobs.set(plan.guildKey, {
+            guildKey: plan.guildKey,
+            job: makeJob(plan.activity, 'error', plan.job.id, plan.job.createdAt),
+          })
+          return
+        }
+
+        let status: Exclude<GuildOverviewJobStatus, 'running'> = processFailed ? 'error' : 'error'
+        let normalized: GuildOverviewSnapshot | null = null
+        if (!processFailed && output !== null && Buffer.byteLength(output, 'utf8') <= MAX_STDOUT_BYTES) {
+          try {
+            const raw = parseJsonPreservingUnsafeIntegers(output)
+            if (isRecord(raw) && isSafeJobStatus(raw.status)) {
+              if (raw.status === 'unavailable') status = 'unavailable'
+              else if (raw.status === 'error') status = 'error'
+              else {
+                normalized = normalizeSnapshot(raw.snapshot, {
+                  regionId: plan.regionId,
+                  unionId: plan.unionId,
+                  activity: plan.activity,
+                }, plan.account, rootOptions)
+                status = normalized ? 'success' : 'error'
+              }
+            }
+          } catch {
+            status = 'error'
+          }
+        }
+
+        if (status === 'success' && normalized) {
+          try {
+            await writeSnapshot(snapshotFile({ regionId: plan.regionId, unionId: plan.unionId }, plan.account, plan.activity), normalized)
+          } catch {
+            status = 'error'
+          }
+        }
+        jobs.set(plan.guildKey, {
+          guildKey: plan.guildKey,
+          job: makeJob(plan.activity, status, plan.job.id, plan.job.createdAt),
+        })
+      } catch {
+        const current = jobs.get(plan.guildKey)
+        if (current?.job.id === plan.job.id) {
+          jobs.set(plan.guildKey, {
+            guildKey: plan.guildKey,
+            job: makeJob(plan.activity, 'error', plan.job.id, plan.job.createdAt),
+          })
+        }
+      } finally {
+        if (active === plan.active) {
+          active = null
+          plan.active.resolveDone()
+        }
+      }
+    })
+  }
+
+  function launch(plan: LaunchPlan) {
+    // This synchronous second check runs after every awaited store/lock operation and immediately before the runner.
+    if (active !== plan.active || closed || closingPromise || !noExternalBusy()) {
+      if (active === plan.active) {
+        active = null
+        plan.active.resolveDone()
+      }
+      jobs.delete(plan.guildKey)
+      throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
+    }
+    lastStartByGuild.set(plan.guildKey, safeNow(clock).millis)
+    const request: GuildOverviewRunnerRequest = {
+      activity: plan.activity,
+      regionId: plan.regionId,
+      unionId: plan.unionId,
+      unionServerId: plan.unionServerId,
+      account: {
+        username: plan.account.username,
+        password: plan.account.password,
+        serverId: Number(plan.account.serverId),
+      },
+    }
+    const context: GuildOverviewRunnerContext = {
+      signal: plan.active.controller.signal,
+      pythonCommand: options.pythonCommand,
+      scriptsRoot,
+      runtimeRoot,
+      outputsRoot,
+      secretsRoot,
+      collectionLockFile,
+      timeoutMs: Math.min(QUERY_TIMEOUT_MS, Math.max(1, options.timeoutMs ?? QUERY_TIMEOUT_MS)),
+    }
+    let run: Promise<string>
+    try {
+      run = runner(request, context)
+    } catch {
+      run = Promise.reject(new Error('runner_failed'))
+    }
+    void run.then(
+      (stdout) => finishRun(plan, typeof stdout === 'string' ? stdout : null, false),
+      () => finishRun(plan, null, true),
+    ).catch(() => {
+      // finishRun contains public-safe failure handling; this final catch prevents an unhandled rejection.
+      if (active === plan.active) {
+        active = null
+        plan.active.resolveDone()
+      }
+    })
+  }
+
+  async function getState(regionId: number, unionId: string): Promise<GuildOverviewState> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    return await withLock(async () => {
+      ensureOpen()
+      const store = await readStore()
+      const guild = findGuild(store, target)
+      const enabled = guild?.enabled === true
+      const account = enabled && guild ? await resolveAccount(guild) : null
+      if (!enabled) {
+        return {
+          enabled: false,
+          account: { configured: false },
+          activities: DEFAULT_ACTIVITIES.map((item) => ({ ...item })),
+          snapshots: { wanmeng: null, weiyang: null },
+          job: null,
+        }
+      }
+      const [wanmeng, weiyang] = await Promise.all([
+        readSnapshot(target, account, 'wanmeng'),
+        readSnapshot(target, account, 'weiyang'),
+      ])
+      return {
+        enabled: true,
+        account: accountPublic(account, true, rootOptions),
+        activities: DEFAULT_ACTIVITIES.map((item) => ({ ...item })),
+        snapshots: { wanmeng, weiyang },
+        job: publicJob(jobs.get(guildKey(target.regionId, target.unionId))?.job),
+      }
+    })
+  }
+
+  async function isEnabled(regionId: number, unionId: string): Promise<boolean> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    const store = await readStore()
+    return findGuild(store, target)?.enabled === true
+  }
+
+  async function listGuilds(): Promise<GuildOverviewListItem[]> {
+    ensureOpen()
+    const store = await readStore()
+    const guilds = store.guilds
+      .slice()
+      .sort((left, right) => left.regionId - right.regionId || left.unionId.localeCompare(right.unionId))
+    return await Promise.all(guilds.map(async (guild) => {
+      let account: ResolvedAccount | null = null
+      try {
+        account = await resolveAccount(guild)
+      } catch {
+        // Keep the revocation target visible even if the shared account pool is unavailable.
+      }
+      return {
+        regionId: guild.regionId,
+        unionId: guild.unionId,
+        guildName: sanitizePublicText(guild.guildName, account, rootOptions),
+        enabled: guild.enabled,
+        accountConfigured: Boolean(account),
+        updatedAt: guild.updatedAt,
+      }
+    }))
+  }
+
+  async function setEnabled(regionId: number, unionId: string, enabled: boolean, guildName: string): Promise<GuildOverviewState> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    if (typeof enabled !== 'boolean') throw new GuildOverviewError(400, 'invalid_enabled', SAFE_MESSAGES.invalidTarget)
+    const safeName = asNonEmptyString(guildName, 160)
+    if (!safeName) throw new GuildOverviewError(400, 'invalid_guild_name', SAFE_MESSAGES.invalidGuildName)
+    await withLock(async () => {
+      ensureOpen()
+      const store = await readStore()
+      let guild = findGuild(store, target)
+      const now = safeNow(clock).iso
+      if (!guild) {
+        guild = { ...target, guildName: safeName, enabled, updatedAt: now, account: null, accountDetached: false }
+        store.guilds.push(guild)
+      } else {
+        guild.guildName = safeName
+        guild.enabled = enabled
+        guild.updatedAt = now
+      }
+      if (!enabled) {
+        nextEpoch(guildKey(target.regionId, target.unionId))
+        jobs.delete(guildKey(target.regionId, target.unionId))
+        if (active?.guildKey === guildKey(target.regionId, target.unionId)) active.controller.abort()
+      }
+      await writeStore(store)
+    })
+    return await getState(target.regionId, target.unionId)
+  }
+
+  async function configureAccount(regionId: number, unionId: string, input: unknown): Promise<GuildOverviewState> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    const parsedAccount = sanitizeAccountInput(input)
+    const key = guildKey(target.regionId, target.unionId)
+    await withLock(async () => {
+      ensureOpen()
+      if (active?.guildKey === key) throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
+      const store = await readStore()
+      const previous = findGuild(store, target)
+      if (!previous?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
+      const oldAccount = await resolveAccount(previous)
+      let savedAccount: { accountId: string }
+      try {
+        savedAccount = await options.accountStore.save(target, parsedAccount)
+      } catch (error) {
+        if (error instanceof GuildOverviewError) throw error
+        throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+      }
+      const accountId = isRecord(savedAccount) ? asNonEmptyString(savedAccount.accountId, 256) : null
+      if (!accountId) throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+      const now = safeNow(clock).iso
+      previous.account = {
+        accountId,
+        serverId: parsedAccount.serverId,
+        ...(parsedAccount.label ? { label: parsedAccount.label } : {}),
+        selectionGeneration: randomUUID(),
+      }
+      previous.accountDetached = false
+      previous.updatedAt = now
+      await writeStore(store)
+      jobs.delete(key)
+      nextEpoch(key)
+      await removeSnapshotGeneration(target, oldAccount?.generation ?? null)
+    })
+    return await getState(target.regionId, target.unionId)
+  }
+
+  async function deleteAccount(regionId: number, unionId: string): Promise<GuildOverviewState> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    const key = guildKey(target.regionId, target.unionId)
+    await withLock(async () => {
+      ensureOpen()
+      if (active?.guildKey === key) throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
+      const store = await readStore()
+      const guild = findGuild(store, target)
+      if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
+      let oldAccount: ResolvedAccount | null = null
+      try {
+        oldAccount = await resolveAccount(guild)
+      } catch {
+        // Detaching the local reference is still safe; the shared pool is never modified here.
+      }
+      guild.account = null
+      guild.accountDetached = true
+      guild.updatedAt = safeNow(clock).iso
+      await writeStore(store)
+      jobs.delete(key)
+      nextEpoch(key)
+      await removeSnapshotGeneration(target, oldAccount?.generation ?? null)
+    })
+    return await getState(target.regionId, target.unionId)
+  }
+
+  async function startQuery(regionId: number, unionId: string, activity: GuildOverviewActivityId, unionServerId: number): Promise<GuildOverviewJob> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    if (!isActivity(activity)) throw new GuildOverviewError(400, 'invalid_activity', SAFE_MESSAGES.invalidActivity)
+    if (!Number.isSafeInteger(unionServerId) || unionServerId <= 0) {
+      throw new GuildOverviewError(400, 'invalid_union_server_id', SAFE_MESSAGES.invalidUnionServerId)
+    }
+    const key = guildKey(target.regionId, target.unionId)
+    const plan = await withLock(async () => {
+      ensureOpen()
+      const store = await readStore()
+      const guild = findGuild(store, target)
+      if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
+      const account = await resolveAccount(guild)
+      if (!account) throw new GuildOverviewError(409, 'account_required', SAFE_MESSAGES.accountRequired)
+      if (active) throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
+      if (!noExternalBusy()) throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
+      const now = safeNow(clock)
+      const previousStart = lastStartByGuild.get(key)
+      if (previousStart !== undefined && now.millis - previousStart < GUILD_QUERY_INTERVAL_MS) {
+        throw new GuildOverviewError(429, 'rate_limited', SAFE_MESSAGES.rateLimited)
+      }
+      const epoch = currentEpoch(key)
+      const job = makeJob(activity, 'running')
+      let resolveDone!: () => void
+      const done = new Promise<void>((resolve) => { resolveDone = resolve })
+      const run: ActiveRun = {
+        id: job.id,
+        guildKey: key,
+        regionId: target.regionId,
+        unionId: target.unionId,
+        activity,
+        accountGeneration: account.generation,
+        epoch,
+        controller: new AbortController(),
+        done,
+        resolveDone,
+      }
+      active = run
+      jobs.set(key, { guildKey: key, job })
+      return {
+        guildKey: key,
+        regionId: target.regionId,
+        unionId: target.unionId,
+        unionServerId,
+        activity,
+        account,
+        epoch,
+        job,
+        active: run,
+      } satisfies LaunchPlan
+    })
+    launch(plan)
+    return publicJob(plan.job)!
+  }
+
+  async function getJob(regionId: number, unionId: string, id: string): Promise<{ job: GuildOverviewJob; snapshot?: GuildOverviewSnapshot } | null> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    const jobId = asNonEmptyString(id, 64)
+    if (!jobId) return null
+    return await withLock(async () => {
+      ensureOpen()
+      const store = await readStore()
+      const guild = findGuild(store, target)
+      if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
+      const account = await resolveAccount(guild)
+      const record = jobs.get(guildKey(target.regionId, target.unionId))
+      if (!record || record.job.id !== jobId) return null
+      if (record.job.status !== 'success') return { job: publicJob(record.job)! }
+      const snapshot = await readSnapshot(target, account, record.job.activity)
+      return { job: publicJob(record.job)!, ...(snapshot ? { snapshot } : {}) }
+    })
+  }
+
+  async function close(): Promise<void> {
+    if (closed) return
+    if (closingPromise) return await closingPromise
+    closingPromise = (async () => {
+      const running = active
+      if (running) running.controller.abort()
+      if (running) await running.done
+      closed = true
+    })()
+    await closingPromise
+  }
+
+  return {
+    getState,
+    isEnabled,
+    listGuilds,
+    setEnabled,
+    configureAccount,
+    deleteAccount,
+    startQuery,
+    getJob,
+    isBusy: () => active !== null,
+    close,
+  }
+}

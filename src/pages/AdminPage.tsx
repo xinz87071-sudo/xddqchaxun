@@ -8,6 +8,7 @@ import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
 import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
 import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
+import { AdminGuildOverviewsPanel } from '../components/AdminGuildOverviewsPanel'
 import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
 import { AdminGuixuPanel } from '../components/AdminGuixuPanel'
 import { AdminJiuyouSchedulePanel } from '../components/AdminJiuyouSchedulePanel'
@@ -46,9 +47,17 @@ import type {
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
 
+function initialAdminSection(): AdminSectionId {
+  if (typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).get('section') === 'admin-guild-overviews') {
+    return 'admin-guild-overviews'
+  }
+  return 'admin-overview'
+}
+
 export function AdminPage() {
   const { user, loading } = useAuth()
-  const [activeSection, setActiveSection] = useState<AdminSectionId>('admin-overview')
+  const [activeSection, setActiveSection] = useState<AdminSectionId>(initialAdminSection)
   const activeSectionRef = useRef(activeSection)
   activeSectionRef.current = activeSection
   const readRequestStateRef = useRef(createAdminReadRequestState(activeSection))
@@ -421,6 +430,10 @@ export function AdminPage() {
 
       {activeSection === 'admin-alliances' && (
         <AdminAllianceManagementPanel />
+      )}
+
+      {activeSection === 'admin-guild-overviews' && (
+        <AdminGuildOverviewsPanel />
       )}
 
       {activeSection === 'admin-cross-accounts' && (

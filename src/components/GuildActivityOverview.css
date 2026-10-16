@@ -1,0 +1,391 @@
+.guild-activity-overview-page {
+  display: grid;
+  gap: 1rem;
+  width: min(100%, 1320px);
+  margin: 0 auto;
+  padding: 0.5rem 1.25rem 3rem;
+  color: var(--fg-primary);
+}
+
+.guild-activity-overview-back {
+  margin: 0 0 -0.25rem;
+  font-size: 0.82rem;
+}
+
+.guild-overview-panel {
+  min-width: 0;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-s1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.1);
+}
+
+.guild-overview-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background:
+    radial-gradient(700px 220px at 0 0, color-mix(in srgb, var(--primary) 14%, transparent), transparent 62%),
+    var(--bg-s1);
+}
+
+.guild-overview-hero__actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.55rem;
+}
+
+.guild-overview-hero h1,
+.guild-overview-section-heading h2,
+.guild-overview-table-card h3,
+.guild-overview-activity-heading h3 {
+  margin: 0;
+  font-family: var(--font-heading);
+}
+
+.guild-overview-hero h1 { font-size: clamp(1.55rem, 3vw, 2.1rem); }
+
+.guild-overview-kicker {
+  margin: 0 0 0.35rem;
+  color: var(--fg-tertiary);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.guild-overview-subtitle {
+  margin: 0.4rem 0 0;
+  color: var(--fg-secondary);
+  font-size: 0.88rem;
+}
+
+.guild-overview-state {
+  flex: 0 0 auto;
+  padding: 0.42rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--fg-secondary);
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.guild-overview-state.is-enabled { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); color: var(--primary); }
+.guild-overview-state.is-disabled { color: var(--fg-tertiary); }
+
+.guild-overview-account-compact {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+}
+
+.guild-overview-account-compact__status {
+  color: var(--fg-secondary);
+  font-size: 0.76rem;
+  text-align: right;
+}
+
+.guild-overview-account-configure {
+  min-height: 2.15rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.guild-overview-hero__actions > .guild-overview-success {
+  padding: 0.45rem 0.65rem;
+  font-size: 0.74rem;
+}
+
+.guild-overview-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.guild-overview-account-note,
+.guild-overview-snapshot-note {
+  color: var(--fg-secondary);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.guild-overview-account-note { margin: 0.65rem 0 0.85rem; }
+.guild-overview-account-label { margin: 0 0 0.8rem; color: var(--fg-tertiary); font-size: 0.8rem; }
+.guild-overview-snapshot-note { margin: 0.6rem 0 0.9rem; }
+.guild-overview-snapshot-time { color: var(--fg-tertiary); font-size: 0.78rem; text-align: right; }
+
+.guild-overview-account-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.guild-overview-account-modal-backdrop {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: 1rem;
+  background: rgba(5, 10, 18, 0.68);
+}
+
+.guild-overview-account-dialog {
+  width: min(100%, 660px);
+  max-height: min(92vh, 56rem);
+  overflow-y: auto;
+  padding: clamp(1rem, 2.4vw, 1.5rem);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-s1);
+  color: var(--fg-primary);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.38);
+}
+
+.guild-overview-account-dialog:focus { outline: none; }
+.guild-overview-account-dialog:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 65%, transparent); outline-offset: 3px; }
+
+.guild-overview-account-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.guild-overview-account-dialog__head h2 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.2rem;
+}
+
+.guild-overview-account-dialog__close {
+  flex: 0 0 auto;
+  min-height: 2.2rem;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.78rem;
+}
+
+.guild-overview-account-dialog__note { margin-top: 0.9rem; }
+.guild-overview-account-dialog .guild-overview-account-label { margin-top: 0.7rem; }
+.guild-overview-account-dialog .guild-overview-account-actions { margin-top: 0.15rem; }
+.guild-overview-account-dialog > .guild-overview-error { margin-top: 0.8rem; }
+
+.guild-overview-account-form label,
+.guild-overview-table-card__head label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--fg-tertiary);
+  font-size: 0.8rem;
+}
+
+.guild-overview-account-form input,
+.guild-overview-table-card__head input,
+.guild-overview-admin-form input,
+.guild-overview-admin-form select {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.65rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s2);
+  color: var(--fg-primary);
+  font: inherit;
+}
+
+.guild-overview-account-form input:focus,
+.guild-overview-table-card__head input:focus,
+.guild-overview-admin-form input:focus,
+.guild-overview-admin-form select:focus {
+  outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.guild-overview-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.6rem;
+  grid-column: 1 / -1;
+}
+
+.guild-overview-tabs {
+  display: flex;
+  gap: 0.45rem;
+  max-width: 100%;
+  margin: 0 0 1rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+}
+
+.guild-overview-tabs button {
+  flex: 0 0 auto;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-s2);
+  color: var(--fg-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.84rem;
+}
+
+.guild-overview-tabs button:hover,
+.guild-overview-tabs button:focus-visible { border-color: var(--primary); color: var(--fg-primary); }
+.guild-overview-tabs button.is-active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, var(--bg-s2)); color: var(--primary); }
+
+.guild-overview-activity-content { display: grid; gap: 0.9rem; min-width: 0; }
+
+.guild-overview-activity-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.guild-overview-activity-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.guild-overview-activity-title-row h3 { overflow-wrap: anywhere; }
+.guild-overview-activity-export { min-height: 2.15rem; padding: 0.35rem 0.65rem; font-size: 0.76rem; white-space: nowrap; }
+
+.guild-overview-activity-heading p { margin: 0.35rem 0 0; color: var(--fg-secondary); font-size: 0.82rem; }
+.guild-overview-query-button { flex: 0 0 auto; }
+
+.guild-overview-job-status,
+.guild-overview-error,
+.guild-overview-success,
+.guild-overview-disabled,
+.guild-overview-empty {
+  padding: 0.8rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-s2);
+  color: var(--fg-secondary);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.guild-overview-job-status,
+.guild-overview-error,
+.guild-overview-success { margin: 0; }
+.guild-overview-error { border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); color: var(--danger); }
+.guild-overview-success { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); color: var(--primary); }
+.guild-overview-job-status.is-unavailable { border-color: color-mix(in srgb, var(--danger) 42%, var(--border)); }
+.guild-overview-job-status.is-error { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); color: var(--danger); }
+.guild-overview-disabled h2 { margin: 0 0 0.4rem; }
+.guild-overview-disabled p { margin: 0; }
+
+.guild-overview-warnings { margin: 0; padding: 0.65rem 0.9rem 0.65rem 2rem; border-radius: 8px; background: color-mix(in srgb, var(--primary) 8%, var(--bg-s2)); color: var(--fg-secondary); font-size: 0.8rem; }
+.guild-overview-tables { display: grid; gap: 0.9rem; min-width: 0; }
+
+.guild-overview-table-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-s2);
+}
+
+.guild-overview-table-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.8rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.guild-overview-table-card__head h3 { font-size: 0.98rem; }
+.guild-overview-table-card__tools { display: flex; flex: 0 1 29rem; min-width: 0; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+.guild-overview-table-card__head label { flex: 0 1 18rem; min-width: 0; }
+.guild-overview-table-card__head input { min-height: 2.3rem; font-size: 0.8rem; }
+.guild-overview-table-export { flex: 0 0 auto; min-height: 2.3rem; padding: 0.35rem 0.65rem; font-size: 0.76rem; white-space: nowrap; }
+
+.guild-overview-table-scroll {
+  width: 100%;
+  max-height: min(60vh, 34rem);
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+
+.guild-overview-data-table { width: 100%; min-width: 580px; border-collapse: collapse; font-size: 0.8rem; }
+.guild-overview-data-table th,
+.guild-overview-data-table td { padding: 0.65rem 0.8rem; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.guild-overview-data-table th { position: sticky; top: 0; background: color-mix(in srgb, var(--bg-s1) 92%, var(--primary) 8%); color: var(--fg-secondary); font-weight: 650; }
+.guild-overview-data-table tbody tr:last-child td { border-bottom: 0; }
+.guild-overview-table-empty { color: var(--fg-tertiary); text-align: center !important; }
+.guild-overview-admin {
+  display: grid;
+  gap: 1rem;
+  max-width: 1180px;
+}
+
+.guild-overview-admin > header h2 { margin: 0; }
+.guild-overview-admin > header p { margin: 0.4rem 0 0; color: var(--fg-secondary); font-size: 0.84rem; }
+
+.guild-overview-admin-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.7rem;
+  margin-top: 0.8rem;
+}
+
+.guild-overview-admin-form label { display: grid; gap: 0.35rem; color: var(--fg-tertiary); font-size: 0.8rem; }
+.guild-overview-admin-form button { min-height: 2.65rem; }
+.guild-overview-admin-hint { margin: 0.6rem 0 0; color: var(--fg-tertiary); font-size: 0.78rem; line-height: 1.5; }
+.guild-overview-admin-list { display: grid; gap: 0; margin-top: 0.75rem; }
+
+.guild-overview-admin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.guild-overview-admin-row:last-child { border-bottom: 0; }
+.guild-overview-admin-row strong,
+.guild-overview-admin-row small { display: block; }
+.guild-overview-admin-row small { margin-top: 0.2rem; color: var(--fg-tertiary); font-size: 0.74rem; }
+.guild-overview-admin-status { color: var(--fg-secondary); font-size: 0.78rem; white-space: nowrap; }
+.guild-overview-admin-status.is-enabled { color: var(--primary); }
+.guild-overview-admin-status.is-unconfigured { color: var(--fg-tertiary); }
+.guild-overview-admin-updated { color: var(--fg-tertiary); font-size: 0.72rem; white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .guild-activity-overview-page { padding: 0.25rem 0.85rem 2rem; }
+  .guild-overview-hero,
+  .guild-overview-section-heading,
+  .guild-overview-activity-heading { align-items: flex-start; flex-direction: column; }
+  .guild-overview-hero__actions { align-items: flex-start; }
+  .guild-overview-account-compact { justify-content: flex-start; flex-wrap: wrap; }
+  .guild-overview-account-compact__status { text-align: left; }
+  .guild-overview-account-form,
+  .guild-overview-admin-form { grid-template-columns: minmax(0, 1fr); }
+  .guild-overview-account-actions { grid-column: auto; }
+  .guild-overview-query-button,
+  .guild-overview-account-actions .btn { width: 100%; }
+  .guild-overview-activity-heading > div { width: 100%; min-width: 0; }
+  .guild-overview-activity-title-row { align-items: flex-start; }
+  .guild-overview-activity-export { max-width: 100%; white-space: normal; }
+  .guild-overview-admin-row { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  .guild-overview-admin-updated { grid-column: 1; }
+  .guild-overview-table-card__head { align-items: stretch; flex-direction: column; }
+  .guild-overview-table-card__tools { flex: 0 0 auto; align-items: stretch; flex-direction: column; width: 100%; }
+  .guild-overview-table-card__head label { flex-basis: auto; width: 100%; }
+  .guild-overview-table-export { width: 100%; white-space: normal; }
+}

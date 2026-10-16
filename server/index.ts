@@ -26,20 +26,22 @@ let closing = false
 function shutdown(signal: string) {
   if (closing) return
   closing = true
-  application.close()
+  const stopped = application.close()
   server.close((error) => {
     if (error) {
       console.error(`[wendingtai] ${signal} shutdown failed`, error)
       process.exitCode = 1
     }
-    process.exit()
+    // Wait for collector close events so a restart cannot orphan a login or
+    // release the shared collection lock before its subprocess has stopped.
+    void stopped.then(() => process.exit()).catch(() => process.exit(1))
   })
   setTimeout(() => process.exit(1), 25_000).unref()
 }
 
 server.once('error', (error) => {
   console.error('[wendingtai] failed to listen', error)
-  application.close()
+  void application.close()
   process.exitCode = 1
 })
 server.listen(port, host, () => {

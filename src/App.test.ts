@@ -9,6 +9,7 @@ describe('App routes', () => {
     expect(source).toContain('<Route path="/"><HomePage /></Route>')
     expect(source).toContain('<Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>')
     expect(source).toContain('<Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>')
+    expect(source).toContain('<Route path="/guild/cross/:regionId/:unionId/overview"><RequireMember><GuildActivityOverviewPage /></RequireMember></Route>')
   })
 
   it('redirects semantic and legacy local guild routes to the signed-in account guild', () => {
@@ -24,6 +25,7 @@ describe('App routes', () => {
     expect(source).toContain("import { LoginPage } from './pages/LoginPage'")
     expect(source).toContain('const AdminPage = lazy(() => loadAdminPage()')
     expect(source).toContain('const GuildPage = lazy(() => loadGuildPage()')
+    expect(source).toContain('const GuildActivityOverviewPage = lazy(() => loadGuildActivityOverviewPage()')
     expect(source).toContain('const CrossServersPage = lazy(() => loadCrossServersPage()')
     expect(source).toContain('<Suspense fallback={<div className="empty" aria-busy="true">页面加载中…</div>}>')
     for (const page of [
@@ -31,6 +33,7 @@ describe('App routes', () => {
       'AdminPage',
       'CrossServersPage',
       'GuildPage',
+      'GuildActivityOverviewPage',
       'JiuyouPage',
       'RankingsPage',
       'RegisterPage',

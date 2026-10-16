@@ -11,6 +11,7 @@ describe('route chunk preloading', () => {
       'AdminPage',
       'CrossServersPage',
       'GuildPage',
+      'GuildActivityOverviewPage',
       'JiuyouPage',
       'RankingsPage',
       'RegisterPage',
@@ -27,6 +28,8 @@ describe('route chunk preloading', () => {
     expect(source).toContain("if (pathname === '/jiuyou') return preload(loadJiuyouPage)")
     expect(source).toContain("if (pathname === '/admin') return preload(loadAdminPage)")
     expect(source).toContain("if (pathname === '/me') return preload(loadAccountPage)")
+    expect(source).toContain("if (pathname.startsWith('/guild/cross/') && pathname.endsWith('/overview'))")
+    expect(source).toContain('return preload(loadGuildActivityOverviewPage)')
     expect(source).toContain("if (pathname.startsWith('/guild/')) return preload(loadGuildPage)")
   })
 
