@@ -37,6 +37,7 @@ runtime/logs/
 runtime/scripts/debug_*.py
 runtime/scripts/*_debug.py
 runtime/scripts/probe_*.py
+!runtime/scripts/probe_union_list_target.py
 runtime/scripts/render_index.py
 runtime/scripts/test_render_index_*.py
 runtime/scripts/test_*_debug.py
