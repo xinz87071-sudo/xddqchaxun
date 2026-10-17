@@ -25,8 +25,8 @@ export interface GuildOverviewSharedAccount extends GuildOverviewAccountInput {
 export interface GuildOverviewAccountStore {
   /** A null reference means the current region's unique default rating account. */
   resolve(target: GuildOverviewAccountTarget, reference: GuildOverviewAccountReference | null): Promise<GuildOverviewSharedAccount | null>
-  /** Save into the existing shared pool, returning its stable account ID. */
-  save(target: GuildOverviewAccountTarget, input: GuildOverviewAccountInput): Promise<{ accountId: string }>
+  /** Save into the existing shared pool and return its stable ID and actual login server. */
+  save(target: GuildOverviewAccountTarget, input: GuildOverviewAccountInput): Promise<{ accountId: string; serverId?: string }>
 }
 
 export function guildOverviewAccountGeneration(account: Omit<GuildOverviewSharedAccount, 'generation'>, selectionGeneration = '') {
@@ -57,7 +57,10 @@ export function resolveGuildOverviewPoolAccount(
     && Number(row.region_id) === target.regionId)
   if (matches.length !== 1) return null
   const row = matches[0]
-  const serverId = Number(reference?.serverId ?? account.serverId)
+  // The guild reference identifies the guild's home server for protocol
+  // queries, not the login endpoint for this shared account. The account
+  // pool's serverId is the account's actual cross-server login server.
+  const serverId = Number(account.serverId)
   const username = row.account?.trim()
   const password = row.password
   if (!username || !password || !Number.isSafeInteger(serverId) || serverId <= 0) return null

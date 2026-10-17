@@ -35,8 +35,7 @@ async function createRoots() {
       if (reference) {
         accountId = reference.accountId
         const entry = pool.get(accountId)
-        if (!entry || entry.regionId !== target.regionId
-          || entry.input.serverId !== reference.serverId || entry.input.label !== reference.label) return null
+        if (!entry || entry.regionId !== target.regionId) return null
         selectionGeneration = reference.selectionGeneration
       } else {
         const ids = [...(defaults.get(target.regionId) ?? [])]
@@ -51,7 +50,7 @@ async function createRoots() {
     async save(target, input) {
       const accountId = stableIdFor(target)
       pool.set(accountId, { regionId: target.regionId, input: { ...input } })
-      return { accountId }
+      return { accountId, serverId: input.serverId }
     },
   }
   const setDefaultAccount = (regionId: number, input: GuildOverviewAccountInput) => {
@@ -164,30 +163,43 @@ describe('guild overview service', () => {
     await service.close()
   })
 
-  it('uses the trusted guild server for a new credentials-only account and ignores injected server and label fields', async () => {
+  it('uses the cross-server default account login server for credentials-only input', async () => {
     const roots = await createRoots()
+    roots.setDefaultAccount(411, { ...credentials, username: 'region-default', serverId: '311176' })
     const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
     await service.setEnabled(411, 'union-new-account', true, '测试妖盟')
 
     const state = await service.configureAccount(411, 'union-new-account', {
-      username: 'new-login', password: 'new-password', serverId: 311176, label: 'new-login',
-    }, 311154)
+      username: 'new-login', password: 'new-password',
+    })
     const saved = [...roots.pool.values()].find(({ input }) => input.username === 'new-login')
 
-    expect(state.account).toMatchObject({ configured: true, serverId: 311154, label: '共用评级账号' })
-    expect(saved?.input).toEqual({ username: 'new-login', password: 'new-password', serverId: '311154', label: '共用评级账号' })
+    expect(state.account).toMatchObject({ configured: true, serverId: 311176, label: '共用评级账号' })
+    expect(saved?.input).toEqual({ username: 'new-login', password: 'new-password', serverId: '311176', label: '共用评级账号' })
     expect(JSON.stringify(state)).not.toContain('new-login')
     await service.close()
   })
 
-  it('keeps a precisely resolved account login server and old note on password rotation, but uses guild server for a changed login', async () => {
+  it('does not guess a login server from guild identity when the cross-server has no known default', async () => {
+    const roots = await createRoots()
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
+    await service.setEnabled(411, 'union-without-default', true, '测试妖盟')
+
+    await expect(service.configureAccount(411, 'union-without-default', {
+      username: 'new-login', password: 'new-password',
+    })).rejects.toMatchObject({ status: 409, code: 'account_server_unknown' })
+    expect(roots.pool.size).toBe(0)
+    await service.close()
+  })
+
+  it('keeps the resolved cross-server login server on password rotation and changed login', async () => {
     const roots = await createRoots()
     const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
     await configure(service)
 
     const rotated = await service.configureAccount(411, 'union-411', {
-      username: ` ${credentials.username} `, password: 'rotated-password', serverId: 999999, label: 'injected-login-label',
-    }, 311154)
+      username: ` ${credentials.username} `, password: 'rotated-password',
+    })
     expect(rotated.account).toMatchObject({ configured: true, serverId: 311176, label: '只读账号' })
     expect([...roots.pool.values()].find(({ input }) => input.username === credentials.username)?.input).toEqual({
       username: credentials.username,
@@ -197,10 +209,10 @@ describe('guild overview service', () => {
     })
 
     const changed = await service.configureAccount(411, 'union-411', {
-      username: 'replacement-login', password: 'replacement-password', serverId: 311176, label: 'replacement-login',
-    }, 311154)
-    expect(changed.account).toMatchObject({ configured: true, serverId: 311154, label: '共用评级账号' })
-    expect([...roots.pool.values()].find(({ input }) => input.username === 'replacement-login')?.input.serverId).toBe('311154')
+      username: 'replacement-login', password: 'replacement-password',
+    })
+    expect(changed.account).toMatchObject({ configured: true, serverId: 311176, label: '共用评级账号' })
+    expect([...roots.pool.values()].find(({ input }) => input.username === 'replacement-login')?.input.serverId).toBe('311176')
     expect(JSON.stringify(changed)).not.toContain('replacement-login')
     await service.close()
   })
@@ -413,6 +425,14 @@ describe('guild overview service', () => {
     }
     const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner })
     await configure(service)
+
+    const storeFile = path.join(roots.secretsRoot, 'guild_overviews.local.json')
+    const stored = JSON.parse(await fs.readFile(storeFile, 'utf8')) as {
+      guilds: Array<{ account: { serverId: string } }>
+    }
+    stored.guilds[0].account.serverId = '311154'
+    await fs.writeFile(storeFile, JSON.stringify(stored), 'utf8')
+    expect((await service.getState(411, 'union-411')).account).toMatchObject({ configured: true, serverId: 311176 })
 
     await expect(service.startQuery(411, 'union-411', 'wanmeng', undefined as unknown as number)).rejects.toMatchObject({
       status: 400,

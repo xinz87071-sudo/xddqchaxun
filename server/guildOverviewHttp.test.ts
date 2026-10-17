@@ -121,6 +121,7 @@ it('enforces per-guild grants through real sessions and persists both activity s
   let fixture: Awaited<ReturnType<typeof start>> | undefined
   const password = `FixtureAdmin-${randomBytes(16).toString('hex')}`
   const account = { username: 'fixture-channel-account-secret', password: 'fixture-channel-password-secret', serverId: 311176, label: '活动专用号' }
+  const configuredAccount = { username: 'fixture-overview-input-secret', password: 'fixture-overview-input-password' }
   try {
     const runtime = path.join(directory, 'runtime')
     const outputs = path.join(runtime, 'outputs')
@@ -154,8 +155,8 @@ it('enforces per-guild grants through real sessions and persists both activity s
 import json, sys, time
 from datetime import datetime, timezone
 value = json.load(sys.stdin)
-assert value['account']['username'] == ${JSON.stringify(account.username)}
-assert value['account']['password'] == ${JSON.stringify(account.password)}
+assert value['account']['username'] == ${JSON.stringify(configuredAccount.username)}
+assert value['account']['password'] == ${JSON.stringify(configuredAccount.password)}
 assert value['account']['serverId'] == 311176
 assert value['unionServerId'] == 311154
 assert len(sys.argv) == 1
@@ -222,7 +223,7 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
       expect(workbook.sheets).toHaveLength(expectedTables + 1)
       expect(workbook.sheets.at(-1)).toBe('导出说明')
       expect(JSON.stringify(workbook)).not.toContain(playerId)
-      for (const secret of [account.username, account.password]) expect(JSON.stringify(workbook)).not.toContain(secret)
+      for (const secret of [account.username, account.password, configuredAccount.username, configuredAccount.password]) expect(JSON.stringify(workbook)).not.toContain(secret)
       for (const sheet of workbook.rows.slice(0, expectedTables)) expect(sheet[0]).toEqual(expectedHeaders)
       return workbook
     }
@@ -245,13 +246,16 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     const detail = await fixture.json(`/local-data/cross/${regionId}/union/${unionId}`)
     expect(detail.status, JSON.stringify(detail.body)).toBe(200)
     expect(detail.body.access.canOpenOverview).toBe(true)
-    const configured = await fixture.json(`${overviewPath}/account`, { method: 'PUT', body: JSON.stringify({ username: account.username, password: account.password }) })
+    const configured = await fixture.json(`${overviewPath}/account`, { method: 'PUT', body: JSON.stringify(configuredAccount) })
     expect(configured.status, JSON.stringify(configured.body)).toBe(200)
     expect(configured.body.account).toMatchObject({ configured: true, label: '共用评级账号', serverId: account.serverId })
-    for (const secret of [account.username, account.password]) expect(JSON.stringify(configured.body)).not.toContain(secret)
+    for (const secret of [account.username, account.password, configuredAccount.username, configuredAccount.password]) expect(JSON.stringify(configured.body)).not.toContain(secret)
     const sharedPool = JSON.parse(await readFile(path.join(runtime, 'secrets', 'cross_accounts.local.json'), 'utf8')) as Array<{ id: string; ratingAccount: boolean; serverId: number }>
-    expect(sharedPool).toHaveLength(1)
-    expect(sharedPool[0]).toMatchObject({ id: 'fixture-shared-rating', ratingAccount: true, serverId: account.serverId })
+    expect(sharedPool).toHaveLength(2)
+    expect(sharedPool.find((row) => row.id === 'fixture-shared-rating')).toMatchObject({ ratingAccount: false, serverId: account.serverId })
+    expect(sharedPool.find((row) => row.ratingAccount)).toMatchObject({ serverId: account.serverId })
+    const configuredPoolAccountId = sharedPool.find((row) => row.ratingAccount)?.id
+    expect(configuredPoolAccountId).toBeTruthy()
     expect((await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"not-allowed"}' })).status).toBe(400)
     const started = await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"wanmeng"}' })
     expect(started.status, JSON.stringify(started.body)).toBe(202)
@@ -310,7 +314,7 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
       authDb.prepare("update site_users set base_role='admin' where username='fixtureadmin'").run()
     } finally { authDb.close() }
 
-    for (const secret of [account.username, account.password]) expect(fixture.output()).not.toContain(secret)
+    for (const secret of [account.username, account.password, configuredAccount.username, configuredAccount.password]) expect(fixture.output()).not.toContain(secret)
     await stop(fixture.child)
     fixture = await start(directory, password)
     const restored = await fixture.json(overviewPath)
@@ -359,8 +363,10 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     const persisted = await readFile(path.join(runtime, 'secrets', 'guild_overviews.local.json'), 'utf8')
     expect(persisted).not.toContain(account.username)
     expect(persisted).not.toContain(account.password)
-    expect(persisted).toContain('fixture-shared-rating')
-    expect(await readFile(path.join(runtime, 'secrets', 'cross_accounts.private.csv'), 'utf8')).toContain(account.password)
+    expect(persisted).toContain(configuredPoolAccountId!)
+    const persistedCredentials = await readFile(path.join(runtime, 'secrets', 'cross_accounts.private.csv'), 'utf8')
+    expect(persistedCredentials).toContain(account.password)
+    expect(persistedCredentials).toContain(configuredAccount.password)
     for (const secret of [account.username, account.password]) expect(JSON.stringify(both.body)).not.toContain(secret)
     expect((await fixture.json(adminPath, { method: 'PUT', body: '{"enabled":true}' })).status).toBe(200)
     const sharedCsvPath = path.join(runtime, 'secrets', 'cross_accounts.private.csv')
@@ -379,8 +385,10 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     expect(detached.status).toBe(200)
     expect(detached.body.account.configured).toBe(false)
     expect(detached.body.snapshots).toEqual({ wanmeng: null, weiyang: null })
-    expect(await readFile(path.join(runtime, 'secrets', 'cross_accounts.private.csv'), 'utf8')).toContain(account.password)
-    expect((JSON.parse(await readFile(path.join(runtime, 'secrets', 'cross_accounts.local.json'), 'utf8')) as unknown[])).toHaveLength(1)
+    const detachedCredentials = await readFile(path.join(runtime, 'secrets', 'cross_accounts.private.csv'), 'utf8')
+    expect(detachedCredentials).toContain(account.password)
+    expect(detachedCredentials).toContain(configuredAccount.password)
+    expect((JSON.parse(await readFile(path.join(runtime, 'secrets', 'cross_accounts.local.json'), 'utf8')) as unknown[])).toHaveLength(2)
     expect(await readFile(sharedCsvPath)).toEqual(sharedCsvBefore)
     expect(await readFile(sharedJsonPath)).toEqual(sharedJsonBefore)
     await writeFile(sharedWorkbookPath, sharedWorkbookBefore)

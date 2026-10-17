@@ -777,7 +777,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     } catch {
       return null
     }
-    if (guild.account && (accountId !== guild.account.accountId || account.serverId !== guild.account.serverId)) return null
+    if (guild.account && accountId !== guild.account.accountId) return null
     const label = account.label ?? guild.account?.label
     return { ...account, ...(label ? { label } : {}), accountId, generation }
   }
@@ -1007,15 +1007,12 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     return await getState(target.regionId, target.unionId)
   }
 
-  async function configureAccount(regionId: number, unionId: string, input: unknown, defaultServerId?: number): Promise<GuildOverviewState> {
+  async function configureAccount(regionId: number, unionId: string, input: unknown): Promise<GuildOverviewState> {
     ensureOpen()
     const target = normalizeTarget(regionId, unionId)
-    const credentials = defaultServerId === undefined ? null : sanitizeAccountCredentials(input)
-    const legacyAccount = defaultServerId === undefined ? sanitizeAccountInput(input) : null
-    const trustedDefaultServerId = defaultServerId === undefined ? null : normalizeServerId(defaultServerId)
-    if (defaultServerId !== undefined && !trustedDefaultServerId) {
-      throw new GuildOverviewError(409, 'guild_server_unknown', '妖盟原始服号缺失，请先更新该妖盟的数据')
-    }
+    const credentialsOnly = isRecord(input) && input.serverId === undefined
+    const credentials = credentialsOnly ? sanitizeAccountCredentials(input) : null
+    const legacyAccount = credentialsOnly ? null : sanitizeAccountInput(input)
     const key = guildKey(target.regionId, target.unionId)
     await withLock(async () => {
       ensureOpen()
@@ -1025,11 +1022,24 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       if (!previous?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
       const oldAccount = await resolveAccount(previous)
       let parsedAccount: GuildOverviewAccountInput
-      if (defaultServerId !== undefined) {
+      if (credentials) {
+        let crossServerDefault = oldAccount
+        if (!crossServerDefault) {
+          try {
+            const shared = await options.accountStore.resolve(target, null)
+            if (shared) crossServerDefault = { ...sanitizeAccountInput(shared),
+              accountId: shared.accountId, generation: shared.generation }
+          } catch {
+            throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+          }
+        }
+        if (!crossServerDefault) {
+          throw new GuildOverviewError(409, 'account_server_unknown', '该跨服没有可用的默认登录服端，请先配置跨服账号')
+        }
         const sameAccount = oldAccount?.username === credentials!.username
         parsedAccount = sanitizeAccountInput({
           ...credentials!,
-          serverId: sameAccount ? oldAccount.serverId : trustedDefaultServerId!,
+          serverId: sameAccount ? oldAccount.serverId : crossServerDefault.serverId,
           label: sameAccount ? oldAccount.label ?? '共用评级账号' : '共用评级账号',
         })
       } else {
@@ -1037,7 +1047,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         // an explicit login server and optional account label.
         parsedAccount = legacyAccount!
       }
-      let savedAccount: { accountId: string }
+      let savedAccount: { accountId: string; serverId?: string }
       try {
         savedAccount = await options.accountStore.save(target, parsedAccount)
       } catch (error) {
@@ -1046,10 +1056,11 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       }
       const accountId = isRecord(savedAccount) ? asNonEmptyString(savedAccount.accountId, 256) : null
       if (!accountId) throw new GuildOverviewError(500, 'storage_failure', SAFE_MESSAGES.storageFailure)
+      const savedServerId = isRecord(savedAccount) ? normalizeServerId(savedAccount.serverId) : null
       const now = safeNow(clock).iso
       previous.account = {
         accountId,
-        serverId: parsedAccount.serverId,
+        serverId: String(savedServerId ?? parsedAccount.serverId),
         ...(parsedAccount.label ? { label: parsedAccount.label } : {}),
         selectionGeneration: randomUUID(),
       }

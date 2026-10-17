@@ -130,22 +130,19 @@ describe('guild overview route grants', () => {
     const configured = await f.request(`${base}/account`, 'PUT')
     expect(configured.status).toBe(200)
     expect(f.service.configureAccount).toHaveBeenCalledWith(target.regionId, target.unionId,
-      { username: 'test-account', password: 'test-secret' }, target.unionServerId)
+      { username: 'test-account', password: 'test-secret' })
     expect(configured.body.target).toEqual({ regionId: target.regionId, unionId: target.unionId, guildName: target.guildName })
     expect(JSON.stringify(f.audit.mock.calls)).not.toContain('test-secret')
   })
 
-  it('rejects account configuration when the resolved guild has no safe default server', async () => {
+  it('does not require the guild home server when configuring a cross-server account', async () => {
     const f = fixture()
     f.readJson.mockResolvedValue({ username: 'test-account', password: 'test-secret' })
-    for (const unionServerId of [null, 0, -1, Number.MAX_SAFE_INTEGER + 1]) {
-      f.resolveTarget.mockResolvedValue({ ...target, unionServerId })
-      const response = await f.request(`${base}/account`, 'PUT')
-      expect(response.status).toBe(409)
-      expect(response.body).toMatchObject({ ok: false, error: 'guild_server_unknown' })
-    }
-    expect(f.readJson).not.toHaveBeenCalled()
-    expect(f.service.configureAccount).not.toHaveBeenCalled()
+    f.resolveTarget.mockResolvedValue({ ...target, unionServerId: null })
+    const response = await f.request(`${base}/account`, 'PUT')
+    expect(response.status).toBe(200)
+    expect(f.service.configureAccount).toHaveBeenCalledWith(target.regionId, target.unionId,
+      { username: 'test-account', password: 'test-secret' })
   })
 
   it('blocks disabled state, account writes, query and job polling', async () => {

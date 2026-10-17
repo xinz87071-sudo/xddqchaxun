@@ -20,10 +20,14 @@ describe('guild overview shared rating account resolution', () => {
       accountId: 'shared-a', username: 'login-a', password: 'password-a', serverId: '311176', label: '共用评级账号',
     })
   })
-  it('honors a guild reference even when another account becomes the regional default', () => {
+  it('uses the selected shared account server, not the guild reference server', () => {
     expect(resolveGuildOverviewPoolAccount(target, ref, pool, rows)).toMatchObject({
-      accountId: 'shared-b', username: 'login-b', serverId: '311179', label: '本盟共用号',
+      accountId: 'shared-b', username: 'login-b', serverId: '311177', label: '本盟共用号',
     })
+  })
+  it('does not fall back to a guild reference when the selected account has no server', () => {
+    const accountsWithoutServer = pool.map(row => row.id === 'shared-b' ? { ...row, serverId: null } : row)
+    expect(resolveGuildOverviewPoolAccount(target, ref, accountsWithoutServer, rows)).toBeNull()
   })
   it('never falls back after a missing/cross-region reference, duplicate match or absent credential ID', () => {
     expect(resolveGuildOverviewPoolAccount(target, { ...ref, accountId: 'missing' }, pool, rows)).toBeNull()
@@ -33,12 +37,12 @@ describe('guild overview shared rating account resolution', () => {
     expect(resolveGuildOverviewPoolAccount(target, null, pool, [{ ...rows[0], account_id: '' }])).toBeNull()
     expect(resolveGuildOverviewPoolAccount(target, null, pool, [{ ...rows[0], region_id: '408' }])).toBeNull()
   })
-  it('changes snapshot generation for shared credential, selected account and login server changes', () => {
+  it('changes snapshot generation for shared credentials and selection, not guild reference server', () => {
     const current = resolveGuildOverviewPoolAccount(target, ref, pool, rows)!
     expect(current.generation).toMatch(/^[a-f0-9]{64}$/)
     expect(resolveGuildOverviewPoolAccount(target, ref, pool, rows)?.generation).toBe(current.generation)
     expect(resolveGuildOverviewPoolAccount(target, ref, pool, rows.map(row => ({ ...row, password: 'updated-password' })))?.generation).not.toBe(current.generation)
-    expect(resolveGuildOverviewPoolAccount(target, { ...ref, serverId: '311180' }, pool, rows)?.generation).not.toBe(current.generation)
+    expect(resolveGuildOverviewPoolAccount(target, { ...ref, serverId: '311180' }, pool, rows)?.generation).toBe(current.generation)
     expect(resolveGuildOverviewPoolAccount(target, { ...ref, selectionGeneration: 'new-selection' }, pool, rows)?.generation).not.toBe(current.generation)
   })
 })

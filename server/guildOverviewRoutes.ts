@@ -191,15 +191,11 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
         options.audit(req, 'guild_overview_export_downloaded', { regionId, unionId, activity, ...(tableId ? { tableId } : {}) })
         options.sendXlsx(res, file.body, file.filename)
       } else if (action === 'account' && req.method === 'PUT') {
-        if (!target.unionServerId || !Number.isSafeInteger(target.unionServerId) || target.unionServerId <= 0) {
-          fail(409, 'guild_server_unknown', '妖盟原始服号缺失，请先更新该妖盟的数据')
-          return true
-        }
         const input = await options.readJson(req)
         const result = await options.service.configureAccount(regionId, target.unionId, {
           username: input.username,
           password: input.password,
-        }, target.unionServerId)
+        })
         options.audit(req, 'guild_overview_account_configured', { regionId, unionId: target.unionId })
         send(200, { ok: true, ...stateView(result), target: { regionId, unionId: target.unionId, guildName } })
       } else if (action === 'account' && req.method === 'DELETE') {

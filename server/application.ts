@@ -1982,18 +1982,21 @@ async function saveSharedGuildOverviewAccount(target: GuildOverviewAccountTarget
   const serverStart = cleanInteger(region.bid)
   const serverEnd = cleanInteger(region.eid)
   const serverId = Number(input.serverId)
-  if ((serverStart != null && serverId < serverStart) || (serverEnd != null && serverId > serverEnd)) {
+  if (serverStart == null || serverEnd == null || serverId < serverStart || serverId > serverEnd) {
     throw new GuildOverviewError(400, 'invalid_account', '账号游戏服号不属于该跨服，请核对完整服号')
   }
   const result = await saveCrossRegionCredential({
     regionId: target.regionId,
     crossServerName: region.display_name || region.name || `跨服 ${target.regionId}`,
     serverRange: serverStart != null && serverEnd != null ? `${serverStart}-${serverEnd}` : '',
-    serverStart, serverEnd, account: input.username, password: input.password,
+    serverStart, serverEnd, serverId, account: input.username, password: input.password,
     ratingAccount: true, playerSubmitted: true,
   })
   overviewSharedPoolCache = null
-  return { accountId: result.account.id }
+  return {
+    accountId: result.account.id,
+    ...(result.account.serverId != null ? { serverId: String(result.account.serverId) } : {}),
+  }
 }
 
 async function sortPrivateAccountRows(rows: Record<string, string>[]): Promise<Record<string, string>[]> {
@@ -2175,6 +2178,7 @@ async function upsertRuntimeCrossAccount(input: {
   serverRange: string
   serverStart: number | null
   serverEnd: number | null
+  serverId?: number | null
   topN?: number | null
   ratingAccount?: boolean
   playerSubmitted?: boolean
@@ -2189,15 +2193,19 @@ async function upsertRuntimeCrossAccount(input: {
   const isRatingAccount = input.ratingAccount === true || existing?.ratingAccount === true
   const ratingReviewStatus = isRatingAccount ? undefined : existing?.ratingReviewStatus
   const retainedServerId = cleanInteger(existing?.serverId)
-  const serverId = retainedServerId != null
-    && retainedServerId >= 100_000
-    && retainedServerId <= 9_999_999
+  const requestedServerId = cleanInteger(input.serverId)
+  const isUsableServerId = (value: number | null) => value != null
+    && value >= 100_000
+    && value <= 9_999_999
     && input.serverStart != null
     && input.serverEnd != null
-    && retainedServerId >= input.serverStart
-    && retainedServerId <= input.serverEnd
+    && value >= input.serverStart
+    && value <= input.serverEnd
+  const serverId = isUsableServerId(retainedServerId)
     ? retainedServerId
-    : null
+    : isUsableServerId(requestedServerId)
+      ? requestedServerId
+      : null
   const account: StoredCrossAccount = {
     ...(existing || {}),
     id,
@@ -2662,6 +2670,7 @@ async function saveCrossRegionCredential(input: {
   serverRange: string
   serverStart: number | null
   serverEnd: number | null
+  serverId?: number | null
   account: string
   password: string
   topN?: number | null
@@ -2677,6 +2686,7 @@ async function saveCrossRegionCredential(input: {
     serverRange: input.serverRange,
     serverStart: input.serverStart,
     serverEnd: input.serverEnd,
+    serverId: input.serverId,
     topN: input.topN,
     ratingAccount: input.ratingAccount,
     playerSubmitted: input.playerSubmitted,
