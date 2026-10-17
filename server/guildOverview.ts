@@ -165,8 +165,8 @@ const GUILD_QUERY_INTERVAL_MS = 30_000
 const MAX_SAFE_INTEGER_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
 const UNSAFE_INTEGER_SENTINEL = '\u0000guild_overview_unsafe_integer:'
 const DEFAULT_ACTIVITIES: Array<{ id: GuildOverviewActivityId; name: string; description: string }> = [
-  { id: 'wanmeng', name: '万盟争锋', description: '本盟与对手积分排名、战况汇总、盟级累计任务' },
   { id: 'weiyang', name: '未央仙境', description: '玉树神坛发放记录、领取记录与发放领取对照' },
+  { id: 'wanmeng', name: '万盟争锋', description: '本盟与对手积分排名、战况汇总、盟级累计任务' },
 ]
 
 const SAFE_MESSAGES = {

@@ -119,8 +119,8 @@ describe('guild overview service', () => {
 
     expect(state).toMatchObject({ enabled: true, account: { configured: true, label: '只读账号', serverId: 311176 } })
     expect(state.activities.map(({ id, name }) => ({ id, name }))).toEqual([
-      { id: 'wanmeng', name: '万盟争锋' },
       { id: 'weiyang', name: '未央仙境' },
+      { id: 'wanmeng', name: '万盟争锋' },
     ])
     expect(JSON.stringify(state)).not.toContain(credentials.username)
     expect(JSON.stringify(state)).not.toContain(credentials.password)
