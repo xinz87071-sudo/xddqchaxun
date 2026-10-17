@@ -28,7 +28,7 @@ describe('admin alliance tag selection', () => {
   })
 
   it('tracks exclusions without expanding a full filtered selection', () => {
-    const filter = { query: '无极', minSid: 100, maxSid: 200 }
+    const filter = { query: '无极', tagName: '九霄联盟', minSid: 100, maxSid: 200 }
     const key = '408:3111907704'
     const all = selectAllFiltered(filter, 600, 'catalog-digest')
     const excluded = toggleAllianceSelection(all, key)
@@ -50,7 +50,7 @@ describe('admin alliance tag selection', () => {
   })
 
   it('clears either selection mode and rejects malformed keys', () => {
-    expect(clearAllianceSelection(selectAllFiltered({ query: '', minSid: 1, maxSid: 1019 }, 2111)))
+    expect(clearAllianceSelection(selectAllFiltered({ query: '', tagName: '', minSid: 1, maxSid: 1019 }, 2111)))
       .toEqual(emptyAllianceTagSelection())
     expect(() => parseAllianceKey('invalid')).toThrow(/妖盟标识无效/)
     expect(() => parseAllianceKey('0:123')).toThrow(/妖盟标识无效/)

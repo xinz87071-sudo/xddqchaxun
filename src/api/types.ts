@@ -114,6 +114,7 @@ export interface AllianceTagAdminRow extends RegistrationAlliance {
 
 export interface AllianceTagFilter {
   query: string
+  tagName?: string
   minSid: number
   maxSid: number
 }

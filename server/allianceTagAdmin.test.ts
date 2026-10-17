@@ -6,6 +6,7 @@ import {
   normalizeAllianceTagFilter,
   projectAllianceTagRows,
   resolveAllianceTagBatchTargets,
+  UNTAGGED_ALLIANCE_TAG,
 } from './allianceTagAdmin.js'
 
 const regions: RegionRow[] = [
@@ -43,13 +44,19 @@ describe('alliance tag admin filtering', () => {
     const catalogRows = projectAllianceTagRows(alliances, regions, tags)
 
     expect(filterAllianceTagRows(catalogRows, {
-      query: '无极', minSid: 130, maxSid: 140,
+      query: '无极', tagName: '', minSid: 130, maxSid: 140,
     }).map((row) => row.unionId)).toEqual(['3111907704'])
     expect(filterAllianceTagRows(catalogRows, {
-      query: '九霄', minSid: 140, maxSid: 141,
+      query: '九霄', tagName: '', minSid: 140, maxSid: 141,
     }).map((row) => row.unionId)).toEqual(['3111907704'])
     expect(filterAllianceTagRows(catalogRows, {
-      query: '', minSid: 141, maxSid: 141,
+      query: '', tagName: '', minSid: 141, maxSid: 141,
+    }).map((row) => row.unionId)).toEqual(['3111907705'])
+    expect(filterAllianceTagRows(catalogRows, {
+      query: '', minSid: 100, maxSid: 180, tagName: '九霄联盟',
+    }).map((row) => row.unionId)).toEqual(['3111907704'])
+    expect(filterAllianceTagRows(catalogRows, {
+      query: '', minSid: 100, maxSid: 180, tagName: UNTAGGED_ALLIANCE_TAG,
     }).map((row) => row.unionId)).toEqual(['3111907705'])
   })
 
@@ -65,11 +72,13 @@ describe('alliance tag admin filtering', () => {
 
   it('normalizes missing and out-of-range GET filters against the mountain catalog', () => {
     expect(normalizeAllianceTagFilter({ query: ' 无极 ' }, { minSid: 1, maxSid: 180 }))
-      .toEqual({ query: '无极', minSid: 1, maxSid: 180 })
+      .toEqual({ query: '无极', tagName: '', minSid: 1, maxSid: 180 })
+    expect(normalizeAllianceTagFilter({ query: '', tagName: ' 九霄联盟 ' }, { minSid: 1, maxSid: 180 }))
+      .toEqual({ query: '', tagName: '九霄联盟', minSid: 1, maxSid: 180 })
     expect(normalizeAllianceTagFilter({
       query: '', sidMin: '-10', sidMax: '999',
     }, { minSid: 1, maxSid: 180 }))
-      .toEqual({ query: '', minSid: 1, maxSid: 180 })
+      .toEqual({ query: '', tagName: '', minSid: 1, maxSid: 180 })
     expect(() => normalizeAllianceTagFilter({
       query: '', sidMin: '140', sidMax: '100',
     }, { minSid: 1, maxSid: 180 })).toThrowError(/筛选条件无效/)
@@ -100,7 +109,7 @@ describe('alliance tag admin filtering', () => {
     const selectionDigest = allianceTagSelectionDigest(catalogRows)
     const selection = {
       mode: 'all-filtered',
-      filter: { query: '', minSid: 100, maxSid: 180 },
+      filter: { query: '', tagName: '', minSid: 100, maxSid: 180 },
       expectedTotal: 2,
       expectedSelectionDigest: selectionDigest,
       excludedKeys: [{ regionId: 409, unionId: '3111907705' }],
@@ -128,7 +137,7 @@ describe('alliance tag admin filtering', () => {
       .toBe(allianceTagSelectionDigest(catalogRows))
     expect(resolveAllianceTagBatchTargets(catalogRows, {
       mode: 'all-filtered',
-      filter: { query: '', minSid: -10, maxSid: 999 },
+      filter: { query: '', tagName: '', minSid: -10, maxSid: 999 },
       expectedTotal: 2,
       expectedSelectionDigest: allianceTagSelectionDigest(catalogRows),
       excludedKeys: [],

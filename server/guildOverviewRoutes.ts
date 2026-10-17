@@ -139,7 +139,7 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
           if (stored) {
             const state = await options.service.setEnabled(requestedRegion, unionId, false, stored.guildName || `妖盟 #${unionId}`)
             options.audit(req, 'admin_guild_overview_access_changed', { regionId: requestedRegion, unionId, enabled: false })
-            send(200, { ok: true, ...stateView(state), target: { regionId: requestedRegion, unionId } })
+            send(200, { ok: true, ...stateView(state), target: { regionId: requestedRegion, unionId, guildName: stored.guildName } })
             return true
           }
         }
@@ -158,7 +158,7 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
         const enabled = adminInput!.enabled === true
         const state = await options.service.setEnabled(regionId, unionId, enabled, guildName)
         options.audit(req, 'admin_guild_overview_access_changed', { regionId, unionId, enabled })
-        send(200, { ok: true, ...stateView(state), target: { regionId, unionId } })
+        send(200, { ok: true, ...stateView(state), target: { regionId, unionId, guildName } })
         return true
       }
       // Authorization/revocation must not depend on resolving credentials.
@@ -170,7 +170,7 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
       const action = guildMatch![3] || ''
       if (!action && req.method === 'GET') {
         const state = await options.service.getState(regionId, unionId)
-        send(200, { ok: true, ...stateView(state), target: { regionId, unionId } })
+        send(200, { ok: true, ...stateView(state), target: { regionId, unionId, guildName } })
       } else if (action.startsWith('exports/') && req.method === 'GET') {
         const activity = guildMatch![5].toLowerCase() as 'wanmeng' | 'weiyang'
         let tableId: string | undefined
@@ -201,11 +201,11 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
           password: input.password,
         }, target.unionServerId)
         options.audit(req, 'guild_overview_account_configured', { regionId, unionId: target.unionId })
-        send(200, { ok: true, ...stateView(result), target: { regionId, unionId: target.unionId } })
+        send(200, { ok: true, ...stateView(result), target: { regionId, unionId: target.unionId, guildName } })
       } else if (action === 'account' && req.method === 'DELETE') {
         const result = await options.service.deleteAccount(regionId, unionId)
         options.audit(req, 'guild_overview_account_deleted', { regionId, unionId })
-        send(200, { ok: true, ...stateView(result), target: { regionId, unionId } })
+        send(200, { ok: true, ...stateView(result), target: { regionId, unionId, guildName } })
       } else if (action === 'queries' && req.method === 'POST') {
         const input = await options.readJson(req)
         if (input.activity !== 'wanmeng' && input.activity !== 'weiyang') {

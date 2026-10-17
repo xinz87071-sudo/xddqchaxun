@@ -168,6 +168,15 @@ export function GuildOverviewLoadFailure({ message }: { message: string }) {
   return <div className="guild-overview-panel" role="alert">{message}</div>
 }
 
+export function GuildOverviewHeading({ guildName }: { guildName?: string }) {
+  return (
+    <div>
+      <h1>妖盟概览</h1>
+      <p className="guild-overview-subtitle">妖盟：{guildName || '当前妖盟'}</p>
+    </div>
+  )
+}
+
 export function GuildOverviewActivities({
   activities,
   activeActivity,
@@ -209,7 +218,6 @@ export function GuildOverviewActivities({
     <section className="guild-overview-panel guild-overview-activities">
       <div className="guild-overview-section-heading">
         <div>
-          <p className="guild-overview-kicker">ROTATION ACTIVITIES</p>
           <h2>轮换活动</h2>
         </div>
         {activeSnapshot && (
@@ -219,9 +227,6 @@ export function GuildOverviewActivities({
         )}
       </div>
 
-      <p className="guild-overview-snapshot-note">
-        切换活动只读取该活动已缓存的快照；查询需要手动点击，不会自动轮换或自动登录。
-      </p>
       {activities.length ? (
         <div className="guild-overview-tabs" role="tablist" aria-label="选择轮换活动">
           {activities.map((activity) => (
@@ -261,7 +266,7 @@ export function GuildOverviewActivities({
                   disabled={!activeSnapshot || Boolean(exportingId)}
                   title="导出最近一次成功查询快照，不会发起游戏请求"
                 >
-                  {exportingId === `activity:${activeActivity.id}` ? '导出中…' : '导出当前活动 Excel'}
+                  {exportingId === `activity:${activeActivity.id}` ? '导出中…' : '导出当前活动表格'}
                 </button>
               </div>
             </div>
@@ -811,11 +816,7 @@ export function GuildActivityOverviewPage() {
     <main className="guild-activity-overview-page">
       <p className="muted guild-activity-overview-back"><Link to={backLink}>← 返回妖盟详情</Link></p>
       <header className="guild-overview-panel guild-overview-hero">
-        <div>
-          <p className="guild-overview-kicker">GUILD ACTIVITY</p>
-          <h1>妖盟概览</h1>
-          <p className="guild-overview-subtitle">跨服 {canonicalRegionId} · 妖盟 {unionId}</p>
-        </div>
+        <GuildOverviewHeading guildName={overview.target?.guildName} />
         <div className="guild-overview-hero__actions">
           <span className={`guild-overview-state ${overview.enabled ? 'is-enabled' : 'is-disabled'}`}>
             {overview.enabled ? '已开通' : '未开通'}

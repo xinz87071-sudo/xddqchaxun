@@ -19,9 +19,12 @@ export interface AllianceTagAdminCatalogRow extends RegistrationAllianceLike {
 
 export interface AllianceTagAdminFilter {
   query: string
+  tagName: string
   minSid: number
   maxSid: number
 }
+
+export const UNTAGGED_ALLIANCE_TAG = '__untagged__'
 
 interface AllianceSelectionKey {
   regionId: number
@@ -79,12 +82,13 @@ function parseFilter(value: unknown): AllianceTagAdminFilter {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalidSelection()
   const record = value as Record<string, unknown>
   const query = typeof record.query === 'string' ? record.query.trim() : null
+  const tagName = record.tagName == null ? '' : typeof record.tagName === 'string' ? record.tagName.trim() : null
   const minSid = positiveInteger(record.minSid)
   const maxSid = positiveInteger(record.maxSid)
-  if (query == null || minSid == null || maxSid == null || minSid > maxSid) {
+  if (query == null || tagName == null || minSid == null || maxSid == null || minSid > maxSid) {
     return invalidSelection('筛选条件无效')
   }
-  return { query, minSid, maxSid }
+  return { query, tagName, minSid, maxSid }
 }
 
 function normalizedRegionBound(value: unknown): number | null {
@@ -93,7 +97,7 @@ function normalizedRegionBound(value: unknown): number | null {
 }
 
 export function normalizeAllianceTagFilter(
-  input: { query?: unknown; sidMin?: unknown; sidMax?: unknown },
+  input: { query?: unknown; tagName?: unknown; sidMin?: unknown; sidMax?: unknown },
   catalog: { minSid: number; maxSid: number },
 ): AllianceTagAdminFilter {
   const catalogMin = positiveInteger(catalog.minSid)
@@ -102,6 +106,9 @@ export function normalizeAllianceTagFilter(
     return invalidSelection('山头目录不可用')
   }
   if (input.query != null && typeof input.query !== 'string') {
+    return invalidSelection('筛选条件无效')
+  }
+  if (input.tagName != null && typeof input.tagName !== 'string') {
     return invalidSelection('筛选条件无效')
   }
   const parseBound = (value: unknown, fallback: number) => {
@@ -117,6 +124,7 @@ export function normalizeAllianceTagFilter(
   if (minSid > maxSid) return invalidSelection('筛选条件无效')
   return {
     query: typeof input.query === 'string' ? input.query.trim() : '',
+    tagName: typeof input.tagName === 'string' ? input.tagName.trim() : '',
     minSid,
     maxSid,
   }
@@ -153,9 +161,11 @@ export function filterAllianceTagRows(
   filter: AllianceTagAdminFilter,
 ): AllianceTagAdminCatalogRow[] {
   const query = filter.query.trim().toLocaleLowerCase()
+  const tagName = filter.tagName?.trim() || ''
   return rows.filter((row) => {
     if (row.minSid == null || row.maxSid == null) return false
     if (row.maxSid < filter.minSid || row.minSid > filter.maxSid) return false
+    if (tagName === UNTAGGED_ALLIANCE_TAG ? row.tag !== null : tagName && row.tag?.name !== tagName) return false
     if (!query) return true
     return `${row.allianceName} ${row.unionId} ${row.regionName} ${row.tag?.name || ''}`
       .toLocaleLowerCase()
@@ -205,6 +215,7 @@ export function resolveAllianceTagBatchTargets(
     const filter = mountains
       ? normalizeAllianceTagFilter({
           query: filterRecord.query,
+          tagName: filterRecord.tagName,
           sidMin: filterRecord.minSid,
           sidMax: filterRecord.maxSid,
         }, mountains)

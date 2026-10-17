@@ -7179,6 +7179,7 @@ function apiMiddleware(): HttpMiddleware {
             ])
             const filter = normalizeAllianceTagFilter({
               query: requestUrl.searchParams.get('q'),
+              tagName: requestUrl.searchParams.get('tag'),
               sidMin: requestUrl.searchParams.get('sid_min'),
               sidMax: requestUrl.searchParams.get('sid_max'),
             }, mountains)

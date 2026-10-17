@@ -8,6 +8,7 @@ import type {
 export interface GuildOverviewTarget {
   regionId: number
   unionId: string
+  guildName?: string
 }
 
 export interface GuildOverviewPageData {

@@ -206,12 +206,14 @@ export async function reduceAllianceMembership(input: {
 
 export async function fetchAllianceTags(input: {
   query?: string
+  tagName?: string
   minSid?: number
   maxSid?: number
 } = {}) {
   const { data } = await api.get<AllianceTagAdminResponse>('/admin/alliance-tags', {
     params: {
       ...(input.query ? { q: input.query } : {}),
+      ...(input.tagName ? { tag: input.tagName } : {}),
       ...(input.minSid != null ? { sid_min: input.minSid } : {}),
       ...(input.maxSid != null ? { sid_max: input.maxSid } : {}),
     },

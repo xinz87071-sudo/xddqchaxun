@@ -13,6 +13,7 @@ describe('administrator alliance tag routes', () => {
     expect(source).toContain('projectAllianceTagRows')
     expect(source).toContain('filterAllianceTagRows')
     expect(source).toContain('resolveAllianceTagBatchTargets')
+    expect(source).toContain("tagName: requestUrl.searchParams.get('tag')")
     expect(source).toContain('mountains,')
   })
 

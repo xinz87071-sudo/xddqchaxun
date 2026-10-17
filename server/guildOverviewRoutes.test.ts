@@ -122,14 +122,16 @@ describe('guild overview route grants', () => {
 
   it('configures the canonical guild account from credentials only and trusts the resolved guild server', async () => {
     const f = fixture()
-    expect((await f.request()).status).toBe(200)
+    const loaded = await f.request()
+    expect(loaded.status).toBe(200)
+    expect(loaded.body.target).toEqual({ regionId: target.regionId, unionId: target.unionId, guildName: target.guildName })
     expect(f.service.getState).toHaveBeenCalledWith(target.regionId, target.unionId)
     f.readJson.mockResolvedValue({ username: 'test-account', password: 'test-secret', serverId: 999999, label: 'test-account', regionId: 999, unionId: '999999' })
     const configured = await f.request(`${base}/account`, 'PUT')
     expect(configured.status).toBe(200)
     expect(f.service.configureAccount).toHaveBeenCalledWith(target.regionId, target.unionId,
       { username: 'test-account', password: 'test-secret' }, target.unionServerId)
-    expect(configured.body.target).toEqual({ regionId: target.regionId, unionId: target.unionId })
+    expect(configured.body.target).toEqual({ regionId: target.regionId, unionId: target.unionId, guildName: target.guildName })
     expect(JSON.stringify(f.audit.mock.calls)).not.toContain('test-secret')
   })
 
@@ -166,6 +168,7 @@ describe('guild overview route grants', () => {
     f.readJson.mockResolvedValue({ enabled: true, guildName: 'untrusted name' })
     expect((await f.request(route, 'PUT', admin)).status).toBe(200)
     expect(f.service.setEnabled).toHaveBeenCalledWith(target.regionId, target.unionId, true, target.guildName)
+    expect(f.sendJson.mock.calls.at(-1)?.[2]).toMatchObject({ target: { guildName: target.guildName } })
     expect((await f.request('/local-admin/guild-overviews', 'GET', admin)).status).toBe(200)
   })
 

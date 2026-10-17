@@ -21,6 +21,7 @@ import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
 import { PowerText } from './PowerText'
 
 const DEFAULT_TAG_COLOR = '#d3a649'
+const UNTAGGED_TAG_FILTER = '__untagged__'
 const EMPTY_MOUNTAINS: MountainRangeCatalog = { minSid: 1, maxSid: 1, names: [] }
 
 function requestError(reason: unknown, fallback: string) {
@@ -39,6 +40,7 @@ function isSelectionChanged(reason: unknown) {
 
 export function AdminAllianceTagPanel() {
   const [query, setQuery] = useState('')
+  const [allianceTagFilter, setAllianceTagFilter] = useState('')
   const [mountains, setMountains] = useState<MountainRangeCatalog>(EMPTY_MOUNTAINS)
   const [range, setRange] = useState<MountainRangeValue>(EMPTY_MOUNTAINS)
   const [appliedFilter, setAppliedFilter] = useState<AllianceTagFilter | null>(null)
@@ -80,6 +82,7 @@ export function AdminAllianceTagPanel() {
     try {
       const data = await fetchAllianceTags(filter ? {
         query: filter.query,
+        tagName: filter.tagName || '',
         minSid: filter.minSid,
         maxSid: filter.maxSid,
       } : undefined)
@@ -91,6 +94,7 @@ export function AdminAllianceTagPanel() {
         : { minSid: data.mountains.minSid, maxSid: data.mountains.maxSid }
       const nextFilter = {
         query: filter?.query.trim() || '',
+        tagName: filter?.tagName?.trim() || '',
         minSid: Math.min(nextRange.minSid, nextRange.maxSid),
         maxSid: Math.max(nextRange.minSid, nextRange.maxSid),
       }
@@ -120,7 +124,7 @@ export function AdminAllianceTagPanel() {
     event.preventDefault()
     resetSelection()
     setMessage(null)
-    await load({ query: query.trim(), minSid: range.minSid, maxSid: range.maxSid })
+    await load({ query: query.trim(), tagName: allianceTagFilter, minSid: range.minSid, maxSid: range.maxSid })
   }
 
   function changeQuery(value: string) {
@@ -240,6 +244,23 @@ export function AdminAllianceTagPanel() {
             placeholder="妖盟、联盟、跨服或 union_id"
             disabled={locked}
           />
+        </label>
+        <label className="admin-alliance-query admin-alliance-tag-filter">
+          <span>联盟筛选</span>
+          <select
+            value={allianceTagFilter}
+            onChange={(event) => {
+              setAllianceTagFilter(event.target.value)
+              if (selectedCount > 0) resetSelection()
+              setMessage(null)
+              setError(null)
+            }}
+            disabled={locked}
+          >
+            <option value="">全部联盟</option>
+            <option value={UNTAGGED_TAG_FILTER}>未设置联盟</option>
+            {tags.map((tag) => <option key={`${tag.name}:${tag.color}`} value={tag.name}>{tag.name}</option>)}
+          </select>
         </label>
         <MountainRangeFilter
           catalog={mountains}

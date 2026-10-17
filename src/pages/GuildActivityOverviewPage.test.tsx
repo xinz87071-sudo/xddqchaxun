@@ -1,7 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { GuildOverviewActivity, GuildOverviewActivitySnapshot } from '../localData/guildOverview'
-import { GuildOverviewAccountDialog, GuildOverviewAccountForm, GuildOverviewActivities, GuildOverviewLoadFailure, GuildOverviewSnapshotTables } from './GuildActivityOverviewPage'
+import { GuildOverviewAccountDialog, GuildOverviewAccountForm, GuildOverviewActivities, GuildOverviewHeading, GuildOverviewLoadFailure, GuildOverviewSnapshotTables } from './GuildActivityOverviewPage'
+
+describe('GuildOverviewHeading', () => {
+  it('shows the server-provided guild name instead of identifiers', () => {
+    const html = renderToStaticMarkup(<GuildOverviewHeading guildName="测试妖盟" />)
+    expect(html).toContain('妖盟：测试妖盟')
+    expect(html).not.toContain('跨服')
+    expect(html).not.toContain('unionId')
+  })
+})
 
 describe('GuildOverviewLoadFailure', () => {
   it('renders a blocking access error without exposing a cached account or snapshot', () => {
@@ -164,7 +173,7 @@ describe('GuildOverviewSnapshotTables', () => {
 })
 
 describe('GuildOverviewActivities', () => {
-  it('keeps the snapshot badge, rotation guidance, query and export/search controls without redundant copy', () => {
+  it('keeps the snapshot badge, query and export/search controls without English or removed guidance', () => {
     const activity: GuildOverviewActivity = {
       id: 'yushu-temple',
       name: '玉树神坛',
@@ -206,9 +215,8 @@ describe('GuildOverviewActivities', () => {
     )
 
     expect(html).toContain('快照：')
-    expect(html).toContain('切换活动只读取该活动已缓存的快照；查询需要手动点击，不会自动轮换或自动登录。')
     expect(html).toContain('使用账号查询')
-    expect(html).toContain('导出当前活动 Excel')
+    expect(html).toContain('导出当前活动表格')
     expect(html).toContain('导出发放记录整表（不受搜索筛选影响）')
     expect(html).toContain('搜索发放记录表格')
     expect(html).toContain('部分成员没有发放记录')
@@ -218,5 +226,7 @@ describe('GuildOverviewActivities', () => {
     expect(html).not.toContain('轮次未提供')
     expect(html).not.toContain('guild-overview-old-snapshot')
     expect(html).not.toContain('guild-overview-table-count')
+    expect(html).not.toMatch(/GUILD ACTIVITY|ROTATION ACTIVITIES|Excel/)
+    expect(html).not.toContain('切换活动只读取该活动已缓存的快照')
   })
 })

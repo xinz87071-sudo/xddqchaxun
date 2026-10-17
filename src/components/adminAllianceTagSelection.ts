@@ -2,6 +2,7 @@ import type { AllianceTagBatchSelection } from '../api/types'
 
 export interface AppliedAllianceTagFilter {
   query: string
+  tagName?: string
   minSid: number
   maxSid: number
 }
@@ -50,6 +51,7 @@ export function selectAllFiltered(
     mode: 'all-filtered',
     filter: {
       query: filter.query.trim(),
+      tagName: filter.tagName?.trim() || '',
       minSid: Math.min(filter.minSid, filter.maxSid),
       maxSid: Math.max(filter.minSid, filter.maxSid),
     },

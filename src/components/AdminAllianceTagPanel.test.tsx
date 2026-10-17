@@ -19,6 +19,8 @@ describe('AdminAllianceTagPanel batch controls', () => {
     expect(source).toContain('toggleAllianceSelection')
     expect(source).toContain('function changeQuery')
     expect(source).toContain('function changeRange')
+    expect(source).toContain('联盟筛选')
+    expect(source).toContain('allianceTagFilter')
   })
 
   it('offers full-filter selection, cancellation, counts, and batch commands', () => {

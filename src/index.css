@@ -6611,7 +6611,7 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-membership-search { display: grid; grid-template-columns: minmax(260px, 420px) auto; gap: 0.65rem; }
 .admin-alliance-filter {
   display: grid;
-  grid-template-columns: minmax(240px, 0.7fr) minmax(360px, 1.3fr) auto;
+  grid-template-columns: minmax(220px, 0.7fr) minmax(150px, 0.45fr) minmax(340px, 1.3fr) auto;
   align-items: end;
   gap: 1rem;
   margin-bottom: 1rem;
@@ -6625,6 +6625,14 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
   font-size: 0.82rem;
 }
 .admin-alliance-query input {
+  width: 100%;
+  min-height: 2.7rem;
+  padding: 0.55rem 0.7rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  background: var(--bg-s2);
+}
+.admin-alliance-query select {
   width: 100%;
   min-height: 2.7rem;
   padding: 0.55rem 0.7rem;

@@ -37,7 +37,7 @@ export interface GuildOverviewJob {
 export interface GuildOverviewState {
   ok: true
   /** Canonical target (may differ from the requested alias in the URL). */
-  target?: { regionId: number; unionId: string }
+  target?: { regionId: number; unionId: string; guildName?: string }
   enabled: boolean
   account: {
     configured: boolean
