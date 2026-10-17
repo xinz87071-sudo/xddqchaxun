@@ -239,12 +239,21 @@ class ProtocolParsingTests(unittest.TestCase):
         )
         wrong_header = activity_push(protocol.ACTIVITY_LIST_PUSH, activity_config(4), header_player_id=0)
         delta_only = activity_push(protocol.ACTIVITY_LIST_DELTA_PUSH, activity_config(5))
-        for frames in ([wrong_server], [no_server], [expired], [wrong_header], [delta_only]):
+        for frames in ([wrong_server], [expired], [wrong_header], [delta_only]):
             with self.subTest(frames=frames):
                 self.assertIsNone(protocol.discover_weiyang_activity_id(
                     login_response, list(frames), union_id=UNION_ID,
                     server_id=SERVER_ID, expected_player_id=PLAYER_ID,
                 ))
+        # The live activity list uses an empty server scope for the global
+        # WeYound activity; it is still a valid unique active candidate.
+        self.assertEqual(
+            protocol.discover_weiyang_activity_id(
+                login_response, [no_server], union_id=UNION_ID,
+                server_id=SERVER_ID, expected_player_id=PLAYER_ID,
+            ),
+            2,
+        )
         self.assertIsNone(protocol.discover_weiyang_activity_id(
             {}, [login_response_frame()], union_id=UNION_ID,
             server_id=SERVER_ID, expected_player_id=PLAYER_ID,

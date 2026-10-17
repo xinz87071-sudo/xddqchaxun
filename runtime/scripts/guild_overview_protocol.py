@@ -584,12 +584,15 @@ def discover_weiyang_activity_id(
 
     ``PushActivityList`` (1001) is a complete list and ``1036`` updates entries
     by activity ID. The activity schema is: activityId/type at fields 1/2,
-    beginTime/endTime at fields 6/7, and repeated exact server IDs at field 8.
+    beginTime/endTime at fields 6/7, and repeated server IDs at field 8.
+    A type-186 entry with no server IDs is a valid global activity entry;
+    entries with a non-empty list remain scoped to the authenticated account's
+    exact login server.
     A full 1001 list is required to establish uniqueness; a delta alone cannot
     prove there is not another matching live instance. Push packets with any
     header identity other than this authenticated player are ignored.
     """
-    del union_id  # Activity is server-scoped; guild membership was preflighted separately.
+    del union_id  # Guild membership was preflighted separately.
     try:
         player_id = int(expected_player_id)
         target_server = int(server_id)
@@ -690,7 +693,12 @@ def discover_weiyang_activity_id(
         return None
     candidates: list[dict[str, Any]] = []
     for config in activity_by_id.values():
-        if config["type"] != WEIYANG_ACTIVITY_TYPE or target_server not in config["serverIds"]:
+        if config["type"] != WEIYANG_ACTIVITY_TYPE:
+            continue
+        # The live activity list uses an empty server scope for the current
+        # global WeYound activity. A populated list is still an exact
+        # login-server scope and must match the account's actual server.
+        if config["serverIds"] and target_server not in config["serverIds"]:
             continue
         begin_ms, end_ms = config["beginTime"], config["endTime"]
         if begin_ms is None or end_ms is None or begin_ms <= 0 or end_ms <= begin_ms:
