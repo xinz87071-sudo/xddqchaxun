@@ -8,6 +8,7 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -68,6 +69,17 @@ def backup_database(source: pathlib.Path, destination: pathlib.Path) -> dict[str
     }
 
 
+def optional_database_exists_as_regular_file(source: pathlib.Path) -> bool:
+    """Return whether an optional database exists, rejecting non-regular paths."""
+    try:
+        details = source.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(details.st_mode):
+        raise RuntimeError(f"optional database is not a regular file: {source}")
+    return True
+
+
 def remove_excess_backups(root: pathlib.Path, retention_count: int) -> int:
     automatic = sorted(
         (
@@ -95,6 +107,12 @@ def main() -> int:
         "--auth-db",
         default=os.environ.get("WENDINGTAI_AUTH_DB", "runtime/data/site_auth.sqlite3"),
     )
+    outputs_root = os.environ.get("XDDQ_OUTPUTS_ROOT") or "runtime/outputs"
+    parser.add_argument(
+        "--overview-records-db",
+        default=str(pathlib.Path(outputs_root) / "guild_overview_records.sqlite3"),
+        help="Optional activity overview records SQLite database",
+    )
     parser.add_argument(
         "--output-dir",
         default=os.environ.get("WENDINGTAI_BACKUP_ROOT", "runtime/backups"),
@@ -116,6 +134,14 @@ def main() -> int:
             backup_database(pathlib.Path(args.history_db).resolve(), temporary / "xddq_history.sqlite3"),
             backup_database(pathlib.Path(args.auth_db).resolve(), temporary / "site_auth.sqlite3"),
         ]
+        overview_records_source = pathlib.Path(args.overview_records_db).absolute()
+        if optional_database_exists_as_regular_file(overview_records_source):
+            databases.append(
+                backup_database(
+                    overview_records_source,
+                    temporary / "guild_overview_records.sqlite3",
+                )
+            )
         manifest = {
             "createdAt": now.isoformat(),
             "databases": databases,

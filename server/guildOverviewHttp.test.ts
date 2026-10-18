@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
+import { beijingCalendarDate, type OverviewRecord, type OverviewRecordSummary } from '../shared/guildOverviewRecords.ts'
+import type { GuildOverviewSnapshot } from './guildOverview.ts'
 
 // A real application, real cookie sessions and real subprocess transport, but
 // ONLY synthetic game data. No real runtime, account pool, game request or ADB.
@@ -31,6 +33,8 @@ interface FixtureBody {
   }>
   job: { id: string; status: string; message: string }
   snapshot: { warnings?: string[]; tables: Array<{ id?: string; title?: string; columns: string[]; rows: Array<Array<string | number | null>> }> }
+  records: OverviewRecordSummary[]
+  record: OverviewRecord<GuildOverviewSnapshot>
 }
 
 async function putJson(file: string, value: unknown) {
@@ -167,7 +171,8 @@ if activity == 'wanmeng':
  columns = ['排名', '成员', '积分', '任务ID', '玩家ID']
  rows = [[1, 'fixture角色', '9007199254740993', '4', '90071992547409931234'],
          [2, 'fixture角色', '9007199254740992', '5', '90071992547409931235']]
- warnings = ['离线夹具，不代表真实活动数据', '存在昵称重复；相关玩家ID及跨表对照已留空，未按昵称强行合并。']
+ warnings = ['离线夹具，不代表真实活动数据', '存在昵称重复；相关玩家ID及跨表对照已留空，未按昵称强行合并。',
+             '万盟争锋数据来自本次只读响应；f6字段语义未知且未展示。', '逐成员逐任务完成状态无可验证只读字段，未构造该数据。']
 else:
  titles = ['发放记录', '领取记录', '发放领取对照']
  columns = ['排名', '成员', '仙阶灵羽石', '玄阶灵羽石', '尘阶灵羽石', '合计件数', '折算成长值', '占比', '领取率', '缺口（共享池基准）', 'playerId']
@@ -223,6 +228,8 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
       expect(workbook.sheets).toHaveLength(expectedTables + 1)
       expect(workbook.sheets.at(-1)).toBe('导出说明')
       expect(JSON.stringify(workbook)).not.toContain(playerId)
+      expect(JSON.stringify(workbook)).not.toContain('f6字段')
+      expect(JSON.stringify(workbook)).not.toContain('未构造该数据')
       for (const secret of [account.username, account.password, configuredAccount.username, configuredAccount.password]) expect(JSON.stringify(workbook)).not.toContain(secret)
       for (const sheet of workbook.rows.slice(0, expectedTables)) expect(sheet[0]).toEqual(expectedHeaders)
       return workbook
@@ -237,6 +244,46 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     const crossOrigin = await fixture.json(adminPath, { method: 'PUT', headers: { Origin: 'https://foreign.invalid' }, body: '{"enabled":true}' })
     expect(crossOrigin.status).toBe(403)
     expect((await fixture.json(adminPath, { method: 'PUT', body: '{"enabled":true}' })).status).toBe(200)
+    const today = beijingCalendarDate()
+    const seasonEnd = beijingCalendarDate(Date.now() + 45 * 86400000)
+    const recordInput = { activity: 'wanmeng', label: '人工第一轮', startDate: today, endDate: today,
+      seasonName: '人工秋季赛', seasonStartDate: today, seasonEndDate: seasonEnd }
+    expect((await fixture.json(`${overviewPath}/records`, { method: 'POST', headers: { Origin: 'https://foreign.invalid' },
+      body: JSON.stringify(recordInput) })).status).toBe(403)
+    const created = await fixture.json(`${overviewPath}/records`, { method: 'POST', body: JSON.stringify(recordInput) })
+    expect(created.status, JSON.stringify(created.body)).toBe(201)
+    const recordId = created.body.record.id
+    expect(created.body.record.queriedAt).toBeNull()
+    const beforeQuery = await fixture.json(`${overviewPath}/records/${recordId}`)
+    expect(beforeQuery.body.record.snapshot).toBeNull()
+    // The HTTP write routes enforce the same Beijing-day boundary as the picker;
+    // a long Wanmeng season remains valid, but its round cannot bypass the limit.
+    const limitDate = beijingCalendarDate(Date.now() + 7 * 86400000)
+    const beyondLimitDate = beijingCalendarDate(Date.now() + 8 * 86400000)
+    const boundaryRecord = await fixture.json(`${overviewPath}/records`, { method: 'POST', body: JSON.stringify({
+      activity: 'tianmo', label: '一周边界', startDate: limitDate, endDate: limitDate,
+      seasonName: null, seasonStartDate: null, seasonEndDate: null,
+    }) })
+    expect(boundaryRecord.status, JSON.stringify(boundaryRecord.body)).toBe(201)
+    const recordsBeforeRejectedWrite = await fixture.json(`${overviewPath}/records`)
+    const futureCreate = await fixture.json(`${overviewPath}/records`, { method: 'POST', body: JSON.stringify({
+      ...recordInput, label: '超出一周的轮次', startDate: beyondLimitDate, endDate: beyondLimitDate,
+    }) })
+    expect(futureCreate.status).toBe(400)
+    expect(futureCreate.body.error).toBe('overview_record_date_too_far')
+    const futureEdit = await fixture.json(`${overviewPath}/records/${recordId}`, { method: 'PUT', body: JSON.stringify({
+      ...recordInput, endDate: beyondLimitDate,
+    }) })
+    expect(futureEdit.status).toBe(400)
+    expect(futureEdit.body.error).toBe('overview_record_date_too_far')
+    expect((await fixture.json(`${overviewPath}/records/${recordId}`)).body.record).toEqual(beforeQuery.body.record)
+    expect((await fixture.json(`${overviewPath}/records`)).body.records).toEqual(recordsBeforeRejectedWrite.body.records)
+    expect((await fixture.json(`${overviewPath}/records/${recordId}/export`)).status).toBe(409)
+    const calendarOnly = await fixture.json(`${overviewPath}/records`, { method: 'POST', body: JSON.stringify({
+      activity: 'beiming', label: '北冥开放记录', startDate: today, endDate: today,
+      seasonName: null, seasonStartDate: null, seasonEndDate: null,
+    }) })
+    expect(calendarOnly.status).toBe(201)
     const inherited = await fixture.json(overviewPath)
     expect(inherited.body.account).toMatchObject({ configured: true, serverId: account.serverId, label: '共用评级账号' })
     expect((await fixture.json(`${overviewPath}/exports/wanmeng`)).status).toBe(409)
@@ -257,7 +304,7 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     const configuredPoolAccountId = sharedPool.find((row) => row.ratingAccount)?.id
     expect(configuredPoolAccountId).toBeTruthy()
     expect((await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"not-allowed"}' })).status).toBe(400)
-    const started = await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"wanmeng"}' })
+    const started = await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: JSON.stringify({ activity: 'wanmeng', recordId }) })
     expect(started.status, JSON.stringify(started.body)).toBe(202)
     const jobId = started.body.job.id
     const wait = async (id: string) => {
@@ -277,6 +324,8 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     expect(result.snapshot.tables[0].rows[0]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
     expect(result.snapshot.tables[0].rows).toHaveLength(2)
     expect(JSON.stringify(result)).not.toContain(playerId)
+    expect(JSON.stringify(result)).not.toContain('f6字段')
+    expect(JSON.stringify(result)).not.toContain('未构造该数据')
     expect(JSON.stringify(result)).not.toContain('成员标识')
     expect(result.snapshot.warnings).toEqual([
       '离线夹具，不代表真实活动数据',
@@ -286,6 +335,19 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     expect(wanmengWorkbook.rows[0][1]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
     const wanmengSingle = await downloadWorkbook(`${overviewPath}/exports/wanmeng/tables/0`, 1, wanmengHeaders)
     expect(wanmengSingle.rows[0][1]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
+    const savedRecord = await fixture.json(`${overviewPath}/records/${recordId}`)
+    expect(savedRecord.body.record).toMatchObject({ ...recordInput, legacy: false })
+    expect(savedRecord.body.record.snapshot?.tables[0].columns).toEqual(wanmengHeaders)
+    expect(JSON.stringify(savedRecord.body)).not.toContain(playerId)
+    const recordWorkbook = await downloadWorkbook(`${overviewPath}/records/${recordId}/export`, 4, wanmengHeaders)
+    expect(recordWorkbook.rows.at(-1)).toContainEqual(['期次／轮次', '人工第一轮'])
+    expect(recordWorkbook.rows.at(-1)).toContainEqual(['活动开始日期（北京时间）', today])
+    const records = await fixture.json(`${overviewPath}/records`)
+    expect(records.body.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: recordId, queriedAt: expect.any(String) }),
+      expect.objectContaining({ id: calendarOnly.body.record.id, queriedAt: null }),
+    ]))
+    expect(JSON.stringify(records.body)).not.toContain('tables')
     expect((await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"wanmeng"}' })).status).toBe(429)
 
     const authDb = new DatabaseSync(path.join(runtime, 'data', 'auth.sqlite3'))
@@ -304,6 +366,8 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
       expect(memberJob.body.snapshot.tables[0].rows[0]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
       expect(JSON.stringify(memberJob.body)).not.toContain(playerId)
       await downloadWorkbook(`${overviewPath}/exports/wanmeng/tables/0`, 1, wanmengHeaders)
+      expect((await fixture.json(`${overviewPath}/records/${recordId}`)).status).toBe(200)
+      expect((await fixture.json(`/local-data/cross/${regionId}/union/3111549999/overview/records/${recordId}`)).status).toBe(403)
       expect((await fixture.json(`${overviewPath}/exports/wanmeng/tables/missing`)).status).toBe(404)
       expect((await fixture.json(adminPath, { method: 'PUT', body: '{"enabled":false}' })).status).toBe(403)
       expect((await fixture.json(`/local-data/cross/${regionId}/union/3111549999/overview/jobs/${jobId}`)).status).toBe(403)
@@ -311,6 +375,7 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
       authDb.prepare("update site_alliance_memberships set expires_at='2000-01-01T00:00:00Z'").run()
       expect((await fixture.json(overviewPath)).status).toBe(403)
       expect((await fixture.json(`${overviewPath}/exports/wanmeng`)).status).toBe(403)
+      expect((await fixture.json(`${overviewPath}/records/${recordId}/export`)).status).toBe(403)
       authDb.prepare("update site_users set base_role='admin' where username='fixtureadmin'").run()
     } finally { authDb.close() }
 
@@ -323,6 +388,8 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     expect(restored.body.snapshots.wanmeng.tables[0].rows[0]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
     expect(JSON.stringify(restored.body)).not.toContain(playerId)
     expect(restored.body.account.configured).toBe(true)
+    const restoredRecord = await fixture.json(`${overviewPath}/records/${recordId}`)
+    expect(restoredRecord.body.record.snapshot?.tables[0].rows[0]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
     const other = await fixture.json(`${overviewPath}/queries`, { method: 'POST', body: '{"activity":"weiyang"}' })
     expect(other.status).toBe(202)
     const weiyang = await wait(other.body.job.id)
@@ -385,6 +452,10 @@ print(json.dumps({'sheets': book.sheetnames, 'rows': [[list(row) for row in shee
     expect(detached.status).toBe(200)
     expect(detached.body.account.configured).toBe(false)
     expect(detached.body.snapshots).toEqual({ wanmeng: null, weiyang: null })
+    const detachedRecord = await fixture.json(`${overviewPath}/records/${recordId}`)
+    expect(detachedRecord.status).toBe(200)
+    expect(detachedRecord.body.record.snapshot?.tables[0].rows[0]).toEqual([1, 'fixture角色', '9007199254740993', '4'])
+    await downloadWorkbook(`${overviewPath}/records/${recordId}/export/tables/0`, 1, wanmengHeaders)
     const detachedCredentials = await readFile(path.join(runtime, 'secrets', 'cross_accounts.private.csv'), 'utf8')
     expect(detachedCredentials).toContain(account.password)
     expect(detachedCredentials).toContain(configuredAccount.password)

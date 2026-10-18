@@ -3,6 +3,7 @@ import { GuildOverviewError, type createGuildOverviewService, type GuildOverview
 import { RequestSecurityError } from './security.ts'
 import { isOwnGuild, type GuildAccessUser } from './guildAccess.ts'
 import { buildGuildOverviewExport, GuildOverviewExportError } from './guildOverviewExport.ts'
+import type { OverviewRecord } from '../shared/guildOverviewRecords.ts'
 
 export interface GuildOverviewTarget {
   regionId: number
@@ -33,6 +34,10 @@ const WEIYANG_DERIVED_HEADERS = new Set([
 const OUTDATED_SHARED_POOL_WARNING = '领取率与缺口只按本盟共享池总发放成长值作基准；未验证个人额度或实际可领上限。'
 const OUTDATED_DUPLICATE_ID_WARNING = '存在昵称重复；相关玩家ID及跨表对照已留空，未按昵称强行合并。'
 const PUBLIC_DUPLICATE_NAME_WARNING = '存在昵称重复；记录按原始条目保留，未按昵称强行合并。'
+const INTERNAL_PROTOCOL_WARNINGS = new Set([
+  '万盟争锋数据来自本次只读响应；f6字段语义未知且未展示。',
+  '逐成员逐任务完成状态无可验证只读字段，未构造该数据。',
+])
 
 function normalizedHeader(column: string): string {
   return column.replace(/\s/g, '').toLowerCase().replace(/[（）]/g, character => character === '（' ? '(' : ')')
@@ -40,13 +45,16 @@ function normalizedHeader(column: string): string {
 
 /** Private snapshots may retain raw IDs and old cached member labels; neither is needed in public tables. */
 export function projectGuildOverviewSnapshot(snapshot: GuildOverviewSnapshot): GuildOverviewSnapshot {
+  // Retired implementation notes may still exist in old latest files and archived records.
+  // Keep private artifacts unchanged, while applying the same cleanup to UI and XLSX.
+  const warnings = snapshot.warnings.filter(warning => !INTERNAL_PROTOCOL_WARNINGS.has(warning.trim()))
   return {
     ...snapshot,
     warnings: snapshot.activity === 'weiyang'
-      ? snapshot.warnings
+      ? warnings
         .filter(warning => warning.trim() !== OUTDATED_SHARED_POOL_WARNING)
         .map(warning => warning === OUTDATED_DUPLICATE_ID_WARNING ? PUBLIC_DUPLICATE_NAME_WARNING : warning)
-      : [...snapshot.warnings],
+      : warnings,
     tables: snapshot.tables
       .filter(table => snapshot.activity !== 'weiyang'
         || (table.id.toLowerCase() !== 'weiyang_send_receive_comparison' && table.title !== '发放领取对照'))
@@ -83,7 +91,7 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
     const { req, res, pathname, user } = request
     const adminList = pathname === '/local-admin/guild-overviews'
     const adminMatch = pathname.match(/^\/local-admin\/guild-overviews\/(\d+)\/([^/]+)$/)
-    const guildMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/overview(?:\/(account|queries|jobs\/([0-9a-f-]{36})|exports\/(wanmeng|weiyang)(?:\/tables\/([^/]+))?))?$/i)
+    const guildMatch = pathname.match(/^\/local-data\/cross\/(\d+)\/union\/([^/]+)\/overview(?:\/(account|queries|jobs\/([0-9a-f-]{36})|exports\/(wanmeng|weiyang)(?:\/tables\/([^/]+))?|records(?:\/([^/]+)(?:\/(import-latest|export)(?:\/tables\/([^/]+))?)?)?))?$/i)
     if (!adminList && !adminMatch && !guildMatch) return false
     const send = (status: number, value: unknown) => options.sendJson(res, status, value)
     const fail = (status: number, error: string, message: string) => send(status, { ok: false, error, message })
@@ -93,6 +101,9 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
         return true
       }
       const snapshotView = (snapshot: GuildOverviewSnapshot) => projectGuildOverviewSnapshot(snapshot)
+      const recordView = (record: OverviewRecord<GuildOverviewSnapshot>) => ({
+        ...record, snapshot: record.snapshot ? snapshotView(record.snapshot) : null,
+      })
       const stateView = (state: GuildOverviewState): GuildOverviewState => ({
         ...state,
         snapshots: {
@@ -168,7 +179,52 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
         return true
       }
       const action = guildMatch![3] || ''
-      if (!action && req.method === 'GET') {
+      if (action === 'records' || action.startsWith('records/')) {
+        const id = guildMatch![7]
+        const subAction = guildMatch![8]
+        if (id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+          fail(400, 'overview_record_invalid', '活动档案标识无效')
+          return true
+        }
+        if (!id && req.method === 'GET') {
+          send(200, { ok: true, records: await options.service.listRecords(regionId, unionId) })
+        } else if ((!id && req.method === 'POST') || (id && !subAction && req.method === 'PUT')) {
+          const input = await options.readJson(req)
+          // Only manual calendar metadata is accepted. Never accept a browser-supplied snapshot or guild identity.
+          const metadata = { activity: input.activity, label: input.label, startDate: input.startDate, endDate: input.endDate,
+            seasonName: input.seasonName, seasonStartDate: input.seasonStartDate, seasonEndDate: input.seasonEndDate }
+          const record = id
+            ? await options.service.saveRecord(regionId, unionId, metadata, id)
+            : await options.service.saveRecord(regionId, unionId, metadata)
+          options.audit(req, 'guild_overview_record_saved', { regionId, unionId, recordId: record.id, activity: record.activity })
+          send(id ? 200 : 201, { ok: true, record })
+        } else if (id && subAction === 'import-latest' && !guildMatch![9] && req.method === 'POST') {
+          const record = await options.service.attachLatestToRecord(regionId, unionId, id)
+          options.audit(req, 'guild_overview_record_snapshot_attached', { regionId, unionId, recordId: id, activity: record.activity })
+          send(200, { ok: true, record: recordView(record) })
+        } else if (id && (!subAction || subAction === 'export') && req.method === 'GET') {
+          const record = await options.service.getRecord(regionId, unionId, id)
+          if (!record) {
+            fail(404, 'overview_record_not_found', '未找到该妖盟的活动档案')
+            return true
+          }
+          if (!subAction) send(200, { ok: true, record: recordView(record) })
+          else if (!record.snapshot) fail(409, 'overview_snapshot_required', '该档案尚未采集数据，暂无可导出表格')
+          else {
+            let tableId: string | undefined
+            if (guildMatch![9]) {
+              try { tableId = decodeURIComponent(guildMatch![9]) } catch {
+                fail(400, 'invalid_export_request', '导出表格参数无效')
+                return true
+              }
+            }
+            const file = buildGuildOverviewExport(snapshotView(record.snapshot), guildName, tableId, record)
+            options.audit(req, 'guild_overview_record_export_downloaded', { regionId, unionId, recordId: id, activity: record.activity,
+              ...(tableId ? { tableId } : {}) })
+            options.sendXlsx(res, file.body, file.filename)
+          }
+        } else fail(405, 'method_not_allowed', '该操作不支持此请求方法')
+      } else if (!action && req.method === 'GET') {
         const state = await options.service.getState(regionId, unionId)
         send(200, { ok: true, ...stateView(state), target: { regionId, unionId, guildName } })
       } else if (action.startsWith('exports/') && req.method === 'GET') {
@@ -208,6 +264,11 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
           fail(400, 'invalid_activity', '请选择万盟争锋或未央仙境')
           return true
         }
+        if (input.recordId !== undefined && (typeof input.recordId !== 'string'
+          || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.recordId))) {
+          fail(400, 'overview_record_invalid', '请先选择有效的活动档案')
+          return true
+        }
         if (!target.unionServerId || !Number.isSafeInteger(target.unionServerId) || target.unionServerId <= 0) {
           fail(409, 'guild_server_unknown', '妖盟原始服号缺失，请先更新该妖盟的数据')
           return true
@@ -216,8 +277,11 @@ export function createGuildOverviewRouteHandler(options: GuildOverviewRouteOptio
           fail(409, 'collection_busy', '其他采集任务正在执行，请稍后查询，避免账号顶号')
           return true
         }
-        const job = await options.service.startQuery(regionId, unionId, input.activity, target.unionServerId)
-        options.audit(req, 'guild_overview_query_started', { regionId, unionId, activity: input.activity, jobId: job.id })
+        const job = input.recordId === undefined
+          ? await options.service.startQuery(regionId, unionId, input.activity, target.unionServerId)
+          : await options.service.startQuery(regionId, unionId, input.activity, target.unionServerId, input.recordId)
+        options.audit(req, 'guild_overview_query_started', { regionId, unionId, activity: input.activity, jobId: job.id,
+          ...(input.recordId ? { recordId: input.recordId } : {}) })
         send(202, { ok: true, job })
       } else if (action.startsWith('jobs/') && req.method === 'GET') {
         const result = await options.service.getJob(regionId, unionId, guildMatch![4])

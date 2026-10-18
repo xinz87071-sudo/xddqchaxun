@@ -108,6 +108,119 @@
   gap: 1rem;
 }
 
+.guild-overview-records {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.guild-overview-records__toolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  min-width: 0;
+}
+.guild-overview-records__chips {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 0.15rem 0.1rem 0.35rem;
+}
+.guild-overview-record-chip,
+.guild-overview-records__manage > summary {
+  flex: 0 0 auto;
+  min-height: 2.1rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-s1);
+  color: var(--fg-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.guild-overview-record-chip:hover,
+.guild-overview-records__manage > summary:hover { border-color: var(--primary); color: var(--fg-primary); }
+.guild-overview-record-chip:focus-visible,
+.guild-overview-records__manage > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.guild-overview-record-chip.is-active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--bg-s1)); color: var(--primary); font-weight: 600; }
+.guild-overview-record-chip:disabled { cursor: default; opacity: 0.65; }
+.guild-overview-records__manage { position: relative; flex: 0 0 auto; margin-left: auto; padding-top: 0.15rem; }
+.guild-overview-records__manage > summary { display: flex; align-items: center; list-style: none; }
+.guild-overview-records__manage > summary::-webkit-details-marker { display: none; }
+.guild-overview-records__menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  display: grid;
+  gap: 0.3rem;
+  min-width: 10rem;
+  max-width: calc(100vw - 4rem);
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-s1);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
+}
+.guild-overview-records__menu .btn { justify-content: flex-start; min-height: 2.1rem; padding: 0.35rem 0.55rem; font-size: 0.78rem; white-space: nowrap; }
+.guild-overview-records__notice {
+  margin: 0.75rem 0 0;
+  color: var(--fg-secondary);
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+.guild-overview-record-calendar { width: 100%; }
+.guild-overview-record-calendar .guild-trend-calendar__trigger { width: 100%; min-width: 0; }
+.guild-overview-record-calendar .guild-trend-calendar__trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guild-overview-record-calendar .guild-trend-calendar__popover { width: min(276px, calc(100vw - 2.4rem)); }
+.guild-overview-record-calendar__hint { margin: 0.45rem 0 0; color: var(--fg-tertiary); font-size: 0.68rem; line-height: 1.4; }
+
+.guild-overview-record-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+  padding: 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-s2) 70%, transparent);
+}
+.guild-overview-record-form > label,
+.guild-overview-record-form__date-field > label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--fg-tertiary);
+  font-size: 0.8rem;
+}
+.guild-overview-record-form > label input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.65rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-s1);
+  color: var(--fg-primary);
+  font: inherit;
+}
+.guild-overview-record-form__head,
+.guild-overview-record-form__dates,
+.guild-overview-record-form__actions { grid-column: 1 / -1; }
+.guild-overview-record-form__head { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; }
+.guild-overview-record-form__head h3 { margin: 0; font-size: 0.95rem; }
+.guild-overview-record-form__dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem; }
+.guild-overview-record-form__date-field { display: grid; gap: 0.35rem; min-width: 0; }
+.guild-overview-record-form__actions { display: flex; justify-content: flex-end; }
+
 .guild-overview-account-note,
 .guild-overview-snapshot-note {
   color: var(--fg-secondary);
@@ -260,6 +373,10 @@
 
 .guild-overview-activity-heading p { margin: 0.35rem 0 0; color: var(--fg-secondary); font-size: 0.82rem; }
 .guild-overview-query-button { flex: 0 0 auto; }
+.guild-overview-record-context,
+.guild-overview-record-query-hint { margin: 0; color: var(--fg-secondary); font-size: 0.8rem; line-height: 1.5; }
+.guild-overview-record-context.is-legacy { color: var(--fg-tertiary); }
+.guild-overview-record-query-hint { padding: 0.55rem 0.7rem; border-radius: 7px; background: var(--bg-s2); }
 
 .guild-overview-job-status,
 .guild-overview-error,
@@ -374,6 +491,12 @@
   .guild-overview-account-compact__status { text-align: left; }
   .guild-overview-account-form,
   .guild-overview-admin-form { grid-template-columns: minmax(0, 1fr); }
+  .guild-overview-record-form,
+  .guild-overview-record-form__dates { grid-template-columns: minmax(0, 1fr); }
+  .guild-overview-record-form__head,
+  .guild-overview-record-form__dates,
+  .guild-overview-record-form__actions { grid-column: auto; }
+  .guild-overview-record-form__actions .btn { width: 100%; }
   .guild-overview-account-actions { grid-column: auto; }
   .guild-overview-query-button,
   .guild-overview-account-actions .btn { width: 100%; }

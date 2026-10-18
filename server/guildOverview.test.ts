@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,8 +12,11 @@ import {
 import {
   guildOverviewAccountGeneration,
   type GuildOverviewAccountInput,
+  type GuildOverviewAccountReference,
   type GuildOverviewAccountStore,
 } from './guildOverviewAccounts.ts'
+import { createGuildOverviewRecordsStore } from './guildOverviewRecords.ts'
+import type { OverviewRecordInput } from '../shared/guildOverviewRecords.ts'
 
 const tempRoots: string[] = []
 
@@ -101,6 +105,24 @@ async function waitUntilIdle(service: ReturnType<typeof createGuildOverviewServi
   const deadline = Date.now() + timeoutMs
   while (service.isBusy() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
   expect(service.isBusy()).toBe(false)
+}
+
+async function writeLatestFixture(
+  roots: Awaited<ReturnType<typeof createRoots>>,
+  target: { regionId: number; unionId: string },
+  value: GuildOverviewSnapshot,
+) {
+  const stored = JSON.parse(await fs.readFile(path.join(roots.secretsRoot, 'guild_overviews.local.json'), 'utf8')) as {
+    guilds: Array<{ regionId: number; unionId: string; account: GuildOverviewAccountReference | null }>
+  }
+  const guild = stored.guilds.find((entry) => entry.regionId === target.regionId && entry.unionId === target.unionId)
+  if (!guild) throw new Error('test fixture guild missing')
+  const account = await roots.accountStore.resolve(target, guild.account)
+  if (!account) throw new Error('test fixture account missing')
+  const guildDigest = createHash('sha256').update(`${target.regionId}\0${target.unionId}`).digest('hex')
+  const file = path.join(roots.outputsRoot, 'guild_overviews', String(target.regionId), guildDigest, account.generation, `${value.activity}.json`)
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, JSON.stringify(value), 'utf8')
 }
 
 describe('guild overview service', () => {
@@ -674,6 +696,318 @@ describe('guild overview service', () => {
     const tooMuchOutput = await service.startQuery(411, 'union-411', 'wanmeng', 311154)
     await waitUntilIdle(service)
     expect((await service.getState(411, 'union-411')).job).toMatchObject({ id: tooMuchOutput.id, status: 'error' })
+    await service.close()
+  })
+
+  it('validates manual activity dates, immutable activity types, duplicate labels, invalid ids, and disabled/cross-guild reads', async () => {
+    const roots = await createRoots()
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
+    await configure(service, 411, 'union-records-a')
+    await configure(service, 411, 'union-records-b')
+    const valid = {
+      activity: 'wanmeng',
+      label: '第 1 轮',
+      startDate: '2026-10-16',
+      endDate: '2026-10-19',
+      seasonName: '2026 秋季赛',
+      seasonStartDate: '2026-10-01',
+      seasonEndDate: '2026-10-31',
+    } as const
+    const record = await service.saveRecord(411, 'union-records-a', valid)
+
+    await expect(service.saveRecord(411, 'union-records-a', { ...valid, startDate: '2026-02-29' }))
+      .rejects.toMatchObject({ code: 'overview_record_invalid', message: '活动档案信息无效' })
+    await expect(service.saveRecord(411, 'union-records-a', { ...valid, startDate: '2026-10-20', endDate: '2026-10-19' }))
+      .rejects.toMatchObject({ code: 'overview_record_invalid' })
+    await expect(service.saveRecord(411, 'union-records-a', { ...valid, seasonEndDate: '2026-10-18' }))
+      .rejects.toMatchObject({ code: 'overview_record_invalid' })
+    await expect(service.saveRecord(411, 'union-records-a', { ...valid, label: '第 1 轮' }))
+      .rejects.toMatchObject({ code: 'overview_record_duplicate', message: '该活动期次档案已存在' })
+    await expect(service.saveRecord(411, 'union-records-a', { ...valid, activity: 'weiyang' }, record.id))
+      .rejects.toMatchObject({ code: 'overview_record_invalid' })
+    await expect(service.getRecord(411, 'union-records-a', '../bad-id'))
+      .rejects.toMatchObject({ code: 'overview_record_invalid' })
+    expect(await service.getRecord(411, 'union-records-b', record.id)).toBeNull()
+    expect(await service.listRecords(411, 'union-records-b')).toEqual([])
+    expect(await service.getRecord(411, 'union-records-a', record.id)).toMatchObject({
+      id: record.id,
+      activity: 'wanmeng',
+      snapshot: null,
+      legacy: false,
+    })
+
+    await service.setEnabled(411, 'union-records-a', false, '测试妖盟')
+    await expect(service.listRecords(411, 'union-records-a')).rejects.toMatchObject({ code: 'overview_record_not_found' })
+    await expect(service.getRecord(411, 'union-records-a', record.id)).rejects.toMatchObject({ code: 'overview_record_not_found' })
+    await service.close()
+  })
+
+  it('binds each live query to one record, isolates period snapshots, and retains prior record/latest data after failure', async () => {
+    const roots = await createRoots()
+    let now = Date.parse('2026-10-16T04:00:00.000Z')
+    let marker = 'round-one-v1'
+    let fail = false
+    const runner: GuildOverviewRunner = async (request) => {
+      if (fail) return JSON.stringify({ status: 'error', message: 'private runner error' })
+      const current = snapshot(request.regionId, request.unionId, request.activity)
+      current.queriedAt = new Date(now).toISOString()
+      current.roundLabel = marker
+      current.tables[0].rows[0][2] = marker
+      return successOutput(current)
+    }
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner, clock: () => now })
+    await configure(service)
+    const calendar = {
+      activity: 'wanmeng' as const,
+      startDate: '2026-10-16',
+      endDate: '2026-10-20',
+      seasonName: '2026 秋季赛',
+      seasonStartDate: '2026-10-01',
+      seasonEndDate: '2026-10-31',
+    }
+    const first = await service.saveRecord(411, 'union-411', { ...calendar, label: '第 1 轮' })
+    const second = await service.saveRecord(411, 'union-411', { ...calendar, label: '第 2 轮' })
+
+    const firstJob = await service.startQuery(411, 'union-411', 'wanmeng', 311154, first.id)
+    expect(firstJob).toMatchObject({ status: 'running', recordId: first.id })
+    await waitUntilIdle(service)
+    const firstJobResult = await service.getJob(411, 'union-411', firstJob.id)
+    marker = 'round-two-v2'
+    now += 30_001
+    const secondJob = await service.startQuery(411, 'union-411', 'wanmeng', 311154, second.id)
+    expect(secondJob).toMatchObject({ recordId: second.id })
+    await waitUntilIdle(service)
+
+    expect((await service.getRecord(411, 'union-411', first.id))?.snapshot?.tables[0].rows[0][2]).toBe('round-one-v1')
+    expect((await service.getRecord(411, 'union-411', second.id))?.snapshot?.tables[0].rows[0][2]).toBe('round-two-v2')
+    expect(firstJobResult?.snapshot?.tables[0].rows[0][2]).toBe('round-one-v1')
+    expect((await service.getState(411, 'union-411')).snapshots.wanmeng?.tables[0].rows[0][2]).toBe('round-two-v2')
+
+    fail = true
+    now += 30_001
+    const failed = await service.startQuery(411, 'union-411', 'wanmeng', 311154, first.id)
+    await waitUntilIdle(service)
+    expect((await service.getState(411, 'union-411')).job).toMatchObject({ id: failed.id, recordId: first.id, status: 'error' })
+    expect((await service.getRecord(411, 'union-411', first.id))?.snapshot?.tables[0].rows[0][2]).toBe('round-one-v1')
+    expect((await service.getState(411, 'union-411')).snapshots.wanmeng?.tables[0].rows[0][2]).toBe('round-two-v2')
+    await service.close()
+  })
+
+  it('deduplicates implicit legacy imports and preserves account-independent records across detach/restart', async () => {
+    const roots = await createRoots()
+    let now = Date.parse('2026-10-16T00:00:00.000Z')
+    const runner: GuildOverviewRunner = async (request) => {
+      const current = snapshot(request.regionId, request.unionId, request.activity)
+      current.queriedAt = new Date(now).toISOString()
+      return successOutput(current)
+    }
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner, clock: () => now })
+    await configure(service)
+    const legacyJob = await service.startQuery(411, 'union-411', 'wanmeng', 311154)
+    expect(legacyJob.recordId).toBeUndefined()
+    await waitUntilIdle(service)
+    const afterQuery = await service.listRecords(411, 'union-411')
+    expect(afterQuery).toHaveLength(1)
+    expect(afterQuery[0]).toMatchObject({ legacy: true, startDate: null, endDate: null, queriedAt: new Date(now).toISOString() })
+    await service.getState(411, 'union-411')
+    expect(await service.listRecords(411, 'union-411')).toHaveLength(1)
+
+    const named = await service.saveRecord(411, 'union-411', {
+      activity: 'wanmeng', label: '待确认后第 1 轮', startDate: '2026-10-16', endDate: '2026-10-17',
+      seasonName: '2026 秋季赛', seasonStartDate: '2026-10-01', seasonEndDate: '2026-10-31',
+    })
+    await service.attachLatestToRecord(411, 'union-411', named.id)
+    const countBeforeAccountChange = (await service.listRecords(411, 'union-411')).length
+    await service.configureAccount(411, 'union-411', { ...credentials, username: 'replacement-login', password: 'replacement-password' })
+    expect((await service.listRecords(411, 'union-411')).length).toBe(countBeforeAccountChange)
+    await service.close()
+
+    const restarted = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner, clock: () => now })
+    expect(await restarted.listRecords(411, 'union-411')).toHaveLength(countBeforeAccountChange)
+    expect((await restarted.getRecord(411, 'union-411', named.id))?.snapshot?.tables[0].rows[0][2]).toBe(10)
+    await restarted.deleteAccount(411, 'union-411')
+    expect((await restarted.getRecord(411, 'union-411', named.id))?.snapshot?.tables[0].rows[0][2]).toBe(10)
+    await restarted.setEnabled(411, 'union-411', false, '测试妖盟')
+    await expect(restarted.getRecord(411, 'union-411', named.id)).rejects.toMatchObject({ code: 'overview_record_not_found' })
+    await restarted.close()
+  })
+
+  it('migrates pre-existing latest snapshots before account generation cleanup and unlink', async () => {
+    const roots = await createRoots()
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
+    const targetA = { regionId: 411, unionId: 'union-migrate-account' }
+    const targetB = { regionId: 411, unionId: 'union-migrate-delete' }
+    await configure(service, targetA.regionId, targetA.unionId)
+    await configure(service, targetB.regionId, targetB.unionId)
+    const oldA = { ...snapshot(targetA.regionId, targetA.unionId), queriedAt: '2026-10-15T00:00:00.000Z' }
+    const oldB = { ...snapshot(targetB.regionId, targetB.unionId, 'weiyang'), queriedAt: '2026-10-14T00:00:00.000Z' }
+    await writeLatestFixture(roots, targetA, oldA)
+    await writeLatestFixture(roots, targetB, oldB)
+
+    await service.configureAccount(targetA.regionId, targetA.unionId, {
+      ...credentials, username: 'new-account-login', password: 'new-account-password',
+    })
+    await service.deleteAccount(targetB.regionId, targetB.unionId)
+
+    const migratedA = await service.listRecords(targetA.regionId, targetA.unionId)
+    const migratedB = await service.listRecords(targetB.regionId, targetB.unionId)
+    expect(migratedA).toHaveLength(1)
+    expect(migratedA[0]).toMatchObject({ activity: 'wanmeng', legacy: true, startDate: null, queriedAt: oldA.queriedAt })
+    expect(migratedB).toHaveLength(1)
+    expect(migratedB[0]).toMatchObject({ activity: 'weiyang', legacy: true, startDate: null, queriedAt: oldB.queriedAt })
+    expect((await service.getRecord(targetA.regionId, targetA.unionId, migratedA[0].id))?.snapshot).toMatchObject({ queriedAt: oldA.queriedAt })
+    expect((await service.getRecord(targetB.regionId, targetB.unionId, migratedB[0].id))?.snapshot).toMatchObject({ queriedAt: oldB.queriedAt })
+    await service.close()
+  })
+
+  it('fails closed on an unreadable records database without returning its path or diagnostics', async () => {
+    const roots = await createRoots()
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })
+    await configure(service)
+    await fs.mkdir(path.join(roots.outputsRoot, 'guild_overview_records.sqlite3'))
+
+    await expect(service.listRecords(411, 'union-411')).rejects.toMatchObject({
+      status: 500,
+      code: 'overview_record_storage_failure',
+      message: '活动档案存储暂不可用',
+    })
+    await service.close()
+  })
+
+  it('attaches latest only when its activity and Beijing query date fit a manually entered record, with no runner call', async () => {
+    const roots = await createRoots()
+    let queryCalls = 0
+    const runner: GuildOverviewRunner = async (request) => {
+      queryCalls += 1
+      const current = snapshot(request.regionId, request.unionId, request.activity)
+      current.queriedAt = '2026-10-16T00:00:00.000Z'
+      return successOutput(current)
+    }
+    const service = createGuildOverviewService({
+      ...roots,
+      pythonCommand: 'unused',
+      runner,
+      clock: () => Date.parse('2026-10-16T00:00:00.000Z'),
+    })
+    await configure(service)
+    const record = await service.saveRecord(411, 'union-411', {
+      activity: 'wanmeng', label: '第 1 轮', startDate: '2026-10-16', endDate: '2026-10-16',
+      seasonName: '2026 秋季赛', seasonStartDate: '2026-10-01', seasonEndDate: '2026-10-31',
+    })
+    await service.startQuery(411, 'union-411', 'wanmeng', 311154)
+    await waitUntilIdle(service)
+    const latestRecord = await service.attachLatestToRecord(411, 'union-411', record.id)
+    expect(latestRecord.snapshot).toMatchObject({ activity: 'wanmeng', queriedAt: '2026-10-16T00:00:00.000Z' })
+    expect(queryCalls).toBe(1)
+
+    const outside = await service.saveRecord(411, 'union-411', {
+      activity: 'wanmeng', label: '第 2 轮', startDate: '2026-10-17', endDate: '2026-10-17',
+      seasonName: '2026 秋季赛', seasonStartDate: '2026-10-01', seasonEndDate: '2026-10-31',
+    })
+    await expect(service.attachLatestToRecord(411, 'union-411', outside.id))
+      .rejects.toMatchObject({ code: 'overview_record_not_current' })
+    await expect(service.startQuery(411, 'union-411', 'wanmeng', 311154, outside.id))
+      .rejects.toMatchObject({ code: 'overview_record_not_current' })
+    await expect(service.startQuery(411, 'union-411', 'beiming' as 'wanmeng', 311154))
+      .rejects.toMatchObject({ code: 'overview_record_unsupported' })
+    expect(queryCalls).toBe(1)
+    await service.close()
+  })
+
+  it('enforces the inclusive seven-day activity date limit for create and edit at save time without writing rejected input', async () => {
+    const roots = await createRoots()
+    let now = Date.parse('2026-10-16T04:00:00.000Z') // Beijing 2026-10-16
+    const service = createGuildOverviewService({
+      ...roots,
+      pythonCommand: 'unused',
+      runner: async () => '',
+      clock: () => now,
+    })
+    await configure(service)
+
+    const boundary: OverviewRecordInput = {
+      activity: 'wanmeng',
+      label: '边界轮次',
+      startDate: '2026-10-16',
+      endDate: '2026-10-23',
+      seasonName: '跨年长赛季',
+      seasonStartDate: '2026-10-01',
+      seasonEndDate: '2028-12-31',
+    }
+    const created = await service.saveRecord(411, 'union-411', boundary)
+    expect(created).toMatchObject({ label: '边界轮次', startDate: '2026-10-16', endDate: '2026-10-23' })
+
+    const historical = await service.saveRecord(411, 'union-411', {
+      activity: 'weiyang',
+      label: '历史活动',
+      startDate: '2020-02-28',
+      endDate: '2020-03-01',
+      seasonName: null,
+      seasonStartDate: null,
+      seasonEndDate: null,
+    })
+    expect(historical.startDate).toBe('2020-02-28')
+
+    const tooFar: OverviewRecordInput = { ...boundary, label: '超期新建', endDate: '2026-10-24' }
+    await expect(service.saveRecord(411, 'union-411', tooFar)).rejects.toMatchObject({
+      status: 400,
+      code: 'overview_record_date_too_far',
+      message: '活动日期不能超过北京时间今天之后7天',
+    })
+    expect((await service.listRecords(411, 'union-411')).map((record) => record.label)).toEqual(['边界轮次', '历史活动'])
+
+    await expect(service.saveRecord(411, 'union-411', { ...boundary, endDate: '2026-10-24' }, created.id))
+      .rejects.toMatchObject({ status: 400, code: 'overview_record_date_too_far' })
+    expect(await service.getRecord(411, 'union-411', created.id)).toMatchObject({
+      id: created.id,
+      label: '边界轮次',
+      startDate: '2026-10-16',
+      endDate: '2026-10-23',
+    })
+    expect((await service.listRecords(411, 'union-411')).map((record) => record.label)).toEqual(['边界轮次', '历史活动'])
+
+    // The injected clock is consulted at the actual save boundary, not request parsing time.
+    now = Date.parse('2026-10-17T04:00:00.000Z') // Beijing 2026-10-17, so Oct 24 is now valid.
+    const newlyInRange = await service.saveRecord(411, 'union-411', tooFar)
+    expect(newlyInRange.endDate).toBe('2026-10-24')
+    await service.close()
+  })
+
+  it('continues to read and list previously stored future records beyond the new save limit', async () => {
+    const roots = await createRoots()
+    const now = Date.parse('2026-10-16T04:00:00.000Z')
+    const service = createGuildOverviewService({
+      ...roots,
+      pythonCommand: 'unused',
+      runner: async () => '',
+      clock: () => now,
+    })
+    await configure(service)
+
+    const futureRecord: OverviewRecordInput = {
+      activity: 'wanmeng',
+      label: '既有未来档案',
+      startDate: '2026-11-01',
+      endDate: '2026-11-03',
+      seasonName: '未来长赛季',
+      seasonStartDate: '2026-10-01',
+      seasonEndDate: '2026-12-31',
+    }
+    const stored = createGuildOverviewRecordsStore(roots.outputsRoot)
+      .saveMetadata({ regionId: 411, unionId: 'union-411' }, futureRecord, null, new Date(now).toISOString())
+
+    expect(await service.listRecords(411, 'union-411')).toEqual([expect.objectContaining({
+      id: stored.id,
+      label: '既有未来档案',
+      startDate: '2026-11-01',
+      endDate: '2026-11-03',
+    })])
+    expect(await service.getRecord(411, 'union-411', stored.id)).toMatchObject({
+      id: stored.id,
+      label: '既有未来档案',
+      startDate: '2026-11-01',
+      endDate: '2026-11-03',
+    })
     await service.close()
   })
 })

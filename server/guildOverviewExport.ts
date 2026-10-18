@@ -1,5 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import type { GuildOverviewCell, GuildOverviewSnapshot, GuildOverviewTable } from './guildOverview.ts'
+import type { OverviewRecordSummary } from '../shared/guildOverviewRecords.ts'
 
 const XML_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -101,12 +102,17 @@ function sanitizeFilenamePart(value: string, fallback: string): string {
   return truncatePoints(cleaned || fallback, 48) || fallback
 }
 
-function makeFilename(snapshot: GuildOverviewSnapshot, guildName: string, table?: GuildOverviewTable): string {
+function makeFilename(snapshot: GuildOverviewSnapshot, guildName: string, table?: GuildOverviewTable, record?: OverviewRecordSummary): string {
   const activityName = ACTIVITY_NAMES[snapshot.activity]
   const pieces = [
     sanitizeFilenamePart(guildName, '妖盟'),
     sanitizeFilenamePart(activityName, '活动'),
   ]
+  if (record) {
+    if (record.seasonName) pieces.push(sanitizeFilenamePart(record.seasonName, '赛季'))
+    pieces.push(sanitizeFilenamePart(record.label, '期次'))
+    if (record.startDate && record.endDate) pieces.push(`${record.startDate}_${record.endDate}`)
+  }
   if (table) pieces.push(sanitizeFilenamePart(table.title, '表格'))
   pieces.push(sanitizeFilenamePart(snapshot.queriedAt, '查询时间'))
   return `${pieces.join('-')}.xlsx`
@@ -382,8 +388,12 @@ function tableSheet(table: GuildOverviewTable, usedNames: Set<string>): ExportSh
   }
 }
 
-function informationSheet(snapshot: GuildOverviewSnapshot, guildName: string): ExportSheet {
-  const rows: GuildOverviewCell[][] = [
+function informationSheet(snapshot: GuildOverviewSnapshot, guildName: string, record?: OverviewRecordSummary): ExportSheet {
+  const rows: GuildOverviewCell[][] = record ? [
+    ['妖盟', guildName],
+    ['活动', ACTIVITY_NAMES[snapshot.activity]],
+    ['最后成功查询时间', snapshot.queriedAt],
+  ] : [
     ['妖盟', guildName],
     ['活动', ACTIVITY_NAMES[snapshot.activity]],
     ['目标 Region', snapshot.regionId],
@@ -392,12 +402,24 @@ function informationSheet(snapshot: GuildOverviewSnapshot, guildName: string): E
     ['roundId', snapshot.roundId],
     ['roundLabel', snapshot.roundLabel],
   ]
-  if (snapshot.warnings.length) {
-    for (const warning of snapshot.warnings) rows.push(['warnings', warning])
-  } else {
-    rows.push(['warnings', '无'])
+  if (record) {
+    rows.push(
+      ['期次／轮次', record.label],
+      ['活动开始日期（北京时间）', record.startDate ?? '待设置'],
+      ['活动结束日期（北京时间，含当天）', record.endDate ?? '待设置'],
+      ['日期来源', record.legacy ? '旧快照，待手动设置' : '手动设置'],
+    )
+    if (record.seasonName) rows.push(['赛季', record.seasonName],
+      ['赛季开始日期', record.seasonStartDate], ['赛季结束日期', record.seasonEndDate])
   }
-  rows.push(['说明', '最近成功快照，不代表实时；导出全表不受页面搜索影响'])
+  if (snapshot.warnings.length) {
+    for (const warning of snapshot.warnings) rows.push([record ? '注意事项' : 'warnings', warning])
+  } else {
+    rows.push([record ? '注意事项' : 'warnings', '无'])
+  }
+  rows.push(['说明', record
+    ? '所选活动档案的最后成功采集数据，不代表最终结算；日期由用户手动设置，导出不发起游戏请求'
+    : '最近成功快照，不代表实时；导出全表不受页面搜索影响'])
   return {
     name: '导出说明',
     columns: ['项目', '内容'],
@@ -428,8 +450,14 @@ export function buildGuildOverviewExport(
   snapshot: GuildOverviewSnapshot,
   guildName: string,
   tableId?: string,
+  record?: OverviewRecordSummary,
 ): { body: Buffer; filename: string } {
   validateSnapshot(snapshot, guildName)
+  if (record && (record.activity !== snapshot.activity || typeof record.label !== 'string' || !record.label.trim()
+    || record.label.length > 80 || typeof record.legacy !== 'boolean'
+    || (record.startDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(record.startDate))
+    || (record.endDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(record.endDate))
+    || (record.startDate && record.endDate && record.startDate > record.endDate))) throw exportUnavailable()
 
   const selectedTable = tableId === undefined ? undefined : snapshot.tables.find((table) => table.id === tableId)
   if (tableId !== undefined && !selectedTable) throw tableNotFound()
@@ -439,10 +467,10 @@ export function buildGuildOverviewExport(
   const sheets: ExportSheet[] = tableId === undefined
     ? snapshot.tables.map((table) => tableSheet(table, usedNames))
     : [tableSheet(selectedTable!, usedNames)]
-  sheets.push(informationSheet(snapshot, guildName))
+  sheets.push(informationSheet(snapshot, guildName, record))
 
   return {
     body: buildWorkbook(sheets),
-    filename: makeFilename(snapshot, guildName, selectedTable),
+    filename: makeFilename(snapshot, guildName, selectedTable, record),
   }
 }

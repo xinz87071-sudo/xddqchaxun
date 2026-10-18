@@ -518,6 +518,8 @@ class CollectorFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.requests, [20001, 22106, 238107, 238122])
         task_row_out = response["snapshot"]["tables"][3]["rows"][0]
         self.assertEqual(task_row_out[1], "12345678901234567")
+        self.assertFalse(any("f6" in warning or "未构造该数据" in warning for warning in response["warnings"]))
+        self.assertFalse(any("f6" in warning or "未构造该数据" in warning for warning in response["snapshot"]["warnings"]))
 
 
 if __name__ == "__main__":

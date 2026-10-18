@@ -1,6 +1,13 @@
+import hashlib
+import json
+import os
+import sqlite3
+import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import backup_databases as mod
 
@@ -14,6 +21,7 @@ class BackupRetentionTests(unittest.TestCase):
                 entry.mkdir()
                 entry.joinpath("manifest.json").write_text(str(index), encoding="utf-8")
                 entry.touch()
+
             (root / "pre-import-live-20260904T160902Z").mkdir()
 
             removed = mod.remove_excess_backups(root, 7)
@@ -25,6 +33,182 @@ class BackupRetentionTests(unittest.TestCase):
             self.assertFalse((root / "backup-20260902T000000Z").exists())
             self.assertFalse((root / "backup-20260901T000000Z").exists())
             self.assertTrue((root / "pre-import-live-20260904T160902Z").exists())
+
+
+class BackupDatabaseCliTests(unittest.TestCase):
+    def create_database(self, path: Path, value: str = "fixture") -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute("CREATE TABLE fixture (value TEXT NOT NULL)")
+            connection.execute("INSERT INTO fixture (value) VALUES (?)", (value,))
+            connection.commit()
+
+    def create_required_databases(self, root: Path) -> tuple[Path, Path]:
+        history = root / "history.sqlite3"
+        auth = root / "auth.sqlite3"
+        self.create_database(history, "history")
+        self.create_database(auth, "auth")
+        return history, auth
+
+    def run_backup(
+        self,
+        root: Path,
+        *,
+        outputs_root: Path | None,
+        extra_args: tuple[str, ...] = (),
+    ) -> int:
+        history, auth = self.create_required_databases(root)
+        argv = [
+            "backup_databases.py",
+            "--history-db",
+            str(history),
+            "--auth-db",
+            str(auth),
+            "--output-dir",
+            str(root / "backups"),
+            *extra_args,
+        ]
+        with patch.dict(
+            os.environ,
+            {
+                "XDDQ_OUTPUTS_ROOT": str(outputs_root) if outputs_root is not None else "",
+                "WENDINGTAI_BACKUP_RETENTION_COUNT": "7",
+                "WENDINGTAI_ALERT_WEBHOOK": "",
+            },
+        ), patch.object(sys, "argv", argv):
+            return mod.main()
+
+    def latest_backup(self, root: Path) -> Path:
+        backups = sorted((root / "backups").glob("backup-*"))
+        self.assertEqual(len(backups), 1)
+        return backups[0]
+
+    def test_defaults_to_overview_database_under_xddq_outputs_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outputs = root / "custom-outputs"
+            source = outputs / "guild_overview_records.sqlite3"
+            self.create_database(source, "from outputs root")
+
+            self.assertEqual(self.run_backup(root, outputs_root=outputs), 0)
+
+            backup = self.latest_backup(root)
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            record = next(item for item in manifest["databases"] if item["file"] == source.name)
+            self.assertEqual(Path(record["source"]), source.absolute())
+            self.assertTrue((backup / source.name).is_file())
+
+    def test_falls_back_to_runtime_outputs_when_environment_root_is_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "runtime" / "outputs" / "guild_overview_records.sqlite3"
+            self.create_database(source, "from fallback outputs root")
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(self.run_backup(root, outputs_root=None), 0)
+            finally:
+                os.chdir(previous_cwd)
+
+            backup = self.latest_backup(root)
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            record = next(item for item in manifest["databases"] if item["file"] == source.name)
+            self.assertEqual(Path(record["source"]), source.absolute())
+
+    def test_cli_path_overrides_outputs_root_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outputs = root / "default-outputs"
+            self.create_database(outputs / "guild_overview_records.sqlite3", "not selected")
+            override = root / "override.sqlite3"
+            self.create_database(override, "selected override")
+
+            self.assertEqual(
+                self.run_backup(
+                    root,
+                    outputs_root=outputs,
+                    extra_args=("--overview-records-db", str(override)),
+                ),
+                0,
+            )
+
+            backup = self.latest_backup(root)
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            record = next(
+                item
+                for item in manifest["databases"]
+                if item["file"] == "guild_overview_records.sqlite3"
+            )
+            self.assertEqual(Path(record["source"]), override.absolute())
+            with closing(sqlite3.connect(backup / record["file"])) as connection:
+                value = connection.execute("SELECT value FROM fixture").fetchone()[0]
+            self.assertEqual(value, "selected override")
+
+    def test_missing_optional_database_is_skipped_for_first_deployment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outputs = root / "outputs-not-yet-created"
+
+            self.assertEqual(self.run_backup(root, outputs_root=outputs), 0)
+
+            backup = self.latest_backup(root)
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                {item["file"] for item in manifest["databases"]},
+                {"xddq_history.sqlite3", "site_auth.sqlite3"},
+            )
+            self.assertFalse((backup / "guild_overview_records.sqlite3").exists())
+            self.assertFalse((outputs / "guild_overview_records.sqlite3").exists())
+
+    def test_optional_database_backup_is_restorable_and_manifest_hash_and_size_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outputs = root / "outputs"
+            source = outputs / "guild_overview_records.sqlite3"
+            self.create_database(source, "restored activity record")
+
+            self.assertEqual(self.run_backup(root, outputs_root=outputs), 0)
+
+            backup = self.latest_backup(root)
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            record = next(item for item in manifest["databases"] if item["file"] == source.name)
+            restored = backup / record["file"]
+            self.assertEqual(record["bytes"], restored.stat().st_size)
+            self.assertEqual(record["sha256"], hashlib.sha256(restored.read_bytes()).hexdigest())
+            with closing(sqlite3.connect(restored)) as connection:
+                integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+                value = connection.execute("SELECT value FROM fixture").fetchone()[0]
+            self.assertEqual(integrity, "ok")
+            self.assertEqual(value, "restored activity record")
+
+    def assert_failed_optional_source_is_not_published(self, *, directory: bool) -> None:
+        with tempfile.TemporaryDirectory() as directory_name:
+            root = Path(directory_name)
+            outputs = root / "outputs"
+            source = outputs / "guild_overview_records.sqlite3"
+            if directory:
+                source.mkdir(parents=True)
+            else:
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(b"this is not a sqlite database")
+
+            self.assertEqual(
+                self.run_backup(
+                    root,
+                    outputs_root=outputs,
+                    extra_args=("--overview-records-db", str(source)),
+                ),
+                1,
+            )
+            backup_root = root / "backups"
+            self.assertEqual(list(backup_root.glob("backup-*")), [])
+            self.assertEqual(list(backup_root.glob(".backup-*")), [])
+
+    def test_corrupt_optional_database_fails_without_publishing_partial_backup(self):
+        self.assert_failed_optional_source_is_not_published(directory=False)
+
+    def test_non_file_optional_path_fails_without_publishing_partial_backup(self):
+        self.assert_failed_optional_source_is_not_published(directory=True)
 
 
 if __name__ == "__main__":

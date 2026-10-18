@@ -3,7 +3,7 @@ import { copyFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const COPY_DIRECTORIES = ['server', 'src', 'public', 'deploy', 'runtime/scripts', 'samples']
+const COPY_DIRECTORIES = ['server', 'src', 'shared', 'public', 'deploy', 'runtime/scripts', 'samples']
 const COPY_FILES = [
   'package.json',
   'package-lock.json',

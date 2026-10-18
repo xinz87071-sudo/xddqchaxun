@@ -1,5 +1,18 @@
+import {
+  OVERVIEW_RECORD_ACTIVITIES,
+  type OverviewRecord,
+  type OverviewRecordInput,
+  type OverviewRecordSummary,
+} from '../../shared/guildOverviewRecords'
+
 /** Activity identifiers are supplied by the API; the UI must not infer them from labels. */
 export type GuildOverviewActivityId = string
+export type GuildOverviewRecordActivity = OverviewRecordInput['activity']
+export type GuildOverviewRecordInput = OverviewRecordInput
+export type GuildOverviewRecordSummary = OverviewRecordSummary
+export type GuildOverviewRecord = OverviewRecord<GuildOverviewActivitySnapshot>
+
+export { OVERVIEW_RECORD_ACTIVITIES }
 
 export interface GuildOverviewActivity {
   id: GuildOverviewActivityId
@@ -28,6 +41,7 @@ export interface GuildOverviewActivitySnapshot {
 export interface GuildOverviewJob {
   id: string
   activity: GuildOverviewActivityId
+  recordId?: string
   status: 'running' | 'success' | 'unavailable' | 'error'
   message: string
   createdAt: string
@@ -53,6 +67,21 @@ export interface GuildOverviewJobResponse {
   ok: true
   job: GuildOverviewJob
   snapshot?: GuildOverviewActivitySnapshot
+}
+
+export interface GuildOverviewRecordsResponse {
+  ok: true
+  records: GuildOverviewRecordSummary[]
+}
+
+export interface GuildOverviewRecordResponse {
+  ok: true
+  record: GuildOverviewRecord
+}
+
+export interface GuildOverviewRecordSummaryResponse {
+  ok: true
+  record: GuildOverviewRecordSummary
 }
 
 export interface AdminGuildOverviewRow {
@@ -112,6 +141,19 @@ const SAFE_API_ERROR_MESSAGES: Record<string, string> = {
   overview_job_not_found: '未找到该妖盟的查询任务。',
   guild_overview_unavailable: '妖盟概览暂不可用，请稍后重试。',
   overview_snapshot_required: '暂无可导出的成功快照，请先查询该活动。',
+  overview_record_not_found: '未找到该活动档案，请刷新档案列表后重试。',
+  overview_record_duplicate: '同一期次/轮次已有档案，请在档案列表中编辑现有档案。',
+  overview_record_not_current: '今天不在该档案的人工设置日期范围内，不能查询。',
+  overview_record_unsupported: '该活动目前仅支持记录开放日期，不支持游戏查询。',
+  overview_record_storage_failure: '活动档案暂不可用，请稍后重试。',
+  overview_record_invalid: '活动档案信息无效，请检查活动、期次和日期。',
+  overview_record_date_invalid: '开始日期、结束日期或赛季日期无效，请重新选择。',
+  overview_record_range_invalid: '结束日期不能早于开始日期；赛季结束日期不能早于赛季开始日期。',
+  overview_record_season_invalid: '万盟争锋档案需填写赛季名称及赛季起止日期。',
+  overview_record_query_unsupported: '该活动目前仅支持记录开放日期，不支持游戏查询。',
+  overview_record_query_outside_range: '今天不在该档案的人工设置日期范围内，不能查询。',
+  overview_record_snapshot_required: '该档案暂无可导出的成功快照。',
+  overview_latest_snapshot_required: '没有可保存到该档案的现有快照。',
   overview_table_not_found: '未找到要导出的活动表，请刷新后重试。',
   overview_export_unavailable: '活动数据导出暂不可用，请稍后重试。',
   method_not_allowed: '该操作暂不可用，请刷新页面后重试。',
@@ -205,11 +247,71 @@ export function startGuildOverviewQuery(
   unionId: string,
   activity: GuildOverviewActivityId,
   signal?: AbortSignal,
+  recordId?: string,
 ) {
   return requestJson<{ ok: true; job: GuildOverviewJob }>(
     `${overviewPath(regionId, unionId)}/queries`,
     '提交活动查询失败',
-    { method: 'POST', signal, body: JSON.stringify({ activity }) },
+    { method: 'POST', signal, body: JSON.stringify({ activity, ...(recordId ? { recordId } : {}) }) },
+  )
+}
+
+/** List manually managed calendar records for exactly one guild target. */
+export function fetchGuildOverviewRecords(
+  regionId: number,
+  unionId: string,
+  signal?: AbortSignal,
+) {
+  return requestJson<GuildOverviewRecordsResponse>(
+    `${overviewPath(regionId, unionId)}/records`,
+    '加载活动档案失败',
+    { signal },
+  )
+}
+
+/** Load a selected record's metadata and its own optional snapshot. */
+export function fetchGuildOverviewRecord(
+  regionId: number,
+  unionId: string,
+  recordId: string,
+  signal?: AbortSignal,
+) {
+  return requestJson<GuildOverviewRecordResponse>(
+    `${overviewPath(regionId, unionId)}/records/${encodeURIComponent(recordId)}`,
+    '加载所选活动档案失败',
+    { signal },
+  )
+}
+
+/** Create a new calendar record, or update only metadata for an existing one. */
+export function saveGuildOverviewRecord(
+  regionId: number,
+  unionId: string,
+  input: GuildOverviewRecordInput,
+  recordId?: string,
+  signal?: AbortSignal,
+) {
+  const url = recordId
+    ? `${overviewPath(regionId, unionId)}/records/${encodeURIComponent(recordId)}`
+    : `${overviewPath(regionId, unionId)}/records`
+  return requestJson<GuildOverviewRecordSummaryResponse>(url, '保存活动档案失败', {
+    method: recordId ? 'PUT' : 'POST',
+    signal,
+    body: JSON.stringify(input),
+  })
+}
+
+/** Attach the existing latest snapshot to one selected record; this never runs a game query. */
+export function importLatestGuildOverviewSnapshot(
+  regionId: number,
+  unionId: string,
+  recordId: string,
+  signal?: AbortSignal,
+) {
+  return requestJson<GuildOverviewRecordResponse>(
+    `${overviewPath(regionId, unionId)}/records/${encodeURIComponent(recordId)}/import-latest`,
+    '保存现有活动快照失败',
+    { method: 'POST', signal },
   )
 }
 
@@ -269,16 +371,16 @@ function normalizeExportFilename(value: string): string | null {
   return safe && safe !== '.' && safe !== '..' ? safe : null
 }
 
-/** Download an XLSX generated from the latest successful snapshot, without starting a game request. */
+/** Download an XLSX generated from the selected record's snapshot, without starting a game request. */
 export async function downloadGuildOverviewExport(input: {
   regionId: number
   unionId: string
-  activity: GuildOverviewActivityId
+  recordId: string
   tableId?: string
   signal?: AbortSignal
 }): Promise<void> {
-  const { regionId, unionId, activity, tableId, signal } = input
-  const basePath = `${overviewPath(regionId, unionId)}/exports/${encodeURIComponent(activity)}`
+  const { regionId, unionId, recordId, tableId, signal } = input
+  const basePath = `${overviewPath(regionId, unionId)}/records/${encodeURIComponent(recordId)}/export`
   const url = tableId === undefined
     ? basePath
     : `${basePath}/tables/${encodeURIComponent(tableId)}`

@@ -3,11 +3,15 @@ import {
   fetchAdminGuildOverviews,
   fetchGuildOverview,
   fetchGuildOverviewJob,
+  fetchGuildOverviewRecord,
+  fetchGuildOverviewRecords,
   fetchManagedGuildOptions,
   downloadGuildOverviewExport,
   GuildOverviewApiError,
   removeGuildOverviewAccount,
   saveGuildOverviewAccount,
+  saveGuildOverviewRecord,
+  importLatestGuildOverviewSnapshot,
   setAdminGuildOverviewEnabled,
   startGuildOverviewQuery,
 } from './guildOverview'
@@ -102,17 +106,28 @@ describe('guild overview API', () => {
       return jsonResponse({ ok: true, job: { id: 'job/1', activity: 'rotating-event-v2', status: 'running' } })
     }))
 
-    await startGuildOverviewQuery(8, '3111222333', 'rotating-event-v2')
+    await startGuildOverviewQuery(8, '3111222333', 'rotating-event-v2', undefined, 'record/1')
     await fetchGuildOverviewJob(8, '3111222333', 'job/1')
 
     expect(requests[0].url).toBe('/local-data/cross/8/union/3111222333/overview/queries')
     expect(requests[0].init?.method).toBe('POST')
-    expect(JSON.parse(String(requests[0].init?.body))).toEqual({ activity: 'rotating-event-v2' })
+    expect(JSON.parse(String(requests[0].init?.body))).toEqual({ activity: 'rotating-event-v2', recordId: 'record/1' })
     expect(requests[1].url).toBe('/local-data/cross/8/union/3111222333/overview/jobs/job%2F1')
     for (const request of requests) {
       expect(request.init?.credentials).toBe('include')
       expect(request.init?.cache).toBe('no-store')
     }
+  })
+
+  it('keeps recordId optional for existing query clients', async () => {
+    let body = ''
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      body = String(init?.body)
+      return jsonResponse({ ok: true, job: { id: 'job-legacy', activity: 'weiyang', status: 'running' } })
+    }))
+
+    await startGuildOverviewQuery(8, '3111222333', 'weiyang')
+    expect(JSON.parse(body)).toEqual({ activity: 'weiyang' })
   })
 
   it('downloads an encoded activity or table export as a Blob and releases the temporary URL', async () => {
@@ -128,10 +143,10 @@ describe('guild overview API', () => {
       })
     }))
 
-    await downloadGuildOverviewExport({ regionId: 408, unionId: '3111907704', activity: 'wanmeng/春季', tableId: 'enemy/id #1' })
+    await downloadGuildOverviewExport({ regionId: 408, unionId: '3111907704', recordId: 'record/春季', tableId: 'enemy/id #1' })
 
     expect(requests).toHaveLength(1)
-    expect(requests[0].url).toBe('/local-data/cross/408/union/3111907704/overview/exports/wanmeng%2F%E6%98%A5%E5%AD%A3/tables/enemy%2Fid%20%231')
+    expect(requests[0].url).toBe('/local-data/cross/408/union/3111907704/overview/records/record%2F%E6%98%A5%E5%AD%A3/export/tables/enemy%2Fid%20%231')
     expect(requests[0].init?.credentials).toBe('include')
     expect(requests[0].init?.cache).toBe('no-store')
     expect(requests[0].init?.headers).toEqual({
@@ -158,7 +173,7 @@ describe('guild overview API', () => {
       message: 'must not echo private server text',
     }, 409)))
 
-    await expect(downloadGuildOverviewExport({ regionId: 4, unionId: '3111222333', activity: 'wanmeng' }))
+    await expect(downloadGuildOverviewExport({ regionId: 4, unionId: '3111222333', recordId: 'record-1' }))
       .rejects.toMatchObject({
         name: 'GuildOverviewApiError',
         status: 409,
@@ -179,7 +194,7 @@ describe('guild overview API', () => {
     const pending = downloadGuildOverviewExport({
       regionId: 4,
       unionId: '3111222333',
-      activity: 'weiyang',
+      recordId: 'record-1',
       signal: controller.signal,
     })
     controller.abort()
@@ -208,6 +223,40 @@ describe('guild overview API', () => {
     ])
     expect(requests[2].init?.method).toBe('PUT')
     expect(JSON.parse(String(requests[2].init?.body))).toEqual({ enabled: true })
+    expect(requests.every(({ init }) => init?.credentials === 'include' && init.cache === 'no-store')).toBe(true)
+  })
+
+  it('lists, loads, creates, updates, and imports a selected manual activity record', async () => {
+    const requests: Array<{ url: string; init?: RequestInit }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: typeof input === 'string' ? input : input.toString(), init })
+      return jsonResponse({ ok: true, records: [], record: { id: 'record/1', activity: 'wanmeng', label: '第一轮', snapshot: null } })
+    }))
+    const input = {
+      activity: 'wanmeng' as const,
+      label: '第一轮',
+      startDate: '2026-10-18',
+      endDate: '2026-10-18',
+      seasonName: '秋季赛',
+      seasonStartDate: '2026-10-01',
+      seasonEndDate: '2026-10-31',
+    }
+
+    await fetchGuildOverviewRecords(4, '3111222333')
+    await fetchGuildOverviewRecord(4, '3111222333', 'record/1')
+    await saveGuildOverviewRecord(4, '3111222333', input)
+    await saveGuildOverviewRecord(4, '3111222333', input, 'record/1')
+    await importLatestGuildOverviewSnapshot(4, '3111222333', 'record/1')
+
+    expect(requests.map(({ url, init }) => [url, init?.method])).toEqual([
+      ['/local-data/cross/4/union/3111222333/overview/records', undefined],
+      ['/local-data/cross/4/union/3111222333/overview/records/record%2F1', undefined],
+      ['/local-data/cross/4/union/3111222333/overview/records', 'POST'],
+      ['/local-data/cross/4/union/3111222333/overview/records/record%2F1', 'PUT'],
+      ['/local-data/cross/4/union/3111222333/overview/records/record%2F1/import-latest', 'POST'],
+    ])
+    expect(JSON.parse(String(requests[2].init?.body))).toEqual(input)
+    expect(JSON.parse(String(requests[3].init?.body))).toEqual(input)
     expect(requests.every(({ init }) => init?.credentials === 'include' && init.cache === 'no-store')).toBe(true)
   })
 

@@ -1,13 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import type {
   GuildOverviewActivitySnapshot,
+  GuildOverviewRecord,
   GuildOverviewJobResponse,
+  GuildOverviewJob,
   GuildOverviewState,
 } from '../localData/guildOverview'
 import {
   applyGuildOverviewAccessError,
+  getGuildOverviewRecordQueryBlockedReason,
+  getGuildOverviewDisplayedJob,
+  getGuildOverviewSelectedRecord,
   getGuildOverviewSnapshot,
+  getGuildOverviewVisibleActivities,
   guildOverviewTargetKey,
+  guildOverviewRecordScopeKey,
+  isGuildOverviewRecordQueryable,
+  isValidGuildOverviewRecordInput,
+  mergeGuildOverviewRecordDetail,
   mergeGuildOverviewJobResponse,
   mergeGuildOverviewRefresh,
   shouldClearGuildOverviewOnAccessError,
@@ -43,7 +53,92 @@ function overview(): GuildOverviewState {
   }
 }
 
+function record(overrides: Partial<GuildOverviewRecord> = {}): GuildOverviewRecord {
+  return {
+    id: 'record-1',
+    activity: 'wanmeng',
+    label: '第 1 轮',
+    startDate: '2026-10-18',
+    endDate: '2026-10-18',
+    seasonName: '秋季赛',
+    seasonStartDate: '2026-10-01',
+    seasonEndDate: '2026-10-31',
+    createdAt: '',
+    updatedAt: '',
+    queriedAt: null,
+    legacy: false,
+    snapshot: null,
+    ...overrides,
+  }
+}
+
 describe('guild activity overview state isolation', () => {
+  it('exposes the four manually managed calendars without fabricating server activity data', () => {
+    const activities = getGuildOverviewVisibleActivities([
+      { id: 'weiyang', name: '未央仙境', description: 'server description' },
+      { id: 'wanmeng', name: '万盟争锋', description: 'server description' },
+    ])
+    expect(activities.map((activity) => activity.id)).toEqual(['weiyang', 'wanmeng', 'beiming', 'tianmo'])
+    expect(activities.find((activity) => activity.id === 'beiming')).toMatchObject({
+      name: '北冥', description: expect.stringContaining('不支持游戏查询'),
+    })
+  })
+
+  it('permits queries only for a non-legacy supported record whose Beijing date is inside its inclusive range', () => {
+    const active = record()
+    expect(isGuildOverviewRecordQueryable(active, '2026-10-18')).toBe(true)
+    expect(isGuildOverviewRecordQueryable(active, '2026-10-17')).toBe(false)
+    expect(getGuildOverviewRecordQueryBlockedReason(active, '2026-10-19')).toContain('不在档案日期范围内')
+    expect(isGuildOverviewRecordQueryable(record({ activity: 'beiming' }), '2026-10-18')).toBe(false)
+    expect(getGuildOverviewRecordQueryBlockedReason(record({ activity: 'beiming' }), '2026-10-18'))
+      .toContain('仅开放日期记录')
+    expect(isGuildOverviewRecordQueryable(record({ legacy: true }), '2026-10-18')).toBe(false)
+    expect(getGuildOverviewRecordQueryBlockedReason(record({ legacy: true }), '2026-10-18'))
+      .toContain('日期尚未确认')
+  })
+
+  it('validates manual activity and season ranges without assuming recurrence or a fixed duration', () => {
+    const input = {
+      activity: 'wanmeng' as const,
+      label: '第 1 轮',
+      startDate: '2026-10-18',
+      endDate: '2026-10-18',
+      seasonName: '秋季赛',
+      seasonStartDate: '2026-10-01',
+      seasonEndDate: '2026-10-31',
+    }
+    expect(isValidGuildOverviewRecordInput(input)).toBe(true)
+    expect(isValidGuildOverviewRecordInput({ ...input, startDate: '2026-09-30' })).toBe(false)
+    expect(isValidGuildOverviewRecordInput({ ...input, seasonEndDate: '2026-10-17' })).toBe(false)
+    expect(isValidGuildOverviewRecordInput({ ...input, label: 'x'.repeat(81) })).toBe(false)
+  })
+
+  it('does not let a late detail response replace the user-selected record or cross activity scopes', () => {
+    const selected = record({ id: 'record-selected' })
+    const lateOther = record({ id: 'record-old' })
+    expect(mergeGuildOverviewRecordDetail(selected, 'record-selected', lateOther)).toBe(selected)
+    expect(mergeGuildOverviewRecordDetail(null, 'record-selected', selected)).toBe(selected)
+    const target = { regionId: 12, unionId: '987654' }
+    const wanmengScope = guildOverviewRecordScopeKey(target, 'wanmeng')
+    const weiyangScope = guildOverviewRecordScopeKey(target, 'weiyang')
+    expect(getGuildOverviewSelectedRecord(selected, selected.id, wanmengScope, wanmengScope)).toBe(selected)
+    expect(getGuildOverviewSelectedRecord(selected, selected.id, wanmengScope, weiyangScope)).toBeNull()
+  })
+
+  it('shows query job status only for the selected archive, except legacy jobs in latest-snapshot mode', () => {
+    const job: GuildOverviewJob = {
+      id: 'job-1', activity: 'weiyang', recordId: 'record-old', status: 'success',
+      message: '', createdAt: '', updatedAt: '',
+    }
+    expect(getGuildOverviewDisplayedJob(job, 'weiyang', 'record-current')).toBeNull()
+    expect(getGuildOverviewDisplayedJob({ ...job, recordId: 'record-current' }, 'weiyang', 'record-current')?.id)
+      .toBe('job-1')
+    expect(getGuildOverviewDisplayedJob({ ...job, recordId: undefined }, 'weiyang', null, true)?.id)
+      .toBe('job-1')
+    expect(getGuildOverviewDisplayedJob({ ...job, recordId: undefined }, 'weiyang', null, false)).toBeNull()
+    expect(getGuildOverviewDisplayedJob(job, 'wanmeng', 'record-old')).toBeNull()
+  })
+
   it('drops a delayed full refresh when a newer job starts or the account changes', async () => {
     const target = { regionId: 12, unionId: '987654' }
     const oldState = overview()

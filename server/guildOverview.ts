@@ -8,6 +8,19 @@ import type {
   GuildOverviewAccountStore,
   GuildOverviewSharedAccount,
 } from './guildOverviewAccounts.ts'
+import {
+  beijingCalendarDate,
+  isGuildOverviewRecordWithinFutureLimit,
+  isOverviewRecordCurrent,
+  type OverviewRecord,
+  type OverviewRecordInput,
+  type OverviewRecordSummary,
+} from '../shared/guildOverviewRecords.ts'
+import {
+  createGuildOverviewRecordsStore,
+  GuildOverviewRecordStorageError,
+  type StoredOverviewRecord,
+} from './guildOverviewRecords.ts'
 
 export type GuildOverviewActivityId = 'wanmeng' | 'weiyang'
 export type GuildOverviewJobStatus = 'running' | 'success' | 'unavailable' | 'error'
@@ -40,6 +53,7 @@ export interface GuildOverviewJob {
   message: string
   createdAt: string
   updatedAt: string
+  recordId?: string
 }
 
 export type OverviewJob = GuildOverviewJob
@@ -129,6 +143,7 @@ interface ActiveRun {
   unionId: string
   activity: GuildOverviewActivityId
   accountGeneration: string
+  recordId: string | null
   epoch: number
   controller: AbortController
   done: Promise<void>
@@ -141,6 +156,7 @@ interface LaunchPlan {
   unionId: string
   unionServerId: number
   activity: GuildOverviewActivityId
+  recordId: string | null
   account: ResolvedAccount
   epoch: number
   job: GuildOverviewJob
@@ -182,6 +198,13 @@ const SAFE_MESSAGES = {
   queryBusy: '查询服务正在处理其他妖盟任务',
   guildBusy: '该妖盟正在查询，暂不能修改账号',
   rateLimited: '查询过于频繁，请稍后再试',
+  recordInvalid: '活动档案信息无效',
+  recordNotFound: '活动档案不存在',
+  recordDuplicate: '该活动期次档案已存在',
+  recordNotCurrent: '当前日期或查询数据不在档案范围内',
+  recordUnsupported: '该活动暂不支持游戏查询',
+  recordStorageFailure: '活动档案存储暂不可用',
+  recordDateTooFar: '活动日期不能超过北京时间今天之后7天',
 } as const
 
 export class GuildOverviewError extends Error {
@@ -194,6 +217,31 @@ export class GuildOverviewError extends Error {
     this.status = status
     this.code = code
   }
+}
+
+function overviewRecordError(error: unknown): GuildOverviewError {
+  if (!(error instanceof GuildOverviewRecordStorageError)) {
+    return new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+  }
+  if (error.code === 'invalid') return new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+  if (error.code === 'not_found') return new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
+  if (error.code === 'duplicate') return new GuildOverviewError(409, 'overview_record_duplicate', SAFE_MESSAGES.recordDuplicate)
+  return new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+}
+
+function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const year = Number(value.slice(0, 4))
+  const month = Number(value.slice(5, 7))
+  const day = Number(value.slice(8, 10))
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return day <= days[month - 1]
+}
+
+function validRecordId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -410,7 +458,7 @@ function normalizeId(value: unknown, maxLength = 160): string | null {
   return null
 }
 
-function normalizeCell(value: unknown, account: ResolvedAccount, roots: GuildOverviewServiceOptions): GuildOverviewCell | null | undefined {
+function normalizeCell(value: unknown, account: ResolvedAccount | null, roots: GuildOverviewServiceOptions): GuildOverviewCell | null | undefined {
   if (value === null) return null
   if (typeof value === 'string') {
     if (value.length > MAX_CELL_CHARS || value.startsWith(UNSAFE_INTEGER_SENTINEL)) return undefined
@@ -426,7 +474,7 @@ function normalizeCell(value: unknown, account: ResolvedAccount, roots: GuildOve
 function normalizeSnapshot(
   value: unknown,
   expected: { regionId: number; unionId: string; activity: GuildOverviewActivityId },
-  account: ResolvedAccount,
+  account: ResolvedAccount | null,
   roots: GuildOverviewServiceOptions,
 ): GuildOverviewSnapshot | null {
   if (!isRecord(value)) return null
@@ -591,6 +639,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
   const rootOptions = { ...options, secretsRoot, outputsRoot, scriptsRoot, runtimeRoot, collectionLockFile }
   const secretsFile = path.join(secretsRoot, 'guild_overviews.local.json')
   const snapshotsRoot = path.join(outputsRoot, 'guild_overviews')
+  const recordStore = createGuildOverviewRecordsStore(outputsRoot)
   const clock = options.clock ?? Date.now
   const runner = options.runner ?? runPythonJson
   const jobs = new Map<string, JobRecord>()
@@ -722,7 +771,13 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined)
   }
 
-  function makeJob(activity: GuildOverviewActivityId, status: GuildOverviewJobStatus, id?: string, createdAt?: string): GuildOverviewJob {
+  function makeJob(
+    activity: GuildOverviewActivityId,
+    status: GuildOverviewJobStatus,
+    id?: string,
+    createdAt?: string,
+    recordId?: string | null,
+  ): GuildOverviewJob {
     const now = safeNow(clock).iso
     return {
       id: id ?? randomUUID(),
@@ -731,6 +786,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       message: fixedJobMessage(status),
       createdAt: createdAt ?? now,
       updatedAt: now,
+      ...(recordId ? { recordId } : {}),
     }
   }
 
@@ -782,6 +838,133 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     return { ...account, ...(label ? { label } : {}), accountId, generation }
   }
 
+  function normalizeRecordInput(value: unknown): OverviewRecordInput {
+    if (!isRecord(value)) throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    const activity = value.activity
+    const supportedActivities = ['weiyang', 'wanmeng', 'beiming', 'tianmo'] as const
+    if (typeof activity !== 'string' || !supportedActivities.includes(activity as typeof supportedActivities[number])) {
+      throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    }
+    const normalizedActivity = activity as OverviewRecordInput['activity']
+    const rawLabel = asNonEmptyString(value.label, 80)
+    const rawStartDate = value.startDate
+    const rawEndDate = value.endDate
+    if (!rawLabel || !isCalendarDate(rawStartDate) || !isCalendarDate(rawEndDate) || rawEndDate < rawStartDate) {
+      throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    }
+    const label = sanitizePublicText(rawLabel, null, rootOptions)
+    if (!label) throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+
+    if (normalizedActivity === 'wanmeng') {
+      const rawSeasonName = asNonEmptyString(value.seasonName, 80)
+      const rawSeasonStartDate = value.seasonStartDate
+      const rawSeasonEndDate = value.seasonEndDate
+      if (!rawSeasonName || !isCalendarDate(rawSeasonStartDate) || !isCalendarDate(rawSeasonEndDate)
+        || rawSeasonEndDate < rawSeasonStartDate
+        || rawStartDate < rawSeasonStartDate || rawEndDate > rawSeasonEndDate) {
+        throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+      }
+      const seasonName = sanitizePublicText(rawSeasonName, null, rootOptions)
+      if (!seasonName) throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+      return {
+        activity: normalizedActivity,
+        label,
+        startDate: rawStartDate,
+        endDate: rawEndDate,
+        seasonName,
+        seasonStartDate: rawSeasonStartDate,
+        seasonEndDate: rawSeasonEndDate,
+      }
+    }
+
+    if (value.seasonName !== null || value.seasonStartDate !== null || value.seasonEndDate !== null) {
+      throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    }
+    return {
+      activity: normalizedActivity,
+      label,
+      startDate: rawStartDate,
+      endDate: rawEndDate,
+      seasonName: null,
+      seasonStartDate: null,
+      seasonEndDate: null,
+    }
+  }
+
+  function validateRecordSummary(record: OverviewRecordSummary) {
+    if (!validRecordId(record.id)
+      || !safeIsoTime(record.createdAt) || !safeIsoTime(record.updatedAt)
+      || (record.queriedAt !== null && !safeIsoTime(record.queriedAt))) {
+      throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+    }
+    if (record.legacy) {
+      if (!isActivity(record.activity) || !record.label || record.label.length > 80 || !record.queriedAt
+        || record.startDate !== null || record.endDate !== null
+        || record.seasonName !== null || record.seasonStartDate !== null || record.seasonEndDate !== null) {
+        throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+      }
+      if (sanitizePublicText(record.label, null, rootOptions) !== record.label) {
+        throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+      }
+      return
+    }
+    let normalized: OverviewRecordInput
+    try {
+      normalized = normalizeRecordInput(record)
+    } catch {
+      throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+    }
+    if (normalized.activity !== record.activity || normalized.label !== record.label
+      || normalized.startDate !== record.startDate || normalized.endDate !== record.endDate
+      || normalized.seasonName !== record.seasonName || normalized.seasonStartDate !== record.seasonStartDate
+      || normalized.seasonEndDate !== record.seasonEndDate) {
+      throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+    }
+  }
+
+  function normalizeStoredRecord(record: StoredOverviewRecord, target: { regionId: number; unionId: string }): OverviewRecord<GuildOverviewSnapshot> {
+    const { snapshot: rawSnapshot, ...summary } = record
+    validateRecordSummary(summary)
+    let normalizedSnapshot: GuildOverviewSnapshot | null = null
+    if (rawSnapshot !== null) {
+      if (!isActivity(summary.activity)) {
+        throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+      }
+      normalizedSnapshot = normalizeSnapshot(rawSnapshot, {
+        regionId: target.regionId,
+        unionId: target.unionId,
+        activity: summary.activity,
+      }, null, rootOptions)
+      if (!normalizedSnapshot || normalizedSnapshot.queriedAt !== summary.queriedAt) {
+        throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+      }
+    } else if (summary.queriedAt !== null) {
+      throw new GuildOverviewError(500, 'overview_record_storage_failure', SAFE_MESSAGES.recordStorageFailure)
+    }
+    return { ...summary, snapshot: normalizedSnapshot }
+  }
+
+  function withRecordStorage<T>(operation: () => T): T {
+    try {
+      return operation()
+    } catch (error) {
+      if (error instanceof GuildOverviewError) throw error
+      throw overviewRecordError(error)
+    }
+  }
+
+  function saveLegacySnapshot(target: { regionId: number; unionId: string }, snapshot: GuildOverviewSnapshot) {
+    return withRecordStorage(() => recordStore.saveLegacySnapshot(target, snapshot, safeNow(clock).iso))
+  }
+
+  async function archiveCurrentLatest(target: { regionId: number; unionId: string }, account: ResolvedAccount | null) {
+    if (!account) return
+    for (const activity of ['wanmeng', 'weiyang'] as const) {
+      const snapshot = await readSnapshot(target, account, activity)
+      if (snapshot) saveLegacySnapshot(target, snapshot)
+    }
+  }
+
   function noExternalBusy() {
     try {
       return !(options.isExternalBusy?.() ?? false)
@@ -810,7 +993,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         if (!row?.enabled || !resolvedAccount || resolvedAccount.generation !== plan.account.generation) {
           jobs.set(plan.guildKey, {
             guildKey: plan.guildKey,
-            job: makeJob(plan.activity, 'error', plan.job.id, plan.job.createdAt),
+            job: makeJob(plan.activity, 'error', plan.job.id, plan.job.createdAt, plan.recordId),
           })
           return
         }
@@ -839,6 +1022,22 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
 
         if (status === 'success' && normalized) {
           try {
+            await archiveCurrentLatest({ regionId: plan.regionId, unionId: plan.unionId }, plan.account)
+            if (plan.recordId) {
+              const record = withRecordStorage(() => recordStore.get({ regionId: plan.regionId, unionId: plan.unionId }, plan.recordId!))
+              if (!record || record.activity !== plan.activity || !isOverviewRecordCurrent(record, beijingCalendarDate(Date.parse(normalized!.queriedAt)))) {
+                throw new GuildOverviewRecordStorageError('not_found')
+              }
+              withRecordStorage(() => recordStore.saveSnapshot(
+                { regionId: plan.regionId, unionId: plan.unionId },
+                plan.recordId!,
+                normalized!,
+                normalized!.queriedAt,
+                safeNow(clock).iso,
+              ))
+            } else {
+              saveLegacySnapshot({ regionId: plan.regionId, unionId: plan.unionId }, normalized)
+            }
             await writeSnapshot(snapshotFile({ regionId: plan.regionId, unionId: plan.unionId }, plan.account, plan.activity), normalized)
           } catch {
             status = 'error'
@@ -846,14 +1045,14 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         }
         jobs.set(plan.guildKey, {
           guildKey: plan.guildKey,
-          job: makeJob(plan.activity, status, plan.job.id, plan.job.createdAt),
+          job: makeJob(plan.activity, status, plan.job.id, plan.job.createdAt, plan.recordId),
         })
       } catch {
         const current = jobs.get(plan.guildKey)
         if (current?.job.id === plan.job.id) {
           jobs.set(plan.guildKey, {
             guildKey: plan.guildKey,
-            job: makeJob(plan.activity, 'error', plan.job.id, plan.job.createdAt),
+            job: makeJob(plan.activity, 'error', plan.job.id, plan.job.createdAt, plan.recordId),
           })
         }
       } finally {
@@ -937,6 +1136,8 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         readSnapshot(target, account, 'wanmeng'),
         readSnapshot(target, account, 'weiyang'),
       ])
+      if (wanmeng) saveLegacySnapshot(target, wanmeng)
+      if (weiyang) saveLegacySnapshot(target, weiyang)
       return {
         enabled: true,
         account: accountPublic(account, true, rootOptions),
@@ -1021,6 +1222,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       const previous = findGuild(store, target)
       if (!previous?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
       const oldAccount = await resolveAccount(previous)
+      await archiveCurrentLatest(target, oldAccount)
       let parsedAccount: GuildOverviewAccountInput
       if (credentials) {
         let crossServerDefault = oldAccount
@@ -1090,6 +1292,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       } catch {
         // Detaching the local reference is still safe; the shared pool is never modified here.
       }
+      await archiveCurrentLatest(target, oldAccount)
       guild.account = null
       guild.accountDetached = true
       guild.updatedAt = safeNow(clock).iso
@@ -1101,10 +1304,105 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     return await getState(target.regionId, target.unionId)
   }
 
-  async function startQuery(regionId: number, unionId: string, activity: GuildOverviewActivityId, unionServerId: number): Promise<GuildOverviewJob> {
+  async function listRecords(regionId: number, unionId: string): Promise<OverviewRecordSummary[]> {
     ensureOpen()
     const target = normalizeTarget(regionId, unionId)
+    return await withLock(async () => {
+      ensureOpen()
+      const guild = findGuild(await readStore(), target)
+      if (!guild?.enabled) throw new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
+      const records = withRecordStorage(() => recordStore.list(target.regionId, target.unionId))
+      for (const record of records) validateRecordSummary(record)
+      return records
+    })
+  }
+
+  async function getRecord(regionId: number, unionId: string, id: string): Promise<OverviewRecord<GuildOverviewSnapshot> | null> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    if (!validRecordId(id)) throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    return await withLock(async () => {
+      ensureOpen()
+      const guild = findGuild(await readStore(), target)
+      if (!guild?.enabled) throw new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
+      const record = withRecordStorage(() => recordStore.get(target, id))
+      return record ? normalizeStoredRecord(record, target) : null
+    })
+  }
+
+  async function saveRecord(
+    regionId: number,
+    unionId: string,
+    input: unknown,
+    id?: string,
+  ): Promise<OverviewRecordSummary> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    if (id !== undefined && !validRecordId(id)) throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    const normalized = normalizeRecordInput(input)
+    return await withLock(async () => {
+      ensureOpen()
+      const guild = findGuild(await readStore(), target)
+      if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
+      if (active?.guildKey === guildKey(target.regionId, target.unionId)) {
+        throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
+      }
+      // Re-check under the store lock at the write boundary so a queued save cannot
+      // become valid or invalid based on when its request was originally parsed.
+      const now = safeNow(clock)
+      if (!isGuildOverviewRecordWithinFutureLimit(normalized, now.millis)) {
+        throw new GuildOverviewError(400, 'overview_record_date_too_far', SAFE_MESSAGES.recordDateTooFar)
+      }
+      const record = withRecordStorage(() => recordStore.saveMetadata(target, normalized, id ?? null, now.iso))
+      validateRecordSummary(record)
+      return record
+    })
+  }
+
+  async function attachLatestToRecord(regionId: number, unionId: string, id: string): Promise<OverviewRecord<GuildOverviewSnapshot>> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    if (!validRecordId(id)) throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    return await withLock(async () => {
+      ensureOpen()
+      const guild = findGuild(await readStore(), target)
+      if (!guild?.enabled) throw new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
+      if (active?.guildKey === guildKey(target.regionId, target.unionId)) {
+        throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
+      }
+      const stored = withRecordStorage(() => recordStore.get(target, id))
+      if (!stored) throw new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
+      const record = normalizeStoredRecord(stored, target)
+      if (!isActivity(record.activity)) {
+        throw new GuildOverviewError(409, 'overview_record_unsupported', SAFE_MESSAGES.recordUnsupported)
+      }
+      const account = await resolveAccount(guild)
+      const latest = await readSnapshot(target, account, record.activity)
+      if (!latest || latest.activity !== record.activity || !isOverviewRecordCurrent(record, beijingCalendarDate(Date.parse(latest.queriedAt)))) {
+        throw new GuildOverviewError(409, 'overview_record_not_current', SAFE_MESSAGES.recordNotCurrent)
+      }
+      const summary = withRecordStorage(() => recordStore.saveSnapshot(target, id, latest, latest.queriedAt, safeNow(clock).iso))
+      validateRecordSummary(summary)
+      return { ...summary, snapshot: latest }
+    })
+  }
+
+  async function startQuery(
+    regionId: number,
+    unionId: string,
+    activity: GuildOverviewActivityId,
+    unionServerId: number,
+    recordId?: string,
+  ): Promise<GuildOverviewJob> {
+    ensureOpen()
+    const target = normalizeTarget(regionId, unionId)
+    if ((activity as string) === 'beiming' || (activity as string) === 'tianmo') {
+      throw new GuildOverviewError(409, 'overview_record_unsupported', SAFE_MESSAGES.recordUnsupported)
+    }
     if (!isActivity(activity)) throw new GuildOverviewError(400, 'invalid_activity', SAFE_MESSAGES.invalidActivity)
+    if (recordId !== undefined && !validRecordId(recordId)) {
+      throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+    }
     if (!Number.isSafeInteger(unionServerId) || unionServerId <= 0) {
       throw new GuildOverviewError(400, 'invalid_union_server_id', SAFE_MESSAGES.invalidUnionServerId)
     }
@@ -1116,6 +1414,21 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
       const account = await resolveAccount(guild)
       if (!account) throw new GuildOverviewError(409, 'account_required', SAFE_MESSAGES.accountRequired)
+      let selectedRecord: OverviewRecordSummary | null = null
+      if (recordId !== undefined) {
+        const storedRecord = withRecordStorage(() => recordStore.get(target, recordId))
+        if (!storedRecord) throw new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
+        const { snapshot: _snapshot, ...summary } = storedRecord
+        validateRecordSummary(summary)
+        selectedRecord = summary
+        if (selectedRecord.activity !== activity) {
+          throw new GuildOverviewError(400, 'overview_record_invalid', SAFE_MESSAGES.recordInvalid)
+        }
+        const today = beijingCalendarDate(safeNow(clock).millis)
+        if (!isOverviewRecordCurrent(selectedRecord, today)) {
+          throw new GuildOverviewError(409, 'overview_record_not_current', SAFE_MESSAGES.recordNotCurrent)
+        }
+      }
       if (active) throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
       if (!noExternalBusy()) throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
       const now = safeNow(clock)
@@ -1124,7 +1437,8 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         throw new GuildOverviewError(429, 'rate_limited', SAFE_MESSAGES.rateLimited)
       }
       const epoch = currentEpoch(key)
-      const job = makeJob(activity, 'running')
+      const boundRecordId = selectedRecord?.id ?? null
+      const job = makeJob(activity, 'running', undefined, undefined, boundRecordId)
       let resolveDone!: () => void
       const done = new Promise<void>((resolve) => { resolveDone = resolve })
       const run: ActiveRun = {
@@ -1134,6 +1448,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         unionId: target.unionId,
         activity,
         accountGeneration: account.generation,
+        recordId: boundRecordId,
         epoch,
         controller: new AbortController(),
         done,
@@ -1147,6 +1462,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         unionId: target.unionId,
         unionServerId,
         activity,
+        recordId: boundRecordId,
         account,
         epoch,
         job,
@@ -1171,6 +1487,12 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       const record = jobs.get(guildKey(target.regionId, target.unionId))
       if (!record || record.job.id !== jobId) return null
       if (record.job.status !== 'success') return { job: publicJob(record.job)! }
+      if (record.job.recordId) {
+        const saved = withRecordStorage(() => recordStore.get(target, record.job.recordId!))
+        if (!saved) return { job: publicJob(record.job)! }
+        const detail = normalizeStoredRecord(saved, target)
+        return { job: publicJob(record.job)!, ...(detail.snapshot ? { snapshot: detail.snapshot } : {}) }
+      }
       const snapshot = await readSnapshot(target, account, record.job.activity)
       return { job: publicJob(record.job)!, ...(snapshot ? { snapshot } : {}) }
     })
@@ -1195,6 +1517,10 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     setEnabled,
     configureAccount,
     deleteAccount,
+    listRecords,
+    getRecord,
+    saveRecord,
+    attachLatestToRecord,
     startQuery,
     getJob,
     isBusy: () => active !== null,

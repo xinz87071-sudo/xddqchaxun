@@ -426,10 +426,6 @@ async def _collect_success(
                 if "target union absent" in str(exc):
                     raise CollectorError("identity_mismatch", "全员积分响应中没有所选妖盟ID。") from None
                 raise CollectorError("query_error", "万盟争锋响应无法匹配本盟与单一对手。") from None
-            warnings.extend([
-                "万盟争锋数据来自本次只读响应；f6字段语义未知且未展示。",
-                "逐成员逐任务完成状态无可验证只读字段，未构造该数据。",
-            ])
             snapshot = _snapshot(request, tables, warnings)
             return {"status": "success", "code": "ok", "snapshot": snapshot, "warnings": warnings}
 

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { GuildOverviewActivity, GuildOverviewActivitySnapshot } from '../localData/guildOverview'
+import type { GuildOverviewActivity, GuildOverviewActivitySnapshot, GuildOverviewJob, GuildOverviewRecord } from '../localData/guildOverview'
 import { GuildOverviewAccountDialog, GuildOverviewAccountForm, GuildOverviewActivities, GuildOverviewHeading, GuildOverviewLoadFailure, GuildOverviewSnapshotTables } from './GuildActivityOverviewPage'
 
 describe('GuildOverviewHeading', () => {
@@ -146,7 +146,7 @@ describe('GuildOverviewSnapshotTables', () => {
     expect(html).toContain('导出本表全部数据，不受搜索筛选影响')
     expect(html).toContain('type="search"')
     expect(html).toContain('disabled=""')
-    expect(html).toContain('没有匹配的行。')
+    expect(html).toContain('未找到匹配结果')
     expect(html).not.toContain('guild-overview-table-count')
     expect(html).not.toContain('0 / 2 行')
   })
@@ -168,7 +168,36 @@ describe('GuildOverviewSnapshotTables', () => {
         onFilterChange={() => undefined}
       />,
     )
-    expect(html).toContain('本次查询没有返回活动表格。')
+    expect(html).toContain('暂无活动数据')
+  })
+
+  it('shows an empty-data message for an unfiltered empty table and a search message only after filtering', () => {
+    const snapshot: GuildOverviewActivitySnapshot = {
+      activity: 'yushu-temple',
+      regionId: 4,
+      unionId: '3111222333',
+      queriedAt: '2026-10-16T03:00:00Z',
+      roundId: null,
+      roundLabel: '',
+      tables: [{ id: 'empty', title: '空表', columns: ['成员', '积分'], rows: [] }],
+      warnings: [],
+    }
+
+    const noSearch = renderToStaticMarkup(
+      <GuildOverviewSnapshotTables snapshot={snapshot} filters={{}} onFilterChange={() => undefined} />,
+    )
+    expect(noSearch).toContain('暂无数据')
+    expect(noSearch).not.toContain('未找到匹配结果')
+
+    const withSearch = renderToStaticMarkup(
+      <GuildOverviewSnapshotTables
+        snapshot={snapshot}
+        filters={{ 'yushu-temple:empty': '玩家甲' }}
+        onFilterChange={() => undefined}
+      />,
+    )
+    expect(withSearch).toContain('未找到匹配结果')
+    expect(withSearch).not.toContain('暂无数据')
   })
 })
 
@@ -228,5 +257,123 @@ describe('GuildOverviewActivities', () => {
     expect(html).not.toContain('guild-overview-table-count')
     expect(html).not.toMatch(/GUILD ACTIVITY|ROTATION ACTIVITIES|Excel/)
     expect(html).not.toContain('切换活动只读取该活动已缓存的快照')
+  })
+})
+
+describe('selected activity record display', () => {
+  const activity: GuildOverviewActivity = { id: 'weiyang', name: '未央仙境', description: '' }
+  const emptyRecord: GuildOverviewRecord = {
+    id: 'record-empty', activity: 'weiyang', label: '第 2 期', startDate: '2026-10-18', endDate: '2026-10-18',
+    seasonName: null, seasonStartDate: null, seasonEndDate: null, createdAt: '', updatedAt: '', queriedAt: null,
+    legacy: false, snapshot: null,
+  }
+
+  it('keeps an explicitly selected empty archive empty and disables query/export until its date is current', () => {
+    const html = renderToStaticMarkup(
+      <GuildOverviewActivities
+        activities={[activity]}
+        activeActivity={activity}
+        activeSnapshot={null}
+        activeRecord={emptyRecord}
+        canExportSnapshot={false}
+        queryAllowed={false}
+        queryDisabledMessage="今日不在档案日期范围内，不能查询。"
+        activeJob={null}
+        enabled
+        accountIsKnown
+        queryBusy={false}
+        accountSaving={false}
+        querySubmitting={false}
+        queryError={null}
+        exportError={null}
+        filters={{}}
+        exportingId={null}
+        onActivitySelect={() => undefined}
+        onQuery={() => undefined}
+        onExportActivity={() => undefined}
+        onFilterChange={() => undefined}
+      />,
+    )
+    expect(html).not.toContain('当前档案：')
+    expect(html).not.toContain('当前展示档案：')
+    expect(html).toContain('暂无活动数据')
+    expect(html).toContain('今日不在档案日期范围内，不能查询。')
+    expect(html).not.toContain('导出本表')
+    expect(html).toMatch(/使用账号查询<\/button>/)
+    const queryButton = html.slice(html.indexOf('class="btn guild-overview-query-button"'), html.indexOf('</button>', html.indexOf('class="btn guild-overview-query-button"')))
+    expect(queryButton).toContain('disabled=""')
+  })
+
+  it('does not attribute another archive query result to the selected empty archive', () => {
+    const previousArchiveJob: GuildOverviewJob = {
+      id: 'job-old', activity: 'weiyang', recordId: 'record-old', status: 'success',
+      message: '', createdAt: '', updatedAt: '',
+    }
+    const html = renderToStaticMarkup(
+      <GuildOverviewActivities
+        activities={[activity]}
+        activeActivity={activity}
+        activeSnapshot={null}
+        activeRecord={emptyRecord}
+        activeJob={previousArchiveJob}
+        enabled
+        accountIsKnown
+        queryBusy={false}
+        accountSaving={false}
+        querySubmitting={false}
+        queryError={null}
+        exportError={null}
+        filters={{}}
+        exportingId={null}
+        onActivitySelect={() => undefined}
+        onQuery={() => undefined}
+        onExportActivity={() => undefined}
+        onFilterChange={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('暂无活动数据')
+    expect(html).not.toContain('最近一次查询已完成')
+    expect(html).not.toContain('guild-overview-job-status')
+  })
+
+  it('shows a matching archive query and permits an unassigned legacy job only in latest mode', () => {
+    const selectedArchiveJob: GuildOverviewJob = {
+      id: 'job-current', activity: 'weiyang', recordId: emptyRecord.id, status: 'success',
+      message: '', createdAt: '', updatedAt: '',
+    }
+    const matchingHtml = renderToStaticMarkup(
+      <GuildOverviewActivities
+        activities={[activity]} activeActivity={activity} activeSnapshot={null} activeRecord={emptyRecord}
+        activeJob={selectedArchiveJob} enabled accountIsKnown queryBusy={false} accountSaving={false}
+        querySubmitting={false} queryError={null} exportError={null} filters={{}} exportingId={null}
+        onActivitySelect={() => undefined} onQuery={() => undefined} onExportActivity={() => undefined}
+        onFilterChange={() => undefined}
+      />,
+    )
+    expect(matchingHtml).toContain('最近一次查询已完成。')
+
+    const legacyJob = { ...selectedArchiveJob, id: 'legacy-job', recordId: undefined }
+    const legacyHtml = renderToStaticMarkup(
+      <GuildOverviewActivities
+        activities={[activity]} activeActivity={activity} activeSnapshot={null} activeRecord={null}
+        activeJob={legacyJob} legacyLatestMode enabled accountIsKnown queryBusy={false} accountSaving={false}
+        querySubmitting={false} queryError={null} exportError={null} filters={{}} exportingId={null}
+        onActivitySelect={() => undefined} onQuery={() => undefined} onExportActivity={() => undefined}
+        onFilterChange={() => undefined}
+      />,
+    )
+    expect(legacyHtml).toContain('请选择活动记录')
+    expect(legacyHtml).toContain('最近一次查询已完成。')
+    const noLegacyModeHtml = renderToStaticMarkup(
+      <GuildOverviewActivities
+        activities={[activity]} activeActivity={activity} activeSnapshot={null} activeRecord={null}
+        activeJob={legacyJob} enabled accountIsKnown queryBusy={false} accountSaving={false}
+        querySubmitting={false} queryError={null} exportError={null} filters={{}} exportingId={null}
+        onActivitySelect={() => undefined} onQuery={() => undefined} onExportActivity={() => undefined}
+        onFilterChange={() => undefined}
+      />,
+    )
+    expect(noLegacyModeHtml).not.toContain('最近一次查询已完成。')
   })
 })

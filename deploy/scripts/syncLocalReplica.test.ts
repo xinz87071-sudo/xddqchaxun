@@ -31,6 +31,13 @@ afterEach(async () => {
 })
 
 describe('local replica sync', () => {
+  it('includes the shared activity calendar contract used by both browser and server', async () => {
+    const { source, target } = await fixture()
+    await mkdir(path.join(source, 'shared'), { recursive: true })
+    await writeFile(path.join(source, 'shared', 'guildOverviewRecords.ts'), 'export type Fixture = string')
+    const plan = await buildLocalReplicaSyncPlan(source, target)
+    expect(plan.files.map(item => item.relativePath)).toContain('shared/guildOverviewRecords.ts')
+  })
   it('plans only code paths and never includes persistent runtime data', async () => {
     const { source, target } = await fixture()
     const plan = await buildLocalReplicaSyncPlan(source, target)

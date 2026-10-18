@@ -8,15 +8,25 @@ import {
   removeGuildOverviewAccount,
   saveGuildOverviewAccount,
   startGuildOverviewQuery,
+  type GuildOverviewRecord,
+  type GuildOverviewRecordActivity,
   type GuildOverviewActivity,
   type GuildOverviewActivityId,
   type GuildOverviewActivitySnapshot,
   type GuildOverviewJob,
 } from '../localData/guildOverview'
+import { OVERVIEW_RECORD_ACTIVITIES, beijingCalendarDate } from '../../shared/guildOverviewRecords'
+import { GuildOverviewRecordsPanel } from './GuildOverviewRecordsPanel'
 import {
   applyGuildOverviewAccessError,
+  getGuildOverviewRecordQueryBlockedReason,
+  getGuildOverviewDisplayedJob,
+  getGuildOverviewSelectedRecord,
   getGuildOverviewSnapshot,
+  getGuildOverviewVisibleActivities,
   guildOverviewTargetKey,
+  guildOverviewRecordScopeKey,
+  isGuildOverviewRecordQueryable,
   mergeGuildOverviewJobResponse,
   mergeGuildOverviewRefresh,
   shouldClearGuildOverviewOnAccessError,
@@ -43,6 +53,10 @@ function publicApiError(error: unknown, fallback: string): string {
 
 function isValidTarget(regionId: number, unionId: string): boolean {
   return Number.isSafeInteger(regionId) && regionId > 0 && /^\d{6,20}$/.test(unionId)
+}
+
+function isGuildOverviewRecordActivity(activityId: string): activityId is GuildOverviewRecordActivity {
+  return OVERVIEW_RECORD_ACTIVITIES.some((activity) => activity.id === activityId)
 }
 
 function waitForNextPoll(signal: AbortSignal, delayMs = 1500): Promise<void> {
@@ -89,7 +103,7 @@ export function GuildOverviewSnapshotTables({
   exportingId?: string | null
 }) {
   if (!snapshot.tables.length) {
-    return <div className="guild-overview-empty">本次查询没有返回活动表格。</div>
+    return <div className="guild-overview-empty">暂无活动数据</div>
   }
 
   return (
@@ -134,7 +148,7 @@ export function GuildOverviewSnapshotTables({
               </div>
             </div>
             {!columns.length ? (
-              <div className="guild-overview-empty">该表暂无列或数据。</div>
+              <div className="guild-overview-empty">暂无数据</div>
             ) : (
               <div className="guild-overview-table-scroll" role="region" aria-label={`${table.title}表格，可横向滚动`} tabIndex={0}>
                 <table className="guild-overview-data-table">
@@ -151,7 +165,11 @@ export function GuildOverviewSnapshotTables({
                       </tr>
                     ))}
                     {!visibleRows.length && (
-                      <tr><td className="guild-overview-table-empty" colSpan={columns.length}>没有匹配的行。</td></tr>
+                      <tr>
+                        <td className="guild-overview-table-empty" colSpan={columns.length}>
+                          {normalizedFilter ? '未找到匹配结果' : '暂无数据'}
+                        </td>
+                      </tr>
                     )}
                   </tbody>
                 </table>
@@ -181,7 +199,14 @@ export function GuildOverviewActivities({
   activities,
   activeActivity,
   activeSnapshot,
+  activeRecord,
+  legacySnapshot,
+  canExportSnapshot,
+  queryAllowed,
+  queryDisabledMessage,
+  recordsPanel,
   activeJob,
+  legacyLatestMode = false,
   enabled,
   accountIsKnown,
   queryBusy,
@@ -199,7 +224,14 @@ export function GuildOverviewActivities({
   activities: GuildOverviewActivity[]
   activeActivity: GuildOverviewActivity | null
   activeSnapshot: GuildOverviewActivitySnapshot | null
+  activeRecord?: GuildOverviewRecord | null
+  legacySnapshot?: boolean
+  canExportSnapshot?: boolean
+  queryAllowed?: boolean
+  queryDisabledMessage?: string | null
+  recordsPanel?: ReactNode
   activeJob: GuildOverviewJob | null
+  legacyLatestMode?: boolean
   enabled: boolean
   accountIsKnown: boolean
   queryBusy: boolean
@@ -214,6 +246,13 @@ export function GuildOverviewActivities({
   onExportActivity: (activityId: GuildOverviewActivityId, tableId?: string) => void
   onFilterChange: (filterKey: string, value: string) => void
 }) {
+  const displayedJob = getGuildOverviewDisplayedJob(
+    activeJob,
+    activeActivity?.id ?? null,
+    activeRecord?.id ?? null,
+    legacyLatestMode,
+  )
+
   return (
     <section className="guild-overview-panel guild-overview-activities">
       <div className="guild-overview-section-heading">
@@ -255,6 +294,7 @@ export function GuildOverviewActivities({
           aria-labelledby={`guild-overview-tab-${activeActivity.id}`}
           className="guild-overview-activity-content"
         >
+          {recordsPanel}
           <div className="guild-overview-activity-heading">
             <div>
               <div className="guild-overview-activity-title-row">
@@ -263,8 +303,8 @@ export function GuildOverviewActivities({
                   type="button"
                   className="btn btn-ghost guild-overview-activity-export"
                   onClick={() => onExportActivity(activeActivity.id)}
-                  disabled={!activeSnapshot || Boolean(exportingId)}
-                  title="导出最近一次成功查询快照，不会发起游戏请求"
+                  disabled={!(canExportSnapshot ?? Boolean(activeSnapshot)) || Boolean(exportingId)}
+                  title="导出当前所选档案快照，不会发起游戏请求"
                 >
                   {exportingId === `activity:${activeActivity.id}` ? '导出中…' : '导出当前活动表格'}
                 </button>
@@ -274,20 +314,28 @@ export function GuildOverviewActivities({
               type="button"
               className="btn guild-overview-query-button"
               onClick={onQuery}
-              disabled={!enabled || !accountIsKnown || queryBusy || accountSaving}
+              disabled={!enabled || !accountIsKnown || queryBusy || accountSaving || !(queryAllowed ?? true)}
             >
               {querySubmitting ? '提交中…' : queryBusy ? '查询进行中…' : '使用账号查询'}
             </button>
           </div>
+          {!activeRecord && activeSnapshot && legacySnapshot && (
+            <p className="guild-overview-record-context is-legacy" role="status">
+              正在显示历史活动数据；导出前请先选择活动记录。
+            </p>
+          )}
+          {queryDisabledMessage && !queryBusy && (
+            <p className="guild-overview-record-query-hint" role="status">{queryDisabledMessage}</p>
+          )}
           {exportError && <p className="guild-overview-error" role="alert">{exportError}</p>}
 
           {!accountIsKnown && (
             <p className="guild-overview-empty" role="status">尚未确认本盟可复用的评级账号，请先在账号池配置窗口中填写账号信息确认。</p>
           )}
           {queryError && <p className="guild-overview-error" role="alert">{queryError}</p>}
-          {activeJob && (
-            <p className={`guild-overview-job-status is-${activeJob.status}`} role={activeJob.status === 'error' ? 'alert' : 'status'}>
-              {jobStatusMessage(activeJob)}
+          {displayedJob && (
+            <p className={`guild-overview-job-status is-${displayedJob.status}`} role={displayedJob.status === 'error' ? 'alert' : 'status'}>
+              {jobStatusMessage(displayedJob)}
             </p>
           )}
           {activeSnapshot ? (
@@ -301,15 +349,19 @@ export function GuildOverviewActivities({
                 snapshot={activeSnapshot}
                 filters={filters}
                 onFilterChange={onFilterChange}
-                onExportTable={(tableId) => onExportActivity(activeActivity.id, tableId)}
+                onExportTable={(canExportSnapshot ?? Boolean(activeSnapshot))
+                  ? (tableId) => onExportActivity(activeActivity.id, tableId)
+                  : undefined}
                 exportingId={exportingId}
               />
             </>
           ) : (
             <div className="guild-overview-empty">
-              {activeJob?.status === 'unavailable'
-                ? '该活动当前不可用，尚无可展示的快照。'
-                : '该活动暂无缓存快照。确认本盟关联的评级账号后，点击“使用账号查询”读取数据。'}
+              {activeRecord
+                ? '暂无活动数据'
+                : displayedJob?.status === 'unavailable'
+                ? '该活动暂不可用。'
+                : '请选择活动记录'}
             </div>
           )}
         </div>
@@ -496,6 +548,12 @@ export function GuildActivityOverviewPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [selectedActivityId, setSelectedActivityId] = useState<GuildOverviewActivityId | null>(null)
+  const [selectedRecord, setSelectedRecord] = useState<GuildOverviewRecord | null>(null)
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null)
+  const [selectedRecordScopeKey, setSelectedRecordScopeKey] = useState<string | null>(null)
+  const [selectedRecordLoading, setSelectedRecordLoading] = useState(false)
+  const [recordsRefreshToken, setRecordsRefreshToken] = useState(0)
+  const [todayBeijing, setTodayBeijing] = useState(() => beijingCalendarDate())
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -508,8 +566,11 @@ export function GuildActivityOverviewPage() {
   const [exportingId, setExportingId] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const targetControllerRef = useRef<AbortController | null>(null)
+  const queryControllerRef = useRef<AbortController | null>(null)
+  const pollControllerRef = useRef<AbortController | null>(null)
   const exportOperationRef = useRef<{ targetKey: string; busyId: string; controller: AbortController } | null>(null)
   const currentTargetKeyRef = useRef(targetKey)
+  const currentActivityIdRef = useRef(selectedActivityId)
   currentTargetKeyRef.current = targetKey
 
   useLayoutEffect(() => () => {
@@ -520,14 +581,30 @@ export function GuildActivityOverviewPage() {
     }
   }, [targetKey])
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setTodayBeijing(beijingCalendarDate()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
   const currentPageData = pageData?.targetKey === targetKey ? pageData : null
   const overview = currentPageData?.overview ?? null
-  const activeActivity = overview?.activities.find((activity) => activity.id === selectedActivityId)
-    ?? overview?.activities[0]
+  const activities = getGuildOverviewVisibleActivities(overview?.activities ?? [])
+  const activeActivity = activities.find((activity) => activity.id === selectedActivityId)
+    ?? activities[0]
     ?? null
-  const activeSnapshot = overview && activeActivity
-    ? getGuildOverviewSnapshot(overview, activeActivity.id)
+  currentActivityIdRef.current = activeActivity?.id ?? null
+  const recordScopeKey = activeActivity ? guildOverviewRecordScopeKey(target, activeActivity.id) : null
+  const currentSelectedRecord = recordScopeKey
+    ? getGuildOverviewSelectedRecord(selectedRecord, selectedRecordId, selectedRecordScopeKey, recordScopeKey)
     : null
+  const hasCurrentRecordSelection = Boolean(recordScopeKey && selectedRecordId && selectedRecordScopeKey === recordScopeKey)
+  const latestActivitySnapshot = overview && activeActivity ? getGuildOverviewSnapshot(overview, activeActivity.id) : null
+  const activeSnapshot = currentSelectedRecord
+    ? currentSelectedRecord.snapshot
+    : hasCurrentRecordSelection
+      ? null
+      : latestActivitySnapshot
+  const showingUnattachedLatest = !hasCurrentRecordSelection && !currentSelectedRecord && Boolean(activeSnapshot)
   const activeJob = overview && activeActivity && overview.job?.activity === activeActivity.id ? overview.job : null
   // The API's configured flag represents the target-guild association; without a known
   // game server ID, do not present or use the shared-pool account as confirmed.
@@ -537,6 +614,14 @@ export function GuildActivityOverviewPage() {
     && (overview.account.serverId ?? 0) > 0,
   )
   const queryBusy = querySubmitting || overview?.job?.status === 'running'
+  const baseQueryBlockReason = getGuildOverviewRecordQueryBlockedReason(currentSelectedRecord, todayBeijing)
+  const queryDisabledMessage = selectedRecordLoading
+    ? '正在载入所选档案详情，请稍候。'
+    : !hasCurrentRecordSelection && showingUnattachedLatest
+      ? null
+      : baseQueryBlockReason
+  const queryAllowed = Boolean(currentSelectedRecord && isGuildOverviewRecordQueryable(currentSelectedRecord, todayBeijing))
+  const canExportSelectedRecord = Boolean(currentSelectedRecord?.snapshot)
   const canonicalRegionId = overview?.target?.regionId ?? regionId
   const guildDetailPath = validTarget
     ? `/guild/cross/${canonicalRegionId}/${encodeURIComponent(unionId)}`
@@ -556,6 +641,12 @@ export function GuildActivityOverviewPage() {
     setPassword('')
     setAccountSaving(false)
     setQuerySubmitting(false)
+    setSelectedRecord(null)
+    setSelectedRecordId(null)
+    setSelectedRecordScopeKey(null)
+    setSelectedRecordLoading(false)
+    queryControllerRef.current?.abort()
+    pollControllerRef.current?.abort()
     return true
   }, [])
 
@@ -567,6 +658,13 @@ export function GuildActivityOverviewPage() {
     setLoadError(null)
     setPageData(null)
     setSelectedActivityId(null)
+    setSelectedRecord(null)
+    setSelectedRecordId(null)
+    setSelectedRecordScopeKey(null)
+    setSelectedRecordLoading(false)
+    setRecordsRefreshToken(0)
+    queryControllerRef.current?.abort()
+    pollControllerRef.current?.abort()
     setFilters({})
     setUsername('')
     setPassword('')
@@ -587,7 +685,7 @@ export function GuildActivityOverviewPage() {
         .then((data) => {
           if (!active || currentTargetKeyRef.current !== targetKey) return
           setPageData({ targetKey, overview: data })
-          setSelectedActivityId(data.activities[0]?.id ?? null)
+          setSelectedActivityId(getGuildOverviewVisibleActivities(data.activities)[0]?.id ?? null)
           setLoading(false)
         })
         .catch((error: unknown) => {
@@ -604,12 +702,18 @@ export function GuildActivityOverviewPage() {
     }
   }, [regionId, targetKey, unionId, validTarget])
 
-  const runningJobId = overview?.job?.status === 'running' ? overview.job.id : null
+  const runningJobId = activeJob?.status === 'running' ? activeJob.id : null
   useEffect(() => {
     if (!validTarget || !runningJobId) return
     const controllerRef = targetControllerRef.current
     if (!controllerRef) return
-    const controller: AbortController = controllerRef
+    const controller = new AbortController()
+    pollControllerRef.current?.abort()
+    pollControllerRef.current = controller
+    const targetSignal = controllerRef.signal
+    const abortForTargetChange = () => controller.abort()
+    if (targetSignal.aborted) controller.abort()
+    else targetSignal.addEventListener('abort', abortForTargetChange, { once: true })
     const jobId: string = runningJobId
     let active = true
 
@@ -622,6 +726,7 @@ export function GuildActivityOverviewPage() {
         setPageData((current) => mergeGuildOverviewJobResponse(current, target, result))
 
         if (result.job.status !== 'running') {
+          setRecordsRefreshToken((current) => current + 1)
           try {
             const refreshed = await fetchGuildOverview(regionId, unionId, controller.signal)
             if (!active || currentTargetKeyRef.current !== targetKey) return
@@ -646,8 +751,13 @@ export function GuildActivityOverviewPage() {
       }
     })
 
-    return () => { active = false }
-  }, [clearRevokedAccess, regionId, runningJobId, target, targetKey, unionId, validTarget])
+    return () => {
+      active = false
+      targetSignal.removeEventListener('abort', abortForTargetChange)
+      controller.abort()
+      if (pollControllerRef.current === controller) pollControllerRef.current = null
+    }
+  }, [activeActivity?.id, clearRevokedAccess, regionId, runningJobId, target, targetKey, unionId, validTarget])
 
   const backLink = guildDetailPath
 
@@ -732,34 +842,52 @@ export function GuildActivityOverviewPage() {
   }
 
   async function queryActivity() {
-    if (!activeActivity || !overview?.enabled || !overview.account.configured || queryBusy) return
-    const controller = targetControllerRef.current
-    if (!controller) return
+    if (!activeActivity || !currentSelectedRecord || !queryAllowed
+      || !isGuildOverviewRecordQueryable(currentSelectedRecord, beijingCalendarDate())
+      || !overview?.enabled || !accountIsKnown || queryBusy) return
+    if (currentSelectedRecord.activity !== activeActivity.id) return
+    const targetController = targetControllerRef.current
+    if (!targetController) return
+    const controller = new AbortController()
+    const expectedActivity = activeActivity.id
+    const expectedRecordId = currentSelectedRecord.id
+    const abortForTargetChange = () => controller.abort()
+    if (targetController.signal.aborted) controller.abort()
+    else targetController.signal.addEventListener('abort', abortForTargetChange, { once: true })
+    queryControllerRef.current?.abort()
+    queryControllerRef.current = controller
     setQuerySubmitting(true)
     setQueryError(null)
     try {
-      const result = await startGuildOverviewQuery(regionId, unionId, activeActivity.id, controller.signal)
-      if (currentTargetKeyRef.current !== targetKey) return
+      const result = await startGuildOverviewQuery(regionId, unionId, expectedActivity, controller.signal, expectedRecordId)
+      if (controller.signal.aborted || currentTargetKeyRef.current !== targetKey
+        || currentActivityIdRef.current !== expectedActivity) return
       setPageData((current) => current?.targetKey === targetKey
         ? { ...current, overview: { ...current.overview, job: result.job } }
         : current)
       if (result.job.status !== 'running') {
         const refreshed = await fetchGuildOverview(regionId, unionId, controller.signal)
-        if (currentTargetKeyRef.current === targetKey) {
+        if (!controller.signal.aborted && currentTargetKeyRef.current === targetKey
+          && currentActivityIdRef.current === expectedActivity) {
           setPageData((current) => mergeGuildOverviewRefresh(current, target, result.job.id, refreshed))
+          setRecordsRefreshToken((current) => current + 1)
         }
       }
     } catch (error) {
-      if (isAbortError(error) || currentTargetKeyRef.current !== targetKey) return
+      if (isAbortError(error) || controller.signal.aborted || currentTargetKeyRef.current !== targetKey
+        || currentActivityIdRef.current !== expectedActivity) return
       if (clearRevokedAccess(error, '妖盟概览访问已失效。')) return
       setQueryError(publicApiError(error, '提交活动查询失败'))
     } finally {
-      if (currentTargetKeyRef.current === targetKey) setQuerySubmitting(false)
+      targetController.signal.removeEventListener('abort', abortForTargetChange)
+      if (queryControllerRef.current === controller) queryControllerRef.current = null
+      if (currentTargetKeyRef.current === targetKey && currentActivityIdRef.current === expectedActivity) setQuerySubmitting(false)
     }
   }
 
   async function exportActivity(activity: GuildOverviewActivityId, tableId?: string) {
-    if (!overview || !overview.enabled || !getGuildOverviewSnapshot(overview, activity)) return
+    if (!overview || !overview.enabled || !currentSelectedRecord || currentSelectedRecord.activity !== activity
+      || !currentSelectedRecord.snapshot) return
     if (exportOperationRef.current) return
 
     const controller = new AbortController()
@@ -768,7 +896,13 @@ export function GuildActivityOverviewPage() {
     setExportingId(busyId)
     setExportError(null)
     try {
-      await downloadGuildOverviewExport({ regionId, unionId, activity, ...(tableId === undefined ? {} : { tableId }), signal: controller.signal })
+      await downloadGuildOverviewExport({
+        regionId,
+        unionId,
+        recordId: currentSelectedRecord.id,
+        ...(tableId === undefined ? {} : { tableId }),
+        signal: controller.signal,
+      })
     } catch (error) {
       if (isAbortError(error) || currentTargetKeyRef.current !== targetKey) return
       if (clearRevokedAccess(error, '妖盟概览访问已失效。')) return
@@ -850,10 +984,34 @@ export function GuildActivityOverviewPage() {
       ) : (
         <>
           <GuildOverviewActivities
-            activities={overview.activities}
+            activities={activities}
             activeActivity={activeActivity}
             activeSnapshot={activeSnapshot}
+            activeRecord={currentSelectedRecord}
+            legacySnapshot={showingUnattachedLatest}
+            canExportSnapshot={canExportSelectedRecord}
+            queryAllowed={queryAllowed}
+            queryDisabledMessage={queryDisabledMessage}
+            recordsPanel={activeActivity && isGuildOverviewRecordActivity(activeActivity.id) && recordScopeKey ? (
+              <GuildOverviewRecordsPanel
+                key={recordScopeKey}
+                regionId={regionId}
+                unionId={unionId}
+                activity={activeActivity.id}
+                queryBusy={queryBusy}
+                latestSnapshot={latestActivitySnapshot}
+                reloadToken={recordsRefreshToken}
+                onSelectionChange={(record, recordId, isLoading) => {
+                  setSelectedRecord(record)
+                  setSelectedRecordId(recordId)
+                  setSelectedRecordScopeKey(recordId ? recordScopeKey : null)
+                  setSelectedRecordLoading(isLoading)
+                }}
+                onAccessRevoked={(error) => { clearRevokedAccess(error, '妖盟概览访问已失效。') }}
+              />
+            ) : undefined}
             activeJob={activeJob}
+            legacyLatestMode={!hasCurrentRecordSelection}
             enabled={overview.enabled}
             accountIsKnown={accountIsKnown}
             queryBusy={queryBusy}
@@ -864,6 +1022,19 @@ export function GuildActivityOverviewPage() {
             filters={filters}
             exportingId={exportingId}
             onActivitySelect={(activityId) => {
+              if (activityId !== currentActivityIdRef.current) {
+                queryControllerRef.current?.abort()
+                pollControllerRef.current?.abort()
+                const exportOperation = exportOperationRef.current
+                exportOperation?.controller.abort()
+                exportOperationRef.current = null
+                setExportingId(null)
+                setQuerySubmitting(false)
+                setSelectedRecord(null)
+                setSelectedRecordId(null)
+                setSelectedRecordScopeKey(null)
+                setSelectedRecordLoading(false)
+              }
               setSelectedActivityId(activityId)
               setQueryError(null)
               setExportError(null)

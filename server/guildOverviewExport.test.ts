@@ -83,6 +83,24 @@ function makeSnapshot(overrides: Partial<GuildOverviewSnapshot> = {}): GuildOver
 }
 
 describe('guild overview XLSX export', () => {
+  it('exports the selected manual dates, season and round without inventing recurrence', () => {
+    const snapshot = makeSnapshot()
+    const result = buildGuildOverviewExport(snapshot, '测试妖盟', undefined, {
+      id: '00000000-0000-4000-8000-000000000001', activity: 'wanmeng', label: '第九轮',
+      startDate: '2026-10-15', endDate: '2026-10-17', seasonName: '秋季赛',
+      seasonStartDate: '2026-10-01', seasonEndDate: '2026-11-15',
+      createdAt: snapshot.queriedAt, updatedAt: snapshot.queriedAt, queriedAt: snapshot.queriedAt, legacy: false,
+    })
+    const info = inspectWithPython(result.body).sheets.at(-1)!.rows.map(row => row.map(cell => cell.value))
+    expect(info).toContainEqual(['期次／轮次', '第九轮'])
+    expect(info).toContainEqual(['活动开始日期（北京时间）', '2026-10-15'])
+    expect(info).toContainEqual(['活动结束日期（北京时间，含当天）', '2026-10-17'])
+    expect(info).toContainEqual(['赛季', '秋季赛'])
+    expect(info).toContainEqual(['赛季开始日期', '2026-10-01'])
+    expect(info).toContainEqual(['赛季结束日期', '2026-11-15'])
+    expect(info).toContainEqual(['日期来源', '手动设置'])
+    expect(result.filename).toContain('秋季赛-第九轮-2026-10-15_2026-10-17')
+  })
   it('builds a valid multi-sheet workbook with exact row order, safe string types, metadata, and sanitized sheet names', () => {
     const result = buildGuildOverviewExport(makeSnapshot(), '测试妖盟')
     const workbook = inspectWithPython(result.body)

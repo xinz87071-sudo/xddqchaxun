@@ -2,10 +2,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import type { createGuildOverviewService, GuildOverviewSnapshot, GuildOverviewListItem, GuildOverviewState } from './guildOverview.ts'
 import { canUseGuildOverview, createGuildOverviewRouteHandler, projectGuildOverviewSnapshot, type GuildOverviewTarget } from './guildOverviewRoutes.ts'
+import type { OverviewRecord, OverviewRecordSummary } from '../shared/guildOverviewRecords.ts'
 
 const own = { role: 'member' as const, region_id: 407, union_id: '3111542378' }
 const target: GuildOverviewTarget = { regionId: 408, unionId: own.union_id, guildName: '测试盟', unionServerId: 311154, accessRegionIds: [408, 407] }
 const base = `/local-data/cross/407/union/${own.union_id}/overview`
+const recordId = '00000000-0000-4000-8000-000000000001'
+const calendarRecord: OverviewRecord<GuildOverviewSnapshot> = {
+  id: recordId, activity: 'weiyang', label: '手动第1期', startDate: '2026-10-15', endDate: '2026-10-17',
+  seasonName: null, seasonStartDate: null, seasonEndDate: null, legacy: false,
+  createdAt: '2026-10-15T00:00:00Z', updatedAt: '2026-10-16T00:00:00Z', queriedAt: null, snapshot: null,
+}
 
 function fixture() {
   const state: GuildOverviewState = { enabled: true, account: { configured: false }, activities: [], snapshots: { wanmeng: null, weiyang: null }, job: null }
@@ -18,6 +25,10 @@ function fixture() {
     deleteAccount: vi.fn(async () => state),
     startQuery: vi.fn(async () => ({ id: '00000000-0000-4000-8000-000000000000', status: 'running' })),
     getJob: vi.fn(async () => null),
+    listRecords: vi.fn(async (): Promise<OverviewRecordSummary[]> => [calendarRecord]),
+    getRecord: vi.fn(async (): Promise<OverviewRecord<GuildOverviewSnapshot> | null> => structuredClone(calendarRecord)),
+    saveRecord: vi.fn(async () => calendarRecord),
+    attachLatestToRecord: vi.fn(async () => calendarRecord),
   }
   const readJson = vi.fn(async (): Promise<Record<string, unknown>> => ({}))
   const sendJson = vi.fn()
@@ -39,6 +50,88 @@ function fixture() {
 }
 
 describe('guild overview route grants', () => {
+  it('hides retired protocol implementation notes in cached public snapshots without changing business data', () => {
+    const snapshot: GuildOverviewSnapshot = {
+      activity: 'wanmeng', regionId: target.regionId, unionId: own.union_id,
+      queriedAt: '2026-10-18T00:00:00Z', roundId: null, roundLabel: '',
+      warnings: [
+        '万盟争锋数据来自本次只读响应；f6字段语义未知且未展示。',
+        '逐成员逐任务完成状态无可验证只读字段，未构造该数据。',
+        '本轮仍有成员未参与。',
+      ],
+      tables: [{ id: 'scores', title: '积分', columns: ['成员', '积分'], rows: [['本盟成员', 42]] }],
+    }
+    const original = structuredClone(snapshot)
+    const projected = projectGuildOverviewSnapshot(snapshot)
+    expect(projected.warnings).toEqual(['本轮仍有成员未参与。'])
+    expect(projected.tables).toEqual(snapshot.tables)
+    expect(snapshot).toEqual(original)
+  })
+  it('lists, creates and edits manual calendars on the canonical guild without requiring an account or game server', async () => {
+    const f = fixture()
+    f.resolveTarget.mockResolvedValue({ ...target, unionServerId: null })
+    expect((await f.request(`${base}/records`)).body.records[0].label).toBe('手动第1期')
+    expect(f.service.listRecords).toHaveBeenCalledWith(target.regionId, target.unionId)
+    const input = { activity: 'weiyang', label: '手动第1期', startDate: '2026-10-15', endDate: '2026-10-17',
+      seasonName: null, seasonStartDate: null, seasonEndDate: null }
+    f.readJson.mockResolvedValue({ ...input, regionId: 999, unionId: '999999', snapshot: { password: 'secret' } })
+    expect((await f.request(`${base}/records`, 'POST')).status).toBe(201)
+    expect(f.service.saveRecord).toHaveBeenLastCalledWith(target.regionId, target.unionId, input)
+    expect((await f.request(`${base}/records/${recordId}`, 'PUT')).status).toBe(200)
+    expect(f.service.saveRecord).toHaveBeenLastCalledWith(target.regionId, target.unionId, input, recordId)
+    expect(f.service.startQuery).not.toHaveBeenCalled()
+    expect(JSON.stringify(f.audit.mock.calls)).not.toContain('secret')
+  })
+
+  it('projects selected history and exports that record rather than another latest snapshot', async () => {
+    const f = fixture()
+    const record = structuredClone(calendarRecord)
+    record.snapshot = { activity: 'weiyang', regionId: target.regionId, unionId: target.unionId,
+      queriedAt: '2026-10-16T00:00:00Z', roundId: record.id, roundLabel: record.label, warnings: [],
+      tables: [{ id: 'old', title: '历史发放', columns: ['成员', '玩家ID', '仙阶灵羽石'], rows: [['历史角色', 'private-player-id', 7]] }] }
+    record.queriedAt = record.snapshot.queriedAt
+    f.service.getRecord.mockResolvedValue(record)
+    const detail = await f.request(`${base}/records/${recordId}`)
+    expect(detail.status).toBe(200)
+    expect(detail.body.record.snapshot.tables[0].rows).toEqual([['历史角色', 7]])
+    expect(JSON.stringify(detail.body)).not.toContain('private-player-id')
+    expect((await f.request(`${base}/records/${recordId}/export`)).status).toBe(200)
+    expect((await f.request(`${base}/records/${recordId}/export/tables/old`)).status).toBe(200)
+    expect((await f.request(`${base}/records/${recordId}/export/tables/missing`)).status).toBe(404)
+    expect(f.service.getState).not.toHaveBeenCalled()
+    expect(f.service.startQuery).not.toHaveBeenCalled()
+    expect(record.snapshot.tables[0].columns).toContain('玩家ID')
+  })
+
+  it('authorizes every history endpoint and blocks disabled, foreign and malformed targets', async () => {
+    const f = fixture()
+    for (const [suffix, method] of [['/records', 'GET'], ['/records', 'POST'], [`/records/${recordId}`, 'GET'],
+      [`/records/${recordId}`, 'PUT'], [`/records/${recordId}/import-latest`, 'POST'], [`/records/${recordId}/export`, 'GET']]) {
+      expect((await f.request(base + suffix, method, null)).status).toBe(401)
+      expect((await f.request(base.replace(own.union_id, '999999') + suffix, method)).status).toBe(403)
+    }
+    expect(f.service.listRecords).not.toHaveBeenCalled()
+    expect(f.service.getRecord).not.toHaveBeenCalled()
+    f.state.enabled = false
+    expect((await f.request(`${base}/records`)).status).toBe(403)
+    f.state.enabled = true
+    expect((await f.request(`${base}/records/bad-id`)).status).toBe(400)
+    f.service.getRecord.mockResolvedValue(null)
+    expect((await f.request(`${base}/records/${recordId}`)).status).toBe(404)
+  })
+
+  it('copies only existing results on import and forwards a selected record to a live query', async () => {
+    const f = fixture()
+    expect((await f.request(`${base}/records/${recordId}/import-latest`, 'POST')).status).toBe(200)
+    expect(f.service.attachLatestToRecord).toHaveBeenCalledWith(target.regionId, target.unionId, recordId)
+    expect(f.service.startQuery).not.toHaveBeenCalled()
+    expect((await f.request(`${base}/records/${recordId}/export`)).status).toBe(409)
+    f.readJson.mockResolvedValue({ activity: 'weiyang', recordId })
+    expect((await f.request(`${base}/queries`, 'POST')).status).toBe(202)
+    expect(f.service.startQuery).toHaveBeenCalledWith(target.regionId, target.unionId, 'weiyang', target.unionServerId, recordId)
+    f.readJson.mockResolvedValue({ activity: 'weiyang', recordId: { unexpected: true } })
+    expect((await f.request(`${base}/queries`, 'POST')).status).toBe(400)
+  })
   it('removes identifier columns while preserving rows, task IDs, warnings and the private snapshot', () => {
     const snapshot: GuildOverviewSnapshot = {
       activity: 'wanmeng', regionId: 408, unionId: own.union_id, queriedAt: '2026-10-16T00:00:00Z', roundId: null, roundLabel: '',
