@@ -3,14 +3,16 @@ import json
 import pathlib
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import collect_full_union_pool as collector
 import game_ws_session
 import login_diagnostics
+from session_recovery_budget import RecoveryBudget
 
 
 class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
@@ -254,7 +256,11 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
                 socket.close.assert_awaited_once()
                 self.assertEqual(owner._login_diagnostics["lastFailure"]["status"], expected_status)
 
-    async def test_pool_refresh_occurs_once_only_for_explicit_expiry(self):
+    @staticmethod
+    def budget(path: str | pathlib.Path) -> RecoveryBudget:
+        return RecoveryBudget(pathlib.Path(path) / "session-recovery.json")
+
+    async def test_pool_refresh_occurs_only_after_typed_expiry_or_two_no_responses(self):
         class RefreshStub:
             def __init__(self):
                 self.calls = []
@@ -267,9 +273,9 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
             login_diagnostics.LoginStageError("wss_login", "rejected", 401),
             login_diagnostics.LoginStageError("wss_login", "invalid_response"),
             login_diagnostics.LoginStageError("wss_login", "invalid_response"),
-            login_diagnostics.LoginStageError("wss_login", "no_response"),
             login_diagnostics.LoginStageError("wss_connect", "network_error"),
             RuntimeError("WS 登录 ret=30"),
+            RuntimeError("no response"),
         ]
         for error in rejected:
             with self.subTest(error=str(error)):
@@ -302,22 +308,207 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(coordinator.calls), 1)
         self.assertIs(coordinator.calls[0][1], expiry)
 
-    async def test_refresh_coordinator_rejects_non_expiry_even_if_called_directly(self):
+        repeated = login_diagnostics.LoginStageError("wss_login", "no_response")
+        coordinator = RefreshStub()
+        with patch.object(collector, "open_session", AsyncMock(side_effect=repeated)) as raw_open:
+            sessions, failures = await collector.select_pool(
+                [self.candidate()], 1, 1, 1, coordinator
+            )
+        self.assertEqual(len(raw_open.await_args_list), 2)
+        self.assertEqual(failures, [])
+        self.assertEqual(len(sessions), 1)
+        self.assertIsInstance(coordinator.calls[0][1], collector.RepeatedWssNoResponse)
+
+    async def test_single_no_response_retries_same_material_and_accepts_without_refresh(self):
         candidate = self.candidate()
-        coordinator = collector.RefreshCoordinator(True, timeout=1)
-        with patch.object(collector.refresh_login, "refresh_account_login_material", new=AsyncMock()) as refresh:
-            session, reason = await coordinator.refresh(
-                candidate,
-                cause=login_diagnostics.LoginStageError("wss_connect", "network_error"),
+        accepted = collector.Session(candidate, object())
+        coordinator = type("RefreshStub", (), {"refresh": AsyncMock()})()
+        no_response = login_diagnostics.LoginStageError("wss_login", "no_response")
+        with patch.object(
+            collector, "open_session", AsyncMock(side_effect=[no_response, accepted])
+        ) as raw_open:
+            sessions, failures = await collector.select_pool(
+                [candidate], 1, 1, 1, coordinator
             )
-            text_session, text_reason = await coordinator.refresh(
-                candidate, cause=RuntimeError("WS 登录 ret=30")
+        self.assertEqual(raw_open.await_count, 2)
+        self.assertEqual(sessions, [accepted])
+        self.assertEqual(failures, [])
+        coordinator.refresh.assert_not_awaited()
+
+    async def test_retry_no_response_followed_by_network_error_does_not_refresh(self):
+        candidate = self.candidate()
+        coordinator = type("RefreshStub", (), {"refresh": AsyncMock()})()
+        no_response = login_diagnostics.LoginStageError("wss_login", "no_response")
+        network_error = login_diagnostics.LoginStageError("wss_connect", "network_error")
+        with patch.object(
+            collector, "open_session", AsyncMock(side_effect=[no_response, network_error])
+        ):
+            sessions, failures = await collector.select_pool(
+                [candidate], 1, 1, 1, coordinator
             )
-        self.assertIsNone(session)
-        self.assertIn("explicit WSS ret=30", reason)
-        self.assertIsNone(text_session)
-        self.assertIn("explicit WSS ret=30", text_reason)
-        refresh.assert_not_awaited()
+        self.assertEqual(sessions, [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("network_error", failures[0]["error"])
+        coordinator.refresh.assert_not_awaited()
+
+    async def test_disabled_refresh_does_not_call_sdk_or_touch_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = self.budget(tmp)
+            coordinator = collector.RefreshCoordinator(
+                False, timeout=1, recovery_budget=budget
+            )
+            with patch.object(
+                collector.refresh_login,
+                "refresh_account_login_material",
+                new=lambda *_args, **_kwargs: self.fail("SDK refresh must not run"),
+            ):
+                session, reason = await coordinator.refresh(
+                    self.candidate(),
+                    cause=collector.RepeatedWssNoResponse(),
+                )
+            self.assertIsNone(session)
+            self.assertIn("disabled", reason)
+            self.assertFalse(budget.path.exists())
+
+    async def test_fresh_json_wss_no_response_fails_once_and_does_not_recurse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = self.candidate()
+            budget = self.budget(tmp)
+            coordinator = collector.RefreshCoordinator(
+                True, timeout=1, max_attempts=3, recovery_budget=budget
+            )
+            refresh = Mock(return_value={
+                "ok": True,
+                "loginMaterialPath": str(pathlib.Path(tmp) / "fresh.json"),
+                "regionId": candidate.region_id,
+            })
+            no_response = login_diagnostics.LoginStageError("wss_login", "no_response")
+            with patch.object(collector.refresh_login, "refresh_account_login_material", new=refresh) as sdk, \
+                 patch.object(collector, "candidate_from_login_path", return_value=candidate), \
+                 patch.object(collector, "open_session", AsyncMock(side_effect=no_response)) as raw_open:
+                session, reason = await coordinator.refresh(
+                    candidate, cause=collector.RepeatedWssNoResponse()
+                )
+                again, again_reason = await coordinator.refresh(
+                    candidate, cause=collector.RepeatedWssNoResponse()
+                )
+            self.assertIsNone(session)
+            self.assertIn("no_response", reason)
+            self.assertEqual(raw_open.await_count, 1)
+            self.assertEqual(sdk.call_count, 1)
+            self.assertIsNone(again)
+            self.assertIn("recovery_budget_account_fallback_used", again_reason)
+            self.assertEqual(sdk.call_count, 1)
+
+    async def test_fallback_identity_survives_changed_player_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = self.candidate()
+            changed = self.candidate()
+            changed.player_id += 1
+            budget = self.budget(tmp)
+            first = collector.RefreshCoordinator(
+                True, timeout=1, recovery_budget=budget
+            )
+            second = collector.RefreshCoordinator(
+                True, timeout=1, recovery_budget=budget
+            )
+            with patch.object(
+                collector.refresh_login,
+                "refresh_account_login_material",
+                new=Mock(return_value={"ok": False, "error": "fixture failure"}),
+            ) as sdk:
+                _, first_reason = await first.refresh(
+                    candidate, cause=collector.RepeatedWssNoResponse()
+                )
+                _, second_reason = await second.refresh(
+                    changed, cause=collector.RepeatedWssNoResponse()
+                )
+            self.assertIn("fixture failure", first_reason)
+            self.assertIn("recovery_budget_account_fallback_used", second_reason)
+            self.assertEqual(sdk.call_count, 1)
+
+    async def test_sdk_thread_lease_is_held_until_cancelled_worker_drains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = self.budget(tmp)
+            first = collector.RefreshCoordinator(
+                True, timeout=1, max_attempts=3, recovery_budget=budget
+            )
+            second = collector.RefreshCoordinator(
+                True, timeout=1, max_attempts=3, recovery_budget=budget
+            )
+            started = threading.Event()
+            release = threading.Event()
+            calls = []
+
+            def slow_sdk(*_args, **_kwargs):
+                calls.append("started")
+                started.set()
+                release.wait(5)
+                return {
+                    "ok": False,
+                    "error": "opaque provider response",
+                    "loginDiagnostics": {
+                        "lastFailure": {
+                            "phase": "channel",
+                            "status": "risk_control",
+                        }
+                    },
+                }
+
+            with patch.object(
+                collector.refresh_login,
+                "refresh_account_login_material",
+                new=slow_sdk,
+            ):
+                task = asyncio.create_task(
+                    first.refresh(
+                        self.candidate(), cause=collector.RepeatedWssNoResponse()
+                    )
+                )
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                    task.cancel()
+                    await asyncio.sleep(0.02)
+                    self.assertFalse(task.done())
+                    denied, reason = await second.refresh(
+                        self.candidate("other-coordinator"),
+                        cause=collector.RepeatedWssNoResponse(),
+                    )
+                    self.assertIsNone(denied)
+                    self.assertIn("recovery_budget_busy", reason)
+                    self.assertEqual(calls, ["started"])
+                finally:
+                    release.set()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            state = json.loads(budget.path.read_text(encoding="utf-8"))
+            self.assertEqual(state["stop"], "blocked")
+            denied, reason = await second.refresh(
+                self.candidate(), cause=collector.RepeatedWssNoResponse()
+            )
+            self.assertIsNone(denied)
+            self.assertIn("recovery_budget_blocked", reason)
+            self.assertEqual(calls, ["started"])
+
+    async def test_refresh_coordinator_rejects_non_expiry_even_if_called_directly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = self.candidate()
+            coordinator = collector.RefreshCoordinator(
+                True, timeout=1, recovery_budget=self.budget(tmp)
+            )
+            with patch.object(collector.refresh_login, "refresh_account_login_material", new=AsyncMock()) as refresh:
+                for cause in (
+                    login_diagnostics.LoginStageError("wss_connect", "network_error"),
+                    login_diagnostics.LoginStageError("wss_login", "no_response"),
+                    RuntimeError("WS 登录 ret=30"),
+                    RuntimeError("network timeout"),
+                ):
+                    session, reason = await coordinator.refresh(candidate, cause=cause)
+                    self.assertIsNone(session)
+                    self.assertIn("typed WSS", reason)
+            refresh.assert_not_awaited()
 
 
 if __name__ == "__main__":

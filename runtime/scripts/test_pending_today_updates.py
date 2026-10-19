@@ -308,6 +308,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
         self.assertEqual(payload['participatingAccountCount'], 2)
         self.assertEqual(payload['persistedUnionCount'], 0)
         self.assertEqual(payload['persistedMemberCount'], 0)
+        # Even fixture sessions keep the existing empty safe diagnostic envelope.
         self.assertEqual(payload['participatingAccounts'], [
             {
                 'slot': 1,
@@ -320,6 +321,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
                 'failedUnionCount': 0,
                 'persistedUnionCount': 0,
                 'persistedMemberCount': 0,
+                'loginDiagnostics': {'version': 1, 'stages': {}},
             },
             {
                 'slot': 2,
@@ -332,6 +334,7 @@ class PendingTodayUpdateTests(unittest.TestCase):
                 'failedUnionCount': 0,
                 'persistedUnionCount': 0,
                 'persistedMemberCount': 0,
+                'loginDiagnostics': {'version': 1, 'stages': {}},
             },
         ])
         self.assertNotIn('loginMaterialPath', json.dumps(payload, ensure_ascii=False))

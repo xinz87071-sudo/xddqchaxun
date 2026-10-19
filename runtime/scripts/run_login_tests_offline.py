@@ -65,6 +65,7 @@ def main() -> int:
         'test_collect_jiuyou_admin_groups', 'test_collect_jiuyou_all_groups',
         'test_jiuyou_concurrent_login',
         'test_game_ws_session', 'test_direct_union_detail_ws', 'test_direct_member_attrs_ws',
+        'test_session_recovery_budget', 'test_daily_session_recovery_flow',
         'test_collect_full_union_pool', 'test_collect_full_member_pool_rating', 'test_collect_full_member_pool_session',
         'test_collect_zone1_jiuyou_power', 'test_collect_cross_union_power',
         'test_direct_guixu_ws', 'test_collect_guixu_admin',

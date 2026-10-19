@@ -607,17 +607,33 @@ async def reconnect_session(
 ) -> pool.Session | None:
     await pool.close_session(session)
     try:
-        return await pool.open_session(session.candidate, timeout)
+        session.recovery_error = None
+        return await pool.open_session_with_login_retry(session.candidate, timeout)
     except Exception as reconnect_error:
         record_business_exception(session, reconnect_error)
-        if not pool.is_explicit_wss_expiry(reconnect_error):
+        if not pool.is_recoverable_wss_login(reconnect_error):
+            session.recovery_error = pool.safe_recovery_message(
+                session.candidate,
+                f"reconnect failed without refresh eligibility: "
+                f"{pool.safe_recovery_message(session.candidate, reconnect_error)}; "
+                "typed WSS expiry or repeated typed WSS no_response required",
+            )
             return None
         try:
-            refreshed, _ = await coordinator.refresh(
+            refreshed, reason = await coordinator.refresh(
                 session.candidate, cause=reconnect_error
             )
+            if refreshed is None:
+                session.recovery_error = pool.safe_recovery_message(
+                    session.candidate, reason or "automatic login JSON refresh failed"
+                )
             return refreshed
-        except Exception:
+        except Exception as exc:
+            session.recovery_error = pool.safe_recovery_message(
+                session.candidate,
+                f"automatic login JSON refresh failed: "
+                f"{pool.safe_recovery_message(session.candidate, exc)}",
+            )
             return None
 
 
@@ -686,6 +702,9 @@ class CollectionProgress:
         account = self.accounts_by_id.get(session.candidate.account_id)
         if account and getattr(session, "session_source", "existing") == "refreshed":
             account["sessionSource"] = "refreshed"
+        recovery_error = getattr(session, "recovery_error", None)
+        if account and recovery_error:
+            account["recoveryError"] = str(recovery_error)[:300]
         if account:
             owner = getattr(session, "diagnostic_owner", None)
             diagnostics = getattr(owner, "_login_diagnostics", None) if owner is not None else None
@@ -862,6 +881,8 @@ async def collect_union_members(
             replacement = await reconnect_session(current, timeout, coordinator)
             if replacement is not None:
                 current = replacement
+            elif current.recovery_error:
+                error = f"{error}; recovery={current.recovery_error}"
     return members, error, current
 
 
@@ -1034,6 +1055,8 @@ async def retry_attribute_member(
         return False, current
     replacement = await reconnect_session(current, timeout, coordinator)
     if replacement is None:
+        if current.recovery_error:
+            member["attr_error"] = f"{member.get('attr_error') or 'attribute retry failed'}; recovery={current.recovery_error}"
         return False, current
     current = replacement
     try:
@@ -1085,6 +1108,11 @@ async def collect_attribute_shard(
             if replacement is not None:
                 current = replacement
                 sessions[worker_index] = replacement
+            elif current.recovery_error:
+                batch_results = [
+                    (None, f"{error}; recovery={current.recovery_error}")
+                    for _response, error in batch_results
+                ]
 
         for member, (response, error) in zip(batch, batch_results):
             success = apply_attribute_response(member, response, error)

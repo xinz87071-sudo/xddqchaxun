@@ -1,10 +1,12 @@
 import unittest
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import collect_full_member_pool as member_pool
 import collect_full_union_pool as pool
+from session_recovery_budget import RecoveryBudget
 
 
 class FullMemberPoolSessionTests(unittest.IsolatedAsyncioTestCase):
@@ -28,9 +30,8 @@ class FullMemberPoolSessionTests(unittest.IsolatedAsyncioTestCase):
             diagnostic_owner=owner,
         )
 
-    async def test_reconnect_only_refreshes_for_typed_wss_ret30(self):
+    async def test_reconnect_only_refreshes_for_typed_expiry_or_repeated_no_response(self):
         reconnect_failures = (
-            pool.login_diagnostics.LoginStageError("wss_login", "no_response"),
             pool.login_diagnostics.LoginStageError("wss_connect", "network_error"),
             pool.login_diagnostics.LoginStageError("wss_login", "rejected", 47),
             pool.login_diagnostics.LoginStageError("wss_login", "invalid_response"),
@@ -45,6 +46,29 @@ class FullMemberPoolSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(replacement)
                 current.websocket.close.assert_awaited_once()
                 coordinator.refresh.assert_not_awaited()
+
+        current = self.session()
+        no_response = pool.login_diagnostics.LoginStageError("wss_login", "no_response")
+        network_error = pool.login_diagnostics.LoginStageError("wss_connect", "network_error")
+        coordinator = SimpleNamespace(refresh=AsyncMock())
+        with patch.object(
+            pool, "open_session", AsyncMock(side_effect=[no_response, network_error])
+        ) as open_session:
+            replacement = await member_pool.reconnect_session(current, 1, coordinator)
+        self.assertIsNone(replacement)
+        self.assertEqual(open_session.await_count, 2)
+        coordinator.refresh.assert_not_awaited()
+
+        current = self.session()
+        replacement = self.session()
+        coordinator = SimpleNamespace(refresh=AsyncMock(return_value=(replacement, "")))
+        with patch.object(
+            pool, "open_session", AsyncMock(side_effect=[no_response, no_response])
+        ) as open_session:
+            actual = await member_pool.reconnect_session(current, 1, coordinator)
+        self.assertIs(actual, replacement)
+        self.assertEqual(open_session.await_count, 2)
+        self.assertIsInstance(coordinator.refresh.await_args.kwargs["cause"], pool.RepeatedWssNoResponse)
 
         current = self.session()
         replacement = self.session()
@@ -122,22 +146,28 @@ class FullMemberPoolSessionTests(unittest.IsolatedAsyncioTestCase):
         coordinator.refresh.assert_not_awaited()
 
     async def test_expiry_refresh_uses_the_candidates_bound_account_catalog(self):
-        candidate = self.candidate()
-        candidate.accounts_file = Path("fixture-custom-accounts.json")
-        coordinator = pool.RefreshCoordinator(True, timeout=1, max_attempts=1)
-        refresh_result = {"ok": False, "error": "fixture refresh failure"}
-        with patch.object(
-            pool.asyncio, "to_thread", AsyncMock(return_value=refresh_result)
-        ) as to_thread:
-            session, reason = await coordinator.refresh(
-                candidate,
-                cause=pool.login_diagnostics.LoginStageError("wss_login", "expired", 30),
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = self.candidate()
+            candidate.accounts_file = Path("fixture-custom-accounts.json")
+            coordinator = pool.RefreshCoordinator(
+                True,
+                timeout=1,
+                max_attempts=1,
+                recovery_budget=RecoveryBudget(Path(tmp) / "session-recovery.json"),
             )
+            refresh_result = {"ok": False, "error": "fixture refresh failure"}
+            with patch(
+                "asyncio.to_thread", AsyncMock(return_value=refresh_result)
+            ) as to_thread:
+                session, reason = await coordinator.refresh(
+                    candidate,
+                    cause=pool.login_diagnostics.LoginStageError("wss_login", "expired", 30),
+                )
 
-        self.assertIsNone(session)
-        self.assertEqual(reason, "fixture refresh failure")
-        to_thread.assert_awaited_once()
-        self.assertEqual(to_thread.await_args.kwargs["accounts_file"], candidate.accounts_file)
+            self.assertIsNone(session)
+            self.assertEqual(reason, "fixture refresh failure")
+            to_thread.assert_awaited_once()
+            self.assertEqual(to_thread.await_args.kwargs["accounts_file"], candidate.accounts_file)
 
     async def test_close_records_connection_evidence_and_account_snapshots_do_not_mix(self):
         owner_a = SimpleNamespace(_login_diagnostics=None, record_account_diagnostics=False)

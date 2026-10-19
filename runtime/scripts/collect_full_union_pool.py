@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import sys
@@ -63,8 +64,102 @@ def now_iso() -> str:
 def is_explicit_wss_expiry(error: Any) -> bool:
     return (
         isinstance(error, login_diagnostics.LoginStageError)
+        and error.phase == "wss_login"
         and login_diagnostics.is_explicit_session_expiry(error)
     )
+
+
+class RepeatedWssNoResponse(login_diagnostics.LoginStageError):
+    """Two ordinary same-material WSS login attempts both lacked a response."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "wss_login",
+            "no_response",
+            None,
+            "WSS login returned no_response twice with the same login material",
+        )
+
+
+def is_recoverable_wss_login(error: Any) -> bool:
+    if is_explicit_wss_expiry(error):
+        return True
+    return (
+        isinstance(error, RepeatedWssNoResponse)
+        and error.phase == "wss_login"
+        and error.status == "no_response"
+        and error.numeric_code is None
+    )
+
+
+async def open_session_with_login_retry(candidate: "Candidate", timeout: float) -> "Session":
+    """Retry one typed WSS no-response with the original JSON, never recursively."""
+    try:
+        return await open_session(candidate, timeout)
+    except login_diagnostics.LoginStageError as first_error:
+        if not (
+            not isinstance(first_error, RepeatedWssNoResponse)
+            and first_error.phase == "wss_login"
+            and first_error.status == "no_response"
+            and first_error.numeric_code is None
+        ):
+            raise
+
+    try:
+        return await open_session(candidate, timeout)
+    except login_diagnostics.LoginStageError as second_error:
+        if (
+            second_error.phase == "wss_login"
+            and second_error.status == "no_response"
+            and second_error.numeric_code is None
+        ):
+            raise RepeatedWssNoResponse() from second_error
+        raise
+
+
+def recovery_account_key(candidate: "Candidate") -> str:
+    catalog = candidate.accounts_file or refresh_login.ACCOUNTS_FILE
+    try:
+        catalog_path = os.path.normcase(
+            str(pathlib.Path(catalog).expanduser().resolve())
+        )
+    except (OSError, RuntimeError, TypeError, ValueError):
+        catalog_path = os.path.normcase(str(catalog))
+    return json.dumps(
+        [catalog_path, str(candidate.account_id)],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def safe_recovery_message(candidate: "Candidate", message: Any) -> str:
+    """Keep diagnostics actionable without copying login secrets to journals."""
+    if isinstance(message, login_diagnostics.LoginStageError):
+        text = (
+            f"{type(message).__name__} phase={message.phase} status={message.status} "
+            f"code={message.numeric_code}: {message}"
+        )
+    else:
+        text = str(message or "refresh failed")
+    for secret in (candidate.token, candidate.ws_url):
+        if secret:
+            text = text.replace(secret, "[redacted]")
+    text = re.sub(
+        r"(?i)([\"']?(?:token|access[_-]?token|authorization|password)[\"']?\s*[:=]\s*)"
+        r"(?:[\"']?)(?:bearer\s+)?[^\s,;\"'}]+",
+        r"\1[redacted]",
+        text,
+    )
+    return text[:300]
+
+
+class _SdkRefreshCancelled(asyncio.CancelledError):
+    """Cancellation raised after the in-flight SDK thread has been drained."""
+
+    def __init__(self, sdk_result: Any = None, sdk_error: BaseException | None = None) -> None:
+        super().__init__("SDK refresh coroutine cancelled after worker drain")
+        self.sdk_result = sdk_result
+        self.sdk_error = sdk_error
 
 
 def read_json(path: pathlib.Path) -> Any:
@@ -133,6 +228,7 @@ class Session:
     session_source: str = "existing"
     loginDiagnostics: dict[str, Any] | None = None
     diagnostic_owner: Any = field(default=None, repr=False, compare=False)
+    recovery_error: str | None = field(default=None, repr=False, compare=False)
     rating_topology_attempted: bool = field(
         default=False, init=False, repr=False, compare=False
     )
@@ -626,6 +722,7 @@ class RefreshCoordinator:
         enabled: bool,
         timeout: float,
         max_attempts: int = 2,
+        recovery_budget: Any = None,
     ) -> None:
         self.enabled = enabled
         self.timeout = timeout
@@ -633,6 +730,16 @@ class RefreshCoordinator:
         self.attempts: dict[str, int] = {}
         self.terminal: dict[str, str] = {}
         self.lock = asyncio.Lock()
+        if recovery_budget is None:
+            # Construction is intentionally lazy with respect to storage: the
+            # budget object does not inspect its file until an eligible refresh
+            # reaches ``attempt`` below.
+            from session_recovery_budget import RecoveryBudget
+
+            recovery_budget = RecoveryBudget(
+                RUNTIME_ROOT / "locks" / "session-recovery.json"
+            )
+        self.recovery_budget = recovery_budget
 
     def can_refresh(self, candidate: Candidate) -> tuple[bool, str]:
         account_id = candidate.account_id
@@ -644,81 +751,254 @@ class RefreshCoordinator:
         return True, ""
 
     @staticmethod
-    def _is_terminal_error(message: str) -> bool:
-        text = str(message or "").lower()
-        return any(
+    def _recovery_outcome(error: Any, diagnostics: Any = None) -> str:
+        details = login_diagnostics.failure_details(error, "channel")
+        control_phases = {"channel", "captcha", "player_login", "wss_login"}
+        if (
+            details.get("phase") in control_phases
+            and details.get("status") in {"risk_control", "captcha_required"}
+        ):
+            return "blocked"
+        last_failure = (
+            diagnostics.get("lastFailure")
+            if isinstance(diagnostics, dict)
+            else None
+        )
+        if (
+            isinstance(last_failure, dict)
+            and last_failure.get("phase") in control_phases
+            and last_failure.get("status") in {"risk_control", "captcha_required"}
+        ):
+            return "blocked"
+        text = str(error or "").lower()
+        if any(
             marker in text
             for marker in (
-                "防刷",
-                "anti_abuse",
-                "验证码",
-                "captcha",
-                "verification",
-                "账号或密码错误",
-                "密码错误",
-                "credential",
+                "账号或密码", "账号密码", "密码错误", "账号错误", "凭据",
+                "credential", "invalid password", "invalid username",
+                "account credentials",
             )
+        ):
+            return "account_blocked"
+        if any(
+            marker in text
+            for marker in (
+                "防刷", "anti_abuse", "anti-abuse", "风控", "risk_control",
+                "验证码", "captcha", "滑块", "verification",
+            )
+        ):
+            return "blocked"
+        return "failed"
+
+    @staticmethod
+    def _is_terminal_error(message: str) -> bool:
+        return RefreshCoordinator._recovery_outcome(message) in {
+            "blocked", "account_blocked",
+        }
+
+    @staticmethod
+    def _control_diagnostic_reason(diagnostics: Any) -> str:
+        last_failure = (
+            diagnostics.get("lastFailure")
+            if isinstance(diagnostics, dict)
+            else None
         )
+        if (
+            isinstance(last_failure, dict)
+            and last_failure.get("phase") in {"channel", "captcha", "player_login", "wss_login"}
+            and last_failure.get("status") in {"risk_control", "captcha_required"}
+        ):
+            return (
+                f"login diagnostics phase={last_failure['phase']} "
+                f"status={last_failure['status']}"
+            )
+        return ""
+
+    @staticmethod
+    async def _await_sdk_to_finish(*args: Any, **kwargs: Any) -> Any:
+        """Keep the persistent lease until an uncancellable SDK worker drains."""
+        worker = asyncio.create_task(asyncio.to_thread(*args, **kwargs))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            # asyncio.to_thread cannot stop a running synchronous SDK call.
+            # Shielding the worker and draining it here prevents releasing the
+            # cross-process lease while the SDK may still mutate login state.
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            sdk_result = None
+            sdk_error = None
+            if worker.done():
+                try:
+                    sdk_result = worker.result()
+                except BaseException as exc:
+                    sdk_error = exc
+            raise _SdkRefreshCancelled(sdk_result, sdk_error) from None
+
+    async def _quiet_close(self, session: Session | None) -> None:
+        if session is None:
+            return
+        try:
+            await close_session(session)
+        except Exception:
+            pass
 
     async def refresh(
         self, candidate: Candidate, *, cause: BaseException | None = None
     ) -> tuple[Session | None, str]:
-        if not is_explicit_wss_expiry(cause):
-            return None, "automatic login JSON refresh requires explicit WSS ret=30 expiry"
+        if not is_recoverable_wss_login(cause):
+            return None, "automatic login JSON refresh requires typed WSS expiry or repeated WSS no_response"
         if not self.enabled:
             return None, "automatic login JSON refresh is disabled"
         allowed, reason = self.can_refresh(candidate)
         if not allowed:
-            return None, reason
+            return None, safe_recovery_message(candidate, reason)
+
         async with self.lock:
             allowed, reason = self.can_refresh(candidate)
             if not allowed:
-                return None, reason
-            self.attempts[candidate.account_id] = self.attempts.get(candidate.account_id, 0) + 1
-            print(
-                f"[refresh] account={candidate.account_id} refreshing login JSON serially",
-                flush=True,
-            )
+                return None, safe_recovery_message(candidate, reason)
+
+            refreshed_session: Session | None = None
+            reason = ""
+            outcome = "failed"
+            finish_error: BaseException | None = None
             try:
-                result = await asyncio.to_thread(
-                    refresh_login.refresh_account_login_material,
-                    candidate.account_id,
-                    accounts_file=candidate.accounts_file or refresh_login.ACCOUNTS_FILE,
-                    timeout=self.timeout,
-                    job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
-                )
+                with self.recovery_budget.attempt(
+                    recovery_account_key(candidate),
+                    fallback=isinstance(cause, RepeatedWssNoResponse),
+                ) as lease:
+                    if not lease.allowed:
+                        return None, safe_recovery_message(
+                            candidate,
+                            f"shared recovery budget denied refresh: {lease.reason}",
+                        )
+                    self.attempts[candidate.account_id] = (
+                        self.attempts.get(candidate.account_id, 0) + 1
+                    )
+                    print(
+                        f"[refresh] account={candidate.account_id} refreshing login JSON serially",
+                        flush=True,
+                    )
+                    try:
+                        result = await self._await_sdk_to_finish(
+                            refresh_login.refresh_account_login_material,
+                            candidate.account_id,
+                            accounts_file=candidate.accounts_file or refresh_login.ACCOUNTS_FILE,
+                            timeout=self.timeout,
+                            job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
+                        )
+                        if not isinstance(result, dict):
+                            reason = "login JSON refresh returned an invalid result"
+                        elif not result.get("ok"):
+                            reason = safe_recovery_message(
+                                candidate,
+                                result.get("error") or "login JSON refresh failed",
+                            )
+                            diagnostics = result.get("loginDiagnostics")
+                            outcome = self._recovery_outcome(reason, diagnostics)
+                            evidence = self._control_diagnostic_reason(diagnostics)
+                            if evidence:
+                                reason = f"{reason}; {evidence}"
+                        else:
+                            login_path = pathlib.Path(
+                                str(result.get("loginMaterialPath") or "")
+                            )
+                            if not login_path.is_absolute():
+                                login_path = ROOT / login_path
+                            try:
+                                refreshed = candidate_from_login_path(
+                                    candidate.account_id,
+                                    to_int(result.get("regionId"), candidate.region_id),
+                                    login_path,
+                                    accounts_file=candidate.accounts_file,
+                                )
+                                # Validate fresh material with one raw WSS
+                                # handshake. It must not enter the same-material
+                                # retry path or recurse back into this refresh.
+                                refreshed_session = await open_session(
+                                    refreshed, self.timeout
+                                )
+                            except Exception as exc:
+                                reason = safe_recovery_message(
+                                    candidate,
+                                    f"refreshed JSON WSS validation failed: "
+                                    f"{safe_recovery_message(candidate, exc)}",
+                                )
+                                outcome = self._recovery_outcome(exc)
+                            else:
+                                refreshed_session.session_source = "refreshed"
+                                outcome = "success"
+                    except _SdkRefreshCancelled as exc:
+                        reason = "login JSON refresh was cancelled after its SDK worker drained"
+                        if exc.sdk_error is not None:
+                            outcome = self._recovery_outcome(exc.sdk_error)
+                            reason = (
+                                f"{reason}; SDK error="
+                                f"{safe_recovery_message(candidate, exc.sdk_error)}"
+                            )
+                        elif isinstance(exc.sdk_result, dict):
+                            sdk_result = exc.sdk_result
+                            diagnostics = sdk_result.get("loginDiagnostics")
+                            outcome = self._recovery_outcome(
+                                sdk_result.get("error"), diagnostics
+                            )
+                            if sdk_result.get("error"):
+                                reason = (
+                                    f"{reason}; SDK result="
+                                    f"{safe_recovery_message(candidate, sdk_result.get('error'))}"
+                                )
+                            evidence = self._control_diagnostic_reason(diagnostics)
+                            if evidence:
+                                reason = f"{reason}; {evidence}"
+                        else:
+                            outcome = "failed"
+                        raise
+                    except asyncio.CancelledError:
+                        reason = "login JSON refresh was cancelled before SDK completion"
+                        outcome = "failed"
+                        raise
+                    except Exception as exc:
+                        reason = safe_recovery_message(
+                            candidate, exc
+                        )
+                        outcome = self._recovery_outcome(exc)
+                    finally:
+                        try:
+                            lease.finish(outcome)
+                        except BaseException as exc:
+                            finish_error = exc
+
+                    if outcome == "account_blocked":
+                        self.terminal[candidate.account_id] = reason or "credential recovery blocked"
+                    if finish_error is not None:
+                        await self._quiet_close(refreshed_session)
+                        refreshed_session = None
+                        reason = "recovery budget state could not be saved; refreshed session discarded"
+                        outcome = "failed"
+                    elif refreshed_session is not None:
+                        print(
+                            f"[refresh] account={candidate.account_id} login JSON refreshed and WSS verified",
+                            flush=True,
+                        )
+            except asyncio.CancelledError:
+                await self._quiet_close(refreshed_session)
+                raise
             except Exception as exc:
-                message = f"{type(exc).__name__}: {exc}"
-                if self._is_terminal_error(message):
-                    self.terminal[candidate.account_id] = message
-                return None, message
-            if not result.get("ok"):
-                message = str(result.get("error") or "login JSON refresh failed")
-                if self._is_terminal_error(message):
-                    self.terminal[candidate.account_id] = message
-                return None, message
-            login_path = pathlib.Path(str(result.get("loginMaterialPath") or ""))
-            if not login_path.is_absolute():
-                login_path = ROOT / login_path
-            try:
-                refreshed = candidate_from_login_path(
-                    candidate.account_id,
-                    to_int(result.get("regionId"), candidate.region_id),
-                    login_path,
-                    accounts_file=candidate.accounts_file,
+                await self._quiet_close(refreshed_session)
+                return None, safe_recovery_message(
+                    candidate,
+                    f"shared recovery budget rejected refresh: {type(exc).__name__}: {exc}",
                 )
-                session = await open_session(refreshed, self.timeout)
-                session.session_source = "refreshed"
-            except Exception as exc:
-                message = f"refreshed JSON validation failed: {type(exc).__name__}: {exc}"
-                if self._is_terminal_error(message):
-                    self.terminal[candidate.account_id] = message
-                return None, message
-            print(
-                f"[refresh] account={candidate.account_id} login JSON refreshed",
-                flush=True,
-            )
-            return session, ""
+
+            if refreshed_session is not None:
+                return refreshed_session, ""
+            return None, reason or "login JSON refresh failed; shared recovery budget recorded failure"
 
 
 async def select_pool(
@@ -755,7 +1035,7 @@ async def select_pool(
     ) -> tuple[Candidate, Session | None, BaseException | None]:
         async with semaphore:
             try:
-                return candidate, await open_session(candidate, timeout), None
+                return candidate, await open_session_with_login_retry(candidate, timeout), None
             except Exception as exc:
                 return candidate, None, exc
 
@@ -778,9 +1058,9 @@ async def select_pool(
                 await close_session(session)
             else:
                 report(candidate, "validation_failed")
-                error_text = f"{type(error).__name__}: {error}"
+                error_text = safe_recovery_message(candidate, error)
                 print(f"[pool] rejected account={candidate.account_id}: {error_text}")
-                if is_explicit_wss_expiry(error):
+                if is_recoverable_wss_login(error):
                     refresh_queue.append((candidate, error))
                 else:
                     rejected.append({"account_id": candidate.account_id, "error": error_text})
@@ -815,13 +1095,17 @@ async def select_pool(
                 rejected.append(
                     {
                         "account_id": candidate.account_id,
-                        "error": f"{validation_error}; refresh={refresh_error}",
+                        "error": safe_recovery_message(
+                            candidate,
+                            f"{validation_error}; recovery={refresh_error}",
+                        ),
                     }
                 )
                 progress["rejected"] += 1
                 report(candidate, "refresh_failed", count_checked=False)
                 print(
-                    f"[refresh] account={candidate.account_id} failed: {refresh_error}",
+                    f"[refresh] account={candidate.account_id} failed: "
+                    f"{safe_recovery_message(candidate, refresh_error)}",
                     flush=True,
                 )
         if len(selected) >= pool_size:
@@ -1102,9 +1386,9 @@ async def worker(
                     break
                 await close_session(current)
                 try:
-                    current = await open_session(current.candidate, timeout)
+                    current = await open_session_with_login_retry(current.candidate, timeout)
                 except Exception as reconnect_exc:
-                    if is_explicit_wss_expiry(reconnect_exc):
+                    if is_recoverable_wss_login(reconnect_exc):
                         refreshed, refresh_error = await refresh_coordinator.refresh(
                             current.candidate, cause=reconnect_exc
                         )
@@ -1113,12 +1397,13 @@ async def worker(
                             continue
                         error = (
                             f"{error}; reconnect={type(reconnect_exc).__name__}: "
-                            f"{reconnect_exc}; refresh={refresh_error}"
+                            f"{reconnect_exc}; recovery={safe_recovery_message(current.candidate, refresh_error)}"
                         )
                     else:
                         error = (
                             f"{error}; reconnect={type(reconnect_exc).__name__}: "
-                            f"{reconnect_exc}; no automatic refresh: explicit WSS ret=30 required"
+                            f"{reconnect_exc}; no automatic refresh: typed WSS expiry or "
+                            "repeated typed WSS no_response required"
                         )
                     break
         if result is None:

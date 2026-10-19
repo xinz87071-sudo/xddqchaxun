@@ -118,7 +118,7 @@ git status --short
 - `runtime/scripts/collect_full_member_pool.py` 只接收有有效登录材料的候选；登录 JSON 必须能解析出 `playerId`、Token 和 WSS 地址。
 - 同一个 `playerId` 只保留一个候选，避免同一角色被重复分配。
 - `runtime/config/full_union_account_pool.json` 记录最近成功会话的顺序和池大小；全成员任务按该顺序优先选取。
-- 先复用已有登录 JSON 验证 WSS；验证失败后才串行调用渠道 SDK 刷新登录材料。验证码、防刷或 `110403` 必须停止，不得并发重复登录。
+- 先复用已有登录 JSON 验证 WSS；明确 WSS `ret=30` 可进入受限串行刷新，连续两次原材料 WSS 登录 `no_response` 的限量恢复、跨阶段日级预算与停止条件见 [每日采集会话恢复](DAILY_COLLECTION_SESSION_RECOVERY.md)。`no_response` 不代表已确认过期；取得 HTTP JSON 后仍须验证 WSS。验证码或防刷必须停止，不得并发重复登录；具体部署状态以线上脚本和提交为准。
 - `ratingAccount=true` 只是评级用途标记，仍属于统一跨服账号池；月度评级任务才额外筛选评级账号。提交时不会强制登录或立即采集，账号获得有效登录 JSON 后即可被普通跨服和月度评级任务使用；旧数据中的 `ratingReviewStatus=pending` 只作为历史字段，不再阻塞候选选择。
 - 当前 MuMu 只用于本机手动取得新的登录 JSON，不会自动加入服务器每日全成员采集流程。
 
