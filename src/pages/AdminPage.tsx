@@ -15,6 +15,7 @@ import { AdminJiuyouSchedulePanel } from '../components/AdminJiuyouSchedulePanel
 import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
 import { AdminUserPanel } from '../components/AdminUserPanel'
+import { PoolValidationProgress } from '../components/PoolValidationProgress'
 import { fetchAdminSiteStats } from '../api/endpoints'
 import type { AdminSiteStats } from '../api/types'
 import {
@@ -565,6 +566,11 @@ export function AdminPage() {
               <AdminStat label="沿用旧值" value={formatNumber(fullUnionJob.stale)} />
               <AdminStat label="失败" value={formatNumber(fullUnionJob.failed)} />
             </div>
+            <PoolValidationProgress
+              validation={fullUnionJob.validation}
+              jobStatus={fullUnionJob.status}
+              legacyValidationActive={fullUnionJob.status === 'running' && /(?:验证|校验).*账号池|账号池.*(?:验证|校验)/.test(fullUnionJob.message)}
+            />
             <progress
               max={Math.max(1, fullUnionJob.total)}
               value={Math.min(fullUnionJob.completed, Math.max(1, fullUnionJob.total))}
@@ -622,6 +628,12 @@ export function AdminPage() {
                 value={`${formatNumber(fullMemberJob.persistedUnionCount ?? 0)} 盟 / ${formatNumber(fullMemberJob.persistedMemberCount ?? 0)} 人`}
               />
             </div>
+            <PoolValidationProgress
+              validation={fullMemberJob.validation}
+              jobStatus={fullMemberJob.status}
+              legacyValidationActive={fullMemberJob.phase === 'sessions'
+                && (fullMemberJob.status === 'running' || fullMemberJob.status === 'stopping')}
+            />
             <progress
               max={Math.max(1, fullMemberJob.unionTotal)}
               value={Math.min(fullMemberJob.unionCompleted, Math.max(1, fullMemberJob.unionTotal))}

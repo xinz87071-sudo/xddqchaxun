@@ -1342,6 +1342,47 @@ export type JiuyouSettlementWarningCode =
   | 'incomplete_result_data'
   | 'no_valid_score_delta'
 
+/**
+ * Safe, non-secret account-pool selection telemetry returned while a bulk job
+ * validates candidate sessions. The nested job field is optional and may be
+ * partial when reading jobs written by an older server.
+ */
+export type PoolValidationEstimateBasis = 'observed_ready_rate' | 'warming_up' | 'finished'
+export type PoolValidationSelectionState = 'selecting' | 'ready' | 'exhausted'
+export type PoolValidationAutomaticRefreshPause =
+  | 'recovery_budget_busy'
+  | 'recovery_budget_state_unavailable'
+  | 'recovery_budget_daily_limit'
+  | 'recovery_budget_account_fallback_used'
+  | 'recovery_budget_fallback_circuit_open'
+  | 'recovery_budget_blocked'
+  | 'recovery_budget_account_blocked'
+
+export interface PoolValidationProgress {
+  target: number
+  checked: number
+  accepted: number
+  /** Refresh decision count; may include budget-denied decisions. */
+  refreshAttempted: number
+  rejected: number
+  lastAccountId: string | null
+  lastResult: string | null
+  bootstrapCandidates: number
+  automaticRefreshPause: PoolValidationAutomaticRefreshPause | null
+  candidateTotal: number
+  validationActive: number
+  validationPending: number
+  refreshQueued: number
+  refreshInFlight: boolean
+  refreshCompleted: number
+  elapsedSeconds: number
+  estimatedRemainingSeconds: number | null
+  estimateBasis: PoolValidationEstimateBasis
+  selectionState: PoolValidationSelectionState
+}
+
+export type CompatiblePoolValidationProgress = Partial<PoolValidationProgress>
+
 export interface FullUnionUpdateJob {
   id: string
   type: 'full-union-update'
@@ -1359,6 +1400,8 @@ export interface FullUnionUpdateJob {
   unavailable: number
   failed: number
   stale: number
+  /** Absent on older jobs/servers; newer snapshots are safe telemetry only. */
+  validation?: CompatiblePoolValidationProgress | null
 }
 
 export interface FullMemberUpdateJob {
@@ -1410,6 +1453,8 @@ export interface FullMemberUpdateJob {
   persistedUnionCount?: number
   persistedMemberCount?: number
   artifact?: string
+  /** Absent on older jobs/servers; newer snapshots are safe telemetry only. */
+  validation?: CompatiblePoolValidationProgress | null
 }
 
 export interface LoginCollectInput {

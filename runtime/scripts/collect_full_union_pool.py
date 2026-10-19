@@ -9,6 +9,7 @@ import csv
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 import pathlib
 import re
@@ -38,6 +39,10 @@ DEFAULT_POOL_CONFIG = RUNTIME_ROOT / "config" / "full_union_account_pool.json"
 DEFAULT_HISTORY_DB = RUNTIME_ROOT / "data" / "xddq_history.sqlite3"
 DEFAULT_MANAGEMENT_DB = RUNTIME_ROOT / "data" / "site_auth.sqlite3"
 COLLECTION_JOBS_DIR = pathlib.Path(os.environ.get("XDDQ_OUTPUTS_ROOT") or RUNTIME_ROOT / "outputs") / "collection_jobs"
+# Once a socket is being discarded, do not spend the normal authentication
+# deadline waiting for a server-side close handshake. This is not a shorter
+# S_PLAYER_LOGIN response timeout and cannot turn an unknown login into success.
+POOL_WEBSOCKET_CLOSE_TIMEOUT = 0.5
 
 
 def load_module(name: str, path: pathlib.Path) -> Any:
@@ -590,7 +595,7 @@ async def open_session(candidate: Candidate, timeout: float) -> Session:
             token=candidate.token,
             language="zh_cn",
             login_timeout=timeout,
-            connect_kwargs={"open_timeout": timeout, "close_timeout": 3},
+            connect_kwargs={"open_timeout": timeout, "close_timeout": POOL_WEBSOCKET_CLOSE_TIMEOUT},
         )
         login_diagnostics.record_runtime_stage(owner, "connection", "ready")
         login_diagnostics.persist_account_evidence(owner)
@@ -955,6 +960,7 @@ class RefreshCoordinator:
                             accounts_file=candidate.accounts_file or refresh_login.ACCOUNTS_FILE,
                             timeout=self.timeout,
                             job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
+                            account_library_lock=login_diagnostics._metadata_lock,
                             **({'strict_batch_runtime': True} if isinstance(cause, LoginMaterialUnavailable) else {}),
                             **({'cancel_event': collection_control.current_stop_event()}
                                if collection_control.current_stop_event() is not None else {}),
@@ -1077,8 +1083,11 @@ async def select_pool(
 ) -> tuple[list[Session], list[dict[str, str]]]:
     selected: list[Session] = []
     rejected: list[dict[str, str]] = []
+    target = max(0, int(pool_size))
+    concurrency = max(1, int(validation_concurrency))
+    started_at = time.monotonic()
     progress = {
-        "target": pool_size,
+        "target": target,
         "checked": 0,
         "accepted": 0,
         "refreshAttempted": 0,
@@ -1087,102 +1096,418 @@ async def select_pool(
         "lastResult": "",
         "bootstrapCandidates": sum(candidate.material_state != 'ready' for candidate in candidates),
         "automaticRefreshPause": None,
+        "candidateTotal": len(candidates),
+        "validationActive": 0,
+        "validationPending": len(candidates),
+        "refreshQueued": 0,
+        "refreshInFlight": False,
+        "refreshCompleted": 0,
+        "elapsedSeconds": 0.0,
+        "estimatedRemainingSeconds": None,
+        "estimateBasis": "warming_up",
+        "selectionState": "selecting",
     }
+
+    next_candidate = 0
+    validation_tasks: dict[asyncio.Task[tuple[Candidate, Session | None, BaseException | None]], int] = {}
+    refresh_queue: list[tuple[int, Candidate, BaseException]] = []
+    refresh_task: asyncio.Task[tuple[Session | None, str]] | None = None
+    refresh_info: tuple[int, Candidate, BaseException] | None = None
+    # A session belongs to this function until explicitly transferred to the
+    # caller. Keeping an identity map makes every surplus/abort close once-only.
+    owned_sessions: dict[int, Session] = {}
+    final_state: str | None = None
+
+    def emit_progress() -> None:
+        elapsed = max(0.0, time.monotonic() - started_at)
+        active = sum(not task.done() for task in validation_tasks)
+        if final_state is not None:
+            state = final_state
+        elif (
+            len(selected) >= target
+            and not validation_tasks
+            and not refresh_queue
+            and refresh_task is None
+        ):
+            state = "ready"
+        elif (
+            next_candidate >= len(candidates)
+            and not validation_tasks
+            and active == 0
+            and not refresh_queue
+            and refresh_task is None
+        ):
+            state = "exhausted"
+        else:
+            state = "selecting"
+
+        if state in {"ready", "exhausted"}:
+            estimate_basis = "finished"
+            eta: int | None = 0
+        elif progress["accepted"] <= 0:
+            estimate_basis = "warming_up"
+            eta = None
+        else:
+            estimate_basis = "observed_ready_rate"
+            remaining = max(0, target - len(selected))
+            raw_eta = remaining * elapsed / progress["accepted"]
+            eta = int(math.ceil(max(0.0, raw_eta))) if math.isfinite(raw_eta) else None
+
+        progress.update(
+            {
+                "candidateTotal": len(candidates),
+                "validationActive": active,
+                "validationPending": max(0, len(candidates) - next_candidate),
+                "refreshQueued": len(refresh_queue),
+                "refreshInFlight": refresh_task is not None and not refresh_task.done(),
+                "elapsedSeconds": float(elapsed),
+                "estimatedRemainingSeconds": eta,
+                "estimateBasis": estimate_basis,
+                "selectionState": state,
+            }
+        )
+        if on_progress is not None:
+            on_progress(dict(progress))
 
     def report(candidate: Candidate, result: str, *, count_checked: bool = True) -> None:
         if count_checked:
             progress["checked"] += 1
         progress["lastAccountId"] = candidate.account_id
         progress["lastResult"] = result
-        if on_progress is not None:
-            on_progress(dict(progress))
-    semaphore = asyncio.Semaphore(max(1, validation_concurrency))
+        emit_progress()
 
     async def validate(
         candidate: Candidate,
     ) -> tuple[Candidate, Session | None, BaseException | None]:
-        async with semaphore:
-            if candidate.material_state != 'ready':
-                return candidate, None, LoginMaterialUnavailable()
-            try:
-                return candidate, await open_session_with_login_retry(candidate, timeout), None
-            except Exception as exc:
-                return candidate, None, exc
+        if candidate.material_state != 'ready':
+            return candidate, None, LoginMaterialUnavailable()
+        try:
+            return candidate, await open_session_with_login_retry(candidate, timeout), None
+        except Exception as exc:
+            return candidate, None, exc
 
-    batch_size = max(pool_size, validation_concurrency)
-    for start in range(0, len(candidates), batch_size):
-        batch = candidates[start : start + batch_size]
-        results = await asyncio.gather(*(validate(candidate) for candidate in batch))
-        refresh_queue: list[tuple[Candidate, BaseException]] = []
-        for candidate, session, error in results:
-            if session is not None and len(selected) < pool_size:
+    def own(session: Session) -> None:
+        owned_sessions[id(session)] = session
+
+    async def close_owned(session: Session, *, suppress_errors: bool = False) -> None:
+        owned = owned_sessions.pop(id(session), None)
+        if owned is None:
+            return
+        if suppress_errors:
+            try:
+                await await_cleanup(close_session(owned))
+            except BaseException:
+                pass
+        else:
+            close_task = asyncio.create_task(close_session(owned))
+            try:
+                await asyncio.shield(close_task)
+            except asyncio.CancelledError:
+                try:
+                    await await_cleanup(close_task)
+                except BaseException:
+                    pass
+                raise
+
+    def reject(candidate: Candidate, error_text: str, result: str) -> None:
+        rejected.append({"account_id": candidate.account_id, "error": error_text})
+        progress["rejected"] += 1
+        progress["lastAccountId"] = candidate.account_id
+        progress["lastResult"] = result
+        emit_progress()
+
+    async def process_validation_result(
+        result: tuple[Candidate, Session | None, BaseException | None],
+        *,
+        index: int,
+        allow_refresh: bool = True,
+    ) -> None:
+        candidate, session, error = result
+        if session is not None:
+            own(session)
+            if len(selected) < target:
                 selected.append(session)
                 progress["accepted"] += 1
                 report(candidate, "accepted")
                 print(
                     f"[pool] accepted account={candidate.account_id} "
-                    f"region={candidate.region_id} ({len(selected)}/{pool_size})"
+                    f"region={candidate.region_id} ({len(selected)}/{target})"
                 )
-            elif session is not None:
-                report(candidate, "validated_but_pool_full")
-                await close_session(session)
             else:
-                report(candidate, "validation_failed")
-                error_text = safe_recovery_message(candidate, error)
-                print(f"[pool] rejected account={candidate.account_id}: {error_text}")
-                if is_recoverable_wss_login(error) or isinstance(error, LoginMaterialUnavailable):
-                    refresh_queue.append((candidate, error))
-                else:
-                    rejected.append({"account_id": candidate.account_id, "error": error_text})
-                    progress["rejected"] += 1
-                    if on_progress is not None:
-                        on_progress(dict(progress))
-        for candidate, validation_exception in refresh_queue:
-            validation_error = f"{type(validation_exception).__name__}: {validation_exception}"
-            if len(selected) >= pool_size:
-                rejected.append(
-                    {"account_id": candidate.account_id, "error": validation_error}
-                )
-                progress["rejected"] += 1
-                if on_progress is not None:
-                    on_progress(dict(progress))
-                continue
-            progress["refreshAttempted"] += 1
-            if on_progress is not None:
-                on_progress({**progress, "lastAccountId": candidate.account_id, "lastResult": "refreshing"})
-            refreshed_session, refresh_error = await refresh_coordinator.refresh(
-                candidate, cause=validation_exception
-            )
-            if refreshed_session is not None:
+                report(candidate, "validated_but_pool_full")
+                await close_owned(session)
+            return
+
+        assert error is not None
+        report(candidate, "validation_failed")
+        error_text = safe_recovery_message(candidate, error)
+        print(f"[pool] rejected account={candidate.account_id}: {error_text}")
+        if is_recoverable_wss_login(error) or isinstance(error, LoginMaterialUnavailable):
+            if allow_refresh and len(selected) < target:
+                refresh_queue.append((index, candidate, error))
+                emit_progress()
+            else:
+                reject(candidate, f"{type(error).__name__}: {error}", "refresh_skipped_pool_full")
+        else:
+            reject(candidate, error_text, "validation_rejected")
+
+    async def process_refresh_result(
+        index: int,
+        candidate: Candidate,
+        validation_error: BaseException,
+        result: tuple[Session | None, str],
+        *,
+        allow_accept: bool = True,
+    ) -> None:
+        refreshed_session, refresh_error = result
+        progress["refreshCompleted"] += 1
+        if refreshed_session is not None:
+            own(refreshed_session)
+            if allow_accept and len(selected) < target:
                 selected.append(refreshed_session)
                 progress["accepted"] += 1
                 report(candidate, "accepted_refreshed", count_checked=False)
                 print(
                     f"[pool] accepted refreshed account={candidate.account_id} "
-                    f"region={candidate.region_id} ({len(selected)}/{pool_size})"
+                    f"region={candidate.region_id} ({len(selected)}/{target})"
                 )
             else:
-                pause = re.search(r'\brecovery_budget_[a-z_]+\b', str(refresh_error))
-                if pause:
-                    progress['automaticRefreshPause'] = pause.group(0)
-                rejected.append(
-                    {
-                        "account_id": candidate.account_id,
-                        "error": safe_recovery_message(
-                            candidate,
-                            f"{validation_error}; recovery={refresh_error}",
-                        ),
-                    }
+                report(candidate, "refreshed_but_pool_full", count_checked=False)
+                await close_owned(refreshed_session)
+            return
+
+        validation_error_text = f"{type(validation_error).__name__}: {validation_error}"
+        pause = re.search(r'\brecovery_budget_[a-z_]+\b', str(refresh_error))
+        if pause:
+            progress['automaticRefreshPause'] = pause.group(0)
+        reject(
+            candidate,
+            safe_recovery_message(
+                candidate,
+                f"{validation_error_text}; recovery={refresh_error}",
+            ),
+            "refresh_failed",
+        )
+        print(
+            f"[refresh] account={candidate.account_id} failed: "
+            f"{safe_recovery_message(candidate, refresh_error)}",
+            flush=True,
+        )
+
+    async def start_validations() -> None:
+        nonlocal next_candidate
+        while (
+            len(validation_tasks) < concurrency
+            and next_candidate < len(candidates)
+            and len(selected) < target
+        ):
+            index = next_candidate
+            candidate = candidates[index]
+            next_candidate += 1
+            task = asyncio.create_task(validate(candidate), name=f"pool-validate-{index}")
+            validation_tasks[task] = index
+
+    def start_refresh() -> None:
+        nonlocal refresh_task, refresh_info
+        if refresh_task is not None or not refresh_queue or len(selected) >= target:
+            return
+        refresh_info = refresh_queue.pop(0)
+        index, candidate, validation_error = refresh_info
+        progress["refreshAttempted"] += 1
+        progress["lastAccountId"] = candidate.account_id
+        progress["lastResult"] = "refreshing"
+        refresh_task = asyncio.create_task(
+            refresh_coordinator.refresh(candidate, cause=validation_error),
+            name=f"pool-refresh-{index}",
+        )
+        emit_progress()
+
+    async def process_completed_events(done: set[asyncio.Task[Any]]) -> None:
+        nonlocal refresh_task, refresh_info
+        # Process every completion from this event-loop tick in original
+        # candidate order. A single refresh task shares the same queue but
+        # never overlaps another refresh.
+        events: list[tuple[int, int, asyncio.Task[Any]]] = []
+        for task in done:
+            if task in validation_tasks:
+                events.append((validation_tasks[task], 0, task))
+            elif task is refresh_task and refresh_info is not None:
+                events.append((refresh_info[0], 1, task))
+        for index, kind, task in sorted(events, key=lambda event: (event[0], event[1])):
+            if kind == 0:
+                validation_tasks.pop(task, None)
+                result = task.result()
+                await process_validation_result(result, index=index)
+            else:
+                assert refresh_info is not None
+                refresh_index, candidate, validation_error = refresh_info
+                result = task.result()
+                refresh_task = None
+                refresh_info = None
+                await process_refresh_result(
+                    refresh_index, candidate, validation_error, result
                 )
-                progress["rejected"] += 1
-                report(candidate, "refresh_failed", count_checked=False)
-                print(
-                    f"[refresh] account={candidate.account_id} failed: "
-                    f"{safe_recovery_message(candidate, refresh_error)}",
-                    flush=True,
-                )
-        if len(selected) >= pool_size:
-            break
+
+    async def finish_at_target() -> None:
+        nonlocal final_state
+        # Do not start queued refreshes once the target has been reached.
+        while refresh_queue:
+            _index, candidate, error = refresh_queue.pop(0)
+            reject(
+                candidate,
+                f"{type(error).__name__}: {error}",
+                "refresh_skipped_pool_full",
+            )
+        await cancel_validations_and_close_surplus(allow_refresh=False)
+        await finish_refresh_without_accepting()
+        final_state = "ready"
+        emit_progress()
+
+    async def await_cleanup(awaitable: Any) -> Any:
+        """Finish cleanup awaits despite cancellation of the selection task."""
+        task = asyncio.ensure_future(awaitable)
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # Keep draining owned sockets / the serial SDK lease. The
+                # original cancellation is re-raised after cleanup completes.
+                if task.done():
+                    break
+                continue
+        return task.result()
+
+    async def cancel_validations_and_close_surplus(*, allow_refresh: bool) -> None:
+        pending = sorted(validation_tasks.items(), key=lambda item: item[1])
+        for task, _index in pending:
+            task.cancel()
+        results = await await_cleanup(
+            asyncio.gather(*(task for task, _index in pending), return_exceptions=True)
+        ) if pending else []
+        validation_tasks.clear()
+        for (task, _index), result in zip(pending, results):
+            if isinstance(result, asyncio.CancelledError):
+                continue
+            if isinstance(result, BaseException):
+                raise result
+            await process_validation_result(
+                result,
+                index=_index,
+                allow_refresh=allow_refresh,
+            )
+
+    async def finish_refresh_without_accepting() -> None:
+        nonlocal refresh_task, refresh_info
+        if refresh_task is None or refresh_info is None:
+            return
+        task = refresh_task
+        index, candidate, validation_error = refresh_info
+        while not task.done():
+            done, _pending = await asyncio.wait({task}, timeout=1.0)
+            if not done:
+                emit_progress()
+        result = task.result()
+        refresh_task = None
+        refresh_info = None
+        await process_refresh_result(
+            index, candidate, validation_error, result, allow_accept=False
+        )
+
+    async def drain_on_abort() -> None:
+        nonlocal refresh_task, refresh_info
+        pending = sorted(validation_tasks.items(), key=lambda item: item[1])
+        for task, _index in pending:
+            task.cancel()
+        try:
+            results = await await_cleanup(
+                asyncio.gather(*(task for task, _index in pending), return_exceptions=True)
+            ) if pending else []
+            validation_tasks.clear()
+            for result in results:
+                if isinstance(result, tuple) and len(result) == 3:
+                    _candidate, session, _error = result
+                    if session is not None:
+                        own(session)
+        except BaseException:
+            validation_tasks.clear()
+
+        if refresh_task is not None:
+            task = refresh_task
+            # Propagate selection cancellation into the existing coordinator so
+            # its SDK worker is cancelled/drained under the shared recovery
+            # lease before the lease can be released.
+            if not task.done():
+                task.cancel()
+            try:
+                result = await await_cleanup(task)
+                if isinstance(result, tuple) and len(result) == 2 and result[0] is not None:
+                    own(result[0])
+            except BaseException:
+                pass
+            refresh_task = None
+            refresh_info = None
+
+        for session in list(owned_sessions.values()):
+            await close_owned(session, suppress_errors=True)
+
+    emit_progress()
+    try:
+        while True:
+            completed_now = {task for task in validation_tasks if task.done()}
+            if refresh_task is not None and refresh_task.done():
+                completed_now.add(refresh_task)
+            if completed_now:
+                await process_completed_events(completed_now)
+
+            if target == 0 or len(selected) >= target:
+                # Harvest already-completed work before stopping, but never
+                # dispatch a new candidate or begin a queued refresh afterward.
+                await finish_at_target()
+                break
+
+            await start_validations()
+            start_refresh()
+            emit_progress()
+
+            if (
+                next_candidate >= len(candidates)
+                and not validation_tasks
+                and refresh_task is None
+                and not refresh_queue
+            ):
+                final_state = "exhausted"
+                emit_progress()
+                break
+
+            wait_set: set[asyncio.Task[Any]] = set(validation_tasks)
+            if refresh_task is not None:
+                wait_set.add(refresh_task)
+            if not wait_set:
+                # A queued refresh is started on the next loop turn. Otherwise
+                # the pipeline is exhausted and the next branch will return.
+                if refresh_queue:
+                    continue
+                final_state = "exhausted"
+                emit_progress()
+                break
+
+            done, _pending = await asyncio.wait(
+                wait_set,
+                timeout=1.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                emit_progress()
+                continue
+            await process_completed_events(done)
+    except BaseException:
+        await drain_on_abort()
+        raise
+
+    # Returning the selected sessions transfers ownership to the caller. Every
+    # other completed session has already been closed above.
+    for session in selected:
+        owned_sessions.pop(id(session), None)
     return selected, rejected
 
 
