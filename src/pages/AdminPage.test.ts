@@ -5,6 +5,15 @@ import { describe, expect, it } from 'vitest'
 const adminPageSource = fs.readFileSync(fileURLToPath(new URL('./AdminPage.tsx', import.meta.url)), 'utf8')
 
 describe('AdminPage', () => {
+  it('can stop both bulk jobs, restores controls after reload and keeps polling stopping jobs', () => {
+    expect(adminPageSource).toContain('停止战力更新')
+    expect(adminPageSource).toContain('停止成员更新')
+    expect(adminPageSource).toContain("onStopFullPool('union')")
+    expect(adminPageSource).toContain("onStopFullPool('member')")
+    expect(adminPageSource).toContain('fetchActiveFullPoolJobs()')
+    expect(adminPageSource.match(/job.status === 'running' \|\| job.status === 'stopping'/g)).toHaveLength(2)
+    expect(adminPageSource).toContain('已入库数据保留')
+  })
   it('does not render retired account-entry and coverage modules', () => {
     expect(adminPageSource).not.toContain('已保存小号账号')
     expect(adminPageSource).not.toContain('新增跨服账号')

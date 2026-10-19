@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { sanitizeLoginDiagnostics } from '../src/localData/loginDiagnostics.js'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -47,6 +48,7 @@ export interface GuildOverviewSnapshot {
 export type ActivitySnapshot = GuildOverviewSnapshot
 
 export interface GuildOverviewJob {
+  loginDiagnostics?: import('../src/localData/loginDiagnostics.js').LoginDiagnostics
   id: string
   activity: GuildOverviewActivityId
   status: GuildOverviewJobStatus
@@ -1000,10 +1002,12 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
 
         let status: Exclude<GuildOverviewJobStatus, 'running'> = processFailed ? 'error' : 'error'
         let normalized: GuildOverviewSnapshot | null = null
+        let loginDiagnostics: GuildOverviewJob['loginDiagnostics']
         if (!processFailed && output !== null && Buffer.byteLength(output, 'utf8') <= MAX_STDOUT_BYTES) {
           try {
             const raw = parseJsonPreservingUnsafeIntegers(output)
             if (isRecord(raw) && isSafeJobStatus(raw.status)) {
+              loginDiagnostics = sanitizeLoginDiagnostics(raw.loginDiagnostics)
               if (raw.status === 'unavailable') status = 'unavailable'
               else if (raw.status === 'error') status = 'error'
               else {
@@ -1045,7 +1049,8 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         }
         jobs.set(plan.guildKey, {
           guildKey: plan.guildKey,
-          job: makeJob(plan.activity, status, plan.job.id, plan.job.createdAt, plan.recordId),
+          job: { ...makeJob(plan.activity, status, plan.job.id, plan.job.createdAt, plan.recordId),
+            ...(loginDiagnostics ? { loginDiagnostics } : {}) },
         })
       } catch {
         const current = jobs.get(plan.guildKey)

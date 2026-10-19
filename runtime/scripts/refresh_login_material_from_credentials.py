@@ -22,6 +22,7 @@ from typing import Any, Iterable, Mapping
 import channel_login
 import device_profiles
 import game_session
+import game_server_discovery
 import network_profiles
 import network_transport
 from login_diagnostics import (
@@ -166,7 +167,8 @@ def job_path(job_id: str, jobs_dir: pathlib.Path = JOBS_DIR) -> pathlib.Path:
 
 
 def write_job(job_id: str, job: dict[str, Any], jobs_dir: pathlib.Path = JOBS_DIR) -> None:
-    write_json(job_path(job_id, jobs_dir), json.loads(safe_json(job)))
+    from login_gateway import decorate_job
+    write_json(job_path(job_id, jobs_dir), decorate_job(json.loads(safe_json(job))))
 
 
 def set_progress(job: dict[str, Any], current: int, message: str) -> None:
@@ -530,26 +532,33 @@ def candidate_server_ids(
     probe_range: bool = True,
     max_probe: int = 64,
 ) -> list[int]:
-    candidates: list[int] = []
+    """Return one maintained target or [] for discovery; never expand ranges.
+
+    probe_range/max_probe remain accepted for old callers, but no longer cause
+    numeric range enumeration or multiple player/login requests.
+    """
     server_range = account_server_range(account, credential)
-    if is_in_server_range(explicit_server_id, server_range):
-        candidates.append(explicit_server_id)
+    if explicit_server_id is not None:
+        if type(explicit_server_id) is not int or not is_game_server_id(explicit_server_id):
+            raise game_server_discovery.ServerSelectionError('server_selection_required', [])
+        if not is_in_server_range(explicit_server_id, server_range):
+            raise game_server_discovery.ServerSelectionError('server_scope_mismatch', [])
+        return [explicit_server_id]
     server_id = to_int(account.get('serverId'))
-    if is_in_server_range(server_id, server_range):
-        candidates.append(server_id)
-    for player_id in (account.get('playerId'), credential.get('player_id')):
-        player_sid = player_server_id(player_id, server_range)
-        if is_in_server_range(player_sid, server_range):
-            candidates.append(player_sid)
-    if probe_range and server_range:
-        start, end = server_range
-        if end - start + 1 > max_probe:
-            raise RuntimeError(f'服段过大（{start}-{end}），请先给该账号设置具体 serverId')
-        candidates.extend(range(start, end + 1))
-    result = uniq([item for item in candidates if is_game_server_id(item)])
-    if not result:
-        raise RuntimeError('无法确定目标区服 serverId；请给账号设置 serverId 或服段')
-    return result
+    if server_id:
+        if not is_in_server_range(server_id, server_range):
+            raise game_server_discovery.ServerSelectionError('server_scope_mismatch', [])
+        return [server_id]
+    if server_range is not None:
+        inferred = uniq([sid for pid in (account.get('playerId'), credential.get('player_id'))
+                         for sid in player_server_id_candidates(pid) if is_in_server_range(sid, server_range)])
+        if len(inferred) == 1:
+            return inferred
+        if server_range[0] == server_range[1]:
+            return [server_range[0]]
+    # Six/seven-digit playerId prefixes without a maintained scope are not
+    # authoritative enough to guess a server. Ask server/list instead.
+    return []
 
 
 def truthy(value: Any) -> bool:
@@ -624,38 +633,16 @@ def player_login_probe(
     opener: Any | None = None,
     cancel_event: Any | None = None,
 ) -> dict[str, Any]:
-    errors: list[str] = []
-    last_error: Exception | None = None
-    total = len(server_ids)
-    for index, server_id in enumerate(server_ids, start=1):
-        _check_cancelled(cancel_event)
-        if job is not None and job_id:
-            set_progress(job, 4, f'正在选择区服并请求 player/login（{index}/{total}：s{server_id}）')
-            write_job(job_id, job, jobs_dir)
-        try:
-            return player_login_once(
-                region_id=region_id,
-                server_id=server_id,
-                sdk_material=sdk_material,
-                sdk_context=sdk_context,
-                output_dir=output_dir,
-                timeout=timeout,
-                opener=opener,
-            )
-        except Exception as exc:
-            last_error = exc
-            if isinstance(exc, LoginStageError) and exc.status in {
-                'network_error', 'risk_control', 'captcha_required', 'invalid_response', 'storage_error',
-            }:
-                # Retrying another server cannot repair a network/challenge/parser failure.
-                raise
-            errors.append(f's{server_id}: {str(exc).replace(chr(10), " ")[:120]}')
-    joined = '; '.join(errors[-5:])
-    if isinstance(last_error, LoginStageError):
-        raise LoginStageError(last_error.phase, last_error.status, last_error.numeric_code,
-                              f'所有候选区服 player/login 均失败：{joined}',
-                              http_status=last_error.http_status) from last_error
-    raise RuntimeError(f'所有候选区服 player/login 均失败：{joined}')
+    """Compatibility entry point: exactly one selected server, no retries."""
+    if len(server_ids) != 1:
+        raise game_server_discovery.ServerSelectionError('server_selection_required', server_ids)
+    _check_cancelled(cancel_event)
+    server_id = server_ids[0]
+    if job is not None and job_id:
+        set_progress(job, 4, f'正在请求所选区服 player/login（s{server_id}）')
+        write_job(job_id, job, jobs_dir)
+    return player_login_once(region_id=region_id, server_id=server_id, sdk_material=sdk_material,
+                             sdk_context=sdk_context, output_dir=output_dir, timeout=timeout, opener=opener)
 
 
 def apply_success_account(
@@ -724,7 +711,7 @@ def update_private_failure(rows: list[dict[str, str]], account_id: str, error: s
     return next_rows
 
 
-def refresh_account_login_material(
+def _refresh_account_login_material_impl(
     account_id: str,
     *,
     accounts_file: pathlib.Path = ACCOUNTS_FILE,
@@ -741,6 +728,7 @@ def refresh_account_login_material(
     explicit_server_id: int | None = None,
     probe_range: bool = True,
     max_probe: int = 64,
+    auto_discover_server: bool = True,
     timeout: float = 20,
     job_id: str = '',
     account_library_lock: Any | None = None,
@@ -788,6 +776,12 @@ def refresh_account_login_material(
             if strict_batch_runtime:
                 strict_credential_identity = _credential_identity(credential)
 
+        # Reject invalid explicit routing before generating profiles or logging in.
+        server_ids = candidate_server_ids(account, credential, explicit_server_id=explicit_server_id,
+                                          probe_range=probe_range, max_probe=max_probe)
+        if not server_ids and not auto_discover_server:
+            raise game_server_discovery.ServerSelectionError('server_selection_required', [])
+
         set_progress(job, 2, '加载 SDK 设备上下文')
         write_job(job_id, job, jobs_dir)
         with account_library_lock if account_library_lock is not None else nullcontext():
@@ -820,30 +814,51 @@ def refresh_account_login_material(
             'network': transport.redacted_meta(),
         })
         write_job(job_id, job, jobs_dir)
-        login_opener = transport.opener if transport.uses_proxy else None
+        # Direct mode also needs one CookieJar for channel/challenge/resume/player.
+        login_opener = transport.opener
 
         set_progress(job, 3, '正在执行渠道 SDK 账号密码登录')
         phase = 'channel'
         write_job(job_id, job, jobs_dir)
         _check_cancelled(cancel_event)
+        def on_login_stage(stage_name, status, code):
+            nonlocal diagnostics
+            _check_cancelled(cancel_event)
+            diagnostics = mark_stage(diagnostics, stage_name, status, code=code)
+            job['loginDiagnostics'] = diagnostics
+            write_job(job_id, job, jobs_dir)
+
         sdk_material = channel_login.channel_login(
             account=credential['account'],
             password=credential['password'],
             sdk_context=sdk_context,
             timeout=timeout,
             opener=login_opener,
+            on_stage=on_login_stage,
+            cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
         )
         diagnostics = mark_stage(diagnostics, 'channel', 'passed', code=sdk_material.get('responseCode'))
         job['loginDiagnostics'] = diagnostics
         _check_cancelled(cancel_event)
 
-        server_ids = candidate_server_ids(
-            account,
-            credential,
-            explicit_server_id=explicit_server_id,
-            probe_range=probe_range,
-            max_probe=max_probe,
-        )
+        if not server_ids:
+            phase = 'server_list'
+            diagnostics = mark_stage(diagnostics, phase, 'checking')
+            job['loginDiagnostics'] = diagnostics
+            set_progress(job, 4, '正在查询当前渠道身份的角色区服候选，不遍历登录')
+            write_job(job_id, job, jobs_dir)
+            servers = game_server_discovery.fetch_role_servers(
+                clean_text(sdk_material.get('uid')), opener=login_opener, timeout=timeout,
+                user_agent=channel_login.context_value(sdk_context, 'captcha_user_agent',
+                                                       default=game_server_discovery.DEFAULT_USER_AGENT),
+                cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
+            )
+            _check_cancelled(cancel_event)
+            server_id = game_server_discovery.select_role_server(
+                servers, server_range=account_server_range(account, credential))
+            server_ids = [server_id]
+            diagnostics = mark_stage(diagnostics, 'server_list', 'passed')
+            job['loginDiagnostics'] = diagnostics
         phase = 'player_login'
         result = player_login_probe(
             region_id=region_id,
@@ -930,6 +945,9 @@ def refresh_account_login_material(
             detail = failure_details(exc, phase)
             error_code = f"{detail['phase']}_{detail['status']}"
             error_phase = detail['phase']
+            if isinstance(exc, game_server_discovery.ServerSelectionError):
+                error_code = exc.error_code
+                job['serverCandidates'] = list(exc.candidates)
         cancelled = isinstance(exc, LoginRefreshCancelled) or bool(cancel_event is not None and cancel_event.is_set())
         if runtime_account_persisted and latest_account is not None and not cancelled:
             # A library-sync failure must not erase already-issued HTTP material.
@@ -1006,7 +1024,15 @@ def refresh_account_login_material(
         }
         if error_code:
             result.update({'errorCode': error_code, 'phase': error_phase})
+        if 'serverCandidates' in job:
+            result['serverCandidates'] = job['serverCandidates']
         return result
+
+
+def refresh_account_login_material(account_id: str, **kwargs) -> dict[str, Any]:
+    """Compatibility facade: every pool caller crosses the shared gateway."""
+    from login_gateway import run_pool_refresh
+    return run_pool_refresh(_refresh_account_login_material_impl, account_id, **kwargs)
 
 
 def parse_args() -> argparse.Namespace:
@@ -1022,8 +1048,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--output-dir', default=str(OUTPUT_DIR))
     parser.add_argument('--jobs-dir', default=str(JOBS_DIR))
     parser.add_argument('--server-id', type=int, default=0)
-    parser.add_argument('--no-probe-range', action='store_true')
-    parser.add_argument('--max-probe', type=int, default=64)
+    parser.add_argument('--no-probe-range', action='store_true', help='兼容旧参数；所有模式均不再遍历服段')
+    parser.add_argument('--max-probe', type=int, default=64, help='兼容旧参数；不再产生多区服登录')
+    parser.add_argument('--no-server-discovery', action='store_true', help='未知区服时不请求 server/list，直接要求选择')
     parser.add_argument('--no-mumu-context', action='store_true')
     parser.add_argument('--adb', default='')
     parser.add_argument('--serial', default='')
@@ -1049,6 +1076,7 @@ def main() -> int:
         explicit_server_id=args.server_id or None,
         probe_range=not args.no_probe_range,
         max_probe=args.max_probe,
+        auto_discover_server=not args.no_server_discovery,
         timeout=args.timeout,
         job_id=args.job_id,
     )

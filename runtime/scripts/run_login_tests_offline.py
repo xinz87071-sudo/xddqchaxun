@@ -58,7 +58,9 @@ def main() -> int:
         return blocked()
 
     names = sys.argv[1:] or [
-        'test_login_diagnostics', 'test_channel_login', 'test_game_session',
+        'test_login_diagnostics', 'test_login_gateway', 'test_login_architecture', 'test_collection_control',
+        'test_guild_overview', 'test_channel_login', 'test_channel_captcha', 'test_tencent_captcha',
+        'test_game_server_discovery', 'test_game_session',
         'test_refresh_login_material_from_credentials', 'test_collect_cross_region',
         'test_daily_update_cross_regions', 'test_direct_holyland_union_list_ws',
         'test_direct_cross_top_unions_ws', 'test_capture_mumu_login_material',

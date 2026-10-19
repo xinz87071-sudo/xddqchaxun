@@ -1,6 +1,6 @@
 /** Public, credential-free evidence; never a claim of continuous game presence. */
 export const LOGIN_PHASES = [
-  'channel', 'player_login', 'material', 'account_storage',
+  'channel', 'captcha', 'server_list', 'player_login', 'material', 'account_storage',
   'wss_connect', 'wss_login', 'business', 'connection',
 ] as const
 export type LoginPhase = typeof LOGIN_PHASES[number]
@@ -10,11 +10,18 @@ export const LOGIN_STAGE_STATUSES = [
   'invalid_response', 'storage_error',
 ] as const
 export type LoginStageStatus = typeof LOGIN_STAGE_STATUSES[number]
+export const LOGIN_CAPTCHA_SUBSTAGES = [
+  'prehandle', 'challenge_init', 'asset_fetch', 'image_locate', 'pow',
+  'tdc_runtime', 'tdc_execute', 'verify_request', 'verify_response',
+  'proof_consume', 'gate', 'cancelled', 'unexpected_exception',
+] as const
+export type LoginCaptchaSubstage = typeof LOGIN_CAPTCHA_SUBSTAGES[number]
 export interface LoginStageEvidence {
   status: LoginStageStatus
   at: string
   code?: number
   httpStatus?: number
+  substage?: LoginCaptchaSubstage
 }
 export interface LoginDiagnostics {
   version: 1
@@ -27,7 +34,8 @@ const FAILURE_STATUSES = new Set<LoginStageStatus>([
   'no_response', 'network_error', 'invalid_response', 'storage_error',
 ])
 const phaseLabels: Record<LoginPhase, string> = {
-  channel: '渠道 SDK 认证', player_login: 'HTTP 游戏会话', material: '登录材料保存',
+  channel: '渠道 SDK 认证', captcha: '腾讯验证码验证', server_list: '角色区服判断',
+  player_login: 'HTTP 游戏会话', material: '登录材料保存',
   account_storage: '账号库同步', wss_connect: 'WSS 建连', wss_login: '游戏 WSS 认证',
   business: '业务请求', connection: '连接记录',
 }
@@ -37,6 +45,13 @@ const statusLabels: Record<LoginStageStatus, string> = {
   captcha_required: '需要验证码', rejected: '服务端拒绝', expired: '明确会话失效',
   no_response: '未收到响应，状态未知', network_error: '网络失败，认证状态未知',
   invalid_response: '响应格式/字段无效', storage_error: '本地保存/同步失败',
+}
+const substageLabels: Record<LoginCaptchaSubstage, string> = {
+  prehandle: '题面初始化', challenge_init: '验证码入口初始化', asset_fetch: '资源获取/解压',
+  image_locate: '图片定位', pow: 'PoW 计算', tdc_runtime: 'TDC 运行依赖',
+  tdc_execute: 'TDC 执行', verify_request: '验证提交', verify_response: '验证响应',
+  proof_consume: '证明绑定/消费', gate: '本地锁/保护间隔', cancelled: '已取消',
+  unexpected_exception: '未分类本地异常',
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -59,6 +74,9 @@ export function sanitizeLoginDiagnostics(value: unknown): LoginDiagnostics | und
     if (phase === 'wss_login' && safe.status === 'passed' && safe.code !== 0) safe.status = 'invalid_response'
     if (typeof entry.httpStatus === 'number' && Number.isInteger(entry.httpStatus)
       && entry.httpStatus >= 100 && entry.httpStatus <= 599) safe.httpStatus = entry.httpStatus
+    if (typeof entry.substage === 'string' && LOGIN_CAPTCHA_SUBSTAGES.includes(entry.substage as LoginCaptchaSubstage)) {
+      safe.substage = entry.substage as LoginCaptchaSubstage
+    }
     result.stages[phase] = safe
   }
   const failure = record(raw.lastFailure)
@@ -74,7 +92,10 @@ export function loginDiagnosticLines(value: unknown) {
   const diagnostics = sanitizeLoginDiagnostics(value)
   return LOGIN_PHASES.flatMap((phase) => {
     const entry = diagnostics?.stages[phase]
-    return entry ? [{ phase, label: phaseLabels[phase], text: statusLabels[entry.status], ...entry }] : []
+    if (!entry) return []
+    const text = entry.substage
+      ? `${statusLabels[entry.status]}（${substageLabels[entry.substage]}）` : statusLabels[entry.status]
+    return [{ phase, label: phaseLabels[phase], text, ...entry }]
   })
 }
 

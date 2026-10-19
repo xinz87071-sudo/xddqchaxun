@@ -761,6 +761,14 @@ export interface PrivateCrossCredential {
 }
 
 export interface CollectionJob {
+  schemaVersion?: 2
+  source?: 'pool' | 'mumu'
+  state?: 'running' | 'succeeded' | 'failed' | 'needs_selection'
+  errorCode?: string
+  serverCandidates?: number[]
+  login?: { phase?: string; status?: string; code?: number; substage?: string }
+  server?: { selection: 'known' | 'discovered' | 'required' | 'none'; serverId: number | null; candidates: number[] }
+  material?: { materialPathPresent: boolean; playerIdMasked: string | null }
   id: string
   type?: 'rating-account-update' | string
   accountId: string
@@ -1338,7 +1346,10 @@ export interface FullUnionUpdateJob {
   id: string
   type: 'full-union-update'
   mode?: BulkUpdateMode
-  status: 'running' | 'success' | 'failed'
+  status: 'running' | 'stopping' | 'stopped' | 'success' | 'failed'
+  stopRequested?: boolean
+  forced?: boolean
+  exitCode?: number | null
   createdAt: string
   finishedAt: string | null
   message: string
@@ -1354,8 +1365,11 @@ export interface FullMemberUpdateJob {
   id: string
   type: 'full-member-update'
   mode?: FullMemberUpdateMode
-  status: 'running' | 'success' | 'failed'
-  phase: 'sessions' | 'members' | 'attributes' | 'complete' | 'failed'
+  status: 'running' | 'stopping' | 'stopped' | 'success' | 'failed'
+  phase: 'sessions' | 'members' | 'attributes' | 'complete' | 'failed' | 'stopped'
+  stopRequested?: boolean
+  forced?: boolean
+  exitCode?: number | null
   createdAt: string
   finishedAt: string | null
   message: string

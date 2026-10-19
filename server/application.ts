@@ -1,4 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
+import { sanitizeLoginGatewayJob, validateLoginServerSelection } from '../src/localData/loginGateway.js'
 import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
 import { parseRankingAttributeMode } from '../src/localData/rankingAttributes.ts'
 import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
@@ -369,6 +371,7 @@ let activeFullUnionUpdateJobId: string | null = null
 let activeFullUnionUpdateMode: 'all-existing' | 'only-pending-today' | null = null
 let activeFullMemberUpdateJobId: string | null = null
 let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = null
+const fullPoolControl = new CollectionJobControl(LOCAL_COLLECTION_JOBS_ROOT)
 let activeJiuyouJobId: string | null = null
 let jiuyouStartPending = false
 let activeManualRatingJobId: string | null = null
@@ -422,7 +425,7 @@ function isDailyCollectionServiceActive(): boolean {
 function spawnLockedCollection(command: string, args: string[], options: Parameters<typeof spawn>[2]) {
   if (process.platform === 'win32') return spawn(command, args, options)
   mkdirSync(path.dirname(COLLECTION_LOCK_FILE), { recursive: true, mode: 0o700 })
-  return spawn('/usr/bin/flock', ['-E', '75', '-n', COLLECTION_LOCK_FILE, command, ...args], options)
+  return spawn('/usr/bin/flock', [...(options?.detached ? ['--no-fork'] : []), '-E', '75', '-n', COLLECTION_LOCK_FILE, command, ...args], options)
 }
 
 interface LocalStatusBase {
@@ -3435,7 +3438,10 @@ function requestMiniBearerToken(req: IncomingMessage) {
 }
 
 async function readCollectionJob(jobId: string) {
-  return readJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(jobId)) return null
+  const raw = await readJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), null as Record<string, unknown> | null)
+  if (raw?.type === 'login-gateway') return (sanitizeLoginGatewayJob(raw) ?? null) as Record<string, unknown> | null
+  return raw
 }
 
 function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
@@ -3545,7 +3551,7 @@ function startLoginCollectJob(accountId: string) {
   return jobId
 }
 
-function startRefreshLoginMaterialJob(accountId: string) {
+function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
@@ -3553,8 +3559,10 @@ function startRefreshLoginMaterialJob(accountId: string) {
     throw new Error('该账号已有任务正在执行')
   }
   const jobId = randomUUID()
-  const refresher = path.join(LOCAL_SCRIPTS_ROOT, 'refresh_login_material_from_credentials.py')
-  const child = spawn(PYTHON_COMMAND, [refresher, '--account-id', accountId, '--job-id', jobId], {
+  const refresher = path.join(LOCAL_SCRIPTS_ROOT, 'login_gateway.py')
+  const args = [refresher, '--account-id', accountId, '--job-id', jobId]
+  if (serverId != null) args.push('--server-id', String(serverId))
+  const child = spawn(PYTHON_COMMAND, args, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
     stdio: 'ignore',
@@ -3575,7 +3583,10 @@ function startRefreshLoginMaterialJob(accountId: string) {
       status: 'failed',
       createdAt: new Date().toISOString(),
       finishedAt: new Date().toISOString(),
-      message: '无法启动登录 JSON 刷新器',
+      schemaVersion: 2,
+      type: 'login-gateway',
+      state: 'failed',
+      message: '无法启动登录网关',
     })
   })
   return jobId
@@ -3753,6 +3764,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   const args = [
     collector,
     '--job-id', jobId,
+    '--stop-file', fullPoolControl.stopFile(jobId),
     '--pool-size', String(FULL_UNION_POOL_SIZE),
     '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
     '--report-every', '200',
@@ -3764,7 +3776,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
     : ['-n', '10', PYTHON_COMMAND, ...args]
   const child = spawnLockedCollection(fullUpdateCommand, fullUpdateArgs, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
-    detached: false,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     windowsHide: true,
     env: {
@@ -3775,49 +3787,11 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   })
   activeFullUnionUpdateJobId = jobId
   activeFullUnionUpdateMode = mode
-  child.once('exit', async (code) => {
+  fullPoolControl.track('union', child, initialFullPoolJob('union', jobId, mode), () => {
     if (activeFullUnionUpdateJobId === jobId) {
       activeFullUnionUpdateJobId = null
       activeFullUnionUpdateMode = null
     }
-    if (code === 75) {
-      await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
-        id: jobId,
-        type: 'full-union-update',
-        mode,
-        status: 'failed',
-        createdAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        message: '每日全量采集正在执行，请完成后再手动启动',
-        total: 0,
-        completed: 0,
-        success: 0,
-        unavailable: 0,
-        failed: 1,
-        stale: 0,
-      })
-    }
-  })
-  child.once('error', async (error) => {
-    if (activeFullUnionUpdateJobId === jobId) {
-      activeFullUnionUpdateJobId = null
-      activeFullUnionUpdateMode = null
-    }
-    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
-      id: jobId,
-      type: 'full-union-update',
-      mode,
-      status: 'failed',
-      createdAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      message: `无法启动全妖盟采集器：${error.message}`,
-      total: 0,
-      completed: 0,
-      success: 0,
-      unavailable: 0,
-      failed: 1,
-      stale: 0,
-    })
   })
   return jobId
 }
@@ -3842,6 +3816,7 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
   const args = [
     collector,
     '--job-id', jobId,
+    '--stop-file', fullPoolControl.stopFile(jobId),
     '--pool-size', String(FULL_MEMBER_POOL_SIZE),
     '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
     '--attribute-window', String(FULL_MEMBER_ATTRIBUTE_WINDOW),
@@ -3855,7 +3830,7 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
     : ['-n', '10', PYTHON_COMMAND, ...args]
   const child = spawnLockedCollection(fullUpdateCommand, fullUpdateArgs, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
-    detached: false,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     windowsHide: true,
     env: {
@@ -3866,55 +3841,11 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
   })
   activeFullMemberUpdateJobId = jobId
   activeFullMemberUpdateMode = mode
-  child.once('exit', async (code) => {
+  fullPoolControl.track('member', child, initialFullPoolJob('member', jobId, mode), () => {
     if (activeFullMemberUpdateJobId === jobId) {
       activeFullMemberUpdateJobId = null
       activeFullMemberUpdateMode = null
     }
-    if (code === 75) {
-      await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
-        id: jobId,
-        type: 'full-member-update',
-        mode,
-        status: 'failed',
-        phase: 'failed',
-        createdAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        message: '每日全量采集正在执行，请完成后再手动启动',
-        unionTotal: 0,
-        unionCompleted: 0,
-        unionSuccess: 0,
-        unionFailed: 1,
-        memberTotal: 0,
-        memberCompleted: 0,
-        attributeSuccess: 0,
-        attributeFailed: 0,
-      })
-    }
-  })
-  child.once('error', async (error) => {
-    if (activeFullMemberUpdateJobId === jobId) {
-      activeFullMemberUpdateJobId = null
-      activeFullMemberUpdateMode = null
-    }
-    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
-      id: jobId,
-      type: 'full-member-update',
-      mode,
-      status: 'failed',
-      phase: 'failed',
-      createdAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      message: `无法启动全妖盟成员采集器：${error.message}`,
-      unionTotal: 0,
-      unionCompleted: 0,
-      unionSuccess: 0,
-      unionFailed: 1,
-      memberTotal: 0,
-      memberCompleted: 0,
-      attributeSuccess: 0,
-      attributeFailed: 0,
-    })
   })
   return jobId
 }
@@ -6286,10 +6217,34 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 202, { jobId, status: 'running' })
           }
 
+          if (pathname === '/local-admin/full-pool/active' && req.method === 'GET') {
+            return sendJson(res, 200, { jobs: fullPoolControl.active() })
+          }
+
+          const fullPoolStopMatch = pathname.match(/^\/local-admin\/full-(union|member)-pool\/jobs\/([A-Za-z0-9_-]{1,128})\/stop$/)
+          if (fullPoolStopMatch && req.method === 'POST') {
+            const kind = fullPoolStopMatch[1] as FullPoolKind
+            const jobId = fullPoolStopMatch[2]
+            try {
+              const result = await fullPoolControl.stop(kind, jobId)
+              if (result === 'not_owned') {
+                const job = await readCollectionJob(jobId)
+                if (job?.type === `full-${kind}-update` && job.status === 'stopped') {
+                  return sendJson(res, 200, { jobId, status: 'stopped' })
+                }
+                return sendJson(res, 409, { ok: false, error: 'collection_job_not_controlled',
+                  message: '该任务已结束，或不是本服务当前持有的采集进程；未终止任何其他进程' })
+              }
+              return sendJson(res, result === 'stopped' ? 200 : 202, { jobId, status: result })
+            } catch {
+              return sendJson(res, 503, { ok: false, error: 'collection_stop_unconfirmed', message: '停止请求尚未确认，请重试；不会显示为已停止' })
+            }
+          }
+
           const fullMemberJobMatch = pathname.match(/^\/local-admin\/full-member-pool\/jobs\/([^/]+)$/)
           if (fullMemberJobMatch && req.method === 'GET') {
             const jobId = decodeURIComponent(fullMemberJobMatch[1])
-            const job = await readCollectionJob(jobId)
+            const job = fullPoolControl.project('member', jobId, await readCollectionJob(jobId))
             if (job) return sendJson(res, 200, job)
             if (activeFullMemberUpdateJobId === jobId) {
               return sendJson(res, 200, {
@@ -6321,7 +6276,7 @@ function localDataMiddleware(): HttpMiddleware {
           const fullUnionJobMatch = pathname.match(/^\/local-admin\/full-union-pool\/jobs\/([^/]+)$/)
           if (fullUnionJobMatch && req.method === 'GET') {
             const jobId = decodeURIComponent(fullUnionJobMatch[1])
-            const job = await readCollectionJob(jobId)
+            const job = fullPoolControl.project('union', jobId, await readCollectionJob(jobId))
             if (job) return sendJson(res, 200, job)
             if (activeFullUnionUpdateJobId === jobId) {
               return sendJson(res, 200, {
@@ -6649,11 +6604,19 @@ function localDataMiddleware(): HttpMiddleware {
           const refreshLoginMaterialMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/refresh-login-material$/)
           if (refreshLoginMaterialMatch && req.method === 'POST') {
             const accountId = decodeURIComponent(refreshLoginMaterialMatch[1])
+            const input = await readRequestJson(req)
             const accounts = await loadStoredAccounts()
             if (!accounts.some((account) => account.id === accountId)) {
               return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
             }
-            const jobId = startRefreshLoginMaterialJob(accountId)
+            let serverId: number | undefined
+            if (input.serverId != null || input.selectionJobId != null) {
+              const previous = typeof input.selectionJobId === 'string' ? await readCollectionJob(input.selectionJobId) : null
+              try { serverId = validateLoginServerSelection(input, previous, accountId) } catch {
+                return sendJson(res, 400, { ok: false, error: 'login_server_selection_invalid', message: '区服选择不属于该账号的有效候选，或任务已过期，请重新确认' })
+              }
+            }
+            const jobId = startRefreshLoginMaterialJob(accountId, serverId)
             return sendJson(res, 202, { jobId, status: 'running' })
           }
 
@@ -7399,7 +7362,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
-      await Promise.all([guixuService.close(), guildOverviewService.close()])
+      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close()])
     },
   }
 }

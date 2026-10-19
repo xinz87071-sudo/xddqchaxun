@@ -1,0 +1,43 @@
+import ast
+import json
+from pathlib import Path
+import unittest
+
+from build_script_registry import build_registry
+
+
+class LoginArchitectureTests(unittest.TestCase):
+    def test_script_registry_is_current_and_all_server_references_exist(self):
+        root = Path(__file__).resolve().parent
+        self.assertEqual(json.loads((root/'script_registry.json').read_text(encoding='utf-8')), build_registry(),
+                         'Update the registry after reviewing new script entry points/dependencies')
+
+    def test_no_new_direct_authentication_implementation_outside_boundaries(self):
+        allowed = {'channel_login.py', 'refresh_login_material_from_credentials.py', 'login_gateway.py',
+                   'game_session.py', 'capture_mumu_login_material.py'}
+        for path in Path(__file__).resolve().parent.glob('*.py'):
+            if path.name.startswith('test_') or path.name in allowed: continue
+            tree = ast.parse(path.read_text(encoding='utf-8-sig'))
+            forbidden = {'channel_login', 'post_channel_login', 'post_player_login', '_refresh_account_login_material_impl'}
+            direct_aliases = {alias.asname or alias.name
+                for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                for alias in node.names if alias.name in forbidden}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    target = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ''
+                    self.assertNotIn(target, forbidden | direct_aliases,
+                                     f'{path.name}:{node.lineno} bypasses login_gateway')
+
+    def test_legacy_pool_and_mumu_facades_delegate_and_guixu_does_not_monkeypatch(self):
+        root = Path(__file__).resolve().parent
+        for name, fn, target in [('refresh_login_material_from_credentials.py', 'refresh_account_login_material', 'run_pool_refresh'),
+                                 ('capture_mumu_login_material.py', 'capture', 'capture_current')]:
+            tree = ast.parse((root/name).read_text(encoding='utf-8'))
+            facade = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn][-1]
+            self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == target for n in ast.walk(facade)))
+        tree = ast.parse((root/'direct_guixu_ws.py').read_text(encoding='utf-8'))
+        self.assertFalse(any(isinstance(n, ast.Attribute) and n.attr == 'candidate_server_ids'
+                             and isinstance(n.ctx, ast.Store) for n in ast.walk(tree)))
+
+
+if __name__ == '__main__': unittest.main()

@@ -16,6 +16,7 @@
   "dependencies": {
     "axios": "^1.18.1",
     "dayjs": "^1.11.21",
+    "jsdom": "27.4.0",
     "lucide-react": "^0.468.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",

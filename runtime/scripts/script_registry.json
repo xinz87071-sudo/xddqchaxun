@@ -1,0 +1,457 @@
+{
+  "schemaVersion": 1,
+  "serverReferencedScripts": [
+    "capture_mumu_login_material.py",
+    "collect_cross_region.py",
+    "collect_full_member_pool.py",
+    "collect_full_union_pool.py",
+    "collect_guild_overview.py",
+    "collect_guixu_admin.py",
+    "collect_jiuyou_admin_groups.py",
+    "collect_jiuyou_all_groups.py",
+    "collect_manual_rating_account.py",
+    "collect_manual_rating_backfill.py",
+    "collect_rating_account.py",
+    "daily_update_cross_regions.py",
+    "export_cross_members.py",
+    "export_jiuyou_match_table.py",
+    "history_db.py",
+    "login_and_collect_cross_region.py",
+    "login_gateway.py",
+    "private_accounts_workbook.py",
+    "query_rating_management.py"
+  ],
+  "migrationExceptions": {
+    "login_and_collect_cross_region.py": "ADB UI login remains a separate explicit legacy flow; its material capture crosses the gateway, but pre-capture UI login is not migrated."
+  },
+  "scripts": {
+    "account_pool_lock.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "backup_databases.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
+    },
+    "build_script_registry.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "login_and_collect_cross_region.py"
+      ]
+    },
+    "build_union_detail_packet.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
+    },
+    "capture_mumu_login_material.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "game_session.py",
+        "login_gateway.py"
+      ]
+    },
+    "channel_login.py": {
+      "role": "web-support",
+      "dependencies": [
+        "login_diagnostics.py",
+        "runtime_paths.py",
+        "tencent_captcha.py"
+      ]
+    },
+    "collect_cross_region.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "capture_mumu_login_material.py",
+        "direct_cross_top_unions_ws.py",
+        "history_db.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "collect_cross_union_power.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "direct_cross_top_unions_ws.py",
+        "game_ws_session.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "collect_full_member_pool.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "collect_full_union_pool.py",
+        "collection_control.py",
+        "direct_member_attrs_ws.py",
+        "history_db.py"
+      ]
+    },
+    "collect_full_union_pool.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "collection_control.py",
+        "direct_cross_top_unions_ws.py",
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "history_db.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py",
+        "session_recovery_budget.py"
+      ]
+    },
+    "collect_guild_overview.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "guild_overview_protocol.py",
+        "login_diagnostics.py",
+        "login_gateway.py"
+      ]
+    },
+    "collect_guixu_admin.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "direct_guixu_ws.py",
+        "guixu_workbook.py",
+        "runtime_paths.py"
+      ]
+    },
+    "collect_jiuyou_admin_groups.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "direct_holyland_union_list_ws.py"
+      ]
+    },
+    "collect_jiuyou_all_groups.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "account_pool_lock.py",
+        "collect_jiuyou_admin_groups.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "collect_jiuyou_union_power.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "direct_holyland_union_list_ws.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "collect_manual_rating_account.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "collect_manual_rating_backfill.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "collect_manual_rating_backfill.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "collect_full_union_pool.py",
+        "direct_cross_top_unions_ws.py",
+        "history_db.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "collect_rating_account.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "collect_cross_region.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "collect_zone1_jiuyou_power.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "collect_full_union_pool.py",
+        "direct_cross_top_unions_ws.py",
+        "direct_holyland_union_list_ws.py",
+        "game_ws_session.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "collection_control.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "daily_update_cross_regions.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "account_pool_lock.py",
+        "collect_cross_region.py",
+        "history_db.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "debug_slider_captcha.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "channel_login.py",
+        "refresh_login_material_from_credentials.py",
+        "slider_captcha_debug.py"
+      ]
+    },
+    "device_profiles.py": {
+      "role": "web-support",
+      "dependencies": [
+        "channel_login.py",
+        "runtime_paths.py"
+      ]
+    },
+    "direct_activity_union_list_ws.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "direct_cross_top_unions_ws.py",
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "direct_cross_top_unions_ws.py": {
+      "role": "web-support",
+      "dependencies": [
+        "direct_member_attrs_ws.py",
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "login_diagnostics.py",
+        "rating_merge_epochs.py"
+      ]
+    },
+    "direct_guixu_ws.py": {
+      "role": "web-support",
+      "dependencies": [
+        "capture_mumu_login_material.py",
+        "direct_union_detail_ws.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "direct_holyland_union_list_ws.py": {
+      "role": "web-support",
+      "dependencies": [
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "jiuyou_existing_login_json.py",
+        "login_diagnostics.py",
+        "network_profiles.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "direct_member_attrs_ws.py": {
+      "role": "web-support",
+      "dependencies": [
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "direct_union_detail_ws.py": {
+      "role": "web-support",
+      "dependencies": [
+        "game_ws_session.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "export_cross_members.py": {
+      "role": "web-entry",
+      "dependencies": []
+    },
+    "export_jiuyou_match_table.py": {
+      "role": "web-entry",
+      "dependencies": []
+    },
+    "game_server_discovery.py": {
+      "role": "web-support",
+      "dependencies": [
+        "login_diagnostics.py",
+        "tencent_captcha.py"
+      ]
+    },
+    "game_session.py": {
+      "role": "web-support",
+      "dependencies": [
+        "login_diagnostics.py",
+        "runtime_paths.py"
+      ]
+    },
+    "game_ws_session.py": {
+      "role": "web-support",
+      "dependencies": [
+        "login_diagnostics.py"
+      ]
+    },
+    "guild_overview_protocol.py": {
+      "role": "web-support",
+      "dependencies": [
+        "direct_union_detail_ws.py"
+      ]
+    },
+    "guixu_workbook.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "history_db.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "member_search.py",
+        "rating_merge_epochs.py"
+      ]
+    },
+    "history_db_daily_test.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "history_db.py"
+      ]
+    },
+    "import_jiuyou_pool_packages.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
+    },
+    "import_rating_accounts_from_workbook.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "private_accounts_workbook.py"
+      ]
+    },
+    "jiuyou_existing_login_json.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "jiuyou_pool.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "account_pool_lock.py",
+        "jiuyou_proxy_runner.py"
+      ]
+    },
+    "jiuyou_proxy_runner.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "collect_jiuyou_admin_groups.py",
+        "login_diagnostics.py",
+        "network_profiles.py",
+        "network_transport.py"
+      ]
+    },
+    "login_and_collect_cross_region.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "capture_mumu_login_material.py",
+        "collect_cross_region.py",
+        "refresh_login_material_from_credentials.py"
+      ]
+    },
+    "login_diagnostics.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "login_gateway.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "account_pool_lock.py",
+        "capture_mumu_login_material.py",
+        "channel_login.py",
+        "game_server_discovery.py",
+        "game_session.py",
+        "login_diagnostics.py",
+        "refresh_login_material_from_credentials.py",
+        "runtime_paths.py"
+      ]
+    },
+    "member_search.py": {
+      "role": "web-support",
+      "dependencies": [
+        "rating_merge_epochs.py"
+      ]
+    },
+    "network_profiles.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "network_transport.py": {
+      "role": "web-support",
+      "dependencies": [
+        "network_profiles.py"
+      ]
+    },
+    "private_accounts_workbook.py": {
+      "role": "web-entry",
+      "dependencies": []
+    },
+    "probe_union_list_target.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "direct_cross_top_unions_ws.py",
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "query_rating_management.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "rating_merge_epochs.py"
+      ]
+    },
+    "rating_merge_epochs.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "reconcile_jiuyou_settlements.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "collect_jiuyou_admin_groups.py"
+      ]
+    },
+    "recover_member_daily_gap.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
+    },
+    "refresh_login_material_from_credentials.py": {
+      "role": "web-support",
+      "dependencies": [
+        "channel_login.py",
+        "device_profiles.py",
+        "game_server_discovery.py",
+        "game_session.py",
+        "login_diagnostics.py",
+        "login_gateway.py",
+        "network_profiles.py",
+        "network_transport.py",
+        "private_accounts_workbook.py",
+        "runtime_paths.py"
+      ]
+    },
+    "render_index.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
+    },
+    "run_login_tests_offline.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
+    },
+    "runtime_paths.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "session_recovery_budget.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "slider_captcha_debug.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
+    "tencent_captcha.py": {
+      "role": "web-support",
+      "dependencies": [
+        "account_pool_lock.py",
+        "login_diagnostics.py",
+        "runtime_paths.py"
+      ]
+    }
+  }
+}

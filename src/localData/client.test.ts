@@ -5,6 +5,8 @@ import {
   captureMumuLoginMaterialCrossAccount,
   clearLocalDataRequestCache,
   fetchAdminDailyUpdateStatus,
+  fetchActiveFullPoolJobs,
+  stopFullPoolUpdate,
   fetchAdminRatingManagement,
   fetchAdminCrossRegionOptions,
   startRatingAccountCollection,
@@ -65,6 +67,23 @@ import {
 import type { ManualRatingBackfillJob, RatingUpdateJob } from './types'
 
 describe('local data client', () => {
+  it('restores owned jobs and sends a job-bound stop request without starting another collection', async () => {
+    const requests: Array<{ url: string; method: string }> = []
+    vi.stubGlobal('localStorage', { getItem: () => 'local-admin:fixture', setItem: () => undefined, removeItem: () => undefined })
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      requests.push({ url, method: init?.method || 'GET' })
+      return new Response(JSON.stringify(url.endsWith('/active') ? { jobs: [] } : { jobId: 'fixture', status: 'stopping' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    await fetchActiveFullPoolJobs()
+    await stopFullPoolUpdate('union', 'fixture')
+    await stopFullPoolUpdate('member', 'fixture')
+    expect(requests).toEqual([
+      { url: '/local-admin/full-pool/active', method: 'GET' },
+      { url: '/local-admin/full-union-pool/jobs/fixture/stop', method: 'POST' },
+      { url: '/local-admin/full-member-pool/jobs/fixture/stop', method: 'POST' },
+    ])
+  })
   it('requests a cancellable private progressive search instead of waiting for JSON', async () => {
     const controller = new AbortController()
     const chunks: string[] = []
@@ -769,6 +788,19 @@ describe('local data client', () => {
         method: 'POST',
       },
     ])
+  })
+  it('sends explicit server selection bound to the previous login job', async () => {
+    const requests: Array<{ url: string; body: unknown }> = []
+    vi.stubGlobal('localStorage', { getItem: () => 'local-admin:test', setItem: () => undefined, removeItem: () => undefined })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: input.toString(), body: init?.body ? JSON.parse(String(init.body)) : null })
+      return new Response(JSON.stringify({ jobId: 'selected', status: 'running' }), {
+        status: 202, headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+    await refreshLoginMaterialCrossAccount('cross-fixture', { serverId: 3105596, selectionJobId: 'previous' })
+    expect(requests).toEqual([{ url: '/local-admin/cross-accounts/cross-fixture/refresh-login-material',
+      body: { serverId: 3105596, selectionJobId: 'previous' } }])
   })
   it('saves an extra credential for one region without starting collection', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []

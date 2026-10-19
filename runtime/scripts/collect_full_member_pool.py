@@ -17,6 +17,7 @@ from contextlib import closing
 from typing import Any
 
 import collect_full_union_pool as pool
+import collection_control
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 RUNTIME_ROOT = pathlib.Path(os.environ.get("XDDQ_RUNTIME_ROOT") or ROOT)
 DEFAULT_OUTPUT_DIR = RUNTIME_ROOT / "outputs" / "full_member_pool"
 DEFAULT_DB_PATH = RUNTIME_ROOT / "data" / "xddq_history.sqlite3"
-JOBS_DIR = RUNTIME_ROOT / "outputs" / "collection_jobs"
+JOBS_DIR = pathlib.Path(os.environ.get("XDDQ_OUTPUTS_ROOT") or RUNTIME_ROOT / "outputs") / "collection_jobs"
 
 attrs = pool.load_module("full_member_pool_attrs", SCRIPT_DIR / "direct_member_attrs_ws.py")
 history_db = pool.load_module("full_member_pool_history", SCRIPT_DIR / "history_db.py")
@@ -143,7 +144,7 @@ def write_json(path: pathlib.Path, value: Any) -> None:
 
 def write_job(job_id: str, value: dict[str, Any]) -> None:
     if job_id:
-        write_json(JOBS_DIR / f"{job_id}.json", value)
+        collection_control.atomic_job_write(JOBS_DIR / f"{job_id}.json", value)
 
 
 def write_gzip_json(path: pathlib.Path, value: Any) -> None:
@@ -1362,7 +1363,8 @@ async def run(args: argparse.Namespace) -> int:
         print("[done] nothing pending today", flush=True)
         return 0
     candidates, _ = pool.apply_pool_order(
-        pool.load_candidates(pathlib.Path(args.accounts_json)),
+        pool.load_candidates(pathlib.Path(args.accounts_json), include_unready=args.auto_refresh,
+                             account_id=getattr(args, 'account_id', '')),
         pathlib.Path(args.pool_config),
     )
     if args.rating_probe:
@@ -1379,7 +1381,10 @@ async def run(args: argparse.Namespace) -> int:
         mode,
     )
     write_job(args.job_id, progress.payload("sessions", "正在验证成员采集账号池"))
+    validation_progress: dict[str, Any] = {}
     def on_validation_progress(snapshot: dict[str, Any]) -> None:
+        validation_progress.clear()
+        validation_progress.update(snapshot)
         write_job(
             args.job_id,
             {
@@ -1417,7 +1422,7 @@ async def run(args: argparse.Namespace) -> int:
         ) from exc
     assert_collection_day(started_at[:10])
     if not sessions:
-        raise RuntimeError("no account session passed WebSocket login")
+        raise pool.NoUsableSessionError(validation_progress)
     print(f"[pool] sessions={len(sessions)} rejected={len(rejected)}", flush=True)
 
     # Daily full-member collection is a separate production path from the old
@@ -1639,6 +1644,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--index-json", default=str(pool.DEFAULT_INDEX))
     parser.add_argument("--accounts-json", default=str(pool.DEFAULT_ACCOUNTS))
+    parser.add_argument("--account-id", default="", help="只使用指定账号；不切换账号，用于受控验收")
     parser.add_argument("--pool-config", default=str(pool.DEFAULT_POOL_CONFIG))
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
@@ -1663,6 +1669,7 @@ def parse_args() -> argparse.Namespace:
         help="仅验证 1-3 个妖盟的成员评级响应；不查询六维、不写入数据库",
     )
     parser.add_argument("--job-id", default="")
+    parser.add_argument("--stop-file", default="", help="由任务管理器创建的本任务停止标记")
     mode_group.add_argument(
         "--only-pending-today",
         action="store_true",
@@ -1681,7 +1688,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
-        return asyncio.run(run(args))
+        return asyncio.run(collection_control.run_stoppable(lambda: run(args), args.stop_file))
+    except collection_control.CollectionStopped:
+        print('[stopped] 已停止；已入库数据保留', flush=True)
+        return 130
     except CollectionDayExpired as exc:
         message = str(exc)
         print(f"[stopped] {message}", flush=True)
@@ -1732,6 +1742,7 @@ def main() -> int:
             "memberCompleted": 0,
             "attributeSuccess": 0,
             "attributeFailed": 0,
+            **({'validation': exc.validation} if isinstance(exc, pool.NoUsableSessionError) else {}),
         })
         return 1
 

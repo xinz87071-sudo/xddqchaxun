@@ -26,6 +26,7 @@ import {
 } from '../localData/client'
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
 import { loginDiagnosticLines, wssVerificationText } from '../localData/loginDiagnostics'
+import { loginServerCandidates } from '../localData/loginGateway'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
 import { createJiuyouGroupAccountJobPoller, projectJiuyouGroupAccountData, requestCurrentJsonJiuyouGroupCapture, type JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
@@ -165,6 +166,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [startingJiuyouGroupAccountId, setStartingJiuyouGroupAccountId] = useState<string | null>(null)
   const [jiuyouGroupResults, setJiuyouGroupResults] = useState<Record<string, JiuyouGroupAccountResult>>({})
   const [activeAccountJobPhase, setActiveAccountJobPhase] = useState('')
+  const [serverSelection, setServerSelection] = useState<{
+    accountId: string; jobId: string; candidates: number[]; chosen: string
+  } | null>(null)
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -282,6 +286,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               : '账号数据采集已完成'
           setMessage(label)
         } else {
+          if (action === 'refresh-login' && job.errorCode === 'server_selection_required') {
+            const candidates = loginServerCandidates(job.serverCandidates)
+            if (candidates.length) setServerSelection({ accountId: activeAccountJob.accountId, jobId, candidates, chosen: '' })
+          }
           setError(job.message || '账号采集失败，请查看失败原因后重试')
         }
       } catch (reason) {
@@ -503,7 +511,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
-  async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction) {
+  async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction,
+    selection?: { serverId: number; selectionJobId: string }) {
+    if (selection && !window.confirm(`选择区服 ${selection.serverId} 将发起一次新的登录尝试，不会自动重试。是否继续？`)) return
     setBusyKey(`collect:${account.id}`)
     setError(null)
     setMessage(null)
@@ -511,13 +521,14 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       const result = action === 'mumu-login'
         ? await captureMumuLoginMaterialCrossAccount(account.id)
         : action === 'refresh-login'
-          ? await refreshLoginMaterialCrossAccount(account.id)
+          ? await refreshLoginMaterialCrossAccount(account.id, selection)
           : action === 'manual-rating'
             ? await startCrossAccountManualRatingCollection(account.id)
           : account.ratingAccount
             ? await startRatingAccountCollection(account.id)
             : await collectExistingLoginCrossAccount(account.id)
       setActiveAccountJob({ accountId: account.id, jobId: result.jobId, action })
+      setServerSelection(current => current?.accountId === account.id ? null : current)
       setActiveAccountJobPhase(action === 'manual-rating' ? 'refresh-login' : '')
       setMessage(action === 'mumu-login'
         ? '正在从当前 MuMu 获取登录 JSON…'
@@ -843,6 +854,22 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                           </small>
                         ))}
                       </details>
+                    ) : null}
+                    {serverSelection?.accountId === account.id ? (
+                      <div className="admin-account-server-selection">
+                        <label>
+                          <span>选择角色区服（不会自动遍历）</span>
+                          <select value={serverSelection.chosen} disabled={accountJobBusy}
+                            onChange={event => setServerSelection(current => current ? { ...current, chosen: event.target.value } : null)}>
+                            <option value="">请明确选择区服</option>
+                            {serverSelection.candidates.map(sid => <option key={sid} value={sid}>{sid}</option>)}
+                          </select>
+                        </label>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || !serverSelection.chosen}
+                          onClick={() => void startAccountJob(account, 'refresh-login', {
+                            serverId: Number(serverSelection.chosen), selectionJobId: serverSelection.jobId,
+                          })}>用所选区服登录一次</button>
+                      </div>
                     ) : null}
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
                     {account.lastError ? <small className="admin-account-error">最近任务失败原因：{account.lastError}</small> : null}

@@ -22,6 +22,92 @@ from refresh_login_material_from_credentials import (
 
 
 class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
+    def _discovery_fixture(self, root, *, known=False):
+        return self._write_strict_batch_fixture(root, accounts=[{
+            'id': 'cross-408-a', 'regionId': 408, 'serverId': 311185 if known else None,
+            'serverStart': 311180, 'serverEnd': 311189, 'loginMaterialPath': 'old.json',
+        }], credentials=[{
+            'account_id': 'cross-408-a', 'region_id': '408', 'server_range': '311180-311189',
+            'account': 'fixture-login', 'password': 'fixture-password',
+        }])
+
+    @staticmethod
+    def _discovery_refresh(paths, **kwargs):
+        return refresh_account_login_material(
+            'cross-408-a', accounts_file=paths['accounts_file'], private_csv=paths['private_csv'],
+            context_path=paths['context_file'], device_profiles_path=paths['device_profiles_path'],
+            network_profiles_path=paths['network_profiles_file'], output_dir=paths['output_dir'],
+            jobs_dir=paths['jobs_dir'], allow_mumu_context=False, job_id='discovery-fixture', **kwargs)
+
+    def test_unknown_server_discovers_once_on_same_channel_transport_and_selects_unique(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._discovery_fixture(pathlib.Path(tmp))
+            with patch('refresh_login_material_from_credentials.channel_login.channel_login', side_effect=self._fake_sdk_login) as channel, \
+                 patch('refresh_login_material_from_credentials.game_server_discovery.fetch_role_servers', return_value=[311186]) as discover, \
+                 patch('refresh_login_material_from_credentials.game_session.post_player_login', return_value={
+                     'ret': 0, 'playerId': 31118612345, 'token': 'fixture-game-material',
+                     'wsAddress': 'wss://example.invalid/ws', 'createPlayer': False,
+                 }) as game:
+                result = self._discovery_refresh(paths)
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['serverId'], 311186)
+            channel.assert_called_once()
+            discover.assert_called_once()
+            game.assert_called_once()
+            self.assertEqual(discover.call_args.args[0], 'fixture-uid')
+            self.assertIs(discover.call_args.kwargs['opener'], channel.call_args.kwargs['opener'])
+            self.assertIs(game.call_args.kwargs['opener'], channel.call_args.kwargs['opener'])
+            self.assertEqual(result['loginDiagnostics']['stages']['server_list']['status'], 'passed')
+            self.assertNotIn('wss_login', result['loginDiagnostics']['stages'])
+            self.assertNotIn('fixture-uid', json.dumps(result))
+
+    def test_empty_multiple_and_out_of_scope_candidates_never_attempt_player_login(self):
+        for servers, code, expected in (
+            ([], 'server_no_roles', []),
+            ([311186, 311187], 'server_selection_required', [311186, 311187]),
+            ([3105596], 'server_scope_mismatch', []),
+        ):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                paths = self._discovery_fixture(pathlib.Path(tmp))
+                with patch('refresh_login_material_from_credentials.channel_login.channel_login', side_effect=self._fake_sdk_login) as channel, \
+                     patch('refresh_login_material_from_credentials.game_server_discovery.fetch_role_servers', return_value=servers) as discover, \
+                     patch('refresh_login_material_from_credentials.game_session.post_player_login') as game:
+                    result = self._discovery_refresh(paths)
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['errorCode'], code)
+                self.assertEqual(result['serverCandidates'], expected)
+                self.assertEqual(result['loginDiagnostics']['lastFailure']['phase'], 'server_list')
+                channel.assert_called_once(); discover.assert_called_once(); game.assert_not_called()
+                saved = json.loads(paths['accounts_file'].read_text(encoding='utf-8'))[0]
+                self.assertEqual(saved['loginMaterialPath'], 'old.json')
+
+    def test_known_server_rejection_does_not_try_list_or_next_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._discovery_fixture(pathlib.Path(tmp), known=True)
+            with patch('refresh_login_material_from_credentials.channel_login.channel_login', side_effect=self._fake_sdk_login) as channel, \
+                 patch('refresh_login_material_from_credentials.game_server_discovery.fetch_role_servers') as discover, \
+                 patch('refresh_login_material_from_credentials.game_session.post_player_login', return_value={'ret': 1001}) as game:
+                result = self._discovery_refresh(paths)
+            self.assertFalse(result['ok'])
+            channel.assert_called_once(); discover.assert_not_called(); game.assert_called_once()
+            self.assertEqual(game.call_args.args[0], 311185)
+
+    def test_disabled_discovery_and_invalid_explicit_server_stop_before_channel_login(self):
+        for options in ({'auto_discover_server': False}, {'explicit_server_id': 3105596}):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                paths = self._discovery_fixture(pathlib.Path(tmp))
+                with patch('refresh_login_material_from_credentials.channel_login.channel_login') as channel, \
+                     patch('refresh_login_material_from_credentials.game_server_discovery.fetch_role_servers') as discover:
+                    result = self._discovery_refresh(paths, **options)
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['phase'], 'server_list')
+                channel.assert_not_called(); discover.assert_not_called()
+
+    def test_local_target_resolution_never_expands_range_or_guesses_prefix_width(self):
+        self.assertEqual(candidate_server_ids({'serverRange': '3100000-3199999'}, {}, max_probe=1), [])
+        self.assertEqual(candidate_server_ids({'playerId': 3105596033319}, {}), [])
+        self.assertEqual(candidate_server_ids({'serverId': 311185}, {}, explicit_server_id=311186), [311186])
+
     def test_csv_authoritative_mode_never_imports_workbook(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'pool.csv'
@@ -275,15 +361,9 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(candidates, [3105596, 3105569, 3105570, 3105571, 3105572,
-                                      3105573, 3105574, 3105575, 3105576, 3105577,
-                                      3105578, 3105579, 3105580, 3105581, 3105582,
-                                      3105583, 3105584, 3105585, 3105586, 3105587,
-                                      3105588, 3105589, 3105590, 3105591, 3105592,
-                                      3105593, 3105594, 3105595, 3105597, 3105598,
-                                      3105599, 3105600])
+        self.assertEqual(candidates, [3105596])
 
-    def test_refresh_account_login_material_uses_credentials_and_probes_server_range(self):
+    def test_refresh_uses_explicit_server_without_probing_range_or_stale_player(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             accounts_file = root / 'cross_accounts.local.json'
@@ -326,9 +406,11 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             ])
             context_file.write_text(json.dumps({'client_id': 'client-1', 'android_id': 'android-1'}), encoding='utf-8')
 
+            shared_openers = []
             def fake_channel_login(**kwargs):
                 self.assertEqual(kwargs['account'], 'acct')
                 self.assertEqual(kwargs['password'], 'pwd')
+                shared_openers.append(kwargs['opener'])
                 return {
                     'ok': True,
                     'app_pst': 'sdk-token',
@@ -338,7 +420,8 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                 }
 
             calls = []
-            def fake_post_player_login(server_id, payload, timeout=15):
+            def fake_post_player_login(server_id, payload, timeout=15, opener=None):
+                self.assertIs(opener, shared_openers[0])
                 calls.append(server_id)
                 if server_id == 311185:
                     return {'ret': 1001, 'msg': 'no role'}
@@ -362,10 +445,11 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     allow_mumu_context=False,
                     job_id='job-1',
                     timeout=1,
+                    explicit_server_id=311186,
                 )
 
             self.assertTrue(result['ok'])
-            self.assertEqual(calls, [311185, 311186])
+            self.assertEqual(calls, [311186])
             self.assertEqual(result['serverId'], 311186)
             self.assertTrue(pathlib.Path(result['loginMaterialPath']).exists())
             saved_account = json.loads(accounts_file.read_text(encoding='utf-8'))[0]

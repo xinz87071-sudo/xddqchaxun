@@ -129,32 +129,17 @@ def resolve_login_material(source: str, account_id: str = "") -> LoginMaterial:
                 existing_server_id = int(existing_account.get("serverId") or 0)
             except (TypeError, ValueError):
                 existing_server_id = 0
-            if existing_server_id <= 0:
-                raise LoginMaterialError("账号池账号缺少已知 serverId，拒绝服段探测")
-
-            # The existing refresh helper can optionally infer candidate
-            # servers from a playerId. For this one-group collector, constrain
-            # it to the account's maintained serverId and disable range probes.
-            old_candidates = refresh_module.candidate_server_ids
-            refresh_module.candidate_server_ids = lambda *_a, **_kw: [existing_server_id]
-            try:
-                result = refresh_module.refresh_account_login_material(
-                    account,
-                    accounts_file=accounts_file,
-                    private_csv=rt / "secrets" / "cross_accounts.private.csv",
-                    context_path=rt / "secrets" / "channel_sdk_context.local.json",
-                    device_profiles_path=rt / "secrets" / "device_profiles.private.json",
-                    network_profiles_path=rt / "secrets" / "network_profiles.private.json",
-                    output_dir=login_dir,
-                    jobs_dir=out / "collection_jobs",
-                    allow_mumu_context=False,
-                    explicit_server_id=existing_server_id,
-                    probe_range=False,
-                    max_probe=1,
-                    job_id="",
-                )
-            finally:
-                refresh_module.candidate_server_ids = old_candidates
+            # The shared refresh facade now enters login_gateway. Unknown
+            # servers use its one-shot discovery/selection policy, no monkeypatch.
+            result = refresh_module.refresh_account_login_material(
+                account, accounts_file=accounts_file,
+                private_csv=rt / "secrets" / "cross_accounts.private.csv",
+                context_path=rt / "secrets" / "channel_sdk_context.local.json",
+                device_profiles_path=rt / "secrets" / "device_profiles.private.json",
+                network_profiles_path=rt / "secrets" / "network_profiles.private.json",
+                output_dir=login_dir, jobs_dir=out / "collection_jobs",
+                allow_mumu_context=False, explicit_server_id=existing_server_id or None,
+                probe_range=False, max_probe=1, job_id="")
             if isinstance(result, dict):
                 material_diagnostics = diagnostics.sanitize_diagnostics(result.get("loginDiagnostics"))
             if not isinstance(result, dict) or not result.get("ok") or not result.get("loginMaterialPath"):
@@ -162,7 +147,7 @@ def resolve_login_material(source: str, account_id: str = "") -> LoginMaterial:
                 if failure and failure.get("phase") in diagnostics.PHASES and failure.get("status") in diagnostics.FAILURES:
                     raise diagnostics.LoginStageError(
                         failure["phase"], failure["status"], failure.get("code"),
-                        "账号池登录材料刷新失败", http_status=failure.get("httpStatus"),
+                        "账号池登录材料刷新失败", http_status=failure.get("httpStatus"), substage=failure.get("substage"),
                     )
                 raise LoginMaterialError("账号池登录材料刷新失败")
             material_path = pathlib.Path(str(result["loginMaterialPath"]))

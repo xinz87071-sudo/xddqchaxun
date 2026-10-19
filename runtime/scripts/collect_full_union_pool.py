@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 import game_ws_session
 import login_diagnostics
+import collection_control
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -36,7 +37,7 @@ DEFAULT_OUTPUT_DIR = RUNTIME_ROOT / "outputs" / "full_union_pool"
 DEFAULT_POOL_CONFIG = RUNTIME_ROOT / "config" / "full_union_account_pool.json"
 DEFAULT_HISTORY_DB = RUNTIME_ROOT / "data" / "xddq_history.sqlite3"
 DEFAULT_MANAGEMENT_DB = RUNTIME_ROOT / "data" / "site_auth.sqlite3"
-COLLECTION_JOBS_DIR = RUNTIME_ROOT / "outputs" / "collection_jobs"
+COLLECTION_JOBS_DIR = pathlib.Path(os.environ.get("XDDQ_OUTPUTS_ROOT") or RUNTIME_ROOT / "outputs") / "collection_jobs"
 
 
 def load_module(name: str, path: pathlib.Path) -> Any:
@@ -79,6 +80,22 @@ class RepeatedWssNoResponse(login_diagnostics.LoginStageError):
             None,
             "WSS login returned no_response twice with the same login material",
         )
+
+
+class LoginMaterialUnavailable(login_diagnostics.LoginStageError):
+    """Local missing/invalid material, not a claim of remote WSS expiry."""
+    def __init__(self):
+        super().__init__('material', 'invalid_response', message='账号尚无可用登录材料，需要受限获取')
+
+
+class NoUsableSessionError(RuntimeError):
+    def __init__(self, validation):
+        self.validation = dict(validation)
+        reason = self.validation.get('automaticRefreshPause')
+        message = 'no account session passed WebSocket login'
+        if reason:
+            message += f'; 自动刷新已暂停：{reason}；不会通过手动重试自动清空保护'
+        super().__init__(message)
 
 
 def is_recoverable_wss_login(error: Any) -> bool:
@@ -173,7 +190,7 @@ def write_json(path: pathlib.Path, value: Any) -> None:
 
 def write_job(job_id: str, value: dict[str, Any]) -> None:
     if job_id:
-        write_json(COLLECTION_JOBS_DIR / f"{job_id}.json", value)
+        collection_control.atomic_job_write(COLLECTION_JOBS_DIR / f"{job_id}.json", value)
 
 
 def to_int(value: Any, default: int = 0) -> int:
@@ -195,18 +212,27 @@ def resolve_login_path(account: dict[str, Any]) -> pathlib.Path | None:
     if raw:
         path = pathlib.Path(raw)
         if not path.is_absolute():
-            path = ROOT / path
+            path = RUNTIME_ROOT / path
         if path.is_file():
             return path
     region_id = to_int(account.get("regionId"))
-    if not region_id:
+    expected_player = to_int(account.get('playerId'))
+    if not region_id or not expected_player:
         return None
     candidates = sorted(
         (SECRETS_DIR / "login_materials").glob(f"{region_id}-*.secrets.json"),
         key=lambda item: item.stat().st_mtime,
         reverse=True,
     )
-    return candidates[0] if candidates else None
+    # A cross-region is not an account identity. Never borrow another account's
+    # newest JSON merely because it shares this region.
+    for path in candidates:
+        try:
+            if int(base.load_login_material(path).get('playerId') or 0) == expected_player:
+                return path
+        except Exception:
+            continue
+    return None
 
 
 @dataclass
@@ -219,6 +245,7 @@ class Candidate:
     token: str
     modified_at: float
     accounts_file: pathlib.Path | None = None
+    material_state: str = 'ready'
 
 
 @dataclass
@@ -262,25 +289,61 @@ def candidate_from_login_path(
     )
 
 
-def load_candidates(accounts_path: pathlib.Path) -> list[Candidate]:
+def _credential_account_ids(path: pathlib.Path) -> set[str]:
+    """Read IDs only into eligibility state; never persist or log credentials."""
+    try:
+        if path.stat().st_size > 10 * 1024 * 1024:
+            return set()
+        with path.open(encoding='utf-8-sig', newline='') as stream:
+            rows = list(csv.DictReader(stream))
+    except (OSError, UnicodeError, csv.Error):
+        return set()
+    counts: dict[str, int] = {}
+    valid: set[str] = set()
+    for row in rows:
+        account_id = str(row.get('account_id') or '').strip()
+        counts[account_id] = counts.get(account_id, 0) + 1
+        if account_id and row.get('account') and row.get('password') and not refresh_login._is_disabled_account_record(row):
+            valid.add(account_id)
+    return {value for value in valid if counts[value] == 1}
+
+
+def load_candidates(accounts_path: pathlib.Path, *, include_unready: bool = False,
+                    private_csv: pathlib.Path | None = None, account_id: str = '') -> list[Candidate]:
     accounts = read_json(accounts_path)
     if not isinstance(accounts, list):
         raise RuntimeError("cross_accounts.local.json must be an array")
     candidates: list[Candidate] = []
     seen_players: set[int] = set()
+    credential_ids = None
     for account in accounts:
         if not isinstance(account, dict):
             continue
-        account_id = str(account.get("id") or "").strip()
-        login_path = resolve_login_path(account)
-        if not account_id or login_path is None:
+        row_id = str(account.get("id") or "").strip()
+        if account_id and row_id != account_id:
             continue
+        if not row_id or refresh_login._is_disabled_account_record(account):
+            continue
+        login_path = resolve_login_path(account)
         try:
+            if login_path is None:
+                raise LoginMaterialUnavailable()
             candidate = candidate_from_login_path(
-                account_id, to_int(account.get("regionId")), login_path,
+                row_id, to_int(account.get("regionId")), login_path,
                 accounts_file=accounts_path,
             )
+            expected = to_int(account.get('playerId'))
+            if expected and candidate.player_id != expected:
+                raise LoginMaterialUnavailable()
         except Exception:
+            if not include_unready:
+                continue
+            if credential_ids is None:
+                credential_ids = _credential_account_ids(pathlib.Path(private_csv or refresh_login.PRIVATE_CSV))
+            if row_id in credential_ids:
+                candidates.append(Candidate(row_id, to_int(account.get('regionId')),
+                    login_path or accounts_path.parent/'login_materials'/'unavailable',
+                    to_int(account.get('playerId')), '', '', 0., accounts_path, 'unavailable'))
             continue
         if candidate.player_id in seen_players:
             continue
@@ -851,7 +914,7 @@ class RefreshCoordinator:
     async def refresh(
         self, candidate: Candidate, *, cause: BaseException | None = None
     ) -> tuple[Session | None, str]:
-        if not is_recoverable_wss_login(cause):
+        if not is_recoverable_wss_login(cause) and not isinstance(cause, LoginMaterialUnavailable):
             return None, "automatic login JSON refresh requires typed WSS expiry or repeated WSS no_response"
         if not self.enabled:
             return None, "automatic login JSON refresh is disabled"
@@ -871,7 +934,7 @@ class RefreshCoordinator:
             try:
                 with self.recovery_budget.attempt(
                     recovery_account_key(candidate),
-                    fallback=isinstance(cause, RepeatedWssNoResponse),
+                    fallback=isinstance(cause, (RepeatedWssNoResponse, LoginMaterialUnavailable)),
                 ) as lease:
                     if not lease.allowed:
                         return None, safe_recovery_message(
@@ -892,6 +955,9 @@ class RefreshCoordinator:
                             accounts_file=candidate.accounts_file or refresh_login.ACCOUNTS_FILE,
                             timeout=self.timeout,
                             job_id=f"full-union-refresh-{uuid.uuid4().hex[:10]}",
+                            **({'strict_batch_runtime': True} if isinstance(cause, LoginMaterialUnavailable) else {}),
+                            **({'cancel_event': collection_control.current_stop_event()}
+                               if collection_control.current_stop_event() is not None else {}),
                         )
                         if not isinstance(result, dict):
                             reason = "login JSON refresh returned an invalid result"
@@ -1019,6 +1085,8 @@ async def select_pool(
         "rejected": 0,
         "lastAccountId": "",
         "lastResult": "",
+        "bootstrapCandidates": sum(candidate.material_state != 'ready' for candidate in candidates),
+        "automaticRefreshPause": None,
     }
 
     def report(candidate: Candidate, result: str, *, count_checked: bool = True) -> None:
@@ -1034,6 +1102,8 @@ async def select_pool(
         candidate: Candidate,
     ) -> tuple[Candidate, Session | None, BaseException | None]:
         async with semaphore:
+            if candidate.material_state != 'ready':
+                return candidate, None, LoginMaterialUnavailable()
             try:
                 return candidate, await open_session_with_login_retry(candidate, timeout), None
             except Exception as exc:
@@ -1060,7 +1130,7 @@ async def select_pool(
                 report(candidate, "validation_failed")
                 error_text = safe_recovery_message(candidate, error)
                 print(f"[pool] rejected account={candidate.account_id}: {error_text}")
-                if is_recoverable_wss_login(error):
+                if is_recoverable_wss_login(error) or isinstance(error, LoginMaterialUnavailable):
                     refresh_queue.append((candidate, error))
                 else:
                     rejected.append({"account_id": candidate.account_id, "error": error_text})
@@ -1092,6 +1162,9 @@ async def select_pool(
                     f"region={candidate.region_id} ({len(selected)}/{pool_size})"
                 )
             else:
+                pause = re.search(r'\brecovery_budget_[a-z_]+\b', str(refresh_error))
+                if pause:
+                    progress['automaticRefreshPause'] = pause.group(0)
                 rejected.append(
                     {
                         "account_id": candidate.account_id,
@@ -1544,7 +1617,8 @@ async def run(args: argparse.Namespace) -> int:
         )
         return 0
 
-    candidates = load_candidates(pathlib.Path(args.accounts_json))
+    candidates = load_candidates(pathlib.Path(args.accounts_json), include_unready=args.auto_refresh,
+                                 account_id=getattr(args, 'account_id', ''))
     pool_config_path = pathlib.Path(args.pool_config)
     candidates, configured_pool_size = apply_pool_order(
         candidates,
@@ -1598,7 +1672,7 @@ async def run(args: argparse.Namespace) -> int:
         on_validation_progress,
     )
     if not sessions:
-        raise RuntimeError("no account session passed WebSocket login")
+        raise NoUsableSessionError(validation_progress)
 
     # Observe the actual cross-server set on each selected account's own live
     # session before union work starts. A failed observation is diagnostic only:
@@ -1822,6 +1896,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--index-json", default=str(DEFAULT_INDEX))
     parser.add_argument("--accounts-json", default=str(DEFAULT_ACCOUNTS))
+    parser.add_argument("--account-id", default="", help="只使用指定账号；不切换账号，用于受控验收")
     parser.add_argument("--pool-config", default=str(DEFAULT_POOL_CONFIG))
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--pool-size", type=int, default=12)
@@ -1838,6 +1913,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--auto-refresh", action="store_true", default=True)
     parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
     parser.add_argument("--job-id", default="")
+    parser.add_argument("--stop-file", default="", help="由任务管理器创建的本任务停止标记")
     parser.add_argument(
         "--only-pending-today",
         action="store_true",
@@ -1856,7 +1932,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
-        return asyncio.run(run(args))
+        return asyncio.run(collection_control.run_stoppable(lambda: run(args), args.stop_file))
+    except collection_control.CollectionStopped:
+        print('[stopped] 已停止；已入库数据保留', flush=True)
+        return 130
     except KeyboardInterrupt:
         print("[cancelled]")
         return 130
@@ -1878,6 +1957,7 @@ def main() -> int:
                 "unavailable": 0,
                 "failed": 1,
                 "stale": 0,
+                **({'validation': exc.validation} if isinstance(exc, NoUsableSessionError) else {}),
             },
         )
         return 1

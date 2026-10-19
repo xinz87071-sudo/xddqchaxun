@@ -482,10 +482,10 @@ export async function collectExistingLoginCrossAccount(id: string) {
   )
 }
 
-export async function refreshLoginMaterialCrossAccount(id: string) {
+export async function refreshLoginMaterialCrossAccount(id: string, selection?: { serverId: number; selectionJobId: string }) {
   return fetchJson<{ jobId: string; status: 'running' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(id)}/refresh-login-material`,
-    { method: 'POST' },
+    { method: 'POST', ...(selection ? { body: JSON.stringify(selection) } : {}) },
   )
 }
 
@@ -1078,6 +1078,17 @@ export async function startFullMemberUpdate(options: BulkUpdateStartOptions = {}
 export async function fetchFullMemberUpdateJob(jobId: string) {
   return fetchJson<FullMemberUpdateJob>(
     `/local-admin/full-member-pool/jobs/${encodeURIComponent(jobId)}`,
+  )
+}
+
+export async function fetchActiveFullPoolJobs() {
+  return fetchJson<{ jobs: Array<{ jobId: string; kind: 'union' | 'member';
+    mode?: 'all-existing' | 'only-pending-today'; status: 'running' | 'stopping' }> }>('/local-admin/full-pool/active')
+}
+
+export async function stopFullPoolUpdate(kind: 'union' | 'member', jobId: string) {
+  return fetchJson<{ jobId: string; status: 'stopping' | 'stopped' }>(
+    `/local-admin/full-${kind}-pool/jobs/${encodeURIComponent(jobId)}/stop`, { method: 'POST' },
   )
 }
 

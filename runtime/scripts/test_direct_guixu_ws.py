@@ -314,7 +314,7 @@ class DirectGuixuTests(unittest.TestCase):
                     self.assertFalse(kwargs["probe_range"])
                     self.assertEqual(kwargs["max_probe"], 1)
                     self.assertEqual(kwargs["explicit_server_id"], 311005)
-                    self.assertEqual(guixu.refresh_module.candidate_server_ids({}, {}), [311005])
+                    self.assertEqual(guixu.refresh_module.candidate_server_ids({}, {}), [])
                     return {"ok": True, "loginMaterialPath": str(pool_path)}
 
                 with patch.object(guixu.refresh_module, "find_account", return_value=({"serverId": 311005}, [])):
@@ -353,6 +353,17 @@ class DirectGuixuTests(unittest.TestCase):
                 self.assertEqual(guixu.mumu_module.SECRETS_DIR, runtime / "secrets" / "login_materials")
                 self.assertEqual(guixu.mumu_module.OUTPUT_DIR, output / "login_captures")
                 self.assertEqual(mumu.player_id, 9)
+
+    def test_unknown_pool_server_reaches_common_discovery_without_range_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDDQ_RUNTIME_ROOT": tmp}):
+            with patch.object(guixu.refresh_module, "find_account", return_value=({"serverId": None}, [])), \
+                 patch.object(guixu.refresh_module, "refresh_account_login_material", return_value={"ok": True, "loginMaterialPath": "fixture"}) as refresh, \
+                 patch.object(guixu.base, "load_login_material", return_value={"playerId": 8, "token": "hidden", "wsAddress": "wss://fixture.invalid"}):
+                self.assertEqual(guixu.resolve_login_material("pool", "fixture-account").player_id, 8)
+            refresh.assert_called_once()
+            self.assertIsNone(refresh.call_args.kwargs['explicit_server_id'])
+            self.assertFalse(refresh.call_args.kwargs['probe_range'])
+            self.assertEqual(refresh.call_args.kwargs['max_probe'], 1)
 
     def test_pool_refresh_returned_diagnostics_keep_channel_phase_and_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

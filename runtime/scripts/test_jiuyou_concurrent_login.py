@@ -428,20 +428,19 @@ class JiuyouConcurrentLoginTests(unittest.TestCase):
             self._write_private_csv(private_csv, private_rows)
             device_profiles_file.write_text(json.dumps(device_profiles), encoding='utf-8')
 
-            rendezvous = threading.Barrier(len(account_ids))
             active_lock = threading.Lock()
             sdk_active = 0
             peak_sdk_active = 0
             sdk_accounts: list[str] = []
 
-            def fake_channel_login(*, account, password, sdk_context, timeout, opener=None):
+            def fake_channel_login(*, account, password, sdk_context, timeout, opener=None, on_stage=None, cancelled=None):
                 nonlocal sdk_active, peak_sdk_active
                 with active_lock:
                     sdk_active += 1
                     peak_sdk_active = max(peak_sdk_active, sdk_active)
                     sdk_accounts.append(account)
                 try:
-                    rendezvous.wait(timeout=4)
+                    time.sleep(.01)  # concurrent callers now cross one serial login gateway
                     return {
                         'ok': True,
                         'app_pst': 'fixture-sdk-session',
@@ -498,7 +497,7 @@ class JiuyouConcurrentLoginTests(unittest.TestCase):
                     results = [future.result(timeout=10) for future in futures]
 
             self.assertTrue(all(result.get('ok') for result in results), results)
-            self.assertGreaterEqual(peak_sdk_active, 2)
+            self.assertEqual(peak_sdk_active, 1)
             self.assertCountEqual(sdk_accounts, [f'fixture-login-{index}' for index in range(3)])
 
             saved_accounts = json.loads(accounts_file.read_text(encoding='utf-8'))

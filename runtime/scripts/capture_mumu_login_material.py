@@ -335,6 +335,15 @@ def capture(
     return CaptureResult(secret_path, masked_path, player_id, server_id, str(parsed['wsAddress']))
 
 
+_capture_impl = capture
+
+
+def capture(*args, **kwargs):
+    """Legacy MuMu callers share the gateway lock without changing source."""
+    from login_gateway import capture_current
+    return capture_current(_capture_impl, *args, **kwargs)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Capture current MuMu XDDQ player/login material')
     parser.add_argument('--region-id', type=int, required=True)

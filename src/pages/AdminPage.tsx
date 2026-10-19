@@ -22,10 +22,12 @@ import {
   fetchRatingUpdateJob,
   fetchFullMemberUpdateJob,
   fetchFullUnionUpdateJob,
+  fetchActiveFullPoolJobs,
   fetchLocalCrossCoverage,
   startMonthlyRatingUpdate,
   startFullMemberUpdate,
   startFullUnionUpdate,
+  stopFullPoolUpdate,
 } from '../localData/client'
 import { sortByCrossRegionId } from '../localData/sort'
 import {
@@ -75,11 +77,47 @@ export function AdminPage() {
   const [activeFullMemberJobId, setActiveFullMemberJobId] = useState<string | null>(null)
   const [activeFullMemberMode, setActiveFullMemberMode] = useState<BulkUpdateMode | null>(null)
   const [fullMemberJob, setFullMemberJob] = useState<FullMemberUpdateJob | null>(null)
+  const [collectionControlReady, setCollectionControlReady] = useState(false)
+  const [collectionControlError, setCollectionControlError] = useState<string | null>(null)
+  const [stopPending, setStopPending] = useState<'union' | 'member' | null>(null)
   const [loadError, setLoadError] = useState<{ section: string; generation: number; message: string } | null>(null)
   const [jobError, setJobError] = useState<string | null>(null)
   const [ok, setOk] = useState<string | null>(null)
 
   const isAdmin = user?.role === 'admin'
+
+  useEffect(() => {
+    if (!isAdmin || activeSection !== 'admin-collection') return
+    let cancelled = false
+    let pending = false
+    const restore = async () => {
+      if (pending) return
+      pending = true
+      try {
+        const { jobs } = await fetchActiveFullPoolJobs()
+        if (cancelled) return
+        for (const job of jobs) {
+          if (job.kind === 'union') {
+            setActiveFullUnionJobId(job.jobId)
+            setActiveFullUnionMode(job.mode ?? 'all-existing')
+          } else {
+            setActiveFullMemberJobId(job.jobId)
+            setActiveFullMemberMode(job.mode ?? 'all-existing')
+          }
+        }
+        setCollectionControlReady(true)
+        setCollectionControlError(null)
+      } catch {
+        if (!cancelled) {
+          setCollectionControlReady(false)
+          setCollectionControlError('无法确认后台任务状态，已暂禁新建批量任务；现有任务未视为结束，停止按钮仍可使用。正在重试读取。')
+        }
+      } finally { pending = false }
+    }
+    void restore()
+    const timer = window.setInterval(() => void restore(), 5000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [isAdmin, activeSection])
 
   useEffect(() => {
     if (activeSection !== 'admin-collection' || !focusRatingCollection.current) return
@@ -206,10 +244,10 @@ export function AdminPage() {
         const job = await fetchFullUnionUpdateJob(jobId)
         if (cancelled) return
         setFullUnionJob(job)
-        if (job.status === 'running') return
+        if (job.status === 'running' || job.status === 'stopping') return
         setActiveFullUnionJobId(null)
         setActiveFullUnionMode(null)
-        if (job.status === 'success') {
+        if (job.status === 'success' || job.status === 'stopped') {
           setOk(job.message)
         } else {
           setJobError(job.message)
@@ -217,8 +255,6 @@ export function AdminPage() {
         await refreshCollectionData().catch(() => undefined)
       } catch (e) {
         if (!cancelled) {
-          setActiveFullUnionJobId(null)
-          setActiveFullUnionMode(null)
           setJobError(e instanceof Error ? e.message : '读取全妖盟更新状态失败')
         }
       }
@@ -240,10 +276,10 @@ export function AdminPage() {
         const job = await fetchFullMemberUpdateJob(jobId)
         if (cancelled) return
         setFullMemberJob(job)
-        if (job.status === 'running') return
+        if (job.status === 'running' || job.status === 'stopping') return
         setActiveFullMemberJobId(null)
         setActiveFullMemberMode(null)
-        if (job.status === 'success') {
+        if (job.status === 'success' || job.status === 'stopped') {
           setOk(job.message)
         } else {
           setJobError(job.message)
@@ -251,8 +287,6 @@ export function AdminPage() {
         await refreshCollectionData().catch(() => undefined)
       } catch (e) {
         if (!cancelled) {
-          setActiveFullMemberJobId(null)
-          setActiveFullMemberMode(null)
           setJobError(e instanceof Error ? e.message : '读取全成员更新状态失败')
         }
       }
@@ -306,6 +340,22 @@ export function AdminPage() {
       setActiveRatingMode(null)
       setJobError(e instanceof Error ? e.message : '启动成员评级更新失败')
     }
+  }
+
+  async function onStopFullPool(kind: 'union' | 'member') {
+    const id = kind === 'union' ? activeFullUnionJobId : activeFullMemberJobId
+    if (!id || stopPending) return
+    setStopPending(kind)
+    setJobError(null)
+    try {
+      const result = await stopFullPoolUpdate(kind, id)
+      if (kind === 'union') setFullUnionJob(current => current?.id === id ? { ...current, status: result.status, message: '停止请求已接收，正在确认采集进程退出；已入库数据保留' } : current)
+      else setFullMemberJob(current => current?.id === id ? { ...current, status: result.status, message: '停止请求已接收，正在确认采集进程退出；已入库数据保留' } : current)
+      // Keep polling and keep the active ID until the authoritative job says
+      // stopped. A successful POST alone is not proof that the child is gone.
+    } catch (e) {
+      setJobError(e instanceof Error ? e.message : '停止尚未确认，请重试；任务没有被标记为已停止')
+    } finally { setStopPending(null) }
   }
 
   async function onFullUnionUpdate(mode: BulkUpdateMode) {
@@ -388,6 +438,7 @@ export function AdminPage() {
       <div className="admin-workspace-main">
       {loadError?.section === activeSection && <p className="error">{loadError.message}</p>}
       {jobError && <p className="error">{jobError}</p>}
+      {activeSection === 'admin-collection' && collectionControlError && <p className="error" role="alert">{collectionControlError}</p>}
       {ok && <p className="hint">{ok}</p>}
 
       {activeSection === 'admin-overview' && <section className="section admin-site-overview">
@@ -485,7 +536,7 @@ export function AdminPage() {
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(activeFullUnionJobId || activeRatingJobId || activeFullMemberJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullUnionJobId || activeRatingJobId || activeFullMemberJobId)}
               onClick={() => void onFullUnionUpdate('only-pending-today')}
             >
               {activeFullUnionJobId && activeFullUnionMode === 'only-pending-today' ? '更新中…' : '更新今日未成功'}
@@ -493,11 +544,17 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(activeFullUnionJobId || activeRatingJobId || activeFullMemberJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullUnionJobId || activeRatingJobId || activeFullMemberJobId)}
               onClick={() => void onFullUnionUpdate('all-existing')}
             >
               {activeFullUnionJobId && activeFullUnionMode === 'all-existing' ? '更新中…' : '更新全部妖盟'}
             </button>
+            {activeFullUnionJobId ? (
+              <button className="btn btn-ghost" type="button" disabled={stopPending !== null}
+                onClick={() => void onStopFullPool('union')}>
+                {stopPending === 'union' ? '正在请求停止…' : fullUnionJob?.status === 'stopping' ? '停止中（可重试）' : '停止战力更新'}
+              </button>
+            ) : null}
           </div>
         </div>
         {fullUnionJob && (
@@ -525,7 +582,7 @@ export function AdminPage() {
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(activeFullMemberJobId || activeFullUnionJobId || activeRatingJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullMemberJobId || activeFullUnionJobId || activeRatingJobId)}
               onClick={() => void onFullMemberUpdate('only-pending-today')}
             >
               {activeFullMemberJobId && activeFullMemberMode === 'only-pending-today' ? '更新中…' : '更新今日未成功'}
@@ -533,11 +590,17 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(activeFullMemberJobId || activeFullUnionJobId || activeRatingJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullMemberJobId || activeFullUnionJobId || activeRatingJobId)}
               onClick={() => void onFullMemberUpdate('all-existing')}
             >
               {activeFullMemberJobId && activeFullMemberMode === 'all-existing' ? '更新中…' : '更新全部成员'}
             </button>
+            {activeFullMemberJobId ? (
+              <button className="btn btn-ghost" type="button" disabled={stopPending !== null}
+                onClick={() => void onStopFullPool('member')}>
+                {stopPending === 'member' ? '正在请求停止…' : fullMemberJob?.status === 'stopping' ? '停止中（可重试）' : '停止成员更新'}
+              </button>
+            ) : null}
           </div>
         </div>
         {fullMemberJob && (

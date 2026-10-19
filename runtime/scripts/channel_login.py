@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.cookiejar
 import json
 import os
 import pathlib
 import random
+import secrets
 import re
 import subprocess
 import sys
@@ -34,7 +36,8 @@ DEFAULT_CONTEXT_PATH = SECRETS_DIR / 'channel_sdk_context.local.json'
 PACKAGE_NAME = 'com.global.xddq.t3p'
 SDK_DATA_PREF = f'/data/data/{PACKAGE_NAME}/shared_prefs/SQH5SDK.DATA.xml'
 LOGIN_URL = 'https://mysdk.37.com/index.php?c=api-login&a=act_login'
-SENSITIVE_KEYS = {'password', 'pwd', 'app_pst', 'token', 'openid', 'authorization', 'data'}
+SENSITIVE_KEYS = {'password', 'pwd', 'app_pst', 'token', 'openid', 'authorization', 'data',
+                  'ticket', 'randstr', 'img_ticket', 'img_randstr', 'sess', 'collect', 'eks', 'cookie'}
 ADB_CANDIDATES = (
     pathlib.Path(r'C:\Program Files\Netease\MuMuPlayer\nx_device\15.0\shell\adb.exe'),
     pathlib.Path(r'C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe'),
@@ -303,23 +306,28 @@ def post_channel_login(
     timeout: float = 20,
     url: str = LOGIN_URL,
     opener: urllib.request.OpenerDirector | None = None,
+    user_agent: str = 'Mozilla/5.0 (Linux; Android 15; SM-A156E)',
 ) -> dict[str, Any]:
     body = urllib.parse.urlencode(dict(form)).encode('utf-8')
     request = urllib.request.Request(url, data=body, method='POST')
     request.add_header('Content-Type', 'application/x-www-form-urlencoded')
     request.add_header('Accept', 'application/json, text/plain, */*')
-    request.add_header('User-Agent', 'Mozilla/5.0 (Linux; Android 15; SM-A156E)')
+    request.add_header('User-Agent', user_agent)
     active_opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with active_opener.open(request, timeout=timeout) as response:
             text = response.read().decode('utf-8', 'ignore')
     except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            raise LoginStageError('channel', 'risk_control', message='渠道登录被限流，未请求验证码', http_status=429) from None
         text = exc.read().decode('utf-8', 'ignore')
         parsed_error = parse_jsonish(text)
         code = None
         if isinstance(parsed_error, Mapping):
             code = parsed_error.get('code', parsed_error.get('ret', parsed_error.get('status')))
             msg = response_message(parsed_error)
+            if is_channel_challenge(code, msg):
+                raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码', http_status=exc.code) from exc
             if is_anti_abuse_response(code, msg):
                 raise LoginStageError('channel', 'risk_control', code, '渠道登录触发防刷封禁', http_status=exc.code) from exc
             if is_captcha_response(code, msg):
@@ -365,6 +373,14 @@ def is_captcha_response(code: Any, msg: str) -> bool:
     return '验证码' in msg or 'captcha' in text or clean_text(code) == '110403'
 
 
+def is_channel_challenge(code: Any, msg: str) -> bool:
+    # APK normalLoginCallbackSuccess explicitly routes 110403 to Tencent.
+    # Explicit frequency text is still a stop, never an excuse to request more challenges.
+    lower = msg.lower()
+    return (safe_code(code) == 110403 and not any(
+        marker in lower for marker in ('频繁', 'too many', 'rate limit')))
+
+
 def normalize_channel_login_response(
     response: Mapping[str, Any],
     *,
@@ -373,6 +389,8 @@ def normalize_channel_login_response(
 ) -> dict[str, Any]:
     code = response.get('code', response.get('ret', response.get('status')))
     msg = response_message(response)
+    if is_channel_challenge(code, msg):
+        raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码')
     if is_anti_abuse_response(code, msg):
         raise LoginStageError('channel', 'risk_control', code, '渠道登录触发防刷封禁')
     if is_captcha_response(code, msg):
@@ -423,16 +441,59 @@ def channel_login(
     timeout: float = 20,
     post: Callable[[Mapping[str, str], float], Mapping[str, Any]] | None = None,
     opener: urllib.request.OpenerDirector | None = None,
+    captcha_solver: Any = None,
+    on_stage: Callable[[str, str, Any], None] | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
+    from tencent_captcha import ProtocolSolver, CaptchaProof, settings_from_env
+
     ctx = normalize_sdk_context(sdk_context)
     form = build_channel_login_form(account=account, password=password, sdk_context=ctx, img_code=img_code)
-    if post:
-        response = post(form, timeout)
-    elif opener is None:
-        response = post_channel_login(form, timeout=timeout)
-    else:
-        response = post_channel_login(form, timeout=timeout, opener=opener)
-    return normalize_channel_login_response(response, client_id=context_value(ctx, 'client_id'), account=account)
+    settings = settings_from_env() if captcha_solver is None else None
+    active_opener = opener or urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    user_agent = context_value(ctx, 'captcha_user_agent', default='Mozilla/5.0 (Linux; Android 15; SM-A156E)')
+
+    def send(current_form):
+        if cancelled():
+            raise LoginStageError('channel', 'failed', message='渠道登录已取消')
+        if post:
+            return post(current_form, timeout)
+        return post_channel_login(current_form, timeout=timeout, opener=active_opener, user_agent=user_agent)
+
+    def normalize(response):
+        return normalize_channel_login_response(response, client_id=context_value(ctx, 'client_id'), account=account)
+
+    try:
+        return normalize(send(form))
+    except LoginStageError as exc:
+        if (exc.phase != 'channel' or exc.status != 'captcha_required' or exc.numeric_code != 110403
+                or (captcha_solver is None and settings is None)):
+            raise
+    # Exactly one newly acquired proof and one channel resubmission. Preserve the
+    # encrypted password, LAUNCH_TIME, CookieJar, SDK context and network profile.
+    solver = captcha_solver or ProtocolSolver(settings, opener=active_opener)
+    attempt_id = secrets.token_urlsafe(24)
+    if on_stage:
+        on_stage('channel', 'captcha_required', 110403)
+        on_stage('captcha', 'checking', None)
+    try:
+        proof = solver.solve(attempt_id, ctx, cancelled=cancelled)
+        if not isinstance(proof, CaptchaProof):
+            raise LoginStageError('captcha', 'invalid_response', message='验证码解算器未返回正常验证证明')
+        resumed = dict(form)
+        resumed.update(proof.consume(attempt_id, solver.settings.appid))
+        if on_stage:
+            on_stage('captcha', 'passed', 0)
+        return normalize(send(resumed))
+    except LoginStageError as exc:
+        if on_stage:
+            on_stage(exc.phase, exc.status, exc.numeric_code)
+        raise
+    except Exception:
+        # Preserve a fixed sub-stage label; the exception text/type is not exposed.
+        raise LoginStageError('captcha', 'failed', substage='unexpected_exception',
+                              message='纯协议验证码处理未完成，已停止且未重试') from None
 
 
 def redact_value(value: Any) -> Any:
@@ -453,8 +514,9 @@ def redact(value: Any) -> Any:
 
 
 def redact_text(text: str) -> str:
-    text = re.sub(r'(?i)(password|pwd|app_pst|token|openid|authorization)=([^&\s]+)', r'\1=***', text)
-    text = re.sub(r'(?i)"(password|pwd|app_pst|token|openid|authorization)"\s*:\s*"[^"]*"', r'"\1":"***"', text)
+    names = r'password|pwd|app_pst|token|openid|authorization|img_ticket|img_randstr|ticket|randstr|sess|collect|eks|cookie'
+    text = re.sub(rf'(?i)({names})=([^&\s]+)', r'\1=***', text)
+    text = re.sub(rf'(?i)"({names})"\s*:\s*"[^"]*"', r'"\1":"***"', text)
     return text
 
 
@@ -607,7 +669,8 @@ def load_sdk_context(
 
 
 def redact_for_context_file(ctx: Mapping[str, Any]) -> dict[str, str]:
-    forbidden = {'app_pst', 'token', 'password', 'pwd', 'openid', 'login_account', 'show_account', 'xncd'}
+    forbidden = {'app_pst', 'token', 'password', 'pwd', 'openid', 'login_account', 'show_account', 'xncd',
+                 'ticket', 'randstr', 'img_ticket', 'img_randstr', 'sess', 'collect', 'eks', 'cookie'}
     return {str(k): clean_text(v) for k, v in ctx.items() if str(k).lower() not in forbidden}
 
 

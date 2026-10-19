@@ -77,13 +77,16 @@ class ChannelLoginTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '未返回完整渠道登录材料'):
             normalize_channel_login_response({'code': 1, 'data': {'userinfo': {'uid': 'u'}}})
 
-    def test_normalize_channel_login_response_reports_anti_abuse_separately_from_captcha(self):
+    def test_110403_routes_to_captcha_even_with_legacy_antibrush_wording(self):
         with self.assertRaises(RuntimeError) as ctx:
             normalize_channel_login_response({'code': 110403, 'msg': '触发防刷封禁', 'data': None})
 
         message = str(ctx.exception)
-        self.assertIn('渠道登录触发防刷封禁', message)
-        self.assertNotIn('需要验证码', message)
+        self.assertIn('需要验证码', message)
+        self.assertEqual(ctx.exception.status, 'captcha_required')
+        with self.assertRaises(RuntimeError) as frequency:
+            normalize_channel_login_response({'code': 110403, 'msg': '操作频繁，请稍后再试'})
+        self.assertEqual(frequency.exception.status, 'risk_control')
 
 
 if __name__ == '__main__':

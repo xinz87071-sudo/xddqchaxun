@@ -21,7 +21,7 @@ import direct_union_detail_ws as wire  # noqa: E402
 import guild_overview_protocol as protocol  # noqa: E402
 
 
-PLAYER_ID = 9_007_199_254_741_111
+PLAYER_ID = 31_117_600_000_000_001  # Valid server prefix, still beyond JS safe integer.
 SERVER_ID = 311_176
 UNION_HOME_SERVER_ID = 311_154
 UNION_ID = 3_111_694_962
@@ -420,7 +420,7 @@ class CollectorFlowTests(unittest.IsolatedAsyncioTestCase):
                 "wsAddress": "wss://offline.invalid/session",
             },
             "websocket_connector": connector,
-            "owner_factory": lambda: type("QuietOwner", (), {"_quiet_login_diagnostics": True})(),
+            "owner_factory": lambda: type("MemoryOwner", (), {})(),
             "lock_factory": nullcontext,
             "sleep": no_sleep,
             "passive_activity_wait_seconds": passive_wait,
@@ -452,6 +452,8 @@ class CollectorFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["status"], "unavailable")
         self.assertEqual(response["code"], "activity_id_unavailable")
         self.assertEqual(ws.requests, [20001, 22106])
+        self.assertEqual(response["loginDiagnostics"]["stages"]["wss_login"]["status"], "passed")
+        self.assertEqual(response["loginDiagnostics"]["stages"]["connection"]["status"], "closed")
 
     async def test_passive_wait_captures_push_after_identity_without_requesting_discovery(self) -> None:
         ws = FakeWebSocket(activity_push_enabled=False, push_after_identity=True)
@@ -473,6 +475,7 @@ class CollectorFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["code"], "wss_identity_mismatch")
         self.assertEqual(ws.requests, [20001])
         self.assertTrue(ws.closed)
+        self.assertNotIn('fake-session-token', str(response["loginDiagnostics"]))
 
     async def test_context_loader_prefers_injected_secrets_root_without_reading_it(self) -> None:
         request = collector._validated_request({

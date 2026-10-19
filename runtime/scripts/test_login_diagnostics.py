@@ -20,6 +20,18 @@ import refresh_login_material_from_credentials as refresh
 
 
 class LoginDiagnosticsTests(unittest.TestCase):
+    def test_captcha_substage_survives_failure_persistence_and_sanitization(self):
+        error = diagnostics.LoginStageError('captcha', 'invalid_response', substage='asset_fetch')
+        value = diagnostics.mark_failure(None, error, 'channel')
+        self.assertEqual(value['stages']['captcha']['substage'], 'asset_fetch')
+        self.assertEqual(value['lastFailure']['substage'], 'asset_fetch')
+        self.assertEqual(diagnostics.sanitize_diagnostics(value), value)
+        for raw in ('token=PRIVATE', ['PRIVATE'], {'token': 'PRIVATE'}, None):
+            error = diagnostics.LoginStageError('captcha', 'failed', substage=raw)
+            value = diagnostics.mark_failure(None, error)
+            self.assertNotIn('substage', value['stages']['captcha'])
+            self.assertNotIn('PRIVATE', json.dumps(value))
+
     def test_http_material_does_not_verify_wss_or_reuse_old_proof(self):
         old = diagnostics.mark_stage(None, 'wss_login', 'passed', code=0)
         result = refresh.apply_success_account(
@@ -55,7 +67,7 @@ class LoginDiagnosticsTests(unittest.TestCase):
                 'code': 110403, 'msg': '触发防刷封禁 token=DO_NOT_ECHO password=PRIVATE',
             })
         self.assertEqual((ctx.exception.phase, ctx.exception.status, ctx.exception.numeric_code),
-                         ('channel', 'risk_control', 110403))
+                          ('channel', 'captcha_required', 110403))
         self.assertNotIn('DO_NOT_ECHO', str(ctx.exception))
         with self.assertRaises(diagnostics.LoginStageError) as captcha:
             channel_login.normalize_channel_login_response({'code': 110403, 'msg': 'captcha'})

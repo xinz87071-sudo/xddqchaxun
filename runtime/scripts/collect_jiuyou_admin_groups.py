@@ -2929,6 +2929,10 @@ def safe_failure_details(
     text = holy._redact_error(error)
     lowered = text.lower()
     if isinstance(error, holy.LoginStageError) and not isinstance(error, holy.WebSocketLoginError):
+        if error.phase == 'captcha':
+            # Do not turn a failed/unknown challenge into more password logins
+            # on the remaining pool. Exact cause remains in phase diagnostics.
+            return {'code': 'risk_control_or_captcha', 'message': '验证码阶段未完成，已停止本批，不继续尝试其他账号'}
         if error.phase == 'wss_login' and error.status == 'expired' and error.numeric_code == 30:
             return {'code': 'game_session_expired', 'message': '游戏会话已失效，本次采集已停止，请待管理员确认后再试'}
         if error.status in {'risk_control', 'captcha_required'}:

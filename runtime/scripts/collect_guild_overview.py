@@ -22,9 +22,9 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import channel_login  # noqa: E402
+import login_gateway  # noqa: E402
+import login_diagnostics  # noqa: E402
 import direct_union_detail_ws as wire  # noqa: E402
-import game_session  # noqa: E402
 import game_ws_session  # noqa: E402
 import guild_overview_protocol as protocol  # noqa: E402
 
@@ -279,56 +279,21 @@ def _validated_request(request: Mapping[str, Any]) -> dict[str, Any]:
 def _build_session_material(
     request: Mapping[str, Any], *, dependencies: Mapping[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    context_loader = dependencies.get("sdk_context_loader", channel_login.load_sdk_context)
-    channel_login_fn = dependencies.get("channel_login", channel_login.channel_login)
-    player_login_fn = dependencies.get("player_login", game_session.post_player_login)
-    context_path = dependencies.get("sdk_context_path")
-    if context_path is None:
-        secrets_root = os.environ.get("XDDQ_SECRETS_ROOT", "").strip()
-        context_path = (
-            pathlib.Path(secrets_root) / "channel_sdk_context.local.json"
-            if secrets_root else channel_login.DEFAULT_CONTEXT_PATH
-        )
-    context = context_loader(pathlib.Path(context_path), allow_mumu=False)
-    channel_material = channel_login_fn(
-        account=request["account"]["username"],
-        password=request["account"]["password"],
-        sdk_context=context,
-        timeout=20.0,
-    )
-    if not isinstance(channel_material, Mapping) or not channel_material.get("ok"):
-        raise CollectorError("login_failed", "渠道账号认证未完成。")
-
-    android_id = str(context.get("ue_androidid") or context.get("android_id") or "")
-    model = str(context.get("phone_model") or context.get("phone_model_name") or "")
-    payload = game_session.build_player_login_payload(
-        app_pst=str(channel_material.get("app_pst") or ""),
-        uid=str(channel_material.get("uid") or ""),
-        uname=str(channel_material.get("uname") or ""),
-        client_id=str(channel_material.get("client_id") or context.get("client_id") or ""),
-        android_id=android_id,
-        model=model,
-        package_id=str(context.get("package_id") or "35003001"),
-    )
-    raw_player_login = player_login_fn(
-        request["account"]["serverId"], payload, timeout=15.0,
-    )
-    normalized = game_session.normalize_player_login_response(raw_player_login)
-    artifact = game_session.build_login_artifact(
-        region_id=request["regionId"],
-        server_id=request["account"]["serverId"],
-        parsed=normalized,
-        source="guild-overview-memory-only",
-    )
-    parsed = (artifact.get("results") or [{}])[0].get("parsed") or {}
-    if not isinstance(parsed, dict):
-        raise CollectorError("login_failed", "游戏登录材料未通过校验。")
-    return parsed, context
+    material, context, diagnostics = login_gateway.credentials_material(
+        request["account"]["username"], request["account"]["password"],
+        server_id=request["account"]["serverId"], region_id=request["regionId"], dependencies=dependencies)
+    if isinstance(dependencies, dict):
+        dependencies["_login_diagnostics"] = diagnostics
+    return material, context
 
 
 def _is_owner_context(dependencies: Mapping[str, Any]) -> Any:
     factory = dependencies.get("owner_factory")
-    return factory() if callable(factory) else SimpleNamespace(_login_diagnostics=None)
+    owner = factory() if callable(factory) else SimpleNamespace()
+    owner._login_diagnostics = login_diagnostics.sanitize_diagnostics(dependencies.get("_login_diagnostics"))
+    if isinstance(dependencies, dict):
+        dependencies["_diagnostics_owner"] = owner
+    return owner
 
 
 async def _open_session(
@@ -532,22 +497,33 @@ async def collect_guild_overview(
                 session, _context = _build_session_material(request, dependencies=deps)
             except CollectorError as exc:
                 return _response("error", exc.code, [exc.warning])
+            except login_diagnostics.LoginStageError as exc:
+                result = _response("error", "login_failed", ["账号认证或游戏登录未完成。"])
+                result["loginDiagnostics"] = login_diagnostics.sanitize_diagnostics(
+                    getattr(exc, "login_diagnostics", login_diagnostics.mark_failure(None, exc)))
+                return result
             except Exception:
                 return _response("error", "login_failed", ["账号认证或游戏登录未完成。"])
             try:
-                return await _collect_success(request, session, dependencies=deps)
+                result = await _collect_success(request, session, dependencies=deps)
+                result["loginDiagnostics"] = login_diagnostics.sanitize_diagnostics(
+                    getattr(deps.get("_diagnostics_owner"), "_login_diagnostics", deps.get("_login_diagnostics")))
+                return result
             except ActivityUnavailable as exc:
-                return _response("unavailable", exc.code, [exc.warning])
+                result = _response("unavailable", exc.code, [exc.warning])
             except CollectorError as exc:
-                return _response("error", exc.code, [exc.warning])
+                result = _response("error", exc.code, [exc.warning])
             except protocol.ReadOnlyViolation:
-                return _response("error", "read_only_violation", ["请求被只读协议白名单拒绝。"])
+                result = _response("error", "read_only_violation", ["请求被只读协议白名单拒绝。"])
             except protocol.ResponseRetError:
-                return _response("error", "query_error", ["只读查询返回未知非成功ret，未推断活动状态。"])
+                result = _response("error", "query_error", ["只读查询返回未知非成功ret，未推断活动状态。"])
             except protocol.ProtocolDataError:
-                return _response("error", "query_error", ["只读查询响应结构不完整。"])
+                result = _response("error", "query_error", ["只读查询响应结构不完整。"])
             except Exception:
-                return _response("error", "query_error", ["只读查询未完成；敏感细节已隐藏。"])
+                result = _response("error", "query_error", ["只读查询未完成；敏感细节已隐藏。"])
+            result["loginDiagnostics"] = login_diagnostics.sanitize_diagnostics(
+                getattr(deps.get("_diagnostics_owner"), "_login_diagnostics", deps.get("_login_diagnostics")))
+            return result
     except LockBusy:
         return _response("unavailable", "collection_busy", ["妖盟概览或每日采集正在运行，本次查询未启动。"])
     except Exception:

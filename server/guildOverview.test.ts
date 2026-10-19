@@ -126,6 +126,22 @@ async function writeLatestFixture(
 }
 
 describe('guild overview service', () => {
+  it('publishes only sanitized gateway stage evidence, including error results', async () => {
+    const roots = await createRoots()
+    const runner: GuildOverviewRunner = async () => JSON.stringify({ status: 'error',
+      loginDiagnostics: { version: 1, stages: { captcha: { status: 'failed', at: '2026-10-19T10:00:00Z', substage: 'tdc_execute', token: 'PRIVATE' } },
+        lastFailure: { phase: 'captcha', status: 'failed', at: '2026-10-19T10:00:00Z', substage: 'tdc_execute', password: 'PRIVATE' } },
+      token: 'PRIVATE', loginMaterialPath: 'PRIVATE' })
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner })
+    await configure(service)
+    const job = await service.startQuery(411, 'union-411', 'wanmeng', 311154)
+    await waitUntilIdle(service)
+    const result = await service.getJob(411, 'union-411', job.id)
+    expect(result?.job.loginDiagnostics?.lastFailure).toMatchObject({ phase: 'captcha', status: 'failed', substage: 'tdc_execute' })
+    expect(JSON.stringify(result)).not.toContain('PRIVATE')
+    await service.close()
+  })
+
   it('persists only a shared-pool reference and per-guild toggle, never private account credentials', async () => {
     const roots = await createRoots()
     const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner: async () => '' })

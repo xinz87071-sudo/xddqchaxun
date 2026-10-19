@@ -11,6 +11,7 @@ const applicationSource = fs.readFileSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), './application.ts'),
   'utf8',
 )
+const collectionControlSource = fs.readFileSync(new URL('./collectionJobControl.ts', import.meta.url), 'utf8')
 
 describe('Vite runtime watch boundary', () => {
   it('never recursively watches persistent runtime data and backups', () => {
@@ -34,8 +35,9 @@ describe('Scheduled collection overlap guard', () => {
     expect(applicationSource).toContain("wendingtai-daily-collection.service")
     expect(applicationSource).toContain("systemctl', ['is-active', '--quiet'")
     expect(applicationSource).toContain('每日全量采集正在执行，请完成后再手动启动')
-    expect(applicationSource).toContain("spawn('/usr/bin/flock', ['-E', '75', '-n', COLLECTION_LOCK_FILE")
+    expect(applicationSource).toContain("'-E', '75', '-n', COLLECTION_LOCK_FILE")
+    expect(applicationSource).toContain("options?.detached ? ['--no-fork']")
     expect(applicationSource).toContain('spawnLockedCollection(fullUpdateCommand, fullUpdateArgs')
-    expect(applicationSource).toContain('if (code === 75)')
+    expect(collectionControlSource).toContain('run.code === 75')
   })
 })
