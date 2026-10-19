@@ -822,16 +822,63 @@ class RefreshCoordinator:
     def _recovery_outcome(error: Any, diagnostics: Any = None) -> str:
         details = login_diagnostics.failure_details(error, "channel")
         control_phases = {"channel", "captcha", "player_login", "wss_login"}
-        if (
-            details.get("phase") in control_phases
-            and details.get("status") in {"risk_control", "captcha_required"}
-        ):
-            return "blocked"
         last_failure = (
             diagnostics.get("lastFailure")
             if isinstance(diagnostics, dict)
             else None
         )
+
+        def is_server_limit(item: Any) -> bool:
+            if not isinstance(item, dict):
+                return False
+            return (
+                item.get("status") == "risk_control"
+                or item.get("httpStatus") == 429
+                or (
+                    item.get("phase") in control_phases
+                    and item.get("code") == 12
+                )
+            )
+
+        # A server-side limit always wins over a local captcha diagnostic.
+        # HTTP 429 may also arrive in a plain SDK error string, while code 12
+        # and risk_control are preserved by failure_details/lastFailure.
+        if (
+            is_server_limit(details)
+            or is_server_limit(last_failure)
+            or re.search(r"\bHTTP\s*429\b", str(error or ""), re.IGNORECASE)
+        ):
+            return "blocked"
+
+        def is_confirmed_local_captcha_failure(item: Any) -> bool:
+            if not isinstance(item, dict) or item.get("phase") != "captcha":
+                return False
+            if item.get("code") is not None or item.get("httpStatus") is not None:
+                return False
+            substage = item.get("substage")
+            status = item.get("status")
+            return (
+                (substage == "image_locate" and status == "failed")
+                or (
+                    substage == "gate"
+                    and status in {"captcha_required", "storage_error", "failed"}
+                )
+            )
+
+        # failure_details may infer channel/captcha_required from user-facing
+        # text. Only typed LoginStageError details or the structured latest
+        # diagnostic can establish one of these narrowly known local failures.
+        if (
+            isinstance(error, login_diagnostics.LoginStageError)
+            and is_confirmed_local_captcha_failure(details)
+        ) or is_confirmed_local_captcha_failure(last_failure):
+            return "account_blocked"
+
+        if (
+            details.get("phase") in control_phases
+            and details.get("status") in {"risk_control", "captcha_required"}
+        ):
+            return "blocked"
         if (
             isinstance(last_failure, dict)
             and last_failure.get("phase") in control_phases
