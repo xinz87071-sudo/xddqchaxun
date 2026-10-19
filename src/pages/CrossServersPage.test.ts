@@ -6,14 +6,14 @@ const source = fs.readFileSync(fileURLToPath(new URL('./CrossServersPage.tsx', i
 const styles = fs.readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 
 describe('CrossServersPage loading copy', () => {
-  it('retains completed cards during a bounded background refresh and clearly labels their as-of time', () => {
+  it('retains completed cards and bounded background refresh without rendering a snapshot notice', () => {
     expect(source).toContain('setLoading(!receivedData.current)')
     expect(source).toContain('setRows(data.rows)')
-    expect(source).toContain('最近完整快照')
-    expect(source).toContain('projection?.refreshing || projection?.refreshFailed')
+    expect(source).not.toContain('最近完整快照')
+    expect(source).not.toContain('跨服数据正在后台更新')
+    expect(source).not.toContain('distribution-update-note')
+    expect(source).toContain('if (!projection?.refreshing && !projection?.refreshFailed) return')
     expect(source).toContain('setReloadKey((key) => key + 1), 15_000')
-    expect(source).toContain("timeZone: 'Asia/Shanghai'")
-    expect(styles).toContain('.distribution-update-note {')
   })
   it('uses user-facing loading text without exposing the storage source', () => {
     expect(source).toContain('<div className="distribution-empty">加载中…</div>')

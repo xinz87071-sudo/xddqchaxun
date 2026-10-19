@@ -38,6 +38,17 @@ describe('cross-server search cards', () => {
     expect(markup).toContain('href="/guild/cross/1048/31144475621"')
   })
 
+  it.each(['refreshing', 'refreshFailed'] as const)('keeps cards without a snapshot notice when %s', (status) => {
+    const markup = render({ data: { ...data, projection: {
+      builtAt: '2026-10-19T15:05:29Z', refreshing: false, refreshFailed: false, [status]: true,
+    } } })
+    expect(markup).toContain('AK·仙雾')
+    expect(markup).not.toContain('跨服数据正在后台更新')
+    expect(markup).not.toContain('后台更新暂未成功')
+    expect(markup).not.toContain('最近完整快照')
+    expect(markup).not.toContain('distribution-update-note')
+  })
+
   it('does not declare an empty result before the cross request finishes or after an error', () => {
     const loading = render({ data: null, loading: true })
     expect(loading).toContain('搜索跨服中…')

@@ -23,12 +23,6 @@ export function SearchCrossResults({ data, loading, error, offset, onPageChange,
           <button type="button" className="btn btn-sm" onClick={onRetry}>重试</button>
         </div>
       )}
-      {(data?.projection?.refreshing || data?.projection?.refreshFailed) && (
-        <p className="distribution-update-note" role="status">
-          {data.projection.refreshFailed ? '后台更新暂未成功。' : '跨服数据正在后台更新。'}
-          当前展示最近完整快照（{new Date(data.projection.builtAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}）。
-        </p>
-      )}
       {data && (
         <div className="distribution-list">
           {data.rows.map((region) => <CrossRegionCard key={region.id} region={region} />)}

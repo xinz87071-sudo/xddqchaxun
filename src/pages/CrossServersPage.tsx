@@ -355,12 +355,6 @@ export function CrossServersPage() {
         />
       </div>
 
-      {(projection?.refreshing || projection?.refreshFailed) && (
-        <p className="distribution-update-note" role="status">
-          {projection.refreshFailed ? '后台更新暂未成功，稍后自动重试。' : '跨服数据正在后台更新。'}
-          当前展示最近完整快照（{new Date(projection.builtAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}）。
-        </p>
-      )}
       {error && (
         <div className="distribution-error" role="alert">
           <span>{error}</span>
