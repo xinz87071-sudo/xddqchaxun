@@ -43,6 +43,14 @@
 
 ## 离线回归与真实验收
 
+### 反向代理 CSP 必须一起发布
+
+生产首页由 Nginx/Caddy 静态托管，代理会隐藏 Node 返回的 CSP，使用自己配置中的策略。只更新 `server/security.ts` 不会更新公共页面的 CSP；旧的 `script-src 'self'` 会在 SDK 加载阶段直接拦截 `TCaptcha.js`，表现为“验证码未能打开”。
+
+部署人工验证码功能时，必须核对实际代理配置中的 `script-src`、`frame-src`、`img-src`、`connect-src` 与应用层的明确验证码域名一致。Nginx 配置更新须先备份，执行 `nginx -t` 成功后再平滑 reload；不必为仅修改代理响应头重启 Node 或重跑采集。`release.mjs` 的常规应用发布不会自动安装 Nginx/Caddy 配置。
+
+`deploy/scripts/captchaCsp.test.ts` 对比两个代理模板和生产应用策略，防止回退到仅同源的旧策略。上线验收须检查**公网首页**实际只有一条 CSP，且明确放行 SDK 与 frame 域名；不能仅检查 Node API 或 `healthz`。新增策略不允许通配域名、`https:` 全放行、`unsafe-eval` 或 inline script。
+
 ```powershell
 cd D:\桌面\xddqchaxun
 python -B runtime/scripts/run_login_tests_offline.py
