@@ -3055,5 +3055,147 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                              {100002, 100003})
 
 
+class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
+    def _run(self, *, member_failures=None, rank_failures=None, reconnect_error=None,
+             cancel_on_failure=False, stop_on_request_error=True):
+        import threading
+
+        class Socket:
+            def __init__(self, index):
+                self.index, self.closed = index, False
+
+            async def close(self):
+                self.closed = True
+
+        sockets, calls, reconnect_modes = [], [], []
+        members = dict(member_failures or {})
+        ranks = list(rank_failures or [])
+        args = SimpleNamespace(
+            account_id='fixture', timeout=1, sleep=0, retry_sleep=0,
+            existing_login_json_only=True, skip_group_retry=True,
+            stop_on_request_error=stop_on_request_error, login_cancel_event=threading.Event(),
+        )
+
+        async def reconnect(owner, *, reuse_authenticated_material=False):
+            reconnect_modes.append(reuse_authenticated_material)
+            if reuse_authenticated_material and reconnect_error:
+                raise reconnect_error
+            ws = Socket(len(sockets))
+            sockets.append(ws)
+            collector.holy.record_runtime_stage(owner, 'wss_connect', 'checking')
+            collector.holy.record_runtime_stage(owner, 'wss_login', 'passed', code=0)
+            return ws, 99, []
+
+        async def base(*_):
+            return {'ret': 0, 'gameType': 2, 'group': 100001}
+
+        async def group(*_):
+            return {'ret': 0, 'groupInfo': [
+                {'unionId': 3100010000 + i, 'rank': i, 'name': f'fixture-{i}'}
+                for i in range(1, 13)
+            ]}
+
+        async def rank(ws, player, game, group, start, end, timeout, frames):
+            calls.append(('rank', ws.index, group, start, end))
+            ret = ranks.pop(0) if ranks else 0
+            return {'ret': ret, 'unionRankDataArray': [
+                {'unionId': 3100010000 + i, 'unionScore': i, 'unionRank': i}
+                for i in range(1, 13)
+            ] if ret == 0 else []}
+
+        async def member(ws, player, union, timeout, frames):
+            calls.append(('member', ws.index, union))
+            values = members.get(union, [])
+            ret = values.pop(0) if values else 0
+            if ret and cancel_on_failure:
+                args.login_cancel_event.set()
+            if isinstance(ret, Exception):
+                raise ret
+            return {'ret': ret, 'joinMemberList': [{'fightValue': str(union)}] if ret == 0 else []}
+
+        self.args, self.calls, self.sockets, self.reconnect_modes = args, calls, sockets, reconnect_modes
+        with mock.patch.object(collector, 'reconnect', side_effect=reconnect), mock.patch.object(
+            collector.holy, 'request_base_info', side_effect=base,
+        ), mock.patch.object(collector.holy, 'request_group', side_effect=group), mock.patch.object(
+            collector.holy, 'request_rank_list', side_effect=rank,
+        ), mock.patch.object(collector.holy, 'request_member_list', side_effect=member), mock.patch.object(
+            collector.holy, 'persist_login_evidence',
+        ), mock.patch.object(collector.asyncio, 'sleep', new=mock.AsyncMock()):
+            return asyncio.run(collector.collect_live(args, lambda *_: None))
+
+    def test_member_ret30_retries_only_failed_union_on_new_socket_and_finishes_all_power(self):
+        capture = self._run(member_failures={3100010004: [30, 0]})
+        self.assertEqual(self.reconnect_modes, [False, True])
+        self.assertEqual([c for c in self.calls if c[0] == 'member' and c[2] == 3100010004], [
+            ('member', 0, 3100010004), ('member', 1, 3100010004),
+        ])
+        self.assertEqual(len([c for c in self.calls if c[0] == 'member']), 13)
+        self.assertEqual(len(capture['groups']), 1)
+        summary = collector.capture_collection_summary(capture)
+        self.assertEqual(summary['powerCollectedCount'], 12)
+        self.assertEqual(summary['powerMissingCount'], 0)
+        self.assertFalse(summary['partial'])
+        self.assertEqual(capture['loginDiagnostics']['stages']['business']['status'], 'passed')
+        self.assertTrue(all(s.closed for s in self.sockets))
+
+    def test_rank_ret30_retries_same_page_and_following_members_use_new_socket(self):
+        capture = self._run(rank_failures=[30, 0])
+        self.assertEqual(self.reconnect_modes, [False, True])
+        self.assertEqual([c for c in self.calls if c[0] == 'rank'], [
+            ('rank', 0, 100001, 1, 100), ('rank', 1, 100001, 1, 100),
+        ])
+        self.assertTrue(all(c[1] == 1 for c in self.calls if c[0] == 'member'))
+        self.assertEqual(collector.capture_collection_summary(capture)['missingRankCount'], 0)
+
+    def test_persistent_member_ret30_stops_after_one_retry_and_keeps_business_code(self):
+        with self.assertRaises(collector.JiuyouBusinessRequestError):
+            self._run(member_failures={3100010001: [30, 30]})
+        self.assertEqual(self.reconnect_modes, [False, True])
+        self.assertEqual(len([c for c in self.calls if c[0] == 'member']), 2)
+        failure = self.args._login_diagnostics['lastFailure']
+        self.assertEqual((failure['phase'], failure['status'], failure['code']), ('business', 'failed', 30))
+        self.assertEqual(self.args._login_diagnostics['stages']['wss_login']['status'], 'passed')
+
+    def test_persistent_rank_ret30_is_not_swallowed_or_followed_by_members(self):
+        with self.assertRaises(collector.JiuyouBusinessRequestError):
+            self._run(rank_failures=[30, 30])
+        self.assertFalse(any(c[0] == 'member' for c in self.calls))
+
+    def test_total_business_recoveries_are_bounded_across_different_unions(self):
+        with self.assertRaises(collector.JiuyouBusinessRequestError):
+            self._run(member_failures={3100010000 + i: [30, 0] for i in range(1, 5)})
+        self.assertEqual(self.reconnect_modes, [False, True, True, True])
+        self.assertFalse(any(c[0] == 'member' and c[2] == 3100010005 for c in self.calls))
+
+    def test_other_return_codes_and_network_failures_do_not_gain_retries(self):
+        for failure in (7, TimeoutError('fixture timeout')):
+            with self.subTest(failure=failure):
+                with self.assertRaises(RuntimeError):
+                    self._run(member_failures={3100010001: [failure]})
+                self.assertEqual(self.reconnect_modes, [False])
+                self.assertEqual(len([c for c in self.calls if c[0] == 'member']), 1)
+
+    def test_retry_handshake_expiry_cannot_trigger_coordinator_sdk_fallback(self):
+        with self.assertRaises(collector.holy.LoginStageError) as caught:
+            self._run(member_failures={3100010001: [30]}, reconnect_error=
+                      collector.holy.WebSocketLoginError('session_expired', numeric_ret=30))
+        self.assertNotIsInstance(caught.exception, collector.holy.WebSocketLoginError)
+        self.assertEqual(caught.exception.phase, 'wss_login')
+        self.assertEqual(self.reconnect_modes, [False, True])
+        self.assertTrue(all(s.closed for s in self.sockets))
+
+    def test_cancellation_during_business_backoff_prevents_new_connection(self):
+        with self.assertRaises(asyncio.CancelledError):
+            self._run(member_failures={3100010001: [30]}, cancel_on_failure=True)
+        self.assertEqual(self.reconnect_modes, [False])
+        self.assertTrue(all(s.closed for s in self.sockets))
+
+    def test_legacy_partial_export_ret30_keeps_its_existing_retry_policy(self):
+        capture = self._run(member_failures={3100010001: [30, 30]}, stop_on_request_error=False)
+        self.assertEqual(self.reconnect_modes, [False, False])
+        self.assertEqual(collector.capture_collection_summary(capture)['powerMissingCount'], 1)
+        self.assertTrue(collector.capture_collection_summary(capture)['partial'])
+
+
 if __name__ == '__main__':
     unittest.main()

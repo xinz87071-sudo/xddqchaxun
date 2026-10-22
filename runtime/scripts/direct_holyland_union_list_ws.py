@@ -677,7 +677,9 @@ def websocket_proxy(args: argparse.Namespace) -> Optional[str]:
     return f'{profile.protocol}://{authority}{profile.host}:{profile.port}'
 
 
-async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
+async def ws_connect_and_login(
+    args: argparse.Namespace, *, reuse_authenticated_material: bool = False,
+) -> Tuple[Any, int, str, Dict[str, Any], List[Dict[str, Any]]]:
     from game_ws_session import open_authenticated_websocket
     proxy = websocket_proxy(args)
     connect_kwargs = dict(max_size=None, ping_interval=None, close_timeout=2)
@@ -685,7 +687,14 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
         connect_kwargs['proxy'] = proxy
     elif proxy:
         raise RuntimeError('Jiuyou proxy requires websockets >= 15; direct fallback disabled')
-    if getattr(args, 'async_login_refresh', False):
+    if reuse_authenticated_material:
+        # Business-request recovery must use the exact material authenticated
+        # by this owner, even if another job replaced the catalog pointer.
+        # Never call the SDK/resolver or read a newer material generation.
+        login = getattr(args, '_authenticated_login_material', None)
+        if not isinstance(login, dict):
+            raise LoginStageError('material', 'invalid_response', message='缺少本次已认证的登录材料')
+    elif getattr(args, 'async_login_refresh', False):
         # SDK/player login uses blocking urllib. Keep it off the WSS loop so
         # every active account can make progress and stop signals are timely.
         # The batch supplies a shared library-only lock and a per-account
@@ -707,13 +716,14 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
             raise
     else:
         login_path = resolve_login_json(args)
-    args._resolved_login_material_path = str(login_path)
-    if bool(_arg(args, "existing_login_json_only", False)):
-        login = getattr(args, "_existing_login_material_payload", None)
-        if not isinstance(login, dict):
-            raise RuntimeError("现存登录 JSON 校验未返回登录材料")
-    else:
-        login = base.load_login_material(login_path)
+    if not reuse_authenticated_material:
+        args._resolved_login_material_path = str(login_path)
+        if bool(_arg(args, "existing_login_json_only", False)):
+            login = getattr(args, "_existing_login_material_payload", None)
+            if not isinstance(login, dict):
+                raise RuntimeError("现存登录 JSON 校验未返回登录材料")
+        else:
+            login = base.load_login_material(login_path)
     player_id = int(args.login_player_id or login["playerId"])
     token = str(login["token"])
     ws_url = str(args.ws_url or login["wsAddress"])
@@ -735,6 +745,7 @@ async def ws_connect_and_login(args: argparse.Namespace) -> Tuple[Any, int, str,
                 raise WebSocketLoginError('session_expired' if exc.status == 'expired' else 'login_rejected',
                                           numeric_ret=exc.numeric_code) from None
         raise
+    args._authenticated_login_material = dict(login)
     persist_login_evidence(args)
     return ws, player_id, ws_url, login_rsp, raw_frames
 

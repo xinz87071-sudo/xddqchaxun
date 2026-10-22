@@ -20,7 +20,7 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -46,6 +46,17 @@ RUNTIME_ROOT, OUTPUTS_ROOT = resolve_output_roots(
 JOBS_DIR = OUTPUTS_ROOT / 'jiuyou_jobs'
 CAPTURES_FILE = OUTPUTS_ROOT / 'jiuyou_admin' / 'captures.json'
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
+MAX_BUSINESS_SESSION_RECOVERIES = 3
+BUSINESS_SESSION_RECOVERY_DELAY = 0.8
+
+
+class JiuyouBusinessRequestError(RuntimeError):
+    """A business return code is not evidence of login/session expiry."""
+
+    def __init__(self, request_id: int, ret: int) -> None:
+        self.request_id = request_id
+        self.ret = ret
+        super().__init__(f'九幽业务请求 {request_id} 返回 ret={ret}，本次采集已停止')
 
 
 # The collector stores only public capture data.  Keep the result of the last
@@ -2398,8 +2409,13 @@ def progress_writer(
     return update
 
 
-async def reconnect(args: argparse.Namespace):
-    ws, player_id, _ws_url, _login_rsp, raw_frames = await holy.ws_connect_and_login(args)
+async def reconnect(args: argparse.Namespace, *, reuse_authenticated_material: bool = False):
+    if reuse_authenticated_material:
+        ws, player_id, _ws_url, _login_rsp, raw_frames = await holy.ws_connect_and_login(
+            args, reuse_authenticated_material=True,
+        )
+    else:
+        ws, player_id, _ws_url, _login_rsp, raw_frames = await holy.ws_connect_and_login(args)
     return ws, player_id, raw_frames
 
 
@@ -2412,6 +2428,7 @@ async def collect_rank_snapshots(
     sleep_seconds: float,
     update: Callable[[int, str], None] | None = None,
     on_error: Callable[[BaseException], None] | None = None,
+    rank_request: Callable[[int, int, int, int], Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Read bounded cumulative rank pages for every concrete game/group target.
 
@@ -2432,9 +2449,12 @@ async def collect_rank_snapshots(
         try:
             for start_rank in range(1, max_rank + 1, 100):
                 end_rank = min(start_rank + 99, max_rank)
-                response = await holy.request_rank_list(
-                    ws, player_id, game_type, group_id, start_rank, end_rank, timeout, raw_frames
-                )
+                if rank_request is None:
+                    response = await holy.request_rank_list(
+                        ws, player_id, game_type, group_id, start_rank, end_rank, timeout, raw_frames
+                    )
+                else:
+                    response = await rank_request(game_type, group_id, start_rank, end_rank)
                 if response.get('ret') != 0:
                     raise RuntimeError(f'积分榜查询返回 ret={response.get("ret")}')
                 items = response.get('unionRankDataArray') or []
@@ -2660,6 +2680,57 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
     )
     ws, player_id, raw_frames = await reconnect(args)
     retry_delay = retry_delay_seconds(args)
+    business_recoveries = 0
+
+    async def request_with_session_recovery(request_id: int, request: Callable, *params: int):
+        nonlocal ws, player_id, raw_frames, business_recoveries
+        cancel = getattr(args, 'login_cancel_event', None)
+        if cancel is not None and cancel.is_set():
+            raise asyncio.CancelledError
+        response = await request(ws, player_id, *params, args.timeout, raw_frames)
+        if response.get('ret') != 30 or not getattr(args, 'stop_on_request_error', False):
+            return response
+        if business_recoveries >= MAX_BUSINESS_SESSION_RECOVERIES:
+            raise JiuyouBusinessRequestError(request_id, 30)
+        # A real 209503/209517 ret=30 can recover on a fresh socket using the
+        # same already-authenticated material. Retry only this read, once;
+        # retain prior groups/ranks/power and bound recovery over the capture.
+        # No SDK/player-login refresh, account switch, or expiry inference.
+        business_recoveries += 1
+        args._jiuyou_business_session_recoveries = business_recoveries
+        try:
+            await ws.close()
+        except Exception:
+            pass
+        holy.record_runtime_stage(args, 'connection', 'closed')
+        await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
+        if cancel is not None and cancel.is_set():
+            raise asyncio.CancelledError
+        try:
+            ws, player_id, raw_frames = await reconnect(args, reuse_authenticated_material=True)
+        except holy.WebSocketLoginError as error:
+            # Do not let the coordinator's initial-handshake expiry fallback
+            # turn a business retry into a new password/SDK login.
+            raise holy.LoginStageError(
+                'wss_login', error.status, error.numeric_ret,
+                '九幽业务重连认证未完成，未刷新登录材料',
+            ) from None
+        response = await request(ws, player_id, *params, args.timeout, raw_frames)
+        if response.get('ret') == 30:
+            raise JiuyouBusinessRequestError(request_id, 30)
+        return response
+
+    async def rank_request(game_type: int, group_id: int, start_rank: int, end_rank: int):
+        return await request_with_session_recovery(
+            holy.S_HOLY_LAND_UNION_RANK_LIST, holy.request_rank_list,
+            game_type, group_id, start_rank, end_rank,
+        )
+
+    def rank_error(error: BaseException) -> None:
+        add_collection_warning(collection_warnings, phase='rank_snapshot', error=error)
+        if isinstance(error, (JiuyouBusinessRequestError, holy.LoginStageError)):
+            raise error
+
     try:
         update(15, '正在读取九幽基础分组')
         base_info = await holy.request_base_info(ws, player_id, args.timeout, raw_frames)
@@ -2758,9 +2829,8 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             raw_frames,
             args.sleep,
             update,
-            lambda error: add_collection_warning(
-                collection_warnings, phase='rank_snapshot', error=error
-            ),
+            rank_error,
+            rank_request=rank_request,
         )
         if any(warning.get('phase') == 'rank_snapshot' for warning in collection_warnings):
             if getattr(args, 'stop_on_request_error', False):
@@ -2781,9 +2851,12 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             if not member_collection_stopped:
                 for attempt in range(1 if getattr(args, 'stop_on_request_error', False) else 2):
                     try:
-                        response = await holy.request_member_list(
-                            ws, player_id, union_id, args.timeout, raw_frames
+                        response = await request_with_session_recovery(
+                            holy.S_HOLY_LAND_UNION_GET_MEMBER_LIST,
+                            holy.request_member_list, union_id,
                         )
+                    except (JiuyouBusinessRequestError, holy.LoginStageError):
+                        raise
                     except Exception:
                         response = {'ret': None, 'joinMemberList': []}
                     if response.get('ret') == 0:
@@ -2909,6 +2982,9 @@ def safe_failure_details(
 ) -> dict[str, str]:
     text = holy._redact_error(error)
     lowered = text.lower()
+    if isinstance(error, JiuyouBusinessRequestError):
+        return {'code': 'collection_runtime_error',
+                'message': f'九幽业务请求未完成（请求 {error.request_id}，返回码 {error.ret}），已停止受限重试'}
     if isinstance(error, holy.LoginStageError) and not isinstance(error, holy.WebSocketLoginError):
         if error.phase == 'captcha':
             # Do not turn a failed/unknown challenge into more password logins

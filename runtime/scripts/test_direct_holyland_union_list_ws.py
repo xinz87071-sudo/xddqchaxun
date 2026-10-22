@@ -37,6 +37,47 @@ class DirectHolylandLoginSourceTests(unittest.TestCase):
     def tearDown(self):
         holy.clear_login_material_cache()
 
+    def test_business_reconnect_pins_authenticated_material_and_never_resolves_or_refreshes(self):
+        args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1', '--no-send-ping'])
+        args.async_login_refresh = True
+        args.force_account_login_refresh = True
+        args._authenticated_login_material = {
+            'playerId': 123456, 'token': 'original-fixture-token',
+            'wsAddress': 'wss://original.fixture.invalid/ws',
+        }
+        args._existing_login_material_payload = {
+            'playerId': 999999, 'token': 'newer-fixture-token',
+            'wsAddress': 'wss://newer.fixture.invalid/ws',
+        }
+        socket = FakeWebSocket()
+        with patch.object(holy, 'websocket_proxy', return_value=None), patch.object(
+            holy, 'resolve_login_json', side_effect=AssertionError('must not resolve/refresh'),
+        ) as resolve, patch.object(holy.base, 'load_login_material') as load, patch.object(
+            holy.refresh_login_material_from_credentials, 'refresh_account_login_material',
+        ) as refresh, patch.object(
+            holy.base.websockets, 'connect', new=AsyncMock(return_value=socket),
+        ) as connect:
+            result = asyncio.run(holy.ws_connect_and_login(args, reuse_authenticated_material=True))
+        self.assertEqual(result[1], 123456)
+        self.assertEqual(result[2], 'wss://original.fixture.invalid/ws')
+        self.assertIn(b'original-fixture-token', socket.sent[0])
+        self.assertNotIn(b'newer-fixture-token', socket.sent[0])
+        self.assertEqual(connect.call_args.args[0], result[2])
+        self.assertEqual(args._login_diagnostics['stages']['wss_login']['code'], 0)
+        resolve.assert_not_called()
+        load.assert_not_called()
+        refresh.assert_not_called()
+
+    def test_business_reconnect_without_authenticated_material_fails_before_connect(self):
+        args = holy.build_arg_parser().parse_args(['--account-id', 'acct-1'])
+        with patch.object(holy, 'websocket_proxy', return_value=None), patch.object(
+            holy, 'resolve_login_json', side_effect=AssertionError('must not resolve'),
+        ), patch.object(holy.base.websockets, 'connect') as connect:
+            with self.assertRaises(holy.LoginStageError) as caught:
+                asyncio.run(holy.ws_connect_and_login(args, reuse_authenticated_material=True))
+        self.assertEqual(caught.exception.phase, 'material')
+        connect.assert_not_called()
+
     def test_login_source_is_required_and_mutually_exclusive(self):
         parser = holy.build_arg_parser()
         with self.assertRaises(SystemExit):
