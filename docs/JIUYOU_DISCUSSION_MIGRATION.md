@@ -2,6 +2,24 @@
 
 适用版本：讨论区与胜负预测 V4。
 
+## 2026-10-22：结算基线来源与安全回填
+
+Node `baselineScores()` 和 Python `_snapshot_baseline_scores()` 现在按稳定 unionId 选择紧邻的上一结果周快照；小组编号每周会重排，不再让更早的同组编号记录优先。新确认的基线内部保存 `settlementBaselineSource`（来源类型、captureId、结果周），不接受上传包提供该内部字段，也不在公共 DTO 暴露。
+
+同一 capture、正确结果周的真实赛前观察（包括 0）保留；没有来源的旧基线若与有效上一周快照不同，使用可复核的上一周记录；缺紧邻周时不能用两周累计差冒充本周分。重复联盟、跨月份/战区/半区、未来快照均不能作为新基线证据。旧基线在没有更强证据时仅作为兼容保留，不作为安全历史回填的充分来源。
+
+维护工具 `runtime/scripts/repair_jiuyou_baselines.py` 默认 dry-run，显式指定 `XDDQ_JIUYOU_DB`、月份和周次（2 或 3）。只回填 12 个唯一联盟、基线有有效来源、增量恰为不重复 1–12 的完整组；只修改 `finalRank`、`weeklyPoints`、`settlementBaselineScore`、`settlementBaselineSource`，保留原始累计分、战力、账号关联、审核/发布和阵营。
+
+```sh
+XDDQ_JIUYOU_DB=/srv/wendingtai/runtime/data/jiuyou.sqlite3 \
+  /srv/wendingtai/venv/bin/python -B /srv/wendingtai/runtime/scripts/repair_jiuyou_baselines.py \
+  --event-month 2026-10 --week-index 3
+# 审查 dry-run 的 changes、skipped、planSha256 后，才可在同一数据库上 apply。
+# --apply 还必须提供 --expected-plan-sha256 与新的绝对 --backup-dir。
+```
+
+Apply 在写事务内重新生成并匹配清单哈希，使用独立只读连接备份九幽 SQLite，执行 integrity_check，再定点更新；清单变化、备份失败或非派生字段变化都会回滚。普通发布的数据库备份不包含九幽库，因此不能省略这个专用备份。回填后再次 dry-run 应无变更；不完整组不强制补齐，不触发真实登录或采集。
+
 ## 变更
 
 `SiteAuthService` 初始化 `site_auth.sqlite3` 时会幂等创建：

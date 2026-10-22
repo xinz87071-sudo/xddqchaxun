@@ -67,6 +67,7 @@ def main() -> int:
         'test_daily_update_cross_regions', 'test_direct_holyland_union_list_ws',
         'test_direct_cross_top_unions_ws', 'test_capture_mumu_login_material',
         'test_collect_jiuyou_admin_groups', 'test_collect_jiuyou_all_groups',
+        'test_jiuyou_baseline', 'test_repair_jiuyou_baselines',
         'test_jiuyou_concurrent_login',
         'test_game_ws_session', 'test_direct_union_detail_ws', 'test_direct_member_attrs_ws',
         'test_session_recovery_budget', 'test_daily_session_recovery_flow',

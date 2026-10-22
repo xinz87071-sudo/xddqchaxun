@@ -1233,89 +1233,70 @@ def _snapshot_baseline_scores(
     target: dict[str, Any],
     target_group: dict[str, Any],
     overrides: dict[tuple[tuple[int, int], str], int | None] | None = None,
+    sources: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, int]:
-    """Find pre-match cumulative scores for a target group.
+    """Resolve baselines by stable union id in the previous result period.
 
-    A same-week pre-match target remains the most accurate baseline.  A
-    post-match capture for week 2 or later must not use its own cumulative
-    score as the baseline: that would make every delta zero.  In that case,
-    use the newest valid earlier-week capture in the same event
-    month/zone/half, first for the same group identity and then for any group
-    containing the union id.
+    Group numbers are reassigned weekly. A genuine observed same-week baseline
+    wins, but a legacy unprovenanced value must not mask newer period evidence.
     """
     identity = _group_identity(target_group)
     result: dict[str, int] = {}
     target_rows = _rows_by_union(target_group)
     target_result_week = optional_int(target.get('resultWeekIndex')) or 0
-    # Retain the real pre-match observation after a duplicate merge replaces
-    # the cumulative score. Otherwise a reload/recollection sees only the
-    # post-match total and can no longer reproduce the valid weekly delta.
-    for union_id, row in target_rows.items():
-        saved_baseline = optional_int(row.get('settlementBaselineScore'))
-        if saved_baseline is not None and saved_baseline >= 0:
-            result[union_id] = saved_baseline
-    # ``resultWeekIndex >= 2`` identifies a post-match snapshot after the
-    # first week.  Its rows contain the current cumulative totals, never the
-    # pre-match baseline.  A duplicate same-week capture keeps the original
-    # pre-match ``resultWeekIndex`` (normally 1), so it still follows the
-    # precise target-row path below.
-    use_target_rows = target.get('half') == 'final' or target_result_week < 2
-    if use_target_rows:
-        for union_id, row in target_rows.items():
-            if union_id in result:
-                continue
-            if overrides and (identity, union_id) in overrides:
-                score = overrides[(identity, union_id)]
-            else:
-                score = _row_score(row)
-            if score is not None:
-                result[union_id] = score
-
-    target_week = optional_int(target.get('weekIndex'))
+    target_week = optional_int(target.get('weekIndex')) or 1
+    previous_week = target_week - 1
     candidates = [
         capture for capture in captures
-        if capture is not target
+        if str(capture.get('id') or '') != str(target.get('id') or '')
         and _same_scope(capture, target)
-        and (target_week is None or (optional_int(capture.get('weekIndex')) or 0) < target_week)
+        and (optional_int(capture.get('weekIndex')) or 0) <= target_week
+        and optional_int(capture.get('resultWeekIndex')) == previous_week
+        and capture.get('hasSettledScores') is True
+        and str(capture.get('createdAt') or '') <= str(target.get('createdAt') or '')
     ]
-    if target_result_week >= 2:
-        # Only an earlier result week can be a weekly baseline.  Keep legacy
-        # captures whose resultWeekIndex is absent, but never use another
-        # post-match snapshot from the same result week.
-        candidates = [
-            capture for capture in candidates
-            if (
-                optional_int(capture.get('resultWeekIndex')) is None
-                or (optional_int(capture.get('resultWeekIndex')) or 0) < target_result_week
-            )
-        ]
     candidates.sort(key=lambda capture: (
-        optional_int(capture.get('weekIndex')) or 0,
         str(capture.get('createdAt') or ''),
         str(capture.get('id') or ''),
     ), reverse=True)
-    missing = set(target_rows) - set(result)
-    if not missing:
-        return result
-
-    # Prefer the same group key when looking through prior snapshots.
-    for same_group_only in (True, False):
+    for union_id, row in target_rows.items():
+        saved = optional_int(row.get('settlementBaselineScore'))
+        provenance = row.get('settlementBaselineSource')
+        trusted = (isinstance(provenance, dict) and provenance.get('kind') == 'pre_match'
+                   and provenance.get('captureId') == target.get('id')
+                   and optional_int(provenance.get('resultWeekIndex')) == previous_week)
+        if saved is not None and saved >= 0 and trusted:
+            result[union_id] = saved
+            if sources is not None:
+                sources[union_id] = dict(provenance)
+            continue
+        if (target.get('half') == 'final' or target_result_week == previous_week
+                or (target_week == 1 and target_result_week <= 1)):
+            score = (overrides[(identity, union_id)] if overrides and (identity, union_id) in overrides
+                     else saved if saved is not None else _row_score(row))
+            if score is not None and score >= 0:
+                result[union_id] = score
+                if sources is not None:
+                    sources[union_id] = {'kind': 'pre_match', 'captureId': str(target.get('id') or ''),
+                                         'resultWeekIndex': previous_week}
+                continue
+        ambiguous = False
         for capture in candidates:
-            groups = capture.get('groups') or []
-            for candidate_group in groups:
-                if not isinstance(candidate_group, dict):
-                    continue
-                if same_group_only and _group_identity(candidate_group) != identity:
-                    continue
-                for union_id, row in _rows_by_union(candidate_group).items():
-                    if union_id not in missing:
-                        continue
-                    score = _row_score(row)
-                    if score is not None:
-                        result[union_id] = score
-                        missing.discard(union_id)
-                if not missing:
-                    return result
+            matches = [item for group in capture.get('groups') or [] if isinstance(group, dict)
+                       for item in group.get('alliances') or [] if isinstance(item, dict)
+                       and _row_union_id(item) == union_id]
+            if len(matches) > 1:
+                ambiguous = True
+                break
+            score = _row_score(matches[0]) if matches else None
+            if score is not None:
+                result[union_id] = score
+                if sources is not None:
+                    sources[union_id] = {'kind': 'previous_result', 'captureId': str(capture.get('id') or ''),
+                                         'resultWeekIndex': previous_week}
+                break
+        if not ambiguous and union_id not in result and saved is not None and saved >= 0:
+            result[union_id] = saved
     return result
 
 
@@ -1547,7 +1528,8 @@ def _settle_group_from_rank_map(
     row_count = len(target_group.get('alliances') or [])
     if row_count < 1 or row_count > 12 or len(target_rows) != row_count:
         return False, 0
-    baseline = _snapshot_baseline_scores(captures, target, target_group, overrides)
+    baseline_sources: dict[str, dict[str, Any]] = {}
+    baseline = _snapshot_baseline_scores(captures, target, target_group, overrides, baseline_sources)
     score_update_ids: set[str] = set()
     # Keep the saved target's rank snapshot current whenever this collection
     # contains the union.  Settlement itself remains gated by complete
@@ -1603,9 +1585,6 @@ def _settle_group_from_rank_map(
         for union_id, delta in deltas.items()
         if 1 <= delta <= 12 and delta_counts[delta] == 1
     }
-    if not supported_deltas:
-        return False, score_update_count
-
     settled_changed = False
     for union_id, target_row in target_rows.items():
         weekly_points = supported_deltas.get(union_id)
@@ -1625,6 +1604,8 @@ def _settle_group_from_rank_map(
             continue
         final_rank = 13 - weekly_points
         target_row['settlementBaselineScore'] = baseline[union_id]
+        if union_id in baseline_sources:
+            target_row['settlementBaselineSource'] = baseline_sources[union_id]
         if target_row.get('finalRank') != final_rank or target_row.get('weeklyPoints') != weekly_points:
             target_row['finalRank'] = final_rank
             target_row['weeklyPoints'] = weekly_points

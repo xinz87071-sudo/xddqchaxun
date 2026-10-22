@@ -81,6 +81,14 @@ export interface JiuyouAllianceRow {
   weeklyPoints?: number | null
   /** Internal observed pre-match score, not accepted from uploaded packages. */
   settlementBaselineScore?: number
+  /** Internal provenance; never accepted from a local import package. */
+  settlementBaselineSource?: JiuyouBaselineSource
+}
+
+export interface JiuyouBaselineSource {
+  kind: 'pre_match' | 'previous_result'
+  captureId: string
+  resultWeekIndex: number
 }
 
 export interface JiuyouFaction {
@@ -425,6 +433,14 @@ function normalizeJiuyouAlliance(value: unknown, fallbackRank: number): JiuyouAl
   const finalRank = finalRankRaw != null && finalRankRaw >= 1 && finalRankRaw <= 12 ? finalRankRaw : null
   const weeklyPoints = finalRank != null ? 13 - finalRank : null
   const settlementBaselineScore = finiteInteger(row.settlementBaselineScore)
+  const baselineSource = row.settlementBaselineSource as Partial<JiuyouBaselineSource> | null | undefined
+  const sourceWeek = finiteInteger(baselineSource?.resultWeekIndex)
+  const settlementBaselineSource = baselineSource
+    && (baselineSource.kind === 'pre_match' || baselineSource.kind === 'previous_result')
+    && typeof baselineSource.captureId === 'string' && baselineSource.captureId.length > 0
+    && baselineSource.captureId.length <= 128 && sourceWeek != null && sourceWeek >= 0 && sourceWeek <= 3
+    ? { kind: baselineSource.kind, captureId: baselineSource.captureId, resultWeekIndex: sourceWeek }
+    : undefined
   return {
     seedRank: finiteInteger(rowValue(row, 'seedRank', 'seed_rank', 'rank')) ?? fallbackRank,
     unionId: textValue(rowValue(row, 'unionId', 'union_id')),
@@ -436,6 +452,7 @@ function normalizeJiuyouAlliance(value: unknown, fallbackRank: number): JiuyouAl
     finalRank,
     weeklyPoints,
     ...(settlementBaselineScore != null && settlementBaselineScore >= 0 ? { settlementBaselineScore } : {}),
+    ...(settlementBaselineSource ? { settlementBaselineSource } : {}),
   }
 }
 
@@ -793,43 +810,56 @@ function baselineScores(
   target: JiuyouCapture,
   targetGroup: JiuyouGroupCapture,
   overrides: Map<string, number | null>,
+  sources = new Map<string, JiuyouBaselineSource>(),
 ): Map<string, number> {
   const result = new Map<string, number>()
-  for (const row of targetGroup.alliances) {
-    const observed = finiteInteger(row.settlementBaselineScore)
-    if (observed != null && observed >= 0) result.set(row.unionId, observed)
-  }
-  // A post-match total cannot also be its own pre-match baseline.
-  const useTargetScores = target.half === 'final' || target.resultWeekIndex < 2
-  for (const row of useTargetScores ? targetGroup.alliances : []) {
-    if (result.has(row.unionId)) continue
-    const score = overrides.has(`${groupIdentity(targetGroup)}:${row.unionId}`)
-      ? overrides.get(`${groupIdentity(targetGroup)}:${row.unionId}`)
-      : row.score
-    if (score != null && score >= 0) result.set(row.unionId, score)
-  }
-  if (result.size === targetGroup.alliances.length) return result
-
+  const previousWeek = target.weekIndex - 1
+  // Group numbers are reassigned weekly. The immediately preceding result
+  // period and stable union id are authoritative, never an older matching group.
   const candidates = captures
-    .filter((capture) => capture.id !== target.id && sameJiuyouScope(capture, target) && capture.weekIndex < target.weekIndex
-      && (target.resultWeekIndex < 2 || capture.resultWeekIndex < target.resultWeekIndex))
+    .filter((capture) => capture.id !== target.id && sameJiuyouScope(capture, target)
+      && capture.weekIndex <= target.weekIndex && capture.resultWeekIndex === previousWeek
+      && capture.hasSettledScores
+      && capture.createdAt <= target.createdAt)
     .sort((left, right) => (
-      right.weekIndex - left.weekIndex
-      || right.createdAt.localeCompare(left.createdAt)
+      right.createdAt.localeCompare(left.createdAt)
       || right.id.localeCompare(left.id)
     ))
-  const missing = () => targetGroup.alliances.filter((row) => !result.has(row.unionId))
-  for (const sameGroupOnly of [true, false]) {
-    for (const capture of candidates) {
-      for (const group of capture.groups) {
-        if (sameGroupOnly && groupIdentity(group) !== groupIdentity(targetGroup)) continue
-        for (const row of group.alliances) {
-          if (!missing().some((candidate) => candidate.unionId === row.unionId)) continue
-          if (row.score != null && row.score >= 0) result.set(row.unionId, row.score)
-        }
-        if (!missing().length) return result
+  for (const row of targetGroup.alliances) {
+    const saved = finiteInteger(row.settlementBaselineScore)
+    const provenance = row.settlementBaselineSource
+    const trustedPreMatch = provenance?.kind === 'pre_match'
+      && provenance.captureId === target.id && provenance.resultWeekIndex === previousWeek
+    if (saved != null && saved >= 0 && trustedPreMatch) {
+      result.set(row.unionId, saved)
+      sources.set(row.unionId, provenance!)
+      continue
+    }
+    // Preserve a genuine same-week pre-merge observation, including zero.
+    if (target.half === 'final' || target.resultWeekIndex === previousWeek
+      || (target.weekIndex === 1 && target.resultWeekIndex <= 1)) {
+      const score = overrides.has(`${groupIdentity(targetGroup)}:${row.unionId}`)
+        ? overrides.get(`${groupIdentity(targetGroup)}:${row.unionId}`) : (saved ?? row.score)
+      if (score != null && score >= 0) {
+        result.set(row.unionId, score)
+        sources.set(row.unionId, { kind: 'pre_match', captureId: target.id, resultWeekIndex: previousWeek })
+        continue
       }
     }
+    let ambiguous = false
+    for (const capture of candidates) {
+      const matches = capture.groups.flatMap((group) => group.alliances).filter((item) => item.unionId === row.unionId)
+      if (matches.length > 1) { ambiguous = true; break }
+      const score = matches[0]?.score
+      if (score != null && score >= 0) {
+        result.set(row.unionId, score)
+        sources.set(row.unionId, { kind: 'previous_result', captureId: capture.id, resultWeekIndex: previousWeek })
+        break
+      }
+    }
+    // Legacy observed baselines without surviving source captures remain a
+    // compatibility fallback, but cannot override newer period-backed evidence.
+    if (!ambiguous && !result.has(row.unionId) && saved != null && saved >= 0) result.set(row.unionId, saved)
   }
   return result
 }
@@ -852,7 +882,8 @@ function settleImportedGroup(
 
   // Capture the pre-match cumulative score before refreshing this row with
   // the just-imported post-match snapshot.
-  const baseline = baselineScores(captures, target, targetGroup, overrides)
+  const baselineSources = new Map<string, JiuyouBaselineSource>()
+  const baseline = baselineScores(captures, target, targetGroup, overrides, baselineSources)
   const changedIds = new Set<string>()
   for (const row of targetGroup.alliances) {
     const current = currentScores.get(row.unionId)
@@ -919,6 +950,8 @@ function settleImportedGroup(
     if (weeklyPoints == null) continue
     const finalRank = 13 - weeklyPoints
     row.settlementBaselineScore = baseline.get(row.unionId)
+    const source = baselineSources.get(row.unionId)
+    if (source) row.settlementBaselineSource = source
     if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
       row.weeklyPoints = weeklyPoints
       row.finalRank = finalRank

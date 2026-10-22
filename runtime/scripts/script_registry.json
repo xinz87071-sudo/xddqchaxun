@@ -434,6 +434,12 @@
       "role": "cli-or-maintenance",
       "dependencies": []
     },
+    "repair_jiuyou_baselines.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "collect_jiuyou_admin_groups.py"
+      ]
+    },
     "run_login_tests_offline.py": {
       "role": "cli-or-maintenance",
       "dependencies": []
