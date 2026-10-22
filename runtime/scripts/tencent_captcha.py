@@ -257,7 +257,7 @@ class ImageConfidenceError(LoginStageError):
     """Only a low absolute score is eligible for the same-image v2 fallback."""
     def __init__(self):
         super().__init__('captcha', 'failed', message='验证码图片定位绝对分数不足，未提交验证',
-                         substage='image_locate')
+                         substage='image_locate_low_score')
 
 
 def _load_slide_images(background: bytes, sprite: bytes, challenge: Challenge):
@@ -265,7 +265,7 @@ def _load_slide_images(background: bytes, sprite: bytes, challenge: Challenge):
         import numpy as np
         from PIL import Image
     except ImportError:
-        raise error('failed', '纯协议识别缺少 numpy/Pillow，未提交验证', substage='image_locate') from None
+        raise error('failed', '纯协议识别缺少 numpy/Pillow，未提交验证', substage='image_locate_dependency') from None
     try:
         with Image.open(io.BytesIO(background)) as image:
             if max(image.size) > 2048:
@@ -280,9 +280,9 @@ def _load_slide_images(background: bytes, sprite: bytes, challenge: Challenge):
                 raise ValueError()
             rgba = np.asarray(image.convert('RGBA').crop((sx, sy, sx + width, sy + height)))
     except Exception:
-        raise error('invalid_response', '验证码图片无法按题面解析', substage='image_locate') from None
+        raise error('invalid_response', '验证码图片无法按题面解析', substage='image_locate_bad_input') from None
     if max(width, height) > 256 or bg.shape[1] < width or bg.shape[0] < height:
-        raise error('invalid_response', '验证码图形尺寸不受支持', substage='image_locate')
+        raise error('invalid_response', '验证码图形尺寸不受支持', substage='image_locate_bad_input')
     mask = rgba[:, :, 3] > 200
     for _ in range(2):
         mask = (mask & np.roll(mask, 1, 0) & np.roll(mask, -1, 0)
@@ -290,7 +290,7 @@ def _load_slide_images(background: bytes, sprite: bytes, challenge: Challenge):
         mask[[0, -1], :] = False
         mask[:, [0, -1]] = False
     if int(mask.sum()) < 25:
-        raise error('failed', '验证码拼图有效像素不足，未提交验证', substage='image_locate')
+        raise error('failed', '验证码拼图有效像素不足，未提交验证', substage='image_locate_bad_input')
     gray = np.asarray(Image.fromarray(rgba).convert('L'), dtype=np.float32)
     return np, bg, gray, mask, width, height
 
@@ -329,10 +329,10 @@ def locate_piece(background: bytes, sprite: bytes, challenge: Challenge) -> tupl
     _np, bg, gray, mask, width, height = _load_slide_images(background, sprite, challenge)
     hit = _scan_slide(bg, gray, mask, challenge, width, height, radius=2)
     if hit is None:
-        raise error('failed', '验证码没有可识别纹理或可搜索位置', substage='image_locate')
+        raise error('failed', '验证码没有可识别纹理或可搜索位置', substage='image_locate_bad_input')
     best, second, x, _y = hit
     if not all(math.isfinite(v) for v in (best, second)) or best - second < 0.03:
-        raise error('failed', '验证码位置置信度不足或有歧义，未提交验证', substage='image_locate')
+        raise error('failed', '验证码位置置信度不足或有歧义，未提交验证', substage='image_locate_ambiguous')
     if best < 0.78:
         raise ImageConfidenceError()
     # A horizontal-only element cannot change its response Y; the small row
@@ -355,11 +355,19 @@ def locate_piece_v2(background: bytes, sprite: bytes, challenge: Challenge) -> t
     if gray_hit is not None and gradient_hit is not None:
         gb, gs, x, _gy = gray_hit
         rb, rs, rx, _ry = gradient_hit
-        if (all(math.isfinite(v) for v in (gb, gs, rb, rs))
-                and gb >= 0.68 and gb - gs >= 0.08
-                and rb >= 0.55 and rb - rs >= 0.10 and abs(x - rx) <= 4):
+        if not all(math.isfinite(v) for v in (gb, gs, rb, rs)):
+            raise error('failed', '验证码双指标位置分数无效，未提交验证',
+                        substage='image_locate_dual_mismatch')
+        if abs(x - rx) > 4:
+            raise error('failed', '验证码双指标位置不一致，未提交验证',
+                        substage='image_locate_dual_mismatch')
+        if (gb >= 0.68 and gb - gs >= 0.08
+                and rb >= 0.55 and rb - rs >= 0.10):
             return x, challenge.initial_pos[1]
-    raise error('failed', '验证码双指标位置置信度不足或不一致，未提交验证', substage='image_locate')
+        raise error('failed', '验证码双指标位置置信度不足，未提交验证',
+                    substage='image_locate_low_score')
+    raise error('failed', '验证码没有可识别纹理或可搜索位置，未提交验证',
+                substage='image_locate_bad_input')
 
 
 @dataclass(frozen=True)
@@ -368,7 +376,9 @@ class Settings:
     timeout: float = 20.0
     minimum_interval: float = 60.0
     risk_cooldown: float = 1200.0  # Local protection policy, not a server TTL claim.
-    node: str = 'node'
+    node: str = 'node'  # Preserve the existing positional constructor arguments.
+    global_interval: float = 8.0  # Short spacing between different accounts.
+    risk_global_interval: float = 60.0  # Short global pause after a server risk code.
 
 
 def settings_from_env(environ: Mapping[str, str] | None = None) -> Settings | None:
@@ -381,7 +391,23 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> Settings | No
     appid = env.get('XDDQ_CAPTCHA_APP_ID', DEFAULT_APP_ID).strip()
     if not re.fullmatch(r'\d{5,20}', appid):
         raise error('failed', '验证码 AppId 配置无效')
-    return Settings(appid=appid, node=env.get('XDDQ_CAPTCHA_NODE', 'node').strip() or 'node')
+    def _positive(name: str, default: float) -> float:
+        raw = env.get(name, '').strip()
+        if not raw:
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            raise error('failed', f'{name} 配置无效') from None
+        if not math.isfinite(value) or value <= 0:
+            raise error('failed', f'{name} 配置无效')
+        return value
+    return Settings(
+        appid=appid,
+        node=env.get('XDDQ_CAPTCHA_NODE', 'node').strip() or 'node',
+        global_interval=_positive('XDDQ_CAPTCHA_GLOBAL_INTERVAL', 8.0),
+        risk_global_interval=_positive('XDDQ_CAPTCHA_RISK_GLOBAL_INTERVAL', 60.0),
+    )
 
 
 class AttemptGate:
@@ -390,39 +416,77 @@ class AttemptGate:
         self.directory = directory or runtime_root(__file__) / 'cache' / 'captcha-protocol'
         self.clock = clock
 
+    def _account_path(self, account_key: str | None) -> Path:
+        if not account_key:
+            return self.directory / 'gate.json'  # Legacy single gate.
+        # Only an explicitly marked digest is already hashed. A raw key that
+        # happens to be 16 hex characters must still be hashed before storage.
+        digest = (account_key.removeprefix('sha256:') if re.fullmatch(r'sha256:[0-9a-f]{16}', account_key)
+                  else hashlib.sha256(account_key.encode('utf-8')).hexdigest()[:16])
+        return self.directory / f'gate.{digest}.json'
+
+    @staticmethod
+    def _read_until(path: Path) -> float:
+        try:
+            state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+            if not isinstance(state, dict):
+                raise ValueError()
+            until = state.get('nextAllowedAt', 0)
+            if type(until) not in (int, float) or not math.isfinite(until):
+                raise ValueError()
+            return float(until)
+        except LoginStageError:
+            raise
+        except (OSError, ValueError, TypeError):
+            raise error('storage_error', '验证码冷却状态不可用，未发送新挑战') from None
+
+    def _save(self, path: Path, delay: float) -> None:
+        self._save_until(path, self.clock() + delay)
+
+    def _save_until(self, path: Path, until: float) -> None:
+        # All callers hold the same cross-process lock. Extending a cooldown
+        # must never overwrite a longer existing deadline with a shorter one.
+        until = max(until, self._read_until(path))
+        try:
+            temp = path.with_suffix('.tmp')
+            temp.write_text(json.dumps({'version': 1, 'nextAllowedAt': until}), encoding='utf-8')
+            temp.replace(path)
+        except OSError:
+            raise error('storage_error', '验证码冷却状态无法保存，已停止') from None
+
     @contextmanager
-    def reserve(self, settings: Settings):
+    def reserve(self, settings: Settings, account_key: str | None = None):
         if not _GATE_LOCK.acquire(blocking=False):
             raise error('captcha_required', '验证码处理正忙，未发送新挑战')
         try:
             with pool_lock(self.directory / 'gate.json'):
-                path = self.directory / 'gate.json'
-                try:
-                    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-                    if not isinstance(state, dict):
-                        raise ValueError()
-                    until = state.get('nextAllowedAt', 0)
-                    if type(until) not in (int, float) or not math.isfinite(until):
-                        raise ValueError()
-                    if self.clock() < until:
-                        raise error('captcha_required', '验证码处于本地冷却，未发送新挑战')
-                except LoginStageError:
-                    raise
-                except (OSError, ValueError, TypeError):
-                    raise error('storage_error', '验证码冷却状态不可用，未发送新挑战') from None
-                def save(delay):
-                    try:
-                        temp = path.with_suffix('.tmp')
-                        temp.write_text(json.dumps({'version': 1, 'nextAllowedAt': self.clock() + delay}), encoding='utf-8')
-                        temp.replace(path)
-                    except OSError:
-                        raise error('storage_error', '验证码冷却状态无法保存，已停止') from None
-                save(settings.minimum_interval)
+                account_path = self._account_path(account_key)
+                global_path = self.directory / 'gate.global.json'
+                now = self.clock()
+                global_until = self._read_until(global_path)
+                # Recheck legacy state on every scoped reservation: an older
+                # worker can extend it even after a global file already exists.
+                if account_key:
+                    legacy_until = self._read_until(self.directory / 'gate.json')
+                    if legacy_until > max(now, global_until):
+                        self._save_until(global_path, legacy_until)
+                        global_until = legacy_until
+                if now < self._read_until(account_path):
+                    raise error('captcha_required', '验证码处于本地冷却，未发送新挑战')
+                # No-key callers retain their 60/1200s gate.json semantics,
+                # but cannot bypass a scoped caller's global risk pause.
+                if now < global_until:
+                    raise error('captcha_required', '验证码处于本地冷却，未发送新挑战')
+                self._save(account_path, settings.minimum_interval)
+                if account_key:
+                    self._save(global_path, settings.global_interval)
                 try:
                     yield
                 except LoginStageError as exc:
                     if exc.status == 'risk_control' or exc.numeric_code == 12:
-                        save(settings.risk_cooldown)
+                        self._save(account_path, settings.risk_cooldown)
+                        if account_key:
+                            self._save(global_path, settings.risk_global_interval)
                     raise
         except RuntimeError as exc:
             if isinstance(exc, LoginStageError):
@@ -556,7 +620,8 @@ class ProtocolSolver:
         def check():
             if cancelled():
                 raise error('failed', '验证码处理已取消，未继续请求', substage='cancelled')
-        with captcha_step('gate'), self.gate.reserve(self.settings):
+        account_key = str(context.get('_captcha_account_key') or '').strip() or None
+        with captcha_step('gate'), self.gate.reserve(self.settings, account_key=account_key):
             check()
             if self.tdc_runner is run_tdc:
                 with captcha_step('tdc_runtime'):

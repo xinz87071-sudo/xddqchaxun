@@ -12,8 +12,11 @@ export const LOGIN_STAGE_STATUSES = [
 export type LoginStageStatus = typeof LOGIN_STAGE_STATUSES[number]
 export const LOGIN_CAPTCHA_SUBSTAGES = [
   'prehandle', 'challenge_init', 'asset_fetch', 'image_locate', 'pow',
+  'image_locate_bad_input', 'image_locate_low_score', 'image_locate_ambiguous',
+  'image_locate_dual_mismatch', 'image_locate_dependency',
   'tdc_runtime', 'tdc_execute', 'verify_request', 'verify_response',
   'proof_consume', 'gate', 'cancelled', 'unexpected_exception',
+  'manual_timeout', 'manual_bridge', 'challenge_rejected',
 ] as const
 export type LoginCaptchaSubstage = typeof LOGIN_CAPTCHA_SUBSTAGES[number]
 export interface LoginStageEvidence {
@@ -48,10 +51,15 @@ const statusLabels: Record<LoginStageStatus, string> = {
 }
 const substageLabels: Record<LoginCaptchaSubstage, string> = {
   prehandle: '题面初始化', challenge_init: '验证码入口初始化', asset_fetch: '资源获取/解压',
-  image_locate: '图片定位', pow: 'PoW 计算', tdc_runtime: 'TDC 运行依赖',
+  image_locate: '图片定位', image_locate_bad_input: '图片/尺寸/遮罩异常',
+  image_locate_low_score: '定位分数不足', image_locate_ambiguous: '定位歧义',
+  image_locate_dual_mismatch: '双指标不一致', image_locate_dependency: '定位依赖缺失',
+  pow: 'PoW 计算', tdc_runtime: 'TDC 运行依赖',
   tdc_execute: 'TDC 执行', verify_request: '验证提交', verify_response: '验证响应',
   proof_consume: '证明绑定/消费', gate: '本地锁/保护间隔', cancelled: '已取消',
   unexpected_exception: '未分类本地异常',
+  manual_timeout: '人工验证等待超时', manual_bridge: '人工验证交接未完成',
+  challenge_rejected: '人工验证后渠道仍要求验证',
 }
 
 function record(value: unknown): Record<string, unknown> | null {

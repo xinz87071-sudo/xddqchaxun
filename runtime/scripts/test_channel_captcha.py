@@ -1,3 +1,4 @@
+import hashlib
 import types
 import unittest
 from unittest.mock import patch
@@ -21,6 +22,29 @@ class Solver:
 
 
 class ChannelCaptchaTests(unittest.TestCase):
+    def test_account_gate_key_is_internal_normalized_hash_not_a_request_field(self):
+        contexts, forms = [], []
+
+        class ContextSolver(Solver):
+            def solve(self, attempt_id, context, *, cancelled):
+                contexts.append(dict(context))
+                return super().solve(attempt_id, context, cancelled=cancelled)
+
+        def post(form, _timeout):
+            forms.append(dict(form))
+            return {'code': 110403} if len(forms) == 1 else SUCCESS
+
+        result = channel_login(
+            account=' Fixture-User ', password='fixture-pass', post=post,
+            sdk_context={'_captcha_account_key': 'untrusted-override'},
+            captcha_solver=ContextSolver(),
+        )
+        self.assertTrue(result['ok'])
+        expected = hashlib.sha256(b'fixture-user').hexdigest()[:16]
+        self.assertEqual(contexts[0]['_captcha_account_key'], 'sha256:' + expected)
+        self.assertTrue(all('_captcha_account_key' not in form for form in forms))
+        self.assertTrue(all(expected not in str(form) for form in forms))
+
     def test_exactly_one_resume_preserves_original_form(self):
         forms, events = [], []
         solver = Solver()

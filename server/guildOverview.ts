@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { manualCaptchaWaitBudgetMs, spawnWithManualCaptcha as spawn } from './manualCaptchaRuntime.ts'
 import { sanitizeLoginDiagnostics } from '../src/localData/loginDiagnostics.js'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -112,7 +112,7 @@ export interface GuildOverviewServiceOptions {
   collectionLockFile?: string
   runner?: GuildOverviewRunner
   clock?: () => number
-  /** Test seam; production defaults to the required 150 second child-process limit. */
+  /** Test seam; only explicitly interactive runs add the manual CAPTCHA budget. */
   timeoutMs?: number
   /** Optional guard for existing collectors that share the game account session. */
   isExternalBusy?: () => boolean
@@ -1091,6 +1091,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         serverId: Number(plan.account.serverId),
       },
     }
+    const timeoutLimit = QUERY_TIMEOUT_MS + manualCaptchaWaitBudgetMs()
     const context: GuildOverviewRunnerContext = {
       signal: plan.active.controller.signal,
       pythonCommand: options.pythonCommand,
@@ -1099,7 +1100,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       outputsRoot,
       secretsRoot,
       collectionLockFile,
-      timeoutMs: Math.min(QUERY_TIMEOUT_MS, Math.max(1, options.timeoutMs ?? QUERY_TIMEOUT_MS)),
+      timeoutMs: Math.min(timeoutLimit, Math.max(1, options.timeoutMs ?? timeoutLimit)),
     }
     let run: Promise<string>
     try {

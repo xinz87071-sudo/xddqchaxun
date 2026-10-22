@@ -2,6 +2,8 @@
 
 最后更新：2026-10-19（Asia/Shanghai）
 
+> **网站人工续交新增（2026-10-22，源码/离线范围）：** 仅用户在网页手动启动、带显式标记的游戏凭据登录任务使用独立人工验证码会话，明确 `110403` 时等待网页操作并续交原请求一次，详见 [MANUAL_CAPTCHA_WEBSITE.md](./MANUAL_CAPTCHA_WEBSITE.md)。自动任务、注册补录、无标记旧 API 和独立 CLI/调度仍保持本文下方的原有 `off/protocol` 开关；真实域名/渠道/WSS 接受尚需另行验收。
+
 代码源：`D:\桌面\xddqchaxun`
 
 专项研究产物：`D:\桌面\xddq妖盟网页\outputs\captcha_protocol_impl_20261019_1`

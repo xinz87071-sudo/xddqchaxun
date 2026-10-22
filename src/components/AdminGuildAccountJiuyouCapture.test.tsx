@@ -138,7 +138,7 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(confirmStart.mock.calls[0]?.[0]).toContain('不自动发布')
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不采战力')
     expect(confirmStart.mock.calls[0]?.[0]).toContain('会话失效时仅重新登录一次')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('验证码立即停止')
+    expect(confirmStart.mock.calls[0]?.[0]).toContain('遇验证码请在页面人工完成，超时或取消即停止')
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不回退密码')
     expect(startRequest).toHaveBeenCalledExactlyOnceWith('cross/account-a')
     expect(onConfirmed).toHaveBeenCalledOnce()

@@ -7,6 +7,7 @@ import { useTheme } from '../hooks/useTheme'
 import { useSiteActivity } from '../hooks/useSiteActivity'
 import { BrandLockup } from './Logo'
 import { MembershipDialog } from './MembershipDialog'
+import { GameLoginCaptchaPanel } from './GameLoginCaptchaPanel'
 import { getMainClassName } from './layoutClassName'
 import { markMembershipIntroSeen, shouldShowMembershipIntro } from './membershipIntro'
 import { preloadIdleRoutes, preloadRoute } from '../routePreload'
@@ -163,6 +164,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <main className={mainClassName}>
         {children}
       </main>
+      <GameLoginCaptchaPanel />
       {membershipOpen && (
         <MembershipDialog active={premiumAllowed} onClose={closeMembership} />
       )}

@@ -1,4 +1,6 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { manualCaptchaBroker, spawnWithManualCaptcha as spawn, withGameLoginRequest, withoutManualGameLogin } from './manualCaptchaRuntime.ts'
+import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
 import { sanitizeLoginGatewayJob, validateLoginServerSelection } from '../src/localData/loginGateway.js'
 import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
@@ -525,6 +527,21 @@ function securityMiddleware(): HttpMiddleware {
     securityMonitor: SECURITY_MONITOR,
   })
 }
+
+/** Only explicitly marked interactive task-start requests enable human CAPTCHA. */
+function gameLoginContextMiddleware(): HttpMiddleware {
+  return async (req, res, next) => {
+    try {
+      await withGameLoginRequest(req, requestSiteUser(req), next)
+    } catch {
+      return sendJson(res, 503, { ok: false, error: 'captcha_unavailable', message: '游戏登录验证服务暂不可用' })
+    }
+  }
+}
+
+const manualCaptchaRouteHandler = createManualCaptchaRouteHandler({
+  broker: manualCaptchaBroker, config: SECURITY_CONFIG, sendJson,
+})
 
 function enforceRateLimit(
   req: IncomingMessage,
@@ -2609,7 +2626,7 @@ async function startRegistrationDiscoveryJob(unionId: string) {
       createdAt: new Date().toISOString(),
       finishedAt: null,
     })
-    const task = registrationDiscoveryQueue.then(() => runRegistrationDiscovery(jobId, unionId))
+    const task = registrationDiscoveryQueue.then(() => withoutManualGameLogin(() => runRegistrationDiscovery(jobId, unionId)))
     registrationDiscoveryQueue = task.catch(() => undefined)
   } catch (error) {
     activeRegistrationDiscoveries.delete(unionId)
@@ -6734,11 +6751,14 @@ function apiMiddleware(): HttpMiddleware {
         if (!req.url?.startsWith('/api')) return next()
 
         try {
-          const body = await readLimitedBody(req, SECURITY_CONFIG.maxBodyBytes)
           const requestUrl = new URL(req.url || '/', 'http://127.0.0.1')
           const pathname = requestUrl.pathname
+          const body = await readLimitedBody(req, pathname.startsWith('/api/game-login/captchas')
+            ? 12 * 1024 : SECURITY_CONFIG.maxBodyBytes)
           const sessionToken = requestSessionToken(req)
           const localUser = siteAuth.authenticate(sessionToken)
+
+          if (manualCaptchaRouteHandler({ req, res, pathname, user: localUser, body })) return
 
           if (await miniDiscoveryRouteHandler({ req, res, pathname, body })) return
           if (await miniRouteHandler({
@@ -7351,18 +7371,19 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     : null
   registrationCatalogTimer?.unref()
 
+  const assembly = createHttpMiddlewareAssembly(
+    securityMiddleware(),
+    localDataMiddleware(),
+    apiMiddleware(),
+  )
   return {
-    handler: createMiddlewareRunner(createHttpMiddlewareAssembly(
-      securityMiddleware(),
-      localDataMiddleware(),
-      apiMiddleware(),
-    ), sendJson),
+    handler: createMiddlewareRunner([assembly[0], gameLoginContextMiddleware(), ...assembly.slice(1)], sendJson),
     async close() {
       adminQueryAbort.abort()
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
-      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close()])
+      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close()])
     },
   }
 }

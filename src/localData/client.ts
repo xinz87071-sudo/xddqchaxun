@@ -47,6 +47,7 @@ import type { ExportScope } from './exportScope'
 import type { RealmFilterKey } from '../utils/realm'
 import { readLocalSearchProgress } from './searchProgress'
 import type { AdminRatingManagement } from './ratingManagement'
+import { MANUAL_GAME_LOGIN_HEADERS } from '../../shared/manualGameLogin'
 
 const LOCAL_DATA_CACHE_TTL_MS = 60_000
 const ownedCrossRegionsCache = new Map<string, {
@@ -485,7 +486,7 @@ export async function collectExistingLoginCrossAccount(id: string) {
 export async function refreshLoginMaterialCrossAccount(id: string, selection?: { serverId: number; selectionJobId: string }) {
   return fetchJson<{ jobId: string; status: 'running' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(id)}/refresh-login-material`,
-    { method: 'POST', ...(selection ? { body: JSON.stringify(selection) } : {}) },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, ...(selection ? { body: JSON.stringify(selection) } : {}) },
   )
 }
 
@@ -578,7 +579,7 @@ export async function configureCrossRegionRatingAccount(
 export async function startRatingAccountCollection(accountId: string) {
   return fetchJson<{ jobId: string; status: 'running' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/rating-collection`,
-    { method: 'POST' },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS },
   )
 }
 
@@ -595,14 +596,14 @@ export async function updateCrossAccountSettings(id: string, input: { topN: numb
 export async function startCrossAccountManualRatingCollection(accountId: string) {
   return fetchJson<{ jobId: string; status: 'running' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/manual-rating-collection`,
-    { method: 'POST' },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS },
   )
 }
 
 export async function startCrossAccountJiuyouGroupCapture(accountId: string) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/jiuyou-group-captures`,
-    { method: 'POST', body: JSON.stringify({}) },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: JSON.stringify({}) },
   )
 }
 
@@ -644,6 +645,7 @@ export async function startMonthlyRatingUpdate(options: RatingUpdateStartOptions
   const body = options.onlyPendingMonth ? JSON.stringify({ onlyPendingMonth: true }) : undefined
   return fetchJson<{ jobId: string; status: 'running' }>('/local-admin/rating-accounts/monthly-update', {
     method: 'POST',
+    headers: MANUAL_GAME_LOGIN_HEADERS,
     body,
   })
 }
@@ -663,6 +665,7 @@ export async function fetchManualRatingCoverage(input?: { minSid: number; maxSid
 export async function startManualRatingBackfill(input: { minSid: number; maxSid: number }) {
   return fetchJson<{ jobId: string; status: 'pending' }>('/local-admin/manual-rating/jobs', {
     method: 'POST',
+    headers: MANUAL_GAME_LOGIN_HEADERS,
     body: JSON.stringify(input),
   })
 }
@@ -724,7 +727,7 @@ export async function startJiuyouCapture(input:
   | { account: string; password: string }) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     '/local-admin/jiuyou/captures',
-    { method: 'POST', body: JSON.stringify(input) },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: JSON.stringify(input) },
   )
 }
 
@@ -742,6 +745,7 @@ export async function startJiuyouAllGroupCapture(input?: {
     '/local-admin/jiuyou/all-group-captures',
     {
       method: 'POST',
+      headers: MANUAL_GAME_LOGIN_HEADERS,
       body: JSON.stringify(body),
     },
   )
@@ -752,7 +756,7 @@ export async function startJiuyouLocalExport(input:
   | { account: string; password: string; collectionMode?: 'vpn_chained_socks5' }) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     '/local-admin/jiuyou/local-exports',
-    { method: 'POST', body: JSON.stringify(input) },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: JSON.stringify(input) },
   )
 }
 
@@ -826,7 +830,7 @@ export async function downloadJiuyouLocalExport(jobId: string) {
 export async function settleJiuyouCapture(captureId: string, accountId?: string) {
   return fetchJson<{ ok: true; jobId: string; status: 'queued' }>(
     `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/settlement`,
-    { method: 'POST', body: JSON.stringify(accountId ? { accountId } : {}) },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: JSON.stringify(accountId ? { accountId } : {}) },
   )
 }
 
@@ -1058,6 +1062,7 @@ export async function fetchLocalJiuyou(
 export async function startFullUnionUpdate(options: BulkUpdateStartOptions = {}) {
   return fetchJson<{ jobId: string; status: 'running' }>('/local-admin/full-union-pool/update', {
     method: 'POST',
+    headers: MANUAL_GAME_LOGIN_HEADERS,
     body: JSON.stringify(options),
   })
 }
@@ -1071,6 +1076,7 @@ export async function fetchFullUnionUpdateJob(jobId: string) {
 export async function startFullMemberUpdate(options: BulkUpdateStartOptions = {}) {
   return fetchJson<{ jobId: string; status: 'running' }>('/local-admin/full-member-pool/update', {
     method: 'POST',
+    headers: MANUAL_GAME_LOGIN_HEADERS,
     body: JSON.stringify(options),
   })
 }

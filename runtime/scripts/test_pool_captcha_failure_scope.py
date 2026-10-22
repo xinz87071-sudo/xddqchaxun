@@ -12,6 +12,14 @@ from session_recovery_budget import RecoveryBudget
 
 
 class PoolCaptchaFailureScopeTests(unittest.TestCase):
+    IMAGE_REASONS = (
+        ("image_locate_bad_input", "failed"),
+        ("image_locate_bad_input", "invalid_response"),
+        ("image_locate_low_score", "failed"),
+        ("image_locate_ambiguous", "failed"),
+        ("image_locate_dual_mismatch", "failed"),
+        ("image_locate_dependency", "failed"),
+    )
     # Captured shape: the older channel challenge is retained in stages while
     # lastFailure records the later local captcha failure.
     IMAGE_LOCATE_FAILURE = {
@@ -45,6 +53,45 @@ class PoolCaptchaFailureScopeTests(unittest.TestCase):
                 self.assertEqual(
                     collector.RefreshCoordinator._recovery_outcome(error, diagnostics),
                     "account_blocked",
+                )
+
+    def test_detailed_image_reasons_preserve_account_failure_scope(self):
+        for substage, status in self.IMAGE_REASONS:
+            diagnostic = {"lastFailure": {
+                "phase": "captcha", "status": status, "substage": substage,
+            }}
+            with self.subTest(substage=substage, status=status):
+                self.assertEqual(
+                    collector.RefreshCoordinator._recovery_outcome(
+                        "验证码本地处理失败", diagnostic
+                    ), "account_blocked",
+                )
+                self.assertEqual(
+                    collector.RefreshCoordinator._recovery_outcome(
+                        login_diagnostics.LoginStageError("captcha", status, substage=substage)
+                    ), "account_blocked",
+                )
+
+    def test_detailed_image_reasons_never_override_server_limits(self):
+        limits = (
+            login_diagnostics.LoginStageError("captcha", "risk_control", 12),
+            login_diagnostics.LoginStageError("channel", "network_error", http_status=429),
+        )
+        for substage, status in self.IMAGE_REASONS:
+            local = {"lastFailure": {
+                "phase": "captcha", "status": status, "substage": substage,
+            }}
+            for error in limits:
+                with self.subTest(substage=substage, error=str(error)):
+                    self.assertEqual(
+                        collector.RefreshCoordinator._recovery_outcome(error, local),
+                        "blocked",
+                    )
+            server_code = {"lastFailure": {**local["lastFailure"], "code": 403}}
+            with self.subTest(substage=substage, code=403):
+                self.assertEqual(
+                    collector.RefreshCoordinator._recovery_outcome("验证码响应未知", server_code),
+                    "blocked",
                 )
 
     def test_all_confirmed_gate_failure_statuses_are_account_scoped(self):

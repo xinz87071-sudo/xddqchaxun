@@ -265,7 +265,7 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     await button?.props.onClick?.()
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只使用已有登录 JSON 账号'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('会话失效时仅重新登录一次'))
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('验证码立即停止'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('遇验证码请在页面人工完成，超时或取消即停止'))
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不刷新登录、不回退密码')
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('自动去重并补齐已有分组'))
     expect(onStart).toHaveBeenCalledWith({ existingLoginJsonOnly: true, concurrency: 16, intervalSeconds: 0 })

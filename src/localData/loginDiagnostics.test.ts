@@ -4,6 +4,26 @@ import { sanitizeCrossAccount } from './normalizers'
 
 const at = '2026-10-15T01:00:00Z'
 describe('credential-free login evidence', () => {
+  it.each([
+    ['image_locate_bad_input', '图片/尺寸/遮罩异常'],
+    ['image_locate_low_score', '定位分数不足'],
+    ['image_locate_ambiguous', '定位歧义'],
+    ['image_locate_dual_mismatch', '双指标不一致'],
+    ['image_locate_dependency', '定位依赖缺失'],
+    ['image_locate', '图片定位'],
+  ])('preserves captcha reason %s through account projection and display', (substage, label) => {
+    const diagnostics = sanitizeLoginDiagnostics({ version: 1, stages: {
+      captcha: { status: 'failed', at, substage, message: 'PRIVATE', token: 'PRIVATE' },
+    }, lastFailure: { phase: 'captcha' } })
+    const safe = sanitizeCrossAccount({ id: 'fixture', label: 'fixture', createdAt: at, loginDiagnostics: diagnostics })
+    expect(safe.loginDiagnostics?.stages.captcha?.substage).toBe(substage)
+    expect(safe.loginDiagnostics?.lastFailure?.substage).toBe(substage)
+    expect(loginDiagnosticLines(safe.loginDiagnostics)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'captcha', substage, text: expect.stringContaining(label) }),
+    ]))
+    expect(JSON.stringify(safe)).not.toContain('PRIVATE')
+    expect(wssVerificationText(safe.loginDiagnostics)).toContain('尚未验证')
+  })
   it('shows server-list selection failures without exposing identities or pretending WSS passed', () => {
     const safe = sanitizeLoginDiagnostics({ version: 1, stages: {
       server_list: { status: 'rejected', at, openId: 'PRIVATE', response: 'PRIVATE' },

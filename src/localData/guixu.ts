@@ -1,4 +1,5 @@
 import type { JiuyouAccountOption } from './types'
+import { MANUAL_GAME_LOGIN_HEADERS } from '../../shared/manualGameLogin'
 
 export interface GuixuJob {
   id: string
@@ -32,7 +33,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
     credentials: 'include',
-    headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
   })
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new Error(body?.message || `请求失败（HTTP ${response.status}）`)
@@ -49,7 +50,7 @@ export function fetchGuixuAccounts(signal?: AbortSignal) {
 
 export function startGuixuCollection(input: GuixuCollectionInput) {
   return request<{ ok: true; jobId: string; status: 'queued' }>('/local-admin/guixu/collections', {
-    method: 'POST', body: JSON.stringify(input),
+    method: 'POST', ...(input.source === 'pool' ? { headers: MANUAL_GAME_LOGIN_HEADERS } : {}), body: JSON.stringify(input),
   })
 }
 

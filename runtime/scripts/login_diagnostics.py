@@ -28,8 +28,11 @@ FAILURES = STATUSES - {'checking', 'passed', 'ready', 'closed', 'not_checked'}
 # Allowlisted captcha sub-stage labels. Fixed strings only; never server payload.
 SUBSTAGES = frozenset({
     'prehandle', 'challenge_init', 'asset_fetch', 'image_locate', 'pow',
+    'image_locate_bad_input', 'image_locate_low_score', 'image_locate_ambiguous',
+    'image_locate_dual_mismatch', 'image_locate_dependency',
     'tdc_runtime', 'tdc_execute', 'verify_request', 'verify_response',
     'proof_consume', 'gate', 'cancelled', 'unexpected_exception',
+    'manual_timeout', 'manual_bridge', 'challenge_rejected',
 })
 MESSAGES = {
     'risk_control': '服务端明确返回防刷/风控限制',

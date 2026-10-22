@@ -114,6 +114,9 @@ export function applySecurityHeaders(
   allowedOrigin: string | null = null,
 ) {
   const scriptSource = config.allowDevInlineScripts ? "'self' 'unsafe-inline'" : "'self'"
+  // Explicit hosts in the official dynamically loaded TCaptcha SDK (2026-10-22).
+  // Do not relax to https: / wildcards / unsafe-eval for a login popup.
+  const captchaSources = 'https://turing.captcha.qcloud.com https://ca.turing.captcha.qcloud.com https://turing.captcha.gtimg.com https://global.turing.captcha.gtimg.com https://cloudcache.tencentcs.com'
   const requestIdValue = String(req.headers['x-request-id'] || '')
   const requestId = /^[A-Za-z0-9._-]{8,80}$/.test(requestIdValue) ? requestIdValue : randomUUID()
   req.headers['x-request-id'] = requestId
@@ -126,7 +129,7 @@ export function applySecurityHeaders(
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
   res.setHeader(
     'Content-Security-Policy',
-    `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src ${scriptSource}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:`,
+    `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src ${scriptSource} ${captchaSources}; frame-src 'self' ${captchaSources}; style-src 'self' 'unsafe-inline'; img-src 'self' data: ${captchaSources}; font-src 'self' data:; connect-src 'self' ws: wss: ${captchaSources} https://rce.tencentrio.com`,
   )
   if (requestIsHttps(req, config)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')

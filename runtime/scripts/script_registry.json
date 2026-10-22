@@ -54,6 +54,7 @@
       "role": "web-support",
       "dependencies": [
         "login_diagnostics.py",
+        "manual_captcha.py",
         "runtime_paths.py",
         "tencent_captcha.py"
       ]
@@ -360,6 +361,10 @@
         "refresh_login_material_from_credentials.py",
         "runtime_paths.py"
       ]
+    },
+    "manual_captcha.py": {
+      "role": "web-support",
+      "dependencies": []
     },
     "member_search.py": {
       "role": "web-support",

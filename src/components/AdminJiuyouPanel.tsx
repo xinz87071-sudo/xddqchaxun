@@ -309,8 +309,8 @@ export function AdminJiuyouAllGroupCaptureControl({
     }
     onSettingsError?.(null)
     const message = existingLoginJsonOnly
-      ? `将只使用已有登录 JSON 账号采集九幽分组、积分排名与妖盟战力；会话失效时仅重新登录一次，验证码立即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
-      : `将使用跨服采集账号池采集九幽分组、积分排名与妖盟战力。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
+      ? `将只使用已有登录 JSON 账号采集九幽分组、积分排名与妖盟战力；会话失效时仅重新登录一次，遇验证码请在页面人工完成，超时或取消即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
+      : `将使用跨服采集账号池采集九幽分组、积分排名与妖盟战力。遇验证码请在页面人工完成，超时或取消即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
     if (confirmed) onStart({ existingLoginJsonOnly, concurrency, intervalSeconds })
   }

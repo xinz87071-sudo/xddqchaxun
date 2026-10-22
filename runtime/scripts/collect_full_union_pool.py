@@ -857,8 +857,16 @@ class RefreshCoordinator:
                 return False
             substage = item.get("substage")
             status = item.get("status")
+            local_image_statuses = {
+                "image_locate": {"failed"},  # Historical diagnostics.
+                "image_locate_bad_input": {"failed", "invalid_response"},
+                "image_locate_low_score": {"failed"},
+                "image_locate_ambiguous": {"failed"},
+                "image_locate_dual_mismatch": {"failed"},
+                "image_locate_dependency": {"failed"},
+            }
             return (
-                (substage == "image_locate" and status == "failed")
+                status in local_image_statuses.get(substage, set())
                 or (
                     substage == "gate"
                     and status in {"captcha_required", "storage_error", "failed"}

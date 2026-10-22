@@ -4,6 +4,7 @@ import {
   type OverviewRecordInput,
   type OverviewRecordSummary,
 } from '../../shared/guildOverviewRecords'
+import { MANUAL_GAME_LOGIN_HEADERS } from '../../shared/manualGameLogin'
 
 /** Activity identifiers are supplied by the API; the UI must not infer them from labels. */
 export type GuildOverviewActivityId = string
@@ -252,7 +253,7 @@ export function startGuildOverviewQuery(
   return requestJson<{ ok: true; job: GuildOverviewJob }>(
     `${overviewPath(regionId, unionId)}/queries`,
     '提交活动查询失败',
-    { method: 'POST', signal, body: JSON.stringify({ activity, ...(recordId ? { recordId } : {}) }) },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, signal, body: JSON.stringify({ activity, ...(recordId ? { recordId } : {}) }) },
   )
 }
 

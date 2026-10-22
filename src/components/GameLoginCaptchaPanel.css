@@ -1,0 +1,129 @@
+.game-login-captcha-panel {
+  --glcp-ink: var(--fg, #182326);
+  --glcp-muted: var(--fg-secondary, #465a60);
+  --glcp-border: var(--border, #d3dde0);
+  --glcp-raised: var(--bg-s2, #e9eff1);
+  position: fixed;
+  inset: auto 1rem 1rem auto;
+  z-index: 1200;
+  width: min(25rem, calc(100vw - 2rem));
+  max-height: min(70vh, 36rem);
+  overflow: auto;
+  border: 1px solid var(--glcp-border);
+  border-radius: 1rem;
+  padding: 1rem;
+  background: var(--bg-s1, #fff);
+  color: var(--glcp-ink);
+  box-shadow: 0 1rem 3rem rgb(0 0 0 / 22%);
+}
+
+.game-login-captcha-panel__header,
+.game-login-captcha-panel__summary,
+.game-login-captcha-panel__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.game-login-captcha-panel__header > div,
+.game-login-captcha-panel__summary {
+  min-width: 0;
+}
+
+.game-login-captcha-panel__header > div {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.game-login-captcha-panel__header small,
+.game-login-captcha-panel__summary span,
+.game-login-captcha-panel__feedback {
+  color: var(--glcp-muted);
+  font-size: 0.82rem;
+}
+
+.game-login-captcha-panel__count {
+  flex: none;
+  min-width: 1.8rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: var(--glcp-raised);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-login-captcha-panel__notice,
+.game-login-captcha-panel__error {
+  margin: 0.7rem 0;
+  font-size: 0.84rem;
+}
+
+.game-login-captcha-panel__notice { color: var(--glcp-muted); }
+.game-login-captcha-panel__error { color: var(--danger, #b52f3b); }
+
+.game-login-captcha-panel__list {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.game-login-captcha-panel__item {
+  display: grid;
+  gap: 0.55rem;
+  border: 1px solid var(--glcp-border);
+  border-radius: 0.75rem;
+  padding: 0.7rem;
+}
+
+.game-login-captcha-panel__summary {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 0.05rem;
+}
+
+.game-login-captcha-panel__summary strong {
+  overflow-wrap: anywhere;
+}
+
+.game-login-captcha-panel__actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.game-login-captcha-panel__actions button {
+  margin: 0;
+  border: 1px solid var(--glcp-border);
+  border-radius: 0.55rem;
+  padding: 0.4rem 0.65rem;
+  color: var(--glcp-ink);
+  background: var(--bg-s2, #e9eff1);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.game-login-captcha-panel__actions .game-login-captcha-panel__primary {
+  border-color: var(--primary, #246b63);
+  color: #fff;
+  background: var(--primary, #246b63);
+}
+
+.game-login-captcha-panel__actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.game-login-captcha-panel__feedback {
+  display: block;
+}
+
+@media (max-width: 600px) {
+  .game-login-captcha-panel {
+    inset: auto 0.5rem 0.5rem;
+    width: auto;
+    max-height: min(55vh, 30rem);
+  }
+}

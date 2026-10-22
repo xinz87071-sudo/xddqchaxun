@@ -13,6 +13,7 @@ import base64
 import hashlib
 import http.cookiejar
 import json
+import math
 import os
 import pathlib
 import random
@@ -365,7 +366,8 @@ def response_message(response: Mapping[str, Any]) -> str:
 
 def is_anti_abuse_response(code: Any, msg: str) -> bool:
     text = f'{clean_text(code)} {clean_text(msg)}'.lower()
-    return any(marker in text for marker in ('防刷', '封禁', '风控', '频繁', 'too many', 'blocked'))
+    return safe_code(code) == 429 or any(
+        marker in text for marker in ('防刷', '封禁', '风控', '频繁', 'too many', 'rate limit', 'blocked'))
 
 
 def is_captcha_response(code: Any, msg: str) -> bool:
@@ -375,7 +377,8 @@ def is_captcha_response(code: Any, msg: str) -> bool:
 
 def is_channel_challenge(code: Any, msg: str) -> bool:
     # APK normalLoginCallbackSuccess explicitly routes 110403 to Tencent.
-    # Explicit frequency text is still a stop, never an excuse to request more challenges.
+    # Explicit frequency/rate-limit text is still a stop, never an excuse to
+    # request more challenges even when the upstream code is 110403.
     lower = msg.lower()
     return (safe_code(code) == 110403 and not any(
         marker in lower for marker in ('频繁', 'too many', 'rate limit')))
@@ -442,14 +445,19 @@ def channel_login(
     post: Callable[[Mapping[str, str], float], Mapping[str, Any]] | None = None,
     opener: urllib.request.OpenerDirector | None = None,
     captcha_solver: Any = None,
+    captcha_handler: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    captcha_timeout: float = 180,
     on_stage: Callable[[str, str, Any], None] | None = None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     from tencent_captcha import ProtocolSolver, CaptchaProof, settings_from_env
+    import manual_captcha
 
     ctx = normalize_sdk_context(sdk_context)
+    # Per-account captcha gate key: hashed, never stored as an identity.
+    ctx['_captcha_account_key'] = 'sha256:' + hashlib.sha256(
+        (account or '').strip().lower().encode('utf-8')).hexdigest()[:16]
     form = build_channel_login_form(account=account, password=password, sdk_context=ctx, img_code=img_code)
-    settings = settings_from_env() if captcha_solver is None else None
     active_opener = opener or urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     user_agent = context_value(ctx, 'captcha_user_agent', default='Mozilla/5.0 (Linux; Android 15; SM-A156E)')
@@ -467,25 +475,132 @@ def channel_login(
     try:
         return normalize(send(form))
     except LoginStageError as exc:
-        if (exc.phase != 'channel' or exc.status != 'captcha_required' or exc.numeric_code != 110403
-                or (captcha_solver is None and settings is None)):
+        if (exc.phase != 'channel' or exc.status != 'captcha_required' or exc.numeric_code != 110403):
             raise
+
+    # A manual browser handler takes precedence over the legacy protocol solver.
+    # Read environment configuration only after a precise CAPTCHA challenge so
+    # ordinary successful logins remain unaffected by an unused partial setup.
+    selected_handler = captcha_handler
+    if selected_handler is None:
+        try:
+            selected_handler = manual_captcha.handler_from_env(account=account, cancelled=cancelled)
+        except Exception as exc:
+            substage = exc.substage if isinstance(exc, manual_captcha.ManualCaptchaError) else 'manual_bridge'
+            failure = LoginStageError('captcha', 'failed', 110403,
+                                      '人工验证码服务配置无效，已停止', substage=substage)
+            if on_stage:
+                on_stage('captcha', failure.status, failure.numeric_code)
+            raise failure from None
+
+    settings = None
+    if selected_handler is None:
+        settings = settings_from_env() if captcha_solver is None else None
+        if captcha_solver is None and settings is None:
+            raise LoginStageError('channel', 'captcha_required', 110403, '渠道登录需要验证码')
+
     # Exactly one newly acquired proof and one channel resubmission. Preserve the
     # encrypted password, LAUNCH_TIME, CookieJar, SDK context and network profile.
-    solver = captcha_solver or ProtocolSolver(settings, opener=active_opener)
     attempt_id = secrets.token_urlsafe(24)
     if on_stage:
         on_stage('channel', 'captcha_required', 110403)
         on_stage('captcha', 'checking', None)
+
+    if selected_handler is not None:
+        try:
+            if isinstance(captcha_timeout, bool):
+                raise ValueError
+            manual_timeout = float(captcha_timeout)
+            if not math.isfinite(manual_timeout) or not (0 < manual_timeout <= manual_captcha.MAX_TIMEOUT_SECONDS):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            failure = LoginStageError('captcha', 'failed', 110403,
+                                      '人工验证码等待时间无效，已停止', substage='manual_bridge')
+            if on_stage:
+                on_stage('captcha', failure.status, failure.numeric_code)
+            raise failure from None
+
+        appid = manual_captcha.DEFAULT_APP_ID
+        deadline = time.monotonic() + manual_timeout
+        challenge = {
+            'attemptId': attempt_id,
+            'appid': appid,
+            'timeoutSeconds': int(math.ceil(manual_timeout)),
+        }
+        try:
+            if cancelled():
+                raise manual_captcha.ManualCaptchaError('cancelled')
+            proof = selected_handler(dict(challenge))
+            if cancelled():
+                raise manual_captcha.ManualCaptchaError('cancelled')
+            if time.monotonic() >= deadline:
+                raise manual_captcha.ManualCaptchaError('manual_timeout')
+            validated = manual_captcha.validate_proof(proof, attempt_id=attempt_id, appid=appid)
+        except manual_captcha.ManualCaptchaError as exc:
+            failure = LoginStageError('captcha', 'failed', 110403,
+                                      '人工验证码未完成，已停止', substage=exc.substage)
+            if on_stage:
+                on_stage('captcha', failure.status, failure.numeric_code)
+            raise failure from None
+        except Exception:
+            failure = LoginStageError('captcha', 'failed', 110403,
+                                      '人工验证码桥接失败，已停止', substage='manual_bridge')
+            if on_stage:
+                on_stage('captcha', failure.status, failure.numeric_code)
+            raise failure from None
+
+        resumed = dict(form)
+        resumed.update({
+            'img_appid': appid,
+            'img_ticket': validated['ticket'],
+            'img_randstr': validated['randstr'],
+            'img_code': '',
+        })
+        try:
+            if cancelled():
+                raise manual_captcha.ManualCaptchaError('cancelled')
+            if time.monotonic() >= deadline:
+                raise manual_captcha.ManualCaptchaError('manual_timeout')
+            material = normalize(send(resumed))
+        except manual_captcha.ManualCaptchaError as exc:
+            failure = LoginStageError('captcha', 'failed', 110403,
+                                      '人工验证码未完成，已停止', substage=exc.substage)
+            if on_stage:
+                on_stage('captcha', failure.status, failure.numeric_code)
+            raise failure from None
+        except LoginStageError as exc:
+            if exc.phase == 'channel' and exc.status == 'captcha_required' and exc.numeric_code == 110403:
+                failure = LoginStageError('captcha', 'failed', 110403,
+                                          '验证码续交后仍被拒绝，已停止', substage='challenge_rejected')
+                if on_stage:
+                    on_stage('captcha', failure.status, failure.numeric_code)
+                raise failure from None
+            if on_stage:
+                on_stage(exc.phase, exc.status, exc.numeric_code)
+            raise
+        except Exception:
+            failure = LoginStageError('captcha', 'failed', 110403,
+                                      '验证码续交失败，已停止', substage='manual_bridge')
+            if on_stage:
+                on_stage('captcha', failure.status, failure.numeric_code)
+            raise failure from None
+        if on_stage:
+            # Only mark the CAPTCHA stage passed after the resumed channel login
+            # has returned a structurally valid explicit success response.
+            on_stage('captcha', 'passed', 0)
+        return material
+
+    solver = captcha_solver or ProtocolSolver(settings, opener=active_opener)
     try:
         proof = solver.solve(attempt_id, ctx, cancelled=cancelled)
         if not isinstance(proof, CaptchaProof):
             raise LoginStageError('captcha', 'invalid_response', message='验证码解算器未返回正常验证证明')
         resumed = dict(form)
         resumed.update(proof.consume(attempt_id, solver.settings.appid))
+        material = normalize(send(resumed))
         if on_stage:
             on_stage('captcha', 'passed', 0)
-        return normalize(send(resumed))
+        return material
     except LoginStageError as exc:
         if on_stage:
             on_stage(exc.phase, exc.status, exc.numeric_code)
