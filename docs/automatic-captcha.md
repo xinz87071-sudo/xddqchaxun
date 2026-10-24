@@ -1,0 +1,140 @@
+# 网站统一自动验证码
+
+更新：2026-10-24（Asia/Shanghai）
+
+## 状态与边界
+
+网站源码的账号密码登录已统一走自动验证码策略。所有网站任务在需要渠道认证时使用同一入口，不再根据手动请求标记选择人工弹窗或旧 ProtocolSolver。有效登录材料的直接读取/采集不因此强制重新登录。
+
+本次仅改 D:\桌面\xddqchaxun 源码和独立 worker 环境；发布及同步状态以本次验收记录为准。
+D:\桌面\xddq妖盟网页\scripts 中的独立采集器原件未覆盖修改，网站内拷贝属于经过验证的衍生版本。
+
+“统一路由”不表示真实验证码已经验收成功，也不表示每种网络 profile 均可用。真实 SDK、渠道、player/login、WSS、业务采集需要分层验收，不能用离线 fixture 成功代替。
+
+## 统一链路
+
+~~~text
+任意交互/后台/定时任务
+ -> 已有 login_gateway / 账号刷新入口
+ -> 原渠道 POST
+    -> 普通成功：原流程继续，不创建浏览器/验证码门禁
+    -> 精确整数 code=110403，且不是明确限频：
+         自动适配器 -> 本地准入/有界等待 -> 独立 Python worker
+         -> Chromium + 固定 hash 模型 -> 一次拖动 -> 本次 proof
+         -> 原登录进程校验 attempt/appid/ret/ticket/randstr
+         -> 原表单/加密密码/CookieJar/opener 续交一次
+         -> 严格数字 code=1 + 实际返回账号精确匹配
+ -> 原 server/list、player/login、登录材料写入、WSS 与采集流程
+~~~
+
+精确的 110403 以外不会为了尝试自动验证而强制开题；明确风险立即停止。任何失败都没有自动转人工、转旧协议、换账号、换出口或验证码循环。
+
+## 实现位置
+
+- runtime/scripts/channel_login.py：统一选择自动 handler，保留一次续交与账号绑定，不再导入旧人工默认处理器或 ProtocolSolver。
+- runtime/scripts/automatic_captcha.py：网站适配器、网络 profile 映射、准入门禁、proof 二次校验与固定诊断投影。
+- runtime/scripts/auto_captcha_process.py：单次隔离 worker、版本化管道协议、取消/超时/本进程树清理。
+- runtime/scripts/auto_captcha_worker.py：有界请求、无凭据输入、固定失败结果、模型与 Chromium 执行。
+- runtime/scripts/auto_captcha/：模型、几何与浏览器引擎。SOURCE_HASHES.txt 记录拷贝来源 hash；网站 browser.py 的顶层坐标修复另见验收 manifest/补丁。
+- server/manualCaptchaRuntime.ts：原导出名兼容保留，实际对所有 child 强制自动模式，剥除旧人工 broker URL/token，不再创建人工 challenge；通用别名为 spawnWithAutomaticCaptcha / automaticCaptchaWaitBudgetMs。
+- src/localData/loginDiagnostics.ts：仅补自动验证码诊断白名单/中文标签，没有改个人属性对比。
+- requirements-auto-captcha.txt：独立 worker 的选定依赖版本，不代替主采集器 requirements.txt，也不是全部传递依赖的 hash lock。
+
+旧 X-Game-Login-Mode: manual 请求头只作兼容输入，不决定验证码处理器；旧 XDDQ_CAPTCHA_MODE=off/manual/protocol 不会使生产账号密码登录回到旧链路。
+captcha_handler 仍是单元测试/依赖注入接缝；当前生产消费者没有传入人工 handler。旧 captcha_solver 非空时会失败关闭，不继续执行旧协议。
+
+## 入口覆盖
+
+| 入口 | 认证时使用 |
+| --- | --- |
+| 刷新 JSON、直接渠道 CLI、login_gateway pool | channel_login -> automatic_captcha |
+| 每日跨服、月度/手动评级、评级账号采集 | 原刷新 facade -> 同一入口 |
+| 全妖盟/全成员账号池、注册后台发现 | 原刷新协调器 -> 同一入口 |
+| 九幽单组/批量/定时、existing_json 明确失效后的刷新 | 原网关 -> 同一入口 |
+| 归墟直连/管理任务、仙岛直连 | 原网关 -> 同一入口，浏览器不在当前 asyncio loop 中启动 |
+| 妖盟活动查询临时凭据 | credentials_material -> 同一入口，明确 direct profile |
+| login-collect 旧兼容接口 | 精确 accountId 刷新 -> 已有 JSON 采集，不再 ADB 填密码 |
+| 有效 JSON / 当前 MuMu 已登录材料捕获 | 不做账号密码认证；不强制开题或重登 |
+
+runtime/scripts/script_registry.json 与 test_login_architecture.py 检查全部入口、脚本依赖闭包、无 ADB 登录例外和无旧验证码求解器依赖。区服列表使用独立的有界 HTTP 解压，不再为了通用解码导入旧验证码模块。
+
+## 独立环境
+
+隔离 worker 使用 Python 3.12 或更新的兼容版本（选定的 NumPy 版本要求至少 3.12）。Windows 本轮已新建：
+D:\桌面\xddqchaxun\.venv-auto-captcha\Scripts\python.exe
+
+没有安装或改动主采集器 Python、REA 模型环境或 5199 的 Python。Chromium 安装在 Playwright 自己的版本化缓存；未删除既有浏览器。
+
+解释器选择顺序：
+1. 显式 XDDQ_AUTO_CAPTCHA_PYTHON（建议绝对路径）。
+2. 当前代码项目下 .venv-auto-captcha 的 Windows Scripts/python.exe 或 POSIX bin/python；不从私密 runtime 的位置推导，以支持代码与运行数据分离。
+3. 未准备独立环境时用主进程 sys.executable；缺依赖即固定失败，不运行时自动安装。
+
+Windows 准备/检查命令：
+
+~~~powershell
+python -m venv 'D:\桌面\xddqchaxun\.venv-auto-captcha'
+& 'D:\桌面\xddqchaxun\.venv-auto-captcha\Scripts\python.exe' -m pip install -r 'D:\桌面\xddqchaxun\requirements-auto-captcha.txt'
+& 'D:\桌面\xddqchaxun\.venv-auto-captcha\Scripts\python.exe' -m playwright install chromium
+& 'D:\桌面\xddqchaxun\.venv-auto-captcha\Scripts\python.exe' -B 'D:\桌面\xddqchaxun\runtime\scripts\check_automatic_captcha.py'
+~~~
+
+本轮环境已经存在，不要为复验再次覆盖它。check_automatic_captcha.py 检查包、模型 hash，并启动仅本地 Playwright driver 来确认确切 Chromium 文件存在；它不打开 Chromium、不读取账号、不登录。ready=true 不是实网验收。
+
+服务器需在服务器自己的系统/路径准备依赖，Windows 环境不能直接复制到 Linux。无显示服务器默认 headless；系统动态库、平台 wheel 和服务用户的浏览器缓存仍要在目标环境验证。
+
+## 运行约束
+
+- XDDQ_AUTO_CAPTCHA_HEADLESS 只能为 0/1，网站默认 1。显式 0 才显示 worker 的独立 Chromium；不复用用户浏览器资料。
+- 自动求解时限最多 180 秒；正常本地等待最多 60 秒；Node 查询预算统一追加 240 秒，不再只给带人工标记的任务追加。
+- direct、HTTP、HTTPS profile 可转给浏览器；代理凭据只经 stdin 传入 worker，不进入 argv、状态或日志。
+- vpn_chained_socks5 目前不能等价转给 Chromium。需要验证码时返回 auto_network_profile_unsupported，不静默改成直连或另一出口。配置该 profile 的账号不能被算作已完成自动验证码验收。
+- 账号、密码、原始登录表单和 CookieJar 留在原登录进程；worker 只收 attempt/appid/时限、浏览器 proxy 配置和 headless 标志。
+- worker 输入最多 16 KiB，单条响应最多 8 KiB，固定 version=1。票据只在内存管道内传递；生产路径不写题图、HAR、trace、storage_state 或原始 SDK 回包。
+- 截图只用于本地识别与题目绑定；DPR、iframe 变换/边框/缩放合同不满足时失败，不猜测坐标。
+- iframe 不一定有独立 CDP target。网站衍生驱动将已校验的子帧 CSS 点转换为主视口点，统一从顶层 page session 输入一次；不因帧 CDP 错误再尝试第二套手势。
+
+## 门禁与结果分层
+
+门禁仅在新的验证码分支启用；既有 login_gateway 继续负责原始登录串行化。因此无验证码的正常账号登录不依赖验证码模型或浏览器，也不会额外创建验证码门禁。
+
+门禁文件：runtime/outputs/automatic_captcha/admission.json；有跨进程独占锁，只有账号 SHA-256、截止时间与随机 lease。
+正常账号60秒/全局8秒，有界等待而不是直接按登录失败跳过；明确风险账号1200秒/全局60秒，停止而不是睡完自动再过题。崩溃遗留悲观 reservation，不自动删除；损坏、时钟回退或等待预算耗尽也失败关闭。
+这些数值是本地保护策略，未声称是服务器风控阈值。
+
+auto_gate_blocked 表示本地冷却/排队阻止；auto_sdk_frequency / auto_risk_control 才表示明确服务端风险。
+worker 返回 ret=0 仅代表 SDK proof；只有本次续交渠道严格数字成功且账号匹配，captcha 才标为 passed/code=0。之后 player/login、WSS、业务成功各有独立证据。
+状态回调的存储故障映射 account_storage/storage_error；取消保持 auto_cancelled，不伪装成浏览器或腾讯错误。
+
+## login-collect 兼容接口
+
+接口路径仍为 POST /local-admin/cross-regions/:regionId/login-collect，仍返回 jobId 供原轮询接口使用。
+服段必须是相互一致的六位或七位数字范围及 serverStart/serverEnd；可选 serverId 必须位于该范围。
+多角色不猜服；候选需要用户明确选择，可在后续明确请求提供 serverId，不能自动循环认证。
+
+Node 在启动 child 前写 running job；child 异常退出后补 failed 终态，不覆盖已成功/失败的结果。登录子 job 与父采集 job 分开，防止登录刚成功就把整个采集报告成功。
+该兼容任务原本没有 stop API，本次未新增停止接口。若磁盘已不可写，退出时也无法可靠补写终态；不能用捕获异常假装落盘成功。
+
+## 取消与清理
+
+有取消能力的任务向父处理器传递取消状态，worker 最多启动一次。超时/取消只清理本次仍活着的 worker 进程树；已退出 PID 不再 taskkill，避免 PID 复用风险。
+worker 监控原父进程存活；父进程消失时在下一检查点取消并关闭浏览器。它不是 OS 级 Job Object 托管：若 worker 本身被外部强杀，无法承诺所有 Chromium 孙进程必定立刻回收；某个同步操作阻塞时也可能延迟到该操作的有限超时。
+
+## 验证与证据
+
+D:\桌面\xddqchaxun\artifacts\automatic-captcha-site-20261024
+
+包含基线、红绿测试、完整受保护 Python 回归、Node 回归、构建、安装/依赖检查、入口覆盖、源文件 hash 和实际离线 Chromium smoke。
+完整 Python 回归可在原采集器环境加齐测试依赖后运行：
+
+~~~powershell
+python -B 'D:\桌面\xddqchaxun\runtime\scripts\run_login_tests_offline.py'
+~~~
+
+缺图像依赖时会明确跳过模型测试，不能把跳过算通过。使用本次 worker 环境跑整套采集器测试时，仅在该测试进程 sys.path 追加原主环境的 openpyxl/websockets 等依赖；没有因此改变环境配置。
+
+真实 Chromium smoke 的 shell/SDK/跨域 iframe 全由本地合成 fixture 提供，context offline 且其它请求全部 abort。它验证了真实截图、几何、模型规划绑定、一次 CDP 手势和主帧合成回调，但 detector 是固定合成输出，不是腾讯实网过题或真实模型识别验收。
+另在新隔离环境中对既有公开题图的派生、缩放离线 fixture 运行了真实固定模型，gap/piece 置信度分别约 0.938/0.944；原始尺寸不匹配仍被拒绝。该结果证明模型加载/API/离线推理，不证明当前 Chromium 截图或真实服务接受。
+最初发现的子帧 CDP 失败及修复后成功材料分开保存，未覆盖原失败证据。
+
+下一步真实验收必须选定单账号、完整明确区服和网络 profile。只认同一 job 的阶段结果，不自动批量尝试、不把旧 CUA 成功当作新驱动成功。

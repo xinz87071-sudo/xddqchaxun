@@ -1,134 +1,222 @@
-import hashlib
+import os
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import urllib.error
 
-from channel_login import channel_login, normalize_channel_login_response, redact, redact_for_context_file, redact_text
+import automatic_captcha
+from auto_captcha.common import CaptchaFailure
+from channel_login import channel_login, redact, redact_for_context_file, redact_text
 from login_diagnostics import LoginStageError
-from tencent_captcha import CaptchaProof, Settings
 
 
-SUCCESS = {'code': 1, 'data': {'app_pst': 'fixture-channel-token', 'userinfo': {'uid': 'fixture-uid', 'login_account': 'fixture'}}}
+SUCCESS = {
+    'code': 1,
+    'data': {
+        'app_pst': 'fixture-channel-token',
+        'userinfo': {'uid': 'fixture-uid', 'login_account': 'fixture'},
+    },
+}
 
 
-class Solver:
-    settings = Settings()
-    def __init__(self, fail=False, wrong_attempt=False): self.calls, self.fail, self.wrong = [], fail, wrong_attempt
-    def solve(self, attempt_id, context, *, cancelled):
-        self.calls.append(attempt_id)
-        if self.fail: raise LoginStageError('captcha', 'risk_control', 12, '验证码拒绝')
-        return CaptchaProof(self.settings.appid, 'fixture-ticket', '@fixture', 'wrong' if self.wrong else attempt_id)
+class ProofHandler:
+    """Explicit test DI that returns the current attempt-bound auto proof shape."""
+
+    def __init__(self, *, overrides=None, error=None):
+        self.calls = []
+        self.overrides = dict(overrides or {})
+        self.error = error
+
+    def __call__(self, challenge):
+        self.calls.append(dict(challenge))
+        if self.error is not None:
+            raise self.error
+        proof = {
+            'attemptId': challenge['attemptId'],
+            'appid': challenge['appid'],
+            'ret': 0,
+            'ticket': 'fixture-ticket',
+            'randstr': 'fixture-randstr',
+        }
+        proof.update(self.overrides)
+        return proof
 
 
 class ChannelCaptchaTests(unittest.TestCase):
-    def test_account_gate_key_is_internal_normalized_hash_not_a_request_field(self):
-        contexts, forms = [], []
-
-        class ContextSolver(Solver):
-            def solve(self, attempt_id, context, *, cancelled):
-                contexts.append(dict(context))
-                return super().solve(attempt_id, context, cancelled=cancelled)
+    def test_account_for_gate_comes_from_login_not_sdk_context_override(self):
+        handler = Mock(side_effect=ProofHandler())
+        forms = []
 
         def post(form, _timeout):
             forms.append(dict(form))
-            return {'code': 110403} if len(forms) == 1 else SUCCESS
+            return {'code': 110403} if len(forms) == 1 else {
+                'code': 1,
+                'data': {
+                    'app_pst': 'fixture-channel-token',
+                    'userinfo': {'uid': 'fixture-uid', 'login_account': 'Fixture-User'},
+                },
+            }
 
-        result = channel_login(
-            account=' Fixture-User ', password='fixture-pass', post=post,
-            sdk_context={'_captcha_account_key': 'untrusted-override'},
-            captcha_solver=ContextSolver(),
-        )
+        with patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler) as factory:
+            result = channel_login(
+                account=' Fixture-User ', password='fixture-pass', post=post,
+                sdk_context={'_captcha_account_key': 'untrusted-override'},
+            )
+
         self.assertTrue(result['ok'])
-        expected = hashlib.sha256(b'fixture-user').hexdigest()[:16]
-        self.assertEqual(contexts[0]['_captcha_account_key'], 'sha256:' + expected)
+        self.assertEqual(factory.call_args.kwargs['account'], ' Fixture-User ')
         self.assertTrue(all('_captcha_account_key' not in form for form in forms))
-        self.assertTrue(all(expected not in str(form) for form in forms))
+        self.assertTrue(all('untrusted-override' not in str(form) for form in forms))
+        self.assertEqual(handler.call_count, 1)
 
-    def test_exactly_one_resume_preserves_original_form(self):
+    def test_exactly_one_resume_preserves_original_form_and_attempt_bound_proof(self):
         forms, events = [], []
-        solver = Solver()
+        handler = ProofHandler()
+
         def post(form, _timeout):
             forms.append(dict(form))
-            return {'code': 110403, 'msg': '触发防刷封禁'} if len(forms) == 1 else SUCCESS
-        result = channel_login(account='fixture', password='fixture-pass', post=post, captcha_solver=solver,
-                               on_stage=lambda *event: events.append(event))
+            return {'code': 110403, 'msg': 'need captcha'} if len(forms) == 1 else SUCCESS
+
+        result = channel_login(account='fixture', password='fixture-pass', post=post,
+                               captcha_handler=handler, on_stage=lambda *event: events.append(event))
+
         self.assertTrue(result['ok'])
-        self.assertEqual(len(solver.calls), 1)
+        self.assertEqual(len(handler.calls), 1)
+        challenge = handler.calls[0]
+        self.assertEqual(set(challenge), {'attemptId', 'appid', 'timeoutSeconds'})
+        self.assertTrue(challenge['attemptId'])
+        self.assertEqual(challenge['appid'], automatic_captcha.APPID)
+        self.assertEqual(challenge['timeoutSeconds'], 180)
         self.assertEqual(len(forms), 2)
-        self.assertEqual(set(forms[1]) - set(forms[0]), {'img_appid', 'img_ticket', 'img_randstr'})
+        additions = {'img_appid', 'img_ticket', 'img_randstr'}
+        self.assertEqual(set(forms[1]) - set(forms[0]), additions)
         self.assertTrue(all(forms[0][key] == forms[1][key] for key in forms[0]))
+        self.assertEqual(forms[1]['img_appid'], challenge['appid'])
+        self.assertEqual(forms[1]['img_ticket'], 'fixture-ticket')
+        self.assertEqual(forms[1]['img_randstr'], 'fixture-randstr')
+        self.assertEqual(forms[1]['img_code'], '')
         self.assertIn(('captcha', 'passed', 0), events)
 
-    def test_feature_off_never_requests_a_challenge(self):
+    def test_legacy_off_environment_does_not_disable_default_automatic_handler(self):
+        handler = Mock(side_effect=ProofHandler())
         calls = []
-        with patch.dict('os.environ', {'XDDQ_CAPTCHA_MODE': 'off'}), self.assertRaises(LoginStageError):
-            channel_login(account='fixture', password='fixture-pass', post=lambda *_args: calls.append(1) or {'code': 110403})
-        self.assertEqual(calls, [1])
 
-    def test_success_wrong_password_and_explicit_frequency_do_not_invoke_solver(self):
+        def post(*_args):
+            calls.append(1)
+            return {'code': 110403} if len(calls) == 1 else SUCCESS
+
+        with patch.dict(os.environ, {'XDDQ_CAPTCHA_MODE': 'off'}), \
+             patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler) as factory:
+            result = channel_login(
+                account='fixture', password='fixture-pass', post=post,
+            )
+        self.assertTrue(result['ok'])
+        self.assertEqual(calls, [1, 1])
+        factory.assert_called_once()
+        self.assertEqual(handler.call_count, 1)
+
+    def test_success_wrong_password_and_explicit_frequency_do_not_construct_handler(self):
         for response in (SUCCESS, {'code': 301, 'msg': '账号或密码错误'},
                          {'code': 110403, 'msg': '操作过于频繁，请稍后再试'}):
-            solver = Solver()
-            try: channel_login(account='fixture', password='fixture-pass', post=lambda *_args: response, captcha_solver=solver)
-            except LoginStageError: pass
-            self.assertEqual(solver.calls, [])
+            handler = Mock()
+            with self.subTest(response=response), \
+                 patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler) as factory:
+                try:
+                    channel_login(account='fixture', password='fixture-pass',
+                                  post=lambda *_args, response=response: response)
+                except LoginStageError:
+                    pass
+                factory.assert_not_called()
+                handler.assert_not_called()
 
-    def test_solver_failure_or_wrong_binding_never_resubmits(self):
-        for solver in (Solver(fail=True), Solver(wrong_attempt=True)):
+    def test_legacy_solver_argument_fails_closed_without_invoking_old_solver(self):
+        old_solver = Mock()
+        calls = []
+        handler = Mock()
+        with patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler) as factory, \
+             self.assertRaises(LoginStageError) as raised:
+            channel_login(account='fixture', password='fixture-pass', captcha_solver=old_solver,
+                          post=lambda *_args: calls.append(1) or {'code': 110403})
+        self.assertEqual(raised.exception.substage, 'auto_invalid_configuration')
+        self.assertEqual(calls, [1])
+        old_solver.assert_not_called()
+        factory.assert_not_called()
+        handler.assert_not_called()
+
+    def test_invalid_proof_or_worker_failure_never_resubmits(self):
+        cases = (
+            (ProofHandler(overrides={'attemptId': 'wrong-attempt'}), 'auto_invalid_proof'),
+            (ProofHandler(overrides={'appid': 'wrong-appid'}), 'auto_invalid_proof'),
+            (ProofHandler(overrides={'ret': True}), 'auto_invalid_proof'),
+            (ProofHandler(error=CaptchaFailure('dependency_missing')), 'auto_dependency_missing'),
+        )
+        for handler, expected_substage in cases:
             calls = []
-            with self.assertRaises(LoginStageError):
-                channel_login(account='fixture', password='fixture-pass', captcha_solver=solver,
+            with self.subTest(expected_substage=expected_substage), self.assertRaises(LoginStageError) as raised:
+                channel_login(account='fixture', password='fixture-pass', captcha_handler=handler,
                               post=lambda *_args: calls.append(1) or {'code': 110403})
+            self.assertEqual(raised.exception.substage, expected_substage)
             self.assertEqual(calls, [1])
 
-    def test_channel_rejecting_valid_proof_does_not_repeat_solver(self):
-        solver = Solver(); calls = []
+    def test_channel_rejecting_valid_proof_does_not_repeat_handler(self):
+        handler, calls = ProofHandler(), []
+
         def post(*_args):
             calls.append(1)
             return {'code': 110403} if len(calls) == 1 else {'code': 301}
-        with self.assertRaises(LoginStageError) as exc:
-            channel_login(account='fixture', password='fixture-pass', captcha_solver=solver, post=post)
-        self.assertEqual(exc.exception.numeric_code, 301)
-        self.assertEqual(len(solver.calls), 1)
+
+        with self.assertRaises(LoginStageError) as raised:
+            channel_login(account='fixture', password='fixture-pass', captcha_handler=handler, post=post)
+        self.assertEqual(raised.exception.numeric_code, 301)
+        self.assertEqual(len(handler.calls), 1)
         self.assertEqual(calls, [1, 1])
 
-    def test_challenge_requested_again_stops_after_one_resume(self):
-        solver = Solver(); calls = []
-        with self.assertRaises(LoginStageError):
-            channel_login(account='fixture', password='fixture-pass', captcha_solver=solver,
+    def test_second_challenge_stops_after_one_handler_and_two_posts(self):
+        handler, calls = ProofHandler(), []
+        stages = []
+        with self.assertRaises(LoginStageError) as raised:
+            channel_login(account='fixture', password='fixture-pass', captcha_handler=handler,
+                          on_stage=lambda *event: stages.append(event),
                           post=lambda *_args: calls.append(1) or {'code': 110403})
+        self.assertEqual(raised.exception.substage, 'auto_captcha_repeated')
+        self.assertEqual(len(handler.calls), 1)
         self.assertEqual(calls, [1, 1])
-        self.assertEqual(len(solver.calls), 1)
+        self.assertNotIn(('captcha', 'passed', 0), stages)
 
-    def test_context_and_transport_are_the_same_for_initial_and_resume(self):
-        opener = object(); solver = Solver()
+    def test_context_user_agent_and_opener_are_the_same_for_initial_and_resume(self):
+        handler, opener = ProofHandler(), object()
         with patch('channel_login.post_channel_login', side_effect=[{'code': 110403}, SUCCESS]) as post:
-            channel_login(account='fixture', password='fixture-pass', opener=opener, captcha_solver=solver,
+            channel_login(account='fixture', password='fixture-pass', opener=opener, captcha_handler=handler,
                           sdk_context={'captcha_user_agent': 'fixture-UA'})
         self.assertEqual(len(post.call_args_list), 2)
         self.assertTrue(all(call.kwargs['opener'] is opener for call in post.call_args_list))
         self.assertTrue(all(call.kwargs['user_agent'] == 'fixture-UA' for call in post.call_args_list))
 
     def test_cancellation_stops_before_initial_password_request(self):
-        calls = []
-        with self.assertRaises(LoginStageError):
-            channel_login(account='fixture', password='fixture-pass', captcha_solver=Solver(), cancelled=lambda: True,
+        calls, handler = [], ProofHandler()
+        with self.assertRaises(LoginStageError) as raised:
+            channel_login(account='fixture', password='fixture-pass', captcha_handler=handler,
+                          cancelled=lambda: True,
                           post=lambda *_args: calls.append(1) or SUCCESS)
+        self.assertEqual(raised.exception.substage, 'auto_cancelled')
         self.assertEqual(calls, [])
+        self.assertEqual(handler.calls, [])
 
-    def test_http429_stops_without_requesting_any_challenge(self):
-        solver = Solver()
-        opener = types.SimpleNamespace(open=lambda *_args, **_kw: (_ for _ in ()).throw(
+    def test_http429_stops_without_constructing_automatic_handler(self):
+        handler = Mock()
+        opener = types.SimpleNamespace(open=lambda *_args, **_kwargs: (_ for _ in ()).throw(
             urllib.error.HTTPError('https://mysdk.37.com/', 429, 'fixture', {}, None)))
-        with self.assertRaises(LoginStageError) as exc:
-            channel_login(account='fixture', password='fixture-pass', opener=opener, captcha_solver=solver)
-        self.assertEqual((exc.exception.phase, exc.exception.status, exc.exception.http_status),
+        with patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler) as factory, \
+             self.assertRaises(LoginStageError) as raised:
+            channel_login(account='fixture', password='fixture-pass', opener=opener)
+        self.assertEqual((raised.exception.phase, raised.exception.status, raised.exception.http_status),
                          ('channel', 'risk_control', 429))
-        self.assertEqual(solver.calls, [])
+        factory.assert_not_called()
+        handler.assert_not_called()
 
     def test_proof_fields_never_enter_context_or_redacted_logs(self):
-        fields = {key: 'PRIVATE' for key in ('ticket', 'randstr', 'img_ticket', 'img_randstr', 'sess', 'collect', 'eks', 'cookie')}
+        fields = {key: 'PRIVATE' for key in (
+            'ticket', 'randstr', 'img_ticket', 'img_randstr', 'sess', 'collect', 'eks', 'cookie')}
         self.assertNotIn('PRIVATE', str(redact(fields)))
         self.assertEqual(redact_for_context_file(fields), {})
         self.assertNotIn('PRIVATE', redact_text(' '.join(f'{key}=PRIVATE' for key in fields)))
@@ -142,4 +230,5 @@ class ChannelCaptchaTests(unittest.TestCase):
             self.assertNotIn('PRIVATE', str(result))
 
 
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

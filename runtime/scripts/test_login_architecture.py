@@ -7,6 +7,36 @@ from build_script_registry import build_registry
 
 
 class LoginArchitectureTests(unittest.TestCase):
+    def test_all_credential_tasks_reach_the_automatic_worker_and_no_adb_exception_remains(self):
+        registry = build_registry()
+        self.assertEqual(registry['migrationExceptions'], {})
+        def reachable(start):
+            seen, todo = set(), [start]
+            while todo:
+                name = todo.pop()
+                if name in seen:
+                    continue
+                seen.add(name)
+                todo.extend(registry['scripts'][name]['dependencies'])
+            return seen
+        for entry in ('login_gateway.py', 'refresh_login_material_from_credentials.py',
+                      'login_and_collect_cross_region.py', 'daily_update_cross_regions.py',
+                      'collect_full_union_pool.py', 'collect_full_member_pool.py',
+                      'collect_jiuyou_admin_groups.py', 'collect_jiuyou_all_groups.py',
+                      'collect_guixu_admin.py', 'collect_guild_overview.py',
+                      'collect_rating_account.py', 'collect_manual_rating_account.py',
+                      'collect_manual_rating_backfill.py'):
+            with self.subTest(entry=entry):
+                graph = reachable(entry)
+                self.assertTrue({'channel_login.py', 'automatic_captcha.py', 'auto_captcha_process.py',
+                                 'auto_captcha_worker.py', 'auto_captcha/browser.py',
+                                 'auto_captcha/model.py'} <= graph, sorted(graph))
+                self.assertNotIn('tencent_captcha.py', graph)
+        channel = (Path(__file__).resolve().parent/'channel_login.py').read_text(encoding='utf-8')
+        self.assertNotIn('ProtocolSolver', channel)
+        self.assertNotIn('manual_captcha.handler_from_env', channel)
+        self.assertNotIn('settings_from_env', channel)
+
     def test_script_registry_is_current_and_all_server_references_exist(self):
         root = Path(__file__).resolve().parent
         self.assertEqual(json.loads((root/'script_registry.json').read_text(encoding='utf-8')), build_registry(),

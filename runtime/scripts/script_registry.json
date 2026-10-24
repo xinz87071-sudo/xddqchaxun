@@ -21,13 +21,67 @@
     "private_accounts_workbook.py",
     "query_rating_management.py"
   ],
-  "migrationExceptions": {
-    "login_and_collect_cross_region.py": "ADB UI login remains a separate explicit legacy flow; its material capture crosses the gateway, but pre-capture UI login is not migrated."
-  },
+  "migrationExceptions": {},
   "scripts": {
     "account_pool_lock.py": {
       "role": "web-support",
       "dependencies": []
+    },
+    "auto_captcha/__init__.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
+    "auto_captcha/browser.py": {
+      "role": "web-support",
+      "dependencies": [
+        "auto_captcha/common.py",
+        "auto_captcha/model.py"
+      ]
+    },
+    "auto_captcha/common.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "auto_captcha/model.py": {
+      "role": "web-support",
+      "dependencies": [
+        "auto_captcha/common.py",
+        "auto_captcha/slider_geometry.py",
+        "auto_captcha/slider_input.py"
+      ]
+    },
+    "auto_captcha/slider_geometry.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "auto_captcha/slider_input.py": {
+      "role": "web-support",
+      "dependencies": [
+        "auto_captcha/slider_geometry.py"
+      ]
+    },
+    "auto_captcha_process.py": {
+      "role": "web-support",
+      "dependencies": [
+        "auto_captcha/common.py",
+        "auto_captcha_worker.py"
+      ]
+    },
+    "auto_captcha_worker.py": {
+      "role": "web-support",
+      "dependencies": [
+        "auto_captcha/browser.py",
+        "auto_captcha/common.py"
+      ]
+    },
+    "automatic_captcha.py": {
+      "role": "web-support",
+      "dependencies": [
+        "auto_captcha/common.py",
+        "auto_captcha_process.py",
+        "login_diagnostics.py",
+        "runtime_paths.py"
+      ]
     },
     "backup_databases.py": {
       "role": "cli-or-maintenance",
@@ -35,9 +89,7 @@
     },
     "build_script_registry.py": {
       "role": "library-or-research",
-      "dependencies": [
-        "login_and_collect_cross_region.py"
-      ]
+      "dependencies": []
     },
     "build_union_detail_packet.py": {
       "role": "cli-or-maintenance",
@@ -53,10 +105,17 @@
     "channel_login.py": {
       "role": "web-support",
       "dependencies": [
+        "auto_captcha/common.py",
+        "automatic_captcha.py",
         "login_diagnostics.py",
-        "manual_captcha.py",
-        "runtime_paths.py",
-        "tencent_captcha.py"
+        "network_profiles.py",
+        "runtime_paths.py"
+      ]
+    },
+    "check_automatic_captcha.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "auto_captcha/model.py"
       ]
     },
     "collect_cross_region.py": {
@@ -187,14 +246,6 @@
         "refresh_login_material_from_credentials.py"
       ]
     },
-    "debug_slider_captcha.py": {
-      "role": "cli-or-maintenance",
-      "dependencies": [
-        "channel_login.py",
-        "refresh_login_material_from_credentials.py",
-        "slider_captcha_debug.py"
-      ]
-    },
     "device_profiles.py": {
       "role": "web-support",
       "dependencies": [
@@ -267,8 +318,7 @@
     "game_server_discovery.py": {
       "role": "web-support",
       "dependencies": [
-        "login_diagnostics.py",
-        "tencent_captcha.py"
+        "login_diagnostics.py"
       ]
     },
     "game_session.py": {
@@ -340,9 +390,9 @@
     "login_and_collect_cross_region.py": {
       "role": "web-entry",
       "dependencies": [
-        "capture_mumu_login_material.py",
         "collect_cross_region.py",
-        "refresh_login_material_from_credentials.py"
+        "login_diagnostics.py",
+        "login_gateway.py"
       ]
     },
     "login_diagnostics.py": {
@@ -358,12 +408,13 @@
         "game_server_discovery.py",
         "game_session.py",
         "login_diagnostics.py",
+        "network_profiles.py",
         "refresh_login_material_from_credentials.py",
         "runtime_paths.py"
       ]
     },
     "manual_captcha.py": {
-      "role": "web-support",
+      "role": "library-or-research",
       "dependencies": []
     },
     "member_search.py": {
@@ -430,10 +481,6 @@
         "runtime_paths.py"
       ]
     },
-    "render_index.py": {
-      "role": "cli-or-maintenance",
-      "dependencies": []
-    },
     "repair_jiuyou_baselines.py": {
       "role": "cli-or-maintenance",
       "dependencies": [
@@ -452,12 +499,8 @@
       "role": "web-support",
       "dependencies": []
     },
-    "slider_captcha_debug.py": {
-      "role": "library-or-research",
-      "dependencies": []
-    },
     "tencent_captcha.py": {
-      "role": "web-support",
+      "role": "library-or-research",
       "dependencies": [
         "account_pool_lock.py",
         "login_diagnostics.py",

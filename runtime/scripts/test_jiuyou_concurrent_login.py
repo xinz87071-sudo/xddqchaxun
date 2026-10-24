@@ -433,8 +433,10 @@ class JiuyouConcurrentLoginTests(unittest.TestCase):
             peak_sdk_active = 0
             sdk_accounts: list[str] = []
 
-            def fake_channel_login(*, account, password, sdk_context, timeout, opener=None, on_stage=None, cancelled=None):
+            def fake_channel_login(*, account, password, sdk_context, timeout, opener=None, on_stage=None, cancelled=None,
+                                   network_profile=None):
                 nonlocal sdk_active, peak_sdk_active
+                self.assertIsNotNone(network_profile)
                 with active_lock:
                     sdk_active += 1
                     peak_sdk_active = max(peak_sdk_active, sdk_active)

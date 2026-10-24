@@ -17,6 +17,11 @@ export const LOGIN_CAPTCHA_SUBSTAGES = [
   'tdc_runtime', 'tdc_execute', 'verify_request', 'verify_response',
   'proof_consume', 'gate', 'cancelled', 'unexpected_exception',
   'manual_timeout', 'manual_bridge', 'challenge_rejected',
+  'auto_cancelled', 'auto_dependency_missing', 'auto_model_low_confidence', 'auto_model_invalid',
+  'auto_challenge_changed', 'auto_unsupported_layout', 'auto_sdk_rejected', 'auto_sdk_frequency',
+  'auto_timeout', 'auto_browser_error', 'auto_gate_blocked', 'auto_invalid_proof',
+  'auto_identity_mismatch', 'auto_captcha_repeated', 'auto_risk_control',
+  'auto_network_profile_unsupported', 'auto_invalid_configuration',
 ] as const
 export type LoginCaptchaSubstage = typeof LOGIN_CAPTCHA_SUBSTAGES[number]
 export interface LoginStageEvidence {
@@ -60,6 +65,15 @@ const substageLabels: Record<LoginCaptchaSubstage, string> = {
   unexpected_exception: '未分类本地异常',
   manual_timeout: '人工验证等待超时', manual_bridge: '人工验证交接未完成',
   challenge_rejected: '人工验证后渠道仍要求验证',
+  auto_cancelled: '自动验证码已取消', auto_dependency_missing: '自动验证码依赖缺失',
+  auto_model_low_confidence: '自动识别置信度不足', auto_model_invalid: '自动识别模型输出无效',
+  auto_challenge_changed: '验证码题目发生变化', auto_unsupported_layout: '验证码布局不受支持',
+  auto_sdk_rejected: 'SDK 验证被拒绝', auto_sdk_frequency: '服务端验证码频率限制',
+  auto_timeout: '自动验证码超时', auto_browser_error: '自动验证码浏览器错误',
+  auto_gate_blocked: '本地冷却/排队阻止，验证码步骤未执行', auto_invalid_proof: '验证码证明无效',
+  auto_identity_mismatch: '渠道身份不匹配', auto_captcha_repeated: '验证码再次出现',
+  auto_risk_control: '服务端明确触发风控', auto_network_profile_unsupported: '验证码网络配置不受支持',
+  auto_invalid_configuration: '自动验证码配置无效',
 }
 
 function record(value: unknown): Record<string, unknown> | null {

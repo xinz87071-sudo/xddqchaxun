@@ -18,7 +18,7 @@ from unittest.mock import patch
 def main() -> int:
     scripts = pathlib.Path(__file__).resolve().parent
     sys.path.insert(0, str(scripts))
-    protected = [scripts.parent / name for name in ('secrets', 'data', 'outputs')]
+    protected = [scripts.parent / name for name in ('secrets', 'data', 'outputs', 'locks')]
     protected += [pathlib.Path(r'D:\桌面\问鼎台5199\runtime') / name for name in ('secrets', 'data', 'outputs')]
     protected += [pathlib.Path(r'D:\桌面\xddq妖盟网页') / name for name in ('secrets', 'data', 'outputs')]
     protected = [path.resolve() for path in protected]
@@ -61,6 +61,10 @@ def main() -> int:
         'test_login_diagnostics', 'test_login_gateway', 'test_login_architecture', 'test_collection_control',
         'test_guild_overview', 'test_channel_login', 'test_channel_captcha', 'test_tencent_captcha',
         'test_manual_captcha', 'test_channel_manual_captcha',
+        'test_automatic_captcha', 'test_channel_automatic_captcha',
+        'test_auto_captcha_process', 'test_auto_captcha_worker',
+        'auto_captcha.test_auto_captcha_browser', 'auto_captcha.test_auto_captcha_model',
+        'test_login_and_collect_cross_region',
         'test_captcha_gate_scope', 'test_captcha_image_reason',
         'test_game_server_discovery', 'test_game_session',
         'test_refresh_login_material_from_credentials', 'test_collect_cross_region',

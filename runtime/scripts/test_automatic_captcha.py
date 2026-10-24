@@ -1,0 +1,163 @@
+"""Offline admission, proxy, proof and default automatic-path contracts."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from automatic_captcha import CaptchaAdmission, AutomaticCaptchaHandler, validate_proof
+from auto_captcha.common import CaptchaFailure
+from network_profiles import DIRECT_PROFILE, NetworkProfile
+import automatic_captcha
+
+
+def proof(challenge):
+    return dict(challenge, ret=0, ticket="synthetic-ticket", randstr="synthetic-rand")
+
+
+class AdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "state.json"
+        self.now = 1000.
+        self.sleeps = []
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+    def gate(self, account="synthetic-a", **kwargs):
+        return CaptchaAdmission(self.path, account, clock=lambda:self.now,
+                                monotonic=lambda:self.now, sleep=self.sleep, **kwargs)
+    def test_normal_cooldown_waits_before_distinct_account_instead_of_failing(self):
+        first = self.gate()
+        first.begin(); first.finish(risk=False)
+        second = self.gate("synthetic-b")
+        second.begin(); second.finish(risk=False)
+        self.assertAlmostEqual(sum(self.sleeps), 8, places=5)
+        self.assertFalse(json.loads(self.path.read_text())["active"])
+    def test_same_account_normal_cooldown_waits_sixty_seconds(self):
+        gate = self.gate()
+        gate.begin(); gate.finish(risk=False)
+        gate.begin(); gate.finish(risk=False)
+        self.assertAlmostEqual(sum(self.sleeps), 60, places=5)
+    def test_risk_cooldown_never_waits_and_never_rewrites_state(self):
+        gate = self.gate()
+        gate.begin(); gate.finish(risk=True)
+        before = self.path.read_bytes()
+        with self.assertRaises(CaptchaFailure) as caught:
+            self.gate("synthetic-b").begin()
+        self.assertEqual(caught.exception.reason, "gate_blocked")
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(self.path.read_bytes(), before)
+    def test_cancelled_wait_keeps_existing_reservation(self):
+        gate = self.gate()
+        gate.begin(); gate.finish(risk=False)
+        before = self.path.read_bytes()
+        with self.assertRaises(CaptchaFailure) as caught:
+            self.gate("synthetic-b", cancelled=lambda:self.now>1000).begin()
+        self.assertEqual(caught.exception.reason, "cancelled")
+        self.assertEqual(self.path.read_bytes(), before)
+    def test_corrupt_and_clock_rollback_are_not_reset(self):
+        self.path.write_text("broken", encoding="utf-8")
+        with self.assertRaises(CaptchaFailure):
+            self.gate().begin()
+        self.assertEqual(self.path.read_text(), "broken")
+        self.path.unlink()
+        gate = self.gate(); gate.begin(); gate.finish(risk=False)
+        before = self.path.read_bytes()
+        self.now -= 1
+        with self.assertRaises(CaptchaFailure):
+            self.gate().begin()
+        self.assertEqual(self.path.read_bytes(), before)
+    def test_crash_reservation_is_durable_and_state_has_no_raw_account(self):
+        gate = self.gate(); gate.begin(); gate.abandon()
+        text = self.path.read_text()
+        self.assertNotIn("synthetic-a",text)
+        with self.assertRaises(CaptchaFailure):
+            self.gate("synthetic-b").begin()
+    def test_live_lock_wait_is_bounded(self):
+        gate = self.gate(); gate.begin()
+        try:
+            with self.assertRaises(CaptchaFailure) as caught:
+                self.gate("synthetic-b", max_wait_seconds=.3).begin()
+            self.assertEqual(caught.exception.reason,"gate_blocked")
+            self.assertLessEqual(sum(self.sleeps),.300001)
+        finally:
+            gate.finish(risk=False)
+
+
+class HandlerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "state.json"
+        self.challenge = {"attemptId":"synthetic-attempt", "appid":"190330050", "timeoutSeconds":180}
+    def handler(self, **kwargs):
+        return AutomaticCaptchaHandler(account="synthetic-account", network_profile=DIRECT_PROFILE,
+                                       gate_path=self.path, environ={}, **kwargs)
+    def test_factory_is_lazy_and_only_worker_receives_public_challenge(self):
+        solver = Mock(side_effect=lambda challenge,**kw:proof(challenge))
+        handler = self.handler(solver=solver)
+        self.assertFalse(self.path.exists())
+        result = handler(self.challenge)
+        handler.finish(risk=False)
+        self.assertEqual(result["ret"],0)
+        self.assertEqual(solver.call_count,1)
+        args,options = solver.call_args
+        self.assertEqual(args,(self.challenge,))
+        self.assertIsNone(options["proxy"])
+        self.assertTrue(options["headless"])
+        self.assertNotIn("account",options)
+        with self.assertRaises(CaptchaFailure):
+            handler(self.challenge)
+    def test_unknown_and_chained_network_never_fall_back_to_direct(self):
+        for profile in [None, NetworkProfile("fixture",protocol="vpn_chained_socks5",enabled=True)]:
+            solver=Mock()
+            handler=AutomaticCaptchaHandler(account="synthetic",network_profile=profile,
+                                           gate_path=self.path,environ={},solver=solver)
+            with self.assertRaises(CaptchaFailure) as caught:
+                handler(self.challenge)
+            self.assertEqual(caught.exception.reason,"network_profile_unsupported")
+            solver.assert_not_called()
+    def test_http_proxy_uses_same_resolved_credentials_only_in_worker_options(self):
+        profile=NetworkProfile("fixture",protocol="http",host="proxy.invalid",port=1234,enabled=True,
+                               username_env="FIXTURE_USER",password_env="FIXTURE_PASS")
+        solver=Mock(side_effect=lambda c,**kw:proof(c))
+        handler=AutomaticCaptchaHandler(account="synthetic",network_profile=profile,gate_path=self.path,
+                    environ={"FIXTURE_USER":"synthetic-user","FIXTURE_PASS":"synthetic-password"},solver=solver)
+        handler(self.challenge); handler.finish(risk=False)
+        self.assertEqual(solver.call_args.kwargs["proxy"],{
+            "server":"http://proxy.invalid:1234","username":"synthetic-user","password":"synthetic-password"})
+        self.assertNotIn("synthetic-password",self.path.read_text())
+    def test_invalid_headless_configuration_stops_without_worker_or_state(self):
+        solver=Mock()
+        handler=AutomaticCaptchaHandler(account="synthetic",network_profile=DIRECT_PROFILE,
+                     gate_path=self.path,environ={"XDDQ_AUTO_CAPTCHA_HEADLESS":"invalid"},solver=solver)
+        with self.assertRaises(CaptchaFailure):
+            handler(self.challenge)
+        solver.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_worker_environment_is_resolved_from_code_not_private_runtime_location(self):
+        with patch.object(automatic_captcha,"runtime_root",return_value=self.path.parent/"private-state"), \
+             patch.object(Path,"is_file",return_value=True):
+            actual=automatic_captcha.default_worker_python()
+        expected=Path(automatic_captcha.__file__).resolve().parents[2]/".venv-auto-captcha"/(
+            "Scripts/python.exe" if automatic_captcha.os.name=="nt" else "bin/python")
+        self.assertEqual(actual,str(expected))
+
+
+class ProofTests(unittest.TestCase):
+    def test_binding_ret_and_material_are_strict(self):
+        challenge={"attemptId":"synthetic-attempt","appid":"190330050","timeoutSeconds":180}
+        good=proof(challenge)
+        self.assertEqual(validate_proof(good,attempt_id=challenge["attemptId"],appid=challenge["appid"]),
+                         {"ticket":"synthetic-ticket","randstr":"synthetic-rand"})
+        for update in [{"attemptId":"wrong"},{"appid":"wrong"},{"ret":True},{"ret":"0"},
+                       {"errorCode":1},{"ticket":"trerror_test"},{"randstr":""},{"ticket":"secret\n"}]:
+            with self.subTest(update=update),self.assertRaises(CaptchaFailure):
+                validate_proof(dict(good,**update),attempt_id=challenge["attemptId"],appid=challenge["appid"])
+
+
+if __name__=="__main__":
+    unittest.main()

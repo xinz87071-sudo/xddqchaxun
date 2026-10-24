@@ -172,8 +172,8 @@ describe('manual rating backfill administrator routes', () => {
     const oldStarters = [
       ['function ensureJiuyouCollectionAvailable()', '\nfunction reserveJiuyouStart'],
       ['function startCollectionJob(', '\nfunction startMumuLoginMaterialJob'],
-      ['function startMumuLoginMaterialJob(', '\nfunction startLoginCollectJob'],
-      ['function startLoginCollectJob(', '\nfunction startRefreshLoginMaterialJob'],
+      ['function startMumuLoginMaterialJob(', '\nasync function startLoginCollectJob'],
+      ['async function startLoginCollectJob(', '\nfunction startRefreshLoginMaterialJob'],
       ['function startRefreshLoginMaterialJob(', '\nfunction startRatingCollectionJob'],
       ['function startRatingCollectionJob(', '\nasync function configureRatingAccountForRegion'],
       ['function startRatingMonthlyUpdateJob(', '\nfunction startFullUnionUpdateJob'],

@@ -7,6 +7,7 @@ import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolv
 import { parseRankingAttributeMode } from '../src/localData/rankingAttributes.ts'
 import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
 import { buildRankingAllianceFilter } from './rankingAccess.ts'
+import { buildLoginCollectChildArgs, buildLoginCollectRunningJob, LoginCollectStartError, parseLoginCollectRegionId, terminalizeLoginCollectJob, validateLoginCollectMetadata } from './loginCollect.ts'
 import { parseMemberSearchFilters, type MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -3537,7 +3538,7 @@ function startMumuLoginMaterialJob(accountId: string) {
   return jobId
 }
 
-function startLoginCollectJob(accountId: string) {
+async function startLoginCollectJob(accountId: string, regionId: number, serverId?: number) {
   if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
   ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
@@ -3545,26 +3546,52 @@ function startLoginCollectJob(accountId: string) {
     throw new Error('该账号已有采集任务正在执行')
   }
   const jobId = randomUUID()
+  const createdAt = new Date().toISOString()
   const collector = path.join(LOCAL_SCRIPTS_ROOT, 'login_and_collect_cross_region.py')
-  const child = spawn(PYTHON_COMMAND, [collector, '--account-id', accountId, '--job-id', jobId], {
-    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
-    detached: false,
-    stdio: 'ignore',
-    windowsHide: true,
-  })
+  const jobPath = path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`)
+  const runningJob = buildLoginCollectRunningJob({ jobId, accountId, regionId, createdAt })
+  // Reserve synchronously before the first await so concurrent requests cannot race.
   activeCollectionAccounts.set(accountId, jobId)
-  child.once('exit', () => activeCollectionAccounts.delete(accountId))
-  child.once('error', async () => {
-    activeCollectionAccounts.delete(accountId)
-    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
-      id: jobId,
-      accountId,
-      status: 'failed',
-      createdAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      message: '无法启动本地登录采集器',
+  const clearReservation = () => {
+    if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
+  }
+  try {
+    await writeJson(jobPath, runningJob)
+  } catch {
+    clearReservation()
+    throw new LoginCollectStartError()
+  }
+
+  const settleMissingTerminalState = async () => {
+    clearReservation()
+    try {
+      const current = await readCollectionJob(jobId)
+      const terminal = terminalizeLoginCollectJob(current, runningJob, new Date().toISOString())
+      if (terminal) await writeJson(jobPath, terminal)
+    } catch {
+      // Do not leak filesystem/process details or leave an unhandled event promise.
+    }
+  }
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(PYTHON_COMMAND, buildLoginCollectChildArgs(collector, accountId, jobId, serverId), {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      detached: false,
+      stdio: 'ignore',
+      windowsHide: true,
     })
-  })
+  } catch {
+    await settleMissingTerminalState()
+    throw new LoginCollectStartError()
+  }
+
+  let settlement: Promise<void> | null = null
+  const settle = () => {
+    if (!settlement) settlement = settleMissingTerminalState()
+    void settlement.catch(() => undefined)
+  }
+  child.once('exit', settle)
+  child.once('error', settle)
   return jobId
 }
 
@@ -6123,12 +6150,12 @@ function localDataMiddleware(): HttpMiddleware {
           const loginCollectMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/login-collect$/)
           if (loginCollectMatch && req.method === 'POST') {
             const input = await readRequestJson(req)
-            const regionId = Number(loginCollectMatch[1])
+            const regionId = parseLoginCollectRegionId(loginCollectMatch[1])
             const accountText = cleanText(input.account)
             const passwordText = cleanText(input.password)
             const crossServerName = cleanText(input.crossServerName)
             const serverRangeText = cleanText(input.serverRange)
-            if (!Number.isFinite(regionId)) {
+            if (regionId == null) {
               return sendJson(res, 400, { ok: false, error: 'invalid_region_id', message: 'regionId 无效' })
             }
             if (!accountText || !passwordText) {
@@ -6137,18 +6164,41 @@ function localDataMiddleware(): HttpMiddleware {
             if (!crossServerName || !serverRangeText) {
               return sendJson(res, 400, { ok: false, error: 'missing_region_meta', message: '跨服名和服段不能为空' })
             }
+            const metadata = validateLoginCollectMetadata({
+              crossServerName,
+              serverRange: input.serverRange,
+              serverStart: input.serverStart,
+              serverEnd: input.serverEnd,
+              serverId: input.serverId,
+            })
+            if (!metadata.ok) {
+              return sendJson(res, 400, { ok: false, error: metadata.error, message: metadata.message })
+            }
             const { account, rows } = await saveCrossRegionCredential({
               accountId: cleanText(input.accountId) || undefined,
               regionId,
-              crossServerName,
-              serverRange: serverRangeText,
-              serverStart: cleanInteger(input.serverStart),
-              serverEnd: cleanInteger(input.serverEnd),
+              crossServerName: metadata.value.crossServerName,
+              serverRange: metadata.value.serverRange,
+              serverStart: metadata.value.serverStart,
+              serverEnd: metadata.value.serverEnd,
+              serverId: metadata.value.serverId,
               account: accountText,
               password: passwordText,
               topN: cleanTopN(input.topN),
             })
-            const jobId = startLoginCollectJob(account.id)
+            let jobId: string
+            try {
+              jobId = await startLoginCollectJob(account.id, regionId, metadata.value.serverId)
+            } catch (error) {
+              if (error instanceof LoginCollectStartError) {
+                return sendJson(res, 503, {
+                  ok: false,
+                  error: 'login_collect_start_unavailable',
+                  message: '登录采集任务暂不可用，请稍后重试',
+                })
+              }
+              throw error
+            }
             return sendJson(res, 202, {
               jobId,
               accountId: account.id,

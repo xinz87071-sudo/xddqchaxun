@@ -33,6 +33,12 @@ SUBSTAGES = frozenset({
     'tdc_runtime', 'tdc_execute', 'verify_request', 'verify_response',
     'proof_consume', 'gate', 'cancelled', 'unexpected_exception',
     'manual_timeout', 'manual_bridge', 'challenge_rejected',
+    'auto_cancelled', 'auto_dependency_missing', 'auto_model_low_confidence',
+    'auto_model_invalid', 'auto_challenge_changed', 'auto_unsupported_layout',
+    'auto_sdk_rejected', 'auto_sdk_frequency', 'auto_timeout', 'auto_browser_error',
+    'auto_gate_blocked', 'auto_invalid_proof', 'auto_identity_mismatch',
+    'auto_captcha_repeated', 'auto_risk_control', 'auto_network_profile_unsupported',
+    'auto_invalid_configuration',
 })
 MESSAGES = {
     'risk_control': '服务端明确返回防刷/风控限制',

@@ -5,10 +5,10 @@ import json
 import re
 import urllib.error
 import urllib.request
+import zlib
 from typing import Any, Callable, Mapping
 
 from login_diagnostics import LoginStageError
-from tencent_captcha import decode_http_body
 
 SERVER_LIST_URL = 'https://login-xddq-cn.ap3615.com/server/list'
 MAX_RESPONSE_BYTES = 524_288
@@ -23,6 +23,33 @@ _REQUEST_CONFIG = {
 
 def _invalid() -> LoginStageError:
     return LoginStageError('server_list', 'invalid_response', message='区服列表响应格式、范围或大小无效，已停止')
+
+
+def decode_http_body(data: bytes, encoding: str, limit: int) -> bytes:
+    """Bounded server-list decoding, independent of any CAPTCHA implementation."""
+    encoding = encoding.strip().lower()
+    if encoding not in ('', 'identity', 'gzip', 'x-gzip', 'deflate') or len(data) > limit:
+        raise _invalid()
+    is_gzip = encoding in ('gzip', 'x-gzip') or data[:2] == b'\x1f\x8b'
+    if not is_gzip and encoding != 'deflate':
+        return data
+
+    def inflate(wbits):
+        decoder = zlib.decompressobj(wbits)
+        result = decoder.decompress(data, limit + 1)
+        if len(result) > limit or decoder.unconsumed_tail or not decoder.eof or decoder.unused_data:
+            raise _invalid()
+        return result
+
+    try:
+        if is_gzip:
+            return inflate(zlib.MAX_WBITS | 16)
+        try:
+            return inflate(zlib.MAX_WBITS)
+        except zlib.error:
+            return inflate(-zlib.MAX_WBITS)
+    except zlib.error:
+        raise _invalid() from None
 
 
 def parse_role_servers(value: Any) -> list[int]:

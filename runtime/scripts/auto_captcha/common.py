@@ -1,0 +1,23 @@
+"""Public, secret-free failure contract for the optional automatic slider adapter."""
+from __future__ import annotations
+
+REASONS = frozenset({
+    'cancelled', 'dependency_missing', 'model_low_confidence', 'model_invalid',
+    'challenge_changed', 'unsupported_layout', 'sdk_rejected', 'sdk_frequency',
+    'timeout', 'browser_error', 'gate_blocked', 'invalid_proof',
+    'identity_mismatch', 'captcha_repeated', 'risk_control',
+    'network_profile_unsupported', 'invalid_configuration',
+})
+
+
+class CaptchaFailure(RuntimeError):
+    """Accept fixed reason codes only; never copy an SDK/HTTP exception payload."""
+
+    def __init__(self, reason: str):
+        if reason not in REASONS:
+            reason = 'invalid_configuration'
+        self.reason = reason
+        self.response_class = ('anti_abuse' if reason in {'risk_control', 'sdk_frequency'}
+                               else 'gate_blocked' if reason == 'gate_blocked'
+                               else 'captcha_challenge')
+        super().__init__('auto_captcha:' + reason)

@@ -48,10 +48,54 @@ describe('credential-free login evidence', () => {
       expect.objectContaining({ phase: 'captcha', substage: 'asset_fetch', text: expect.stringContaining('资源获取') }),
     ]))
     expect(JSON.stringify(safe)).not.toContain('PRIVATE')
-    for (const substage of ['PRIVATE', ['asset_fetch'], { token: 'PRIVATE' }, null]) {
+    for (const substage of [
+      'PRIVATE', 'auto_gate_blocked:PRIVATE', ['asset_fetch'], { token: 'PRIVATE' }, null,
+    ]) {
       const diagnostics = sanitizeLoginDiagnostics({ version: 1, stages: { captcha: { status: 'failed', at, substage } } })
       expect(diagnostics?.stages.captcha).not.toHaveProperty('substage')
       expect(JSON.stringify(diagnostics)).not.toContain('PRIVATE')
+    }
+  })
+  it.each([
+    ['auto_cancelled', '自动验证码已取消'],
+    ['auto_dependency_missing', '自动验证码依赖缺失'],
+    ['auto_model_low_confidence', '自动识别置信度不足'],
+    ['auto_model_invalid', '自动识别模型输出无效'],
+    ['auto_challenge_changed', '验证码题目发生变化'],
+    ['auto_unsupported_layout', '验证码布局不受支持'],
+    ['auto_sdk_rejected', 'SDK 验证被拒绝'],
+    ['auto_sdk_frequency', '服务端验证码频率限制'],
+    ['auto_timeout', '自动验证码超时'],
+    ['auto_browser_error', '自动验证码浏览器错误'],
+    ['auto_gate_blocked', '本地冷却/排队阻止，验证码步骤未执行'],
+    ['auto_invalid_proof', '验证码证明无效'],
+    ['auto_identity_mismatch', '渠道身份不匹配'],
+    ['auto_captcha_repeated', '验证码再次出现'],
+    ['auto_risk_control', '服务端明确触发风控'],
+    ['auto_network_profile_unsupported', '验证码网络配置不受支持'],
+    ['auto_invalid_configuration', '自动验证码配置无效'],
+  ])('preserves and describes automatic CAPTCHA reason %s', (substage, label) => {
+    const diagnostics = sanitizeLoginDiagnostics({ version: 1, stages: {
+      captcha: {
+        status: 'failed', at, substage, label: 'PRIVATE_LABEL', message: 'PRIVATE_MESSAGE', token: 'PRIVATE_TOKEN',
+      },
+    }, lastFailure: { phase: 'captcha' } })
+    expect(diagnostics?.stages.captcha?.substage).toBe(substage)
+    expect(diagnostics?.lastFailure?.substage).toBe(substage)
+    expect(diagnostics?.stages.captcha).not.toHaveProperty('label')
+    const line = loginDiagnosticLines(diagnostics).find(entry => entry.phase === 'captcha')
+    expect(line?.text).toContain(label)
+    expect(JSON.stringify(line)).not.toMatch(/PRIVATE_(?:LABEL|MESSAGE|TOKEN)/)
+  })
+  it('drops unknown or secret-extended automatic CAPTCHA reasons', () => {
+    for (const substage of [
+      'auto_unknown', 'auto_sdk_frequency:PRIVATE_TOKEN', 'auto_invalid_proof?password=PRIVATE',
+    ]) {
+      const diagnostics = sanitizeLoginDiagnostics({ version: 1, stages: {
+        captcha: { status: 'failed', at, substage, label: 'PRIVATE_LABEL', ticket: 'PRIVATE_TICKET' },
+      } })
+      expect(diagnostics?.stages.captcha).not.toHaveProperty('substage')
+      expect(JSON.stringify(diagnostics)).not.toMatch(/PRIVATE_(?:TOKEN|LABEL|TICKET)/)
     }
   })
   it('does not expose arbitrary payloads, tokens, URLs or error text', () => {

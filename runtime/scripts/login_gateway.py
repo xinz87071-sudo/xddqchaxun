@@ -152,6 +152,7 @@ def credentials_material(username: str, password: str, *, server_id: int | None,
     import game_server_discovery
     import http.cookiejar
     import urllib.request
+    from network_profiles import DIRECT_PROFILE
     deps = dict(dependencies or {})
     diagnostic = sanitize_diagnostics(None)
     def record(phase, status, code):
@@ -169,7 +170,8 @@ def credentials_material(username: str, password: str, *, server_id: int | None,
             phase = 'channel'
             record(phase, 'checking', None)
             sdk = deps.get('channel_login', channel_login.channel_login)(
-                account=username, password=password, sdk_context=context, timeout=20., opener=opener, on_stage=record)
+                account=username, password=password, sdk_context=context, timeout=20., opener=opener, on_stage=record,
+                network_profile=DIRECT_PROFILE)
             if not isinstance(sdk, Mapping) or sdk.get('ok') is not True:
                 raise LoginStageError('channel', 'invalid_response')
             record('channel', 'passed', sdk.get('responseCode'))

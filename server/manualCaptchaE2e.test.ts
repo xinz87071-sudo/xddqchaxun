@@ -1,205 +1,213 @@
-import http, { type Server } from 'node:http'
-import { spawn as spawnProcess, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
-import { ManualCaptchaBroker, MANUAL_CAPTCHA_APP_ID } from './manualCaptchaBroker.ts'
-import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
-import { loadSecurityConfig } from './security.ts'
-import type { GameLoginActor } from './manualCaptchaRuntime.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { manualCaptchaBroker, spawnWithAutomaticCaptcha } from './manualCaptchaRuntime.ts'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPTS = path.join(ROOT, 'runtime', 'scripts')
-const PUBLIC_PATH = '/api/game-login/captchas'
-const FIXTURE_TICKET = 'fixture-ticket-not-a-real-captcha'
-const FIXTURE_RANDSTR = 'fixture-randstr-not-a-real-captcha'
+const FIXTURE_ACCOUNT = 'synthetic-account'
+const FIXTURE_PASSWORD = 'SYNTHETIC_PASSWORD_NEVER_OUTPUT'
+const FIXTURE_TICKET = 'SYNTHETIC_TICKET_NEVER_OUTPUT'
+const FIXTURE_RANDSTR = 'SYNTHETIC_RANDSTR_NEVER_OUTPUT'
 
-const PYTHON_FIXTURE = [
-  'import json',
-  'import socket',
-  'import sys',
-  'import channel_login',
-  'from login_diagnostics import LoginStageError',
-  '',
-  'mode = sys.argv[1]',
-  'forms = []',
-  'real_connect = socket.socket.connect',
-  'def loopback_only(sock, address):',
-  '    if isinstance(address, tuple) and address and address[0] not in ("127.0.0.1", "::1"):',
-  '        raise OSError("fixture socket guard blocked non-loopback connection")',
-  '    return real_connect(sock, address)',
-  'socket.socket.connect = loopback_only',
-  'def forbidden_real_post(*args, **kwargs):',
-  '    raise AssertionError("post_channel_login is forbidden in this fixture")',
-  'channel_login.post_channel_login = forbidden_real_post',
-  '',
-  'def fixture_post(form, timeout):',
-  '    forms.append(dict(form))',
-  '    if len(forms) == 1 or mode == "second_challenge":',
-  '        raise LoginStageError("channel", "captcha_required", 110403, "fixture")',
-  '    return {',
-  '        "code": 1,',
-  '        "data": {',
-  '            "app_pst": "fixture-pst",',
-  '            "userinfo": {"uid": "fixture-uid", "login_account": "fixture-account"},',
-  '        },',
-  '    }',
-  '',
-  'try:',
-  '    result = channel_login.channel_login(',
-  '        account="fixture-account",',
-  '        password="fixture-password",',
-  '        sdk_context={"client_id": "fixture-client"},',
-  '        post=fixture_post,',
-  '        captcha_timeout=8,',
-  '    )',
-  '    ok = result.get("ok") is True and result.get("app_pst") == "fixture-pst" and result.get("uid") == "fixture-uid" and result.get("login_account") == "fixture-account"',
-  'except Exception:',
-  '    ok = False',
-  '',
-  'proof_fields = ("img_appid", "img_ticket", "img_randstr")',
-  'proof_fields_added = sorted(',
-  '    key for key in proof_fields',
-  '    if len(forms) == 2 and forms[1].get(key) and forms[0].get(key) != forms[1].get(key)',
-  ')',
-  'original_fields_preserved = True',
-  'if len(forms) == 2:',
-  '    original_fields_preserved = all(',
-  '        forms[0].get(key) == forms[1].get(key)',
-  '        for key in forms[0]',
-  '        if key not in proof_fields',
-  '    )',
-  '    original_fields_preserved = original_fields_preserved and forms[0].get("password") not in (None, "", "fixture-password") and forms[0].get("LAUNCH_TIME") == forms[1].get("LAUNCH_TIME") and bool(forms[0].get("LAUNCH_TIME"))',
-  'elif len(forms) == 1:',
-  '    original_fields_preserved = forms[0].get("password") not in (None, "", "fixture-password") and bool(forms[0].get("LAUNCH_TIME"))',
-  '',
-  'print(json.dumps({',
-  '    "ok": ok,',
-  '    "requests": len(forms),',
-  '    "originalFieldsPreserved": original_fields_preserved,',
-  '    "proofFieldsAdded": proof_fields_added,',
-  '}, separators=(",", ":")))',
-].join('\n')
+// This subprocess uses the real channel_login and AutomaticCaptchaHandler.
+// Only auto_captcha_process.solve_challenge_in_worker is replaced with a fixed
+// synthetic proof; the channel POST is also a local fixture, never a network call.
+const PYTHON_FIXTURE = String.raw`import json
+import os
+import pathlib
+import socket
+import sys
+import urllib.request
 
-interface HttpResult {
-  status: number
-  body: Record<string, unknown>
+mode = sys.argv[1]
+network_connect_count = 0
+http_open_count = 0
+
+def block_socket(*args, **kwargs):
+    global network_connect_count
+    network_connect_count += 1
+    raise OSError("network disabled in synthetic CAPTCHA test")
+
+def block_http_open(*args, **kwargs):
+    global http_open_count
+    http_open_count += 1
+    raise OSError("HTTP disabled in synthetic CAPTCHA test")
+
+socket.create_connection = block_socket
+socket.socket.connect = block_socket
+socket.socket.connect_ex = block_socket
+urllib.request.OpenerDirector.open = block_http_open
+
+import auto_captcha_process
+import channel_login
+from auto_captcha.common import CaptchaFailure
+from login_diagnostics import LoginStageError
+from network_profiles import DIRECT_PROFILE
+
+ACCOUNT = "synthetic-account"
+PASSWORD = "SYNTHETIC_PASSWORD_NEVER_OUTPUT"
+TICKET = "SYNTHETIC_TICKET_NEVER_OUTPUT"
+RANDSTR = "SYNTHETIC_RANDSTR_NEVER_OUTPUT"
+worker_calls = []
+forms = []
+captcha_stages = []
+
+def synthetic_worker(challenge, **kwargs):
+    worker_calls.append(1)
+    if mode == "solver_failure":
+        raise CaptchaFailure("dependency_missing")
+    return {
+        "attemptId": challenge["attemptId"],
+        "appid": challenge["appid"],
+        "ret": 0,
+        "ticket": TICKET,
+        "randstr": RANDSTR,
+    }
+
+auto_captcha_process.solve_challenge_in_worker = synthetic_worker
+
+def synthetic_post(form, timeout):
+    forms.append(dict(form))
+    if len(forms) == 1:
+        return {"code": 110403}
+    if mode == "repeat":
+        return {"code": 110403}
+    return {
+        "code": 1,
+        "data": {
+            "app_pst": "SYNTHETIC_APP_PST_NEVER_OUTPUT",
+            "userinfo": {"uid": "synthetic-uid", "login_account": ACCOUNT},
+        },
+    }
+
+def record_stage(phase, status, code):
+    if phase == "captcha":
+        captcha_stages.append(status)
+
+login_result = None
+status = "failed"
+substage = None
+try:
+    login_result = channel_login.channel_login(
+        account=ACCOUNT,
+        password=PASSWORD,
+        sdk_context={"client_id": "synthetic-client"},
+        post=synthetic_post,
+        captcha_timeout=10,
+        on_stage=record_stage,
+        network_profile=DIRECT_PROFILE,
+    )
+    status = "passed"
+except LoginStageError as error:
+    status = error.status
+    substage = error.substage
+
+proof_fields = ("img_appid", "img_ticket", "img_randstr")
+proof_fields_added = sorted(
+    key for key in proof_fields
+    if len(forms) == 2 and forms[1].get(key) and key not in forms[0]
+)
+initial_form_is_safe = bool(forms) and (
+    forms[0].get("login_account") == ACCOUNT
+    and bool(forms[0].get("password"))
+    and forms[0].get("password") != PASSWORD
+    and bool(forms[0].get("LAUNCH_TIME"))
+)
+original_form_bound = initial_form_is_safe
+if len(forms) == 2:
+    original_form_bound = original_form_bound and all(
+        forms[0].get(key) == forms[1].get(key)
+        for key in forms[0]
+        if key not in proof_fields
+    )
+    original_form_bound = original_form_bound and (
+        forms[1].get("login_account") == ACCOUNT
+        and forms[1].get("password") == forms[0].get("password")
+        and forms[1].get("LAUNCH_TIME") == forms[0].get("LAUNCH_TIME")
+    )
+
+gate_path = pathlib.Path(os.environ["XDDQ_RUNTIME_ROOT"]) / "outputs" / "automatic_captcha" / "admission.json"
+gate_released = False
+try:
+    gate = json.loads(gate_path.read_text(encoding="utf-8"))
+    gate_released = (
+        gate.get("active") is None
+        and gate.get("global", {}).get("risk") is False
+        and bool(gate.get("accounts"))
+        and all(item.get("risk") is False for item in gate["accounts"].values())
+    )
+except Exception:
+    pass
+
+print(json.dumps({
+    "mode": os.environ.get("XDDQ_CAPTCHA_MODE"),
+    "manualEnvAbsent": not any(os.environ.get(name) for name in (
+        "XDDQ_MANUAL_CAPTCHA_URL", "XDDQ_MANUAL_CAPTCHA_TOKEN",
+    )),
+    "postCount": len(forms),
+    "workerCount": len(worker_calls),
+    "workerProofSynthetic": len(worker_calls) > 0,
+    "httpOpenCount": http_open_count,
+    "networkConnectCount": network_connect_count,
+    "status": status,
+    "substage": substage,
+    "loginOk": (
+        isinstance(login_result, dict)
+        and login_result.get("app_pst") == "SYNTHETIC_APP_PST_NEVER_OUTPUT"
+        and login_result.get("uid") == "synthetic-uid"
+        and login_result.get("login_account") == ACCOUNT
+    ),
+    "originalFormBound": original_form_bound,
+    "proofFieldsAdded": proof_fields_added,
+    "gateReleased": gate_released,
+}, separators=(",", ":")))
+`
+
+interface PythonResult {
+  mode: string | undefined
+  manualEnvAbsent: boolean
+  postCount: number
+  workerCount: number
+  workerProofSynthetic: boolean
+  httpOpenCount: number
+  networkConnectCount: number
+  status: string
+  substage: string | null
+  loginOk: boolean
+  originalFormBound: boolean
+  proofFieldsAdded: string[]
+  gateReleased: boolean
 }
 
-interface Harness {
-  broker: ManualCaptchaBroker
-  session: { environment: NodeJS.ProcessEnv; close(): void }
-  server: Server
-  baseUrl: string
-}
-
-interface PythonRun {
-  child: ChildProcess
-  result: Promise<Record<string, unknown>>
-}
-
-let activeBroker: ManualCaptchaBroker | null = null
-let activeSession: Harness['session'] | null = null
-let activeServer: Server | null = null
 let activeChild: ChildProcess | null = null
+let activeRuntimeRoot: string | null = null
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
+async function runAutomaticFixture(mode: 'success' | 'solver_failure' | 'repeat'): Promise<PythonResult> {
+  const runtimeRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'xddq-auto-captcha-e2e-'))
+  activeRuntimeRoot = runtimeRoot
+  const fixturePath = path.join(runtimeRoot, 'synthetic_login_fixture.py')
+  await fs.writeFile(fixturePath, PYTHON_FIXTURE, 'utf8')
 
-function requestJson(
-  baseUrl: string,
-  method: string,
-  pathname: string,
-  options: { cookie?: string; origin?: string; body?: unknown } = {},
-): Promise<HttpResult> {
-  return new Promise((resolve, reject) => {
-    const headers: Record<string, string> = { Host: new URL(baseUrl).host }
-    if (options.cookie) headers.Cookie = options.cookie
-    if (options.origin !== undefined) headers.Origin = options.origin
-    if (options.body !== undefined) headers['Content-Type'] = 'application/json'
-    const request = http.request(new URL(pathname, baseUrl), { method, headers }, (response) => {
-      const chunks: Buffer[] = []
-      response.on('data', (chunk: Buffer | string) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-      response.once('end', () => {
-        try {
-          resolve({
-            status: response.statusCode || 0,
-            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
-          })
-        } catch (error) {
-          reject(error)
-        }
-      })
-    })
-    request.once('error', reject)
-    if (options.body !== undefined) request.write(JSON.stringify(options.body))
-    request.end()
-  })
-}
-
-function actorForCookie(cookie: string | undefined): GameLoginActor | null {
-  if (cookie === 'wendingtai_session=fixture-owner') return { id: 42, role: 'member' }
-  if (cookie === 'wendingtai_session=fixture-other') return { id: 43, role: 'member' }
-  if (cookie === 'wendingtai_session=fixture-admin') return { id: 8, role: 'admin' }
-  return null
-}
-
-async function createHarness(): Promise<Harness> {
-  const broker = new ManualCaptchaBroker()
-  activeBroker = broker
-  await broker.start()
-  const session = broker.createSession({ ownerUserId: 42, source: 'fixture-login', jobId: 'fixture-job' })
-  activeSession = session
-  const route = createManualCaptchaRouteHandler({
-    broker,
-    config: loadSecurityConfig({ NODE_ENV: 'test', WENDINGTAI_REQUIRE_ORIGIN: 'true' }),
-    sendJson: (res, status, value) => {
-      res.statusCode = status
-      res.setHeader('Content-Type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify(value))
-    },
-  })
-  const server = http.createServer((req, res) => {
-    const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer | string) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-    req.once('end', () => {
-      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined
-      const pathname = new URL(req.url || '/', 'http://' + req.headers.host).pathname
-      const handled = route({
-        req,
-        res,
-        pathname,
-        user: actorForCookie(req.headers.cookie),
-        body,
-      })
-      if (!handled && !res.writableEnded) {
-        res.statusCode = 404
-        res.end()
-      }
-    })
-  })
-  activeServer = server
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => resolve())
-  })
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('Public fixture listener did not bind')
-  return { broker, session, server, baseUrl: 'http://127.0.0.1:' + address.port }
-}
-
-function startPython(harness: Harness, mode: 'success' | 'second_challenge'): PythonRun {
   const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
   const existingPythonPath = process.env.PYTHONPATH
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    ...harness.session.environment,
     PYTHONPATH: existingPythonPath
-      ? SCRIPTS + path.delimiter + existingPythonPath
-      : SCRIPTS,
+      ? [SCRIPTS, runtimeRoot, existingPythonPath].join(path.delimiter)
+      : [SCRIPTS, runtimeRoot].join(path.delimiter),
+    XDDQ_RUNTIME_ROOT: runtimeRoot,
+    // Deliberately pass legacy/manual settings: the shared Node launcher must strip them.
+    XDDQ_CAPTCHA_MODE: 'manual',
+    XDDQ_MANUAL_CAPTCHA_URL: 'http://127.0.0.1:1/legacy-proof-canary',
+    XDDQ_MANUAL_CAPTCHA_TOKEN: 'legacy-session-token-canary',
+    XDDQ_AUTO_CAPTCHA_HEADLESS: '1',
+    XDDQ_AUTO_CAPTCHA_PYTHON: 'synthetic-worker-not-launched',
   }
-  const child = spawnProcess(python, ['-c', PYTHON_FIXTURE, mode], {
+  const child = spawnWithAutomaticCaptcha(python, ['-u', fixturePath, mode], {
     cwd: ROOT,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -208,76 +216,63 @@ function startPython(harness: Harness, mode: 'success' | 'second_challenge'): Py
   activeChild = child
   let stdout = ''
   child.stdout?.setEncoding('utf8')
-  child.stdout?.on('data', (chunk: string) => { stdout += chunk })
-  // Deliberately discard stderr: fixture failures must not leak sensitive output.
+  child.stdout?.on('data', (chunk: string) => {
+    stdout += chunk
+    if (stdout.length > 16_384) child.kill()
+  })
+  // Discard stderr so an unexpected fixture exception cannot echo any form/proof data.
   child.stderr?.resume()
-  const result = new Promise<Record<string, unknown>>((resolve, reject) => {
-    child.once('error', () => reject(new Error('Python fixture could not be started')))
+
+  const result = await new Promise<PythonResult>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error('synthetic Python fixture timed out'))
+    }, 12_000)
+    const finish = (error?: Error, value?: PythonResult) => {
+      clearTimeout(timer)
+      if (activeChild === child) activeChild = null
+      if (error) reject(error)
+      else resolve(value!)
+    }
+    child.once('error', () => finish(new Error('synthetic Python fixture could not start')))
     child.once('close', (code) => {
       if (code !== 0) {
-        reject(new Error('Python fixture exited unsuccessfully'))
+        finish(new Error('synthetic Python fixture exited unsuccessfully'))
         return
       }
       try {
-        resolve(JSON.parse(stdout.trim()) as Record<string, unknown>)
+        const parsed = JSON.parse(stdout.trim()) as PythonResult
+        finish(undefined, parsed)
       } catch {
-        reject(new Error('Python fixture did not emit the sanitized result shape'))
+        finish(new Error('synthetic Python fixture did not emit the sanitized result shape'))
       }
     })
   })
-  void result.catch(() => undefined)
-  return { child, result }
+  return result
 }
 
-async function waitForOwnerChallenge(baseUrl: string, child: ChildProcess) {
-  const deadline = Date.now() + 4_000
-  while (Date.now() < deadline) {
-    const response = await requestJson(baseUrl, 'GET', PUBLIC_PATH, { cookie: 'wendingtai_session=fixture-owner' })
-    const challenges = response.body.challenges
-    if (response.status === 200 && Array.isArray(challenges) && challenges.length > 0) {
-      return challenges[0] as Record<string, unknown>
-    }
-    if (child.exitCode !== null) throw new Error('Python fixture exited before publishing a challenge')
-    await sleep(40)
-  }
-  throw new Error('Python fixture did not publish a challenge in time')
-}
-
-async function waitForPython(run: PythonRun, timeoutMs = 5_000) {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      run.result,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Python fixture timed out')), timeoutMs)
-      }),
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-}
-
-function proofFor(challenge: Record<string, unknown>) {
+function installManualBrokerGuards() {
   return {
-    attemptId: challenge.attemptId,
-    appid: MANUAL_CAPTCHA_APP_ID,
-    ret: 0,
-    ticket: FIXTURE_TICKET,
-    randstr: FIXTURE_RANDSTR,
+    start: vi.spyOn(manualCaptchaBroker, 'start'),
+    createSession: vi.spyOn(manualCaptchaBroker, 'createSession'),
   }
 }
 
-function expectSanitizedPythonResult(result: Record<string, unknown>) {
-  expect(Object.keys(result).sort()).toEqual([
-    'ok',
-    'originalFieldsPreserved',
-    'proofFieldsAdded',
-    'requests',
-  ])
-  expect(result).not.toHaveProperty('password')
-  expect(result).not.toHaveProperty('ticket')
-  expect(JSON.stringify(result)).not.toContain(FIXTURE_TICKET)
-  expect(JSON.stringify(result)).not.toContain(FIXTURE_RANDSTR)
+function expectSafeAutomaticResult(result: PythonResult, broker: ReturnType<typeof installManualBrokerGuards>) {
+  expect(result.mode).toBe('auto')
+  expect(result.manualEnvAbsent).toBe(true)
+  expect(result.workerProofSynthetic).toBe(true)
+  expect(result.httpOpenCount).toBe(0)
+  expect(result.networkConnectCount).toBe(0)
+  expect(result.originalFormBound).toBe(true)
+  expect(result.gateReleased).toBe(true)
+  expect(broker.start).not.toHaveBeenCalled()
+  expect(broker.createSession).not.toHaveBeenCalled()
+  const serialized = JSON.stringify(result)
+  for (const secret of [FIXTURE_ACCOUNT, FIXTURE_PASSWORD, FIXTURE_TICKET, FIXTURE_RANDSTR,
+    'legacy-proof-canary', 'legacy-session-token-canary']) {
+    expect(serialized).not.toContain(secret)
+  }
 }
 
 afterEach(async () => {
@@ -293,116 +288,52 @@ afterEach(async () => {
       child.kill()
     })
   }
-  activeSession?.close()
-  activeSession = null
-  if (activeServer?.listening) {
-    await new Promise<void>((resolve) => {
-      activeServer!.close(() => resolve())
-      activeServer!.closeAllConnections()
-    })
-  }
-  activeServer = null
-  await activeBroker?.close()
-  activeBroker = null
+  const runtimeRoot = activeRuntimeRoot
+  activeRuntimeRoot = null
+  if (runtimeRoot) await fs.rm(runtimeRoot, { recursive: true, force: true })
+  vi.restoreAllMocks()
 })
 
-describe('manual CAPTCHA website-to-Python fixture flow', () => {
-  it('routes one 110403 attempt through the public owner-scoped endpoint and resumes the original form once', async () => {
-    const harness = await createHarness()
-    const run = startPython(harness, 'success')
-    const challenge = await waitForOwnerChallenge(harness.baseUrl, run.child)
-    expect(challenge).toMatchObject({
-      appid: MANUAL_CAPTCHA_APP_ID,
-      source: 'fixture-login',
-      jobId: 'fixture-job',
-      accountLabel: 'f***t',
-    })
-    const publicStatus = JSON.stringify(challenge)
-    for (const secret of ['fixture-account', 'fixture-password', 'fixture-pst', FIXTURE_TICKET, FIXTURE_RANDSTR]) {
-      expect(publicStatus).not.toContain(secret)
-    }
-    expect(challenge).not.toHaveProperty('proof')
-
-    const otherList = await requestJson(harness.baseUrl, 'GET', PUBLIC_PATH, { cookie: 'wendingtai_session=fixture-other' })
-    const adminList = await requestJson(harness.baseUrl, 'GET', PUBLIC_PATH, { cookie: 'wendingtai_session=fixture-admin' })
-    expect(otherList).toMatchObject({ status: 200, body: { challenges: [] } })
-    expect((adminList.body.challenges as unknown[])).toHaveLength(1)
-
-    const proofPath = PUBLIC_PATH + '/' + String(challenge.id) + '/proof'
-    const proof = proofFor(challenge)
-    expect((await requestJson(harness.baseUrl, 'POST', proofPath, { body: proof, origin: harness.baseUrl })).status).toBe(401)
-    expect((await requestJson(harness.baseUrl, 'POST', proofPath, {
-      cookie: 'wendingtai_session=fixture-other', body: proof, origin: harness.baseUrl,
-    })).status).toBe(403)
-    expect((await requestJson(harness.baseUrl, 'POST', proofPath, {
-      cookie: 'wendingtai_session=fixture-owner', body: proof,
-    })).status).toBe(403)
-    expect((await requestJson(harness.baseUrl, 'POST', proofPath, {
-      cookie: 'wendingtai_session=fixture-owner', body: proof, origin: 'https://elsewhere.invalid',
-    })).status).toBe(403)
-
-    const submitted = await requestJson(harness.baseUrl, 'POST', proofPath, {
-      cookie: 'wendingtai_session=fixture-owner',
-      body: proof,
-      origin: harness.baseUrl,
-    })
-    expect(submitted).toMatchObject({ status: 202, body: { ok: true } })
-    const replay = await requestJson(harness.baseUrl, 'POST', proofPath, {
-      cookie: 'wendingtai_session=fixture-owner',
-      body: proof,
-      origin: harness.baseUrl,
-    })
-    expect(replay.status).toBe(409)
-
-    const result = await waitForPython(run)
-    expectSanitizedPythonResult(result)
-    expect(result).toEqual({
-      ok: true,
-      requests: 2,
-      originalFieldsPreserved: true,
+describe('automatic CAPTCHA Node-to-Python E2E (synthetic worker proof; no real browser/SDK)', () => {
+  it('forces legacy Node manual env into auto and resumes the original form once', async () => {
+    const broker = installManualBrokerGuards()
+    const result = await runAutomaticFixture('success')
+    expectSafeAutomaticResult(result, broker)
+    expect(result).toMatchObject({
+      postCount: 2,
+      workerCount: 1,
+      status: 'passed',
+      substage: null,
+      loginOk: true,
       proofFieldsAdded: ['img_appid', 'img_randstr', 'img_ticket'],
     })
   }, 15_000)
 
-  it('cancels a waiting Python handler without making a resumed channel post', async () => {
-    const harness = await createHarness()
-    const run = startPython(harness, 'success')
-    const challenge = await waitForOwnerChallenge(harness.baseUrl, run.child)
-    const cancelled = await requestJson(harness.baseUrl, 'POST', PUBLIC_PATH + '/' + String(challenge.id) + '/cancel', {
-      cookie: 'wendingtai_session=fixture-owner',
-      body: {},
-      origin: harness.baseUrl,
-    })
-    expect(cancelled).toMatchObject({ status: 200, body: { ok: true } })
-    const result = await waitForPython(run)
-    expectSanitizedPythonResult(result)
-    expect(result).toEqual({
-      ok: false,
-      requests: 1,
-      originalFieldsPreserved: true,
+  it('stops after one fixed synthetic solver failure without resuming the channel post', async () => {
+    const broker = installManualBrokerGuards()
+    const result = await runAutomaticFixture('solver_failure')
+    expectSafeAutomaticResult(result, broker)
+    expect(result).toMatchObject({
+      postCount: 1,
+      workerCount: 1,
+      status: 'failed',
+      substage: 'auto_dependency_missing',
+      loginOk: false,
       proofFieldsAdded: [],
     })
   }, 15_000)
 
-  it('does not create a second manual challenge when the single resumed post is still 110403', async () => {
-    const harness = await createHarness()
-    const run = startPython(harness, 'second_challenge')
-    const challenge = await waitForOwnerChallenge(harness.baseUrl, run.child)
-    const submitted = await requestJson(harness.baseUrl, 'POST', PUBLIC_PATH + '/' + String(challenge.id) + '/proof', {
-      cookie: 'wendingtai_session=fixture-owner',
-      body: proofFor(challenge),
-      origin: harness.baseUrl,
-    })
-    expect(submitted).toMatchObject({ status: 202, body: { ok: true } })
-    const result = await waitForPython(run, 3_000)
-    expectSanitizedPythonResult(result)
-    expect(result).toEqual({
-      ok: false,
-      requests: 2,
-      originalFieldsPreserved: true,
+  it('does not invoke a second worker after repeated 110403 and reports auto_captcha_repeated', async () => {
+    const broker = installManualBrokerGuards()
+    const result = await runAutomaticFixture('repeat')
+    expectSafeAutomaticResult(result, broker)
+    expect(result).toMatchObject({
+      postCount: 2,
+      workerCount: 1,
+      status: 'failed',
+      substage: 'auto_captcha_repeated',
+      loginOk: false,
       proofFieldsAdded: ['img_appid', 'img_randstr', 'img_ticket'],
     })
-    const finalList = await requestJson(harness.baseUrl, 'GET', PUBLIC_PATH, { cookie: 'wendingtai_session=fixture-owner' })
-    expect(finalList).toMatchObject({ status: 200, body: { challenges: [] } })
   }, 15_000)
 })

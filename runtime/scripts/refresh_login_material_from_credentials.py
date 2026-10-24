@@ -835,6 +835,7 @@ def _refresh_account_login_material_impl(
             timeout=timeout,
             opener=login_opener,
             on_stage=on_login_stage,
+            network_profile=network_profile,
             cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
         )
         diagnostics = mark_stage(diagnostics, 'channel', 'passed', code=sdk_material.get('responseCode'))

@@ -1,0 +1,8 @@
+# Isolated CAPTCHA worker only; not a replacement for requirements.txt.
+# Model source and ONNX hashes are also verified by auto_captcha/model.py.
+captcha-recognizer==1.0.2
+onnxruntime==1.31.0
+opencv-python==5.0.0.93
+numpy==2.5.4
+shapely==2.2.0
+playwright==1.64.0

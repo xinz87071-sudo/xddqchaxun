@@ -1,0 +1,5 @@
+browser.py sha256=a9cf90d98ddde52310c833b6d43fa97e5037823eeba027887e5a809b4ab868f3 source=D:\桌面\xddq妖盟网页\scripts\auto_captcha\browser.py
+model.py sha256=9b0e002ec8803fcc094ebe863512efae81547995d8e3806c52039dd490ff9b13 source=D:\桌面\xddq妖盟网页\scripts\auto_captcha\model.py
+common.py sha256=a95bafbe1fdfe4cfba42bba3cece33087d8b587d5cea1a1e6db763a91dfbd10c source=D:\桌面\xddq妖盟网页\scripts\auto_captcha\common.py
+slider_geometry.py sha256=ca19510fcee673fe0d8b6e62ea73f37f4ed70b488b1a1a9372e15e1343ef9f2b source=D:\桌面\xddq妖盟网页\scripts\auto_captcha\slider_geometry.py
+slider_input.py sha256=94cb3f6f90227a8127b287789db9d5a2dc4503ad761cd568eae0c8257412085f source=D:\桌面\xddq妖盟网页\scripts\auto_captcha\slider_input.py

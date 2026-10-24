@@ -1467,6 +1467,7 @@ export interface LoginCollectInput {
   password: string
   accountId?: string
   topN?: number | null
+  serverId?: number
 }
 
 export interface AdminCrossRegionOption {

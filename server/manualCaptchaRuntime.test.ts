@@ -9,116 +9,154 @@ import {
   withGameLoginActor, withGameLoginRequest, withoutManualGameLogin,
 } from './manualCaptchaRuntime.ts'
 
-afterEach(() => { vi.restoreAllMocks(); launched.mockReset() })
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  launched.mockReset()
+})
 
-describe('website game login spawn capability', () => {
-  it('isolates concurrent actors, preserves child options, and revokes on exit/error', async () => {
-    const closeA = vi.fn(), closeB = vi.fn()
+describe('website game login automatic CAPTCHA policy', () => {
+  it('forces automatic mode for anonymous, background, and stale-manual-capability launches', async () => {
+    const start = vi.spyOn(manualCaptchaBroker, 'start')
     const create = vi.spyOn(manualCaptchaBroker, 'createSession')
-      .mockReturnValueOnce({ environment: { XDDQ_MANUAL_CAPTCHA_URL: 'http://127.0.0.1:1', XDDQ_MANUAL_CAPTCHA_TOKEN: 'a' }, close: closeA })
-      .mockReturnValueOnce({ environment: { XDDQ_MANUAL_CAPTCHA_URL: 'http://127.0.0.1:1', XDDQ_MANUAL_CAPTCHA_TOKEN: 'b' }, close: closeB })
-    const first = new EventEmitter(), second = new EventEmitter()
-    launched.mockReturnValueOnce(first).mockReturnValueOnce(second)
-    await Promise.all([
-      withGameLoginActor({ id: 11, role: 'member' }, async () => {
-        await Promise.resolve()
-        spawnWithManualCaptcha('python', ['collect_guild_overview.py'], { stdio: 'pipe', env: { FIXTURE: 'preserved' } })
-      }),
-      withGameLoginActor({ id: 22, role: 'admin' }, async () => {
-        await Promise.resolve()
-        spawnWithManualCaptcha('python', ['login_gateway.py', '--job-id', 'fixture-job'], { windowsHide: true })
-      }),
-    ])
-    expect(create.mock.calls.map(([input]) => input.ownerUserId)).toEqual([11, 22])
-    expect(create.mock.calls[1][0].jobId).toBe('fixture-job')
-    expect(launched.mock.calls[0][2]).toMatchObject({ stdio: 'pipe', env: { FIXTURE: 'preserved', XDDQ_MANUAL_CAPTCHA_TOKEN: 'a' } })
-    expect(launched.mock.calls[1][2].env.XDDQ_MANUAL_CAPTCHA_TOKEN).toBe('b')
-    first.emit('exit', 0)
-    second.emit('error', new Error('fixture'))
-    expect(closeA).toHaveBeenCalled()
-    expect(closeB).toHaveBeenCalled()
-  })
+    const child = new EventEmitter()
+    launched.mockReturnValue(child)
 
-  it('does not inherit a stale capability into anonymous or unrelated work', () => {
-    const create = vi.spyOn(manualCaptchaBroker, 'createSession')
-    launched.mockReturnValue(new EventEmitter())
-    withGameLoginActor(null, () => spawnWithManualCaptcha('python', ['maintenance.py'], {
-      env: { XDDQ_MANUAL_CAPTCHA_URL: 'http://127.0.0.1:1', XDDQ_MANUAL_CAPTCHA_TOKEN: 'stale', OTHER: 'kept' },
-    }))
-    withGameLoginActor({ id: 11, role: 'member' }, () => spawnWithManualCaptcha('python', ['history_db.py'], {}))
-    expect(create).not.toHaveBeenCalled()
-    const environment = launched.mock.calls.at(-2)?.[2].env
-    expect(environment).toEqual({ OTHER: 'kept' })
-  })
-
-  it('keeps automatic registration/background work on the old path even inside a manual parent', async () => {
-    const create = vi.spyOn(manualCaptchaBroker, 'createSession')
-    launched.mockReturnValue(new EventEmitter())
-    await withGameLoginActor({ id: 11, role: 'member' }, () => withoutManualGameLogin(async () => {
-      await Promise.resolve()
-      expect(manualCaptchaWaitBudgetMs()).toBe(0)
-      spawnWithManualCaptcha('python', ['collect_full_union_pool.py'], { env: { XDDQ_CAPTCHA_MODE: 'protocol' } })
-    }))
-    expect(create).not.toHaveBeenCalled()
-    expect(launched.mock.lastCall?.[2].env).toEqual({ XDDQ_CAPTCHA_MODE: 'protocol' })
-  })
-
-  it('requires explicit request intent as well as a known task-start route and valid actor', async () => {
-    const start = vi.spyOn(manualCaptchaBroker, 'start').mockResolvedValue()
-    const create = vi.spyOn(manualCaptchaBroker, 'createSession')
-      .mockReturnValue({ environment: { XDDQ_MANUAL_CAPTCHA_TOKEN: 'interactive-token' }, close: vi.fn() })
-    launched.mockReturnValue(new EventEmitter())
-    const actor = { id: 22, role: 'admin' }
-    const url = '/local-admin/cross-accounts/fixture/refresh-login-material'
-    const request = { method: 'POST', url, headers: { 'x-game-login-mode': 'manual' } }
-    const launch = () => spawnWithManualCaptcha('python', ['login_gateway.py'], { env: { XDDQ_CAPTCHA_MODE: 'protocol' } })
-    await withGameLoginRequest(request, actor, () => {
-      expect(manualCaptchaWaitBudgetMs()).toBe(180_000)
-      launch()
+    const anonymous = spawnWithManualCaptcha('python', ['maintenance.py'], {
+      env: {
+        XDDQ_CAPTCHA_MODE: 'off',
+        XDDQ_MANUAL_CAPTCHA_URL: 'http://127.0.0.1:1',
+        XDDQ_MANUAL_CAPTCHA_TOKEN: 'stale-manual-token',
+        FIXTURE: 'anonymous-preserved',
+      },
+      cwd: 'D:\\fixture',
+      windowsHide: true,
+      stdio: 'pipe',
     })
-    expect(start).toHaveBeenCalledTimes(1)
-    expect(create).toHaveBeenCalledTimes(1)
-    expect(launched.mock.lastCall?.[2].env).toEqual({
-      XDDQ_CAPTCHA_MODE: 'protocol', XDDQ_MANUAL_CAPTCHA_TOKEN: 'interactive-token',
-    })
+    expect(anonymous).toBe(child)
+    expect(launched.mock.calls[0]).toEqual(['python', ['maintenance.py'], {
+      env: { XDDQ_CAPTCHA_MODE: 'auto', FIXTURE: 'anonymous-preserved' },
+      cwd: 'D:\\fixture',
+      windowsHide: true,
+      stdio: 'pipe',
+    }])
 
-    create.mockClear(); start.mockClear(); launched.mockClear()
-    for (const requestWithoutManualIntent of [
-      { ...request, headers: {} },
-      { ...request, headers: { 'x-game-login-mode': 'auto' } },
-      { ...request, method: 'GET' },
-      { ...request, url: '/api/registration/discovery' },
-      { ...request, url: '/api/admin/managed-alliances' },
-      { ...request, url: '/local-admin/jiuyou/schedule' },
-      { ...request, url: '/api/game-login/captchas' },
-    ]) {
-      // A nested automatic request must clear the parent's inherited ALS context.
-      await withGameLoginActor(actor, () => withGameLoginRequest(requestWithoutManualIntent, actor, () => {
-        expect(manualCaptchaWaitBudgetMs()).toBe(0)
-        launch()
+    const background = await withGameLoginActor({ id: 11, role: 'member' }, () =>
+      withoutManualGameLogin(async () => {
+        expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+        return spawnWithManualCaptcha('python', ['collect_full_union_pool.py'], {
+          env: { XDDQ_CAPTCHA_MODE: 'protocol', FIXTURE: 'background-preserved' },
+        })
       }))
-      expect(launched.mock.lastCall?.[2].env).toEqual({ XDDQ_CAPTCHA_MODE: 'protocol' })
-    }
-    await withGameLoginRequest(request, null, launch)
-    await withGameLoginRequest(request, { id: 11, role: 'user' }, launch)
+    expect(background).toBe(child)
+    expect(launched.mock.calls[1][2]).toEqual({
+      env: { XDDQ_CAPTCHA_MODE: 'auto', FIXTURE: 'background-preserved' },
+    })
     expect(start).not.toHaveBeenCalled()
     expect(create).not.toHaveBeenCalled()
   })
 
-  it('does not silently fall back from a marked manual task when its broker cannot start', async () => {
-    vi.spyOn(manualCaptchaBroker, 'start').mockRejectedValue(new Error('fixture-broker-unavailable'))
-    launched.mockReturnValue(new EventEmitter())
-    const launch = () => spawnWithManualCaptcha('python', ['login_gateway.py'], {})
-    await expect(withGameLoginRequest({
-      method: 'POST', url: '/local-admin/full-union-pool/update', headers: { 'x-game-login-mode': 'manual' },
-    }, { id: 22, role: 'admin' }, launch)).rejects.toThrow('fixture-broker-unavailable')
-    expect(launched).not.toHaveBeenCalled()
-    await withGameLoginRequest({ method: 'POST', url: '/local-admin/full-union-pool/update', headers: {} },
-      { id: 22, role: 'admin' }, launch)
-    expect(launched).toHaveBeenCalledTimes(1)
+  it('overrides process-level legacy policy using a private environment copy without mutating process.env', () => {
+    vi.stubEnv('XDDQ_CAPTCHA_MODE', 'off-protocol')
+    vi.stubEnv('XDDQ_MANUAL_CAPTCHA_URL', 'http://127.0.0.1:1')
+    vi.stubEnv('XDDQ_MANUAL_CAPTCHA_TOKEN', 'legacy-process-token')
+    const expected: NodeJS.ProcessEnv = { ...process.env, XDDQ_CAPTCHA_MODE: 'auto' }
+    delete expected.XDDQ_MANUAL_CAPTCHA_URL
+    delete expected.XDDQ_MANUAL_CAPTCHA_TOKEN
+    const processEnvironmentBeforeLaunch = { ...process.env }
+    const child = new EventEmitter()
+    launched.mockReturnValue(child)
+
+    expect(spawnWithManualCaptcha('python', ['login_gateway.py'])).toBe(child)
+
+    expect(launched.mock.calls[0][2]).toEqual({ env: expected })
+    expect({ ...process.env }).toEqual(processEnvironmentBeforeLaunch)
+    expect(process.env.XDDQ_CAPTCHA_MODE).toBe('off-protocol')
+    expect(process.env.XDDQ_MANUAL_CAPTCHA_URL).toBe('http://127.0.0.1:1')
+    expect(process.env.XDDQ_MANUAL_CAPTCHA_TOKEN).toBe('legacy-process-token')
   })
 
-  it('wires every credential-login Node launcher, including the overview allowlist runner', () => {
+  it('ignores stale manual request headers and routes without starting or creating a broker session', async () => {
+    const start = vi.spyOn(manualCaptchaBroker, 'start')
+    const create = vi.spyOn(manualCaptchaBroker, 'createSession')
+    const child = new EventEmitter()
+    launched.mockReturnValue(child)
+    const actor = { id: 22, role: 'admin' }
+
+    await withGameLoginRequest({
+      method: 'POST',
+      url: '/local-admin/cross-accounts/fixture/refresh-login-material',
+      headers: { 'x-game-login-mode': 'manual' },
+    }, actor, () => {
+      expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+      spawnWithManualCaptcha('python', ['login_gateway.py'], {
+        env: { XDDQ_CAPTCHA_MODE: 'protocol', FIXTURE: 'manual-header-ignored' },
+      })
+    })
+
+    await withGameLoginRequest({
+      method: 'POST', url: '/api/registration/discovery', headers: {},
+    }, actor, () => {
+      expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+      spawnWithManualCaptcha('python', ['registration.py'], {
+        env: { XDDQ_CAPTCHA_MODE: 'off', FIXTURE: 'registration-auto' },
+      })
+    })
+
+    await withGameLoginRequest({
+      method: 'POST', url: '/local-admin/full-union-pool/update', headers: {},
+    }, null, () => {
+      expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+      spawnWithManualCaptcha('python', ['collect_full_union_pool.py'], {
+        env: { XDDQ_CAPTCHA_MODE: 'protocol', FIXTURE: 'anonymous-route-auto' },
+      })
+    })
+
+    expect(launched.mock.calls.map(([, , options]) => options.env)).toEqual([
+      { XDDQ_CAPTCHA_MODE: 'auto', FIXTURE: 'manual-header-ignored' },
+      { XDDQ_CAPTCHA_MODE: 'auto', FIXTURE: 'registration-auto' },
+      { XDDQ_CAPTCHA_MODE: 'auto', FIXTURE: 'anonymous-route-auto' },
+    ])
+    expect(start).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('returns one CAPTCHA wait budget for interactive, background, and unscoped work', async () => {
+    expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+    await withGameLoginActor({ id: 11, role: 'member' }, async () => {
+      expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+      await withoutManualGameLogin(async () => {
+        expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+      })
+      expect(manualCaptchaWaitBudgetMs()).toBe(240_000)
+    })
+  })
+
+  it('preserves spawn errors and options without logging arguments or touching the broker', () => {
+    const start = vi.spyOn(manualCaptchaBroker, 'start')
+    const create = vi.spyOn(manualCaptchaBroker, 'createSession')
+    const log = vi.spyOn(console, 'log')
+    const error = new Error('fixture-spawn-failure')
+    launched.mockImplementation(() => { throw error })
+    const args = ['login_gateway.py', '--password', 'must-not-be-logged']
+    const options = {
+      env: { XDDQ_CAPTCHA_MODE: 'off', XDDQ_MANUAL_CAPTCHA_TOKEN: 'stale', FIXTURE: 'kept' },
+      cwd: 'D:\\fixture',
+      windowsHide: true,
+      stdio: 'ignore' as const,
+    }
+
+    expect(() => spawnWithManualCaptcha('python', args, options)).toThrow(error)
+    expect(launched.mock.calls[0]).toEqual(['python', args, {
+      ...options,
+      env: { XDDQ_CAPTCHA_MODE: 'auto', FIXTURE: 'kept' },
+    }])
+    expect(log).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('wires every credential-login Node launcher under the compatible helper name', () => {
     for (const name of ['application.ts', 'guildOverview.ts', 'guixu.ts']) {
       const source = fs.readFileSync(new URL(name, import.meta.url), 'utf8')
       expect(source).toContain('spawnWithManualCaptcha as spawn')
