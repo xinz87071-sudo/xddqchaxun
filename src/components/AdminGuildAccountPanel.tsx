@@ -590,7 +590,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   async function saveManualRatingScope(account: SafeCrossAccount) {
     const scope = findAdminCrossRegionMountainRange(crossRegions, account.regionId)
     if (!scope) {
-      setError('该账号所属跨服没有有效的分组合区范围，请先更新跨服目录')
+      setError('该账号所属跨服没有32合区默认范围，请先更新跨服目录')
       return
     }
     setBusyKey(`scope:${account.id}`)
@@ -831,9 +831,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}{playerSubmittedAt ? <b className="admin-account-purpose">玩家提交</b> : null}</small>
                     <small>所在山头：{formatAccountHomeMountain(account)}</small>
                     <small>
-                      跨服分组合区范围：{crossRegionMountainRange
+                      32合区默认范围：{crossRegionMountainRange
                         ? `${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}`
-                        : '未找到当前跨服的有效范围'}
+                        : '未找到当前跨服的32合区默认范围'}
                     </small>
                     <small>
                       已保存评级范围：{formatManualRatingScope(account.manualRatingScope)}
@@ -877,11 +877,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     <span className="admin-account-scope-editor" aria-label={`${account.label} 手动补评级范围`}>
                       <span className="admin-account-scope-standard">
                         {crossRegionMountainRange
-                          ? `仅保存 ${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}（跨服分组合区）`
-                          : '当前跨服目录没有可保存的分组合区范围'}
+                          ? `仅保存 ${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}（32合区默认）`
+                          : '当前跨服目录没有可保存的32合区默认范围'}
                       </span>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope || !crossRegionMountainRange} onClick={() => void saveManualRatingScope(account)}>
-                        {savingScope ? '保存中…' : '保存分组合区范围'}
+                        {savingScope ? '保存中…' : '保存32合区默认范围'}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
                         清除范围
@@ -914,7 +914,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         type="button"
                         className="btn btn-ghost btn-sm"
                         disabled={!manualRatingScopeReady || accountJobBusy || busyKey === `collect:${account.id}`}
-                        title={manualRatingScopeReady ? '先刷新登录 JSON，再采集当前跨服分组合区范围' : '请先保存当前跨服分组合区范围'}
+                        title={manualRatingScopeReady ? '先刷新登录 JSON，再采集当前跨服32合区默认范围' : '请先保存当前跨服32合区默认范围'}
                         onClick={() => void startAccountJob(account, 'manual-rating')}
                       >
                         {collecting && activeAccountJob?.action === 'manual-rating'
@@ -923,7 +923,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                             : `正在采集 ${crossRegionMountainRange?.minSid}–${crossRegionMountainRange?.maxSid}…`
                           : manualRatingScopeReady
                             ? '刷新 JSON 并采集范围'
-                            : '请先保存分组合区范围'}
+                            : '请先保存32合区默认范围'}
                       </button>
                       <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
                     </div>

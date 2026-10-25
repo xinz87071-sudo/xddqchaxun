@@ -3986,12 +3986,12 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
     ])
     const account = accounts.find((row) => row.id === accountId)
     if (!account) throw new RangeError('未找到跨区账号')
-    if (!account.manualRatingScope) throw new RangeError('请先保存手动补评级范围')
+    if (!account.manualRatingScope) throw new RangeError('请先保存32合区默认范围')
     const crossRegionScope = await loadAccountCrossRegionMountainRange(account)
-    if (!crossRegionScope) throw new RangeError('账号所属跨服没有有效的分组合区范围，请先更新跨服目录')
+    if (!crossRegionScope) throw new RangeError('账号所属跨服没有32合区默认范围，请先更新跨服目录')
     const requested = normalizeManualRatingScope(account.manualRatingScope, context.catalog.maxSid)
     if (!manualRatingScopesMatch(requested, crossRegionScope)) {
-      throw new RangeError('账号保存的手动补评级范围已过期，请先重新保存当前跨服分组合区范围')
+      throw new RangeError('账号保存的范围已过期，请先重新保存当前32合区默认范围')
     }
 
     const generatedAt = new Date().toISOString()
@@ -6601,7 +6601,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'cross_region_scope_unavailable',
-                message: '账号所属跨服没有有效的分组合区范围，请先更新跨服目录',
+                message: '账号所属跨服没有32合区默认范围，请先更新跨服目录',
               })
             }
             let scope: { minSid: number; maxSid: number }
@@ -6611,14 +6611,14 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'invalid_manual_rating_scope',
-                message: `手动补评级范围无效，请填写当前跨服分组合区范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
+                message: `范围无效，请填写当前32合区默认范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
               })
             }
             if (!manualRatingScopesMatch(scope, crossRegionScope)) {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'manual_rating_scope_not_canonical',
-                message: `手动补评级范围必须等于当前跨服分组合区范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
+                message: `范围必须等于当前32合区默认范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
               })
             }
             scope = crossRegionScope
@@ -6678,7 +6678,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'manual_rating_scope_missing',
-                message: '请先保存手动补评级范围',
+                message: '请先保存32合区默认范围',
               })
             }
             const crossRegionScope = await loadAccountCrossRegionMountainRange(account)
@@ -6686,14 +6686,14 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'cross_region_scope_unavailable',
-                message: '账号所属跨服没有有效的分组合区范围，请先更新跨服目录',
+                message: '账号所属跨服没有32合区默认范围，请先更新跨服目录',
               })
             }
             if (!manualRatingScopesMatch(account.manualRatingScope, crossRegionScope)) {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'manual_rating_scope_stale',
-                message: `已保存范围已过期，请先保存当前跨服分组合区范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
+                message: `已保存范围已过期，请先保存当前32合区默认范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
               })
             }
             try {

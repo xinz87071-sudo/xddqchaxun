@@ -73,6 +73,7 @@ describe('manual rating account scope', () => {
     expect(post).toContain('manual_rating_scope_not_canonical')
     expect(post).toContain("error: 'invalid_manual_rating_scope'")
     expect(post).toContain("error: 'cross_account_not_found'")
+    expect(post).toContain('32合区默认范围')
     expect(post).toContain('writeJsonAtomic(LOCAL_ACCOUNTS_FILE')
     expect(post).not.toContain('writePrivateAccountRows')
     expect(post).not.toContain('runPrivateWorkbookSync')
@@ -96,6 +97,7 @@ describe('manual rating account scope', () => {
     const startBlock = source.slice(starter, starterEnd)
 
     expect(collect).toContain('manual_rating_scope_stale')
+    expect(collect).toContain('32合区默认范围')
     expect(collect).toContain('loadAccountCrossRegionMountainRange')
     expect(startBlock).toContain('loadAccountCrossRegionMountainRange')
     expect(startBlock).toContain('manualRatingScopesMatch(requested, crossRegionScope)')
