@@ -1,5 +1,5 @@
 import type { MountainReference } from './types.ts'
-import { getSpecialLinkedRanges } from './specialLinkedRanges.ts'
+import { buildPhysicalServerIndex } from './physicalServerIndex.ts'
 
 export interface PlayerServer { id: number; label: string }
 export interface PlayerServerBatchResult {
@@ -89,14 +89,10 @@ export function buildPlayerServerCatalog(
       if (!names.has(server.id) && !conflicts.has(server.id)) names.set(server.id, server.label)
     }
   }
-  for (const range of getSpecialLinkedRanges(reference)) {
-    range.sourceNames.forEach((label, offset) => {
-      const id = range.bid + offset
-      // A confirmed special-server label outranks a name synthesized from an
-      // abbreviated cross-region title, but never changes any ordinary range.
-      names.set(id, label)
-      conflicts.delete(id)
-    })
+  for (const server of buildPhysicalServerIndex(reference).values()) {
+    // Original physical-server names outrank abbreviated cross-region titles.
+    names.set(server.id, server.label)
+    conflicts.delete(server.id)
   }
   return [...names].filter(([id]) => !conflicts.has(id))
     .map(([id, label]) => ({ id, label })).sort((a, b) => ordinal(a.id)! - ordinal(b.id)!)
@@ -110,10 +106,11 @@ export function matchPlayerServers(query: string, catalog: readonly PlayerServer
   // Preserve real distinctions such as 陈伯1服 versus 陈伯山1服 before
   // applying optional-山 aliases. Duplicate exact names remain ambiguous.
   const exactNames = catalog.filter(server => server.label.replace(/\s/g, '') === query.replace(/\s/g, ''))
-  if (exactNames.length) return exactNames
+  if (exactNames.length) return [...new Map(exactNames.map(server => [server.id, server])).values()]
   const exact = /\d$/.test(key)
-  return catalog.filter(server => String(server.id) === key
+  const matches = catalog.filter(server => String(server.id) === key
     || (exact ? normalized(server.label) === key : normalized(server.label).includes(key)))
+  return [...new Map(matches.map(server => [server.id, server])).values()]
 }
 
 export function playerServerLabel(id: number | null | undefined, catalog: readonly PlayerServer[]): string {

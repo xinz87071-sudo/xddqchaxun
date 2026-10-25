@@ -1,3 +1,5 @@
+import type { PhysicalServer } from '../src/localData/physicalServerIndex.ts'
+
 export interface RegistrationRegionRange {
   id: number
   name: string
@@ -5,6 +7,7 @@ export interface RegistrationRegionRange {
   bid?: number
   eid?: number
   sort_order?: number
+  source_kind?: 'physical-server'
 }
 
 export function normalizeRegistrationUnionId(value: unknown): string | null {
@@ -89,6 +92,35 @@ export function findRegistrationServerForEntityId(
   return null
 }
 
+export function resolveRegistrationEntityTarget(
+  regions: readonly RegistrationRegionRange[],
+  value: unknown,
+  physicalServers?: ReadonlyMap<number, PhysicalServer>,
+): { serverId: number; region: RegistrationRegionRange } | null {
+  const inferred = findRegistrationServerForEntityId(regions, value)
+  if (inferred) return inferred
+  const normalized = String(value ?? '').trim().replace(/^#/, '')
+  if (!/^\d{6,20}$/.test(normalized)) return null
+  for (const length of [7, 6]) {
+    if (normalized.length < length) continue
+    const serverId = Number(normalized.slice(0, length))
+    const physical = physicalServers?.get(serverId)
+    if (!physical) continue
+    return {
+      serverId,
+      region: {
+        id: serverId,
+        name: `${physical.label}（源服）`,
+        display_name: `${physical.label}（源服）`,
+        bid: serverId,
+        eid: serverId,
+        source_kind: 'physical-server',
+      },
+    }
+  }
+  return null
+}
+
 export function findRegistrationServerForUnionId(
   regions: readonly RegistrationRegionRange[],
   value: unknown,
@@ -113,13 +145,27 @@ export function resolveRegistrationTarget(
   regions: readonly RegistrationRegionRange[],
   unionId: unknown,
   knownRegion: RegistrationRegionRange | null = null,
+  physicalServers?: ReadonlyMap<number, PhysicalServer>,
 ): { serverId: number; region: RegistrationRegionRange } | null {
   const inferred = findRegistrationServerForUnionId(regions, unionId)
   if (inferred) return inferred
   const fallbackServerId = serverIdFromUnionId(String(unionId ?? ''))
-  return knownRegion && fallbackServerId != null
-    ? { serverId: fallbackServerId, region: knownRegion }
-    : null
+  if (knownRegion && fallbackServerId != null) return { serverId: fallbackServerId, region: knownRegion }
+  const physical = fallbackServerId == null ? null : physicalServers?.get(fallbackServerId)
+  if (!physical) return null
+  // Raw server IDs occupy the source namespace, not the ordinary mountain SID
+  // or current cross-region namespace. A one-server source claims no merge.
+  return {
+    serverId: physical.id,
+    region: {
+      id: physical.id,
+      name: `${physical.label}（源服）`,
+      display_name: `${physical.label}（源服）`,
+      bid: physical.id,
+      eid: physical.id,
+      source_kind: 'physical-server',
+    },
+  }
 }
 
 export function shanghaiDateKey(value: Date): string {

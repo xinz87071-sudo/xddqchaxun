@@ -17,6 +17,7 @@ import re
 import tempfile
 import time
 from typing import Any, Mapping
+from server_identity import player_server_id
 
 from private_accounts_workbook import (
     DEFAULT_REGIONS_FILE,
@@ -235,7 +236,7 @@ def _update_runtime_account(
         player_id = to_int(row.get('player_id'))
         account = {
             **metadata,
-            'serverId': int(str(player_id)[:6]) if player_id and len(str(player_id)) >= 6 else None,
+            'serverId': player_server_id(player_id, (metadata['serverStart'], metadata['serverEnd'])),
             'playerId': player_id,
             'loginMaterialPath': clean_text(row.get('login_material_path')) or None,
             'tokenStatus': clean_text(row.get('token_status')) or 'pending',

@@ -73,6 +73,16 @@ def write_collectable_history_snapshot(path: pathlib.Path, start: int, end: int,
 
 
 class CollectCrossRegionTests(unittest.TestCase):
+    def test_seven_digit_player_home_is_checked_against_the_configured_server_range(self):
+        collect_module.validate_player_id_for_region(31209231234567, {
+            'regionId': 999, 'serverStart': 3120921, 'serverEnd': 3120940,
+        })
+
+    def test_legacy_long_player_id_still_uses_its_six_digit_configured_server_range(self):
+        collect_module.validate_player_id_for_region(31116927267, {
+            'regionId': 407, 'serverStart': 311153, 'serverEnd': 311184,
+        })
+
     def test_replace_file_with_retry_handles_a_transient_windows_access_denied(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

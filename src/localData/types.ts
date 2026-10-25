@@ -368,6 +368,8 @@ export interface ReferenceMountain {
   bid?: number | string
   eid?: number | string
   serverCount?: number | string
+  /** Original labels for slices whose server ordinal does not start at one. */
+  sourceNames?: string[]
 }
 
 /** A confirmed physical server slice without an ordinary mountain SID. */

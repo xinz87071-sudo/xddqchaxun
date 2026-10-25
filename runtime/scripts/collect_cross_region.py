@@ -18,6 +18,7 @@ import uuid
 from typing import Any
 
 import history_db
+from server_identity import player_server_id as resolve_player_server_id
 from login_diagnostics import (
     failure_details, is_explicit_session_expiry, mark_failure, mark_stage, material_ready,
     merge_account_evidence, read_diagnostics, sanitize_diagnostics, stage,
@@ -224,11 +225,8 @@ def account_server_range(account: dict[str, Any]) -> tuple[int, int] | None:
     return None
 
 
-def player_server_id(player_id: int | str | None) -> int | None:
-    text = str(player_id or '').strip()
-    if not re.fullmatch(r'\d{6,}', text):
-        return None
-    return int(text[:6])
+def player_server_id(player_id: int | str | None, expected_range: tuple[int, int] | None = None) -> int | None:
+    return resolve_player_server_id(player_id, expected_range)
 
 
 def target_range_text(account: dict[str, Any]) -> str:
@@ -241,7 +239,9 @@ def target_range_text(account: dict[str, Any]) -> str:
 
 def validate_player_id_for_region(player_id: int | str | None, account: dict[str, Any]) -> None:
     expected = account_server_range(account)
-    server_id = player_server_id(player_id)
+    server_id = player_server_id(player_id, expected)
+    if expected and server_id is None and re.fullmatch(r'\d{6,}', str(player_id or '').strip()):
+        raise RuntimeError(f'当前 MuMu 登录角色源服无法按{target_range_text(account)}解析，请检查服段配置')
     if not expected or server_id is None:
         return
     start, end = expected

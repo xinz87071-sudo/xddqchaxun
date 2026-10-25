@@ -16,10 +16,20 @@ from private_accounts_workbook import (
     write_workbook_rows,
     workbook_fingerprint,
 )
-from import_rating_accounts_from_workbook import ImportValidationError, import_workbook, main
+from import_rating_accounts_from_workbook import ImportValidationError, import_workbook, main, _update_runtime_account
 
 
 class ImportRatingAccountsFromWorkbookTests(unittest.TestCase):
+    def test_new_account_metadata_keeps_the_seven_digit_server_in_its_configured_range(self):
+        row = self.row('new-source', 999, 'fixture-user', player_id='31209231234567')
+        row['server_range'] = '3120921-3120940'
+        self.assertEqual(_update_runtime_account(None, row, 'new-source')['serverId'], 3120923)
+
+    def test_new_legacy_account_metadata_does_not_misread_a_long_player_id_as_seven_digits(self):
+        row = self.row('legacy-source', 407, 'fixture-user', player_id='31116927267')
+        row['server_range'] = '311153-311184'
+        self.assertEqual(_update_runtime_account(None, row, 'legacy-source')['serverId'], 311169)
+
     def write_csv(self, path: pathlib.Path, rows: list[dict[str, str]]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('w', encoding='utf-8-sig', newline='') as handle:

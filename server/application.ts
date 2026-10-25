@@ -4,6 +4,7 @@ import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
 import { sanitizeLoginGatewayJob, validateLoginServerSelection } from '../src/localData/loginGateway.js'
 import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
+import { buildPhysicalServerIndex } from '../src/localData/physicalServerIndex.ts'
 import { parseRankingAttributeMode } from '../src/localData/rankingAttributes.ts'
 import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
 import { buildRankingAllianceFilter } from './rankingAccess.ts'
@@ -157,13 +158,13 @@ import {
   isFullRankingMountainRange,
 } from './rankingMountainRange.ts'
 import {
-  findRegistrationServerForEntityId,
   hasResolvedRegistrationAllianceName,
   managedAllianceNeedsDiscovery,
   mergeRegistrationUnionSources,
   normalizeRegistrationUnionId,
   registrationCatalogAutoRefreshEnabled,
   selectResolvedRegistrationAllianceName,
+  resolveRegistrationEntityTarget,
   resolveRegistrationTarget,
 } from './registrationDiscovery.ts'
 import { hasPremiumAccess } from '../src/auth/access.ts'
@@ -1561,16 +1562,18 @@ async function hasUsableManualRatingLoginMaterial(account: StoredCrossAccount): 
 }
 
 async function loadManualRatingBackfillPlanningContext() {
-  const [{ regions, catalog, mountains }, alliances, storedAccounts] = await Promise.all([
+  const [{ regions, catalog, mountains }, alliances, storedAccounts, physicalReference] = await Promise.all([
     loadManualRatingProjectionContext(),
     loadRegistrationAlliances(true),
     loadStoredAccounts(),
+    loadMountainReference(),
   ])
+  const physicalServers = buildPhysicalServerIndex(physicalReference)
   const canonicalCatalog: ManualRatingCatalogTargetRow[] = alliances.flatMap((alliance) => {
     const unionId = normalizeRegistrationUnionId(alliance.unionId)
     if (!unionId) return []
     const knownRegion = regions.find((region) => region.id === alliance.regionId) || null
-    const resolved = resolveRegistrationTarget(regions, unionId, knownRegion)
+    const resolved = resolveRegistrationTarget(regions, unionId, knownRegion, physicalServers)
     return resolved ? [{
       unionId,
       regionId: alliance.regionId,
@@ -1676,6 +1679,7 @@ interface RegistrationUnionSource {
   region_label?: string
   member_count?: string | number
   captured_at?: string
+  region_kind?: 'physical-server'
 }
 
 interface RegistrationDiscoveryJob {
@@ -1718,13 +1722,15 @@ interface RegistrationAlliance extends SiteAllianceIdentity {
 }
 
 async function loadRegistrationAlliances(includeExcluded = false): Promise<RegistrationAlliance[]> {
-  const [reference, discovered, full, regions, currentCatalog] = await Promise.all([
+  const [reference, discovered, full, regions, currentCatalog, mountains] = await Promise.all([
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
     readJson<{ results?: FullUnionResultRow[] }>(LOCAL_FULL_UNION_FILE, {}),
     loadRoutingRegions(),
     loadCurrentRegionCatalog(),
+    loadMountainReference(),
   ])
+  const physicalServers = buildPhysicalServerIndex(mountains)
   const orderByRegion = new Map([...currentCatalog.currentBySourceId].map(([sourceRegionId, region]) => [
     sourceRegionId,
     region.sortOrder,
@@ -1752,7 +1758,7 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     const knownRegion = sourceRegionId == null
       ? null
       : regions.find((region) => region.id === sourceRegionId) || null
-    const resolvedTarget = resolveRegistrationTarget(regions, unionId, knownRegion)
+    const resolvedTarget = resolveRegistrationTarget(regions, unionId, knownRegion, physicalServers)
     const regionId = resolvedTarget?.region.id ?? sourceRegionId
     if (!unionId || regionId == null || excludedUnionIds.has(unionId)) return []
     const currentRegion = resolveCurrentGuild(regionId, unionId)
@@ -2441,6 +2447,9 @@ function submitPublicRegistrationDiscovery(unionId: unknown, req: IncomingMessag
 
 function registrationDiscoveryPublicError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error)
+  if (/union server is outside maintained mountain ranges/i.test(message)) {
+    return '该妖盟的源服尚未收录到服号索引，请联系管理员更新索引'
+  }
   if (/no login material candidates|no account session/i.test(message)) {
     return '当前没有可用的游戏采集会话，请稍后重试'
   }
@@ -2462,7 +2471,7 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
     })
     await ensureRegistrationCatalogFresh()
     const known = (await loadRegistrationAlliances()).find((row) => row.unionId === unionId)
-    const storedRegions = await readJson<RegionRow[]>(LOCAL_REGIONS_FILE, [])
+    const [storedRegions, mountains] = await Promise.all([loadRoutingRegions(), loadMountainReference()])
     const knownRegion = known
       ? storedRegions.find((region) => region.id === known.regionId) || {
           id: known.regionId,
@@ -2470,7 +2479,7 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
           display_name: known.regionName,
         }
       : null
-    const resolvedTarget = resolveRegistrationTarget(storedRegions, unionId, knownRegion)
+    const resolvedTarget = resolveRegistrationTarget(storedRegions, unionId, knownRegion, buildPhysicalServerIndex(mountains))
     if (
       known
       && hasResolvedRegistrationAllianceName(known.allianceName, known.unionId)
@@ -2513,6 +2522,7 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
       total_power: '0',
       region_id: region.id,
       region_label: regionName,
+      region_kind: region.source_kind,
       captured_at: new Date().toISOString(),
     }
     await writeJson(indexPath, {
@@ -2755,8 +2765,8 @@ async function saveJiuyouCredential(input: {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const regions = await loadRoutingRegions()
-  const inferred = findRegistrationServerForEntityId(regions, playerIdText)
+  const [regions, physicalReference] = await Promise.all([loadRoutingRegions(), loadMountainReference()])
+  const inferred = resolveRegistrationEntityTarget(regions, playerIdText, buildPhysicalServerIndex(physicalReference))
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
@@ -2812,8 +2822,8 @@ async function saveJiuyouCredentialByAccountId(accountIdInput: string) {
   }
 
   const playerIdText = cleanText(matched.player_id)
-  const regions = await loadRoutingRegions()
-  const inferred = findRegistrationServerForEntityId(regions, playerIdText)
+  const [regions, physicalReference] = await Promise.all([loadRoutingRegions(), loadMountainReference()])
+  const inferred = resolveRegistrationEntityTarget(regions, playerIdText, buildPhysicalServerIndex(physicalReference))
   const playerServerId = inferred?.serverId ?? null
   const inferredRegion = inferred?.region ?? null
   const regionId = Number(matched.region_id) || inferredRegion?.id || 0
