@@ -1480,11 +1480,12 @@ async function loadCurrentRegionMemberEvidence() {
 }
 
 async function loadPlayerServerCatalog() {
-  const [stored, regions] = await Promise.all([
+  const [stored, regions, reference] = await Promise.all([
     loadMaintainedRegions(),
     loadRoutingRegions(),
+    loadMountainReference(),
   ])
-  return buildPlayerServerCatalog(stored, regions)
+  return buildPlayerServerCatalog(stored, regions, reference)
 }
 
 async function loadMountainReference() {

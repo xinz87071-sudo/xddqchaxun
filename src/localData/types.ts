@@ -370,6 +370,19 @@ export interface ReferenceMountain {
   serverCount?: number | string
 }
 
+/** A confirmed physical server slice without an ordinary mountain SID. */
+export interface SpecialLinkedRange {
+  kind: 'special-linked'
+  name: string
+  bid: number
+  eid: number
+  serverCount: number
+  positionAfterSid: number
+  positionBeforeSid: number
+  sourceNames: string[]
+  note?: string
+}
+
 export interface ReferenceUnionIndex {
   capturedAt?: string
   regionCount?: number
@@ -377,8 +390,11 @@ export interface ReferenceUnionIndex {
   mountainCount?: number
   mountainMaxSid?: number
   mountains?: ReferenceMountain[]
+  specialLinkedRanges?: SpecialLinkedRange[]
   regions?: ReferenceUnionRegion[]
 }
+
+export type MountainReference = Pick<ReferenceUnionIndex, 'mountains' | 'specialLinkedRanges'>
 
 export interface LocalCrossUnionDetail {
   union?: LocalCrossTopUnion

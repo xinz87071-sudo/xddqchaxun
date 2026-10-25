@@ -1,3 +1,6 @@
+import type { MountainReference } from './types.ts'
+import { getSpecialLinkedRanges } from './specialLinkedRanges.ts'
+
 export interface PlayerServer { id: number; label: string }
 export interface PlayerServerBatchResult {
   servers: PlayerServer[]
@@ -11,11 +14,16 @@ export function resolvePlayerServerBatch(text: string, catalog: readonly PlayerS
   const tokens = text.match(/[^\s,，、;；\d]+[ \t]*\d+[ \t]*服|[^\s,，、;；]+/g) || []
   if (tokens.length > 200) throw new Error('一次最多识别200项区服')
   const index = new Map<string, Map<number, PlayerServer>>()
+  const exactIndex = new Map<string, Map<number, PlayerServer>>()
   for (const server of catalog) {
     const key = normalized(server.label)
     const entries = index.get(key) || new Map<number, PlayerServer>()
     entries.set(server.id, server)
     index.set(key, entries)
+    const exactKey = server.label.replace(/\s/g, '')
+    const exactEntries = exactIndex.get(exactKey) || new Map<number, PlayerServer>()
+    exactEntries.set(server.id, server)
+    exactIndex.set(exactKey, exactEntries)
   }
   const servers = new Map<number, PlayerServer>()
   const unresolved: PlayerServerBatchResult['unresolved'] = []
@@ -25,7 +33,7 @@ export function resolvePlayerServerBatch(text: string, catalog: readonly PlayerS
       unresolved.push({ input, reason: '区服格式不完整' })
       continue
     }
-    const matches = [...(index.get(normalized(input))?.values() || [])]
+    const matches = [...((exactIndex.get(input.replace(/\s/g, '')) || index.get(normalized(input)))?.values() || [])]
     if (matches.length !== 1) {
       unresolved.push({ input, reason: matches.length ? '匹配到多个区服' : '目录未找到该区服' })
       continue
@@ -45,7 +53,9 @@ function ordinal(value: number): number | null {
 /** Expand only maintained ranges whose named endpoints agree with their size. */
 type ServerRegion = { bid?: number; eid?: number; name: string }
 
-export function buildPlayerServerCatalog(regions: readonly ServerRegion[], fallbackRegions: readonly ServerRegion[] = []): PlayerServer[] {
+export function buildPlayerServerCatalog(
+  regions: readonly ServerRegion[], fallbackRegions: readonly ServerRegion[] = [], reference: MountainReference = {},
+): PlayerServer[] {
   const names = new Map<number, string>()
   const conflicts = new Set<number>()
   for (const region of regions) {
@@ -79,6 +89,15 @@ export function buildPlayerServerCatalog(regions: readonly ServerRegion[], fallb
       if (!names.has(server.id) && !conflicts.has(server.id)) names.set(server.id, server.label)
     }
   }
+  for (const range of getSpecialLinkedRanges(reference)) {
+    range.sourceNames.forEach((label, offset) => {
+      const id = range.bid + offset
+      // A confirmed special-server label outranks a name synthesized from an
+      // abbreviated cross-region title, but never changes any ordinary range.
+      names.set(id, label)
+      conflicts.delete(id)
+    })
+  }
   return [...names].filter(([id]) => !conflicts.has(id))
     .map(([id, label]) => ({ id, label })).sort((a, b) => ordinal(a.id)! - ordinal(b.id)!)
 }
@@ -88,6 +107,10 @@ function normalized(value: string) { return value.replace(/\s/g, '').replace(/�
 export function matchPlayerServers(query: string, catalog: readonly PlayerServer[]): PlayerServer[] {
   const key = normalized(query)
   if (!key) return []
+  // Preserve real distinctions such as 陈伯1服 versus 陈伯山1服 before
+  // applying optional-山 aliases. Duplicate exact names remain ambiguous.
+  const exactNames = catalog.filter(server => server.label.replace(/\s/g, '') === query.replace(/\s/g, ''))
+  if (exactNames.length) return exactNames
   const exact = /\d$/.test(key)
   return catalog.filter(server => String(server.id) === key
     || (exact ? normalized(server.label) === key : normalized(server.label).includes(key)))

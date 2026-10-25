@@ -11,6 +11,23 @@
   },
   "mountainCount": 1055,
   "mountainMaxSid": 1055,
+  "specialLinkedRanges": [
+    {
+      "kind": "special-linked",
+      "name": "陈伯联动服",
+      "bid": 3120855,
+      "eid": 3120869,
+      "serverCount": 15,
+      "positionAfterSid": 1044,
+      "positionBeforeSid": 1045,
+      "sourceNames": [
+        "陈伯1服", "陈伯2服", "陈伯3服", "陈伯4服", "陈伯5服",
+        "陈伯6服", "陈伯7服", "陈伯8服", "陈伯9服", "陈伯10服",
+        "陈伯11服", "陈伯12服", "陈伯13服", "陈伯14服", "陈伯15服"
+      ],
+      "note": "Special collaboration servers confirmed by the user on 2026-10-25; exact IDs and names match the saved 2026-09-29 server-name snapshot. This supplement does not assign or renumber ordinary mountain SIDs."
+    }
+  ],
   "mountains": [
     {
       "sid": 1,

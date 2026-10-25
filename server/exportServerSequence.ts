@@ -2,8 +2,9 @@ import type {
   CurrentRegionCatalog,
   CurrentRegionDefinition,
   ReferenceMountain,
-  ReferenceUnionIndex,
+  MountainReference,
 } from '../src/localData/types.ts'
+import { getSpecialLinkedRanges } from '../src/localData/specialLinkedRanges.ts'
 
 const VALID_REGION_SIZES = new Set([1, 4, 8, 16, 32])
 
@@ -12,18 +13,19 @@ interface ParsedServerId {
   sequence: number
 }
 
-interface MountainInterval {
-  sid: number
+interface ServerInterval {
   prefix: string
   start: number
   end: number
 }
 
+interface MountainInterval extends ServerInterval { sid: number }
+
 interface ServerSequenceIndex {
   prefix: string
   origin: number
   sequenceKey: string
-  intervals: MountainInterval[]
+  intervals: ServerInterval[]
 }
 
 function integer(value: unknown): number | null {
@@ -82,7 +84,7 @@ function parseMountain(row: ReferenceMountain): MountainInterval | null {
  * Build a conservative sequence from the complete reference mountain index.
  * The origin is anchored only to sid=1; gaps are left as gaps in the sequence.
  */
-function sequenceIndex(reference: Pick<ReferenceUnionIndex, 'mountains'>): ServerSequenceIndex | null {
+function sequenceIndex(reference: MountainReference): ServerSequenceIndex | null {
   const mountains = reference.mountains
   if (!Array.isArray(mountains) || mountains.length === 0) return null
 
@@ -104,12 +106,20 @@ function sequenceIndex(reference: Pick<ReferenceUnionIndex, 'mountains'>): Serve
   const first = orderedRows.find((row) => row.sid === 1)
   if (!first) return null
 
-  const intervals = orderedRows.filter((row) => row.prefix === first.prefix)
-  let previous: MountainInterval | null = null
+  const intervals: ServerInterval[] = orderedRows.filter((row) => row.prefix === first.prefix)
+  let previous: ServerInterval | null = null
   for (const interval of intervals) {
     if (previous && interval.start <= previous.end) return null
     previous = interval
   }
+
+  // Supplemental coverage never participates in SID validation or establishes
+  // a new origin. Ordinary mountain order and identities remain unchanged.
+  for (const linked of getSpecialLinkedRanges(reference)) {
+    const bid = serverId(linked.bid)!, eid = serverId(linked.eid)!
+    if (bid.prefix === first.prefix) intervals.push({ prefix: bid.prefix, start: bid.sequence, end: eid.sequence })
+  }
+  intervals.sort((left, right) => left.start - right.start)
 
   const origin = first.start
   return {
@@ -125,7 +135,7 @@ function validRegionSize(value: unknown): number | null {
   return parsed != null && VALID_REGION_SIZES.has(parsed) ? parsed : null
 }
 
-function isCovered(start: number, end: number, intervals: readonly MountainInterval[]): boolean {
+function isCovered(start: number, end: number, intervals: readonly ServerInterval[]): boolean {
   let next = start
   for (const interval of intervals) {
     if (interval.end < next) continue
@@ -205,7 +215,7 @@ function synchroniseMap<Key>(
  */
 export function annotateExportServerSequence(
   catalog: CurrentRegionCatalog,
-  reference: Pick<ReferenceUnionIndex, 'mountains'>,
+  reference: MountainReference,
 ): CurrentRegionCatalog {
   const index = sequenceIndex(reference)
   const clonesByIdentity = new Map<CurrentRegionDefinition, CurrentRegionDefinition>()
