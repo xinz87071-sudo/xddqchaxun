@@ -70,6 +70,20 @@ const accountOptions: JiuyouAccountOption[] = [
 ]
 
 describe('Admin Jiuyou all-account batch behavior', () => {
+  it('shows per-account progress and downloads only an archived successful package', () => {
+    const markup = renderToStaticMarkup(<AdminJiuyouAllGroupCaptureSummary job={{
+      id: 'batch-fixture', type: 'jiuyou-all-group-capture', status: 'running', createdAt: '', finishedAt: null,
+      message: '正在采集', progress: 40, accounts: [
+        { index: 1, label: '账号甲', status: 'running', progress: 45 },
+        { index: 2, label: '账号乙', status: 'success', progress: 100, exportRelativePath: '2026-10/week4/fixture.json' },
+        { index: 3, label: '账号丙', status: 'failed', progress: 30, exportRelativePath: '2026-10/week4/failed.json' },
+      ],
+    }} />)
+    expect(markup).toContain('账号甲采集进度')
+    expect(markup).toContain('value="45"')
+    expect(markup).toContain('/local-admin/jiuyou/jobs/batch-fixture/exports/2')
+    expect(markup).not.toContain('/exports/3')
+  })
   it('shows ordinary partial power coverage and duplicate group counts without claiming new data was saved', () => {
     const partialSuccess = renderToStaticMarkup(<AdminJiuyouCaptureJobSummary job={{
       id: 'ordinary-partial', type: 'jiuyou-group-capture', status: 'success',
@@ -265,7 +279,8 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     await button?.props.onClick?.()
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('只使用已有登录 JSON 账号'))
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('会话失效时仅重新登录一次'))
-    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('遇验证码请在页面人工完成，超时或取消即停止'))
+    expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('渠道要求验证码时自动处理；验证码处理失败、超时或取消即停止'))
+    expect(confirmStart.mock.calls[0]?.[0]).not.toContain('页面人工完成')
     expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不刷新登录、不回退密码')
     expect(confirmStart).toHaveBeenCalledWith(expect.stringContaining('自动去重并补齐已有分组'))
     expect(onStart).toHaveBeenCalledWith({ existingLoginJsonOnly: true, concurrency: 16, intervalSeconds: 0 })

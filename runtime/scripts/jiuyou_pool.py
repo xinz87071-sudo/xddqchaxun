@@ -1,4 +1,4 @@
-"""Monthly Jiuyou coverage and serial scheduled collection from a shared CSV."""
+"""Monthly Jiuyou coverage and concurrent manual-scope collection from a shared CSV."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ import time
 import uuid
 
 from account_pool_lock import pool_lock
+from jiuyou_scope_schedule import execute_manual_scope_jobs
 
 CHINA = timezone(timedelta(hours=8))
 DEFAULT_POOL = pathlib.Path('D:/桌面/问鼎台5199/runtime/secrets/cross_accounts.private.csv')
@@ -499,6 +500,15 @@ def main(argv=None):
         config = validate_config(json.loads(config_path.read_text(encoding='utf-8-sig'))) if config_path.exists() else {
             'enabled': False, 'scheduleMode': 'legacy', 'discoveryDay': 5, 'discoveryTime': '10:00',
             'collectionWeekdays': [6], 'collectionTime': '21:30'}
+        # Manual scopes now run in-process. Honor the pre-existing configured
+        # worker interpreter before taking the pool lock, including venv deps.
+        if (args.execute and config.get('scheduleMode') == 'manual'
+                and (args.action != 'tick' or config.get('enabled'))
+                and os.environ.get('XDDQ_JIUYOU_REEXEC') != '1'):
+            worker_python = resolve_worker_python()
+            if pathlib.Path(worker_python).resolve() != pathlib.Path(sys.executable).resolve():
+                command = [worker_python, str(pathlib.Path(__file__).resolve()), *(sys.argv[1:] if argv is None else argv)]
+                return subprocess.run(command, env=dict(os.environ, XDDQ_JIUYOU_REEXEC='1')).returncode
         with pool_lock(args.pool):
             now = datetime.now(CHINA)
             month = now.strftime('%Y-%m')
@@ -620,6 +630,12 @@ def main(argv=None):
                         attempt_key = str(config.get('collectionAt') or '').strip() or now.strftime('%Y-%m-%d')
                         state['schedule'].setdefault('collectionAttempts', []).append(attempt_key)
                     atomic_json(state_path, state)
+                if manual_mode and action == 'collect':
+                    result = execute_manual_scope_jobs(jobs, state, state_path, runtime, pool_file=args.pool.resolve())
+                    print(json.dumps(result, ensure_ascii=False))
+                    if not result['ok']:
+                        return 1
+                    continue
                 def worker(job, output):
                     command = [worker_python, str(pathlib.Path(__file__).with_name('jiuyou_proxy_runner.py')),
                                '--mode', action, '--output', str(output)]

@@ -82,6 +82,7 @@ if ! /usr/bin/flock -n 9; then
   echo 'Jiuyou pool skipped because another collection holds the shared lock.'
   exit 0
 fi
+export XDDQ_COLLECTION_LOCK_HELD=1
 
 # The shared lock covers current collectors.  This process check also avoids
 # overlapping with an older collector invocation that predates the shared
@@ -94,8 +95,8 @@ fi
 
 # One timer event can only cause one discovery attempt per month and
 # one collection attempt per scheduled date: those markers are persisted by
-# jiuyou_pool.py.  The fixed inter-job delay is intentionally conservative;
-# failures are recorded and are not retried by this service on every tick.
+# jiuyou_pool.py. Manual scope plans use the concurrent batch core; legacy
+# discovery retains this inter-job delay. Failures do not replay every tick.
 exec "$python_command" "$pool_script" tick \
   --pool "$pool_file" \
   --config "$config_file" \

@@ -51,6 +51,22 @@ class PoolTests(unittest.TestCase):
         with patch.dict(pool.os.environ, {}, clear=True):
             self.assertEqual(pool.resolve_worker_python(), pool.sys.executable)
 
+    def test_manual_execution_reexecutes_configured_python_before_acquiring_pool_lock(self):
+        config_path = self.root / 'reexec-config.json'
+        config_path.write_text(json.dumps({'enabled': False, 'scheduleMode': 'manual', 'primaryAccounts': {}}))
+        interpreter = self.root / 'worker-python'
+        interpreter.write_text('')
+        interpreter.chmod(0o755)
+        with (patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter), 'XDDQ_JIUYOU_REEXEC': ''}),
+              patch.object(pool.subprocess, 'run') as child, patch.object(pool, 'pool_lock') as lock):
+            child.return_value.returncode = 7
+            argv = ['collect', '--pool', str(self.csv), '--config', str(config_path), '--execute']
+            self.assertEqual(pool.main(argv), 7)
+            self.assertEqual(child.call_args.args[0][0], str(interpreter))
+            self.assertEqual(child.call_args.args[0][2:], argv)
+            self.assertEqual(child.call_args.kwargs['env']['XDDQ_JIUYOU_REEXEC'], '1')
+            lock.assert_not_called()
+
     def test_worker_interpreter_prefers_explicit_executable(self):
         interpreter = self.root / 'worker-python'
         interpreter.write_text('', encoding='utf-8')
@@ -322,20 +338,18 @@ class PoolTests(unittest.TestCase):
         interpreter.chmod(0o755)
         calls = []
 
-        def child(command, **kwargs):
-            calls.append(command)
-            self.assertIn('--account-id', command)
-            self.assertEqual(command[command.index('--account-id') + 1], 'a0')
-            self.assertNotIn('--login-json', command)
-            output = pathlib.Path(command[command.index('--output') + 1])
-            month = datetime.now(pool.CHINA).strftime('%Y-%m')
-            scope = {'eventMonth': month, 'zone': 1, 'half': 'upper', 'groupCount': 1}
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(json.dumps({'format': 'wendingtai-jiuyou-import', 'capture': scope}), encoding='utf-8')
-            return type('Result', (), {'returncode': 0, 'stdout': json.dumps({'ok': True, 'scope': scope})})()
+        def scope_batch(jobs, state, state_path, runtime, **kwargs):
+            calls.append(jobs)
+            self.assertEqual(jobs[0]['accountId'], 'a0')
+            self.assertTrue(jobs[0]['needsRefresh'])
+            self.assertEqual(jobs[0]['scopeKey'], '1:upper')
+            self.assertEqual(runtime, self.root)
+            self.assertEqual(kwargs['pool_file'], self.csv)
+            return {'ok': True, 'completed': True, 'results': []}
 
-        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter)}, clear=False):
-            with patch.object(pool.subprocess, 'run', side_effect=child):
+        self.assertTrue(callable(getattr(pool, 'execute_manual_scope_jobs', None)))
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': pool.sys.executable}, clear=False):
+            with patch.object(pool, 'execute_manual_scope_jobs', side_effect=scope_batch):
                 self.assertEqual(pool.main(['tick', '--pool', str(self.csv), '--config', str(config_path),
                                             '--state-dir', str(state_dir), '--execute', '--interval', '0']), 0)
         self.assertEqual(len(calls), 1)
@@ -345,7 +359,7 @@ class PoolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Selected primary account is disabled'):
             pool.plan_manual_collection(accounts, {'1:upper': 'a0'}, {'a0'}, event_month='2026-09')
 
-    def test_manual_collect_rejects_selected_scope_mismatch(self):
+    def test_manual_collect_propagates_scope_batch_failure(self):
         config_path = self.root / 'manual-mismatch-config.json'
         config_path.write_text(json.dumps({
             'enabled': True, 'scheduleMode': 'manual',
@@ -360,17 +374,13 @@ class PoolTests(unittest.TestCase):
         interpreter.write_text('', encoding='utf-8')
         interpreter.chmod(0o755)
 
-        def child(command, **kwargs):
-            output = pathlib.Path(command[command.index('--output') + 1])
-            wrong = {'eventMonth': datetime.now(pool.CHINA).strftime('%Y-%m'), 'zone': 2, 'half': 'upper'}
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(json.dumps({'format': 'wendingtai-jiuyou-import', 'capture': wrong}), encoding='utf-8')
-            return type('Result', (), {'returncode': 0, 'stdout': json.dumps({'ok': True, 'scope': wrong})})()
-
-        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': str(interpreter)}, clear=False):
-            with patch.object(pool.subprocess, 'run', side_effect=child):
+        with patch.dict(pool.os.environ, {'XDDQ_PYTHON': pool.sys.executable}, clear=False):
+            with patch.object(pool, 'execute_manual_scope_jobs', return_value={
+                'ok': False, 'failedCount': 1, 'results': [{'status': 'failed', 'failureCode': 'jiuyou_scope_mismatch'}],
+            }) as dispatch:
                 self.assertEqual(pool.main(['tick', '--pool', str(self.csv), '--config', str(config_path),
                                             '--state-dir', str(state_dir), '--execute', '--interval', '0']), 1)
+                self.assertEqual(dispatch.call_args.args[0][0]['scopeKey'], '1:upper')
 
     def test_primary_must_belong_to_scope(self):
         state = pool.empty_state('2026-09')

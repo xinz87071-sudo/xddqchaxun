@@ -309,8 +309,8 @@ export function AdminJiuyouAllGroupCaptureControl({
     }
     onSettingsError?.(null)
     const message = existingLoginJsonOnly
-      ? `将只使用已有登录 JSON 账号采集九幽分组、积分排名与妖盟战力；会话失效时仅重新登录一次，遇验证码请在页面人工完成，超时或取消即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
-      : `将使用跨服采集账号池采集九幽分组、积分排名与妖盟战力。遇验证码请在页面人工完成，超时或取消即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
+      ? `将只使用已有登录 JSON 账号采集九幽分组、积分排名与妖盟战力；会话失效时仅重新登录一次，渠道要求验证码时自动处理；验证码处理失败、超时或取消即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
+      : `将使用跨服采集账号池采集九幽分组、积分排名与妖盟战力。渠道要求验证码时自动处理；验证码处理失败、超时或取消即停止。并发 ${concurrency}，账号启动间隔 ${formatJiuyouBatchIntervalSeconds(intervalSeconds)} 秒。自动去重并补齐已有分组；结果齐全时结算，可审核发布，不自动发布。开始吗？`
     const confirmed = confirmStart ? confirmStart(message) : window.confirm(message)
     if (confirmed) onStart({ existingLoginJsonOnly, concurrency, intervalSeconds })
   }
@@ -441,12 +441,16 @@ export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJ
               <li key={account.index}>
                 <span>{account.label || '采集账号'}（{account.index}）</span>
                 <strong>{jiuyouBatchAccountStatusLabel(account.status)}</strong>
+                {account.progress != null && <progress max={100} value={Math.min(100, Math.max(0, account.progress))}
+                  aria-label={`${account.label || '账号'}采集进度`} />}
                 {account.groupCount != null && <span>{account.groupCount} 个分组</span>}
                 {account.originalWSFailureReason === 'login_no_response' && <small>已有会话无响应</small>}
                 {account.originalWSFailureReason === 'session_expired' && <small>已有会话已失效</small>}
                 {account.sessionRefreshAttempted === true && <small>已尝试重新登录</small>}
                 {account.sessionRefreshRecovered === true && <small>重新登录后已恢复</small>}
                 {account.message && <small>{displayJiuyouJobFailure(account.message)}</small>}
+                {account.status === 'success' && account.exportRelativePath && <a className="btn btn-ghost btn-sm"
+                  href={`/local-admin/jiuyou/jobs/${encodeURIComponent(job.id)}/exports/${account.index}`}>下载采集包</a>}
                 {completedJob && renderCapturedScopeSummary(account.capturedScopes)}
               </li>
             ))}
@@ -1184,7 +1188,8 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       </form>
 
       <JiuyouBatchEntryPlacement targetId={batchEntryTargetId}>
-        <div className="jiuyou-all-group-capture-entry">
+        <details className="jiuyou-all-group-capture-entry jiuyou-workbench__settings">
+          <summary>全部账号扫描（高级）<small>未配置范围时使用；与工作台任务互斥</small></summary>
           <AdminJiuyouAllGroupCaptureControl
             accountOptions={batchAccountOptions}
             existingJsonAccountOptions={existingJsonBatchAccountOptions}
@@ -1203,7 +1208,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           {busyKey === 'all-group-capture' && <p className="hint" role="status">正在启动分组任务…</p>}
           {batchError && <p className="error" role="alert">{batchError}</p>}
           {job?.type === 'jiuyou-all-group-capture' && <AdminJiuyouAllGroupCaptureSummary job={job} />}
-        </div>
+        </details>
       </JiuyouBatchEntryPlacement>
 
       <section className="jiuyou-match-export" aria-labelledby="jiuyou-match-export-title">

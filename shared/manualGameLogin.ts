@@ -7,6 +7,7 @@ const TASK_START_ROUTES = [
   /^\/local-admin\/cross-accounts\/[^/]+\/(?:refresh-login-material|rating-collection|manual-rating-collection|jiuyou-group-captures)$/,
   /^\/local-admin\/(?:rating-accounts\/monthly-update|full-union-pool\/update|full-member-pool\/update|manual-rating\/jobs)$/,
   /^\/local-admin\/jiuyou\/(?:captures|all-group-captures|local-exports)$/,
+  /^\/local-admin\/jiuyou\/schedule\/runs$/,
   /^\/local-admin\/jiuyou\/captures\/[^/]+\/settlement$/,
   /^\/local-admin\/guixu\/collections$/,
   /^\/local-data\/cross\/\d+\/union\/[^/]+\/overview\/queries$/,

@@ -187,6 +187,7 @@
       "dependencies": [
         "account_pool_lock.py",
         "collect_jiuyou_admin_groups.py",
+        "jiuyou_scope_schedule.py",
         "login_diagnostics.py"
       ]
     },
@@ -375,16 +376,25 @@
       "role": "cli-or-maintenance",
       "dependencies": [
         "account_pool_lock.py",
-        "jiuyou_proxy_runner.py"
+        "jiuyou_proxy_runner.py",
+        "jiuyou_scope_schedule.py"
       ]
     },
     "jiuyou_proxy_runner.py": {
-      "role": "cli-or-maintenance",
+      "role": "web-support",
       "dependencies": [
         "collect_jiuyou_admin_groups.py",
         "login_diagnostics.py",
         "network_profiles.py",
         "network_transport.py"
+      ]
+    },
+    "jiuyou_scope_schedule.py": {
+      "role": "web-support",
+      "dependencies": [
+        "collect_jiuyou_admin_groups.py",
+        "collect_jiuyou_all_groups.py",
+        "jiuyou_proxy_runner.py"
       ]
     },
     "login_and_collect_cross_region.py": {

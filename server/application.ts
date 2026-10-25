@@ -81,6 +81,8 @@ import { createGuildOverviewService, GuildOverviewError } from './guildOverview.
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
 import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOverviewRoutes.ts'
 import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes } from './jiuyouAllGroups.ts'
+import { buildJiuyouScopeRunPlan } from './jiuyouScheduleRun.ts'
+import { readJiuyouExportFile } from './jiuyouExportFiles.ts'
 import { buildJiuyouExistingJsonPoolOptions } from './jiuyouExistingLoginJson.ts'
 import {
   buildCurrentRegistrationRegions,
@@ -2116,6 +2118,7 @@ async function jiuyouScheduleView(accountQuery = '') {
     }
   }
   const visibleAccountOptions = accountOptions.filter((option) => !query || matchingAccountIds.has(option.accountId))
+  const safeRuntimeAccounts = new Map((await sanitizeStoredCrossAccounts(runtimeAccounts)).map(account => [account.id, account]))
   const accounts = visibleAccountOptions.map((option) => {
     const accountId = option.accountId
     const privateRow = accountRowsById.get(accountId)
@@ -2123,10 +2126,18 @@ async function jiuyouScheduleView(accountQuery = '') {
     const region = regionById.get(Number(privateRow?.region_id))
     const home = resolveHomeMountain(runtimeById.get(accountId) || { serverId: null })
     const mountainName = cleanText(home?.name || region?.name || region?.display_name) || null
+    const safeRuntime = safeRuntimeAccounts.get(accountId)
     return {
       ...option,
       mountainName,
       mountainSid: home?.sid || null,
+      serverRange: safeRuntime?.serverRange || null,
+      serverId: safeRuntime?.serverId || null,
+      hasLoginMaterial: safeRuntime?.hasLoginMaterial === true,
+      loginMaterialFileExists: safeRuntime?.loginMaterialFileExists,
+      loginMaterialCapturedAt: safeRuntime?.loginMaterialCapturedAt || null,
+      lastVerifiedAt: safeRuntime?.lastVerifiedAt || null,
+      loginDiagnostics: safeRuntime?.loginDiagnostics,
       scopeKey: saved.status === 'success' && (saved.half === 'upper' || saved.half === 'lower' || saved.half === 'final') && Number.isInteger(saved.zone)
         ? `${saved.zone}:${saved.half}` : null,
       status: String(saved.status || option.status || 'unverified'),
@@ -2135,7 +2146,11 @@ async function jiuyouScheduleView(accountQuery = '') {
     }
   })
   const scopeKeys = config.scheduleMode === 'manual' ? listManualJiuyouScopeKeys() : [...scopes].sort()
-  return { config, eventMonth: period.eventMonth, scopes: scopeKeys, accounts }
+  const latest = await readJson<{ id?: string }>(path.join(LOCAL_JIUYOU_JOBS_ROOT, 'schedule-latest.json'), {})
+  const lastJob = latest.id && /^[0-9a-f-]{36}$/i.test(latest.id)
+    ? await readJson<Record<string, unknown> | null>(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${latest.id}.json`), null) : null
+  return { config, eventMonth: period.eventMonth, scopes: scopeKeys, accounts,
+    lastRun: lastJob ? sanitizeJiuyouAllGroupsJob(lastJob) : null }
 }
 
 function credentialViewPasswordMatches(password: string) {
@@ -3048,10 +3063,11 @@ async function assertJiuyouChainedNetworkAvailable() {
 interface JiuyouAllGroupsSettings {
   concurrency: number
   intervalSeconds: number
+  exportPackages?: boolean
 }
 
 async function startJiuyouAllGroupsJob(
-  plan: ReturnType<typeof buildJiuyouAllGroupsPlan>,
+  plan: Omit<ReturnType<typeof buildJiuyouAllGroupsPlan>, 'loginMode'> & { loginMode?: 'existing_json' | 'refresh_credentials' },
   settings: JiuyouAllGroupsSettings = { concurrency: 16, intervalSeconds: 0 },
 ) {
   const jobId = randomUUID()
@@ -3061,6 +3077,7 @@ async function startJiuyouAllGroupsJob(
   const initialJob = {
     id: jobId,
     type: 'jiuyou-all-group-capture',
+    scopeMode: plan.accounts.length > 0 && plan.accounts.every(row => row.scopeKey),
     status: 'queued',
     createdAt: new Date().toISOString(),
     finishedAt: null,
@@ -3077,12 +3094,13 @@ async function startJiuyouAllGroupsJob(
     groupCount: 0,
     addedGroupCount: 0,
     duplicateGroupCount: 0,
-    accounts: plan.accounts.map(({ index, label, status, message }) => ({ index, label, status, message })),
+    accounts: plan.accounts.map(({ index, label, status, message, scopeKey }) => ({ index, label, status, message, progress: 0, ...(scopeKey ? { scopeKey } : {}) })),
   }
   // The plan contains only configured pool IDs, login mode and public labels; no
   // credentials are passed through HTTP, argv or task result payloads.
   await writeJsonAtomic(planFile, plan)
   await writeJsonAtomic(jobFile, initialJob)
+  if (initialJob.scopeMode) await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, 'schedule-latest.json'), { id: jobId })
   const child = spawn(PYTHON_COMMAND, [
     LOCAL_JIUYOU_ALL_GROUPS_SCRIPT,
     '--plan-file', planFile,
@@ -3094,7 +3112,8 @@ async function startJiuyouAllGroupsJob(
     detached: false,
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...jiuyouCollectorEnvironment(), XDDQ_COLLECTION_LOCK_FILE: COLLECTION_LOCK_FILE },
+    env: { ...jiuyouCollectorEnvironment(), XDDQ_COLLECTION_LOCK_FILE: COLLECTION_LOCK_FILE,
+      XDDQ_JIUYOU_EXPORT_PACKAGES: settings.exportPackages ? '1' : '0' },
   })
   activeJiuyouJobId = jobId
   let finishing = false
@@ -3352,25 +3371,7 @@ async function buildJiuyouMatchExportFile(payload: unknown) {
 }
 
 async function readJiuyouLocalExportPackage(jobId: string, job: Record<string, unknown>) {
-  const legacyExportPath = path.join(LOCAL_JIUYOU_EXPORTS_ROOT, `${jobId}.json`)
-  const storedName = cleanText(job.storedExportFileName)
-  const namedExportPath = /^问鼎台-九幽分组-\d{4}-\d{2}-第[1-4]周-第\d+战区(?:上半区|下半区)-[0-9a-f-]{36}\.json$/i.test(storedName)
-    ? path.join(LOCAL_JIUYOU_EXPORTS_ROOT, storedName)
-    : null
-  const candidatePaths = namedExportPath ? [namedExportPath, legacyExportPath] : [legacyExportPath]
-  let raw: Buffer | undefined
-  for (const exportPath of candidatePaths) {
-    try {
-      raw = await fs.readFile(exportPath)
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-  }
-  if (!raw) throw new Error('本机采集包文件不存在')
-  if (raw.byteLength > LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES) {
-    throw new Error('本地采集包过大，请重新采集')
-  }
+  const raw = await readJiuyouExportFile(LOCAL_JIUYOU_EXPORTS_ROOT, jobId, job, LOCAL_JIUYOU_EXPORT_PACKAGE_MAX_BYTES)
   const payload = JSON.parse(raw.toString('utf8')) as unknown
   importJiuyouLocalPackage({ version: 1, captures: [] }, payload, { id: randomUUID() })
   return payload
@@ -3378,7 +3379,7 @@ async function readJiuyouLocalExportPackage(jobId: string, job: Record<string, u
 
 function jiuyouLocalExportDownloadName(job: Record<string, unknown>) {
   const value = cleanText(job.exportFileName)
-  if (/^问鼎台-九幽分组-\d{4}-\d{2}-第[1-4]周-第\d+战区(?:上半区|下半区)\.json$/.test(value)) {
+  if (/^问鼎台-九幽分组-\d{4}-\d{2}-第[1-4]周-第\d+战区(?:上半区|下半区|决赛)\.json$/.test(value)) {
     return value
   }
   return '问鼎台-九幽分组.json'
@@ -5408,6 +5409,43 @@ function localDataMiddleware(): HttpMiddleware {
             return sendJson(res, 200, { ok: true, ...(await jiuyouScheduleView(url.searchParams.get('accountQuery') || '')) })
           }
 
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/schedule/runs') {
+            const input = await readRequestJson(req) as Record<string, unknown> | null
+            if (!input || typeof input !== 'object' || Array.isArray(input)
+              || Object.keys(input).some(key => !['primaryAccounts', 'refreshLogin'].includes(key))
+              || ('refreshLogin' in input && typeof input.refreshLogin !== 'boolean')) {
+              return sendJson(res, 400, { ok: false, message: '启动参数无效' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
+            let reserved = false
+            try {
+              reserveJiuyouStart()
+              reserved = true
+              if (activeRegistrationDiscoveries.size || isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
+                throw new Error('已有采集任务正在执行，请稍后重试')
+              }
+              const refreshLogin = input.refreshLogin === true
+              const [runtimeAccounts, regions, privateRows] = await Promise.all([
+                loadStoredAccounts(), loadRoutingRegions(), refreshLogin ? readPrivateAccountRows() : Promise.resolve([]),
+              ])
+              const options = refreshLogin ? buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions)
+                : await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT)
+              const plan = buildJiuyouScopeRunPlan(input.primaryAccounts, options, refreshLogin)
+              if (!plan.accounts.some(row => row.status === 'queued')) throw new Error('所选账号均不可用，请先刷新 JSON')
+              const jobId = await startJiuyouAllGroupsJob(plan, { concurrency: 16, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req) })
+              auditRequest(req, 'admin_jiuyou_scope_run_started', true, { jobId, scopeCount: plan.accounts.length }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : ''
+              const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(message)
+              const invalid = /请选择|请配置|范围或账号|只能选择|所选账号/.test(message)
+              auditRequest(req, 'admin_jiuyou_scope_run_started', false, { reason: busy ? 'busy' : invalid ? 'invalid_input' : 'unavailable' }, authUser)
+              return sendJson(res, busy ? 409 : invalid ? 400 : 503, { ok: false,
+                error: busy ? 'collection_busy' : invalid ? 'invalid_scope_plan' : 'jiuyou_batch_unavailable',
+                message: busy || invalid ? message : '分组任务暂不可用，请检查账号配置和采集器' })
+            } finally { if (reserved) jiuyouStartPending = false }
+          }
+
           if (req.method === 'PUT' && pathname === '/local-admin/jiuyou/schedule') {
             let input: JiuyouScheduleConfig
             try {
@@ -5622,6 +5660,20 @@ function localDataMiddleware(): HttpMiddleware {
             }
           }
 
+          const jiuyouBatchExportMatch = pathname.match(/^\/local-admin\/jiuyou\/jobs\/([0-9a-f-]{36})\/exports\/(\d+)$/i)
+          if (jiuyouBatchExportMatch && req.method === 'GET') {
+            if (!isLocalJiuyouExportRequest(req)) return sendJson(res, 403, { ok: false, message: '采集包只能在本地管理页下载' })
+            const jobId = jiuyouBatchExportMatch[1]
+            const job = await readJson<Record<string, unknown> | null>(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), null)
+            const row = job?.type === 'jiuyou-all-group-capture' && Array.isArray(job.accounts)
+              ? job.accounts.find((item: Record<string, unknown>) => item.index === Number(jiuyouBatchExportMatch[2])) : null
+            if (!row || row.status !== 'success' || !row.exportRelativePath) return sendJson(res, 409, { ok: false, message: '该组采集包尚未准备完成' })
+            try {
+              const payload = await readJiuyouLocalExportPackage(jobId, row)
+              return sendJiuyouLocalExport(res, payload, jiuyouLocalExportDownloadName(row))
+            } catch { return sendJson(res, 409, { ok: false, message: '该组采集包不可用，请检查归档文件' }) }
+          }
+
           const jiuyouLocalExportMatch = pathname.match(/^\/local-admin\/jiuyou\/local-exports\/([0-9a-f-]{36})$/)
           if (jiuyouLocalExportMatch && req.method === 'GET') {
             if (!isLocalJiuyouExportRequest(req)) {
@@ -5735,7 +5787,7 @@ function localDataMiddleware(): HttpMiddleware {
               if (!plan.accounts.some(row => row.status === 'queued')) {
                 return sendJson(res, 400, { ok: false, error: 'jiuyou_accounts_unavailable', message: existingLoginJsonOnly ? '跨服采集账号池没有可用的已有登录 JSON' : '跨服采集账号池没有可用账号，请先补全账号配置' })
               }
-              const jobId = await startJiuyouAllGroupsJob(plan, settings)
+              const jobId = await startJiuyouAllGroupsJob(plan, { ...settings, exportPackages: isLocalJiuyouExportRequest(req) })
               auditRequest(req, 'admin_jiuyou_all_groups_started', true, { jobId, accountCount: plan.accounts.length, existingLoginJsonOnly, ...settings }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {
@@ -5778,7 +5830,7 @@ function localDataMiddleware(): HttpMiddleware {
               if (!plan.accounts.some(row => row.status === 'queued')) {
                 return sendJson(res, 400, { ok: false, error: 'jiuyou_login_json_unavailable', message: '当前账号没有可用的已有登录 JSON' })
               }
-              const jobId = await startJiuyouAllGroupsJob(plan, { concurrency: 1, intervalSeconds: 0 })
+              const jobId = await startJiuyouAllGroupsJob(plan, { concurrency: 1, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req) })
               auditRequest(req, 'admin_jiuyou_account_json_started', true, { jobId, accountId }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
             } catch (error) {

@@ -2566,14 +2566,16 @@ def local_export_filename(capture: dict[str, Any]) -> str:
     week_index = clean_int(capture.get('weekIndex'))
     zone = clean_int(capture.get('zone'))
     half = str(capture.get('half') or '').strip()
-    if not event_month or week_index < 1 or zone < 1 or half not in ('upper', 'lower', 'final'):
+    if (not re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', event_month)
+            or not 1 <= week_index <= 4 or not 1 <= zone <= 99
+            or half not in ('upper', 'lower', 'final')):
         raise LocalExportWriteError('本地采集包缺少可用的活动范围')
     half_label = {'upper': '上半区', 'lower': '下半区', 'final': '决赛'}[half]
     return f'问鼎台-九幽分组-{event_month}-第{week_index}周-第{zone}战区{half_label}.json'
 
 
 def local_export_path(export_path: pathlib.Path, capture: dict[str, Any]) -> pathlib.Path:
-    """Resolve the public filename beside the collector's temporary path.
+    """Resolve UUID placeholders into capture-month/week archive directories.
 
     The web server starts a job with a UUID path so it can reserve the output
     location before the game response is available.  Once the capture scope is
@@ -2588,7 +2590,30 @@ def local_export_path(export_path: pathlib.Path, capture: dict[str, Any]) -> pat
     except ValueError:
         return export_path
     public_path = pathlib.Path(local_export_filename(capture))
-    return export_path.with_name(f'{public_path.stem}-{export_path.stem}{public_path.suffix}')
+    return (export_path.parent / str(capture['eventMonth']) / f"week{clean_int(capture['weekIndex'])}"
+            / f'{public_path.stem}-{export_path.stem}{public_path.suffix}')
+
+
+def write_local_capture_package(
+    capture: dict[str, Any], export_root: pathlib.Path | None = None,
+    export_id: str | None = None,
+) -> dict[str, str]:
+    """Write one credential-free, uniquely named MuMu-compatible capture package."""
+    root = pathlib.Path(export_root) if export_root is not None else OUTPUTS_ROOT / 'jiuyou_admin' / 'exports'
+    identifier = str(uuid.UUID(export_id)) if export_id is not None else str(uuid.uuid4())
+    filename = local_export_filename(capture)
+    target = local_export_path(root / f'{identifier}.json', capture)
+    if not target.resolve().is_relative_to(root.resolve()) or target.exists():
+        raise LocalExportWriteError('本地采集包路径不可用或文件已存在')
+    try:
+        atomic_write_json(target, build_local_import_package(capture))
+    except Exception as error:
+        raise LocalExportWriteError('本地采集包写入失败') from error
+    return {
+        'exportFileName': filename,
+        'storedExportFileName': target.name,
+        'exportRelativePath': target.relative_to(root).as_posix(),
+    }
 
 
 def _valid_group_info_rows(response: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3266,9 +3291,12 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 export_filename = local_export_filename(capture)
                 final_export_path = local_export_path(export_path, capture)
-                atomic_write_json(final_export_path, build_local_import_package(capture))
                 if final_export_path != export_path:
-                    export_path.unlink(missing_ok=True)
+                    export_metadata = write_local_capture_package(capture, export_path.parent, export_path.stem)
+                else:
+                    # Keep explicit, non-UUID CLI output paths compatible.
+                    atomic_write_json(final_export_path, build_local_import_package(capture))
+                    export_metadata = {}
             except Exception as error:
                 raise LocalExportWriteError('本地采集包写入失败') from error
             collection_summary = capture_collection_summary(capture)
@@ -3298,6 +3326,7 @@ def main(argv: list[str] | None = None) -> int:
                 **settlement_job_fields(local_settlement_summary),
                 'exportFileName': export_filename,
                 'storedExportFileName': final_export_path.name,
+                **export_metadata,
             })
             return 0
         if cli.settlement_capture_id:

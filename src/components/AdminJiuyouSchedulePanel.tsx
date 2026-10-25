@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { fetchJiuyouSchedule, updateJiuyouSchedule } from '../localData/client'
+import { fetchJiuyouSchedule, updateJiuyouSchedule, fetchJiuyouCaptureJob, fetchCollectionJob, refreshLoginMaterialCrossAccount } from '../localData/client'
+import { startJiuyouScopeRun } from '../localData/jiuyouScheduleClient'
+import { loginServerCandidates } from '../localData/loginGateway'
+import { AdminJiuyouTaskCard } from './AdminJiuyouTaskCard'
+import '../styles/jiuyouWorkbench.css'
 import type {
   JiuyouAccountOption,
   JiuyouHalf,
   JiuyouScheduleAccount,
   JiuyouScheduleConfig,
   JiuyouScheduleView,
+  JiuyouCaptureJob,
 } from '../localData/types'
 
 export interface JiuyouScheduleRow {
@@ -169,6 +174,10 @@ export function AdminJiuyouSchedulePanel() {
   const [loading, setLoading] = useState(true)
   const [accountsLoading, setAccountsLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [job, setJob] = useState<JiuyouCaptureJob | null>(null)
+  const [refreshJob, setRefreshJob] = useState<{ accountId: string; jobId: string } | null>(null)
+  const [serverSelection, setServerSelection] = useState<{ accountId: string; jobId: string; candidates: number[]; chosen: string } | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const requestSequence = useRef(0)
@@ -183,6 +192,7 @@ export function AdminJiuyouSchedulePanel() {
       setRows(scheduleRowsFromConfig(result.config))
       setAccountOptions(result.accounts)
       setServerMatchedAccountIds(result.accounts.map((account) => account.accountId))
+      setJob(result.lastRun || null)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载九幽自动采集计划失败')
     } finally {
@@ -193,6 +203,98 @@ export function AdminJiuyouSchedulePanel() {
   useEffect(() => {
     void loadInitial()
   }, [])
+
+  const activeJobId = job && (job.status === 'queued' || job.status === 'running') ? job.id : null
+  const actionBusy = busy || starting || Boolean(activeJobId || refreshJob)
+
+  useEffect(() => {
+    if (!activeJobId) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      try {
+        const next = await fetchJiuyouCaptureJob(activeJobId)
+        if (cancelled) return
+        setJob(next)
+        if (next.status !== 'queued' && next.status !== 'running') return
+      } catch (reason) {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : '读取任务状态失败，稍后自动重试')
+      }
+      if (!cancelled) timer = setTimeout(() => void poll(), 2000)
+    }
+    void poll()
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [activeJobId])
+
+  useEffect(() => {
+    if (!refreshJob) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      try {
+        const status = await fetchCollectionJob(refreshJob.jobId)
+        if (cancelled) return
+        if (status.status !== 'running') {
+          if (status.status === 'success') setMessage('登录 JSON 已刷新，正在更新账号信息…')
+          else {
+            setError(status.message || 'JSON 刷新失败，请检查账号诊断')
+            const candidates = loginServerCandidates(status.serverCandidates)
+            if (status.errorCode === 'server_selection_required' && candidates.length) {
+              setServerSelection({ ...refreshJob, candidates, chosen: '' })
+            }
+          }
+          // Refresh metadata only: never discard the user's unsaved group edits.
+          // Keep this effect alive until the delayed metadata request settles.
+          try {
+            const latest = await fetchJiuyouSchedule()
+            if (!cancelled) {
+              requestSequence.current += 1
+              setAccountsLoading(false)
+              setAccountOptions(current => mergeScheduleAccounts(current, latest.accounts))
+              if (status.status === 'success') setMessage('登录 JSON 已刷新，账号信息已更新')
+            }
+          } catch {
+            if (!cancelled && status.status === 'success') setMessage('登录 JSON 已刷新；账号信息暂未更新，请稍后重新加载页面')
+          } finally {
+            if (!cancelled) setRefreshJob(null)
+          }
+          return
+        }
+      } catch (reason) {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : '读取刷新任务失败，稍后自动重试')
+      }
+      if (!cancelled) timer = setTimeout(() => void poll(), 2000)
+    }
+    void poll()
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [refreshJob])
+
+  async function refreshAccount(accountId: string, selection?: { serverId: number; selectionJobId: string }) {
+    if (actionBusy) return
+    if (selection && !window.confirm(`选择区服 ${selection.serverId} 将发起一次新的登录尝试，是否继续？`)) return
+    setStarting(true); setError(null); setMessage(null)
+    try {
+      const result = await refreshLoginMaterialCrossAccount(accountId, selection)
+      setRefreshJob({ accountId, jobId: result.jobId })
+      setServerSelection(null)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : '刷新登录 JSON 失败') }
+    finally { setStarting(false) }
+  }
+
+  async function startRows(selectedRows: JiuyouScheduleRow[]) {
+    if (actionBusy || !config) return
+    setStarting(true); setError(null); setMessage(null)
+    try {
+      validateJiuyouScheduleRows(selectedRows)
+      if (!selectedRows.length) throw new Error('请先添加分组并选择账号')
+      const assignments = Object.fromEntries(selectedRows.map(row => [formatJiuyouScheduleScope(row.zone, row.half), row.accountId]))
+      const result = await startJiuyouScopeRun(assignments, config.refreshLogin)
+      setJob({ id: result.jobId, type: 'jiuyou-all-group-capture', status: 'queued',
+        createdAt: new Date().toISOString(), finishedAt: null, message: '任务已提交，正在启动各组', progress: 0 })
+      setMessage('任务已启动；不同账号并发，同一账号的分组依次执行')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : '启动分组失败') }
+    finally { setStarting(false) }
+  }
 
   useEffect(() => {
     if (loading) return undefined
@@ -210,7 +312,7 @@ export function AdminJiuyouSchedulePanel() {
         if (sequence === requestSequence.current) setAccountsLoading(false)
       })
     }, 260)
-    return () => window.clearTimeout(timer)
+    return () => { window.clearTimeout(timer); if (requestSequence.current === sequence) requestSequence.current += 1 }
   }, [accountQuery, loading])
 
   const selectedAccountIds = useMemo(
@@ -294,7 +396,7 @@ export function AdminJiuyouSchedulePanel() {
       <section className="section jiuyou-schedule-panel" aria-labelledby="jiuyou-schedule-title">
         <div className="toolbar">
           <div>
-            <h3 id="jiuyou-schedule-title">九幽自动采集（方案 A）</h3>
+            <h3 id="jiuyou-schedule-title">九幽采集工作台</h3>
             <p className="error" role="alert">{error || '九幽自动采集计划暂时无法加载'}</p>
           </div>
           <button type="button" className="btn" onClick={() => void loadInitial()}>重新加载</button>
@@ -303,105 +405,80 @@ export function AdminJiuyouSchedulePanel() {
     )
   }
 
+  const accountById = new Map(mergedAccountOptions.map(account => [account.accountId, account]))
+  const resultByScope = new Map((job?.accounts || []).filter(result => result.scopeKey).map(result => [result.scopeKey!, result]))
+  const summary = { total: rows.length, ready: rows.filter(row => accountById.get(row.accountId)?.hasLoginMaterial).length,
+    running: job?.accounts?.filter(row => row.status === 'running').length || 0,
+    completed: job?.accountCompleted || 0 }
+
   return (
-    <section className="section jiuyou-schedule-panel" aria-labelledby="jiuyou-schedule-title">
-      <div className="toolbar jiuyou-schedule-panel__header">
-        <div>
-          <h3 id="jiuyou-schedule-title">九幽自动采集（方案 A）</h3>
-          <p className="hint">直接配置 1-99 战区的上半区、下半区或决赛；不要求该范围已有历史采集。</p>
-        </div>
-        <div className="jiuyou-schedule-panel__actions">
-          <span className={`jiuyou-schedule-status${config.enabled ? ' is-enabled' : ''}`} role="status">
-            {config.enabled ? '计划已启用' : '计划未启用'}
-          </span>
-          <button type="button" className="btn btn-secondary" disabled={busy || config.enabled} onClick={() => void save(true)}>
-            启用并保存计划
-          </button>
-          <button type="button" className="btn btn-secondary" disabled={busy || !config.enabled} onClick={() => void save(false)}>
-            停用计划
-          </button>
-          <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
-          {busy ? '保存中…' : '保存计划'}
-          </button>
-        </div>
+    <section className="section jiuyou-workbench" aria-labelledby="jiuyou-schedule-title">
+      <header className="jiuyou-workbench__header">
+        <div><h3 id="jiuyou-schedule-title">九幽采集工作台</h3>
+          <p>按战区配置采集账号，一键并发启动。各组独立跟踪进度，同一账号依次执行。</p></div>
+        {rows.length > 0 && <button type="button" className="btn" disabled={actionBusy} onClick={() => void startRows(rows)}>
+          {starting ? '正在启动…' : activeJobId ? '采集进行中…' : '立即启动全部'}
+        </button>}
+      </header>
+      <div className="jiuyou-workbench__summary" aria-label="分组运行概览">
+        <span><strong>{summary.total}</strong>配置分组</span><span><strong>{summary.ready}</strong>已有 JSON</span>
+        <span><strong>{summary.running}</strong>采集中</span><span><strong>{summary.completed}</strong>本批已处理</span>
       </div>
-
-      <div className="jiuyou-schedule-settings">
-        <label>
-          <span>启用计划</span>
-          <input
-            type="checkbox"
-            checked={config.enabled}
-            onChange={(event) => setConfig((current) => current ? { ...current, enabled: event.target.checked } : current)}
-          />
-        </label>
-        <label className="jiuyou-schedule-settings__datetime">
-          <span>采集日期时间（北京时间）</span>
-          <input
-            type="datetime-local"
-            value={config.collectionAt || ''}
-            onChange={(event) => setConfig((current) => current ? { ...current, collectionAt: event.target.value } : current)}
-          />
-          <small>同一个时间执行下面所有配置行。</small>
-        </label>
-      </div>
-
-      <div className="jiuyou-schedule-toolbar">
-        <label className="jiuyou-schedule-search">
-          <span>检索账号或山头</span>
-          <input
-            type="search"
-            value={accountQuery}
-            placeholder="输入账号、山头名称或跨服名称"
-            onChange={(event) => setAccountQuery(event.target.value)}
-          />
-        </label>
-        {accountsLoading && <span className="hint" role="status">检索中…</span>}
-        <button type="button" className="btn btn-secondary" onClick={addRow}>＋ 添加配置</button>
-      </div>
-
-      <div className="jiuyou-schedule-rows" aria-label="九幽战区配置">
-        {rows.length === 0 && (
-          <p className="hint jiuyou-schedule-empty">还没有配置范围。点击“添加配置”，即可选择第 1-99 战区的上半区、下半区或决赛。</p>
-        )}
-        {rows.map((row) => (
-          <div className="jiuyou-schedule-row" key={row.id}>
-            <label>
-              <span>战区</span>
-              <select value={row.zone} onChange={(event) => updateRow(row.id, { zone: Number(event.target.value) })}>
-                {Array.from({ length: 99 }, (_, index) => index + 1).map((zone) => (
-                  <option key={zone} value={zone}>第 {zone} 战区</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>范围</span>
-              <select value={row.half} onChange={(event) => updateRow(row.id, { half: event.target.value as JiuyouHalf })}>
-                <option value="upper">上半区</option>
-                <option value="lower">下半区</option>
-                <option value="final">决赛</option>
-              </select>
-            </label>
-            <label className="jiuyou-schedule-row__account">
-              <span>锁定账号（账号池）</span>
-              <select value={row.accountId} onChange={(event) => updateRow(row.id, { accountId: event.target.value })}>
-                <option value="">请选择账号</option>
-                {visibleAccounts.map((account) => (
-                  <option key={account.accountId} value={account.accountId}>
-                    {accountOptionLabel(account)}{account.ready ? '' : '（待刷新或不可用）'}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button type="button" className="btn btn-secondary jiuyou-schedule-row__remove" onClick={() => removeRow(row.id)}>
-              删除
-            </button>
-          </div>
-        ))}
-      </div>
-
+      {job && <div className="hint" role="status">{job.message}
+        {job.accountFailed ? ` · 失败 ${job.accountFailed} 组` : ''}{job.accountSkipped ? ` · 跳过 ${job.accountSkipped} 组` : ''}</div>}
       {message && <p className="hint" role="status">{message}</p>}
       {error && <p className="error" role="alert">{error}</p>}
+
+      <details className="jiuyou-workbench__settings">
+        <summary>定时计划与采集选项<small>{config.enabled ? '定时已启用' : '定时未启用'} · 时间均为北京时间</small></summary>
+        <div className="jiuyou-schedule-settings">
+          <label><span>启用定时计划</span><input type="checkbox" checked={config.enabled} disabled={actionBusy}
+            onChange={event => setConfig(current => current ? { ...current, enabled: event.target.checked } : current)} /></label>
+          <label className="jiuyou-schedule-settings__datetime"><span>采集日期时间（北京时间）</span>
+            <input type="datetime-local" value={config.collectionAt || ''} disabled={actionBusy}
+              onChange={event => setConfig(current => current ? { ...current, collectionAt: event.target.value } : current)} />
+            <small>一次性执行已保存的全部分组；立即启动不需要启用定时。</small></label>
+        </div>
+        <label className="hint"><input type="checkbox" checked={config.refreshLogin} disabled={actionBusy}
+          onChange={event => setConfig(current => current ? { ...current, refreshLogin: event.target.checked } : current)} /> 启动采集时刷新登录 JSON（未选中则使用已有 JSON）</label>
+        <div className="jiuyou-task-card__actions">
+          <button type="button" className="btn btn-secondary" disabled={actionBusy} onClick={() => void save()}>{busy ? '保存中…' : '保存计划'}</button>
+          <button type="button" className="btn btn-ghost" disabled={actionBusy || !config.enabled} onClick={() => void save(false)}>停用计划</button>
+        </div>
+      </details>
+
+      {rows.length > 0 && <div className="jiuyou-workbench__toolbar">
+        <label className="jiuyou-workbench__search"><span>查找可选账号</span><input type="search" value={accountQuery}
+          placeholder="账号、山头或跨服名称" onChange={event => setAccountQuery(event.target.value)} /></label>
+        {accountsLoading && <span className="hint" role="status">检索中…</span>}
+        <button type="button" className="btn btn-secondary" disabled={actionBusy} onClick={addRow}>添加分组</button>
+      </div>}
+      {serverSelection && <div className="jiuyou-workbench__selection" role="alert">
+        <label>请选择角色区服 <select value={serverSelection.chosen} onChange={event => setServerSelection(current => current ? { ...current, chosen: event.target.value } : current)}>
+          <option value="">请选择</option>{serverSelection.candidates.map(sid => <option value={sid} key={sid}>{sid}</option>)}</select></label>
+        <button type="button" className="btn btn-secondary" disabled={actionBusy || !serverSelection.chosen}
+          onClick={() => void refreshAccount(serverSelection.accountId, { serverId: Number(serverSelection.chosen), selectionJobId: serverSelection.jobId })}>确认区服并刷新</button>
+      </div>}
+      {!rows.length && <div className="jiuyou-workbench__empty"><strong>添加第一组采集任务</strong><p>选择战区、范围和账号，即可刷新 JSON 或立即采集。</p>
+        <button type="button" className="btn" onClick={addRow}>添加第一个分组</button></div>}
+      <div className="jiuyou-workbench__grid" aria-label="九幽战区配置">
+        {rows.map(row => <AdminJiuyouTaskCard key={row.id} scopeLabel={formatJiuyouScheduleScopeLabel(row.zone, row.half)}
+          account={row.accountId ? accountById.get(row.accountId) : undefined}
+          result={resultByScope.get(formatJiuyouScheduleScope(row.zone, row.half))} jobId={job?.id}
+          busy={actionBusy} refreshing={refreshJob?.accountId === row.accountId}
+          onRefresh={() => void refreshAccount(row.accountId)} onStart={() => void startRows([row])}>
+          <fieldset className="jiuyou-task-card__editor" disabled={actionBusy}>
+            <label><span>战区</span><select value={row.zone} onChange={event => updateRow(row.id, { zone: Number(event.target.value) })}>
+              {Array.from({ length: 99 }, (_, i) => i + 1).map(zone => <option key={zone} value={zone}>第 {zone} 战区</option>)}</select></label>
+            <label><span>范围</span><select value={row.half} onChange={event => updateRow(row.id, { half: event.target.value as JiuyouHalf })}>
+              <option value="upper">上半区</option><option value="lower">下半区</option><option value="final">决赛</option></select></label>
+            <label className="jiuyou-schedule-row__account"><span>采集账号</span><select value={row.accountId} onChange={event => updateRow(row.id, { accountId: event.target.value })}>
+              <option value="">请选择账号</option>{visibleAccounts.map(account => <option key={account.accountId} value={account.accountId}>{accountOptionLabel(account)}{account.ready ? '' : '（待刷新或不可用）'}</option>)}</select></label>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeRow(row.id)}>移除此组</button>
+          </fieldset>
+        </AdminJiuyouTaskCard>)}
+      </div>
+      <p className="hint">本地采集包按活动月份 / week周次归档；“已完成”不代表缺失数据已补齐，请核对各组结果。</p>
     </section>
   )
 }

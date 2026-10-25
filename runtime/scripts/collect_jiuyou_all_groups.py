@@ -67,6 +67,10 @@ class AccountPoolLockBusy(RuntimeError):
     """Raised when another collector is using the shared account pool."""
 
 
+class ScopeMismatchError(RuntimeError):
+    """The returned battlefield does not match the explicitly requested scope."""
+
+
 def _runtime_root() -> pathlib.Path:
     configured = os.environ.get('XDDQ_RUNTIME_ROOT', '').strip()
     if configured:
@@ -188,21 +192,29 @@ def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
     if login_mode not in ('refresh_credentials', 'existing_json'):
         raise ValueError('Invalid Jiuyou login mode')
 
-    allowed_fields = {'accountId', 'label', 'index', 'status', 'reasonCode', 'message'}
+    allowed_fields = {'accountId', 'label', 'index', 'status', 'reasonCode', 'message', 'scopeKey'}
+    scope_mode = any(isinstance(row, dict) and 'scopeKey' in row for row in root['accounts'])
+    if scope_mode and len(root['accounts']) > 297:
+        raise ValueError('Too many Jiuyou scopes')
     accounts: list[dict[str, Any]] = []
     seen_indices: set[int] = set()
     seen_ids: set[str] = set()
+    seen_scopes: set[str] = set()
     for raw in root['accounts']:
         if not isinstance(raw, dict) or set(raw) - allowed_fields:
             raise ValueError('Invalid Jiuyou account plan row')
         account_id = str(raw.get('accountId') or '').strip()
         index = raw.get('index')
         status = raw.get('status')
+        scope_key = str(raw.get('scopeKey') or '')
+        if scope_mode and (not re.fullmatch(r'[1-9]\d?:(?:upper|lower|final)', scope_key) or scope_key in seen_scopes):
+            raise ValueError('Invalid Jiuyou scope plan row')
         if (not account_id or len(account_id) > 128 or type(index) is not int or index < 1
-                or status not in ('queued', 'skipped') or index in seen_indices or account_id in seen_ids):
+                or status not in ('queued', 'skipped') or index in seen_indices or (not scope_mode and account_id in seen_ids)):
             raise ValueError('Invalid Jiuyou account plan row')
         seen_indices.add(index)
         seen_ids.add(account_id)
+        seen_scopes.add(scope_key)
         reason_code = str(raw.get('reasonCode') or 'account_not_ready')
         if status == 'skipped' and reason_code not in SKIP_MESSAGES:
             reason_code = 'account_not_ready'
@@ -216,6 +228,7 @@ def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
             # loginMode is derived from the plan root and remains internal. It
             # is not part of the external v1 account-row schema or public job.
             'loginMode': login_mode,
+            **({'scopeKey': scope_key} if scope_mode else {}),
         })
     return sorted(accounts, key=lambda row: row['index'])
 
@@ -228,7 +241,10 @@ def _public_account_row(account: dict[str, Any]) -> dict[str, Any]:
         'sessionRefreshAttempted': False,
         'sessionRefreshRecovered': False,
         'capturedScopes': [],
+        'progress': 0,
     }
+    if account.get('scopeKey'):
+        result['scopeKey'] = account['scopeKey']
     if account.get('message'):
         result['message'] = account['message']
     if account.get('reasonCode'):
@@ -247,6 +263,7 @@ def _initial_job(
     return {
         'id': job_id,
         'type': 'jiuyou-all-group-capture',
+        'scopeMode': bool(accounts) and all(account.get('scopeKey') for account in accounts),
         'status': 'running',
         'createdAt': created_at,
         'finishedAt': None,
@@ -279,6 +296,8 @@ def _initial_job(
 
 def _write_job(job_id: str, payload: dict[str, Any]) -> None:
     collector.write_job(job_id, payload, JOBS_DIR)
+    if payload.get('scopeMode'):
+        collector.atomic_write_json(JOBS_DIR / 'schedule-latest.json', {'id': job_id})
 
 
 def _refresh_counts(job: dict[str, Any]) -> None:
@@ -375,8 +394,17 @@ async def run_batch(
     accounts: list[dict[str, Any]],
     concurrency: int = MAX_CONCURRENCY,
     interval_seconds: float = 0.0,
+    export_packages: bool = False,
 ) -> dict[str, Any]:
     concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
+    scope_mode = bool(accounts) and all(account.get('scopeKey') for account in accounts)
+    if scope_mode:
+        # Each configured scope starts independently; repeated accounts retain
+        # one active session. Full-pool jobs keep their existing 1-16 cap.
+        concurrency = max(1, len({account['accountId'] for account in accounts if account['status'] == 'queued'}))
+        if concurrency > 297:
+            raise ValueError('Too many Jiuyou scope accounts')
+        interval_seconds = 0.0
     # This CLI owns a fresh asyncio.run() loop.  Match SDK refresh capacity to
     # the selected account-session cap rather than asyncio's CPU-derived default.
     asyncio.get_running_loop().set_default_executor(
@@ -406,16 +434,52 @@ async def run_batch(
         session_refresh_recovered = False
         original_ws_failure_reason: str | None = None
         args = None
+        proxy_folder = None
+        last_progress_write = float('-inf')
+        public_row = public_rows[accounts.index(account)]
 
         def update(percent: int, _message: str) -> None:
-            nonlocal progress
+            nonlocal progress, last_progress_write
+            previous_progress = progress
             try:
-                progress = max(progress, int(percent))
+                progress = max(progress, min(99, max(0, int(percent))))
             except (TypeError, ValueError):
                 pass
+            # Never forward arbitrary protocol/error strings through telemetry.
+            phase = ('正在连接并验证游戏会话' if progress < 15 else
+                     '正在读取九幽分组' if progress < 40 else
+                     '正在读取积分榜' if progress < 50 else
+                     '正在读取妖盟战力' if progress < 96 else '正在保存采集结果')
+            public_row.update(progress=progress, message=phase)
+            # Keep in-memory telemetry current, but don't serialize every
+            # repeated member callback for every concurrent group. Terminal
+            # outcomes are always written by the scheduler below.
+            if loop.time() - last_progress_write >= 0.5 and (progress != previous_progress or last_progress_write == float('-inf')):
+                _write_job(job_id, job)
+                last_progress_write = loop.time()
 
         try:
-            args = collector.build_holy_args(account['accountId'], '')
+            if account.get('legacyPool'):
+                from jiuyou_scope_schedule import prepare_legacy_pool_network
+                root = pathlib.Path(account['accountsFile']).parent.parent
+                preparing = asyncio.create_task(asyncio.to_thread(prepare_legacy_pool_network, root))
+                try:
+                    proxy_folder = await asyncio.shield(preparing)
+                except asyncio.CancelledError:
+                    # The thread cannot be cancelled during provider IO. Clean
+                    # its eventual result without allowing a game connection.
+                    def cleanup_preparation(task):
+                        try:
+                            task.result().cleanup()
+                        except BaseException:
+                            pass
+                    preparing.add_done_callback(cleanup_preparation)
+                    raise
+            args = (collector.build_holy_args(account['accountId'], '',
+                    str(pathlib.Path(proxy_folder.name) / 'network.json'), 'jiuyou-task')
+                    if proxy_folder else collector.build_holy_args(account['accountId'], ''))
+            if proxy_folder:
+                args.no_probe = True
             args.existing_login_json_only = account.get('loginMode', 'refresh_credentials') == 'existing_json'
             args.groups_only = False
             args.skip_group_retry = True
@@ -424,9 +488,16 @@ async def run_batch(
             # A queued all-account job is authorized only by the current
             # runtime account and its exact credential row.  Keep the legacy
             # private-CSV recovery behavior for interactive/manual callers.
-            args.strict_batch_runtime = True
+            args.strict_batch_runtime = not account.get('legacyPool', False)
+            if account.get('privateCsv'):
+                args.private_csv = account['privateCsv']
+            if account.get('accountsFile'):
+                args.accounts_file = account['accountsFile']
             args.account_library_lock = batch_account_library_lock
             args.login_cancel_event = cancel_event
+            if account.get('scopeKey'):
+                zone, half = account['scopeKey'].split(':')
+                args.expected_jiuyou_scope = (expected_period[0], int(zone), half)
             # Anchor the throttle to the actual first collector invocation,
             # rather than task creation or completion. A one-shot login refresh
             # remains part of this same account start.
@@ -485,6 +556,8 @@ async def run_batch(
             }
         finally:
             cancel_event.set()
+            if proxy_folder:
+                proxy_folder.cleanup()
 
     async def process_outcome(account_index: int, outcome: dict[str, Any]) -> str | None:
         """Persist one finished account on the scheduler coroutine only."""
@@ -511,6 +584,10 @@ async def run_batch(
             capture = outcome.get('capture')
             if not isinstance(capture, dict):
                 raise RuntimeError('Invalid Jiuyou capture response')
+            if account.get('scopeKey'):
+                actual_key = f"{capture.get('zone')}:{capture.get('half')}"
+                if actual_key != account['scopeKey']:
+                    raise ScopeMismatchError()
             actual_period = _capture_period(capture)
             stated_period = (str(capture.get('eventMonth') or ''), int(capture.get('weekIndex') or 0))
             # Validate the capture's own period.  The scheduler separately
@@ -546,6 +623,8 @@ async def run_batch(
             # non-empty power values, and settles only authoritative results.
             capture_for_append = dict(capture)
             capture_for_append['groups'] = unique_for_account
+            export_metadata = (collector.write_local_capture_package(capture_for_append)
+                               if export_packages else {})
             _created, _duplicate_id, append_summary = collector.save_capture(
                 capture_for_append, detailed=True,
             )
@@ -589,6 +668,7 @@ async def run_batch(
             account['message'] = message
             public_row.update(
                 status='success',
+                progress=100,
                 groupCount=len(account_group_keys),
                 message=message,
                 capturedScopes=captured_scopes,
@@ -599,8 +679,14 @@ async def run_batch(
                 warningCount=collection_summary['warningCount'],
                 updatedCount=append_summary.get('updatedCount', 0),
                 settlementState=append_summary.get('settlementState', 'unsettled'),
+                **export_metadata,
             )
             consecutive_network_session_failures = 0
+            return None
+        except ScopeMismatchError:
+            account['status'] = 'failed'
+            public_row.update(status='failed', failureCode='scope_mismatch',
+                              message='实际战区范围与配置不一致，未写入或导出')
             return None
         except PeriodChangedError:
             account['status'] = 'failed'
@@ -637,6 +723,8 @@ async def run_batch(
             if len(in_flight) >= concurrency:
                 break
             if account['status'] != 'queued':
+                continue
+            if any(accounts[index]['accountId'] == account['accountId'] for index, _event in in_flight.values()):
                 continue
             now = loop.time()
             if (last_start_time is not None
@@ -841,7 +929,10 @@ def _interrupted_job(
         concurrency = failed.get('concurrency', MAX_CONCURRENCY)
     if interval_seconds is None:
         interval_seconds = failed.get('intervalSeconds', 0.0)
-    concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
+    if failed.get('scopeMode') and isinstance(concurrency, int) and 1 <= concurrency <= 297:
+        interval_seconds = 0.0
+    else:
+        concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
     failed['concurrency'] = concurrency
     failed['intervalSeconds'] = interval_seconds
     for row in failed['accounts']:
@@ -880,6 +971,7 @@ def main(argv: list[str] | None = None) -> int:
                 accounts,
                 concurrency=cli.concurrency,
                 interval_seconds=cli.interval_seconds,
+                export_packages=os.environ.get('XDDQ_JIUYOU_EXPORT_PACKAGES') == '1',
             ))
     except CollectionLockBusy:
         job = _lock_busy_job(

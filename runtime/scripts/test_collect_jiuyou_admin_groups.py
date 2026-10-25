@@ -367,7 +367,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                     '--job-id', 'uuid-export-job',
                     '--export-file', str(output),
                 ])
-                named_output = output.with_name(
+                named_output = output.parent / '2026-08' / 'week2' / (
                     '问鼎台-九幽分组-2026-08-第2周-第1战区上半区-'
                     '9f3d1f4e-2c9d-4a9e-93d5-f3d1b8c1c2aa.json'
                 )
@@ -382,6 +382,48 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
         self.assertEqual(jobs[-1]['exportFileName'], '问鼎台-九幽分组-2026-08-第2周-第1战区上半区.json')
         self.assertEqual(jobs[-1]['storedExportFileName'], named_output.name)
+        self.assertEqual(jobs[-1]['exportRelativePath'], f'2026-08/week2/{named_output.name}')
+
+    def test_archive_package_uses_capture_period_and_unique_safe_filenames(self):
+        capture = self._capture(week=4, result_week=3)
+        capture['eventMonth'] = '2026-10'
+        capture['half'] = 'final'
+        capture['token'] = 'must-not-export'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.assertTrue(callable(getattr(collector, 'write_local_capture_package', None)))
+            first = collector.write_local_capture_package(capture, root)
+            second = collector.write_local_capture_package(capture, root)
+            self.assertNotEqual(first['exportRelativePath'], second['exportRelativePath'])
+            self.assertEqual(pathlib.Path(first['exportRelativePath']).parent, pathlib.Path('2026-10/week4'))
+            package = json.loads((root / first['exportRelativePath']).read_text(encoding='utf-8'))
+            self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
+            self.assertEqual(package['version'], 1)
+            self.assertEqual(package['capture']['groups'], collector.build_local_import_package(capture)['capture']['groups'])
+            self.assertNotIn('must-not-export', json.dumps(package))
+
+    def test_archive_rejects_invalid_month_or_week_before_writing(self):
+        capture = self._capture(week=4, result_week=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for month, week in [('2026-13', 4), ('../escape', 4), ('2026-10', 5)]:
+                with self.subTest(month=month, week=week):
+                    with self.assertRaises(collector.LocalExportWriteError):
+                        collector.local_export_path(root / '9f3d1f4e-2c9d-4a9e-93d5-f3d1b8c1c2aa.json',
+                                                    {**capture, 'eventMonth': month, 'weekIndex': week})
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_archive_never_overwrites_an_existing_package(self):
+        capture = self._capture(week=4, result_week=3)
+        identifier = '9f3d1f4e-2c9d-4a9e-93d5-f3d1b8c1c2aa'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            metadata = collector.write_local_capture_package(capture, root, identifier)
+            output = root / metadata['exportRelativePath']
+            before = output.read_bytes()
+            with self.assertRaises(collector.LocalExportWriteError):
+                collector.write_local_capture_package(capture, root, identifier)
+            self.assertEqual(output.read_bytes(), before)
 
     def test_cli_mocked_settlement_branch_reports_partial_state_without_overclaiming(self):
         jobs = []

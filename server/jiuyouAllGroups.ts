@@ -8,8 +8,10 @@ import {
   type JiuyouRuntimeAccountRow,
 } from './jiuyou.ts'
 import { sanitizeJiuyouSettlementSummary } from './jiuyouSettlement.ts'
+import { safeJiuyouExportRelativePath } from './jiuyouExportFiles.ts'
 
 export interface JiuyouAllGroupsPlanItem {
+  scopeKey?: string
   index: number
   accountId: string
   label: string
@@ -234,6 +236,7 @@ const publicJobFields = [
   'id', 'type', 'status', 'createdAt', 'finishedAt', 'message', 'progress',
   'accountTotal', 'accountCompleted', 'accountSuccess', 'accountFailed', 'accountSkipped',
   'activeAccountCount',
+  'scopeMode',
   'groupCount', 'addedGroupCount', 'duplicateGroupCount', 'partial', 'requiresAdminAttention',
   'failureCode', 'failureStage', 'failureType',
 ] as const
@@ -285,12 +288,21 @@ export function sanitizeJiuyouAllGroupsJob(job: Record<string, unknown>): Record
   }
   Object.assign(result, safeCollectionCounts(job), sanitizeJiuyouSettlementSummary(job))
   if (typeof job.concurrency === 'number' && Number.isInteger(job.concurrency)
-    && job.concurrency >= 1 && job.concurrency <= 16) result.concurrency = job.concurrency
+    && job.concurrency >= 1 && job.concurrency <= (job.scopeMode === true ? 297 : 16)) result.concurrency = job.concurrency
   if (typeof job.intervalSeconds === 'number' && Number.isFinite(job.intervalSeconds)
     && job.intervalSeconds >= 0 && job.intervalSeconds <= 300) result.intervalSeconds = job.intervalSeconds
   const accounts = Array.isArray(job.accounts) ? job.accounts.flatMap((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return []
     const row: Record<string, unknown> = {}
+    const itemRecord = item as Record<string, unknown>
+    if (typeof itemRecord.scopeKey === 'string' && /^[1-9]\d?:(upper|lower|final)$/.test(itemRecord.scopeKey)) row.scopeKey = itemRecord.scopeKey
+    if (typeof itemRecord.progress === 'number' && Number.isFinite(itemRecord.progress)) row.progress = Math.min(100, Math.max(0, itemRecord.progress))
+    const relative = safeJiuyouExportRelativePath(itemRecord.exportRelativePath)
+    if (relative) {
+      row.exportRelativePath = relative
+      const filename = relative.split('/')[2]
+      row.exportFileName = filename.replace(/-[0-9a-f-]{36}\.json$/i, '.json')
+    }
     for (const key of publicItemFields) {
       const value = (item as Record<string, unknown>)[key]
       if (['string', 'number'].includes(typeof value)) row[key] = value

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
+import { importJiuyouLocalPackage } from './jiuyou.ts'
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const python = process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
@@ -88,6 +89,7 @@ for index, row in enumerate(planned):
     item = {
         'index': row['index'],
         'label': row['label'],
+        **({'scopeKey': row['scopeKey'], 'progress': 45} if row.get('scopeKey') else {}),
         'status': row['status'],
         # Adversarial fields verify that the HTTP poll serializer strips all
         # account identifiers and credentials, including nested objects.
@@ -965,4 +967,66 @@ it('does not report a detected scope when the saved capture has no actual groups
     await stop(serverChild)
     await removeFixture(directory)
   }
+})
+
+it('starts configured scopes without enabling the saved schedule and reloads the last run', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-jiuyou-scope-http-'))
+  let serverChild: ChildProcess | undefined
+  try {
+    const fixture = await start(directory, `FixtureAdmin-${randomBytes(16).toString('hex')}`)
+    serverChild = fixture.child
+    const before = await (await fixture.adminRequest('/local-admin/jiuyou/schedule')).json() as { config: unknown }
+    const post = (body: unknown) => fixture.adminRequest('/local-admin/jiuyou/schedule/runs', {
+      method: 'POST', headers: { Origin: fixture.base, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    expect((await post({ primaryAccounts: { '0:upper': 'fixture-ready-a' } })).status).toBe(400)
+    const response = await post({ primaryAccounts: { '1:upper': 'fixture-ready-a', '2:upper': 'fixture-ready-a' }, refreshLogin: true })
+    const started = await response.json() as { jobId: string }
+    expect(response.status, JSON.stringify(started)).toBe(202)
+    expect((await post({ primaryAccounts: { '1:upper': 'fixture-ready-a' } })).status).toBe(409)
+    await waitForStatus(fixture, started.jobId, 'success')
+    const after = await (await fixture.adminRequest('/local-admin/jiuyou/schedule')).json() as { config: unknown; lastRun: { id: string; accounts: unknown[] } }
+    expect(after.config).toEqual(before.config)
+    expect(after.lastRun.id).toBe(started.jobId)
+    expect(after.lastRun.accounts).toHaveLength(2)
+    expect(after.lastRun.accounts[0]).toMatchObject({ scopeKey: '1:upper', progress: 45 })
+    expect(JSON.stringify(after.lastRun)).not.toContain('fixture-nested-password')
+    // Real offline transport -> current collector -> batch archive -> HTTP
+    // download -> existing importer. No live account or external connection.
+    const archived = JSON.parse(execFileSync(python, ['-X', 'utf8', '-c', `
+import asyncio, json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from test_jiuyou_full_pool_flow import FullPoolFlowTests
+import collect_jiuyou_admin_groups as collector
+import collect_jiuyou_all_groups as batch
+fixture = FullPoolFlowTests()
+fixture.setUp()
+try:
+    fixture.patches()
+    collector.OUTPUTS_ROOT = pathlib.Path(sys.argv[2])
+    job = asyncio.run(batch.run_batch('offline-archive-flow', [
+        {'accountId': 'fixture', 'index': 1, 'label': 'fixture', 'status': 'queued',
+         'loginMode': 'existing_json', 'scopeKey': '1:upper'}], export_packages=True))
+    assert job['accounts'][0]['status'] == 'success'
+    print(json.dumps(job['accounts'][0], ensure_ascii=False))
+finally:
+    fixture.doCleanups()
+`, path.join(repositoryRoot, 'runtime/scripts'), path.join(directory, 'runtime/outputs')],
+    { encoding: 'utf8', windowsHide: true, timeout: 20000 }))
+    const jobFile = path.join(directory, 'runtime/outputs/jiuyou_jobs', `${started.jobId}.json`)
+    const persisted = JSON.parse(await readFile(jobFile, 'utf8'))
+    Object.assign(persisted.accounts[0], archived)
+    await writeFile(jobFile, JSON.stringify(persisted))
+    const download = await fixture.adminRequest(`/local-admin/jiuyou/jobs/${started.jobId}/exports/1`)
+    expect(download.status).toBe(200)
+    expect(download.headers.get('content-disposition')).toContain('attachment;')
+    expect(archived.exportRelativePath).toMatch(/^2026-10\/week2\//)
+    const packageData = await download.json()
+    expect(packageData).toMatchObject({ format: 'wendingtai-jiuyou-import' })
+    expect(importJiuyouLocalPackage({ version: 1, captures: [] }, packageData, { id: 'download-test' }).capture.groups[0].alliances).toHaveLength(4)
+    expect((await fixture.adminRequest(`/local-admin/jiuyou/jobs/${started.jobId}/exports/2`)).status).toBe(409)
+    persisted.accounts[0].exportRelativePath = '../outside.json'
+    await writeFile(jobFile, JSON.stringify(persisted))
+    expect((await fixture.adminRequest(`/local-admin/jiuyou/jobs/${started.jobId}/exports/1`)).status).toBe(409)
+  } finally { await stop(serverChild); await rm(directory, { recursive: true, force: true }) }
 })

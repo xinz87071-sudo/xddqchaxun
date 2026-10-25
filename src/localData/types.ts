@@ -1076,6 +1076,13 @@ export interface JiuyouScheduleConfig {
 }
 
 export interface JiuyouScheduleAccount {
+  serverRange?: string | null
+  serverId?: number | null
+  hasLoginMaterial?: boolean
+  loginMaterialFileExists?: boolean
+  loginMaterialCapturedAt?: string | null
+  lastVerifiedAt?: string | null
+  loginDiagnostics?: StoredCrossAccount['loginDiagnostics']
   accountId: string
   label?: string
   maskedAccount?: string
@@ -1090,6 +1097,7 @@ export interface JiuyouScheduleAccount {
 }
 
 export interface JiuyouScheduleView {
+  lastRun?: JiuyouCaptureJob | null
   config: JiuyouScheduleConfig
   eventMonth: string
   scopes: string[]
@@ -1250,6 +1258,7 @@ export interface JiuyouDiscussionAdminEntry extends JiuyouDiscussionScope {
 }
 
 export interface JiuyouCaptureJob {
+  scopeMode?: boolean
   id: string
   type: 'jiuyou-group-capture' | 'jiuyou-all-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
@@ -1311,6 +1320,10 @@ export interface JiuyouCaptureJob {
   /** Number of repeated groups deduplicated across accounts. */
   duplicateGroupCount?: number
   accounts?: Array<{
+    scopeKey?: string
+    progress?: number
+    exportRelativePath?: string
+    exportFileName?: string
     index: number
     /** Public cross-server display label only; never a credential/account name. */
     label: string

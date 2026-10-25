@@ -16,6 +16,91 @@ import collect_jiuyou_all_groups as coordinator
 
 
 class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
+    def test_package_write_failure_never_claims_success_or_saves_capture(self):
+        async def collect(args, update):
+            return self._capture(args.account_id, [100001])
+
+        async def scenario(job_id, accounts, _jobs, _database):
+            with (mock.patch.object(collector, 'collect_live', side_effect=collect),
+                  mock.patch.object(collector, 'write_local_capture_package', side_effect=collector.LocalExportWriteError('offline')),
+                  mock.patch.object(collector, 'save_capture') as save):
+                result = await coordinator.run_batch(job_id, accounts, export_packages=True)
+                save.assert_not_called()
+                return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _, _ = self._run_with_temp_store(pathlib.Path(tmp), [self._account('a', 1)], None, scenario=scenario)
+        self.assertEqual(result['accountFailed'], 1)
+        self.assertNotIn('exportRelativePath', result['accounts'][0])
+        self.assertEqual(result['accounts'][0]['failureCode'], 'local_export_write_error')
+
+    def test_interruption_preserves_scope_concurrency_above_full_pool_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [{**self._account(f'a{i}', i), 'scopeKey': f'{i}:upper'} for i in range(1, 21)]
+            job = coordinator._initial_job('scope-interrupted', accounts, '', concurrency=20)
+            with mock.patch.object(coordinator, 'JOBS_DIR', pathlib.Path(tmp)):
+                coordinator._write_job(job['id'], job)
+                result = coordinator._interrupted_job(job['id'], accounts)
+            self.assertEqual(result['concurrency'], 20)
+            self.assertEqual(result['accountFailed'], 20)
+            self.assertEqual(result['accounts'][-1]['scopeKey'], '20:upper')
+
+    def test_scope_batch_parallel_progress_and_capture_package(self):
+        async def scenario(job_id, accounts, jobs, _database):
+            started = set()
+            release = asyncio.Event()
+
+            async def collect(args, update):
+                started.add(args.account_id)
+                update(42, '已读取九幽积分榜')
+                await release.wait()
+                capture = self._capture(args.account_id, [100001 if args.account_id == 'a' else 200001])
+                capture.update(zone=1 if args.account_id == 'a' else 2, half='upper')
+                return capture
+
+            with mock.patch.object(collector, 'collect_live', side_effect=collect), mock.patch.object(collector, 'OUTPUTS_ROOT', jobs.parent):
+                task = asyncio.create_task(coordinator.run_batch(job_id, accounts, export_packages=True))
+                try:
+                    await self._wait_until(lambda: len(started) == 2)
+                    progress = json.loads((jobs / f'{job_id}.json').read_text(encoding='utf-8'))
+                    self.assertEqual([r.get('progress') for r in progress['accounts']], [42, 42])
+                finally:
+                    release.set()
+                    result = await task
+                for row in result['accounts']:
+                    relative = row['exportRelativePath']
+                    package = json.loads((jobs.parent / 'jiuyou_admin' / 'exports' / relative).read_text(encoding='utf-8'))
+                    self.assertEqual(package['format'], 'wendingtai-jiuyou-import')
+                    self.assertEqual(package['capture']['half'], 'upper')
+                    self.assertEqual(row['progress'], 100)
+                return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [{**self._account('a', 1), 'scopeKey': '1:upper'}, {**self._account('b', 2), 'scopeKey': '2:upper'}]
+            result, _saved, _db = self._run_with_temp_store(pathlib.Path(tmp), accounts, None, scenario=scenario)
+        self.assertEqual(result['accountSuccess'], 2)
+
+    def test_scope_batch_serializes_same_account_and_rejects_wrong_scope(self):
+        active = set()
+        overlap = []
+
+        async def collect(args, update):
+            if args.account_id in active:
+                overlap.append(args.account_id)
+            active.add(args.account_id)
+            await asyncio.sleep(0.01)
+            active.remove(args.account_id)
+            capture = self._capture(args.account_id, [100001])
+            capture.update(zone=1, half='upper')
+            return capture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [{**self._account('a', 1), 'scopeKey': '1:upper'}, {**self._account('a', 2), 'scopeKey': '2:upper'}]
+            result, _saved, _db = self._run_with_temp_store(pathlib.Path(tmp), accounts, collect)
+        self.assertEqual(overlap, [])
+        self.assertEqual(result['accountSuccess'], 1)
+        self.assertEqual(result['accounts'][1]['failureCode'], 'scope_mismatch')
+
     @staticmethod
     def _account(account_id, index, status='queued', reason_code=None):
         return {
