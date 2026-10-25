@@ -11,6 +11,9 @@ Options:
   --app-dir <path>       Remote application root (default: /srv/wendingtai)
   --install-service      Install the versioned systemd unit before restart
   --skip-backup          Explicitly skip the pre-switch SQLite backup
+  --backup-invocation <32-hex>
+                         Reuse this exact systemd backup InvocationID; it must finish successfully
+                         before switching. This does not skip the SQLite backup.
   --keep-releases <n>    Recorded retention target, from 2 to 20 (default: 5)
   --dry-run              Validate Git state and print the release plan only
 
@@ -64,6 +67,7 @@ function main() {
     archivePath,
     installService: options.installService,
     skipBackup: options.skipBackup,
+    backupInvocation: options.backupInvocation,
     keepReleases: options.keepReleases,
   }
 
@@ -92,6 +96,7 @@ function main() {
       'bash', '-s', '--', options.appDir, archivePath, commit,
       String(options.keepReleases), options.installService ? '1' : '0',
       options.skipBackup ? '1' : '0',
+      options.backupInvocation,
     ], { input: REMOTE_RELEASE_SCRIPT })
     process.stdout.write(`${output}\n`)
   } finally {
