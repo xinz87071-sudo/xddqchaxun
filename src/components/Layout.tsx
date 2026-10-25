@@ -88,6 +88,14 @@ export function Layout({ children }: { children: ReactNode }) {
               >
                 搜索
               </NavLink>
+              <NavLink
+                to="/player-compare"
+                className={({ isActive }) => (isActive ? 'active' : undefined)}
+                onMouseEnter={() => preloadRoute('/player-compare')}
+                onFocus={() => preloadRoute('/player-compare')}
+              >
+                玩家属性对比
+              </NavLink>
             </>
           )}
           {guildPath && (

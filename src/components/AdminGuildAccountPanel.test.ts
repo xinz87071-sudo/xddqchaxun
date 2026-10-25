@@ -124,19 +124,27 @@ describe('AdminGuildAccountPanel', () => {
   it('keeps home-mountain filtering separate from persisted manual rating scope editing', () => {
     expect(source).toContain('heading="所在山头范围"')
     expect(source).toContain('accountMountainRange')
-    expect(source).toContain('manualRatingScopeDrafts')
     expect(source).toContain('所在山头：')
-    expect(source).toContain('手动补评级范围：')
+    expect(source).toContain('跨服分组合区范围：')
     expect(source).toContain('updateCrossAccountManualRatingScope')
     expect(source).toContain('clearCrossAccountManualRatingScope')
+    expect(source).toContain('findAdminCrossRegionMountainRange')
     expect(source).not.toContain('updateCrossAccountSettings(account.id')
+  })
+
+  it('uses the account cross-region grouping as the only manual rating scope standard', () => {
+    expect(source).toContain('findAdminCrossRegionMountainRange')
+    expect(source).toContain('mountainMinSid')
+    expect(source).toContain('mountainMaxSid')
+    expect(source).toContain('跨服分组合区范围')
+    expect(source).not.toContain('ACCOUNT_MOUNTAIN_FALLBACK_MAX')
   })
 
   it('starts a refresh-then-saved-scope rating job from each configured account card', () => {
     expect(source).toContain('startCrossAccountManualRatingCollection')
     expect(source).toContain("'manual-rating'")
     expect(source).toContain('刷新 JSON 并采集范围')
-    expect(source).toContain('请先保存手动补评级范围')
+    expect(source).toContain('请先保存分组合区范围')
     expect(source).toContain('completeMissingMountainRanges')
     expect(source).toContain('persistedMemberRatingCount')
   })

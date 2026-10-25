@@ -16,6 +16,7 @@ import {
   loadRankingsPage,
   loadRegisterPage,
   loadSearchPage,
+  loadPlayerComparePage,
 } from './routePreload'
 
 const AccountPage = lazy(() => loadAccountPage().then(({ AccountPage }) => ({ default: AccountPage })))
@@ -28,6 +29,7 @@ const JiuyouPage = lazy(() => loadJiuyouPage().then(({ JiuyouPage }) => ({ defau
 const RankingsPage = lazy(() => loadRankingsPage().then(({ RankingsPage }) => ({ default: RankingsPage })))
 const RegisterPage = lazy(() => loadRegisterPage().then(({ RegisterPage }) => ({ default: RegisterPage })))
 const SearchPage = lazy(() => loadSearchPage().then(({ SearchPage }) => ({ default: SearchPage })))
+const PlayerComparePage = lazy(() => loadPlayerComparePage().then(({ PlayerComparePage }) => ({ default: PlayerComparePage })))
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
@@ -72,6 +74,7 @@ export default function App() {
               <Route path="/register"><RegisterPage /></Route>
               <Route path="/rankings"><RankingsPage /></Route>
               <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
+              <Route path="/player-compare"><RequireMember><PlayerComparePage /></RequireMember></Route>
               <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
               <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
               <Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>

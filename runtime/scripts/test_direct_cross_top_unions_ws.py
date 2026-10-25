@@ -3,6 +3,7 @@ import asyncio
 import json
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -106,8 +107,8 @@ class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
                 union_timeout=1,
                 rating_region_id=409,
                 rating_db_path=str(db_path),
-                expected_server_start=311101,
-                expected_server_end=311116,
+                expected_server_start=3120481,
+                expected_server_end=3120512,
                 allow_partial_attrs=False,
             )
 
@@ -117,9 +118,9 @@ class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch.object(cross_module.attrs_mod, 'parse_selected_types', return_value={}),
                 patch.object(cross_module.base, 'load_server_name_map', return_value={}),
-                patch.object(cross_module, 'ws_connect_and_login', new=AsyncMock(return_value=(FakeWs(), 123, 'wss://fixture', {'ret': 0}, []))),
+                patch.object(cross_module, 'ws_connect_and_login', new=AsyncMock(return_value=(FakeWs(), 3120501782051, 'wss://fixture', {'ret': 0}, []))),
                 patch.object(cross_module, 'request_cross_servers', new=AsyncMock(return_value={
-                    'ret': 0, 'serverList': list(range(311101, 311133)),
+                    'ret': 0, 'serverList': [3120501],
                 })),
                 patch.object(cross_module, 'request_union_list', side_effect=fail_union),
             ):
@@ -129,7 +130,7 @@ class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
             conn = sqlite3.connect(db_path)
             self.assertEqual(
                 conn.execute('select region_id, merge_size from rating_merge_region_baselines').fetchone(),
-                (409, 32),
+                (409, 1),
             )
             conn.close()
 
@@ -139,6 +140,76 @@ class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
             args,
             {'ret': 0, 'serverList': [311001]},
         ))
+
+    async def test_live_scope_uses_observed_merge_progress_instead_of_legacy_32_server_window(self):
+        for server_ids in (
+            [3120501], list(range(3120501, 3120505)), list(range(3120497, 3120505)),
+            list(range(3120497, 3120513)), list(range(3120481, 3120513)),
+            list(range(3120481, 3120545)), [3120497, 3120501, 3120506],
+        ):
+            with self.subTest(server_ids=server_ids), tempfile.TemporaryDirectory() as tmp:
+                db_path = Path(tmp) / 'history.sqlite3'
+                args = SimpleNamespace(
+                    rating_region_id=911,
+                    rating_db_path=str(db_path),
+                    expected_server_start=3120481,
+                    expected_server_end=3120512,
+                    output_dir=tmp,
+                )
+                result = cross_module.record_rating_cross_servers_if_enabled(
+                    args, {'ret': 0, 'serverList': server_ids},
+                    login_player_id=3120501782051,
+                )
+                self.assertEqual(result['serverIds'], server_ids)
+                with closing(sqlite3.connect(db_path)) as conn:
+                    stored = conn.execute('select server_ids_json, merge_size from rating_merge_region_baselines').fetchone()
+                self.assertEqual(json.loads(stored[0]), server_ids)
+                self.assertEqual(stored[1], len(server_ids))
+
+    async def test_scope_excluding_authenticated_source_never_creates_a_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'history.sqlite3'
+            args = SimpleNamespace(
+                rating_region_id=911, rating_db_path=str(db_path),
+                expected_server_start=3120481, expected_server_end=3120512, output_dir=tmp,
+            )
+            with self.assertRaisesRegex(RuntimeError, '源服'):
+                cross_module.record_rating_cross_servers_if_enabled(
+                    args, {'ret': 0, 'serverList': [3120506]},
+                    login_player_id=3120501782051,
+                )
+            self.assertFalse(db_path.exists())
+
+    async def test_account_without_legacy_range_still_requires_authenticated_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'history.sqlite3'
+            args = SimpleNamespace(rating_region_id=911, rating_db_path=str(db_path), output_dir=tmp)
+            with self.assertRaisesRegex(RuntimeError, '源服'):
+                cross_module.record_rating_cross_servers_if_enabled(
+                    args, {'ret': 0, 'serverList': [3120506]}, login_player_id=3120501782051,
+                )
+            self.assertFalse(db_path.exists())
+
+    async def test_authenticated_source_supports_six_and_seven_digits_without_a_legacy_window(self):
+        for source, player in ((311169, 31116927267), (3120501, 3120501782051)):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                args = SimpleNamespace(rating_region_id=911, rating_db_path=str(Path(tmp) / 'history.sqlite3'), output_dir=tmp)
+                result = cross_module.record_rating_cross_servers_if_enabled(
+                    args, {'ret': 0, 'serverList': [source]},
+                    login_player_id=player, route_server_id=source,
+                )
+                self.assertEqual(result['serverIds'], [source])
+
+    async def test_route_server_can_differ_from_the_authenticated_player_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(rating_region_id=911, rating_db_path=str(Path(tmp) / 'history.sqlite3'), output_dir=tmp)
+            result = cross_module.record_rating_cross_servers_if_enabled(
+                args, {'ret': 0, 'serverList': [3120501, 3120502]},
+                login_player_id=3120502123456, route_server_id=3120501,
+            )
+            self.assertEqual(result['serverIds'], [3120501, 3120502])
+
+
 
     async def test_cross_union_detail_uses_22106_and_decodes_2106(self):
         class FakeWs:

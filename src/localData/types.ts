@@ -1508,5 +1508,7 @@ export interface AdminCrossRegionOption {
   eid: number
   serverRange: string
   mountainRange: string
+  mountainMinSid: number | null
+  mountainMaxSid: number | null
   sortOrder: number
 }

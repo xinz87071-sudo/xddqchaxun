@@ -15,6 +15,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { Member, MemberHistoryRow } from '../api/types'
+import { Link } from '../router'
 import {
   formatAttrPercent,
   formatDate,
@@ -98,6 +99,7 @@ export function MemberDetailDrawer({
   showRating,
   onDaysChange,
   onClose,
+  compareHref,
 }: {
   member: Member
   history: MemberHistoryRow[]
@@ -106,6 +108,7 @@ export function MemberDetailDrawer({
   showRating: boolean
   onDaysChange: (days: number) => void
   onClose: () => void
+  compareHref?: string
 }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const chartData = useMemo(() => buildMemberChartData(history), [history])
@@ -182,6 +185,7 @@ export function MemberDetailDrawer({
               <span className="member-detail-eyebrow">成员信息</span>
               <h2 id="member-detail-title">{member.role_name}</h2>
               {member.server_label && <div className="member-detail-server">{member.server_label}</div>}
+              {compareHref && <Link className="btn btn-ghost btn-sm" style={{ marginTop: 10 }} to={compareHref}>加入属性对比</Link>}
             </div>
             {showRating && member.rate != null && member.rate !== '' && (
               <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>

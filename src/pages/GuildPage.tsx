@@ -45,6 +45,7 @@ import {
 import { formatDate, formatNumber } from '../utils/format'
 import { buildGuildPowerChartData } from './guildPowerChart'
 import { resolveGuildViewCapabilities } from './guildViewCapabilities'
+import { comparePath } from '../features/playerCompare/model'
 
 type Tab = 'active' | 'departed' | 'joined'
 
@@ -754,6 +755,7 @@ export function GuildPage() {
             showRating={guild.has_rating}
             onDaysChange={setMemberHistoryDays}
             onClose={closeMemberDetails}
+            compareHref={premiumAccess && isLocalCrossGuild && unionId ? comparePath(localCrossRegionId, unionId, String(selected.id)) : undefined}
           />
         </Suspense>
       )}

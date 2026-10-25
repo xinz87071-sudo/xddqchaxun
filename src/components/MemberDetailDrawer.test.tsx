@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Member, MemberHistoryRow } from '../api/types'
 import { MemberDetailDrawer } from './MemberDetailDrawer'
+import { BrowserRouter } from '../router'
 import {
   buildMemberChartData,
   buildMemberBonusChartData,
@@ -33,6 +34,18 @@ const member: Member = {
 }
 
 describe('MemberDetailDrawer', () => {
+  it('only exposes a comparison link when its member-page owner supplies one', () => {
+    const drawer = (compareHref?: string) => renderToStaticMarkup(
+      <BrowserRouter ssrPath="/guild/cross/19/union-a">
+        <MemberDetailDrawer member={member} history={[]} loading={false} days={30} showRating={false}
+          onDaysChange={() => undefined} onClose={() => undefined} compareHref={compareHref} />
+      </BrowserRouter>,
+    )
+    expect(drawer()).not.toContain('加入属性对比')
+    const linked = drawer('/player-compare?region=19&union=union-a&member=member-public-id')
+    expect(linked).toContain('加入属性对比')
+    expect(linked).toContain('href="/player-compare?region=19&amp;union=union-a&amp;member=member-public-id"')
+  })
   it('calculates relative bonus growth and percentage-point changes between two dates', () => {
     const points = buildMemberChartData([
       {

@@ -34,6 +34,7 @@ runtime/data/
 runtime/config/
 runtime/cache/
 runtime/backups/
+runtime/locks/
 runtime/logs/
 runtime/scripts/debug_*.py
 runtime/scripts/*_debug.py

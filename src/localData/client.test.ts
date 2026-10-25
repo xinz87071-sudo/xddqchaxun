@@ -865,7 +865,7 @@ describe('local data client', () => {
         body: init?.body ? JSON.parse(String(init.body)) : undefined,
       })
       return new Response(JSON.stringify(url.endsWith('/options')
-        ? { rows: [{ id: 408, name: '金星5-泰威16', bid: 311185, eid: 311216, serverRange: '311185-311216', mountainRange: '133-164', sortOrder: 408 }] }
+        ? { rows: [{ id: 408, name: '金星5-泰威16', bid: 311185, eid: 311216, serverRange: '311185-311216', mountainRange: '133-164', mountainMinSid: 133, mountainMaxSid: 164, sortOrder: 408 }] }
         : { accountId: 'cross-408-catalog', status: 'saved', rows: [] }), {
         status: init?.method === 'POST' ? 201 : 200,
         headers: { 'Content-Type': 'application/json' },

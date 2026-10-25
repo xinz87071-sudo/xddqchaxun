@@ -73,6 +73,68 @@ def write_collectable_history_snapshot(path: pathlib.Path, start: int, end: int,
 
 
 class CollectCrossRegionTests(unittest.TestCase):
+    def test_publish_uses_actual_merge_scope_instead_of_legacy_32_server_window(self):
+        for server_ids in (
+            [3120501], list(range(3120501, 3120505)), list(range(3120497, 3120505)),
+            list(range(3120497, 3120513)), list(range(3120481, 3120513)),
+            list(range(3120481, 3120545)), [3120497, 3120501, 3120506],
+        ):
+            with self.subTest(server_ids=server_ids), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                stage = root / 'stage'
+                final = root / 'official'
+                stage.mkdir()
+                (stage / collect_module.LATEST_MEMBER_ATTRS_JSON).write_text(json.dumps({
+                    'crossServers': server_ids, 'crossServersRet': 0, 'marker': 'actual-scope',
+                }), encoding='utf-8')
+                published = collect_module.publish_staged_cross_region_output(stage, final, {
+                    'regionId': 911, 'serverStart': 3120481, 'serverEnd': 3120512,
+                    'serverId': 3120501, 'playerId': 3120501782051,
+                })
+                self.assertEqual(json.loads(published.read_text())['crossServers'], server_ids)
+
+    def test_publish_rejects_other_source_inside_the_same_legacy_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            stage = root / 'stage'
+            final = root / 'official'
+            stage.mkdir()
+            final.mkdir()
+            latest = final / collect_module.LATEST_MEMBER_ATTRS_JSON
+            latest.write_text('{"marker":"old"}', encoding='utf-8')
+            (stage / collect_module.LATEST_MEMBER_ATTRS_JSON).write_text(json.dumps({
+                'crossServers': [3120506], 'crossServersRet': 0,
+            }), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, '不匹配'):
+                collect_module.publish_staged_cross_region_output(stage, final, {
+                    'regionId': 911, 'serverStart': 3120481, 'serverEnd': 3120512,
+                    'serverId': 3120501, 'playerId': 3120501782051,
+                })
+            self.assertEqual(latest.read_text(), '{"marker":"old"}')
+
+    def test_publish_rejects_conflicting_account_player_and_server_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = pathlib.Path(tmp) / 'snapshot.json'
+            snapshot.write_text(json.dumps({'crossServers': [3120506]}), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, '源服'):
+                collect_module.validate_cross_servers_for_region(snapshot, {
+                    'regionId': 911, 'serverStart': 3120481, 'serverEnd': 3120512,
+                    'serverId': 3120506, 'playerId': 3120501782051,
+                })
+
+    def test_publish_checks_current_session_identity_even_when_cross_list_contains_account_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = pathlib.Path(tmp) / 'snapshot.json'
+            snapshot.write_text(json.dumps({
+                'crossServers': [3120501, 3120506],
+                'loginPlayerId': 3120506123456, 'loginServerId': 3120506,
+            }), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, '登录源服与账号不匹配'):
+                collect_module.validate_cross_servers_for_region(snapshot, {
+                    'regionId': 911, 'serverStart': 3120481, 'serverEnd': 3120512,
+                    'serverId': 3120501, 'playerId': 3120501782051,
+                })
+
     def test_seven_digit_player_home_is_checked_against_the_configured_server_range(self):
         collect_module.validate_player_id_for_region(31209231234567, {
             'regionId': 999, 'serverStart': 3120921, 'serverEnd': 3120940,

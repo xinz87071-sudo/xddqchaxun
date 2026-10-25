@@ -23,16 +23,20 @@ import csv
 import importlib.util
 import json
 import pathlib
+import re
 import sqlite3
 import sys
 import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 
 from rating_merge_epochs import init_rating_merge_schema, record_cross_region_observation
 from login_diagnostics import LoginStageError, failure_details, record_runtime_stage
 from game_ws_session import open_authenticated_websocket, load_game_login_material
+from cross_server_scope import validate_cross_server_scope
+from server_identity import player_server_id
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "outputs"
@@ -134,25 +138,32 @@ def validate_cross_servers_response(response: Dict[str, Any]) -> Dict[str, Any]:
     return {**response, "ret": 0, "serverList": sorted(server_ids)}
 
 
-def validate_expected_server_range(server_ids: List[int], start: Any, end: Any) -> None:
-    """Keep an account pinned to its configured source before writing a ledger."""
-    if start in (None, "", 0, "0") and end in (None, "", 0, "0"):
-        return
-    try:
-        first, last = int(start), int(end)
-    except (TypeError, ValueError):
-        raise RuntimeError("账号预期服段无效")
-    if first <= 0 or last < first:
-        raise RuntimeError("账号预期服段无效")
-    captured = set(server_ids)
-    missing = [server_id for server_id in range(first, last + 1) if server_id not in captured]
-    if missing:
-        raise RuntimeError(f"跨区服务器列表与账号预期服段不匹配；缺少 {len(missing)} 个区服")
+def validate_expected_server_range(
+    server_ids: List[int], start: Any, end: Any, *, source_server_id: int | None = None,
+) -> None:
+    """Bind the observation to its account, without assuming a 32-server merge."""
+    validate_cross_server_scope(server_ids, start, end, source_server_id=source_server_id)
+
+
+def authenticated_player_source(
+    args: argparse.Namespace, login_player_id: int, route_server_id: int | None = None,
+) -> int | None:
+    start = getattr(args, "expected_server_start", None)
+    end = getattr(args, "expected_server_end", None)
+    identity_range = (start, end) if start and end else (
+        (route_server_id, route_server_id) if route_server_id else None
+    )
+    # A merged server's WSS route may point to a representative. Its width is
+    # useful here; its numeric ID is not the player's original home server.
+    return player_server_id(login_player_id, identity_range) if identity_range else None
 
 
 def record_rating_cross_servers_if_enabled(
     args: argparse.Namespace,
     cross_servers: Dict[str, Any],
+    *,
+    login_player_id: int | None = None,
+    route_server_id: int | None = None,
 ) -> Dict[str, Any] | None:
     """Persist confirmed topology only for an explicitly configured wrapper call."""
     region_id = getattr(args, "rating_region_id", None)
@@ -174,10 +185,15 @@ def record_rating_cross_servers_if_enabled(
 
     validated = validate_cross_servers_response(cross_servers)
     server_ids = validated["serverList"]
+    start = getattr(args, "expected_server_start", None)
+    end = getattr(args, "expected_server_end", None)
+    source_server_id = None
+    if login_player_id is not None:
+        source_server_id = authenticated_player_source(args, login_player_id, route_server_id)
+        if source_server_id is None:
+            raise RuntimeError("缺少可靠的当前登录源服，无法校验合区范围")
     validate_expected_server_range(
-        server_ids,
-        getattr(args, "expected_server_start", None),
-        getattr(args, "expected_server_end", None),
+        server_ids, start, end, source_server_id=source_server_id,
     )
     # Persist the direct topology observation in the same explicit Beijing
     # wall-clock convention as the history DB, regardless of host TZ.
@@ -640,6 +656,9 @@ async def run(args: argparse.Namespace) -> int:
     server_map = base.load_server_name_map()
     console_print(f"[1/6] 准备获取跨区常规妖盟榜 topN={args.top_n}；selected={selected_types}")
     ws, login_player_id, ws_url, login_rsp, raw_frames = await ws_connect_and_login(args)
+    ws_source = re.fullmatch(r'/s([0-9]{6,7})_ws/?', urlsplit(ws_url).path)
+    route_server_id = int(ws_source.group(1)) if ws_source else None
+    login_server_id = authenticated_player_source(args, login_player_id, route_server_id)
     console_print(f"[2/6] WSS 登录已验证：ret={login_rsp.get('ret')}（非持续在线状态）")
 
     unions_result: List[Dict[str, Any]] = []
@@ -654,7 +673,9 @@ async def run(args: argparse.Namespace) -> int:
         # Topology is authoritative as soon as the direct crossServers response
         # is validated. Commit it before union/member requests so later partial
         # collection failures cannot lose a confirmed merge epoch.
-        record_rating_cross_servers_if_enabled(args, cross_servers)
+        record_rating_cross_servers_if_enabled(
+            args, cross_servers, login_player_id=login_player_id, route_server_id=route_server_id,
+        )
 
         union_list_rsp = await request_union_list(ws, login_player_id, args.union_timeout, raw_frames)
         ranked = [normalize_union_rank(x, 0, server_map) for x in union_list_rsp.get("unionList") or []]
@@ -741,6 +762,8 @@ async def run(args: argparse.Namespace) -> int:
     artifact = {
         "createdAt": beijing_timestamp(),
         "wsAddress": ws_url,
+        "loginPlayerId": login_player_id,
+        "loginServerId": login_server_id,
         "crossServers": cross_servers.get("serverList") or [],
         "crossServerCount": len(cross_servers.get("serverList") or []),
         "crossServersRet": cross_servers.get("ret"),

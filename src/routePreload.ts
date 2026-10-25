@@ -8,6 +8,7 @@ export const loadJiuyouPage = () => import('./pages/JiuyouPage')
 export const loadRankingsPage = () => import('./pages/RankingsPage')
 export const loadRegisterPage = () => import('./pages/RegisterPage')
 export const loadSearchPage = () => import('./pages/SearchPage')
+export const loadPlayerComparePage = () => import('./pages/PlayerComparePage')
 
 function preload(loader: () => Promise<unknown>) {
   void loader().catch(() => undefined)
@@ -18,6 +19,7 @@ export function preloadRoute(pathname: string) {
   if (pathname === '/rankings') return preload(loadRankingsPage)
   if (pathname === '/register') return preload(loadRegisterPage)
   if (pathname === '/search') return preload(loadSearchPage)
+  if (pathname === '/player-compare') return preload(loadPlayerComparePage)
   if (pathname === '/cross-servers' || pathname.startsWith('/cross-servers/')) {
     return preload(loadCrossServersPage)
   }

@@ -245,6 +245,7 @@ export async function fetchLocalSearch(
   limit = 50,
   filters?: MemberSearchFilters,
   offset = 0,
+  init?: Pick<RequestInit, 'signal'>,
 ) {
   const params = new URLSearchParams({
     q: query,
@@ -253,7 +254,7 @@ export async function fetchLocalSearch(
   })
   if (filters) params.set('filters', JSON.stringify(filters))
   if (offset) params.set('offset', String(offset))
-  return fetchJson<LocalSearchResponse>(`/local-data/search?${params}`)
+  return fetchJson<LocalSearchResponse>(`/local-data/search?${params}`, init)
 }
 
 export async function fetchLocalSearchProgressive(
@@ -345,9 +346,10 @@ export async function fetchOwnedCrossRegions(
   return waitForRequest(pending, init?.signal ?? undefined)
 }
 
-export async function fetchOwnedCrossGuild(regionId: number, unionId: number | string) {
+export async function fetchOwnedCrossGuild(regionId: number, unionId: number | string, init?: Pick<RequestInit, 'signal'>) {
   return fetchJson<LocalGuildData>(
     `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}`,
+    init,
   )
 }
 

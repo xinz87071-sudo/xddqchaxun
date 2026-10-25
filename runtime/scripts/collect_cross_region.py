@@ -19,6 +19,7 @@ from typing import Any
 
 import history_db
 from server_identity import player_server_id as resolve_player_server_id
+from cross_server_scope import validate_cross_server_scope
 from login_diagnostics import (
     failure_details, is_explicit_session_expiry, mark_failure, mark_stage, material_ready,
     merge_account_evidence, read_diagnostics, sanitize_diagnostics, stage,
@@ -271,17 +272,33 @@ def read_snapshot_cross_servers(snapshot_path: pathlib.Path) -> list[int]:
 def validate_cross_servers_for_region(snapshot_path: pathlib.Path, account: dict[str, Any]) -> list[int]:
     servers = read_snapshot_cross_servers(snapshot_path)
     expected = account_server_range(account)
-    if not expected:
-        return servers
-    start, end = expected
-    captured = set(servers)
-    missing = [server_id for server_id in range(start, end + 1) if server_id not in captured]
-    if not missing:
-        return servers
-    raise RuntimeError(
-        f'采集结果服段 {servers[0]}-{servers[-1]} 与{target_range_text(account)} 不匹配；'
-        '未覆盖正式目录，旧数据已保留'
-    )
+    source_server_id = to_int(account.get('serverId'))
+    try:
+        identity_range = expected or ((source_server_id, source_server_id) if source_server_id else None)
+        player_source = player_server_id(account.get('playerId'), identity_range) if identity_range else None
+        if source_server_id is not None and player_source is not None and source_server_id != player_source:
+            raise RuntimeError('账号保存的源服与玩家 ID 不匹配')
+        source_server_id = player_source or source_server_id
+        artifact = read_json(snapshot_path, {})
+        captured_source = to_int(artifact.get('loginServerId'))
+        captured_player = artifact.get('loginPlayerId')
+        if captured_player is not None:
+            captured_range = ((captured_source, captured_source) if captured_source else identity_range)
+            parsed_source = player_server_id(captured_player, captured_range) if captured_range else None
+            if parsed_source is None or (captured_source is not None and captured_source != parsed_source):
+                raise RuntimeError('本次采集的登录源服无法确认')
+            if source_server_id is not None and parsed_source != source_server_id:
+                raise RuntimeError('本次采集登录源服与账号不匹配')
+            source_server_id = parsed_source
+        validate_cross_server_scope(
+            servers, *(expected or (None, None)), source_server_id=source_server_id,
+        )
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f'采集结果服段 {servers[0]}-{servers[-1]} 与{target_range_text(account)} 不匹配；'
+            f'{exc}，旧数据已保留'
+        ) from exc
+    return servers
 
 
 def cross_region_output_dir(region_id: int, output_root: pathlib.Path | None = None) -> pathlib.Path:

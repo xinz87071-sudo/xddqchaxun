@@ -18,34 +18,29 @@ const FEATURES: Array<{
   to: string
   title: string
   desc: string
-  icon: string
   premiumOnly?: boolean
 }> = [
   {
     to: '/cross-servers',
     title: '跨服列表',
     desc: '每个合区从哪山到哪山，下属妖盟一览',
-    icon: '跨',
     premiumOnly: true,
   },
   {
     to: '/rankings',
     title: '仙盟问鼎',
     desc: '战力 · 等级 · 增减五维榜',
-    icon: '鼎',
   },
   {
     to: '/search',
     title: '以名探道',
     desc: '妖盟 / 道友 / 区服瞬寻',
-    icon: '觅',
     premiumOnly: true,
   },
   {
     to: '/guild/self',
     title: '本盟数据',
     desc: '成员战力与六维属性',
-    icon: '本',
   },
 ]
 
@@ -248,7 +243,6 @@ export function HomePage() {
               to={f.to}
               className={`feature-card anim-fade-up delay-${Math.min(idx + 2, 5)}`}
             >
-              <span className="feature-icon">{f.icon}</span>
               <div>
                 <div className="feature-title">{f.title}</div>
                 <div className="feature-desc">{f.desc}</div>

@@ -66,7 +66,11 @@ describe('manual rating account scope', () => {
 
     expect(post).toContain("method === 'POST'")
     expect(post).toContain('normalizeManualRatingScope')
-    expect(post).toContain('catalog.maxSid')
+    expect(post).toContain('crossRegionScope.maxSid')
+    expect(post).toContain('loadAccountCrossRegionMountainRange')
+    expect(source).toContain('buildAdminCrossRegionOptions(await loadMaintainedRegions())')
+    expect(source).toContain('findAdminCrossRegionMountainRange(options, account.regionId)')
+    expect(post).toContain('manual_rating_scope_not_canonical')
     expect(post).toContain("error: 'invalid_manual_rating_scope'")
     expect(post).toContain("error: 'cross_account_not_found'")
     expect(post).toContain('writeJsonAtomic(LOCAL_ACCOUNTS_FILE')
@@ -78,6 +82,25 @@ describe('manual rating account scope', () => {
     expect(remove).toContain('writeJsonAtomic(LOCAL_ACCOUNTS_FILE')
     expect(remove).not.toContain('writePrivateAccountRows')
     expect(remove).not.toContain('runPrivateWorkbookSync')
+  })
+
+  it('rejects an account scope that is missing or stale relative to its cross-region grouping', () => {
+    const collect = routeBlock(
+      'const manualRatingCollectionMatch = pathname.match(',
+      'const collectMatch = pathname.match(',
+    )
+    const starter = source.indexOf('async function startCrossAccountManualRatingCollectionJob')
+    const starterEnd = source.indexOf('\nasync function startManualRatingBackfillJob', starter)
+    expect(starter).toBeGreaterThanOrEqual(0)
+    expect(starterEnd).toBeGreaterThan(starter)
+    const startBlock = source.slice(starter, starterEnd)
+
+    expect(collect).toContain('manual_rating_scope_stale')
+    expect(collect).toContain('loadAccountCrossRegionMountainRange')
+    expect(startBlock).toContain('loadAccountCrossRegionMountainRange')
+    expect(startBlock).toContain('manualRatingScopesMatch(requested, crossRegionScope)')
+    expect(startBlock).toContain('requested.minSid')
+    expect(startBlock).toContain('requested.maxSid')
   })
 
   it('returns the safe account projection and current mountain projection for scope writes', () => {
