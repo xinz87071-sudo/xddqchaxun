@@ -366,7 +366,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
       if (signal.aborted || !mounted.current) return
       const records = rows.map((row, index) => fromMemberHistory(player, row, index)).filter((record): record is CompareSnapshot => record != null)
       setDatabaseHistory(records)
-      setMessage(records.length ? `已读取 ${records.length} 条数据库历史记录` : '暂无数据库历史记录')
+      setMessage(records.length ? '' : '暂无数据库历史记录')
     })
   }
 
@@ -515,11 +515,10 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
 
     <section className="pc-panel pc-controls" aria-label="对比方式和属性筛选"><div className="pc-selector-row"><div className="pc-segments" role="group" aria-label="对比方式">
       <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => { setComparisonMode('players'); setHistoryDatePicker(null); requestRef.current?.abort(); setDatabaseHistory([]) }}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => { setComparisonMode('history'); setHistoryDatePicker(null); loadDatabaseHistory(actualHistoryKey) }}>历史对比</button>
-    </div><div className="pc-actions"><span className="pc-muted">数据库历史</span></div></div>
+    </div></div>
       {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => loadDatabaseHistory(event.target.value)}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
         <div className="pc-history-date-range"><AvailableTrendDatePicker label="A · 基准日期" value={historyDate(base)} otherDate={historyDate(target)} endpoint="start" availableDates={historyDates} disabled={records.length < 2} open={historyDatePicker === 'base'} onOpenChange={(open) => setHistoryDatePicker(open ? 'base' : null)} onChange={(date) => selectHistoryDate('base', date)} /><span className="pc-history-range-separator" aria-hidden="true">至</span><AvailableTrendDatePicker label="B · 对比日期" value={historyDate(target)} otherDate={historyDate(base)} endpoint="end" availableDates={historyDates} disabled={!records.length} open={historyDatePicker === 'target'} alignEnd onOpenChange={(open) => setHistoryDatePicker(open ? 'target' : null)} onChange={(date) => selectHistoryDate('target', date)} /></div>
-        <button type="button" className="btn btn-ghost btn-sm" disabled={!pair} onClick={() => { if (pair) { setBaseId(pair.target.id); setTargetId(pair.base.id) } }}>交换 A / B</button></div>
-        <p className="pc-history-help" role="status">{records.length === 0 ? '暂无数据库历史记录，请先选择有采集记录的玩家。' : records.length === 1 ? '该玩家目前只有 1 条数据库历史记录，暂时无法形成 A / B 对比。' : `已读取 ${records.length} 条数据库历史记录，A 为基准，B 为对比。`}</p></>}
+        </div></>}
       <div className="pc-groups" role="group" aria-label="属性分组">{GROUPS.map((item) => <button type="button" key={item.key} aria-pressed={group === item.key} onClick={() => setGroup(item.key)}>{item.name}{item.key === 'focus' ? ` · ${store.favorites.length}` : ''}</button>)}</div>
       <details className="pc-favorites"><summary>编辑关注项（{store.favorites.length}）</summary><div className="pc-favorite-toggles" role="group" aria-label="编辑关注项">{ATTRIBUTES.map((attr) => <button className="pc-favorite-toggle" data-attribute-key={attr.key} type="button" key={attr.key} aria-pressed={store.favorites.includes(attr.key)} onClick={() => {
         const wanted = new Set(storeRef.current.favorites)

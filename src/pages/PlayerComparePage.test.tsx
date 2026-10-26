@@ -101,9 +101,10 @@ describe('website player comparison interaction', () => {
     expect(historyDateTriggers).toHaveLength(2)
     expect(historyDateTriggers.map((trigger) => trigger.textContent)).toEqual(expect.arrayContaining(['2026-10-20', '2026-10-22']))
     expect(container.querySelector('table')!.textContent).toContain('+10 个百分点')
-    await click('交换 A / B'); expect(container.querySelector('table')!.textContent).toContain('-10 个百分点')
+    expect(hasButton('交换 A / B')).toBe(false)
+    expect(container.textContent).not.toContain('已读取 2 条数据库历史记录')
     expect(container.querySelector('.pc-snapshot-manager')).toBeNull()
-    expect(container.textContent).toContain('数据库历史记录')
+    expect(container.textContent).not.toContain('数据库历史')
   })
   it('keeps a directly selected history baseline instead of resetting to the fallback record', async () => {
     await mount(); await search(); await add('道友甲')
@@ -133,7 +134,7 @@ describe('website player comparison interaction', () => {
     await mount(); await search(); await add('道友甲'); h.history.mockResolvedValueOnce([{ recorded_at: '2026-10-20 03:41:00', power: '100', role_level: 100 }]); await click('历史对比')
     const baseline = container.querySelector<HTMLButtonElement>('button[aria-label="A · 基准日期"]')!
     expect(baseline.disabled).toBe(true)
-    expect(container.querySelector('.pc-history-help')?.textContent).toContain('只有 1 条数据库历史记录')
+    expect(container.querySelector('.pc-history-help')).toBeNull()
   })
   it('focus filters persist and empty focus disables export rather than falling back to all attributes', async () => {
     await mount(); await search(); await add('道友甲'); await add('道友乙')
@@ -320,6 +321,6 @@ describe('website player comparison interaction', () => {
   it('clear lineup does not delete database history controls', async () => {
     await mount(); await search(); await add('道友甲'); await add('道友乙'); await click('清空阵容'); await click('历史对比')
     expect(container.querySelector('.pc-snapshot-manager')).toBeNull()
-    expect(container.textContent).toContain('暂无数据库历史记录')
+    expect(container.textContent).not.toContain('已读取')
   })
 })
