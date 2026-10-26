@@ -30,6 +30,14 @@ async function input(selector: string, value: string) {
     element.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
+async function select(selector: string, value: string) {
+  const element = container.querySelector<HTMLSelectElement>(selector)!
+  expect(element).toBeTruthy()
+  await act(async () => {
+    element.value = value
+    element.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
 async function search(text = '道友') {
   await input('#pc-search', text)
   await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
@@ -128,14 +136,16 @@ describe('website player comparison interaction', () => {
   })
   it('focus filters persist and empty focus disables export rather than falling back to all attributes', async () => {
     await mount(); await search(); await add('道友甲'); await add('道友乙')
-    const initiallyChecked = [...container.querySelectorAll<HTMLInputElement>('.pc-favorites input')].filter((el) => el.checked)
-    for (const el of initiallyChecked) await act(async () => el.click())
+    const initiallyPressed = [...container.querySelectorAll<HTMLButtonElement>('.pc-favorite-toggle')].filter((el) => el.getAttribute('aria-pressed') === 'true')
+    for (const el of initiallyPressed) await act(async () => el.click())
     await click('我的关注 · 0')
     expect(container.textContent).toContain('请选择关注属性'); expect(button('导出图片').disabled).toBe(true)
-    const parry = [...container.querySelectorAll('label')].find((el) => el.textContent === '格挡')!.querySelector<HTMLInputElement>('input')!
+    const parry = container.querySelector<HTMLButtonElement>('.pc-favorite-toggle[data-attribute-key="parry"]')!
+    expect(parry.getAttribute('aria-pressed')).toBe('false')
     await act(async () => parry.click())
     expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
     expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).favorites).toEqual(['parry'])
+    expect(parry.getAttribute('aria-pressed')).toBe('true')
   })
   it('loads own guild only on explicit selection and keeps unbound accounts off the API', async () => {
     await mount(); await click('我的妖盟')
@@ -143,24 +153,35 @@ describe('website player comparison interaction', () => {
     h.user = memberUser({ id: 12, role: 'admin', region_id: 0, union_id: '' }); await mount(); await click('我的妖盟')
     expect(h.guild).toHaveBeenCalledTimes(1); expect(container.textContent).toContain('绑定妖盟')
   })
-  it('filters by the shared alliance tags, then opens the selected guild members in a dialog', async () => {
+  it('requires an alliance selection before showing matching guilds in the dropdown', async () => {
     h.regions.mockResolvedValue({
-      total: 1,
+      total: 2,
       mountains: { minSid: 1, maxSid: 1055, names: [] },
-      rows: [{ id: 19, label: '跨服19', minSid: 100, maxSid: 1055, alliances: [{
-        id: 'g', name: '测试妖盟', sourceRegionId: 19, unionId: 'union-a', allianceTag: { name: '九霄联盟', color: '#49a985' },
-      }] }],
+      rows: [
+        { id: 19, label: '跨服19', minSid: 100, maxSid: 1055, alliances: [{
+          id: 'g', name: '测试妖盟', sourceRegionId: 19, unionId: 'union-a', memberCount: 65,
+          allianceTag: { name: '九霄联盟', color: '#49a985' },
+        }] },
+        { id: 20, label: '跨服20', minSid: 200, maxSid: 205, alliances: [{
+          id: 'h', name: '另一妖盟', sourceRegionId: 20, unionId: 'union-b', memberCount: 42,
+          allianceTag: { name: '天门联盟', color: '#667eea' },
+        }] },
+      ],
     })
     await mount(); await click('按联盟选人')
     expect(h.regions).toHaveBeenCalledWith({ all: true }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(h.guild).not.toHaveBeenCalled()
-    expect(container.querySelector('.pc-alliance-grid')).toBeTruthy()
-    expect(container.querySelector('.pc-alliance-grid')?.textContent).toContain('100–1055 山头')
-    const alliance = [...container.querySelectorAll<HTMLButtonElement>('.pc-alliance-option')].find((item) => item.textContent?.includes('九霄联盟'))
-    expect(alliance).toBeTruthy(); await act(async () => alliance!.click())
-    expect(container.querySelector('.pc-guild-grid')).toBeTruthy()
-    const guild = [...container.querySelectorAll<HTMLButtonElement>('.pc-guild-option')].find((item) => item.textContent?.includes('测试妖盟'))
-    expect(guild).toBeTruthy(); await act(async () => guild!.click())
+    const alliance = container.querySelector<HTMLSelectElement>('select[aria-label="选择联盟"]')!
+    const guild = container.querySelector<HTMLSelectElement>('select[aria-label="选择妖盟"]')!
+    expect(alliance.value).toBe('')
+    expect(guild.disabled).toBe(true)
+    expect(alliance.textContent).toContain('九霄联盟')
+    expect(alliance.textContent).toContain('100–1055 山头')
+    await select('select[aria-label="选择联盟"]', '九霄联盟\u001f#49a985')
+    expect(guild.disabled).toBe(false)
+    expect(guild.textContent).toContain('测试妖盟')
+    expect(guild.textContent).not.toContain('另一妖盟')
+    await select('select[aria-label="选择妖盟"]', '19/union-a')
     expect(h.guild).toHaveBeenCalledTimes(1); expect(container.querySelector('[role="dialog"] .pc-member-grid')!.textContent).toContain('道友甲')
     expect(container.querySelector('[role="dialog"]')).toBeTruthy()
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain('测试妖盟')
@@ -181,14 +202,13 @@ describe('website player comparison interaction', () => {
     let finish!: (value: ReturnType<typeof guildData>) => void
     h.guild.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     await mount(); await click('按联盟选人')
-    const firstAlliance = [...container.querySelectorAll<HTMLButtonElement>('.pc-alliance-option')].find((item) => item.textContent?.includes('九霄联盟'))
-    expect(firstAlliance).toBeTruthy(); await act(async () => firstAlliance!.click())
-    const firstGuild = [...container.querySelectorAll<HTMLButtonElement>('.pc-guild-option')].find((item) => item.textContent?.includes('测试妖盟'))
-    expect(firstGuild).toBeTruthy(); await act(async () => firstGuild!.click())
+    await select('select[aria-label="选择联盟"]', '九霄联盟\u001f#49a985')
+    await select('select[aria-label="选择妖盟"]', '19/union-a')
     const signal = h.guild.mock.calls[0][2].signal as AbortSignal
-    const secondAlliance = [...container.querySelectorAll<HTMLButtonElement>('.pc-alliance-option')].find((item) => item.textContent?.includes('天门联盟'))
-    expect(secondAlliance).toBeTruthy(); await act(async () => secondAlliance!.click())
+    await select('select[aria-label="选择联盟"]', '天门联盟\u001f#667eea')
     expect(signal.aborted).toBe(true)
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="选择妖盟"]')!.value).toBe('')
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="选择妖盟"]')!.disabled).toBe(false)
     await act(async () => finish(guildData()))
     expect(container.querySelector('.pc-result-list')).toBeNull()
     expect(container.textContent).not.toContain('读取中…')
