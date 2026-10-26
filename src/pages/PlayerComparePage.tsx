@@ -30,7 +30,71 @@ const MODES: { key: SearchMode; label: string; placeholder: string }[] = [
   { key: 'mine', label: '我的妖盟', placeholder: '' },
 ]
 
-type SelectedGuild = OwnedCrossAlliance & { regionLabel: string }
+type SelectedGuild = OwnedCrossAlliance & { regionLabel: string; displayName?: string; displayMeta?: string }
+
+type FilterOption = {
+  key: string
+  name: string
+  detail?: string
+  count?: number
+  color?: string
+}
+
+function toggleFilterKey(selected: string[], key: string) {
+  if (key === ALL_ALLIANCE_TAGS) return selected.includes(key) ? [] : [key]
+  const next = selected.filter((item) => item !== ALL_ALLIANCE_TAGS)
+  return next.includes(key) ? next.filter((item) => item !== key) : [...next, key]
+}
+
+function FilterPopover({
+  label,
+  disabled,
+  options,
+  selectedKeys,
+  onApply,
+}: {
+  label: string
+  disabled?: boolean
+  options: FilterOption[]
+  selectedKeys: string[]
+  onApply: (keys: string[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState(selectedKeys)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const selectedNames = options.filter((option) => selectedKeys.includes(option.key)).map((option) => option.name)
+  const summary = selectedNames.length === 0 ? '请选择' : selectedNames.length === 1 ? selectedNames[0] : `已选 ${selectedNames.length} 项`
+
+  useEffect(() => {
+    if (!open) setDraft(selectedKeys)
+  }, [open, selectedKeys])
+
+  useEffect(() => {
+    if (!open) return
+    function closeOnOutside(event: MouseEvent) {
+      if (panelRef.current && !panelRef.current.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', closeOnOutside)
+    return () => document.removeEventListener('mousedown', closeOnOutside)
+  }, [open])
+
+  return <div className="pc-filter-control" ref={panelRef}>
+    <button type="button" className="pc-filter-trigger" aria-label={label} aria-expanded={open} disabled={disabled} onClick={() => setOpen(true)}>
+      <span>{label}</span><strong>{summary}</strong>
+    </button>
+    {open && <div className="pc-filter-popover" role="dialog" aria-label={`${label}面板`}>
+      <div className="pc-filter-popover-heading"><strong>{label}</strong><span>{selectedKeys.length ? `已选 ${selectedKeys.length} 项` : '全部'}</span></div>
+      <div className="pc-filter-options" role="group" aria-label={`${label}选项`}>
+        {options.map((option) => <label className="pc-filter-option" data-filter-option-key={option.key} key={option.key}>
+          <input type="checkbox" checked={draft.includes(option.key)} onChange={() => setDraft((current) => toggleFilterKey(current, option.key))} />
+          <span className="pc-filter-option-copy"><strong>{option.name}</strong>{option.detail && <small>{option.detail}</small>}</span>
+        </label>)}
+        {!options.length && <div className="pc-empty-mini">暂无可选项</div>}
+      </div>
+      <div className="pc-filter-actions"><button type="button" className="pc-filter-clear" onClick={() => setDraft([])}>清空</button><span /><button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>取消</button><button type="button" className="btn btn-sm" onClick={() => { onApply(draft); setOpen(false) }}>确定</button></div>
+    </div>}
+  </div>
+}
 
 function selectedGuildFromSearch(guild: LocalSearchAlliance): SelectedGuild {
   return {
@@ -73,7 +137,7 @@ function MemberDialog({
   const filtered = candidates.filter((player) => !needle || `${player.name} ${player.server} ${player.guild}`.toLowerCase().includes(needle))
   return <div className="pc-member-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <section className="pc-member-dialog" role="dialog" aria-modal="true" aria-labelledby="pc-member-dialog-title">
-      <header className="pc-member-dialog-heading"><div><span className="pc-muted">妖盟成员</span><h2 id="pc-member-dialog-title">{guild.name}</h2><p>{guild.regionLabel} · #{guild.unionId}</p></div><button type="button" className="pc-member-dialog-close" aria-label="关闭妖盟成员名单" onClick={onClose}><X size={18} /></button></header>
+      <header className="pc-member-dialog-heading"><div><span className="pc-muted">妖盟成员</span><h2 id="pc-member-dialog-title">{guild.displayName || guild.name}</h2><p>{guild.displayMeta || `${guild.regionLabel} · #${guild.unionId}`}</p></div><button type="button" className="pc-member-dialog-close" aria-label="关闭妖盟成员名单" onClick={onClose}><X size={18} /></button></header>
       {busy && <p className="pc-muted" role="status">读取中…</p>}
       {!busy && <input aria-label="筛选妖盟成员" placeholder="筛选成员昵称" value={memberFilter} onChange={(event) => onFilterChange(event.target.value)} maxLength={100} />}
       {!busy && <div className="pc-member-grid" aria-label="妖盟内成员名单">{filtered.map((player) => {
@@ -111,8 +175,8 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const [alliances, setAlliances] = useState<LocalSearchAlliance[]>([])
   const [regions, setRegions] = useState<OwnedCrossRegion[]>([])
   const [mountainRange, setMountainRange] = useState({ minSid: 1, maxSid: 1 })
-  const [allianceTag, setAllianceTag] = useState('')
-  const [selectedGuildKey, setSelectedGuildKey] = useState('')
+  const [allianceTags, setAllianceTags] = useState<string[]>([])
+  const [selectedGuildKeys, setSelectedGuildKeys] = useState<string[]>([])
   const [selectedGuild, setSelectedGuild] = useState<SelectedGuild | null>(null)
   const [memberDialogOpen, setMemberDialogOpen] = useState(false)
   const [memberFilter, setMemberFilter] = useState('')
@@ -209,21 +273,48 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   function clearResults() {
     requestRef.current?.abort()
     setCandidates([]); setAlliances([]); setRegions([]); setSearched(false); setLimited(false)
-    setMemberFilter(''); setAllianceTag(''); setSelectedGuildKey('')
+    setMemberFilter(''); setAllianceTags([]); setSelectedGuildKeys([])
     setSelectedGuild(null); setMemberDialogOpen(false)
   }
   function closeMemberDialog() {
-    requestRef.current?.abort(); setBusy(false); setCandidates([]); setMemberFilter(''); setSelectedGuildKey('')
+    requestRef.current?.abort(); setBusy(false); setCandidates([]); setMemberFilter(''); setSelectedGuildKeys([])
     setSelectedGuild(null); setMemberDialogOpen(false)
   }
   function loadGuild(region: number, union: string, dialogGuild?: SelectedGuild) {
     if (dialogGuild) {
-      setCandidates([]); setMemberFilter(''); setSelectedGuildKey(guildOptionKey(dialogGuild)); setSelectedGuild(dialogGuild); setMemberDialogOpen(true)
+      setCandidates([]); setMemberFilter(''); setSelectedGuildKeys([guildOptionKey(dialogGuild)]); setSelectedGuild(dialogGuild); setMemberDialogOpen(true)
     }
     return runRequest(async (signal) => {
       const data = await fetchOwnedCrossGuild(region, union, { signal })
       if (signal.aborted || !mounted.current) return
       setCandidates(data.members.map((member) => fromGuildMember(member, data))); setSearched(true); setLimited(false)
+    })
+  }
+  function loadGuilds(guilds: SelectedGuild[]) {
+    if (!guilds.length) {
+      setCandidates([]); setSelectedGuild(null); setMemberDialogOpen(false); return
+    }
+    const first = guilds[0]
+    const dialogGuild: SelectedGuild = guilds.length === 1 ? first : {
+      ...first,
+      displayName: `已选 ${guilds.length} 个妖盟`,
+      displayMeta: guilds.map((guild) => `${guild.name} · ${guild.regionLabel}`).join('、'),
+    }
+    setCandidates([]); setMemberFilter(''); setSelectedGuild(dialogGuild); setMemberDialogOpen(true)
+    void runRequest(async (signal) => {
+      const results = await Promise.all(guilds.map(async (guild) => ({
+        guild,
+        data: await fetchOwnedCrossGuild(guild.sourceRegionId, guild.unionId, { signal }),
+      })))
+      if (signal.aborted || !mounted.current) return
+      const merged = new Map<string, ComparePlayer>()
+      for (const result of results) {
+        for (const member of result.data.members) {
+          const player = fromGuildMember(member, result.data)
+          if (!merged.has(player.id)) merged.set(player.id, player)
+        }
+      }
+      setCandidates([...merged.values()]); setSearched(true); setLimited(false)
     })
   }
   function chooseMode(next: SearchMode) {
@@ -308,30 +399,49 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
       ...allianceTagOptions,
     ]
   }, [allianceTagOptions, mountainRange.maxSid, mountainRange.minSid, regions])
-  const filteredRegions = useMemo(() => allianceTag ? filterOwnedCrossRegions(regions, {
-    query,
-    minSid: mountainRange.minSid,
-    maxSid: mountainRange.maxSid,
-    allianceTag,
-  }) : [], [allianceTag, mountainRange.maxSid, mountainRange.minSid, query, regions])
+  const filteredRegions = useMemo(() => {
+    if (!allianceTags.length) return []
+    const merged = new Map<number, OwnedCrossRegion>()
+    for (const tag of allianceTags) {
+      for (const region of filterOwnedCrossRegions(regions, {
+        query,
+        minSid: mountainRange.minSid,
+        maxSid: mountainRange.maxSid,
+        allianceTag: tag,
+      })) {
+        const current = merged.get(region.id)
+        if (!current) { merged.set(region.id, region); continue }
+        const guilds = new Map(current.alliances.map((guild) => [guildOptionKey(guild), guild]))
+        region.alliances.forEach((guild) => guilds.set(guildOptionKey(guild), guild))
+        merged.set(region.id, { ...current, alliances: [...guilds.values()] })
+      }
+    }
+    return [...merged.values()]
+  }, [allianceTags, mountainRange.maxSid, mountainRange.minSid, query, regions])
   const selectableGuilds = useMemo(() => filteredRegions.flatMap((region) => (
     region.alliances.map((guild) => ({ ...guild, regionLabel: region.label }))
-  )), [filteredRegions])
+  )).filter((guild, index, all) => all.findIndex((item) => guildOptionKey(item) === guildOptionKey(guild)) === index), [filteredRegions])
+  const guildFilterOptions = useMemo<FilterOption[]>(() => selectableGuilds.map((guild) => ({
+    key: guildOptionKey(guild),
+    name: guild.name,
+    detail: `${guild.regionLabel} · ${guild.memberCount} 个成员`,
+    count: guild.memberCount,
+    color: guild.allianceTag?.color,
+  })), [selectableGuilds])
   const filteredCandidates = useMemo(() => {
     const needle = memberFilter.trim().toLowerCase()
     return candidates.filter((player) => !needle || `${player.name} ${player.server} ${player.guild}`.toLowerCase().includes(needle))
   }, [candidates, memberFilter])
 
-  function selectAlliance(nextTag: string) {
-    requestRef.current?.abort(); setBusy(false); setAllianceTag(nextTag); setSelectedGuildKey('')
+  function selectAlliance(nextTags: string[]) {
+    requestRef.current?.abort(); setBusy(false); setAllianceTags(nextTags); setSelectedGuildKeys([])
     setCandidates([]); setMemberFilter(''); setSelectedGuild(null); setMemberDialogOpen(false)
   }
 
-  function selectGuild(nextKey: string) {
-    const guild = selectableGuilds.find((item) => guildOptionKey(item) === nextKey)
-    if (!guild) return
-    setSelectedGuildKey(nextKey)
-    void loadGuild(guild.sourceRegionId, guild.unionId, guild)
+  function selectGuild(nextKeys: string[]) {
+    const guilds = selectableGuilds.filter((item) => nextKeys.includes(guildOptionKey(item)))
+    setSelectedGuildKeys(nextKeys)
+    loadGuilds(guilds)
   }
 
   async function exportImage() {
@@ -357,8 +467,14 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
         <button className="btn btn-sm" disabled={busy} type="submit"><Search size={16} />搜索</button></form>
         : !user.region_id || !user.union_id ? <p className="pc-muted">请先到<Link to="/me">个人中心</Link>绑定妖盟。</p> : <button type="button" className="btn btn-ghost btn-sm pc-reload-guild" disabled={busy} onClick={() => void loadGuild(user.region_id, user.union_id)}>重新读取我的妖盟</button>}
       {mode === 'region' && regions.length > 0 && <div className="pc-region-fields">
-        <label className="pc-choice-select"><span>联盟 <small>按跨服页联盟筛选</small></span><select aria-label="选择联盟" value={allianceTag} onChange={(event) => selectAlliance(event.target.value)}><option value="">请选择联盟</option>{allianceOptions.map((option) => <option value={option.key} key={option.key}>{option.name} · {option.minSid}–{option.maxSid} 山头 · {option.count} 个妖盟</option>)}</select></label>
-        <label className="pc-choice-select"><span>妖盟 <small>{allianceTag ? '选择后查看成员' : '请先选择联盟'}</small></span><select aria-label="选择妖盟" value={selectedGuildKey} disabled={!allianceTag || busy} onChange={(event) => selectGuild(event.target.value)}><option value="">{allianceTag ? (selectableGuilds.length ? '请选择妖盟' : '当前联盟没有妖盟') : '请先选择联盟'}</option>{selectableGuilds.map((guild) => <option value={guildOptionKey(guild)} key={guildOptionKey(guild)}>{guild.name} · {guild.regionLabel} · {guild.memberCount} 人 · {guild.totalPower || '—'}</option>)}</select></label>
+        <FilterPopover label="按联盟筛选" options={allianceOptions.map((option) => ({
+          key: option.key,
+          name: option.name,
+          detail: `${option.minSid}–${option.maxSid} 山头 · ${option.count} 个妖盟`,
+          count: option.count,
+          color: option.color,
+        }))} selectedKeys={allianceTags} onApply={selectAlliance} />
+        <FilterPopover label="按妖盟筛选" disabled={!allianceTags.length || busy} options={guildFilterOptions} selectedKeys={selectedGuildKeys} onApply={selectGuild} />
       </div>}
       {alliances.length > 0 && <div className="pc-guild-results" aria-label="妖盟搜索结果">{alliances.map((guild) => <button type="button" key={`${guild.regionId}/${guild.unionId}`} disabled={busy} onClick={() => void loadGuild(guild.regionId, guild.unionId, selectedGuildFromSearch(guild))}><strong>{guild.name}</strong><small>{guild.regionName}</small></button>)}</div>}
       {busy && <p className="pc-muted" role="status">读取中…</p>}
@@ -367,7 +483,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
           const selected = players.some((item) => item.id === player.id)
           return <button type="button" key={player.id} disabled={selected || players.length >= 4} onClick={() => add(player)}><span><strong>{player.name}</strong><small>{player.server} · {player.guild}</small></span><span>{player.power}<small>{selected ? '已加入' : '加入对比 ＋'}</small></span></button>
         })}{!filteredCandidates.length && <div className="pc-empty-mini">没有匹配成员</div>}</div></div>}
-      {searched && !busy && ((mode === 'region' && allianceTag && !selectableGuilds.length) || (mode !== 'region' && !candidates.length && !alliances.length)) && <div className="pc-empty-mini">未找到匹配记录</div>}
+      {searched && !busy && ((mode === 'region' && allianceTags.length > 0 && !selectableGuilds.length) || (mode !== 'region' && !candidates.length && !alliances.length)) && <div className="pc-empty-mini">未找到匹配记录</div>}
       {limited && <p className="pc-muted">仅显示部分结果，请细化关键词。</p>}
     </section>
 
