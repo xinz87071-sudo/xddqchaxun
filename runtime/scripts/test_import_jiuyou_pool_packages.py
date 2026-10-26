@@ -80,6 +80,34 @@ class ImportJiuyouPoolPackagesTests(unittest.TestCase):
         self.assertEqual(summary["allianceCount"], 12)
         self.assertNotIn("alliances", summary)
 
+    def test_validate_uses_weekly_and_final_twenty_zone_ranges(self):
+        weekly = make_package(group_id=4000001)
+        weekly["capture"].update(zone=20, detectedZone=20, half="lower", detectedHalf="lower")
+        self.assertEqual(bridge.validate_package(weekly)["zone"], 20)
+
+        final = make_package(group_id=1600001)
+        final["capture"].update(
+            zone=1,
+            half="final",
+            detectedZone=1,
+            detectedHalf="lower",
+            primaryGameType=3,
+        )
+        final["capture"]["groups"][0].update(
+            gameType=3,
+            groupLabel="群英对决A",
+            tier="elite",
+        )
+        self.assertEqual(bridge.validate_package(final)["zone"], 1)
+
+        with self.assertRaises(bridge.ImportBridgeError) as error:
+            invalid = make_package(group_id=3600001)
+            invalid["capture"].update(zone=1, detectedZone=1)
+            invalid["capture"]["groups"][0]["gameType"] = 3
+            invalid["capture"]["primaryGameType"] = 3
+            bridge.validate_package(invalid)
+        self.assertEqual(error.exception.code, "group_id_out_of_range")
+
     def test_validate_rejects_extra_fields_and_scope_mismatch(self):
         package = make_package()
         package["capture"]["accountId"] = "private-account"

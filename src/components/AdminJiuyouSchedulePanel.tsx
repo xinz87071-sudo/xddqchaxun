@@ -12,6 +12,7 @@ import type {
   JiuyouScheduleView,
   JiuyouCaptureJob,
 } from '../localData/types'
+import { JIUYOU_ZONE_COUNT } from '../../shared/jiuyouMapping'
 
 export interface JiuyouScheduleRow {
   id: string
@@ -34,8 +35,8 @@ export function formatJiuyouScheduleScopeLabel(zone: number, half: JiuyouHalf) {
 export function validateJiuyouScheduleRows(rows: JiuyouScheduleRow[]) {
   const scopes = new Set<string>()
   for (const row of rows) {
-    if (!Number.isInteger(row.zone) || row.zone < 1 || row.zone > 99) {
-      throw new Error('战区编号必须是 1-99 的整数')
+    if (!Number.isInteger(row.zone) || row.zone < 1 || row.zone > JIUYOU_ZONE_COUNT) {
+      throw new Error(`战区编号必须是 1-${JIUYOU_ZONE_COUNT} 的整数`)
     }
     const scope = formatJiuyouScheduleScope(row.zone, row.half)
     if (scopes.has(scope)) throw new Error(`范围不能重复：${formatJiuyouScheduleScopeLabel(row.zone, row.half)}`)
@@ -149,7 +150,7 @@ function emptyScheduleAccount(accountId: string): JiuyouScheduleAccount {
 
 function firstUnusedScope(rows: JiuyouScheduleRow[]) {
   const used = new Set(rows.map((row) => formatJiuyouScheduleScope(row.zone, row.half)))
-  for (let zone = 1; zone <= 99; zone += 1) {
+  for (let zone = 1; zone <= JIUYOU_ZONE_COUNT; zone += 1) {
     for (const half of JIUYOU_SCHEDULE_HALVES) {
       const scope = formatJiuyouScheduleScope(zone, half)
       if (!used.has(scope)) return { zone, half }
@@ -469,7 +470,7 @@ export function AdminJiuyouSchedulePanel() {
           onRefresh={() => void refreshAccount(row.accountId)} onStart={() => void startRows([row])}>
           <fieldset className="jiuyou-task-card__editor" disabled={actionBusy}>
             <label><span>战区</span><select value={row.zone} onChange={event => updateRow(row.id, { zone: Number(event.target.value) })}>
-              {Array.from({ length: 99 }, (_, i) => i + 1).map(zone => <option key={zone} value={zone}>第 {zone} 战区</option>)}</select></label>
+              {Array.from({ length: JIUYOU_ZONE_COUNT }, (_, i) => i + 1).map(zone => <option key={zone} value={zone}>第 {zone} 战区</option>)}</select></label>
             <label><span>范围</span><select value={row.half} onChange={event => updateRow(row.id, { half: event.target.value as JiuyouHalf })}>
               <option value="upper">上半区</option><option value="lower">下半区</option><option value="final">决赛</option></select></label>
             <label className="jiuyou-schedule-row__account"><span>采集账号</span><select value={row.accountId} onChange={event => updateRow(row.id, { accountId: event.target.value })}>

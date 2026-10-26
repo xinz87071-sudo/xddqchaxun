@@ -17,6 +17,7 @@ from account_pool_lock import pool_lock
 from jiuyou_scope_schedule import execute_manual_scope_jobs
 
 CHINA = timezone(timedelta(hours=8))
+JIUYOU_ZONE_COUNT = 20
 DEFAULT_POOL = pathlib.Path('D:/桌面/问鼎台5199/runtime/secrets/cross_accounts.private.csv')
 
 # These failures are emitted while obtaining a proxy, before an account has
@@ -221,7 +222,7 @@ def plan_discovery(accounts, state, retry_failed=False):
             classified = (previous.get('status') == 'success'
                           and previous.get('half') in ('upper', 'lower', 'final')
                           and isinstance(previous.get('zone'), int)
-                          and 1 <= previous['zone'] <= 99)
+                          and 1 <= previous['zone'] <= JIUYOU_ZONE_COUNT)
             if classified or (previous.get('status') != 'success' and not retry_failed):
                 continue
         result.append(dict(account))
@@ -253,7 +254,7 @@ def _classified(saved):
     return (saved.get('status') == 'success'
             and saved.get('half') in ('upper', 'lower', 'final')
             and isinstance(saved.get('zone'), int)
-            and 1 <= saved['zone'] <= 99)
+            and 1 <= saved['zone'] <= JIUYOU_ZONE_COUNT)
 
 
 def proxy_provider_stop_reason(result):
@@ -347,7 +348,7 @@ def execute_jobs(mode, jobs, state, state_path, output_root, worker, interval=10
             scope = response.get('scope') or {}
             if response.get('ok') and mode == 'discover':
                 if (scope.get('eventMonth') != state['eventMonth'] or scope.get('half') not in ('upper', 'lower', 'final')
-                        or not isinstance(scope.get('zone'), int) or not 1 <= scope['zone'] <= 99):
+                        or not isinstance(scope.get('zone'), int) or not 1 <= scope['zone'] <= JIUYOU_ZONE_COUNT):
                     response = {'ok': False, 'failureCode': 'scope_mismatch'}
             if response.get('ok'):
                 scope_fields = {k: scope[k] for k in ('zone', 'half', 'groupCount') if k in scope}

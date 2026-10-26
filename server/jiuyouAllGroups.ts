@@ -9,6 +9,7 @@ import {
 } from './jiuyou.ts'
 import { sanitizeJiuyouSettlementSummary } from './jiuyouSettlement.ts'
 import { safeJiuyouExportRelativePath } from './jiuyouExportFiles.ts'
+import { JIUYOU_ZONE_COUNT } from '../shared/jiuyouMapping.ts'
 
 export interface JiuyouAllGroupsPlanItem {
   scopeKey?: string
@@ -254,7 +255,7 @@ function safeCollectionCounts(value: Record<string, unknown>) {
   return result
 }
 const publicOriginalWsFailureReasons = new Set(['login_no_response', 'session_expired'])
-const MAX_JIUYOU_ZONE = 99
+const MAX_JIUYOU_ZONE = JIUYOU_ZONE_COUNT
 const MAX_CAPTURED_SCOPES = MAX_JIUYOU_ZONE * 3
 const MAX_CAPTURED_SCOPE_INPUT = MAX_CAPTURED_SCOPES * 2
 const JIUYOU_HALF_ORDER: Record<JiuyouCapturedScope['half'], number> = { upper: 0, lower: 1, final: 2 }

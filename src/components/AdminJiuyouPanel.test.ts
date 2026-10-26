@@ -5,6 +5,11 @@ import { describe, expect, it } from 'vitest'
 const source = fs.readFileSync(fileURLToPath(new URL('./AdminJiuyouPanel.tsx', import.meta.url)), 'utf8')
 
 describe('AdminJiuyouPanel', () => {
+  it('offers all twenty Jiuyou zones for manual classification', () => {
+    expect(source).toContain('JIUYOU_ZONE_COUNT')
+    expect(source).not.toContain('Array.from({ length: 12 }, (_, index) => index + 1)')
+  })
+
   it('provides secure collection, polling, duplicate-safe review and manual classification controls', () => {
     expect(source).toContain('startJiuyouCapture')
     expect(source).toContain('startJiuyouAllGroupCapture')

@@ -287,6 +287,34 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'groupId 无效'):
             collector.classify_group_id(99999)
 
+    def test_weekly_and_final_group_ranges_cover_twenty_zones(self):
+        self.assertEqual(
+            collector.classify_group_id(3900001, 1),
+            {'zone': 20, 'half': 'upper'},
+        )
+        self.assertEqual(
+            collector.classify_group_id(4000001, 2),
+            {'zone': 20, 'half': 'lower'},
+        )
+        self.assertEqual(
+            collector.classify_group_id(1600001, 3),
+            {'zone': 1, 'half': 'lower'},
+        )
+        self.assertEqual(
+            collector.classify_group_id(1700001, 4),
+            {'zone': 2, 'half': 'upper'},
+        )
+        self.assertEqual(
+            collector.classify_group_id(2400001, 3),
+            {'zone': 9, 'half': 'lower'},
+        )
+        self.assertEqual(
+            collector.classify_group_id(3500001, 4),
+            {'zone': 20, 'half': 'upper'},
+        )
+        with self.assertRaisesRegex(RuntimeError, 'groupId 超出九幽战区范围'):
+            collector.classify_group_id(3600001, 3)
+
     def test_local_import_package_strips_account_and_review_fields(self):
         capture = self._capture(week=1, result_week=0)
         capture['accountId'] = 'private-account-id'

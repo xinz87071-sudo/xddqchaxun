@@ -1,3 +1,5 @@
+import { JIUYOU_ZONE_COUNT } from '../shared/jiuyouMapping.ts'
+
 export type JiuyouScheduleMode = 'legacy' | 'manual'
 
 export type JiuyouScheduleConfig = {
@@ -76,7 +78,7 @@ export function isValidJiuyouBeijingDateTime(value: string): boolean {
 
 export function listManualJiuyouScopeKeys(): string[] {
   const scopes: string[] = []
-  for (let zone = 1; zone <= 99; zone += 1) {
+  for (let zone = 1; zone <= JIUYOU_ZONE_COUNT; zone += 1) {
     scopes.push(`${zone}:upper`, `${zone}:lower`, `${zone}:final`)
   }
   return scopes
@@ -120,7 +122,11 @@ export function validateJiuyouSchedule(config: JiuyouScheduleConfig, knownAccoun
     if (!knownAccountIds.has(accountId)) throw new Error('只能选择跨服账号池中的账号')
   }
   for (const [scope, accountId] of Object.entries(config.primaryAccounts)) {
-    if (!/^(?:[1-9]\d?|99):(upper|lower|final)$/.test(scope)) throw new Error('九幽范围格式无效')
+    const scopeMatch = scope.match(/^(\d+):(upper|lower|final)$/)
+    const scopeZone = scopeMatch ? Number(scopeMatch[1]) : 0
+    if (!scopeMatch || !Number.isInteger(scopeZone) || scopeZone < 1 || scopeZone > JIUYOU_ZONE_COUNT) {
+      throw new Error('九幽范围格式无效')
+    }
     if (!isManual && !knownScopeKeys.has(scope)) throw new Error('锁定账号前请先完成该半区发现')
     if (config.disabledAccounts.includes(accountId)) throw new Error('锁定账号不能同时被禁用')
   }

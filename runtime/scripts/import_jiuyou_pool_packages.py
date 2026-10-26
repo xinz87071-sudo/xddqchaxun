@@ -29,6 +29,7 @@ import uuid
 MAX_PACKAGE_BYTES = 1_048_576
 MAX_TEXT = 64
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
+JIUYOU_ZONE_COUNT = 20
 IMPORT_PATH = "/local-admin/jiuyou/imports"
 SUCCESS_STATUSES = frozenset({"created", "updated", "duplicate"})
 ROOT_FIELDS = frozenset({"format", "version", "exportedAt", "capture"})
@@ -182,8 +183,16 @@ def _month(value: Any) -> str:
     return result
 
 
-def _group_location(group_id: int) -> tuple[int, str]:
+def _group_location(group_id: int, game_type: int | None = None) -> tuple[int, str]:
     range_index = group_id // 100_000
+    if game_type in (3, 4):
+        if 16 <= range_index <= 35:
+            return (range_index - 15, "upper" if range_index % 2 else "lower")
+        if range_index >= 16:
+            raise ImportBridgeError("group_id_out_of_range")
+    if game_type in (1, 2):
+        if not 1 <= range_index <= 40:
+            raise ImportBridgeError("group_id_out_of_range")
     return ((range_index + 1) // 2, "upper" if range_index % 2 else "lower")
 
 
@@ -207,13 +216,13 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
     week_index = _integer(capture.get("weekIndex"), 1, 4)
     result_week_index = _integer(capture.get("resultWeekIndex"), 0, 4)
     _timestamp(capture.get("createdAt"))
-    zone = _integer(capture.get("zone"), 1, 99)
+    zone = _integer(capture.get("zone"), 1, JIUYOU_ZONE_COUNT)
     half = _text(capture.get("half"), 1, 8)
-    detected_zone = _integer(capture.get("detectedZone"), 1, 99)
+    detected_zone = _integer(capture.get("detectedZone"), 1, JIUYOU_ZONE_COUNT)
     detected_half = _text(capture.get("detectedHalf"), 1, 8)
     if half not in ("upper", "lower", "final") or detected_half not in ("upper", "lower"):
         raise ImportBridgeError("invalid_scope")
-    if (zone, half) != (detected_zone, detected_half):
+    if zone != detected_zone or (half != "final" and half != detected_half):
         raise ImportBridgeError("scope_mismatch")
     primary_game_type = _integer(capture.get("primaryGameType"), 1, 4)
     primary_group_id = _integer(capture.get("primaryGroupId"), 100_000, MAX_SAFE_INTEGER)
@@ -233,7 +242,11 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
         group_id = _integer(raw_group.get("groupId"), 100_000, MAX_SAFE_INTEGER)
         if _tier(game_type) != raw_group.get("tier"):
             raise ImportBridgeError("invalid_group")
-        if _group_location(group_id) != (detected_zone, detected_half):
+        try:
+            location = _group_location(group_id, game_type)
+        except ImportBridgeError:
+            raise
+        if location != (detected_zone, detected_half):
             raise ImportBridgeError("scope_mismatch")
         key = (game_type, group_id)
         if key in seen_groups:
@@ -595,7 +608,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         expected["weekIndex"] = args.week_index
     if args.zone is not None:
-        if not 1 <= args.zone <= 99:
+        if not 1 <= args.zone <= JIUYOU_ZONE_COUNT:
             print(json.dumps({"ok": False, "errorType": "configuration_error", "error": "invalid_zone"}, ensure_ascii=False))
             return 2
         expected["zone"] = args.zone

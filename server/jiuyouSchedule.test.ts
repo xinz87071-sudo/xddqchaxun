@@ -27,13 +27,13 @@ describe('Jiuyou schedule configuration', () => {
       scheduleMode: 'manual',
       enabled: true,
       collectionAt: '2026-09-27T21:30',
-      primaryAccounts: { '1:final': 'pool-1', '99:upper': 'pool-2' },
+      primaryAccounts: { '1:final': 'pool-1', '20:upper': 'pool-2' },
     })
     expect(value.scheduleMode).toBe('manual')
     expect(() => validateJiuyouSchedule(value, new Set(['pool-1', 'pool-2']), new Set())).not.toThrow()
-    expect(listManualJiuyouScopeKeys()).toHaveLength(99 * 3)
+    expect(listManualJiuyouScopeKeys()).toHaveLength(20 * 3)
     expect(listManualJiuyouScopeKeys()).toContain('1:final')
-    expect(listManualJiuyouScopeKeys()).toContain('99:lower')
+    expect(listManualJiuyouScopeKeys()).toContain('20:lower')
     expect(() => validateJiuyouSchedule(
       normalizeJiuyouSchedule({
         scheduleMode: 'manual',

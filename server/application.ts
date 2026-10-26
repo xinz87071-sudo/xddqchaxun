@@ -96,6 +96,7 @@ import {
   regionMergeStatusForAdmin,
 } from './regionMergeProjection.ts'
 import { optionalLocalSearchNumber } from './localSearchValues.ts'
+import { JIUYOU_ZONE_COUNT } from '../shared/jiuyouMapping.ts'
 import { runJsonLineProcess } from './jsonLineProcess.ts'
 import { sendJsonLineStream } from './http/jsonLineStream.ts'
 import { buildSearchRegionEvidence, visibleSearchRegionDates } from './searchRegionEvidence.ts'
@@ -2975,7 +2976,7 @@ function actualJiuyouCaptureScopes(capture: JiuyouCapture) {
   if (!Array.isArray(capture.groups) || capture.groups.length === 0) return []
   const groupScopes = capture.groups.flatMap((group) => {
     if (!Number.isInteger(group.gameType) || group.gameType < 1 || group.gameType > 4) return []
-    const location = classifyJiuyouGroupId(group.groupId)
+    const location = classifyJiuyouGroupId(group.groupId, group.gameType)
     if (!location) return []
     const half = group.gameType === 3 || group.gameType === 4 ? 'final' : location.half
     return [{ zone: location.zone, half }]
@@ -2999,7 +3000,7 @@ function parseJiuyouDiscussionScope(input: Record<string, unknown>): JiuyouDiscu
   const groupLabel = cleanText(input.groupLabel || input.group)
   if (!/^\d{4}-\d{2}$/.test(eventMonth)
     || weekIndex == null || weekIndex < 1 || weekIndex > 4
-    || zone == null || zone < 1 || zone > 99
+    || zone == null || zone < 1 || zone > JIUYOU_ZONE_COUNT
     || (half !== 'upper' && half !== 'lower')
     || !groupLabel || groupLabel.length > 48) {
     throw new SiteAuthError('invalid_discussion_scope', 400, '九幽讨论分组无效')
@@ -4479,7 +4480,7 @@ function localDataMiddleware(): HttpMiddleware {
             const weekIndexText = cleanText(url.searchParams.get('weekIndex'))
             const zone = zoneText ? cleanInteger(zoneText) : null
             const weekIndex = weekIndexText ? cleanInteger(weekIndexText) : null
-            if (zoneText && (zone == null || zone < 1 || zone > 99)) {
+            if (zoneText && (zone == null || zone < 1 || zone > JIUYOU_ZONE_COUNT)) {
               return sendJson(res, 400, { error: 'invalid_zone', message: '战区编号无效' })
             }
             if (halfText && halfText !== 'upper' && halfText !== 'lower' && halfText !== 'final') {

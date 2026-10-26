@@ -114,6 +114,16 @@ describe('jiuyou game type mapping', () => {
     expect(classifyJiuyouGroupId(99999)).toBeNull()
   })
 
+  it('maps weekly and final group ranges across twenty zones', () => {
+    expect(classifyJiuyouGroupId(3900001, 1)).toEqual({ zone: 20, half: 'upper' })
+    expect(classifyJiuyouGroupId(4000001, 2)).toEqual({ zone: 20, half: 'lower' })
+    expect(classifyJiuyouGroupId(1600001, 3)).toEqual({ zone: 1, half: 'lower' })
+    expect(classifyJiuyouGroupId(1700001, 4)).toEqual({ zone: 2, half: 'upper' })
+    expect(classifyJiuyouGroupId(2400001, 3)).toEqual({ zone: 9, half: 'lower' })
+    expect(classifyJiuyouGroupId(3500001, 4)).toEqual({ zone: 20, half: 'upper' })
+    expect(classifyJiuyouGroupId(3600001, 3)).toBeNull()
+  })
+
   it('labels sorted groups independently inside each game type', () => {
     const labels = buildJiuyouGroupLabels([
       { gameType: 2, groupId: 100002 },
@@ -182,6 +192,34 @@ describe('jiuyou review transitions', () => {
     }
     const normalized = normalizeJiuyouCaptureStore({ captures: [manual] }).captures[0]
     expect(normalized).toMatchObject({ zone: 9, half: 'lower', detectedZone: 2, detectedHalf: 'upper' })
+  })
+
+  it('refreshes an automatic final zone from the new final group range', () => {
+    const automatic = {
+      ...captureFixture(),
+      zone: 8,
+      half: 'final' as const,
+      detectedZone: 8,
+      detectedHalf: 'lower' as const,
+      primaryGameType: 3,
+      primaryGroupId: 1600001,
+    }
+    expect(normalizeJiuyouCaptureStore({ captures: [automatic] }).captures[0])
+      .toMatchObject({ zone: 1, half: 'final', detectedZone: 1, detectedHalf: 'lower' })
+  })
+
+  it('keeps an explicitly overridden final zone while refreshing its detection', () => {
+    const manual = {
+      ...captureFixture(),
+      zone: 9,
+      half: 'final' as const,
+      detectedZone: 8,
+      detectedHalf: 'lower' as const,
+      primaryGameType: 3,
+      primaryGroupId: 1600001,
+    }
+    expect(normalizeJiuyouCaptureStore({ captures: [manual] }).captures[0])
+      .toMatchObject({ zone: 9, half: 'final', detectedZone: 1, detectedHalf: 'lower' })
   })
 
   it('returns a capture to pending review after a manual classification change', () => {
@@ -1618,9 +1656,9 @@ describe('jiuyou public projection', () => {
     finalImport.capture.half = 'final'
     finalImport.capture.detectedHalf = 'lower'
     finalImport.capture.primaryGameType = 4
-    finalImport.capture.primaryGroupId = 200001
+    finalImport.capture.primaryGroupId = 1600001
     finalImport.capture.groups[0].gameType = 4
-    finalImport.capture.groups[0].groupId = 200001
+    finalImport.capture.groups[0].groupId = 1600001
     finalImport.capture.groups[0].tier = 'divine'
 
     const imported = importJiuyouLocalPackage(

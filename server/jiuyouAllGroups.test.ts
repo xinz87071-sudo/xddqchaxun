@@ -234,7 +234,7 @@ describe('batch job public projection and interrupted process', () => {
       id: 'fixture-id', type: 'jiuyou-all-group-capture', status: 'failed', partial: true,
       concurrency: 3, intervalSeconds: 1.5,
       capturedScopes: [
-        { zone: 88, half: 'lower', secret: 'top-level-forgery' },
+            { zone: 20, half: 'lower', secret: 'top-level-forgery' },
         { zone: 2, half: 'lower', secret: 'fixture-token' },
       ],
       accounts: [
@@ -244,7 +244,7 @@ describe('batch job public projection and interrupted process', () => {
             { zone: 4, half: 'upper' },
             { zone: 4, half: 'upper', loginMaterialPath: 'private/path' },
             { zone: -1, half: 'lower' },
-            { zone: 99, half: 'final' },
+            { zone: 20, half: 'final' },
           ],
         },
         { index: 2, label: '重复跨服', status: 'duplicate', capturedScopes: [{ zone: 2, half: 'lower' }] },
@@ -263,10 +263,10 @@ describe('batch job public projection and interrupted process', () => {
       capturedScopes: [
         { zone: 2, half: 'lower' },
         { zone: 4, half: 'upper' },
-        { zone: 99, half: 'final' },
+        { zone: 20, half: 'final' },
       ],
       accounts: [
-        { index: 1, status: 'success', capturedScopes: [{ zone: 4, half: 'upper' }, { zone: 99, half: 'final' }] },
+        { index: 1, status: 'success', capturedScopes: [{ zone: 4, half: 'upper' }, { zone: 20, half: 'final' }] },
         { index: 2, status: 'duplicate', capturedScopes: [{ zone: 2, half: 'lower' }] },
         { index: 3, status: 'failed' },
         { index: 4, status: 'skipped' },

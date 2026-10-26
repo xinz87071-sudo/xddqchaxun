@@ -131,8 +131,8 @@ async def discover(args: argparse.Namespace) -> dict:
         if not targets:
             raise RuntimeError('No active Jiuyou groups')
         locations = [
-            ({'zone': collector.classify_group_id(group)['zone'],
-              'half': 'final' if kind in (3, 4) else collector.classify_group_id(group)['half']})
+            ({'zone': collector.classify_group_id(group, kind)['zone'],
+              'half': 'final' if kind in (3, 4) else collector.classify_group_id(group, kind)['half']})
             for kind, group in targets
         ]
         scopes = {(location['zone'], location['half']) for location in locations}

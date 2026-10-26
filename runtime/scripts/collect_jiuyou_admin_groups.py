@@ -48,6 +48,10 @@ CAPTURES_FILE = OUTPUTS_ROOT / 'jiuyou_admin' / 'captures.json'
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 MAX_BUSINESS_SESSION_RECOVERIES = 3
 BUSINESS_SESSION_RECOVERY_DELAY = 0.8
+JIUYOU_ZONE_COUNT = 20
+JIUYOU_WEEKLY_RANGE_COUNT = JIUYOU_ZONE_COUNT * 2
+JIUYOU_FINAL_RANGE_START = 16
+JIUYOU_FINAL_RANGE_END = JIUYOU_FINAL_RANGE_START + JIUYOU_ZONE_COUNT - 1
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -455,15 +459,35 @@ def classify_game_type(game_type: int) -> dict[str, Any]:
     }[game_type]
 
 
-def classify_group_id(group_id: int) -> dict[str, Any]:
-    """Derive the zone and half from the 100000-wide group-id range."""
-    if group_id < 100000:
-        raise RuntimeError('groupId 无效')
-    range_index = group_id // 100000
+def _legacy_group_location(range_index: int) -> dict[str, Any]:
     return {
         'zone': (range_index + 1) // 2,
         'half': 'upper' if range_index % 2 == 1 else 'lower',
     }
+
+
+def classify_group_id(group_id: int, game_type: int | None = None) -> dict[str, Any]:
+    """Derive a bracket-aware twenty-zone location from a group ID."""
+    if group_id < 100000:
+        raise RuntimeError('groupId 无效')
+    if game_type is not None and game_type not in (1, 2, 3, 4):
+        raise RuntimeError('gameType 无效')
+    range_index = group_id // 100000
+    if game_type in (3, 4):
+        if JIUYOU_FINAL_RANGE_START <= range_index <= JIUYOU_FINAL_RANGE_END:
+            return {
+                'zone': range_index - JIUYOU_FINAL_RANGE_START + 1,
+                'half': 'upper' if range_index % 2 == 1 else 'lower',
+            }
+        if range_index < JIUYOU_FINAL_RANGE_START:
+            return _legacy_group_location(range_index)
+        raise RuntimeError('groupId 超出九幽战区范围')
+    if game_type in (1, 2) and not 1 <= range_index <= JIUYOU_WEEKLY_RANGE_COUNT:
+        raise RuntimeError('groupId 超出九幽战区范围')
+    location = _legacy_group_location(range_index)
+    if game_type in (1, 2) and not 1 <= location['zone'] <= JIUYOU_ZONE_COUNT:
+        raise RuntimeError('groupId 超出九幽战区范围')
+    return location
 
 
 def group_letter(index: int) -> str:
@@ -481,7 +505,7 @@ def build_group_labels(targets: list[tuple[int, int]]) -> dict[tuple[int, int], 
     for game_type, group_id in targets:
         try:
             activity = classify_game_type(game_type)
-            classify_group_id(group_id)
+            classify_group_id(group_id, game_type)
         except RuntimeError:
             continue
         range_index = group_id // 100000
@@ -518,7 +542,7 @@ def group_targets(base_info: dict[str, Any]) -> list[tuple[int, int]]:
             target = (game_type, clean_int(group_id_value))
             try:
                 classify_game_type(target[0])
-                classify_group_id(target[1])
+                classify_group_id(target[1], target[0])
             except RuntimeError:
                 continue
             if target not in targets:
@@ -527,7 +551,7 @@ def group_targets(base_info: dict[str, Any]) -> list[tuple[int, int]]:
     if not targets:
         try:
             classify_game_type(fallback[0])
-            classify_group_id(fallback[1])
+            classify_group_id(fallback[1], fallback[0])
         except RuntimeError:
             pass
         else:
@@ -557,7 +581,7 @@ def capture_primary_target(
     for game_type, group_id in candidates:
         try:
             classify_game_type(game_type)
-            classify_group_id(group_id)
+            classify_group_id(group_id, game_type)
         except RuntimeError:
             continue
         return game_type, group_id
@@ -580,7 +604,7 @@ def build_capture(
         game_type = clean_int(response.get('gameType'))
         group_id = clean_int(response.get('groupId'))
         classification = classify_game_type(game_type)
-        classify_group_id(group_id)
+        classify_group_id(group_id, game_type)
         alliances = []
         for item in sorted(response.get('groupInfo') or [], key=lambda row: clean_int(row.get('rank'), 999)):
             union_id = clean_int(item.get('unionId'))
@@ -605,7 +629,7 @@ def build_capture(
         })
 
     primary_game_type, primary_group_id = capture_primary_target(base_info, groups)
-    primary = classify_group_id(primary_group_id)
+    primary = classify_group_id(primary_group_id, primary_game_type)
     score_values = [
         clean_int(row.get('unionScore'))
         for row in ranks.values()
@@ -834,7 +858,9 @@ def _same_capture_period(left: dict[str, Any], right: dict[str, Any]) -> bool:
 
 def _capture_group_scope_matches(capture: dict[str, Any], group: dict[str, Any]) -> bool:
     try:
-        location = classify_group_id(clean_int(group.get('groupId')))
+        location = classify_group_id(
+            clean_int(group.get('groupId')), clean_int(group.get('gameType')),
+        )
     except (RuntimeError, TypeError, ValueError):
         return False
     half = 'final' if clean_int(group.get('gameType')) in (3, 4) else location['half']
@@ -1918,7 +1944,9 @@ def save_capture(
         for key, group in incoming_by_key.items():
             if key in duplicate_input_keys or owners_by_key.get(key):
                 continue
-            location = classify_group_id(clean_int(group.get('groupId')))
+            location = classify_group_id(
+                clean_int(group.get('groupId')), clean_int(group.get('gameType')),
+            )
             half = 'final' if clean_int(group.get('gameType')) in (3, 4) else location['half']
             scope = (location['zone'], half, location['half'])
             new_groups_by_scope.setdefault(scope, []).append(copy.deepcopy(group))
@@ -2058,7 +2086,7 @@ def append_group_only_captures(
         game_type = clean_int(raw_group.get('gameType'))
         group_id = clean_int(raw_group.get('groupId'))
         classification = classify_game_type(game_type)
-        location = classify_group_id(group_id)
+        location = classify_group_id(group_id, game_type)
         identity = (game_type, group_id)
         if identity in seen_input_keys:
             duplicate_input_count += 1
@@ -2567,7 +2595,7 @@ def local_export_filename(capture: dict[str, Any]) -> str:
     zone = clean_int(capture.get('zone'))
     half = str(capture.get('half') or '').strip()
     if (not re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', event_month)
-            or not 1 <= week_index <= 4 or not 1 <= zone <= 99
+            or not 1 <= week_index <= 4 or not 1 <= zone <= JIUYOU_ZONE_COUNT
             or half not in ('upper', 'lower', 'final')):
         raise LocalExportWriteError('本地采集包缺少可用的活动范围')
     half_label = {'upper': '上半区', 'lower': '下半区', 'final': '决赛'}[half]
@@ -2769,8 +2797,8 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         if any(value is not None for value in expected):
             month, _ = event_schedule()
             locations = [
-                {'zone': classify_group_id(group_id)['zone'],
-                 'half': 'final' if game_type in (3, 4) else classify_group_id(group_id)['half']}
+                {'zone': classify_group_id(group_id, game_type)['zone'],
+                 'half': 'final' if game_type in (3, 4) else classify_group_id(group_id, game_type)['half']}
                 for game_type, group_id in targets
             ]
             if any((month, location['zone'], location['half']) != expected for location in locations):

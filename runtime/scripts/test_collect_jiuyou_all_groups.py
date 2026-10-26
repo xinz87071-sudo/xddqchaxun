@@ -16,6 +16,16 @@ import collect_jiuyou_all_groups as coordinator
 
 
 class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
+    def test_scope_for_group_uses_bracket_aware_twenty_zone_mapping(self):
+        self.assertEqual(
+            coordinator._scope_for_group(1, 4000001),
+            {'zone': 20, 'half': 'lower'},
+        )
+        self.assertEqual(
+            coordinator._scope_for_group(3, 1600001),
+            {'zone': 1, 'half': 'final'},
+        )
+
     def test_package_write_failure_never_claims_success_or_saves_capture(self):
         async def collect(args, update):
             return self._capture(args.account_id, [100001])

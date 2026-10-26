@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeManualGuildRating, type ManualGuildRating } from './guildManualRatings.ts'
+import { JIUYOU_ZONE_COUNT } from '../shared/jiuyouMapping.ts'
 
 export type SiteRole = 'admin' | 'member' | 'user'
 
@@ -459,7 +460,7 @@ function normalizeJiuyouDiscussionScope(value: Partial<JiuyouDiscussionScope>): 
   if (!Number.isInteger(weekIndex) || weekIndex < 1 || weekIndex > 4) {
     throw new SiteAuthError('invalid_discussion_scope', 400, '九幽周次无效')
   }
-  if (!Number.isInteger(zone) || zone < 1 || zone > 99) {
+  if (!Number.isInteger(zone) || zone < 1 || zone > JIUYOU_ZONE_COUNT) {
     throw new SiteAuthError('invalid_discussion_scope', 400, '九幽战区无效')
   }
   if (half !== 'upper' && half !== 'lower') {

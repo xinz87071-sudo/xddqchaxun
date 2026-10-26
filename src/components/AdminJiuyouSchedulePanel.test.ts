@@ -37,6 +37,9 @@ describe('manual Jiuyou schedule selector', () => {
     expect(() => validateJiuyouScheduleRows([
       { id: 'row-1', zone: 0, half: 'lower', accountId: 'pool-1' },
     ])).toThrow('战区编号')
+    expect(() => validateJiuyouScheduleRows([
+      { id: 'row-1', zone: 21, half: 'lower', accountId: 'pool-1' },
+    ])).toThrow('1-20')
   })
 
   it('searches by account or mountain and keeps selected accounts visible', () => {

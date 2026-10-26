@@ -1,3 +1,10 @@
+import {
+  JIUYOU_FINAL_RANGE_END,
+  JIUYOU_FINAL_RANGE_START,
+  JIUYOU_WEEKLY_RANGE_COUNT,
+  JIUYOU_ZONE_COUNT,
+} from '../shared/jiuyouMapping.ts'
+
 export type JiuyouHalf = 'upper' | 'lower' | 'final'
 export type JiuyouTier = 'elite' | 'divine'
 export type JiuyouReviewStatus = 'pending_review' | 'confirmed'
@@ -349,13 +356,42 @@ export function classifyJiuyouGameType(gameType: number): JiuyouClassification |
   }
 }
 
-export function classifyJiuyouGroupId(groupId: number): JiuyouGroupLocation | null {
-  if (!Number.isSafeInteger(groupId) || groupId < 100000) return null
-  const rangeIndex = Math.floor(groupId / 100000)
+function classifyJiuyouRangeIndex(rangeIndex: number): JiuyouGroupLocation {
   return {
     zone: Math.floor((rangeIndex + 1) / 2),
     half: rangeIndex % 2 === 1 ? 'upper' : 'lower',
   }
+}
+
+/**
+ * Resolve a concrete group ID using the bracket-specific twenty-zone map.
+ *
+ * The optional game type keeps old callers readable: without it the legacy
+ * two-ranges-per-zone rule is used. Weekly types 1/2 use ranges 1-40, while
+ * current final types 3/4 use ranges 16-35 (range 16 is final zone 1).
+ * Final ranges below 16 remain readable for historical captures.
+ */
+export function classifyJiuyouGroupId(groupId: number, gameType?: number): JiuyouGroupLocation | null {
+  if (!Number.isSafeInteger(groupId) || groupId < 100000) return null
+  if (gameType != null && ![1, 2, 3, 4].includes(gameType)) return null
+  const rangeIndex = Math.floor(groupId / 100000)
+  if (gameType === 3 || gameType === 4) {
+    if (rangeIndex >= JIUYOU_FINAL_RANGE_START && rangeIndex <= JIUYOU_FINAL_RANGE_END) {
+      return {
+        zone: rangeIndex - JIUYOU_FINAL_RANGE_START + 1,
+        half: rangeIndex % 2 === 1 ? 'upper' : 'lower',
+      }
+    }
+    if (rangeIndex < JIUYOU_FINAL_RANGE_START) return classifyJiuyouRangeIndex(rangeIndex)
+    return null
+  }
+  if (gameType === 1 || gameType === 2) {
+    if (rangeIndex < 1 || rangeIndex > JIUYOU_WEEKLY_RANGE_COUNT) return null
+  }
+  const location = classifyJiuyouRangeIndex(rangeIndex)
+  return location.zone >= 1 && location.zone <= JIUYOU_ZONE_COUNT || gameType == null
+    ? location
+    : null
 }
 
 /** Legacy fallback used only to recognize records written before groupId was authoritative. */
@@ -386,7 +422,7 @@ export function buildJiuyouGroupLabels(
 ): Map<string, string> {
   const byScope = new Map<string, number[]>()
   for (const target of targets) {
-    if (!classifyJiuyouGameType(target.gameType) || !classifyJiuyouGroupId(target.groupId)) continue
+    if (!classifyJiuyouGameType(target.gameType) || !classifyJiuyouGroupId(target.groupId, target.gameType)) continue
     const rangeIndex = Math.floor(target.groupId / 100000)
     const scope = `${target.gameType}:${rangeIndex}`
     const values = byScope.get(scope) || []
@@ -537,8 +573,8 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
     || (groups.length > 0 && groups.every((group) => group.gameType === 3 || group.gameType === 4))
   const primaryGameType = finiteInteger(rowValue(value, 'primaryGameType', 'primary_game_type')) ?? 0
   const primaryGroupId = finiteInteger(rowValue(value, 'primaryGroupId', 'primary_group_id')) ?? 0
-  const primaryLocation = classifyJiuyouGroupId(primaryGroupId)
-    || groups.map((group) => classifyJiuyouGroupId(group.groupId)).find(Boolean)
+  const primaryLocation = classifyJiuyouGroupId(primaryGroupId, primaryGameType)
+    || groups.map((group) => classifyJiuyouGroupId(group.groupId, group.gameType)).find(Boolean)
   const persistedDetectedZone = finiteInteger(rowValue(value, 'detectedZone', 'detected_zone'))
   const persistedDetectedHalf = isJiuyouSplitHalf(rowValue(value, 'detectedHalf', 'detected_half'))
     ? rowValue(value, 'detectedHalf', 'detected_half') as JiuyouHalf
@@ -546,7 +582,8 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const legacyLocation = legacyJiuyouGameTypeLocation(primaryGameType)
   const oldAutoZone = persistedDetectedZone ?? legacyLocation?.zone ?? storedZone
   const oldAutoHalf = persistedDetectedHalf ?? legacyLocation?.half ?? storedHalf
-  const followsAutomaticClassification = !finalScope && storedZone === oldAutoZone && storedHalf === oldAutoHalf
+  const followsAutomaticClassification = storedZone === oldAutoZone
+    && (finalScope ? storedHalf === 'final' : storedHalf === oldAutoHalf)
   const zone = followsAutomaticClassification && primaryLocation ? primaryLocation.zone : storedZone
   const half: JiuyouHalf = finalScope
     ? 'final'
@@ -1025,9 +1062,9 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
   const weekIndex = assertImportInteger(rawCapture.weekIndex, '周次', 1, 4)
   const resultWeekIndex = assertImportInteger(rawCapture.resultWeekIndex, '结算周次', 0, 4)
   const createdAt = assertImportTimestamp(rawCapture.createdAt, '采集时间')
-  const zone = assertImportInteger(rawCapture.zone, '战区', 1, 99)
+  const zone = assertImportInteger(rawCapture.zone, '战区', 1, JIUYOU_ZONE_COUNT)
   const half = rawCapture.half
-  const detectedZone = assertImportInteger(rawCapture.detectedZone, '识别战区', 1, 99)
+  const detectedZone = assertImportInteger(rawCapture.detectedZone, '识别战区', 1, JIUYOU_ZONE_COUNT)
   const detectedHalf = rawCapture.detectedHalf
   if (!isJiuyouHalf(half) || !isJiuyouSplitHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
     throw new Error('采集数据格式无效')
@@ -1046,7 +1083,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     const gameType = assertImportInteger(group.gameType, '分组类型', 1, 4)
     const groupId = assertImportInteger(group.groupId, '分组编号', 100000, Number.MAX_SAFE_INTEGER)
     const classification = classifyJiuyouGameType(gameType)
-    const location = classifyJiuyouGroupId(groupId)
+    const location = classifyJiuyouGroupId(groupId, gameType)
     if (!classification || !location || group.tier !== classification.tier) throw new Error('分组数据格式无效')
     const key = `${gameType}:${groupId}`
     if (seenGroups.has(key) || location.zone !== detectedZone || location.half !== detectedHalf) {
@@ -1076,7 +1113,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     })
     return { gameType, groupId, groupLabel: '', tier: classification.tier, alliances }
   })
-  const primaryLocation = classifyJiuyouGroupId(primaryGroupId)
+  const primaryLocation = classifyJiuyouGroupId(primaryGroupId, primaryGameType)
   const expectedPrimaryHalf = half === 'final' ? detectedHalf : half
   if (!primaryLocation || primaryLocation.zone !== zone || primaryLocation.half !== expectedPrimaryHalf
     || zone !== detectedZone || (half !== 'final' && half !== detectedHalf)
@@ -1950,8 +1987,8 @@ export function applyJiuyouClassification(
   capture: JiuyouCapture,
   input: { zone: number; half: JiuyouHalf },
 ): JiuyouCapture {
-  if (!Number.isInteger(input.zone) || input.zone < 1 || input.zone > 99) {
-    throw new Error('战区编号必须为 1-99 的整数')
+  if (!Number.isInteger(input.zone) || input.zone < 1 || input.zone > JIUYOU_ZONE_COUNT) {
+    throw new Error(`战区编号必须为 1-${JIUYOU_ZONE_COUNT} 的整数`)
   }
   if (!isJiuyouHalf(input.half)) {
     throw new Error('分组范围必须为上半区、下半区或九幽决赛')

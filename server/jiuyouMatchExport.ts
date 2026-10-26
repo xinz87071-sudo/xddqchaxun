@@ -1,4 +1,5 @@
 import type { JiuyouCapture, JiuyouHalf, JiuyouTier } from './jiuyou.ts'
+import { JIUYOU_ZONE_COUNT } from '../shared/jiuyouMapping.ts'
 
 export type JiuyouMatchExportScope = 'zone' | JiuyouHalf
 
@@ -86,7 +87,7 @@ export function buildJiuyouMatchExportPayload(
   if (!Number.isInteger(request.weekIndex) || request.weekIndex < 1 || request.weekIndex > 4) {
     throw new Error('周次无效')
   }
-  if (!Number.isInteger(request.zone) || request.zone < 1) throw new Error('战区无效')
+  if (!Number.isInteger(request.zone) || request.zone < 1 || request.zone > JIUYOU_ZONE_COUNT) throw new Error('战区无效')
 
   const wantedHalves = requestedHalves(request.scope)
   const scoped = captures.filter((capture) => (

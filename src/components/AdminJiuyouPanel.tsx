@@ -32,6 +32,7 @@ import type {
   JiuyouHalf,
 } from '../localData/types'
 import { formatDate, formatPower } from '../utils/format'
+import { JIUYOU_ZONE_COUNT } from '../../shared/jiuyouMapping'
 import {
   formatJiuyouBatchIntervalSeconds,
   parseJiuyouBatchConcurrency,
@@ -1383,7 +1384,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                       [capture.id]: { ...draft, zone: event.target.value },
                     })}
                   >
-                    {Array.from({ length: 12 }, (_, index) => index + 1).map((zone) => (
+                    {Array.from({ length: JIUYOU_ZONE_COUNT }, (_, index) => index + 1).map((zone) => (
                       <option value={zone} key={zone}>第 {zone} 战区</option>
                     ))}
                   </select>

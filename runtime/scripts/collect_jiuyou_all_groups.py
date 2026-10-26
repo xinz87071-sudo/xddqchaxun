@@ -356,7 +356,7 @@ def _scope_for_group(game_type: int, group_id: int) -> dict[str, Any] | None:
     """Return a scope only for a validated concrete Jiuyou group identity."""
     try:
         collector.classify_game_type(game_type)
-        location = collector.classify_group_id(group_id)
+        location = collector.classify_group_id(group_id, game_type)
     except (TypeError, ValueError, RuntimeError):
         return None
     zone = collector.clean_int(location.get('zone'))
