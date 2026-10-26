@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Download, RefreshCw, Search, X } from 'lucide-react'
+import type { CSSProperties } from 'react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import type { MeUser } from '../api/types'
@@ -32,6 +33,54 @@ const MODES: { key: SearchMode; label: string; placeholder: string }[] = [
 
 type SelectedGuild = OwnedCrossAlliance & { regionLabel: string }
 
+function selectedGuildFromSearch(guild: LocalSearchAlliance): SelectedGuild {
+  return {
+    id: `${guild.regionId}/${guild.unionId}`,
+    name: guild.name,
+    unionId: guild.unionId,
+    sourceRegionId: guild.regionId,
+    totalPower: guild.totalPower,
+    rank: guild.rank,
+    memberCount: guild.memberCount,
+    allianceTag: null,
+    regionLabel: guild.regionName,
+  }
+}
+
+function MemberDialog({
+  guild,
+  busy,
+  candidates,
+  memberFilter,
+  players,
+  onFilterChange,
+  onClose,
+  onAdd,
+}: {
+  guild: SelectedGuild
+  busy: boolean
+  candidates: ComparePlayer[]
+  memberFilter: string
+  players: ComparePlayer[]
+  onFilterChange: (value: string) => void
+  onClose: () => void
+  onAdd: (player: ComparePlayer) => void
+}) {
+  const needle = memberFilter.trim().toLowerCase()
+  const filtered = candidates.filter((player) => !needle || `${player.name} ${player.server} ${player.guild}`.toLowerCase().includes(needle))
+  return <div className="pc-member-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="pc-member-dialog" role="dialog" aria-modal="true" aria-labelledby="pc-member-dialog-title">
+      <header className="pc-member-dialog-heading"><div><span className="pc-muted">妖盟成员</span><h2 id="pc-member-dialog-title">{guild.name}</h2><p>{guild.regionLabel} · #{guild.unionId}</p></div><button type="button" className="pc-member-dialog-close" aria-label="关闭妖盟成员名单" onClick={onClose}><X size={18} /></button></header>
+      {busy && <p className="pc-muted" role="status">读取中…</p>}
+      {!busy && <input aria-label="筛选妖盟成员" placeholder="筛选成员昵称" value={memberFilter} onChange={(event) => onFilterChange(event.target.value)} maxLength={100} />}
+      {!busy && <div className="pc-member-grid" aria-label="妖盟内成员名单">{filtered.map((player) => {
+        const selected = players.some((item) => item.id === player.id)
+        return <button className="pc-member-card" type="button" key={player.id} disabled={selected || players.length >= 4} onClick={() => onAdd(player)}><span><strong>{player.name}</strong><small>{player.server} · {player.guild}</small></span><span>{player.power}<small>{selected ? '已加入' : '加入对比 ＋'}</small></span></button>
+      })}{!filtered.length && <div className="pc-empty-mini">没有匹配成员</div>}</div>}
+    </section>
+  </div>
+}
+
 function initialStore(userId: number) {
   try { return readStore(window.localStorage, userId) }
   catch { return { ...emptyStore(), blocked: true, warning: '本地存储不可用，快照仅本页有效' } }
@@ -60,7 +109,6 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const [regions, setRegions] = useState<OwnedCrossRegion[]>([])
   const [mountainRange, setMountainRange] = useState({ minSid: 1, maxSid: 1 })
   const [allianceTag, setAllianceTag] = useState(ALL_ALLIANCE_TAGS)
-  const [guildKey, setGuildKey] = useState('')
   const [selectedGuild, setSelectedGuild] = useState<SelectedGuild | null>(null)
   const [memberDialogOpen, setMemberDialogOpen] = useState(false)
   const [memberFilter, setMemberFilter] = useState('')
@@ -157,7 +205,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   function clearResults() {
     requestRef.current?.abort()
     setCandidates([]); setAlliances([]); setRegions([]); setSearched(false); setLimited(false)
-    setMemberFilter(''); setGuildKey(''); setAllianceTag(ALL_ALLIANCE_TAGS)
+    setMemberFilter(''); setAllianceTag(ALL_ALLIANCE_TAGS)
     setSelectedGuild(null); setMemberDialogOpen(false)
   }
   function closeMemberDialog() {
@@ -241,6 +289,15 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const actualFocus = view.stats.players.some((player) => player.id === requestedFocus) ? requestedFocus : view.stats.players.at(-1)?.id || ''
   const ready = view.stats.players.length >= 2 && attrs.length > 0
   const allianceTagOptions = useMemo(() => buildAllianceTagFilterOptions(regions), [regions])
+  const allianceCards = useMemo(() => {
+    const allGuilds = regions.flatMap((region) => region.alliances)
+    const untaggedGuilds = allGuilds.filter((guild) => !guild.allianceTag)
+    return [
+      { key: ALL_ALLIANCE_TAGS, name: '全部联盟', color: '', minSid: mountainRange.minSid, maxSid: mountainRange.maxSid, count: allGuilds.length },
+      { key: NO_ALLIANCE_TAG, name: '无联盟', color: '', minSid: mountainRange.minSid, maxSid: mountainRange.maxSid, count: untaggedGuilds.length },
+      ...allianceTagOptions,
+    ]
+  }, [allianceTagOptions, mountainRange.maxSid, mountainRange.minSid, regions])
   const filteredRegions = useMemo(() => filterOwnedCrossRegions(regions, {
     query,
     minSid: mountainRange.minSid,
@@ -278,19 +335,12 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
         <button className="btn btn-sm" disabled={busy} type="submit"><Search size={16} />搜索</button></form>
         : !user.region_id || !user.union_id ? <p className="pc-muted">请先到<Link to="/me">个人中心</Link>绑定妖盟。</p> : <button type="button" className="btn btn-ghost btn-sm pc-reload-guild" disabled={busy} onClick={() => void loadGuild(user.region_id, user.union_id)}>重新读取我的妖盟</button>}
       {mode === 'region' && regions.length > 0 && <div className="pc-region-fields">
-        <label>联盟<select value={allianceTag} onChange={(event) => { requestRef.current?.abort(); setBusy(false); setAllianceTag(event.target.value); setGuildKey(''); setCandidates([]); setSelectedGuild(null); setMemberDialogOpen(false) }}>
-          <option value={ALL_ALLIANCE_TAGS}>全部联盟</option><option value={NO_ALLIANCE_TAG}>无联盟</option>
-          {allianceTagOptions.map((option) => <option key={option.key} value={option.key}>{option.name}（{option.count} 个妖盟）</option>)}
-        </select></label>
-        <label>妖盟<select value={guildKey} disabled={!selectableGuilds.length || busy} onChange={(event) => {
-          requestRef.current?.abort(); setBusy(false); setGuildKey(event.target.value); setCandidates([])
-          const guild = selectableGuilds.find((item) => `${item.sourceRegionId}/${item.unionId}` === event.target.value)
-          if (guild) void loadGuild(guild.sourceRegionId, guild.unionId, guild)
-        }}><option value="">选择妖盟</option>{selectableGuilds.map((guild) => <option key={`${guild.sourceRegionId}/${guild.unionId}`} value={`${guild.sourceRegionId}/${guild.unionId}`}>{guild.name} · {guild.regionLabel}</option>)}</select></label>
+        <section className="pc-choice-section" aria-labelledby="pc-alliance-options-title"><div className="pc-choice-heading"><strong id="pc-alliance-options-title">联盟</strong><span className="pc-muted">按跨服页联盟筛选</span></div><div className="pc-alliance-grid">{allianceCards.map((option) => <button className={`pc-alliance-option${allianceTag === option.key ? ' is-selected' : ''}`} type="button" key={option.key} aria-pressed={allianceTag === option.key} onClick={() => { requestRef.current?.abort(); setBusy(false); setAllianceTag(option.key); setCandidates([]); setSelectedGuild(null); setMemberDialogOpen(false) }} style={option.color ? { '--tag-color': option.color } as CSSProperties : undefined}><span><strong>{option.name}</strong><small>{option.minSid}–{option.maxSid} 山头</small></span><span>{option.count}<small>个妖盟</small></span></button>)}</div></section>
+        <section className="pc-choice-section" aria-labelledby="pc-guild-options-title"><div className="pc-choice-heading"><strong id="pc-guild-options-title">妖盟</strong><span className="pc-muted">点击妖盟查看成员</span></div><div className="pc-guild-grid">{selectableGuilds.map((guild) => <button className="pc-guild-option" type="button" key={`${guild.sourceRegionId}/${guild.unionId}`} disabled={busy} onClick={() => void loadGuild(guild.sourceRegionId, guild.unionId, guild)}><span><strong>{guild.name}</strong><small>{guild.regionLabel} · {guild.memberCount} 人</small></span><span>{guild.totalPower || '—'}<small>查看成员</small></span></button>)}{!selectableGuilds.length && <div className="pc-empty-mini">当前筛选没有妖盟</div>}</div></section>
       </div>}
-      {alliances.length > 0 && <div className="pc-guild-results" aria-label="妖盟搜索结果">{alliances.map((guild) => <button type="button" key={`${guild.regionId}/${guild.unionId}`} disabled={busy} onClick={() => void loadGuild(guild.regionId, guild.unionId)}><strong>{guild.name}</strong><small>{guild.regionName}</small></button>)}</div>}
+      {alliances.length > 0 && <div className="pc-guild-results" aria-label="妖盟搜索结果">{alliances.map((guild) => <button type="button" key={`${guild.regionId}/${guild.unionId}`} disabled={busy} onClick={() => void loadGuild(guild.regionId, guild.unionId, selectedGuildFromSearch(guild))}><strong>{guild.name}</strong><small>{guild.regionName}</small></button>)}</div>}
       {busy && <p className="pc-muted" role="status">读取中…</p>}
-      {mode !== 'region' && candidates.length > 0 && <div className="pc-results"><input aria-label="筛选已加载成员" placeholder="筛选成员昵称" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value)} maxLength={100} />
+      {mode !== 'region' && !memberDialogOpen && candidates.length > 0 && <div className="pc-results"><input aria-label="筛选已加载成员" placeholder="筛选成员昵称" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value)} maxLength={100} />
         <div className="pc-result-list" aria-label="可添加玩家">{filteredCandidates.map((player) => {
           const selected = players.some((item) => item.id === player.id)
           return <button type="button" key={player.id} disabled={selected || players.length >= 4} onClick={() => add(player)}><span><strong>{player.name}</strong><small>{player.server} · {player.guild}</small></span><span>{player.power}<small>{selected ? '已加入' : '加入对比 ＋'}</small></span></button>
@@ -299,16 +349,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
       {limited && <p className="pc-muted">仅显示部分结果，请细化关键词。</p>}
     </section>
 
-    {memberDialogOpen && selectedGuild && <div className="pc-member-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeMemberDialog() }}>
-      <section className="pc-member-dialog" role="dialog" aria-modal="true" aria-labelledby="pc-member-dialog-title">
-        <header className="pc-member-dialog-heading"><div><span className="pc-muted">妖盟成员</span><h2 id="pc-member-dialog-title">{selectedGuild.name}</h2><p>{selectedGuild.regionLabel} · #{selectedGuild.unionId}</p></div><button type="button" className="pc-member-dialog-close" aria-label="关闭妖盟成员名单" onClick={closeMemberDialog}><X size={18} /></button></header>
-        {!busy && <input aria-label="筛选妖盟成员" placeholder="筛选成员昵称" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value)} maxLength={100} />}
-        {!busy && <div className="pc-result-list" aria-label="妖盟内成员名单">{filteredCandidates.map((player) => {
-          const selected = players.some((item) => item.id === player.id)
-          return <button type="button" key={player.id} disabled={selected || players.length >= 4} onClick={() => add(player)}><span><strong>{player.name}</strong><small>{player.server} · {player.guild}</small></span><span>{player.power}<small>{selected ? '已加入' : '加入对比 ＋'}</small></span></button>
-        })}{!filteredCandidates.length && <div className="pc-empty-mini">没有匹配成员</div>}</div>}
-      </section>
-    </div>}
+    {memberDialogOpen && selectedGuild && <MemberDialog guild={selectedGuild} busy={busy} candidates={candidates} memberFilter={memberFilter} players={players} onFilterChange={setMemberFilter} onClose={closeMemberDialog} onAdd={add} />}
 
     <div className="pc-slots" aria-label="已选玩家">{players.map((player) => <article className={`pc-player ${comparisonMode === 'players' ? player.id === actualFocus ? 'pc-active' : 'pc-dim' : ''}`} key={player.id} style={{ borderColor: uiColor(player.colorIndex) }}>
       <button className="pc-remove" type="button" aria-label={`移除${player.name}`} onClick={() => changePlayers(playersRef.current.filter((item) => item.id !== player.id))}><X size={15} /></button>

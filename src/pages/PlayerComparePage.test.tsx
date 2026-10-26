@@ -38,10 +38,6 @@ async function add(name: string) {
   const result = [...container.querySelectorAll<HTMLButtonElement>('.pc-result-list button')].find((item) => item.querySelector('strong')?.textContent === name)
   expect(result, name).toBeTruthy(); await act(async () => { result!.click() })
 }
-async function select(selector: string, value: string) {
-  await act(async () => { const el = container.querySelector<HTMLSelectElement>(selector)!; el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })) })
-}
-
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   window.localStorage.clear(); window.sessionStorage.clear()
@@ -70,6 +66,20 @@ describe('website player comparison interaction', () => {
     expect(table.textContent).toContain('900719925474099312345.678901')
     expect(table.querySelectorAll('tbody tr')).toHaveLength(10)
     expect(container.querySelectorAll('.pc-player')).toHaveLength(2)
+  })
+  it('opens the shared member dialog from guild search and uses member cards', async () => {
+    h.search.mockResolvedValueOnce({ q: '测试妖盟', scope: 'alliances', alliances: [{
+      regionId: 19, regionName: '跨服19', unionId: 'union-a', serverId: 312929, name: '测试妖盟', rank: 1,
+      totalPower: '100000000000000', memberCount: 65, leaderName: '道友甲', recordedAt: '2026-10-22T03:41:00Z',
+    }], regions: [], members: [], memberTotal: 0 })
+    await mount(); await click('搜妖盟'); await search('测试妖盟')
+    const guild = container.querySelector<HTMLButtonElement>('.pc-guild-results button')
+    expect(guild).toBeTruthy()
+    await act(async () => guild!.click())
+    expect(h.guild).toHaveBeenCalledWith(19, 'union-a', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(container.querySelector('[role="dialog"] .pc-member-grid')).toBeTruthy()
+    expect(container.querySelectorAll('[role="dialog"] .pc-member-card')).toHaveLength(1)
+    expect(container.querySelector('.pc-selector > .pc-results')).toBeNull()
   })
   it('saves snapshots, deduplicates repeats, refreshes source data and compares two historical observations', async () => {
     await mount(); await search(); await add('道友甲'); await add('道友乙'); await click('保存选中快照'); await click('保存选中快照')
@@ -116,10 +126,14 @@ describe('website player comparison interaction', () => {
     await mount(); await click('按联盟选人')
     expect(h.regions).toHaveBeenCalledWith({ all: true }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(h.guild).not.toHaveBeenCalled()
-    expect(container.querySelector('.pc-region-fields')?.textContent).toContain('联盟')
-    await select('.pc-region-fields label:first-child select', '九霄联盟\u001f#49a985')
-    await select('.pc-region-fields label:last-child select', '19/union-a')
-    expect(h.guild).toHaveBeenCalledTimes(1); expect(container.querySelector('.pc-result-list')!.textContent).toContain('道友甲')
+    expect(container.querySelector('.pc-alliance-grid')).toBeTruthy()
+    expect(container.querySelector('.pc-alliance-grid')?.textContent).toContain('100–1055 山头')
+    const alliance = [...container.querySelectorAll<HTMLButtonElement>('.pc-alliance-option')].find((item) => item.textContent?.includes('九霄联盟'))
+    expect(alliance).toBeTruthy(); await act(async () => alliance!.click())
+    expect(container.querySelector('.pc-guild-grid')).toBeTruthy()
+    const guild = [...container.querySelectorAll<HTMLButtonElement>('.pc-guild-option')].find((item) => item.textContent?.includes('测试妖盟'))
+    expect(guild).toBeTruthy(); await act(async () => guild!.click())
+    expect(h.guild).toHaveBeenCalledTimes(1); expect(container.querySelector('[role="dialog"] .pc-member-grid')!.textContent).toContain('道友甲')
     expect(container.querySelector('[role="dialog"]')).toBeTruthy()
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain('测试妖盟')
   })
@@ -139,10 +153,13 @@ describe('website player comparison interaction', () => {
     let finish!: (value: ReturnType<typeof guildData>) => void
     h.guild.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     await mount(); await click('按联盟选人')
-    await select('.pc-region-fields label:first-child select', '九霄联盟\u001f#49a985')
-    await select('.pc-region-fields label:last-child select', '19/union-a')
+    const firstAlliance = [...container.querySelectorAll<HTMLButtonElement>('.pc-alliance-option')].find((item) => item.textContent?.includes('九霄联盟'))
+    expect(firstAlliance).toBeTruthy(); await act(async () => firstAlliance!.click())
+    const firstGuild = [...container.querySelectorAll<HTMLButtonElement>('.pc-guild-option')].find((item) => item.textContent?.includes('测试妖盟'))
+    expect(firstGuild).toBeTruthy(); await act(async () => firstGuild!.click())
     const signal = h.guild.mock.calls[0][2].signal as AbortSignal
-    await select('.pc-region-fields label:first-child select', '天门联盟\u001f#667eea')
+    const secondAlliance = [...container.querySelectorAll<HTMLButtonElement>('.pc-alliance-option')].find((item) => item.textContent?.includes('天门联盟'))
+    expect(secondAlliance).toBeTruthy(); await act(async () => secondAlliance!.click())
     expect(signal.aborted).toBe(true)
     await act(async () => finish(guildData()))
     expect(container.querySelector('.pc-result-list')).toBeNull()
