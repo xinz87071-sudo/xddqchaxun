@@ -13,10 +13,11 @@ import {
   NO_ALLIANCE_TAG,
 } from './crossServersViewModel'
 import { ComparisonPanel } from '../features/playerCompare/ComparisonPanel'
+import { AvailableTrendDatePicker } from './AvailableTrendDatePicker'
 import { downloadBlob, downloadComparisonPng, exportCsv } from '../features/playerCompare/export'
 import {
-  ATTRIBUTES, GROUPS, addPlayer, createView, fromGuildMember, fromMemberHistory, fromSearchMember, historyRecords,
-  readCompareSeed, recordLabel, timeLabel, uiColor, visibleAttributes,
+  ATTRIBUTES, GROUPS, addPlayer, createView, dateLabel, fromGuildMember, fromMemberHistory, fromSearchMember, historyRecords,
+  readCompareSeed, timeLabel, uiColor, visibleAttributes,
   type ComparePlayer, type CompareSnapshot, type GroupKey,
 } from '../features/playerCompare/model'
 import { emptyStore, readLineup, readStore, writeLineup, writeStore, type CompareStore } from '../features/playerCompare/storage'
@@ -190,6 +191,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const [group, setGroup] = useState<GroupKey>('all')
   const [focusId, setFocusId] = useState('')
   const [historyKey, setHistoryKey] = useState('')
+  const [historyDatePicker, setHistoryDatePicker] = useState<'base' | 'target' | null>(null)
   const [baseId, setBaseId] = useState('')
   const [targetId, setTargetId] = useState('')
   const [historyFocus, setHistoryFocus] = useState('')
@@ -357,7 +359,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
 
   function loadDatabaseHistory(playerId: string) {
     const player = playersRef.current.find((item) => item.id === playerId)
-    setHistoryKey(playerId); setBaseId(''); setTargetId(''); setDatabaseHistory([])
+    setHistoryKey(playerId); setBaseId(''); setTargetId(''); setDatabaseHistory([]); setHistoryDatePicker(null)
     if (!player) return
     void runRequest(async (signal) => {
       const rows = await fetchLocalCrossMemberHistory(player.regionId, player.unionId, player.playerId, 0, { signal }, true)
@@ -382,6 +384,23 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     ? baseId : records.find((record) => record.id !== activeTargetId)?.id || ''
   const target = records.find((record) => record.id === activeTargetId)
   const base = records.find((record) => record.id === activeBaseId)
+  const historyDate = (record: CompareSnapshot | undefined) => record ? dateLabel(record.capturedAt) : ''
+  const historyDates = useMemo(() => [...new Set(records.map((record) => historyDate(record)).filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value)))], [records])
+
+  function selectHistoryDate(kind: 'base' | 'target', value: string) {
+    const selected = records.find((record) => historyDate(record) === value)
+    if (!selected) {
+      setMessage('该日期暂无数据库历史记录')
+      return
+    }
+    if (kind === 'base') {
+      setBaseId(selected.id)
+      if (selected.id === activeTargetId) setTargetId(activeBaseId)
+    } else {
+      setTargetId(selected.id)
+      if (selected.id === activeBaseId) setBaseId(activeTargetId)
+    }
+  }
   const pair = useMemo(() => comparisonMode === 'history' && base && target ? { base, target } : null, [comparisonMode, base, target])
   const groupName = GROUPS.find((item) => item.key === group)?.name || '全部属性'
   const view = useMemo(() => createView(comparisonMode === 'history' ? [] : players, attrs, groupName, pair), [players, comparisonMode, attrs, groupName, pair])
@@ -495,11 +514,10 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     </article>)}{Array.from({ length: 4 - players.length }, (_, index) => <button type="button" className="pc-slot-empty" key={`empty-${index}`} onClick={() => { if (mode === 'mine') chooseMode('player'); searchRef.current?.focus() }}>＋ 添加玩家</button>)}</div>
 
     <section className="pc-panel pc-controls" aria-label="对比方式和属性筛选"><div className="pc-selector-row"><div className="pc-segments" role="group" aria-label="对比方式">
-      <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => { setComparisonMode('players'); requestRef.current?.abort(); setDatabaseHistory([]) }}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => { setComparisonMode('history'); loadDatabaseHistory(actualHistoryKey) }}>历史对比</button>
+      <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => { setComparisonMode('players'); setHistoryDatePicker(null); requestRef.current?.abort(); setDatabaseHistory([]) }}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => { setComparisonMode('history'); setHistoryDatePicker(null); loadDatabaseHistory(actualHistoryKey) }}>历史对比</button>
     </div><div className="pc-actions"><span className="pc-muted">数据库历史</span></div></div>
       {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => loadDatabaseHistory(event.target.value)}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
-        <label>A · 基准记录<select aria-label="A 基准记录" value={activeBaseId} disabled={records.length < 2} onChange={(event) => { const nextId = event.target.value; setBaseId(nextId); if (nextId === activeTargetId) setTargetId(activeBaseId) }}>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
-        <label>B · 对比记录<select aria-label="B 对比记录" value={activeTargetId} disabled={!records.length} onChange={(event) => { const nextId = event.target.value; setTargetId(nextId); if (nextId === activeBaseId) setBaseId(activeTargetId) }}>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
+        <div className="pc-history-date-range"><AvailableTrendDatePicker label="A · 基准日期" value={historyDate(base)} otherDate={historyDate(target)} endpoint="start" availableDates={historyDates} disabled={records.length < 2} open={historyDatePicker === 'base'} onOpenChange={(open) => setHistoryDatePicker(open ? 'base' : null)} onChange={(date) => selectHistoryDate('base', date)} /><span className="pc-history-range-separator" aria-hidden="true">至</span><AvailableTrendDatePicker label="B · 对比日期" value={historyDate(target)} otherDate={historyDate(base)} endpoint="end" availableDates={historyDates} disabled={!records.length} open={historyDatePicker === 'target'} alignEnd onOpenChange={(open) => setHistoryDatePicker(open ? 'target' : null)} onChange={(date) => selectHistoryDate('target', date)} /></div>
         <button type="button" className="btn btn-ghost btn-sm" disabled={!pair} onClick={() => { if (pair) { setBaseId(pair.target.id); setTargetId(pair.base.id) } }}>交换 A / B</button></div>
         <p className="pc-history-help" role="status">{records.length === 0 ? '暂无数据库历史记录，请先选择有采集记录的玩家。' : records.length === 1 ? '该玩家目前只有 1 条数据库历史记录，暂时无法形成 A / B 对比。' : `已读取 ${records.length} 条数据库历史记录，A 为基准，B 为对比。`}</p></>}
       <div className="pc-groups" role="group" aria-label="属性分组">{GROUPS.map((item) => <button type="button" key={item.key} aria-pressed={group === item.key} onClick={() => setGroup(item.key)}>{item.name}{item.key === 'focus' ? ` · ${store.favorites.length}` : ''}</button>)}</div>

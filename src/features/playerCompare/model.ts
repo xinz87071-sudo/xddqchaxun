@@ -125,6 +125,11 @@ export function timeLabel(value: string | null): string {
   return valid ? new Date(Date.parse(valid) + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ') : '采集时间未知'
 }
 
+export function dateLabel(value: string | null): string {
+  const valid = captureTime(value)
+  return valid ? new Date(Date.parse(valid) + 8 * 3600000).toISOString().slice(0, 10) : '采集日期未知'
+}
+
 export function playerKey(player: Pick<ComparePlayer, 'playerId' | 'serverId' | 'regionId' | 'unionId'>): string {
   // Public member IDs are opaque and guild-scoped; never decode or substitute a nickname.
   return JSON.stringify([player.playerId, player.serverId ?? `${player.regionId}/${player.unionId}`])
@@ -272,7 +277,7 @@ export function historyRecords(records: CompareSnapshot[], identity: string) {
   return records.filter((record) => record.playerKey === identity).sort((a, b) =>
     (a.capturedAt || a.savedAt).localeCompare(b.capturedAt || b.savedAt) || a.savedAt.localeCompare(b.savedAt) || a.id.localeCompare(b.id))
 }
-export function recordLabel(record: CompareSnapshot) { return record.capturedAt ? timeLabel(record.capturedAt) : `时间未知 / 保存于 ${timeLabel(record.savedAt)}` }
+export function recordLabel(record: CompareSnapshot) { return record.capturedAt ? dateLabel(record.capturedAt) : `日期未知 / 保存于 ${dateLabel(record.savedAt)}` }
 
 export function comparePath(regionId: number, unionId: string, memberId: string) {
   return `/player-compare?${new URLSearchParams({ region: String(regionId), union: unionId, member: memberId })}`

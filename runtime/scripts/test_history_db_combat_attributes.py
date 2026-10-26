@@ -227,6 +227,38 @@ class HistoryDbCombatAttributeTest(unittest.TestCase):
             'reduce_breaking_armor': '110',
         }])
 
+    def test_full_member_pool_writes_heal_and_spirit_attributes_to_daily_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'daily-attributes.sqlite3'
+            member = {
+                'region_id': 371,
+                'union_id': 'u',
+                'union_name': '每日属性盟',
+                'player_id': 'p',
+                'server_id': 310004,
+                'player_name': '甲',
+                'fight_power': '123',
+                'realm_id': 10,
+                'attrs_ok': True,
+                'damage_buff': '1',
+                'damage_reduction': '2',
+                'strong_heal': '3',
+                'weak_heal': '4',
+                'strong_spirit': '5',
+                'weak_spirit': '6',
+            }
+            import_full_member_rows([member], recorded_at='2026-09-04 10:00:00', db_path=db_path)
+
+            rows = query_member_power_history(
+                371, 'u', 'p', include_all_attributes=True, db_path=db_path,
+            )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            {column: rows[0][column] for column in ('strong_heal', 'weak_heal', 'strong_spirit', 'weak_spirit')},
+            {'strong_heal': '3', 'weak_heal': '4', 'strong_spirit': '5', 'weak_spirit': '6'},
+        )
+
     def test_snapshot_selected_raw_labels_import_without_making_new_attrs_required(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)

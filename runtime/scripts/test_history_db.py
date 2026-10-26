@@ -676,7 +676,13 @@ class HistoryDbTests(unittest.TestCase):
 
         helper(conn)
 
-        self.assertEqual(conn.columns, {'damage_buff', 'damage_reduction'})
+        self.assertEqual(
+            conn.columns,
+            {
+                'damage_buff', 'damage_reduction',
+                'strong_heal', 'weak_heal', 'strong_spirit', 'weak_spirit',
+            },
+        )
         self.assertEqual(conn.pragma_calls, 2)
 
     def test_ensure_member_daily_columns_reraises_duplicate_if_column_is_still_missing(self):

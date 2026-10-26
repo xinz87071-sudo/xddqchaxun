@@ -37,7 +37,14 @@ from rating_merge_epochs import (
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = ROOT / 'data' / 'xddq_history.sqlite3'
 DEFAULT_CROSS_ROOT = ROOT / 'outputs' / 'cross_regions'
-MEMBER_DAILY_ATTR_COLUMNS = ('damage_buff', 'damage_reduction')
+MEMBER_DAILY_ATTR_COLUMNS = (
+    'damage_buff',
+    'damage_reduction',
+    'strong_heal',
+    'weak_heal',
+    'strong_spirit',
+    'weak_spirit',
+)
 MEMBER_COMBAT_ATTR_COLUMNS = (
     'parry',
     'reduce_parry',
@@ -302,6 +309,10 @@ def init_db(conn: sqlite3.Connection) -> None:
           rate text,
           damage_buff text,
           damage_reduction text,
+          strong_heal text,
+          weak_heal text,
+          strong_spirit text,
+          weak_spirit text,
           parry text,
           reduce_parry text,
           breaking_armor text,
@@ -697,6 +708,12 @@ def _import_full_member_rows(
                 if member.get('damage_reduction') in (None, '')
                 else to_text(member.get('damage_reduction'))
             ) if attrs_ok else None
+            daily_latest_values = tuple(
+                None
+                if not attrs_ok or member.get(column) in (None, '')
+                else to_text(member.get(column))
+                for column in LATEST_ATTR_COLUMNS[2:]
+            )
             daily_combat_values = tuple(
                 nullable_raw_text(member.get(column)) if attrs_ok else None
                 for column in MEMBER_COMBAT_ATTR_COLUMNS
@@ -727,9 +744,14 @@ def _import_full_member_rows(
                   player_id, recorded_day, recorded_at, region_id, union_id,
                   server_id, player_name, union_name, fight_power, realm_id,
                   position, rate, damage_buff, damage_reduction,
+                  strong_heal, weak_heal, strong_spirit, weak_spirit,
                   parry, reduce_parry, breaking_armor, reduce_breaking_armor,
                   universe_level, universe_puzzle_level, divine_spinal_level
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) values (
+                  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?
+                )
                 on conflict(player_id, recorded_day) do update set
                   recorded_at=excluded.recorded_at,
                   region_id=excluded.region_id,
@@ -751,6 +773,22 @@ def _import_full_member_rows(
                   damage_reduction=case
                     when excluded.damage_reduction is null or excluded.damage_reduction = '' then member_daily_history.damage_reduction
                     else excluded.damage_reduction
+                  end,
+                  strong_heal=case
+                    when excluded.strong_heal is null or excluded.strong_heal = '' then member_daily_history.strong_heal
+                    else excluded.strong_heal
+                  end,
+                  weak_heal=case
+                    when excluded.weak_heal is null or excluded.weak_heal = '' then member_daily_history.weak_heal
+                    else excluded.weak_heal
+                  end,
+                  strong_spirit=case
+                    when excluded.strong_spirit is null or excluded.strong_spirit = '' then member_daily_history.strong_spirit
+                    else excluded.strong_spirit
+                  end,
+                  weak_spirit=case
+                    when excluded.weak_spirit is null or excluded.weak_spirit = '' then member_daily_history.weak_spirit
+                    else excluded.weak_spirit
                   end,
                   parry=case
                     when excluded.parry is null or excluded.parry = '' then member_daily_history.parry
@@ -797,6 +835,7 @@ def _import_full_member_rows(
                     None if member.get('rate') in (None, '') else to_text(member.get('rate')),
                     daily_damage_buff,
                     daily_damage_reduction,
+                    *daily_latest_values,
                     *daily_combat_values,
                     *level_values,
                 ),
@@ -2913,6 +2952,8 @@ def query_member_power_history(
             f'''
             select daily.recorded_day, daily.recorded_at, daily.fight_power, daily.realm_id,
                    daily.damage_buff, daily.damage_reduction,
+                   daily.strong_heal, daily.weak_heal,
+                   daily.strong_spirit, daily.weak_spirit,
                    daily.parry, daily.reduce_parry, daily.breaking_armor,
                    daily.reduce_breaking_armor,
                    {provenance_fields}
@@ -2988,6 +3029,14 @@ def query_member_power_history(
                         if legacy_attrs.get('damage_reduction') in (None, '')
                         else legacy_attrs['damage_reduction']
                     )
+                latest_attributes = {
+                    column: nullable_raw_text(
+                        row[column]
+                        if row[column] not in (None, '')
+                        else legacy_attrs.get(column)
+                    )
+                    for column in LATEST_ATTR_COLUMNS[2:]
+                }
                 combat_values = {
                     column: nullable_raw_text(
                         row[column]
@@ -3005,10 +3054,7 @@ def query_member_power_history(
                     **combat_values,
                 }
                 if include_all_attributes:
-                    item.update({
-                        column: nullable_raw_text(legacy_attrs.get(column))
-                        for column in LATEST_ATTR_COLUMNS[2:]
-                    })
+                    item.update(latest_attributes)
                 if fallback:
                     item['source_kind'] = source_kind
                     item['source_recorded_at'] = row['source_recorded_at'] or row['recorded_at']

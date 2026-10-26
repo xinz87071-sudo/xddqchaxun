@@ -18,7 +18,7 @@ html[data-theme='light'] .player-compare-page { --pc-tone-0: #155e63; --pc-tone-
 .pc-reload-guild { margin-top: 12px; }
 .pc-region-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 760px; margin-top: 12px; }
 .pc-region-fields label, .pc-history-fields label { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--fg-secondary); font-size: 12px; }
-.pc-history-fields select { width: 100%; }
+.pc-history-fields select, .pc-history-fields input[type='date'] { width: 100%; }
 .pc-filter-control { position: relative; min-width: 0; }
 .pc-filter-trigger { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-s1); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; text-align: left; }
 .pc-filter-trigger:hover:not(:disabled) { border-color: var(--primary); }
@@ -38,7 +38,7 @@ html[data-theme='light'] .player-compare-page { --pc-tone-0: #155e63; --pc-tone-
 .pc-filter-actions > span { flex: 1; }
 .pc-filter-clear { padding: 6px 10px; border: 0; border-radius: 6px; background: var(--primary); color: #fff; cursor: pointer; font: inherit; font-size: 12px; }
 .pc-filter-clear:hover { filter: brightness(1.08); }
-.pc-region-fields select, .pc-history-fields select { width: 100%; }
+.pc-region-fields select, .pc-history-fields select, .pc-history-fields input[type='date'] { width: 100%; }
 .pc-guild-results { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; max-height: 180px; overflow-y: auto; }
 .pc-guild-results button { display: grid; gap: 4px; text-align: left; padding: 8px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-s1); color: var(--fg); cursor: pointer; font: inherit; font-size: 13px; }
 .pc-guild-results small { color: var(--fg-tertiary); }
@@ -78,7 +78,9 @@ html[data-theme='light'] .player-compare-page { --pc-tone-0: #155e63; --pc-tone-
 .pc-dim { opacity: .48; }
 .pc-panel { border: 1px solid var(--border); border-radius: 14px; background: var(--bg-s1); padding: 18px 20px; }
 .pc-controls { margin-bottom: 16px; }
-.pc-history-fields { display: grid; grid-template-columns: minmax(190px, 1.15fr) repeat(2, minmax(190px, 1fr)) auto; align-items: end; gap: 10px; margin-top: 16px; }
+.pc-history-fields { display: grid; grid-template-columns: minmax(190px, 1.15fr) minmax(0, 1.7fr) auto; align-items: end; gap: 10px; margin-top: 16px; }
+.pc-history-date-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 8px; }
+.pc-history-date-range > span { padding-bottom: 11px; color: var(--fg-tertiary); font-size: 12px; }
 .pc-history-help { margin: 9px 0 0; color: var(--fg-tertiary); font-size: 12px; line-height: 1.5; }
 .pc-snapshot-manager { margin-top: 10px; font-size: 12px; }
 .pc-snapshot-manager summary, .pc-favorites summary { cursor: pointer; color: var(--fg-secondary); }
@@ -118,13 +120,13 @@ html[data-theme='light'] .player-compare-page { --pc-tone-0: #155e63; --pc-tone-
 @media (max-width: 760px) {
   .pc-heading { align-items: flex-start; gap: 14px; }.pc-heading h1 { font-size: 24px; }.pc-actions { gap: 6px; }
   .pc-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .pc-panel { padding: 14px 12px; }.pc-history-fields { grid-template-columns: 1fr 1fr; }.pc-history-fields select { width: 100%; }
-  .pc-history-fields > label:first-child { grid-column: 1 / -1; }.pc-history-fields > button { justify-self: start; }
+  .pc-panel { padding: 14px 12px; }.pc-history-fields { grid-template-columns: 1fr 1fr; }.pc-history-fields select, .pc-history-fields input[type='date'] { width: 100%; }
+  .pc-history-fields > label:first-child, .pc-history-date-range { grid-column: 1 / -1; }.pc-history-fields > button { justify-self: start; }
   .pc-favorites > div { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .pc-region-fields { grid-template-columns: 1fr; }.pc-table th, .pc-table td { padding: 12px 10px; }
   .pc-member-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 400px) {
-  .pc-history-fields { grid-template-columns: 1fr; }.pc-history-fields > label:first-child { grid-column: auto; }
+  .pc-history-fields { grid-template-columns: 1fr; }.pc-history-fields > label:first-child, .pc-history-date-range { grid-column: auto; }
   .pc-segments button { padding-inline: 8px; }
 }

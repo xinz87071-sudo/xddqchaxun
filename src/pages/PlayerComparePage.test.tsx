@@ -97,6 +97,9 @@ describe('website player comparison interaction', () => {
     ])
     await click('历史对比')
     expect(h.history).toHaveBeenCalledWith(19, 'union-a', 'public-a', 0, expect.objectContaining({ signal: expect.any(AbortSignal) }), true)
+    const historyDateTriggers = [...container.querySelectorAll<HTMLButtonElement>('.pc-history-date-range .guild-trend-calendar__trigger')]
+    expect(historyDateTriggers).toHaveLength(2)
+    expect(historyDateTriggers.map((trigger) => trigger.textContent)).toEqual(expect.arrayContaining(['2026-10-20', '2026-10-22']))
     expect(container.querySelector('table')!.textContent).toContain('+10 个百分点')
     await click('交换 A / B'); expect(container.querySelector('table')!.textContent).toContain('-10 个百分点')
     expect(container.querySelector('.pc-snapshot-manager')).toBeNull()
@@ -106,29 +109,29 @@ describe('website player comparison interaction', () => {
     await mount(); await search(); await add('道友甲')
     h.history.mockResolvedValueOnce([
       { recorded_at: '2026-10-20 03:41:00', power: '100', role_level: 100, damage_buff: '12651', damage_reduction: '12252' },
+      { recorded_at: '2026-10-21 03:41:00', power: '150', role_level: 100, damage_buff: '12701', damage_reduction: '12252' },
       { recorded_at: '2026-10-22 03:41:00', power: '200', role_level: 101, damage_buff: '12751', damage_reduction: '12252' },
     ])
     await click('历史对比')
 
-    const selects = [...container.querySelectorAll<HTMLSelectElement>('.pc-history-fields select')]
-    expect(selects).toHaveLength(3)
-    const baseline = selects[1]
-    const comparison = selects[2]
+    const dates = [...container.querySelectorAll<HTMLButtonElement>('.pc-history-date-range .guild-trend-calendar__trigger')]
+    expect(dates).toHaveLength(2)
+    const baseline = dates[0]
+    const comparison = dates[1]
     expect(baseline.disabled).toBe(false)
-    const options = [...baseline.options].filter((option) => option.value)
-    expect(options).toHaveLength(2)
-    const selectedId = options[1].value
-    await act(async () => {
-      baseline.value = selectedId
-      baseline.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    expect(baseline.value).toBe(selectedId)
-    expect(comparison.value).not.toBe(selectedId)
-    expect(container.querySelector('table')?.textContent).toContain('-10 个百分点')
+    await act(async () => baseline.click())
+    const unavailableLaterStart = container.querySelector<HTMLButtonElement>('.guild-trend-calendar__day[aria-label="2026-10-22"]')!
+    expect(unavailableLaterStart.disabled).toBe(true)
+    const selectableMiddleStart = container.querySelector<HTMLButtonElement>('.guild-trend-calendar__day[aria-label="2026-10-21"]')!
+    expect(selectableMiddleStart.disabled).toBe(false)
+    await act(async () => selectableMiddleStart.click())
+    expect(baseline.textContent).toContain('2026-10-21')
+    expect(comparison.textContent).toContain('2026-10-22')
+    expect(container.querySelector('table')?.textContent).toContain('+5 个百分点')
   })
   it('explains why the baseline control is unavailable with only one database record', async () => {
     await mount(); await search(); await add('道友甲'); h.history.mockResolvedValueOnce([{ recorded_at: '2026-10-20 03:41:00', power: '100', role_level: 100 }]); await click('历史对比')
-    const baseline = container.querySelector<HTMLSelectElement>('select[aria-label="A 基准记录"]')!
+    const baseline = container.querySelector<HTMLButtonElement>('button[aria-label="A · 基准日期"]')!
     expect(baseline.disabled).toBe(true)
     expect(container.querySelector('.pc-history-help')?.textContent).toContain('只有 1 条数据库历史记录')
   })

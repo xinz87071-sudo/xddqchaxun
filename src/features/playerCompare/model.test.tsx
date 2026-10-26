@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   ATTRIBUTES, addPlayer, boundSnapshots, calculateStats, captureTime, comparePath, compareValues, createView, decimalText,
-  formatDelta, formatValue, fromGuildMember, fromMemberHistory, fromSearchMember, historyDelta, historyRecords, makeSnapshot, mergeSnapshots,
+  dateLabel, formatDelta, formatValue, fromGuildMember, fromMemberHistory, fromSearchMember, historyDelta, historyRecords, makeSnapshot, mergeSnapshots,
   normalizeValues, playerKey, ratio, readCompareSeed, visibleAttributes,
 } from './model'
 import { ComparisonPanel } from './ComparisonPanel'
@@ -44,6 +44,11 @@ describe('player comparison data boundary', () => {
     expect(fromSearchMember(searchMember({ attributesUpdatedAt: '' })).capturedAt).toBeNull()
     const guild = guildData(); delete guild.meta.attrsCreatedAt
     expect(fromGuildMember(guild.members[0], guild).capturedAt).toBeNull()
+  })
+
+  it('formats history selection labels to the China calendar date only', () => {
+    expect(dateLabel('2026-10-22T03:41:00.000Z')).toBe('2026-10-22')
+    expect(dateLabel(null)).toBe('采集日期未知')
   })
   it('produces the same identity and units through search and guild entrypoints', () => {
     const a = player(), data = guildData(), b = fromGuildMember(data.members[0], data)
