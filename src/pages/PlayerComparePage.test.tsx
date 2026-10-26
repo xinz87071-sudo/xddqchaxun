@@ -45,7 +45,7 @@ async function select(selector: string, value: string) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   window.localStorage.clear(); window.sessionStorage.clear()
-  h.user = memberUser(); h.params = new URLSearchParams()
+  h.user = memberUser({ role: 'admin' }); h.params = new URLSearchParams()
   h.search.mockReset().mockResolvedValue(response()); h.guild.mockReset().mockResolvedValue(guildData())
   h.regions.mockReset().mockResolvedValue({ rows: [], total: 0 }); h.png.mockReset().mockResolvedValue(undefined); h.blob.mockReset()
   vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -102,17 +102,26 @@ describe('website player comparison interaction', () => {
   it('loads own guild only on explicit selection and keeps unbound accounts off the API', async () => {
     await mount(); await click('我的妖盟')
     expect(h.guild).toHaveBeenCalledWith(19, 'union-a', expect.objectContaining({ signal: expect.any(AbortSignal) }))
-    h.user = memberUser({ id: 12, region_id: 0, union_id: '' }); await mount(); await click('我的妖盟')
+    h.user = memberUser({ id: 12, role: 'admin', region_id: 0, union_id: '' }); await mount(); await click('我的妖盟')
     expect(h.guild).toHaveBeenCalledTimes(1); expect(container.textContent).toContain('绑定妖盟')
   })
-  it('offers bounded region choices and fetches only the selected guild', async () => {
-    h.regions.mockResolvedValue({ total: 1, rows: [{ id: 19, label: '跨服19', alliances: [{ id: 'g', name: '测试妖盟', sourceRegionId: 19, unionId: 'union-a' }] }] })
+  it('filters by the shared alliance tags, then opens the selected guild members in a dialog', async () => {
+    h.regions.mockResolvedValue({
+      total: 1,
+      mountains: { minSid: 1, maxSid: 1055, names: [] },
+      rows: [{ id: 19, label: '跨服19', minSid: 100, maxSid: 1055, alliances: [{
+        id: 'g', name: '测试妖盟', sourceRegionId: 19, unionId: 'union-a', allianceTag: { name: '九霄联盟', color: '#49a985' },
+      }] }],
+    })
     await mount(); await click('按联盟选人')
-    expect(h.regions).toHaveBeenCalledWith({ limit: 24 }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(h.regions).toHaveBeenCalledWith({ all: true }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(h.guild).not.toHaveBeenCalled()
-    await select('.pc-region-fields label:first-child select', '19')
-    await select('.pc-region-fields label:last-child select', 'g')
+    expect(container.querySelector('.pc-region-fields')?.textContent).toContain('联盟')
+    await select('.pc-region-fields label:first-child select', '九霄联盟\u001f#49a985')
+    await select('.pc-region-fields label:last-child select', '19/union-a')
     expect(h.guild).toHaveBeenCalledTimes(1); expect(container.querySelector('.pc-result-list')!.textContent).toContain('道友甲')
+    expect(container.querySelector('[role="dialog"]')).toBeTruthy()
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('测试妖盟')
   })
   it('hydrates a member deep link into the existing tab-local lineup, not a separate demo roster', async () => {
     writeLineup(window.sessionStorage, 11, [player({ playerId: 'other', name: '已有玩家' })])
@@ -122,18 +131,18 @@ describe('website player comparison interaction', () => {
     expect(container.textContent).toContain('已有玩家'); expect(container.textContent).toContain('道友甲')
     expect(h.guild).toHaveBeenCalledTimes(1)
   })
-  it('cancels a pending guild read when the selected region changes and ignores its stale members', async () => {
-    h.regions.mockResolvedValue({ total: 2, rows: [
-      { id: 19, label: '跨服19', alliances: [{ id: 'g', name: '测试妖盟', sourceRegionId: 19, unionId: 'union-a' }] },
-      { id: 20, label: '跨服20', alliances: [] },
+  it('cancels a pending guild read when the selected alliance changes and ignores its stale members', async () => {
+    h.regions.mockResolvedValue({ total: 2, mountains: { minSid: 1, maxSid: 100, names: [] }, rows: [
+      { id: 19, label: '跨服19', minSid: 1, maxSid: 50, alliances: [{ id: 'g', name: '测试妖盟', sourceRegionId: 19, unionId: 'union-a', allianceTag: { name: '九霄联盟', color: '#49a985' } }] },
+      { id: 20, label: '跨服20', minSid: 51, maxSid: 100, alliances: [{ id: 'h', name: '另一妖盟', sourceRegionId: 20, unionId: 'union-b', allianceTag: { name: '天门联盟', color: '#667eea' } }] },
     ] })
     let finish!: (value: ReturnType<typeof guildData>) => void
     h.guild.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     await mount(); await click('按联盟选人')
-    await select('.pc-region-fields label:first-child select', '19')
-    await select('.pc-region-fields label:last-child select', 'g')
+    await select('.pc-region-fields label:first-child select', '九霄联盟\u001f#49a985')
+    await select('.pc-region-fields label:last-child select', '19/union-a')
     const signal = h.guild.mock.calls[0][2].signal as AbortSignal
-    await select('.pc-region-fields label:first-child select', '20')
+    await select('.pc-region-fields label:first-child select', '天门联盟\u001f#667eea')
     expect(signal.aborted).toBe(true)
     await act(async () => finish(guildData()))
     expect(container.querySelector('.pc-result-list')).toBeNull()
@@ -147,7 +156,7 @@ describe('website player comparison interaction', () => {
   })
   it('isolates snapshots and lineup when the signed-in account changes', async () => {
     await mount(); await search(); await add('道友甲'); await click('保存选中快照')
-    h.user = memberUser({ id: 12 }); await mount()
+    h.user = memberUser({ id: 12, role: 'admin' }); await mount()
     expect(container.querySelectorAll('.pc-player')).toHaveLength(0)
     expect(container.textContent).toContain('0 份快照')
     expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(1)
