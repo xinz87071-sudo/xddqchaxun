@@ -74,7 +74,7 @@ export default function App() {
               <Route path="/register"><RegisterPage /></Route>
               <Route path="/rankings"><RankingsPage /></Route>
               <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
-              <Route path="/player-compare"><RequireMember><PlayerComparePage /></RequireMember></Route>
+              <Route path="/player-compare"><RequireAdmin><PlayerComparePage /></RequireAdmin></Route>
               <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
               <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
               <Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>

@@ -12,8 +12,10 @@ import { parseMemberSearchFilters, type MemberSearchFilters as Filters } from '.
 import { canSearchCrossRegions, CROSS_SEARCH_PAGE_SIZE, hasSearchCriteria, readSearchOffset, readSearchScope, SEARCH_SCOPES, submittedSearchScope, withCrossSearchOffset } from '../localData/searchScopes'
 import { SearchCrossResults } from '../components/SearchCrossResults'
 import { comparePath } from '../features/playerCompare/model'
+import { useAuth } from '../auth/AuthContext'
 
 export function SearchPage() {
+  const { user } = useAuth()
   const [params, setParams] = useSearchParams()
   const query = params.get('q') || ''
   const scope = readSearchScope(params.get('scope'))
@@ -221,7 +223,7 @@ export function SearchPage() {
                 </tr></thead><tbody>
               {data.members.map((member) => (
                 <tr key={member.playerId}>
-                  <td><Link to={`/guild/cross/${member.regionId}/${member.unionId}?member=${encodeURIComponent(member.playerId)}`}>{member.name}</Link><small><Link to={comparePath(member.regionId, member.unionId, member.playerId)}>加入属性对比</Link></small></td>
+                  <td><Link to={`/guild/cross/${member.regionId}/${member.unionId}?member=${encodeURIComponent(member.playerId)}`}>{member.name}</Link>{user?.role === 'admin' && <small><Link to={comparePath(member.regionId, member.unionId, member.playerId)}>加入属性对比</Link></small>}</td>
                   <td><span>{member.serverLabel}</span><small>{member.unionName}</small>{(member.universeLevel != null || member.divineSpinalLevel != null) && <small>{member.universeLevel != null ? `小世界 ${formatNumber(member.universeLevel)}级` : ''}{member.universeLevel != null && member.divineSpinalLevel != null ? ' · ' : ''}{member.divineSpinalLevel != null ? `神脊 ${formatNumber(member.divineSpinalLevel)}阶` : ''}</small>}</td>
                   <td><PowerText value={member.power} /></td><td>{formatNumber(member.roleLevel)}</td>
                   <td title={`属性采集：${member.attributesUpdatedAt || '未知'}`}>{formatAttrPercent(member.damageBuff)}</td>

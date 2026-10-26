@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { Download, RefreshCw, Search, X } from 'lucide-react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
-import { hasPremiumAccess } from '../auth/access'
 import type { MeUser } from '../api/types'
 import { fetchLocalSearch, fetchOwnedCrossGuild, fetchOwnedCrossRegions } from '../localData/client'
 import type { LocalSearchAlliance } from '../localData/types'
@@ -36,7 +35,7 @@ function initialLineup(userId: number) {
 export function PlayerComparePage() {
   const { user } = useAuth()
   // Keyed by account: never carry the previous account's in-memory records across a login switch.
-  return user && hasPremiumAccess(user.role) ? <PlayerCompareWorkspace key={user.id} user={user} /> : null
+  return user?.role === 'admin' ? <PlayerCompareWorkspace key={user.id} user={user} /> : null
 }
 
 function PlayerCompareWorkspace({ user }: { user: MeUser }) {

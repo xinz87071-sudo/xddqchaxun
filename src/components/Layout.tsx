@@ -19,6 +19,7 @@ export function Layout({ children }: { children: ReactNode }) {
   useSiteActivity(`${location.pathname}${location.search}`)
   const mainClassName = getMainClassName(location.pathname)
   const premiumAllowed = hasPremiumAccess(user?.role)
+  const playerCompareAllowed = user?.role === 'admin'
   const [membershipOpen, setMembershipOpen] = useState(false)
   const closeMembership = useCallback(() => setMembershipOpen(false), [])
   const guildPath = user?.region_id && user.union_id
@@ -88,15 +89,17 @@ export function Layout({ children }: { children: ReactNode }) {
               >
                 搜索
               </NavLink>
-              <NavLink
-                to="/player-compare"
-                className={({ isActive }) => (isActive ? 'active' : undefined)}
-                onMouseEnter={() => preloadRoute('/player-compare')}
-                onFocus={() => preloadRoute('/player-compare')}
-              >
-                玩家属性对比
-              </NavLink>
             </>
+          )}
+          {playerCompareAllowed && (
+            <NavLink
+              to="/player-compare"
+              className={({ isActive }) => (isActive ? 'active' : undefined)}
+              onMouseEnter={() => preloadRoute('/player-compare')}
+              onFocus={() => preloadRoute('/player-compare')}
+            >
+              玩家属性对比
+            </NavLink>
           )}
           {guildPath && (
             <NavLink
