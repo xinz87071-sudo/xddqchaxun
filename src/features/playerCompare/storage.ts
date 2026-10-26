@@ -1,10 +1,10 @@
-import { ATTRIBUTES, boundSnapshots, captureTime, normalizeValues, playerKey, type AttributeKey, type ComparePlayer, type CompareSnapshot } from './model'
+import { ATTRIBUTES, captureTime, normalizeValues, playerKey, type AttributeKey, type ComparePlayer } from './model'
 
-export interface CompareStore { snapshots: CompareSnapshot[]; favorites: AttributeKey[]; blocked: boolean; warning: string }
+export interface CompareStore { favorites: AttributeKey[]; blocked: boolean; warning: string }
 export interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void }
 export const storageKey = (userId: number) => `wendingtai.playerCompare.web.v1.user.${userId}`
 export const lineupKey = (userId: number) => `${storageKey(userId)}.lineup`
-export function emptyStore(): CompareStore { return { snapshots: [], favorites: ['damage_buff', 'damage_reduction', 'strong_spirit', 'weak_spirit'], blocked: false, warning: '' } }
+export function emptyStore(): CompareStore { return { favorites: ['damage_buff', 'damage_reduction', 'strong_spirit', 'weak_spirit'], blocked: false, warning: '' } }
 
 export function sanitizePlayer(input: unknown): ComparePlayer | null {
   if (!input || typeof input !== 'object') return null
@@ -22,27 +22,21 @@ export function sanitizePlayer(input: unknown): ComparePlayer | null {
     values: normalizeValues(value.values) }
   return { ...player, id: playerKey(player) }
 }
-function sanitizeSnapshot(input: unknown): CompareSnapshot | null {
-  const player = sanitizePlayer(input)
-  if (!player) return null
-  const value = input as Record<string, unknown>, savedAt = captureTime(value.savedAt)
-  if (typeof value.id !== 'string' || !/^[\w-]{1,100}$/.test(value.id) || !savedAt || value.playerKey !== player.id) return null
-  return { ...player, id: value.id, playerKey: player.id, savedAt }
-}
 export function readStore(storage: StorageLike, userId: number): CompareStore {
   try {
     const raw = storage.getItem(storageKey(userId)); if (!raw) return emptyStore()
     if (raw.length > 1_000_000) throw new Error('too large')
     const data = JSON.parse(raw)
-    if (data?.version !== 1 || !Array.isArray(data.snapshots) || !Array.isArray(data.favorites)) throw new Error('invalid schema')
-    return { snapshots: boundSnapshots(data.snapshots.slice(0, 1000).map(sanitizeSnapshot).filter((record: CompareSnapshot | null): record is CompareSnapshot => record != null)),
-      favorites: ATTRIBUTES.filter((attr) => data.favorites.includes(attr.key)).map((attr) => attr.key), blocked: false, warning: '' }
+    // Version 1 may still contain browser snapshots. They are intentionally
+    // ignored; only the user's attribute preferences are migrated forward.
+    if ((data?.version !== 1 && data?.version !== 2) || !Array.isArray(data.favorites)) throw new Error('invalid schema')
+    return { favorites: ATTRIBUTES.filter((attr) => data.favorites.includes(attr.key)).map((attr) => attr.key), blocked: false, warning: '' }
   } catch { return { ...emptyStore(), blocked: true, warning: '本地记录不可读，原数据未覆盖；修改仅本页有效' } }
 }
 export function writeStore(storage: StorageLike, userId: number, store: CompareStore): string {
   if (store.blocked) return store.warning
   try {
-    storage.setItem(storageKey(userId), JSON.stringify({ version: 1, snapshots: store.snapshots, favorites: store.favorites }))
+    storage.setItem(storageKey(userId), JSON.stringify({ version: 2, favorites: store.favorites }))
     return ''
   } catch { return '本地写入失败，修改仅本页有效' }
 }

@@ -3,7 +3,7 @@ import { Download, RefreshCw, Search, X } from 'lucide-react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import type { MeUser } from '../api/types'
-import { fetchLocalSearch, fetchOwnedCrossGuild, fetchOwnedCrossRegions } from '../localData/client'
+import { fetchLocalCrossMemberHistory, fetchLocalSearch, fetchOwnedCrossGuild, fetchOwnedCrossRegions } from '../localData/client'
 import type { LocalSearchAlliance } from '../localData/types'
 import type { OwnedCrossAlliance, OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import {
@@ -15,8 +15,8 @@ import {
 import { ComparisonPanel } from '../features/playerCompare/ComparisonPanel'
 import { downloadBlob, downloadComparisonPng, exportCsv } from '../features/playerCompare/export'
 import {
-  ATTRIBUTES, GROUPS, addPlayer, createView, fromGuildMember, fromSearchMember, historyRecords,
-  makeSnapshot, mergeSnapshots, readCompareSeed, recordLabel, timeLabel, uiColor, visibleAttributes,
+  ATTRIBUTES, GROUPS, addPlayer, createView, fromGuildMember, fromMemberHistory, fromSearchMember, historyRecords,
+  readCompareSeed, recordLabel, timeLabel, uiColor, visibleAttributes,
   type ComparePlayer, type CompareSnapshot, type GroupKey,
 } from '../features/playerCompare/model'
 import { emptyStore, readLineup, readStore, writeLineup, writeStore, type CompareStore } from '../features/playerCompare/storage'
@@ -150,7 +150,7 @@ function MemberDialog({
 
 function initialStore(userId: number) {
   try { return readStore(window.localStorage, userId) }
-  catch { return { ...emptyStore(), blocked: true, warning: '本地存储不可用，快照仅本页有效' } }
+  catch { return { ...emptyStore(), blocked: true, warning: '本地存储不可用，关注项仅本页有效' } }
 }
 function initialLineup(userId: number) {
   try { return readLineup(window.sessionStorage, userId) } catch { return [] }
@@ -193,6 +193,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const [baseId, setBaseId] = useState('')
   const [targetId, setTargetId] = useState('')
   const [historyFocus, setHistoryFocus] = useState('')
+  const [databaseHistory, setDatabaseHistory] = useState<CompareSnapshot[]>([])
   const searchRef = useRef<HTMLInputElement>(null)
   const requestRef = useRef<AbortController | null>(null)
   const exportRef = useRef<AbortController | null>(null)
@@ -256,25 +257,12 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     return !warning
   }
 
-  function saveSnapshots() {
-    if (!playersRef.current.length) return
-    const current = storeRef.current
-    const result = mergeSnapshots(current.snapshots, playersRef.current.map((player) => makeSnapshot(player)))
-    const saved = commit({ ...current, snapshots: result.snapshots })
-    setMessage(!saved ? '快照仅本页有效，未写入本地' : result.added ? `已保存 ${result.added} 份快照` : '相同数据已保存，未重复创建历史')
-  }
-
-  function deleteSnapshot(record: CompareSnapshot) {
-    if (!window.confirm(`删除 ${record.name} 的这份本地快照？\n${recordLabel(record)}`)) return
-    const saved = commit({ ...storeRef.current, snapshots: storeRef.current.snapshots.filter((item) => item.id !== record.id) })
-    setMessage(saved ? '已删除该快照' : '仅从本页移除，未能写入本地')
-  }
-
   function clearResults() {
     requestRef.current?.abort()
     setCandidates([]); setAlliances([]); setRegions([]); setSearched(false); setLimited(false)
     setMemberFilter(''); setAllianceTags([]); setSelectedGuildKeys([])
     setSelectedGuild(null); setMemberDialogOpen(false)
+    setHistoryKey(''); setBaseId(''); setTargetId(''); setDatabaseHistory([])
   }
   function closeMemberDialog() {
     requestRef.current?.abort(); setBusy(false); setCandidates([]); setMemberFilter(''); setSelectedGuildKeys([])
@@ -367,14 +355,25 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     })
   }
 
+  function loadDatabaseHistory(playerId: string) {
+    const player = playersRef.current.find((item) => item.id === playerId)
+    setHistoryKey(playerId); setBaseId(''); setTargetId(''); setDatabaseHistory([])
+    if (!player) return
+    void runRequest(async (signal) => {
+      const rows = await fetchLocalCrossMemberHistory(player.regionId, player.unionId, player.playerId, 0, { signal }, true)
+      if (signal.aborted || !mounted.current) return
+      const records = rows.map((row, index) => fromMemberHistory(player, row, index)).filter((record): record is CompareSnapshot => record != null)
+      setDatabaseHistory(records)
+      setMessage(records.length ? `已读取 ${records.length} 条数据库历史记录` : '暂无数据库历史记录')
+    })
+  }
+
   const attrs = useMemo(() => visibleAttributes(group, store.favorites), [group, store.favorites])
   const identities = useMemo(() => {
-    const map = new Map(players.map((player) => [player.id, { id: player.id, name: player.name, server: player.server }]))
-    store.snapshots.forEach((record) => { if (!map.has(record.playerKey)) map.set(record.playerKey, { id: record.playerKey, name: record.name, server: record.server }) })
-    return [...map.values()]
-  }, [players, store.snapshots])
+    return players.map((player) => ({ id: player.id, name: player.name, server: player.server }))
+  }, [players])
   const actualHistoryKey = identities.some((item) => item.id === historyKey) ? historyKey : identities[0]?.id || ''
-  const records = useMemo(() => historyRecords(store.snapshots, actualHistoryKey), [store.snapshots, actualHistoryKey])
+  const records = useMemo(() => historyRecords(databaseHistory, actualHistoryKey), [databaseHistory, actualHistoryKey])
   // Keep each controlled select tied to a valid record ID. The previous code
   // rendered a derived fallback object, which could overwrite an empty or
   // stale selection during reconciliation and make the control look inert.
@@ -455,7 +454,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   return <div className="player-compare-page">
     <div className="pc-heading"><h1>玩家属性对比</h1><div className="pc-actions">
       <button type="button" className="btn btn-ghost btn-sm" disabled={!players.length || busy} onClick={refreshPlayers}><RefreshCw size={15} />刷新数据</button>
-      <button type="button" className="btn btn-ghost btn-sm" disabled={!players.length} onClick={() => { changePlayers([]); setFocusId(''); setMessage('已清空阵容，历史快照保留') }}>清空阵容</button>
+      <button type="button" className="btn btn-ghost btn-sm" disabled={!players.length} onClick={() => { changePlayers([]); setFocusId(''); setDatabaseHistory([]); setMessage('已清空阵容') }}>清空阵容</button>
       <button type="button" className="btn btn-ghost btn-sm" disabled={!view.stats.players.length || !attrs.length} onClick={() => downloadBlob(new Blob([exportCsv(view)], { type: 'text/csv;charset=utf-8' }), pair ? '玩家属性对比_历史.csv' : '玩家属性对比.csv')}>导出数据</button>
       <button type="button" className="btn btn-sm" disabled={!ready || exporting} onClick={() => void exportImage()}><Download size={15} />{exporting ? '生成中…' : '导出图片'}</button>
     </div></div>
@@ -496,14 +495,13 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     </article>)}{Array.from({ length: 4 - players.length }, (_, index) => <button type="button" className="pc-slot-empty" key={`empty-${index}`} onClick={() => { if (mode === 'mine') chooseMode('player'); searchRef.current?.focus() }}>＋ 添加玩家</button>)}</div>
 
     <section className="pc-panel pc-controls" aria-label="对比方式和属性筛选"><div className="pc-selector-row"><div className="pc-segments" role="group" aria-label="对比方式">
-      <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => setComparisonMode('players')}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => setComparisonMode('history')}>历史对比</button>
-    </div><div className="pc-actions"><span className="pc-muted">{store.snapshots.length} 份快照</span><button type="button" className="btn btn-ghost btn-sm" disabled={!players.length} onClick={saveSnapshots} title="保存当前已采集数据到本浏览器，不发起游戏采集">保存选中快照</button></div></div>
-      {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => { setHistoryKey(event.target.value); setBaseId(''); setTargetId('') }}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
+      <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => { setComparisonMode('players'); requestRef.current?.abort(); setDatabaseHistory([]) }}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => { setComparisonMode('history'); loadDatabaseHistory(actualHistoryKey) }}>历史对比</button>
+    </div><div className="pc-actions"><span className="pc-muted">数据库历史</span></div></div>
+      {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => loadDatabaseHistory(event.target.value)}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
         <label>A · 基准记录<select aria-label="A 基准记录" value={activeBaseId} disabled={records.length < 2} onChange={(event) => { const nextId = event.target.value; setBaseId(nextId); if (nextId === activeTargetId) setTargetId(activeBaseId) }}>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
         <label>B · 对比记录<select aria-label="B 对比记录" value={activeTargetId} disabled={!records.length} onChange={(event) => { const nextId = event.target.value; setTargetId(nextId); if (nextId === activeBaseId) setBaseId(activeTargetId) }}>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
         <button type="button" className="btn btn-ghost btn-sm" disabled={!pair} onClick={() => { if (pair) { setBaseId(pair.target.id); setTargetId(pair.base.id) } }}>交换 A / B</button></div>
-        <p className="pc-history-help" role="status">{records.length === 0 ? '该玩家还没有历史快照，请先保存当前数据。' : records.length === 1 ? '该玩家目前只有 1 份历史快照，请先刷新数据并保存一次不同记录。' : `已保存 ${records.length} 份历史快照，A 为基准，B 为对比。全部十项属性都会随快照保存。`}</p>
-        <details className="pc-snapshot-manager"><summary>快照（{records.length}）</summary><ul>{[...records].reverse().map((record) => <li key={record.id}><span>{recordLabel(record)}</span><button type="button" onClick={() => deleteSnapshot(record)} aria-label={`删除 ${record.name} ${recordLabel(record)} 的快照`}>删除</button></li>)}</ul></details></>}
+        <p className="pc-history-help" role="status">{records.length === 0 ? '暂无数据库历史记录，请先选择有采集记录的玩家。' : records.length === 1 ? '该玩家目前只有 1 条数据库历史记录，暂时无法形成 A / B 对比。' : `已读取 ${records.length} 条数据库历史记录，A 为基准，B 为对比。`}</p></>}
       <div className="pc-groups" role="group" aria-label="属性分组">{GROUPS.map((item) => <button type="button" key={item.key} aria-pressed={group === item.key} onClick={() => setGroup(item.key)}>{item.name}{item.key === 'focus' ? ` · ${store.favorites.length}` : ''}</button>)}</div>
       <details className="pc-favorites"><summary>编辑关注项（{store.favorites.length}）</summary><div className="pc-favorite-toggles" role="group" aria-label="编辑关注项">{ATTRIBUTES.map((attr) => <button className="pc-favorite-toggle" data-attribute-key={attr.key} type="button" key={attr.key} aria-pressed={store.favorites.includes(attr.key)} onClick={() => {
         const wanted = new Set(storeRef.current.favorites)
@@ -516,6 +514,6 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     {error && <p className="pc-error" role="alert">{error}</p>}
     {message && <p className="pc-feedback" role="status">{message}</p>}
     {ready ? <ComparisonPanel view={view} focusId={actualFocus} onFocus={comparisonMode === 'history' ? setHistoryFocus : setFocusId} />
-      : <div className="pc-panel pc-empty">{!attrs.length ? '请选择关注属性' : comparisonMode === 'history' ? '请选择同一玩家的两份不同快照' : '选择 2 至 4 位玩家开始对比'}</div>}
+      : <div className="pc-panel pc-empty">{!attrs.length ? '请选择关注属性' : comparisonMode === 'history' ? '请选择同一玩家的两条数据库历史记录' : '选择 2 至 4 位玩家开始对比'}</div>}
   </div>
 }

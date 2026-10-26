@@ -301,6 +301,10 @@ export interface MemberHistoryRow {
   recorded_at: string
   damage_buff?: number | string | null
   damage_reduction?: number | string | null
+  strong_heal?: number | string | null
+  weak_heal?: number | string | null
+  strong_spirit?: number | string | null
+  weak_spirit?: number | string | null
   parry?: number | string | null
   reduce_parry?: number | string | null
   breaking_armor?: number | string | null

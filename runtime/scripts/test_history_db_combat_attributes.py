@@ -182,6 +182,51 @@ class HistoryDbCombatAttributeTest(unittest.TestCase):
                         {column: 'TEXT' for column in COMBAT_COLUMNS},
                     )
 
+    def test_history_all_attributes_uses_same_day_member_attributes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = pathlib.Path(temp_dir) / 'daily-history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute(
+                    '''insert into member_daily_history (
+                       player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                       player_name, union_name, fight_power, realm_id, position, rate,
+                       damage_buff, damage_reduction, parry, reduce_parry,
+                       breaking_armor, reduce_breaking_armor
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    ('p', '2026-09-03', '2026-09-03 10:00:00', 371, 'u', 1,
+                     '甲', '测试盟', '100', 10, '1', '4',
+                     '101', '102', '107', '108', '109', '110'),
+                )
+                conn.execute(
+                    '''insert into member_attr_history (
+                       region_id, union_id, player_id, fight_power, realm_id,
+                       strong_heal, weak_heal, strong_spirit, weak_spirit,
+                       ok, recorded_at, source_path
+                     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (371, 'u', 'p', '100', 10, '103', '104', '105', '106', 1,
+                     '2026-09-03 10:01:00', 'same-day.json'),
+                )
+                conn.commit()
+
+            rows = query_member_power_history(371, 'u', 'p', include_all_attributes=True, db_path=db_path)
+
+        self.assertEqual(rows, [{
+            'recorded_at': '2026-09-03 10:00:00',
+            'power': '100',
+            'role_level': 10,
+            'damage_buff': '101',
+            'damage_reduction': '102',
+            'strong_heal': '103',
+            'weak_heal': '104',
+            'strong_spirit': '105',
+            'weak_spirit': '106',
+            'parry': '107',
+            'reduce_parry': '108',
+            'breaking_armor': '109',
+            'reduce_breaking_armor': '110',
+        }])
+
     def test_snapshot_selected_raw_labels_import_without_making_new_attrs_required(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)

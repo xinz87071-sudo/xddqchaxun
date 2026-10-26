@@ -1543,7 +1543,7 @@ describe('local data client', () => {
       }),
     )
 
-    const rows = await fetchLocalCrossMemberHistory(408, 4081, 1001, 30)
+    const rows = await fetchLocalCrossMemberHistory(408, 4081, 1001, 30, undefined, true)
 
     expect(rows).toEqual([
       {
@@ -1552,6 +1552,6 @@ describe('local data client', () => {
         role_level: 123,
       },
     ])
-    expect(requests).toEqual(['/local-data/cross/408/4081/member/1001/history?days=30'])
+    expect(requests).toEqual(['/local-data/cross/408/4081/member/1001/history?days=30&all=1'])
   })
 })

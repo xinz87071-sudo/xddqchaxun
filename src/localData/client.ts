@@ -420,10 +420,14 @@ export async function fetchLocalCrossMemberHistory(
   unionId: number | string,
   memberId: number | string,
   days = 30,
+  init?: Pick<RequestInit, 'signal'>,
+  includeAllAttributes = false,
 ) {
   const params = new URLSearchParams({ days: String(days) })
+  if (includeAllAttributes) params.set('all', '1')
   const data = await fetchJson<{ rows: MemberHistoryRow[] }>(
     `/local-data/cross/${encodeURIComponent(String(regionId))}/${encodeURIComponent(String(unionId))}/member/${encodeURIComponent(String(memberId))}/history?${params}`,
+    init,
   )
   return data.rows
 }

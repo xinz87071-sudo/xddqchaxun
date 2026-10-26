@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addPlayer, makeSnapshot } from './model'
+import { addPlayer } from './model'
 import { emptyStore, lineupKey, readLineup, readStore, storageKey, writeLineup, writeStore, type StorageLike } from './storage'
 import { player } from './testSupport'
 
@@ -11,27 +11,26 @@ describe('per-account browser comparison storage', () => {
   it('keeps website account namespaces separate from each other and standalone demo history', () => {
     const storage = memoryStorage()
     storage.setItem('wendingtai.playerCompare.v2', JSON.stringify({ version: 2, snapshots: ['standalone-demo'] }))
-    const store = { ...emptyStore(), snapshots: [makeSnapshot(player())] }
-    expect(writeStore(storage, 1, store)).toBe('')
-    expect(readStore(storage, 1).snapshots).toHaveLength(1)
-    expect(readStore(storage, 2).snapshots).toEqual([])
+    expect(writeStore(storage, 1, { ...emptyStore(), favorites: ['parry'] })).toBe('')
+    expect(readStore(storage, 1).favorites).toEqual(['parry'])
+    expect(readStore(storage, 2).favorites).toEqual(emptyStore().favorites)
     expect(storageKey(1)).not.toBe(storageKey(2))
     expect(storage.data.get('wendingtai.playerCompare.v2')).toContain('standalone-demo')
   })
-  it('roundtrips only normalized values and metadata, never an entire API or auth response', () => {
-    const storage = memoryStorage(), snapshot = makeSnapshot(player())
-    expect(writeStore(storage, 1, { ...emptyStore(), snapshots: [snapshot], favorites: ['parry'] })).toBe('')
+  it('writes only favorites and never stores player snapshots or auth response data', () => {
+    const storage = memoryStorage()
+    expect(writeStore(storage, 1, { ...emptyStore(), favorites: ['parry'] })).toBe('')
     const loaded = readStore(storage, 1)
-    expect(loaded.snapshots[0].values.parry).toBe('900719925474099312345.678901')
-    expect(loaded.snapshots[0].values.damage_buff).toBe(1265.1)
     expect(loaded.favorites).toEqual(['parry'])
-    expect(storage.data.get(storageKey(1))).not.toMatch(/password|token|username|authorization/i)
+    const raw = storage.data.get(storageKey(1))!
+    expect(JSON.parse(raw)).toEqual({ version: 2, favorites: ['parry'] })
+    expect(raw).not.toMatch(/snapshot|password|token|username|authorization/i)
   })
   it.each(['{broken', JSON.stringify({ version: 99, snapshots: [], favorites: [] })])('does not overwrite unreadable or future-version data', (raw) => {
     const storage = memoryStorage(); storage.setItem(storageKey(1), raw)
     const loaded = readStore(storage, 1)
     expect(loaded.blocked).toBe(true)
-    expect(writeStore(storage, 1, { ...loaded, snapshots: [makeSnapshot(player())] })).not.toBe('')
+    expect(writeStore(storage, 1, loaded)).not.toBe('')
     expect(storage.data.get(storageKey(1))).toBe(raw)
   })
   it('reports storage read/write failures honestly, and permits retry after a quota failure', () => {
@@ -41,13 +40,10 @@ describe('per-account browser comparison storage', () => {
     expect(failed).toContain('仅本页有效')
     expect(writeStore(storage, 1, emptyStore())).toBe('')
   })
-  it('drops corrupted snapshots and invalid favorites without trusting forged identity fields', () => {
-    const storage = memoryStorage(), good = makeSnapshot(player())
-    storage.setItem(storageKey(1), JSON.stringify({ version: 1, snapshots: [good, { ...good, id: 'bad', playerKey: 'different' },
-      { ...good, id: 'wrong-date', savedAt: '2026-02-31T01:00:00Z' }, { ...good, id: 'different-source', regionId: null }],
-      favorites: ['parry', 'alien', 'parry'] }))
+  it('ignores legacy browser snapshots while migrating valid favorites', () => {
+    const storage = memoryStorage()
+    storage.setItem(storageKey(1), JSON.stringify({ version: 1, snapshots: [{ playerId: 'legacy-secret' }], favorites: ['parry', 'alien', 'parry'] }))
     const result = readStore(storage, 1)
-    expect(result.snapshots).toHaveLength(1)
     expect(result.favorites).toEqual(['parry'])
   })
   it('restores tab-local lineup without automatically creating any history', () => {
@@ -56,7 +52,6 @@ describe('per-account browser comparison storage', () => {
     expect(writeLineup(storage, 1, lineup)).toBe('')
     expect(readLineup(storage, 1).map((p) => p.id)).toEqual(lineup.map((p) => p.id))
     expect(readLineup(storage, 2)).toEqual([])
-    expect(readStore(storage, 1).snapshots).toEqual([])
     expect(lineupKey(1)).not.toBe(storageKey(1))
   })
   it('rejects standalone fixture records and bounds invalid session input', () => {

@@ -1,5 +1,6 @@
 import type { Member } from '../../api/types'
 import type { LocalGuildData, LocalSearchMember } from '../../localData/types'
+import type { MemberHistoryRow } from '../../api/types'
 import { formatPower } from '../../utils/format'
 
 export const ATTRIBUTES = [
@@ -152,6 +153,43 @@ export function fromGuildMember(member: Member, data: LocalGuildData): ComparePl
     capturedAt: captureTime(data.meta.attrsCreatedAt), colorIndex: 0, values: normalizeValues(member, true),
   }
   return { ...player, id: playerKey(player) }
+}
+
+function historyTimestamp(value: string): string | null {
+  const direct = captureTime(value)
+  if (direct) return direct
+  const match = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)$/.exec(value)
+  return match ? captureTime(`${match[1]}T${match[2]}+08:00`) : null
+}
+
+export function fromMemberHistory(player: ComparePlayer, row: MemberHistoryRow, index: number): CompareSnapshot | null {
+  const capturedAt = historyTimestamp(row.recorded_at)
+  if (!capturedAt) return null
+  const values = normalizeValues({
+    damage_buff: row.damage_buff,
+    damage_reduction: row.damage_reduction,
+    strong_spirit: row.strong_spirit,
+    weak_spirit: row.weak_spirit,
+    strong_heal: row.strong_heal,
+    weak_heal: row.weak_heal,
+    parry: row.parry,
+    reduce_parry: row.reduce_parry,
+    breaking_armor: row.breaking_armor,
+    reduce_breaking_armor: row.reduce_breaking_armor,
+  }, true)
+  const id = `db_${player.id}_${capturedAt}_${index}`
+  return {
+    ...player,
+    id,
+    playerId: player.playerId,
+    name: player.name,
+    level: Number.isFinite(row.role_level) ? row.role_level : player.level,
+    power: formatPower(row.power || '0'),
+    capturedAt,
+    savedAt: capturedAt,
+    playerKey: player.id,
+    values,
+  }
 }
 
 export function addPlayer(players: ComparePlayer[], incoming: ComparePlayer): ComparePlayer[] {

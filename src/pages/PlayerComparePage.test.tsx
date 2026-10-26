@@ -6,10 +6,10 @@ import type { MeUser } from '../api/types'
 import { guildData, memberUser, player, searchMember } from '../features/playerCompare/testSupport'
 import { storageKey, writeLineup } from '../features/playerCompare/storage'
 
-const h = vi.hoisted(() => ({ user: null as MeUser | null, params: new URLSearchParams(), search: vi.fn(), guild: vi.fn(), regions: vi.fn(), png: vi.fn(), blob: vi.fn() }))
+const h = vi.hoisted(() => ({ user: null as MeUser | null, params: new URLSearchParams(), search: vi.fn(), guild: vi.fn(), history: vi.fn(), regions: vi.fn(), png: vi.fn(), blob: vi.fn() }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: h.user }) }))
 vi.mock('../router', () => ({ useSearchParams: () => [h.params, vi.fn()], Link: ({ to, children, ...props }: { to: string; children?: ReactNode }) => <a href={to} {...props}>{children}</a> }))
-vi.mock('../localData/client', () => ({ fetchLocalSearch: h.search, fetchOwnedCrossGuild: h.guild, fetchOwnedCrossRegions: h.regions }))
+vi.mock('../localData/client', () => ({ fetchLocalSearch: h.search, fetchOwnedCrossGuild: h.guild, fetchLocalCrossMemberHistory: h.history, fetchOwnedCrossRegions: h.regions }))
 vi.mock('../features/playerCompare/export', async (original) => ({ ...await original<typeof import('../features/playerCompare/export')>(), downloadComparisonPng: h.png, downloadBlob: h.blob }))
 import { PlayerComparePage } from './PlayerComparePage'
 
@@ -24,6 +24,9 @@ function button(text: string): HTMLButtonElement {
 function filterTrigger(label: string): HTMLButtonElement {
   const found = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
   expect(found, `filter ${label}`).toBeTruthy(); return found!
+}
+function hasButton(text: string) {
+  return [...container.querySelectorAll('button')].some((item) => item.textContent?.trim() === text)
 }
 async function click(text: string) { await act(async () => { button(text).click() }) }
 async function input(selector: string, value: string) {
@@ -46,7 +49,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   window.localStorage.clear(); window.sessionStorage.clear()
   h.user = memberUser({ role: 'admin' }); h.params = new URLSearchParams()
-  h.search.mockReset().mockResolvedValue(response()); h.guild.mockReset().mockResolvedValue(guildData())
+  h.search.mockReset().mockResolvedValue(response()); h.guild.mockReset().mockResolvedValue(guildData()); h.history.mockReset().mockResolvedValue([])
   h.regions.mockReset().mockResolvedValue({ rows: [], total: 0 }); h.png.mockReset().mockResolvedValue(undefined); h.blob.mockReset()
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container)
@@ -85,28 +88,27 @@ describe('website player comparison interaction', () => {
     expect(container.querySelectorAll('[role="dialog"] .pc-member-card')).toHaveLength(1)
     expect(container.querySelector('.pc-selector > .pc-results')).toBeNull()
   })
-  it('saves snapshots, deduplicates repeats, refreshes source data and compares two historical observations', async () => {
-    await mount(); await search(); await add('道友甲'); await add('道友乙'); await click('保存选中快照'); await click('保存选中快照')
-    expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(2)
-    const next = guildData(); next.meta.attrsCreatedAt = '2026-10-22T03:41:00Z'; next.members[0].damage_buff = 12751
-    next.members.push({ ...next.members[0], id: 'public-b', role_name: '道友乙', damage_buff: 18793 })
-    h.guild.mockResolvedValueOnce(next)
-    await click('刷新数据'); await click('保存选中快照'); await click('历史对比')
-    expect(h.guild).toHaveBeenCalledTimes(1) // two players in one guild are coalesced
-    expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(4)
+  it('loads historical observations from the database instead of exposing browser snapshot controls', async () => {
+    await mount(); await search(); await add('道友甲'); await add('道友乙')
+    expect(hasButton('保存选中快照')).toBe(false)
+    h.history.mockResolvedValueOnce([
+      { recorded_at: '2026-10-20 03:41:00', power: '100', role_level: 100, damage_buff: '12651', damage_reduction: '12252', strong_spirit: '9105', weak_spirit: '10185', strong_heal: '11051', weak_heal: '7543', parry: '1', reduce_parry: '2', breaking_armor: '3', reduce_breaking_armor: '4' },
+      { recorded_at: '2026-10-22 03:41:00', power: '200', role_level: 101, damage_buff: '12751', damage_reduction: '12252', strong_spirit: '9105', weak_spirit: '10185', strong_heal: '11051', weak_heal: '7543', parry: '1', reduce_parry: '2', breaking_armor: '3', reduce_breaking_armor: '4' },
+    ])
+    await click('历史对比')
+    expect(h.history).toHaveBeenCalledWith(19, 'union-a', 'public-a', 0, expect.objectContaining({ signal: expect.any(AbortSignal) }), true)
     expect(container.querySelector('table')!.textContent).toContain('+10 个百分点')
     await click('交换 A / B'); expect(container.querySelector('table')!.textContent).toContain('-10 个百分点')
-    await click('增伤 / 减伤'); expect(container.querySelectorAll('tbody tr')).toHaveLength(2)
-    await click('导出图片')
-    const exported = h.png.mock.calls[0][0]
-    expect(exported.attrs).toHaveLength(2); expect(exported.historyPair).not.toBeNull()
-    expect(exported.stats.players[0].values.damage_buff).toBe(1275.1)
+    expect(container.querySelector('.pc-snapshot-manager')).toBeNull()
+    expect(container.textContent).toContain('数据库历史记录')
   })
   it('keeps a directly selected history baseline instead of resetting to the fallback record', async () => {
-    await mount(); await search(); await add('道友甲'); await click('保存选中快照')
-    const next = guildData(); next.meta.attrsCreatedAt = '2026-10-22T03:41:00Z'; next.members[0].damage_buff = 12751
-    h.guild.mockResolvedValueOnce(next)
-    await click('刷新数据'); await click('保存选中快照'); await click('历史对比')
+    await mount(); await search(); await add('道友甲')
+    h.history.mockResolvedValueOnce([
+      { recorded_at: '2026-10-20 03:41:00', power: '100', role_level: 100, damage_buff: '12651', damage_reduction: '12252' },
+      { recorded_at: '2026-10-22 03:41:00', power: '200', role_level: 101, damage_buff: '12751', damage_reduction: '12252' },
+    ])
+    await click('历史对比')
 
     const selects = [...container.querySelectorAll<HTMLSelectElement>('.pc-history-fields select')]
     expect(selects).toHaveLength(3)
@@ -124,11 +126,11 @@ describe('website player comparison interaction', () => {
     expect(comparison.value).not.toBe(selectedId)
     expect(container.querySelector('table')?.textContent).toContain('-10 个百分点')
   })
-  it('explains why the baseline control is unavailable with only one snapshot', async () => {
-    await mount(); await search(); await add('道友甲'); await click('保存选中快照'); await click('历史对比')
+  it('explains why the baseline control is unavailable with only one database record', async () => {
+    await mount(); await search(); await add('道友甲'); h.history.mockResolvedValueOnce([{ recorded_at: '2026-10-20 03:41:00', power: '100', role_level: 100 }]); await click('历史对比')
     const baseline = container.querySelector<HTMLSelectElement>('select[aria-label="A 基准记录"]')!
     expect(baseline.disabled).toBe(true)
-    expect(container.querySelector('.pc-history-help')?.textContent).toContain('只有 1 份历史快照')
+    expect(container.querySelector('.pc-history-help')?.textContent).toContain('只有 1 条数据库历史记录')
   })
   it('focus filters persist and empty focus disables export rather than falling back to all attributes', async () => {
     await mount(); await search(); await add('道友甲'); await add('道友乙')
@@ -274,22 +276,21 @@ describe('website player comparison interaction', () => {
     h.user = memberUser({ id: 12, role: 'user' }); await mount()
     expect(container.innerHTML).toBe(''); expect(h.search).not.toHaveBeenCalled()
   })
-  it('isolates snapshots and lineup when the signed-in account changes', async () => {
-    await mount(); await search(); await add('道友甲'); await click('保存选中快照')
+  it('isolates lineup and favorites when the signed-in account changes', async () => {
+    await mount(); await search(); await add('道友甲')
     h.user = memberUser({ id: 12, role: 'admin' }); await mount()
     expect(container.querySelectorAll('.pc-player')).toHaveLength(0)
-    expect(container.textContent).toContain('0 份快照')
-    expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(1)
+    expect(container.textContent).not.toContain('快照')
     expect(window.localStorage.getItem(storageKey(12))).toBeNull()
   })
-  it('reports quota failure and retries the same save without fabricating history', async () => {
+  it('reports quota failure without fabricating database history', async () => {
     await mount(); await search(); await add('道友甲')
     const failed = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
-    await click('保存选中快照')
-    expect(container.textContent).toContain('快照仅本页有效')
+    const parry = container.querySelector<HTMLButtonElement>('.pc-favorite-toggle[data-attribute-key="parry"]')!
+    await act(async () => parry.click())
+    expect(container.textContent).toContain('本地写入失败')
     expect(window.localStorage.getItem(storageKey(11))).toBeNull()
-    failed.mockRestore(); await click('保存选中快照')
-    expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(1)
+    failed.mockRestore()
   })
   it('aborts pending data work on account switch and ignores a late response', async () => {
     let resolve!: (value: ReturnType<typeof response>) => void
@@ -313,12 +314,9 @@ describe('website player comparison interaction', () => {
     await act(async () => finish())
     expect(container.textContent).not.toContain('已导出 PNG 图片')
   })
-  it('clear lineup does not delete saved history, and deleting one snapshot is scoped and confirmed', async () => {
-    await mount(); await search(); await add('道友甲'); await add('道友乙'); await click('保存选中快照'); await click('清空阵容'); await click('历史对比')
-    expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(2)
-    const deleteButton = container.querySelector<HTMLButtonElement>('.pc-snapshot-manager button')!
-    expect(deleteButton).toBeTruthy(); await act(async () => deleteButton.click())
-    expect(window.confirm).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(window.localStorage.getItem(storageKey(11))!).snapshots).toHaveLength(1)
+  it('clear lineup does not delete database history controls', async () => {
+    await mount(); await search(); await add('道友甲'); await add('道友乙'); await click('清空阵容'); await click('历史对比')
+    expect(container.querySelector('.pc-snapshot-manager')).toBeNull()
+    expect(container.textContent).toContain('暂无数据库历史记录')
   })
 })

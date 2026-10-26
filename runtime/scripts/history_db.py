@@ -2884,6 +2884,7 @@ def query_member_power_history(
     player_id: int | str,
     *,
     days: int = 0,
+    include_all_attributes: bool = False,
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> list[dict[str, Any]]:
     params: list[Any] = [int(region_id), to_text(union_id), to_text(player_id)]
@@ -2928,6 +2929,7 @@ def query_member_power_history(
                 with filtered as (
                   select substr(recorded_at, 1, 10) as recorded_day,
                          recorded_at, damage_buff, damage_reduction,
+                         strong_heal, weak_heal, strong_spirit, weak_spirit,
                          parry, reduce_parry, breaking_armor, reduce_breaking_armor,
                          row_number() over (
                            partition by substr(recorded_at, 1, 10)
@@ -2939,6 +2941,10 @@ def query_member_power_history(
                     and (
                       nullif(damage_buff, '') is not null
                       or nullif(damage_reduction, '') is not null
+                      or nullif(strong_heal, '') is not null
+                      or nullif(weak_heal, '') is not null
+                      or nullif(strong_spirit, '') is not null
+                      or nullif(weak_spirit, '') is not null
                       or nullif(parry, '') is not null
                       or nullif(reduce_parry, '') is not null
                       or nullif(breaking_armor, '') is not null
@@ -2946,6 +2952,7 @@ def query_member_power_history(
                     )
                 )
                 select recorded_day, damage_buff, damage_reduction,
+                       strong_heal, weak_heal, strong_spirit, weak_spirit,
                        parry, reduce_parry, breaking_armor, reduce_breaking_armor
                 from filtered
                 where day_rank = 1
@@ -2955,7 +2962,7 @@ def query_member_power_history(
             legacy_attrs_by_day = {
                 row['recorded_day']: {
                     column: row[column]
-                    for column in ('damage_buff', 'damage_reduction', *MEMBER_COMBAT_ATTR_COLUMNS)
+                    for column in ('damage_buff', 'damage_reduction', *LATEST_ATTR_COLUMNS[2:], *MEMBER_COMBAT_ATTR_COLUMNS)
                 }
                 for row in legacy_daily_rows
             }
@@ -2997,6 +3004,11 @@ def query_member_power_history(
                     'damage_reduction': damage_reduction,
                     **combat_values,
                 }
+                if include_all_attributes:
+                    item.update({
+                        column: nullable_raw_text(legacy_attrs.get(column))
+                        for column in LATEST_ATTR_COLUMNS[2:]
+                    })
                 if fallback:
                     item['source_kind'] = source_kind
                     item['source_recorded_at'] = row['source_recorded_at'] or row['recorded_at']
@@ -3006,6 +3018,7 @@ def query_member_power_history(
             f'''
             with filtered as (
               select recorded_at, fight_power, realm_id, damage_buff, damage_reduction,
+                     strong_heal, weak_heal, strong_spirit, weak_spirit,
                      parry, reduce_parry, breaking_armor, reduce_breaking_armor
               from member_attr_history
               {legacy_where}
@@ -3016,6 +3029,7 @@ def query_member_power_history(
             )
             select filtered.recorded_at, filtered.fight_power, filtered.realm_id,
                    filtered.damage_buff, filtered.damage_reduction,
+                   filtered.strong_heal, filtered.weak_heal, filtered.strong_spirit, filtered.weak_spirit,
                    filtered.parry, filtered.reduce_parry, filtered.breaking_armor,
                    filtered.reduce_breaking_armor
             from filtered
@@ -3032,6 +3046,10 @@ def query_member_power_history(
             'role_level': to_int(row['realm_id'], 0) or 0,
             'damage_buff': row['damage_buff'],
             'damage_reduction': row['damage_reduction'],
+            **({
+                column: nullable_raw_text(row[column])
+                for column in LATEST_ATTR_COLUMNS[2:]
+            } if include_all_attributes else {}),
             **{
                 column: nullable_raw_text(row[column])
                 for column in MEMBER_COMBAT_ATTR_COLUMNS
@@ -3249,6 +3267,7 @@ def parse_args() -> argparse.Namespace:
     query_member.add_argument('--union-id', required=True)
     query_member.add_argument('--player-id', required=True)
     query_member.add_argument('--days', type=int, default=0)
+    query_member.add_argument('--all-attributes', action='store_true')
 
     query_union_members = sub.add_parser('query-union-members')
     query_union_members.add_argument('--region-id', type=int, required=True)
@@ -3330,6 +3349,7 @@ def main() -> int:
             args.union_id,
             args.player_id,
             days=args.days,
+            include_all_attributes=args.all_attributes,
             db_path=db_path,
         )
         print_json({'rows': rows})

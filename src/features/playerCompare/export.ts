@@ -29,7 +29,7 @@ export function buildComparisonSvg(snapshot: ComparisonView, exportedAt = new Da
     // Keep source timestamps in the non-visual description, not as repeated header rows.
     const recordDetails = players.map((player) => {
       const capturedAt = player.capturedAt;
-      return `${player.name}：${capturedAt ? timeLabel(capturedAt) : '采集时间未提供'}；${history ? '本地快照' : '已采集数据'}`;
+      return `${player.name}：${capturedAt ? timeLabel(capturedAt) : '采集时间未提供'}；${history ? '数据库历史记录' : '已采集数据'}`;
     }).join('。');
     let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${safe(summary)}"><title>玩家属性对比</title><desc>${safe(summary)}。数据来自已采集记录；缺失值显示 —。历史变化为 B − A，百分比差值为百分点。${safe(recordDetails)}</desc><rect width="100%" height="100%" fill="#fcfcfa"/><g font-family="Noto Serif CJK SC, SimSun, Songti SC, Microsoft YaHei, serif">`;
     svg += text(left, 108, '玩家属性对比', 72, '#171a1e', 'font-weight="900" stroke="#171a1e" stroke-width="0.65" paint-order="stroke fill" stroke-linejoin="round"');
@@ -78,7 +78,7 @@ export function buildComparisonSvg(snapshot: ComparisonView, exportedAt = new Da
       }
       svg += line(left, y + rowHeight, right, y + rowHeight, rowIndex === snapshot.attrs.length - 1 ? '#aeb3b8' : '#d1d3d6', rowIndex === snapshot.attrs.length - 1 ? 1.2 : 1);
     });
-    svg += text(width / 2, bottom + 47, history ? '问鼎台 · 本地快照' : '问鼎台', 17, '#676e76', 'text-anchor="middle"');
+    svg += text(width / 2, bottom + 47, history ? '问鼎台 · 数据库历史' : '问鼎台', 17, '#676e76', 'text-anchor="middle"');
     svg += text(width / 2, bottom + 77, `导出 ${timeLabel(exportedAt)}`, 13, '#838990', numeralStyle);
     return { svg: svg + '</g></svg>', width, height };
   }

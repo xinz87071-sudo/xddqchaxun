@@ -5282,6 +5282,7 @@ function localDataMiddleware(): HttpMiddleware {
               member.playerId,
               '--days',
               String(days),
+              ...(url.searchParams.get('all') === '1' ? ['--all-attributes'] : []),
             ])
             return sendJson(res, 200, result)
           }

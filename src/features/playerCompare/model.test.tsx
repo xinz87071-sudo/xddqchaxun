@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   ATTRIBUTES, addPlayer, boundSnapshots, calculateStats, captureTime, comparePath, compareValues, createView, decimalText,
-  formatDelta, formatValue, fromGuildMember, fromSearchMember, historyDelta, historyRecords, makeSnapshot, mergeSnapshots,
+  formatDelta, formatValue, fromGuildMember, fromMemberHistory, fromSearchMember, historyDelta, historyRecords, makeSnapshot, mergeSnapshots,
   normalizeValues, playerKey, ratio, readCompareSeed, visibleAttributes,
 } from './model'
 import { ComparisonPanel } from './ComparisonPanel'
@@ -51,6 +51,18 @@ describe('player comparison data boundary', () => {
     expect(b.values.damage_buff).toBe(a.values.damage_buff)
     expect(b.values.parry).toBe(a.values.parry)
     expect(b.unionId).toBe('union-a')
+  })
+  it('maps database history rows to the same formatted player shape as current records', () => {
+    const current = player()
+    const record = fromMemberHistory(current, {
+      recorded_at: '2026-10-22 10:00:00', power: '100000000', role_level: 101,
+      damage_buff: '12651', damage_reduction: '12252', strong_spirit: '9105', weak_spirit: '10185',
+      strong_heal: '11051', weak_heal: '7543', parry: '1', reduce_parry: '2',
+      breaking_armor: '3', reduce_breaking_armor: '4',
+    }, 0)
+    expect(record).toMatchObject({ power: '1亿', level: 101, capturedAt: '2026-10-22T02:00:00.000Z' })
+    expect(record?.savedAt).toBe(record?.capturedAt)
+    expect(record?.values).toMatchObject({ damage_buff: 1265.1, strong_heal: 1105.1, parry: '1' })
   })
   it('uses opaque member identity plus server, never nickname, and distinguishes unknown scope', () => {
     const a = player()
@@ -167,7 +179,7 @@ describe('real-data comparison rendering and D export', () => {
     const data = createView([], [...ATTRIBUTES], '全部属性', { base: a, target: b })
     const svg = buildComparisonSvg(data).svg
     expect(svg).toContain('+1.000001')
-    expect(svg).toContain('问鼎台 · 本地快照')
+    expect(svg).toContain('问鼎台 · 数据库历史')
     expect((svg.match(/>—<\/text>/g) || [])).toHaveLength(9)
   })
 })
