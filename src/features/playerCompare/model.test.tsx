@@ -92,6 +92,15 @@ describe('comparison selection, snapshots and statistics', () => {
     const next = makeSnapshot(player({ attributesUpdatedAt: '2026-10-22T01:00:00Z' }))
     expect(mergeSnapshots([a], [next]).added).toBe(1)
   })
+  it('stores every official attribute in each history snapshot, not only damage values', () => {
+    const source = player({ strongSpirit: '2222', weakSpirit: '3333', strongHeal: '4444', weakHeal: '5555',
+      parry: '6666', reduceParry: '7777', breakingArmor: '8888', reduceBreakingArmor: '9999' })
+    const snapshot = makeSnapshot(source)
+    expect(Object.keys(snapshot.values)).toEqual(ATTRIBUTES.map((attr) => attr.key))
+    expect(snapshot.values).toMatchObject({ damage_buff: 1265.1, damage_reduction: 1225.2, strong_spirit: 222.2,
+      weak_spirit: 333.3, strong_heal: 444.4, weak_heal: 555.5, parry: '6666', reduce_parry: '7777',
+      breaking_armor: '8888', reduce_breaking_armor: '9999' })
+  })
   it('bounds saved history to 60 per player and 200 total and filters by exact identity', () => {
     const records = Array.from({ length: 280 }, (_, i) => makeSnapshot(player({ playerId: `p-${i % 4}`, damageBuff: String(i) }), new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString()))
     const saved = boundSnapshots(records)

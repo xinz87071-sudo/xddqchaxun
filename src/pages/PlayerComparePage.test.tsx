@@ -98,6 +98,34 @@ describe('website player comparison interaction', () => {
     expect(exported.attrs).toHaveLength(2); expect(exported.historyPair).not.toBeNull()
     expect(exported.stats.players[0].values.damage_buff).toBe(1275.1)
   })
+  it('keeps a directly selected history baseline instead of resetting to the fallback record', async () => {
+    await mount(); await search(); await add('道友甲'); await click('保存选中快照')
+    const next = guildData(); next.meta.attrsCreatedAt = '2026-10-22T03:41:00Z'; next.members[0].damage_buff = 12751
+    h.guild.mockResolvedValueOnce(next)
+    await click('刷新数据'); await click('保存选中快照'); await click('历史对比')
+
+    const selects = [...container.querySelectorAll<HTMLSelectElement>('.pc-history-fields select')]
+    expect(selects).toHaveLength(3)
+    const baseline = selects[1]
+    const comparison = selects[2]
+    expect(baseline.disabled).toBe(false)
+    const options = [...baseline.options].filter((option) => option.value)
+    expect(options).toHaveLength(2)
+    const selectedId = options[1].value
+    await act(async () => {
+      baseline.value = selectedId
+      baseline.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(baseline.value).toBe(selectedId)
+    expect(comparison.value).not.toBe(selectedId)
+    expect(container.querySelector('table')?.textContent).toContain('-10 个百分点')
+  })
+  it('explains why the baseline control is unavailable with only one snapshot', async () => {
+    await mount(); await search(); await add('道友甲'); await click('保存选中快照'); await click('历史对比')
+    const baseline = container.querySelector<HTMLSelectElement>('select[aria-label="A 基准记录"]')!
+    expect(baseline.disabled).toBe(true)
+    expect(container.querySelector('.pc-history-help')?.textContent).toContain('只有 1 份历史快照')
+  })
   it('focus filters persist and empty focus disables export rather than falling back to all attributes', async () => {
     await mount(); await search(); await add('道友甲'); await add('道友乙')
     const initiallyChecked = [...container.querySelectorAll<HTMLInputElement>('.pc-favorites input')].filter((el) => el.checked)

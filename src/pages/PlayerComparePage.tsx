@@ -280,8 +280,14 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   }, [players, store.snapshots])
   const actualHistoryKey = identities.some((item) => item.id === historyKey) ? historyKey : identities[0]?.id || ''
   const records = useMemo(() => historyRecords(store.snapshots, actualHistoryKey), [store.snapshots, actualHistoryKey])
-  const target = records.find((record) => record.id === targetId) || records.at(-1)
-  const base = records.find((record) => record.id === baseId && record.id !== target?.id) || records.filter((record) => record.id !== target?.id).at(-1)
+  // Keep each controlled select tied to a valid record ID. The previous code
+  // rendered a derived fallback object, which could overwrite an empty or
+  // stale selection during reconciliation and make the control look inert.
+  const activeTargetId = records.some((record) => record.id === targetId) ? targetId : records.at(-1)?.id || ''
+  const activeBaseId = records.some((record) => record.id === baseId && record.id !== activeTargetId)
+    ? baseId : records.find((record) => record.id !== activeTargetId)?.id || ''
+  const target = records.find((record) => record.id === activeTargetId)
+  const base = records.find((record) => record.id === activeBaseId)
   const pair = useMemo(() => comparisonMode === 'history' && base && target ? { base, target } : null, [comparisonMode, base, target])
   const groupName = GROUPS.find((item) => item.key === group)?.name || '全部属性'
   const view = useMemo(() => createView(comparisonMode === 'history' ? [] : players, attrs, groupName, pair), [players, comparisonMode, attrs, groupName, pair])
@@ -361,9 +367,10 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
       <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => setComparisonMode('players')}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => setComparisonMode('history')}>历史对比</button>
     </div><div className="pc-actions"><span className="pc-muted">{store.snapshots.length} 份快照</span><button type="button" className="btn btn-ghost btn-sm" disabled={!players.length} onClick={saveSnapshots} title="保存当前已采集数据到本浏览器，不发起游戏采集">保存选中快照</button></div></div>
       {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => { setHistoryKey(event.target.value); setBaseId(''); setTargetId('') }}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
-        <label>A · 基准记录<select aria-label="A 基准记录" value={base?.id || ''} disabled={records.length < 2} onChange={(event) => { setBaseId(event.target.value); if (event.target.value === target?.id) setTargetId(base?.id || '') }}><option value="">请选择</option>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
-        <label>B · 对比记录<select aria-label="B 对比记录" value={target?.id || ''} disabled={!records.length} onChange={(event) => { setTargetId(event.target.value); if (event.target.value === base?.id) setBaseId(target?.id || '') }}><option value="">请选择</option>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
+        <label>A · 基准记录<select aria-label="A 基准记录" value={activeBaseId} disabled={records.length < 2} onChange={(event) => { const nextId = event.target.value; setBaseId(nextId); if (nextId === activeTargetId) setTargetId(activeBaseId) }}>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
+        <label>B · 对比记录<select aria-label="B 对比记录" value={activeTargetId} disabled={!records.length} onChange={(event) => { const nextId = event.target.value; setTargetId(nextId); if (nextId === activeBaseId) setBaseId(activeTargetId) }}>{records.map((record) => <option value={record.id} key={record.id}>{recordLabel(record)}</option>)}</select></label>
         <button type="button" className="btn btn-ghost btn-sm" disabled={!pair} onClick={() => { if (pair) { setBaseId(pair.target.id); setTargetId(pair.base.id) } }}>交换 A / B</button></div>
+        <p className="pc-history-help" role="status">{records.length === 0 ? '该玩家还没有历史快照，请先保存当前数据。' : records.length === 1 ? '该玩家目前只有 1 份历史快照，请先刷新数据并保存一次不同记录。' : `已保存 ${records.length} 份历史快照，A 为基准，B 为对比。全部十项属性都会随快照保存。`}</p>
         <details className="pc-snapshot-manager"><summary>快照（{records.length}）</summary><ul>{[...records].reverse().map((record) => <li key={record.id}><span>{recordLabel(record)}</span><button type="button" onClick={() => deleteSnapshot(record)} aria-label={`删除 ${record.name} ${recordLabel(record)} 的快照`}>删除</button></li>)}</ul></details></>}
       <div className="pc-groups" role="group" aria-label="属性分组">{GROUPS.map((item) => <button type="button" key={item.key} aria-pressed={group === item.key} onClick={() => setGroup(item.key)}>{item.name}{item.key === 'focus' ? ` · ${store.favorites.length}` : ''}</button>)}</div>
       <details className="pc-favorites"><summary>编辑关注项（{store.favorites.length}）</summary><div>{ATTRIBUTES.map((attr) => <label key={attr.key}><input type="checkbox" checked={store.favorites.includes(attr.key)} onChange={(event) => {
