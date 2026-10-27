@@ -112,6 +112,20 @@ function selectedGuildFromSearch(guild: LocalSearchAlliance): SelectedGuild {
   }
 }
 
+function selectedGuildFromUser(user: MeUser): SelectedGuild {
+  return {
+    id: `${user.region_id}/${user.union_id}`,
+    name: user.alliance_name || '我的妖盟',
+    unionId: user.union_id,
+    sourceRegionId: user.region_id,
+    totalPower: user.total_power,
+    rank: null,
+    memberCount: 0,
+    allianceTag: null,
+    regionLabel: user.region_name,
+  }
+}
+
 function guildOptionKey(guild: Pick<OwnedCrossAlliance, 'sourceRegionId' | 'unionId'>) {
   return `${guild.sourceRegionId}/${guild.unionId}`
 }
@@ -311,7 +325,9 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   }
   function chooseMode(next: SearchMode) {
     requestRef.current?.abort(); setBusy(false); setMode(next); setQuery(''); clearResults(); setError('')
-    if (next === 'mine' && user.region_id > 0 && user.union_id) void loadGuild(user.region_id, user.union_id)
+    if (next === 'mine' && user.region_id > 0 && user.union_id) {
+      void loadGuild(user.region_id, user.union_id, selectedGuildFromUser(user))
+    }
     if (next === 'region') void runRequest(async (signal) => {
       const data = await fetchOwnedCrossRegions({ all: true }, { signal })
       if (!signal.aborted && mounted.current) {

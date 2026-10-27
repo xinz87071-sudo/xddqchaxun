@@ -14,26 +14,35 @@ function featureCards(role: string | null) {
   return html.match(/<section class="feature-grid">([\s\S]*?)<\/section>/)![1]
 }
 
-describe('home entry cards without decorative yellow badges', () => {
-  it.each(['member', 'admin'])('keeps all four entry cards, titles, descriptions, arrows and routes for %s', (role) => {
+function homeMarkup(role: string | null) {
+  auth.role = role
+  return renderToStaticMarkup(<BrowserRouter ssrPath="/"><HomePage /></BrowserRouter>)
+}
+
+const FEATURE_TITLES = ['跨服列表', '仙盟问鼎', '以名探道', '本盟数据', '九幽战场', '账号绑定', '属性对比', '添加妖盟', '妖盟趋势']
+
+describe('home entry cards', () => {
+  it.each(['member', 'admin', 'user', null])('shows the complete nine-card grid for %s', (role) => {
     const html = featureCards(role)
     expect(html).not.toContain('feature-icon')
-    expect(html.match(/class="feature-card /g)).toHaveLength(4)
-    expect(html.match(/class="feature-arrow"/g)).toHaveLength(4)
-    for (const path of ['/cross-servers', '/rankings', '/search', '/guild/self']) expect(html).toContain(`href="${path}"`)
-    for (const title of ['跨服列表', '仙盟问鼎', '以名探道', '本盟数据']) expect(html).toContain(`<div class="feature-title">${title}</div>`)
-    expect(html).toContain('每个合区从哪山到哪山，下属妖盟一览')
-    expect(html).toContain('战力 · 等级 · 增减五维榜')
-    expect(html).toContain('妖盟 / 道友 / 区服瞬寻')
-    expect(html).toContain('成员战力与六维属性')
-  })
-  it('preserves the existing public/non-member card visibility', () => {
-    for (const role of [null, 'user']) {
-      const html = featureCards(role)
-      expect(html.match(/class="feature-card /g)).toHaveLength(2)
-      expect(html).not.toContain('feature-icon')
-      expect(html).not.toContain('href="/cross-servers"'); expect(html).not.toContain('href="/search"')
-      expect(html).toContain('href="/rankings"'); expect(html).toContain('href="/guild/self"')
+    expect(html.match(/class="feature-card /g)).toHaveLength(9)
+    expect(html).not.toContain('feature-arrow')
+    for (const title of FEATURE_TITLES) expect(html).toContain(`<div class="feature-title">${title}</div>`)
+    for (const desc of ['合区范围与妖盟', '战力与属性榜单', '妖盟、道友、区服', '成员战力与属性', '分组与晋级状态', '绑定网站账号', '玩家属性对比', '提交妖盟快照', '成员变化趋势']) {
+      expect(html).toContain(`<div class="feature-desc">${desc}</div>`)
     }
+  })
+  it('marks only membership-protected destinations and keeps add-alliance as an action card', () => {
+    const html = featureCards('user')
+    expect(html.match(/data-requires-membership="true"/g)).toHaveLength(5)
+    expect(html).toContain('data-feature-action="add-guild"')
+    expect(html).not.toContain('href="/cross-servers"')
+    expect(html).not.toContain('href="/search"')
+  })
+})
+
+describe('home guest search entry', () => {
+  it.each([null, 'user'])('keeps the hero search form visible for %s', (role) => {
+    expect(homeMarkup(role)).toContain('class="hero-search anim-fade-up delay-4"')
   })
 })

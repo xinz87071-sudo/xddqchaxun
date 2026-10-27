@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { X } from 'lucide-react'
 import { Link, useNavigate } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess } from '../auth/access'
-import { SITE_NAME, SITE_SLOGAN, SITE_TAGLINE } from '../brand'
-import { HeroBackdrop } from '../components/HeroBackdrop'
+import { SITE_NAME, SITE_SLOGAN } from '../brand'
 import { LogoMark } from '../components/Logo'
+import { MembershipDialog } from '../components/MembershipDialog'
 import { PowerText } from '../components/PowerText'
 import { RegistrationDiscoveryDialog } from '../components/RegistrationDiscoveryDialog'
 import { fetchLocalRankings, fetchLocalStatus } from '../localData/client'
@@ -14,35 +15,86 @@ import type {
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
 
-const FEATURES: Array<{
-  to: string
+type Feature = {
+  to?: string
+  action?: 'add-guild'
   title: string
   desc: string
   premiumOnly?: boolean
-}> = [
+}
+
+const FEATURES: Feature[] = [
   {
     to: '/cross-servers',
     title: '跨服列表',
-    desc: '每个合区从哪山到哪山，下属妖盟一览',
+    desc: '合区范围与妖盟',
     premiumOnly: true,
   },
   {
     to: '/rankings',
     title: '仙盟问鼎',
-    desc: '战力 · 等级 · 增减五维榜',
+    desc: '战力与属性榜单',
   },
   {
     to: '/search',
     title: '以名探道',
-    desc: '妖盟 / 道友 / 区服瞬寻',
+    desc: '妖盟、道友、区服',
     premiumOnly: true,
   },
   {
     to: '/guild/self',
     title: '本盟数据',
-    desc: '成员战力与六维属性',
+    desc: '成员战力与属性',
+  },
+  {
+    to: '/jiuyou',
+    title: '九幽战场',
+    desc: '分组与晋级状态',
+    premiumOnly: true,
+  },
+  {
+    to: '/me',
+    title: '账号绑定',
+    desc: '绑定网站账号',
+  },
+  {
+    to: '/player-compare',
+    title: '属性对比',
+    desc: '玩家属性对比',
+    premiumOnly: true,
+  },
+  {
+    action: 'add-guild',
+    title: '添加妖盟',
+    desc: '提交妖盟快照',
+  },
+  {
+    to: '/guild/trends',
+    title: '妖盟趋势',
+    desc: '成员变化趋势',
+    premiumOnly: true,
   },
 ]
+
+const RECENT_SEARCHES_KEY = 'wendingtai.home.recent-searches'
+const RECENT_SEARCH_LIMIT = 3
+
+function readRecentSearches(): string[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(RECENT_SEARCHES_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .filter((value, index, values) => values.indexOf(value) === index)
+      .slice(0, RECENT_SEARCH_LIMIT)
+  } catch {
+    return []
+  }
+}
 
 export function HomePage() {
   const { user } = useAuth()
@@ -54,9 +106,11 @@ export function HomePage() {
   const [err, setErr] = useState<string | null>(null)
   const [summaryLoading, setSummaryLoading] = useState(true)
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
+  const [membershipOpen, setMembershipOpen] = useState(false)
   const [summaryNotice, setSummaryNotice] = useState<string | null>(null)
   const [summaryRefreshFailed, setSummaryRefreshFailed] = useState(false)
   const [summaryRefreshing, setSummaryRefreshing] = useState(false)
+  const [recentSearches, setRecentSearches] = useState<string[]>(readRecentSearches)
   const homeMounted = useRef(false)
   const summaryRequestId = useRef(0)
 
@@ -114,10 +168,55 @@ export function HomePage() {
     await refreshLocalSummary(true)
   }
 
+  function saveRecentSearches(next: string[]) {
+    const normalized = next
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .filter((value, index, values) => values.indexOf(value) === index)
+      .slice(0, RECENT_SEARCH_LIMIT)
+    setRecentSearches(normalized)
+    try {
+      window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(normalized))
+    } catch {
+      // Private browsing and disabled storage should not block searching.
+    }
+  }
+
+  function runSearch(term: string) {
+    const kw = term.trim()
+    if (!kw) return
+    setQ(kw)
+    saveRecentSearches([kw, ...recentSearches])
+    nav(`/search?q=${encodeURIComponent(kw)}`)
+  }
+
   function onSearch(e: FormEvent) {
     e.preventDefault()
-    const kw = q.trim()
-    if (kw) nav(`/search?q=${encodeURIComponent(kw)}`)
+    if (!premiumAllowed) {
+      setMembershipOpen(true)
+      return
+    }
+    runSearch(q)
+  }
+
+  function removeRecentSearch(term: string) {
+    saveRecentSearches(recentSearches.filter((item) => item !== term))
+  }
+
+  function clearRecentSearches() {
+    saveRecentSearches([])
+  }
+
+  function handleFeatureClick(feature: Feature) {
+    if (feature.action === 'add-guild') {
+      setDiscoveryOpen(true)
+      return
+    }
+    if (feature.premiumOnly && !premiumAllowed) {
+      setMembershipOpen(true)
+      return
+    }
+    if (feature.to) nav(feature.to)
   }
 
   const latestLocalAt = localStatus?.catalog.lastUpdated
@@ -127,75 +226,51 @@ export function HomePage() {
   return (
     <div className="home">
       <section className="hero hero-xian">
-        <HeroBackdrop />
         <div className="hero-inner anim-fade-up">
-          <div className="hero-badge anim-fade-up delay-1">
-            <LogoMark size={22} animated />
-            <span>{SITE_SLOGAN}</span>
-          </div>
-          <h1 className="hero-title anim-fade-up delay-2">
-            <span className="hero-title-gold shimmer-text">{SITE_NAME}</span>
-            <span className="hero-title-sub">{SITE_TAGLINE}</span>
-          </h1>
-          <p className="hero-lead anim-fade-up delay-3">
-            观合区版图，察妖盟消长，推至尊一线。
-            {user ? (
-              <>
-                {' '}
-                {user.alliance_id > 0 ? (
-                  <>
-                    道友 <Link to={user.region_id && user.union_id ? `/guild/cross/${user.region_id}/${user.union_id}` : '/me'}>{user.role_name}</Link>
-                  </>
-                ) : (
-                  <span>{user.role_name}</span>
-                )}
-                <span className="muted"> · {user.alliance_name}</span>
-              </>
-            ) : (
-              <>
-                {' '}
-                <Link to="/login">登录旗舰身份</Link>
-                ，洞悉本盟虚实。
-              </>
-            )}
-          </p>
+          <h1 className="hero-site-name anim-fade-up delay-1">{SITE_NAME}</h1>
+          <form className="hero-search anim-fade-up delay-4" onSubmit={onSearch}>
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="输入妖盟、道号或山头…"
+              aria-label="搜索"
+            />
+            <button className="btn hero-search-btn" type="submit">
+              探道
+            </button>
+          </form>
 
-          {premiumAllowed && (
-            <form className="hero-search anim-fade-up delay-4" onSubmit={onSearch}>
-              <input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="输入妖盟、道号或山头…"
-                aria-label="搜索"
-              />
-              <button className="btn hero-search-btn" type="submit">
-                探道
+          {premiumAllowed && recentSearches.length > 0 && (
+            <div className="hero-recent-searches anim-fade-up delay-5" aria-label="最近搜索">
+              <span className="hero-recent-label">最近:</span>
+              <div className="hero-recent-list">
+                {recentSearches.map((term) => (
+                  <span className="hero-recent-item" key={term}>
+                    <button
+                      type="button"
+                      className="hero-recent-query"
+                      onClick={() => runSearch(term)}
+                    >
+                      {term}
+                    </button>
+                    <button
+                      type="button"
+                      className="hero-recent-remove"
+                      aria-label={`删除最近搜索 ${term}`}
+                      title={`删除最近搜索 ${term}`}
+                      onClick={() => removeRecentSearch(term)}
+                    >
+                      <X size={12} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <button type="button" className="hero-recent-clear" onClick={clearRecentSearches}>
+                清空
               </button>
-            </form>
+            </div>
           )}
 
-          <div className="hero-cta anim-fade-up delay-5">
-            <Link to="/rankings" className="btn btn-gold-pulse">
-              仙盟榜
-            </Link>
-            <button type="button" className="btn btn-ghost" onClick={() => setDiscoveryOpen(true)}>
-              添加妖盟
-            </button>
-            {premiumAllowed && (
-              <Link to="/cross-servers" className="btn btn-ghost">
-                跨服列表
-              </Link>
-            )}
-            {user ? (
-              <Link to={user.region_id && user.union_id ? `/guild/cross/${user.region_id}/${user.union_id}` : '/me'} className="btn btn-ghost">
-                本盟观战
-              </Link>
-            ) : (
-              <Link to="/login" className="btn btn-ghost">
-                登台
-              </Link>
-            )}
-          </div>
         </div>
       </section>
 
@@ -236,19 +311,23 @@ export function HomePage() {
       )}
 
       <section className="feature-grid">
-        {FEATURES.filter((f) => !f.premiumOnly || premiumAllowed).map((f, idx) => {
+        {FEATURES.map((f, idx) => {
           return (
-            <Link
+            <button
               key={f.title}
-              to={f.to}
+              type="button"
               className={`feature-card anim-fade-up delay-${Math.min(idx + 2, 5)}`}
+              data-feature-title={f.title}
+              data-feature-action={f.action}
+              data-requires-membership={f.premiumOnly || undefined}
+              aria-haspopup={f.premiumOnly ? 'dialog' : undefined}
+              onClick={() => handleFeatureClick(f)}
             >
               <div>
                 <div className="feature-title">{f.title}</div>
                 <div className="feature-desc">{f.desc}</div>
               </div>
-              <span className="feature-arrow">→</span>
-            </Link>
+            </button>
           )
         })}
       </section>
@@ -294,6 +373,13 @@ export function HomePage() {
           context="home"
           onClose={() => setDiscoveryOpen(false)}
           onRestart={onHomeRestart}
+        />
+      )}
+
+      {membershipOpen && (
+        <MembershipDialog
+          active={premiumAllowed}
+          onClose={() => setMembershipOpen(false)}
         />
       )}
     </div>

@@ -30,8 +30,9 @@ describe('HomePage data summary loading state', () => {
 
 describe('HomePage alliance discovery entry', () => {
   it('keeps the add-alliance action outside authentication and membership gates', () => {
-    expect(source).toContain('className="btn btn-ghost" onClick={() => setDiscoveryOpen(true)}')
-    expect(source).toContain('>\n              添加妖盟\n            </button>')
+    expect(source).toContain("action: 'add-guild'")
+    expect(source).toContain('data-feature-action={f.action}')
+    expect(source).toContain("if (feature.action === 'add-guild')")
     expect(source).toContain('context="home"')
     expect(source).not.toContain('to="/register"')
     expect(source).toContain('onRestart={onHomeRestart}')
@@ -44,5 +45,95 @@ describe('HomePage alliance discovery entry', () => {
     expect(source).toContain('妖盟已添加，页面更新失败，请重试')
     expect(source).toContain('重试刷新')
     expect(source).toContain('summaryRequestId.current')
+  })
+})
+
+describe('HomePage membership entry behavior', () => {
+  it('renders every feature for ordinary users and delegates membership cards to the shared dialog', () => {
+    expect(source).toContain("const [membershipOpen, setMembershipOpen] = useState(false)")
+    expect(source).toContain('data-requires-membership={f.premiumOnly || undefined}')
+    expect(source).toContain('setMembershipOpen(true)')
+    expect(source).toContain('<MembershipDialog')
+    expect(source).toContain('active={premiumAllowed}')
+    expect(source).toContain('onClose={() => setMembershipOpen(false)}')
+    expect(source).not.toContain('FEATURES.filter((f) => !f.premiumOnly || premiumAllowed)')
+  })
+})
+
+describe('HomePage guest search behavior', () => {
+  it('opens the shared membership dialog instead of navigating for guests', () => {
+    expect(source).toContain("if (!premiumAllowed) {\n      setMembershipOpen(true)\n      return\n    }")
+  })
+})
+
+describe('HomePage feature card alignment', () => {
+  it('centers the title and short description inside each grid card', () => {
+    expect(styles).toContain('  text-align: center;\n  font: inherit;\n  cursor: pointer;')
+    expect(styles).toContain('.feature-card > div {\n  width: 100%;')
+  })
+})
+
+describe('HomePage hero search alignment', () => {
+  it('centers the hero content and gives the search action a stable touch target', () => {
+    expect(styles).toContain('.hero-inner {\n  position: relative;')
+    expect(styles).toContain('  margin: 0 auto;\n  text-align: center;')
+    expect(styles).toContain('  margin: 0 auto 1.15rem;\n  max-width: 520px;')
+    expect(styles).toContain('  min-width: 5.5rem;\n  min-height: 3.25rem;')
+    expect(styles).toContain('  background: var(--primary);')
+  })
+})
+
+describe('HomePage site name typography', () => {
+  it('uses the bundled display font only for the site name', () => {
+    expect(styles).toContain(".hero-site-name {\n  margin: 0 0 1.2rem;\n  font-family: 'STXingkai'")
+    expect(styles).toContain('  font-weight: 400;\n  letter-spacing: 0.12em;\n  line-height: 1.08;')
+  })
+})
+
+describe('HomePage search control theme', () => {
+  it('uses a neutral input border and the same teal action color in both themes', () => {
+    expect(styles).toContain('  border: 1px solid var(--border);\n  background: rgba(10, 12, 18, 0.72);')
+    expect(styles).toContain("html[data-theme='light'] .hero-search input {\n  color: var(--fg);\n  border-color: var(--border);")
+    expect(styles).toContain('  background: #246b63;')
+    expect(styles).toContain("html[data-theme='light'] .hero-search-btn {\n  color: #ffffff;\n  background: #246b63;")
+  })
+})
+
+describe('HomePage recent search shortcuts', () => {
+  it('keeps up to three local recent searches with remove and clear actions', () => {
+    expect(source).toContain("const RECENT_SEARCHES_KEY = 'wendingtai.home.recent-searches'")
+    expect(source).toContain('localStorage.getItem(RECENT_SEARCHES_KEY)')
+    expect(source).toContain('setItem(RECENT_SEARCHES_KEY')
+    expect(source).toContain('hero-recent-searches')
+    expect(source).toContain('删除最近搜索')
+    expect(source).toContain('清空')
+    expect(styles).toContain('.hero-recent-searches {')
+    expect(styles).toContain('.hero-recent-item {')
+  })
+
+  it('lets the hero size itself instead of reserving a large empty panel', () => {
+    expect(styles).toContain('.hero {\n  position: relative;')
+    expect(styles).toContain('  min-height: 0;')
+    expect(styles).toContain('.hero-xian {\n  min-height: 0;')
+  })
+
+  it('anchors the recent label left and clear action right', () => {
+    expect(styles).toContain('  grid-template-columns: auto minmax(0, 1fr) auto;')
+    expect(styles).toContain('.hero-recent-label {')
+    expect(styles).toContain('  justify-self: start;')
+    expect(styles).toContain('.hero-recent-clear {')
+    expect(styles).toContain('  justify-self: end;')
+  })
+})
+
+describe('HomePage hero simplification', () => {
+  it('removes the shortcut button row and the large hero card frame', () => {
+    expect(source).not.toContain('className="hero-cta')
+    expect(source).not.toContain('<HeroBackdrop />')
+    expect(source).not.toContain('className="hero-badge')
+    expect(source).not.toContain('className="hero-lead')
+    expect(source).not.toContain('className="hero-title-sub')
+    expect(source).toContain('className="hero-site-name')
+    expect(styles).toContain('.hero {\n  position: relative;\n  border: 0;')
   })
 })

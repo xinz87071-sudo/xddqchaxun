@@ -158,6 +158,8 @@ describe('website player comparison interaction', () => {
   it('loads own guild only on explicit selection and keeps unbound accounts off the API', async () => {
     await mount(); await click('我的妖盟')
     expect(h.guild).toHaveBeenCalledWith(19, 'union-a', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(container.querySelector('[role="dialog"] .pc-member-grid')).toBeTruthy()
+    expect(container.querySelector('.pc-selector > .pc-results')).toBeNull()
     h.user = memberUser({ id: 12, role: 'admin', region_id: 0, union_id: '' }); await mount(); await click('我的妖盟')
     expect(h.guild).toHaveBeenCalledTimes(1); expect(container.textContent).toContain('绑定妖盟')
   })

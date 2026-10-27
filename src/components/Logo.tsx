@@ -25,14 +25,16 @@ export function LogoMark({
   )
 }
 
-export function BrandLockup({ compact = false }: { compact?: boolean }) {
+export function BrandLockup({ compact = false, showName = true }: { compact?: boolean; showName?: boolean }) {
   return (
     <span className={`brand-lockup ${compact ? 'compact' : ''}`}>
       <LogoMark size={compact ? 28 : 34} animated />
-      <span className="brand-text">
-        <span className="brand-name">{SITE_NAME}</span>
-        {!compact && <span className="brand-tag">XIANXIA</span>}
-      </span>
+      {showName && (
+        <span className="brand-text">
+          <span className="brand-name">{SITE_NAME}</span>
+          {!compact && <span className="brand-tag">XIANXIA</span>}
+        </span>
+      )}
     </span>
   )
 }

@@ -49,7 +49,7 @@ export function Layout({ children }: { children: ReactNode }) {
     <div className="app-shell">
       <header className="topbar">
         <NavLink to="/" className="brand" aria-label="问鼎台 首页">
-          <BrandLockup compact />
+          <BrandLockup compact showName={false} />
         </NavLink>
         <nav className="nav">
           <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : undefined)}>
