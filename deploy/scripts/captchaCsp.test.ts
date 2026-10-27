@@ -40,6 +40,7 @@ describe('public CAPTCHA CSP at the edge proxy', () => {
           expect(edge[directive]).not.toContain(forbidden)
         }
       }
+      expect(edge['img-src'], `${file}: image export blob source`).toContain('blob:')
       expect(edge['script-src']).not.toContain("'unsafe-inline'")
       for (const directive of ['default-src', 'base-uri', 'object-src', 'frame-ancestors', 'form-action', 'style-src', 'font-src']) {
         expect(edge[directive], `${file}: preserve ${directive}`).toEqual(app[directive])

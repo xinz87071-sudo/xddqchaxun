@@ -129,7 +129,7 @@ export function applySecurityHeaders(
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
   res.setHeader(
     'Content-Security-Policy',
-    `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src ${scriptSource} ${captchaSources}; frame-src 'self' ${captchaSources}; style-src 'self' 'unsafe-inline'; img-src 'self' data: ${captchaSources}; font-src 'self' data:; connect-src 'self' ws: wss: ${captchaSources} https://rce.tencentrio.com`,
+    `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src ${scriptSource} ${captchaSources}; frame-src 'self' ${captchaSources}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${captchaSources}; font-src 'self' data:; connect-src 'self' ws: wss: ${captchaSources} https://rce.tencentrio.com`,
   )
   if (requestIsHttps(req, config)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')

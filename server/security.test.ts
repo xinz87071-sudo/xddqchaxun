@@ -67,6 +67,7 @@ describe('request security', () => {
     expect(headers.get('Content-Security-Policy')).toContain("script-src 'self'")
     expect(headers.get('Content-Security-Policy')).not.toContain("script-src 'self' 'unsafe-inline'")
     expect(headers.get('Content-Security-Policy')).toContain('https://turing.captcha.qcloud.com')
+    expect(headers.get('Content-Security-Policy')).toContain("img-src 'self' data: blob:")
     expect(headers.get('Content-Security-Policy')).toContain("frame-src 'self'")
     expect(headers.get('Content-Security-Policy')).not.toContain('unsafe-eval')
     expect(headers.get('Content-Security-Policy')).not.toContain('*.')
