@@ -755,7 +755,7 @@ export function GuildPage() {
             showRating={guild.has_rating}
             onDaysChange={setMemberHistoryDays}
             onClose={closeMemberDetails}
-            compareHref={user?.role === 'admin' && isLocalCrossGuild && unionId ? comparePath(localCrossRegionId, unionId, String(selected.id)) : undefined}
+            compareHref={premiumAccess && isLocalCrossGuild && unionId ? comparePath(localCrossRegionId, unionId, String(selected.id)) : undefined}
           />
         </Suspense>
       )}

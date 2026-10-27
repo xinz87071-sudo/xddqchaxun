@@ -57,6 +57,12 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('website player comparison interaction', () => {
+  it('renders the comparison workspace for members', async () => {
+    h.user = memberUser({ role: 'member' })
+    await mount()
+    expect(container.querySelector('h1')?.textContent).toBe('玩家属性对比')
+  })
+
   it('starts empty, does not enumerate data or auto-create history, and rejects empty search', async () => {
     await mount()
     expect(h.search).not.toHaveBeenCalled(); expect(h.guild).not.toHaveBeenCalled(); expect(h.regions).not.toHaveBeenCalled()

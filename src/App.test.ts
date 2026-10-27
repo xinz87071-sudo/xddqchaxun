@@ -9,7 +9,7 @@ describe('App routes', () => {
     expect(source).toContain('<Route path="/"><HomePage /></Route>')
     expect(source).toContain('<Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>')
     expect(source).toContain('<Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>')
-    expect(source).toContain('<Route path="/player-compare"><RequireAdmin><PlayerComparePage /></RequireAdmin></Route>')
+    expect(source).toContain('<Route path="/player-compare"><RequireMember><PlayerComparePage /></RequireMember></Route>')
     expect(source).toContain('<Route path="/guild/cross/:regionId/:unionId/overview"><RequireMember><GuildActivityOverviewPage /></RequireMember></Route>')
   })
 
