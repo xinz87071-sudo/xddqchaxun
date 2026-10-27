@@ -168,7 +168,7 @@ def _valid_delta_settlement(
     if target_rows is None:
         return None
 
-    current_map = collector._build_rank_map(target, complete_groups_only=False)
+    current_map = collector._build_rank_map(target)
     current_scores: dict[str, int] = {}
     for union_id in target_rows:
         current = current_map.get(union_id)
@@ -211,7 +211,7 @@ def _reconcile_capture(
         rows = _rows_by_union(group)
         result = _valid_delta_settlement(captures, target, group)
         current_scores, deltas = result if result is not None else ({}, {})
-        current_map = collector._build_rank_map(target, complete_groups_only=False)
+        current_map = collector._build_rank_map(target)
         group_changed = False
         for union_id, row in rows.items():
             if union_id not in deltas:

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { resolveAccountHomeMountain } from './manualRatingBackfill.ts'
+import { normalizeManualRatingScope, resolveAccountHomeMountain } from './manualRatingBackfill.ts'
 import { sanitizeCrossAccount } from '../src/localData/normalizers.ts'
 import type { StoredCrossAccount } from '../src/localData/types.ts'
 
@@ -36,6 +36,14 @@ describe('manual rating account scope', () => {
     expect(resolveAccountHomeMountain({ serverId: 4310001 }, regions, mountains)).toEqual({ sid: 3, name: '七曜山' })
   })
 
+  it('accepts an account-defined range anywhere inside the maintained mountain catalog', () => {
+    expect(normalizeManualRatingScope({ minSid: 1025, maxSid: 1026 }, 1035)).toEqual({
+      minSid: 1025,
+      maxSid: 1026,
+    })
+    expect(() => normalizeManualRatingScope({ minSid: 1025, maxSid: 1036 }, 1035)).toThrow(RangeError)
+  })
+
   it('keeps old accounts without a saved scope and never serializes sensitive fields', () => {
     const account: StoredCrossAccount = {
       id: 'old-account',
@@ -54,7 +62,7 @@ describe('manual rating account scope', () => {
     expect(safe).not.toHaveProperty('ratingReviewStatus')
   })
 
-  it('registers independent administrator POST and DELETE scope routes with canonical validation', () => {
+  it('registers administrator scope routes with mountain-catalog validation', () => {
     const post = routeBlock(
       "const manualRatingScopePostMatch = pathname.match(",
       "const manualRatingScopeDeleteMatch = pathname.match(",
@@ -66,14 +74,13 @@ describe('manual rating account scope', () => {
 
     expect(post).toContain("method === 'POST'")
     expect(post).toContain('normalizeManualRatingScope')
-    expect(post).toContain('crossRegionScope.maxSid')
-    expect(post).toContain('loadAccountCrossRegionMountainRange')
-    expect(source).toContain('buildAdminCrossRegionOptions(await loadMaintainedRegions())')
-    expect(source).toContain('findAdminCrossRegionMountainRange(options, account.regionId)')
-    expect(post).toContain('manual_rating_scope_not_canonical')
+    expect(post).toContain('loadManualRatingProjectionContext()')
+    expect(post).toContain('normalizeManualRatingScope(input, catalog.maxSid)')
+    expect(post).not.toContain('loadAccountCrossRegionMountainRange')
+    expect(post).not.toContain('manual_rating_scope_not_canonical')
     expect(post).toContain("error: 'invalid_manual_rating_scope'")
     expect(post).toContain("error: 'cross_account_not_found'")
-    expect(post).toContain('32合区默认范围')
+    expect(post).toContain('当前山头目录')
     expect(post).toContain('writeJsonAtomic(LOCAL_ACCOUNTS_FILE')
     expect(post).not.toContain('writePrivateAccountRows')
     expect(post).not.toContain('runPrivateWorkbookSync')
@@ -85,7 +92,7 @@ describe('manual rating account scope', () => {
     expect(remove).not.toContain('runPrivateWorkbookSync')
   })
 
-  it('rejects an account scope that is missing or stale relative to its cross-region grouping', () => {
+  it('uses the saved account range for collection and rejects only missing or out-of-catalog ranges', () => {
     const collect = routeBlock(
       'const manualRatingCollectionMatch = pathname.match(',
       'const collectMatch = pathname.match(',
@@ -96,11 +103,12 @@ describe('manual rating account scope', () => {
     expect(starterEnd).toBeGreaterThan(starter)
     const startBlock = source.slice(starter, starterEnd)
 
-    expect(collect).toContain('manual_rating_scope_stale')
-    expect(collect).toContain('32合区默认范围')
-    expect(collect).toContain('loadAccountCrossRegionMountainRange')
-    expect(startBlock).toContain('loadAccountCrossRegionMountainRange')
-    expect(startBlock).toContain('manualRatingScopesMatch(requested, crossRegionScope)')
+    expect(collect).toContain('manual_rating_scope_missing')
+    expect(collect).not.toContain('manual_rating_scope_stale')
+    expect(collect).not.toContain('loadAccountCrossRegionMountainRange')
+    expect(startBlock).not.toContain('loadAccountCrossRegionMountainRange')
+    expect(startBlock).not.toContain('manualRatingScopesMatch')
+    expect(startBlock).toContain('normalizeManualRatingScope(account.manualRatingScope, context.catalog.maxSid)')
     expect(startBlock).toContain('requested.minSid')
     expect(startBlock).toContain('requested.maxSid')
   })

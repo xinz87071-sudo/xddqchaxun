@@ -134,11 +134,18 @@ function buildAccountMountainCatalog(
   return { minSid: 1, maxSid, names }
 }
 
-function sameManualRatingScope(
-  left: { minSid: number; maxSid: number } | null | undefined,
-  right: { minSid: number; maxSid: number } | null | undefined,
+function isManualRatingScopeWithinCatalog(
+  scope: { minSid: number; maxSid: number } | null | undefined,
+  catalogMaxSid: number,
 ) {
-  return Boolean(left && right && left.minSid === right.minSid && left.maxSid === right.maxSid)
+  return Boolean(Number.isSafeInteger(catalogMaxSid)
+    && catalogMaxSid >= 1
+    && scope
+    && Number.isSafeInteger(scope.minSid)
+    && Number.isSafeInteger(scope.maxSid)
+    && scope.minSid >= 1
+    && scope.maxSid >= scope.minSid
+    && scope.maxSid <= catalogMaxSid)
 }
 
 const EMPTY_ACCOUNT_FORM = {
@@ -154,6 +161,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [rows, setRows] = useState<ManagedAllianceAdminRow[]>([])
   const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
   const [crossRegions, setCrossRegions] = useState<AdminCrossRegionOption[]>([])
+  const [mountainCatalogMaxSid, setMountainCatalogMaxSid] = useState(0)
   const [summary, setSummary] = useState({ active: 0, excluded: 0, matched: 0 })
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AllianceStatusFilter>('all')
@@ -166,6 +174,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [selectedRegionId, setSelectedRegionId] = useState('')
   const [accountPoolQuery, setAccountPoolQuery] = useState('')
   const [accountPoolStatus, setAccountPoolStatus] = useState<AccountPoolStatusFilter>('all')
+  const [scopeDrafts, setScopeDrafts] = useState<Record<string, { minSid: string; maxSid: string }>>({})
   const [accountMountainRange, setAccountMountainRange] = useState<MountainRangeValue | null>(null)
   const [activeAccountJob, setActiveAccountJob] = useState<{
     accountId: string
@@ -194,12 +203,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     try {
       const regionOptionsRequest = view === 'accounts'
         ? fetchAdminCrossRegionOptions()
-        .then((result) => ({ rows: result.rows, error: '' }))
+        .then((result) => ({ rows: result.rows, mountainCatalogMaxSid: result.mountainCatalogMaxSid, error: '' }))
         .catch((reason: unknown) => ({
           rows: [] as AdminCrossRegionOption[],
+          mountainCatalogMaxSid: 0,
           error: reason instanceof Error ? reason.message : '加载跨服目录失败',
         }))
-        : Promise.resolve({ rows: [] as AdminCrossRegionOption[], error: '' })
+        : Promise.resolve({ rows: [] as AdminCrossRegionOption[], mountainCatalogMaxSid: 0, error: '' })
       const alliancesRequest = view === 'alliances'
         ? fetchManagedAlliances(nextQuery.trim(), nextStatus)
         : Promise.resolve(null)
@@ -218,6 +228,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       if (view === 'accounts') {
         setAccounts(accountRows)
         setCrossRegions(regionOptions.rows)
+        setMountainCatalogMaxSid(regionOptions.mountainCatalogMaxSid)
         setCatalogError(regionOptions.error)
       }
     } catch (reason) {
@@ -587,18 +598,44 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
+  function getScopeDraft(account: SafeCrossAccount) {
+    return scopeDrafts[account.id] ?? {
+      minSid: account.manualRatingScope ? String(account.manualRatingScope.minSid) : '',
+      maxSid: account.manualRatingScope ? String(account.manualRatingScope.maxSid) : '',
+    }
+  }
+
+  function updateScopeDraft(account: SafeCrossAccount, field: 'minSid' | 'maxSid', value: string) {
+    const savedDraft = {
+      minSid: account.manualRatingScope ? String(account.manualRatingScope.minSid) : '',
+      maxSid: account.manualRatingScope ? String(account.manualRatingScope.maxSid) : '',
+    }
+    setScopeDrafts((current) => ({
+      ...current,
+      [account.id]: { ...(current[account.id] ?? savedDraft), [field]: value },
+    }))
+  }
+
   async function saveManualRatingScope(account: SafeCrossAccount) {
-    const scope = findAdminCrossRegionMountainRange(crossRegions, account.regionId)
-    if (!scope) {
-      setError('该账号所属跨服没有32合区默认范围，请先更新跨服目录')
+    const draft = getScopeDraft(account)
+    const minSid = Number(draft.minSid)
+    const maxSid = Number(draft.maxSid)
+    if (!/^[1-9]\d*$/.test(draft.minSid) || !/^[1-9]\d*$/.test(draft.maxSid)
+      || !isManualRatingScopeWithinCatalog({ minSid, maxSid }, mountainCatalogMaxSid)) {
+      setError(`请填写 1–${mountainCatalogMaxSid} 内的有效山头范围，且起点不能大于终点`)
       return
     }
     setBusyKey(`scope:${account.id}`)
     setError(null)
     setMessage(null)
     try {
-      const result = await updateCrossAccountManualRatingScope(account.id, scope)
+      const result = await updateCrossAccountManualRatingScope(account.id, { minSid, maxSid })
       setAccounts(result.rows)
+      setScopeDrafts((current) => {
+        const next = { ...current }
+        delete next[account.id]
+        return next
+      })
       setMessage(`${account.label} 的手动补评级范围已保存`)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存手动补评级范围失败')
@@ -614,6 +651,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     try {
       const result = await clearCrossAccountManualRatingScope(account.id)
       setAccounts(result.rows)
+      setScopeDrafts((current) => {
+        const next = { ...current }
+        delete next[account.id]
+        return next
+      })
       setMessage(`${account.label} 的手动补评级范围已清除`)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '清除手动补评级范围失败')
@@ -817,7 +859,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               const diagnosticLines = loginDiagnosticLines(account.loginDiagnostics)
               const capturedAt = account.loginMaterialCapturedAt || account.loginDiagnostics?.stages.material?.at
               const crossRegionMountainRange = findAdminCrossRegionMountainRange(crossRegions, account.regionId)
-              const manualRatingScopeReady = sameManualRatingScope(account.manualRatingScope, crossRegionMountainRange)
+              const scopeDraft = getScopeDraft(account)
+              const minSid = Number(scopeDraft.minSid)
+              const maxSid = Number(scopeDraft.maxSid)
+              const manualRatingScopeReady = isManualRatingScopeWithinCatalog(
+                account.manualRatingScope,
+                mountainCatalogMaxSid,
+              )
               const savingScope = busyKey === `scope:${account.id}`
               const accountJobBusy = Boolean(activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId)
               const collectingJiuyouGroups = activeJiuyouGroupJob?.accountId === account.id
@@ -831,13 +879,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}{playerSubmittedAt ? <b className="admin-account-purpose">玩家提交</b> : null}</small>
                     <small>所在山头：{formatAccountHomeMountain(account)}</small>
                     <small>
-                      32合区默认范围：{crossRegionMountainRange
+                      跨服目录参考范围：{crossRegionMountainRange
                         ? `${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}`
-                        : '未找到当前跨服的32合区默认范围'}
+                        : '暂无目录范围（手动范围仍可设置）'}
                     </small>
                     <small>
-                      已保存评级范围：{formatManualRatingScope(account.manualRatingScope)}
-                      {account.manualRatingScope && !manualRatingScopeReady ? '（与当前跨服分组不一致，请重新保存）' : ''}
+                      已保存山头范围：{formatManualRatingScope(account.manualRatingScope)}
+                      {account.manualRatingScope && !manualRatingScopeReady ? '（超出当前山头目录，请重新设置）' : ''}
                     </small>
                     {playerSubmittedAt ? <small>玩家提交时间：{formatDate(playerSubmittedAt, true)}</small> : null}
                     <small>登录 JSON 采集：{capturedAt ? formatDate(capturedAt, true) : '未记录（旧资料不推断验证阶段）'}</small>
@@ -875,15 +923,25 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
                     {account.lastError ? <small className="admin-account-error">最近任务失败原因：{account.lastError}</small> : null}
                     <span className="admin-account-scope-editor" aria-label={`${account.label} 手动补评级范围`}>
-                      <span className="admin-account-scope-standard">
-                        {crossRegionMountainRange
-                          ? `仅保存 ${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}（32合区默认）`
-                          : '当前跨服目录没有可保存的32合区默认范围'}
-                      </span>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope || !crossRegionMountainRange} onClick={() => void saveManualRatingScope(account)}>
-                        {savingScope ? '保存中…' : '保存32合区默认范围'}
+                      <label>
+                        <span>起始山头</span>
+                        <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.minSid}
+                          disabled={savingScope || accountJobBusy}
+                          onChange={(event) => updateScopeDraft(account, 'minSid', event.target.value)} />
+                      </label>
+                      <label>
+                        <span>结束山头</span>
+                        <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.maxSid}
+                          disabled={savingScope || accountJobBusy}
+                          onChange={(event) => updateScopeDraft(account, 'maxSid', event.target.value)} />
+                      </label>
+                      <button type="button" className="btn btn-ghost btn-sm"
+                        disabled={savingScope || accountJobBusy || !/^[1-9]\d*$/.test(scopeDraft.minSid) || !/^[1-9]\d*$/.test(scopeDraft.maxSid)
+                           || !isManualRatingScopeWithinCatalog({ minSid, maxSid }, mountainCatalogMaxSid)}
+                        onClick={() => void saveManualRatingScope(account)}>
+                        {savingScope ? '保存中…' : '保存山头范围'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={savingScope || accountJobBusy || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
                         清除范围
                       </button>
                     </span>
@@ -914,16 +972,16 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         type="button"
                         className="btn btn-ghost btn-sm"
                         disabled={!manualRatingScopeReady || accountJobBusy || busyKey === `collect:${account.id}`}
-                        title={manualRatingScopeReady ? '先刷新登录 JSON，再采集当前跨服32合区默认范围' : '请先保存当前跨服32合区默认范围'}
+                        title={manualRatingScopeReady ? '先刷新登录 JSON，再采集已保存的手动山头范围' : '请先保存有效的山头范围'}
                         onClick={() => void startAccountJob(account, 'manual-rating')}
                       >
                         {collecting && activeAccountJob?.action === 'manual-rating'
                           ? activeAccountJobPhase === 'refresh-login'
                             ? '正在刷新 JSON…'
-                            : `正在采集 ${crossRegionMountainRange?.minSid}–${crossRegionMountainRange?.maxSid}…`
+                            : `正在采集 ${account.manualRatingScope?.minSid}–${account.manualRatingScope?.maxSid}…`
                           : manualRatingScopeReady
                             ? '刷新 JSON 并采集范围'
-                            : '请先保存32合区默认范围'}
+                            : '请先保存有效的山头范围'}
                       </button>
                       <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
                     </div>

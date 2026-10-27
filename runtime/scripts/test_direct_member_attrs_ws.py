@@ -20,6 +20,24 @@ def encoded_attribute(attr_type: int, value: str | None) -> bytes:
 
 
 class DirectMemberAttrsWorldSpineTests(unittest.TestCase):
+    def test_player_base_union_bytes_are_json_safe_in_member_detail_artifacts(self):
+        player_base = b''.join([
+            attrs.base.enc_int(1, 12345),
+            attrs.base.enc_str(3, '测试玩家'),
+            attrs.base.enc_msg(6, b'\x08\x01\x12\x02ok'),
+        ])
+        detail_payload = attrs.base.enc_msg(1, player_base)
+        response = attrs.decode_get_player_detail_resp(
+            attrs.base.enc_int(1, 0) + attrs.base.enc_msg(2, detail_payload),
+        )
+        detail_base = response['playerDetailDataMsg']['playerBaseDataMsg']
+
+        serialized = json.dumps({'base': detail_base}, ensure_ascii=False)
+
+        self.assertEqual(detail_base.get('unionData_raw_len'), 6)
+        self.assertNotIn('unionData_raw', detail_base)
+        self.assertEqual(json.loads(serialized)['base']['playerId'], 12345)
+
     def test_versioned_divine_insight_mapping_is_complete_and_traceable(self):
         self.assertTrue(MAPPING_PATH.exists())
         payload = json.loads(MAPPING_PATH.read_text(encoding='utf-8'))

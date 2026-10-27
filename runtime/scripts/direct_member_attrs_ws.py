@@ -119,7 +119,11 @@ def decode_player_detail_data(buf: bytes) -> Dict[str, Any]:
         out["parseErrors"] = [f"divine insight mapping unavailable: {type(error).__name__}"]
     for f in base.read_fields(buf):
         if f.no == 1 and f.wire == 2:
-            out["playerBaseDataMsg"] = base.decode_player_base(f.value)
+            player_base = base.decode_player_base(f.value)
+            union_data_raw = player_base.pop("unionData_raw", None)
+            if isinstance(union_data_raw, (bytes, bytearray)):
+                player_base["unionData_raw_len"] = len(union_data_raw)
+            out["playerBaseDataMsg"] = player_base
         elif f.no == 2 and f.wire == 2:
             attr = decode_attribute_data(f.value)
             if "type" in attr:

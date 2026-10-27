@@ -1081,7 +1081,7 @@ def _settlement_warning_codes(
         if identity in incoming_groups:
             incoming_ambiguous.add(identity)
         incoming_groups[identity] = group
-    current_map = _build_rank_map(incoming, complete_groups_only=False)
+    current_map = _build_rank_map(incoming)
     for target_group in target.get('groups') or []:
         if not isinstance(target_group, dict):
             continue
@@ -1113,7 +1113,8 @@ def _settlement_warning_codes(
             result[identity] = 'incomplete_result_data'
             continue
         if target.get('half') == 'final':
-            if _incoming_group_rank_map(target_group, incoming_group) is None:
+            rank_map = _incoming_group_rank_map(target_group, incoming_group)
+            if rank_map is None or len(rank_map) < len(target_rows):
                 result[identity] = 'incomplete_result_data'
             else:
                 result[identity] = 'no_valid_score_delta'
@@ -1243,18 +1244,18 @@ def _incoming_group_rank_map(
     target_group: dict[str, Any],
     incoming_group: dict[str, Any] | None,
 ) -> dict[str, int] | None:
-    """Return authoritative final-bracket 1..12 ranks when identities match.
+    """Return authoritative final ranks for matched rows with valid rank data.
 
     Ordinary-week ranks belong to the tier-wide leaderboard and callers must
-    not use this map as group placement.  A final-bracket response still has to
-    be complete and duplicate-free. Seed ranks must match the saved row so a
-    reordered/reassigned union cannot be attached by id alone.
+    not use this map as group placement. Short groups are valid, but every row
+    saved for the target must match a unique incoming union and seed rank.
+    Rows without a usable rank are omitted; duplicate ranks are omitted too.
     """
     if incoming_group is None:
         return None
     target_rows = target_group.get('alliances') or []
     incoming_rows = incoming_group.get('alliances') or []
-    if len(target_rows) != 12 or len(incoming_rows) != 12:
+    if not 1 <= len(target_rows) <= 12 or not 1 <= len(incoming_rows) <= 12:
         return None
     incoming_by_union: dict[str, dict[str, Any]] = {}
     for row in incoming_rows:
@@ -1264,22 +1265,29 @@ def _incoming_group_rank_map(
         if not union_id or union_id in incoming_by_union:
             return None
         incoming_by_union[union_id] = row
-    ranks: dict[str, int] = {}
+    candidate_ranks: dict[str, int] = {}
+    target_union_ids: set[str] = set()
     for row in target_rows:
         if not isinstance(row, dict):
             return None
         union_id = _row_union_id(row)
         seed_rank = _row_seed_rank(row)
         incoming_row = incoming_by_union.get(union_id)
-        if not union_id or seed_rank is None or incoming_row is None:
+        if not union_id or union_id in target_union_ids or seed_rank is None or incoming_row is None:
             return None
+        target_union_ids.add(union_id)
         if _row_seed_rank(incoming_row) != seed_rank:
             return None
         rank = _row_overall_rank(incoming_row)
-        if rank is None or not 1 <= rank <= 12 or rank in ranks.values():
-            return None
-        ranks[union_id] = rank
-    return ranks if len(ranks) == 12 else None
+        if rank is not None and 1 <= rank <= 12:
+            candidate_ranks[union_id] = rank
+    rank_counts: dict[int, int] = {}
+    for rank in candidate_ranks.values():
+        rank_counts[rank] = rank_counts.get(rank, 0) + 1
+    return {
+        union_id: rank for union_id, rank in candidate_ranks.items()
+        if rank_counts[rank] == 1
+    }
 
 
 def _snapshot_baseline_scores(
@@ -1354,26 +1362,19 @@ def _snapshot_baseline_scores(
     return result
 
 
-def _build_rank_map(
-    capture: dict[str, Any], *, complete_groups_only: bool = True
-) -> dict[str, dict[str, int | None]]:
+def _build_rank_map(capture: dict[str, Any]) -> dict[str, dict[str, int | None]]:
     """Build a union-id keyed rank snapshot from one capture.
 
     Duplicate union ids are removed because their score provenance is
-    ambiguous. Callers may require complete groups or retain a valid short
-    response so only its returned members participate in settlement.
+    ambiguous. Every valid returned row participates, even when its group is
+    smaller than the game's usual twelve seats.
     """
     rank_map: dict[str, dict[str, int | None]] = {}
     ambiguous: set[str] = set()
     for group in capture.get('groups') or []:
         if not isinstance(group, dict):
             continue
-        if complete_groups_only:
-            rows = _rows_by_union(group)
-            if len(group.get('alliances') or []) != 12 or len(rows) != 12:
-                continue
-        else:
-            rows = _rows_by_union(group)
+        rows = _rows_by_union(group)
         for union_id, row in rows.items():
             if union_id in ambiguous:
                 continue
@@ -1602,10 +1603,12 @@ def _settle_group_from_rank_map(
             score_update_ids.add(union_id)
     score_update_count = len(score_update_ids)
 
-    if direct_rank_map is not None and target.get('half') == 'final' and row_count == 12:
+    if direct_rank_map is not None and target.get('half') == 'final':
         settled_changed = False
         for union_id, target_row in target_rows.items():
-            final_rank = direct_rank_map[union_id]
+            final_rank = direct_rank_map.get(union_id)
+            if final_rank is None:
+                continue
             weekly_points = None if target.get('half') == 'final' else 13 - final_rank
             if target_row.get('finalRank') != final_rank or target_row.get('weeklyPoints') != weekly_points:
                 target_row['finalRank'] = final_rank
@@ -1688,7 +1691,7 @@ def _auto_settle(
         for group in incoming.get('groups') or []
         if isinstance(group, dict)
     }
-    current_map = _build_rank_map(incoming, complete_groups_only=False)
+    current_map = _build_rank_map(incoming)
     if not current_map:
         return 0, 0
 
@@ -2705,31 +2708,10 @@ def _valid_group_info_rows(response: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _is_retryable_group_response(game_type: int, response: dict[str, Any]) -> bool:
-    """Whether a 209502 response belongs to a normal 12-alliance group."""
+    """Whether an empty weekly response gets one bounded retry."""
     # gameType 3/4 are the final activity brackets.  Their rows must not be
     # treated as normal weekly 12-alliance groups for this retry.
     return game_type in (1, 2) and str(response.get('half') or '').strip() != 'final'
-
-
-def _group_incomplete_warning(
-    response: dict[str, Any],
-    *,
-    retry_attempted: bool,
-) -> dict[str, Any]:
-    """Build a credential-free diagnostic for a still-short 209502 response."""
-    rows = _valid_group_info_rows(response)
-    ranks = {
-        optional_int(row.get('rank', row.get('seedRank')))
-        for row in rows
-    }
-    return {
-        'phase': 'group_info',
-        'code': 'group_incomplete',
-        'rowCount': len(rows),
-        'retryAttempted': bool(retry_attempted),
-        'hasSeedRank1': 1 in ranks,
-        'hasSeedRank2': 2 in ranks,
-    }
 
 
 def retry_delay_seconds(args: Any, *, default: float = 0.25) -> float:
@@ -2839,16 +2821,9 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             )
             if response.get('ret') != 0:
                 raise RuntimeError(f'分组查询返回 ret={response.get("ret")}')
-            retry_attempted = False
             if _is_retryable_group_response(game_type, response):
                 initial_row_count = len(_valid_group_info_rows(response))
-                if initial_row_count < 12 and getattr(args, 'skip_group_retry', False):
-                    collection_warnings.append(_group_incomplete_warning(
-                        response,
-                        retry_attempted=False,
-                    ))
-                elif initial_row_count < 12:
-                    retry_attempted = True
+                if initial_row_count == 0 and not getattr(args, 'skip_group_retry', False):
                     await asyncio.sleep(retry_delay)
                     try:
                         retry_response = await holy.request_group(
@@ -2862,11 +2837,6 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                         and len(_valid_group_info_rows(retry_response)) > initial_row_count
                     ):
                         response = retry_response
-                    if len(_valid_group_info_rows(response)) < 12:
-                        collection_warnings.append(_group_incomplete_warning(
-                            response,
-                            retry_attempted=retry_attempted,
-                        ))
             valid_group_rows = _valid_group_info_rows(response)
             if not valid_group_rows:
                 raise GroupDataEmptyError('九幽分组响应未包含有效妖盟')

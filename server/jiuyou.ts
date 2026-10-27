@@ -757,14 +757,13 @@ function sameJiuyouImportScope(left: JiuyouCapture, right: JiuyouCapture): boole
   return sameJiuyouScope(left, right) || sameFinalJiuyouSettlementScope(left, right)
 }
 
-function importScoreSnapshot(capture: JiuyouCapture, completeGroupsOnly: boolean): Map<string, {
+function importScoreSnapshot(capture: JiuyouCapture): Map<string, {
   score: number | null
   overallRank: number | null
 }> {
   const result = new Map<string, { score: number | null; overallRank: number | null }>()
   const ambiguous = new Set<string>()
   for (const group of capture.groups) {
-    if (completeGroupsOnly && group.alliances.length !== 12) continue
     const rowIds = new Set<string>()
     let valid = true
     for (const row of group.alliances) {
@@ -950,25 +949,22 @@ function settleImportedGroup(
   // weeks overallRank belongs to the tier-wide leaderboard and must never be
   // reinterpreted as a 1..12 group rank.
   const directRanks = targetGroup.alliances.map((row) => currentScores.get(row.unionId)?.overallRank)
-  if (
-    target.half === 'final'
-    && targetGroup.alliances.length === 12
-    &&
-    allowDirectRankSettlement
-    &&
-    directRanks.every((rank) => rank != null && rank >= 1 && rank <= 12)
-    && new Set(directRanks).size === 12
-  ) {
+  if (target.half === 'final' && allowDirectRankSettlement) {
+    const rankCounts = new Map<number, number>()
+    for (const rank of directRanks) {
+      if (rank != null && rank >= 1 && rank <= 12) rankCounts.set(rank, (rankCounts.get(rank) ?? 0) + 1)
+    }
     for (let index = 0; index < targetGroup.alliances.length; index += 1) {
       const row = targetGroup.alliances[index]
-      const finalRank = directRanks[index] as number
-      const weeklyPoints = target.half === 'final' ? null : 13 - finalRank
-      if (row.weeklyPoints !== weeklyPoints || row.finalRank !== finalRank) {
-        row.weeklyPoints = weeklyPoints
+      const finalRank = directRanks[index]
+      if (finalRank != null && rankCounts.get(finalRank) === 1 && row.finalRank !== finalRank) {
         row.finalRank = finalRank
       }
+      if (row.weeklyPoints != null) {
+        row.weeklyPoints = null
+      }
     }
-    return { settled: true, scoreUpdateCount: changedIds.size }
+    return { settled: isJiuyouGroupSettled(targetGroup), scoreUpdateCount: changedIds.size }
   }
 
   // Final brackets are decided by their ending ranks. They have no weekly
@@ -1023,7 +1019,7 @@ function autoSettleImportedCapture(
   if (!isFinal && (!incoming.hasSettledScores || incoming.resultWeekIndex < 1)) {
     return { settledGroupCount: 0, scoreUpdateCount: 0 }
   }
-  const currentScores = importScoreSnapshot(incoming, false)
+  const currentScores = importScoreSnapshot(incoming)
   if (!currentScores.size) return { settledGroupCount: 0, scoreUpdateCount: 0 }
   let candidates = captures.filter((capture) => (
     (!targetId || capture.id === targetId)
@@ -1221,42 +1217,22 @@ export function importJiuyouLocalPackage(
 
 function inferFirstWeekGroupSettlement(group: JiuyouGroupCapture): JiuyouGroupCapture {
   if (isJiuyouGroupSettled(group)) return group
-  // Elite leaderboards can exceed the captured top 100. Positive first-week
-  // points identify individual places, but absent/zero points prove nothing.
-  if (group.gameType === 1 && group.tier === 'elite') {
-    const ids = group.alliances.map((row) => textValue(row.unionId))
-    const points = group.alliances.map((row) => finiteInteger(row.score))
-    const validPoints = points.filter((score): score is number => score != null && score >= 1 && score <= 12)
-    if (!ids.length || ids.length > 12 || ids.some((id) => !id) || new Set(ids).size !== ids.length
-      || new Set(validPoints).size !== validPoints.length
-      || points.some((score) => score != null && (score < 0 || score > 12))) return group
-    return {
-      ...group,
-      alliances: group.alliances.map((row, index) => {
-        const score = points[index]
-        return score != null && score >= 1
-          ? { ...row, weeklyPoints: score, finalRank: 13 - score }
-          : row
-      }),
-    }
-  }
-  if (group.alliances.length !== 12) return group
-  const unionIds = new Set<string>()
-  const scores = new Set<number>()
-  for (const alliance of group.alliances) {
-    const unionId = textValue(alliance.unionId)
-    const score = finiteInteger(alliance.score)
-    if (!unionId || unionIds.has(unionId) || score == null || score < 1 || score > 12 || scores.has(score)) {
-      return group
-    }
-    unionIds.add(unionId)
-    scores.add(score)
-  }
+  // First-week scores encode the directly observed 1..12 result points.
+  // Missing rows or scores do not invalidate results that are present.
+  if (group.alliances.length === 0 || group.alliances.length > 12) return group
+  const unionIds = group.alliances.map((alliance) => textValue(alliance.unionId))
+  const points = group.alliances.map((alliance) => finiteInteger(alliance.score))
+  const validPoints = points.filter((score): score is number => score != null && score >= 1 && score <= 12)
+  if (unionIds.some((id) => !id) || new Set(unionIds).size !== unionIds.length
+    || new Set(validPoints).size !== validPoints.length
+    || points.some((score) => score != null && (score < 0 || score > 12))) return group
   return {
     ...group,
-    alliances: group.alliances.map((alliance) => {
-      const weeklyPoints = finiteInteger(alliance.score) as number
-      return { ...alliance, weeklyPoints, finalRank: 13 - weeklyPoints }
+    alliances: group.alliances.map((alliance, index) => {
+      const weeklyPoints = points[index]
+      return weeklyPoints != null && weeklyPoints >= 1
+        ? { ...alliance, weeklyPoints, finalRank: 13 - weeklyPoints }
+        : alliance
     }),
   }
 }
@@ -1277,24 +1253,24 @@ function inferFinalGroupSettlement(group: JiuyouGroupCapture, ready: boolean): J
       })),
     }
   }
-  const ranks = new Set<number>()
-  const unionIds = new Set<string>()
-  const valid = group.alliances.length === 12 && group.alliances.every((alliance) => {
-    const unionId = textValue(alliance.unionId)
-    const rank = normalizeRankForSettlement(alliance.overallRank) ?? normalizeRankForSettlement(alliance.finalRank)
-    if (!unionId || unionIds.has(unionId) || rank == null || ranks.has(rank)) return false
-    unionIds.add(unionId)
-    ranks.add(rank)
-    return true
-  }) && ranks.size === 12
+  const unionIds = group.alliances.map((alliance) => textValue(alliance.unionId))
+  const identityValid = group.alliances.length > 0 && group.alliances.length <= 12
+    && unionIds.every(Boolean) && new Set(unionIds).size === unionIds.length
+  const ranks = group.alliances.map((alliance) => (
+    normalizeRankForSettlement(alliance.overallRank) ?? normalizeRankForSettlement(alliance.finalRank)
+  ))
+  const rankCounts = new Map<number, number>()
+  for (const rank of ranks) {
+    if (rank != null) rankCounts.set(rank, (rankCounts.get(rank) ?? 0) + 1)
+  }
 
   return {
     ...group,
-    alliances: group.alliances.map((alliance) => ({
+    alliances: group.alliances.map((alliance, index) => ({
       ...alliance,
-      ...(valid
-        ? { finalRank: normalizeRankForSettlement(alliance.overallRank) ?? normalizeRankForSettlement(alliance.finalRank) }
-        : {}),
+      finalRank: identityValid && ranks[index] != null && rankCounts.get(ranks[index] as number) === 1
+        ? ranks[index]
+        : null,
       weeklyPoints: null,
     })),
   }
@@ -1580,9 +1556,12 @@ export function buildJiuyouPublicView(
             && group.alliances.some((alliance) => (
               finiteInteger(alliance.score) != null || finiteInteger(alliance.overallRank) != null
             ))
-          if (result.settled || hasPublishedResultSnapshot
-            || (capture.half !== 'final' && tier === 'elite'
-              && group.alliances.some((alliance) => normalizeRankForSettlement(alliance.finalRank) != null))) {
+          const hasPublishedSettlementResult = group.alliances.some((alliance) => {
+            const finalRank = normalizeRankForSettlement(alliance.finalRank)
+            const weeklyPoints = finiteInteger(alliance.weeklyPoints)
+            return finalRank != null || (weeklyPoints != null && weeklyPoints >= 1 && weeklyPoints <= 12)
+          })
+          if (result.settled || hasPublishedResultSnapshot || hasPublishedSettlementResult) {
             result.resultAvailable = true
           }
           return result

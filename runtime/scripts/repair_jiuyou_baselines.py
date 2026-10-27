@@ -37,7 +37,7 @@ def plan_repair(captures: list[dict[str, Any]], month: str, week: int) -> tuple[
                 or target.get('resultWeekIndex') != week or target.get('half') not in ('upper', 'lower')
                 or target.get('hasSettledScores') is not True):
             continue
-        current = collector._build_rank_map(target, complete_groups_only=False)
+        current = collector._build_rank_map(target)
         for group in target.get('groups') or []:
             examined += 1
             scope = {'captureId': target['id'], 'zone': target.get('zone'), 'half': target.get('half'),
@@ -46,17 +46,19 @@ def plan_repair(captures: list[dict[str, Any]], month: str, week: int) -> tuple[
             rows = group.get('alliances') or []
             ids = [collector._row_union_id(row) for row in rows]
             reason = None
-            if len(rows) != 12 or len(set(ids)) != 12 or not all(ids):
+            if not 1 <= len(rows) <= 12 or len(set(ids)) != len(rows) or not all(ids):
                 reason = 'incomplete_or_ambiguous_group'
             sources: dict[str, dict[str, Any]] = {}
             baseline = collector._snapshot_baseline_scores(updated, target, group, sources=sources)
             deltas = {uid: current[uid]['score'] - baseline[uid] for uid in ids
                       if uid in current and current[uid].get('score') is not None and uid in baseline}
-            if reason is None and (len(sources) != 12 or any(
+            if reason is None and (len(sources) != len(ids) or any(
                     value.get('kind') not in ('pre_match', 'previous_result')
                     or value.get('resultWeekIndex') != week - 1 for value in sources.values())):
                 reason = 'missing_period_backed_baseline'
-            if reason is None and (len(deltas) != 12 or set(deltas.values()) != set(range(1, 13))):
+            if reason is None and (len(deltas) != len(ids) or any(
+                    delta < 1 or delta > 12 for delta in deltas.values())
+                    or len(set(deltas.values())) != len(deltas)):
                 reason = 'non_unique_or_out_of_range_delta'
             if reason:
                 skipped.append({**scope, 'reason': reason, 'rowCount': len(rows)})

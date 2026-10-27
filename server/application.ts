@@ -222,10 +222,7 @@ import {
   type MountainCatalogRow,
   type SourceRegion,
 } from './manualRatingBackfill.ts'
-import {
-  buildAdminCrossRegionOptions,
-  findAdminCrossRegionMountainRange,
-} from '../src/localData/adminCrossRegionOptions.ts'
+import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import {
   buildAdminRatingManagement,
   queryAdminRatingManagementCoverage,
@@ -1827,18 +1824,6 @@ function buildAllianceTagCatalog(tags: Iterable<{ tagName: string; tagColor: str
 
 async function loadStoredAccounts() {
   return readJson<StoredCrossAccount[]>(LOCAL_ACCOUNTS_FILE, [])
-}
-
-function manualRatingScopesMatch(
-  left: { minSid: number; maxSid: number } | null | undefined,
-  right: { minSid: number; maxSid: number } | null | undefined,
-) {
-  return Boolean(left && right && left.minSid === right.minSid && left.maxSid === right.maxSid)
-}
-
-async function loadAccountCrossRegionMountainRange(account: Pick<StoredCrossAccount, 'regionId'>) {
-  const options = buildAdminCrossRegionOptions(await loadMaintainedRegions())
-  return findAdminCrossRegionMountainRange(options, account.regionId)
 }
 
 function cleanText(value: unknown): string {
@@ -3987,13 +3972,8 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
     ])
     const account = accounts.find((row) => row.id === accountId)
     if (!account) throw new RangeError('未找到跨区账号')
-    if (!account.manualRatingScope) throw new RangeError('请先保存32合区默认范围')
-    const crossRegionScope = await loadAccountCrossRegionMountainRange(account)
-    if (!crossRegionScope) throw new RangeError('账号所属跨服没有32合区默认范围，请先更新跨服目录')
+    if (!account.manualRatingScope) throw new RangeError('请先保存手动山头范围')
     const requested = normalizeManualRatingScope(account.manualRatingScope, context.catalog.maxSid)
-    if (!manualRatingScopesMatch(requested, crossRegionScope)) {
-      throw new RangeError('账号保存的范围已过期，请先重新保存当前32合区默认范围')
-    }
 
     const generatedAt = new Date().toISOString()
     const snapshot = buildManualRatingTargetSnapshot({
@@ -6142,8 +6122,12 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross-regions/options') {
-            const rows = buildAdminCrossRegionOptions(await loadMaintainedRegions())
-            return sendJson(res, 200, { rows })
+            const [regions, { catalog }] = await Promise.all([
+              loadMaintainedRegions(),
+              loadManualRatingProjectionContext(),
+            ])
+            const rows = buildAdminCrossRegionOptions(regions)
+            return sendJson(res, 200, { rows, mountainCatalogMaxSid: catalog.maxSid })
           }
 
           const saveCredentialMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/accounts$/)
@@ -6598,32 +6582,17 @@ function localDataMiddleware(): HttpMiddleware {
             if (!account) {
               return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
             }
-            const crossRegionScope = await loadAccountCrossRegionMountainRange(account)
-            if (!crossRegionScope) {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'cross_region_scope_unavailable',
-                message: '账号所属跨服没有32合区默认范围，请先更新跨服目录',
-              })
-            }
+            const { catalog } = await loadManualRatingProjectionContext()
             let scope: { minSid: number; maxSid: number }
             try {
-              scope = normalizeManualRatingScope(input, crossRegionScope.maxSid)
+              scope = normalizeManualRatingScope(input, catalog.maxSid)
             } catch {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'invalid_manual_rating_scope',
-                message: `范围无效，请填写当前32合区默认范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
+                message: '范围无效，请填写当前山头目录内的有效整数范围',
               })
             }
-            if (!manualRatingScopesMatch(scope, crossRegionScope)) {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'manual_rating_scope_not_canonical',
-                message: `范围必须等于当前32合区默认范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
-              })
-            }
-            scope = crossRegionScope
             const updatedAt = new Date().toISOString()
             const updated: StoredCrossAccount = {
               ...account,
@@ -6680,22 +6649,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, {
                 ok: false,
                 error: 'manual_rating_scope_missing',
-                message: '请先保存32合区默认范围',
-              })
-            }
-            const crossRegionScope = await loadAccountCrossRegionMountainRange(account)
-            if (!crossRegionScope) {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'cross_region_scope_unavailable',
-                message: '账号所属跨服没有32合区默认范围，请先更新跨服目录',
-              })
-            }
-            if (!manualRatingScopesMatch(account.manualRatingScope, crossRegionScope)) {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'manual_rating_scope_stale',
-                message: `已保存范围已过期，请先保存当前32合区默认范围 ${crossRegionScope.minSid}–${crossRegionScope.maxSid}`,
+                message: '请先保存手动山头范围',
               })
             }
             try {

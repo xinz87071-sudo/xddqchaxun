@@ -91,7 +91,7 @@ describe('standalone production runtime', () => {
       /async function loadRoutingRegions\(\): Promise<RegionRow\[\]> \{[\s\S]*?buildFullUnionRoutingRegions\(/,
     )
     expect(application).toMatch(
-      /pathname === '\/local-admin\/cross-regions\/options'[\s\S]*?buildAdminCrossRegionOptions\(await loadMaintainedRegions\(\)\)/,
+      /pathname === '\/local-admin\/cross-regions\/options'[\s\S]*?buildAdminCrossRegionOptions\(regions\)[\s\S]*?mountainCatalogMaxSid: catalog\.maxSid/,
     )
   })
 

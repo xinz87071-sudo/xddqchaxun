@@ -78,13 +78,21 @@ class RepairJiuyouBaselinesTests(unittest.TestCase):
             self.assertFalse((pathlib.Path(tmp) / 'backup').exists())
             self.assertEqual(path.read_bytes(), before)
 
-    def test_partial_invalid_or_unprovenanced_groups_are_not_rewritten(self):
-        # Incomplete groups are deliberately left for a separate reviewed repair.
-        for variant in ('partial', 'duplicate_delta', 'no_period_evidence'):
+    def test_short_groups_are_repaired_but_invalid_or_unprovenanced_groups_are_not(self):
+        partial = self.records()
+        partial[1]['groups'][0]['alliances'].pop()
+        plan, updated = repair.plan_repair(partial, '2026-10', 3)
+        self.assertEqual(plan['changedGroupCount'], 1)
+        self.assertEqual(plan['eligibleGroupCount'], 1)
+        self.assertEqual(plan['filledRowCount'], 11)
+        rows = updated[1]['groups'][0]['alliances']
+        self.assertEqual(len(rows), 11)
+        self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 12)))
+        self.assertEqual([row['finalRank'] for row in rows], list(range(12, 1, -1)))
+
+        for variant in ('duplicate_delta', 'no_period_evidence'):
             records = self.records()
-            if variant == 'partial':
-                records[1]['groups'][0]['alliances'].pop()
-            elif variant == 'duplicate_delta':
+            if variant == 'duplicate_delta':
                 records[1]['groups'][0]['alliances'][0]['score'] = 22
             else:
                 records = records[1:]

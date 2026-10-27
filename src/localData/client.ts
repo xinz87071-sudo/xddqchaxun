@@ -543,7 +543,7 @@ export async function saveCrossRegionCredential(input: LoginCollectInput) {
 }
 
 export async function fetchAdminCrossRegionOptions() {
-  return fetchJson<{ rows: AdminCrossRegionOption[] }>('/local-admin/cross-regions/options')
+  return fetchJson<{ rows: AdminCrossRegionOption[]; mountainCatalogMaxSid: number }>('/local-admin/cross-regions/options')
 }
 
 export async function saveCatalogCrossRegionCredential(input: {

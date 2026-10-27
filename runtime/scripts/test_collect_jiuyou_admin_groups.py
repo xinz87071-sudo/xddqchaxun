@@ -1051,42 +1051,29 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertIsNone(capture['groups'][0]['alliances'][0]['score'])
         self.assertEqual(
             {warning['phase'] for warning in capture['collectionWarnings']},
-            {'group_info', 'rank_snapshot', 'member_power'},
+            {'rank_snapshot', 'member_power'},
         )
         self.assertEqual(collector.capture_collection_summary(capture)['missingPowerCount'], 1)
 
-    def test_collect_live_retries_a_short_expected_group_and_uses_more_rows(self):
+    def test_collect_live_does_not_retry_or_flag_a_nonempty_short_group(self):
         capture, group_calls = self._collect_live_with_group_responses([
             self._live_group_response(10),
             self._live_group_response(12),
         ])
 
-        self.assertEqual(len(group_calls), 2)
-        self.assertEqual(len(capture['groups'][0]['alliances']), 12)
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(len(capture['groups'][0]['alliances']), 10)
         self.assertNotIn('collectionWarnings', capture)
 
-    def test_collect_live_keeps_a_short_group_and_records_safe_warning(self):
+    def test_collect_live_does_not_warn_when_a_nonempty_group_stays_short(self):
         capture, group_calls = self._collect_live_with_group_responses([
             self._live_group_response(10),
             self._live_group_response(9),
         ])
 
-        self.assertEqual(len(group_calls), 2)
+        self.assertEqual(len(group_calls), 1)
         self.assertEqual(len(capture['groups'][0]['alliances']), 10)
-        warnings = capture['collectionWarnings']
-        self.assertEqual(len(warnings), 1)
-        self.assertEqual(warnings[0], {
-            'phase': 'group_info',
-            'code': 'group_incomplete',
-            'rowCount': 10,
-            'retryAttempted': True,
-            'hasSeedRank1': True,
-            'hasSeedRank2': True,
-        })
-        serialized = json.dumps(warnings, ensure_ascii=False)
-        self.assertNotIn('groupId', serialized)
-        self.assertNotIn('unionId', serialized)
-        self.assertNotIn('fixture-account-id', serialized)
+        self.assertNotIn('collectionWarnings', capture)
 
     def test_collect_live_does_not_retry_a_complete_expected_group(self):
         capture, group_calls = self._collect_live_with_group_responses([
@@ -1108,7 +1095,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertEqual(request_calls, {'rank': [], 'members': []})
         self.assertEqual(capture['accountId'], 'fixture-account-id')
         self.assertEqual(len(capture['groups'][0]['alliances']), 8)
-        self.assertEqual(capture['collectionWarnings'][0]['retryAttempted'], False)
+        self.assertNotIn('collectionWarnings', capture)
         self.assertTrue(all(row['score'] is None and row['power'] is None
                             for row in capture['groups'][0]['alliances']))
 
@@ -1136,7 +1123,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             0.25,
         )
 
-    def test_short_group_retry_uses_the_shared_retry_delay(self):
+    def test_empty_group_retry_uses_the_shared_retry_delay(self):
         sleep_calls = []
 
         async def fake_sleep(delay):
@@ -1144,7 +1131,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
 
         with mock.patch.object(collector.asyncio, 'sleep', side_effect=fake_sleep):
             capture, group_calls = self._collect_live_with_group_responses([
-                self._live_group_response(10),
+                self._live_group_response(0),
                 self._live_group_response(12),
             ], retry_sleep=0.25)
 
@@ -1697,6 +1684,17 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         rank_map = collector._build_rank_map(capture)
         self.assertEqual(rank_map['3100010001']['score'], 11)
         self.assertEqual(rank_map['3100010101']['score'], 22)
+
+    def test_rank_map_keeps_every_returned_row_from_a_nonempty_short_group(self):
+        capture = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
+        capture['groups'][0]['alliances'] = capture['groups'][0]['alliances'][:3]
+
+        rank_map = collector._build_rank_map(capture)
+
+        self.assertEqual(
+            set(rank_map),
+            {row['unionId'] for row in capture['groups'][0]['alliances']},
+        )
 
     def test_first_week_score_delta_settles_to_12_through_1(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2807,6 +2805,54 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             rows = saved['captures'][0]['groups'][0]['alliances']
             self.assertEqual([row['finalRank'] for row in rows], list(range(1, 13)))
             self.assertTrue(all(row['weeklyPoints'] is None for row in rows))
+
+    def test_new_final_capture_settles_a_nonempty_short_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            incoming = self._capture(week=4, result_week=0, scores=[0] * 12)
+            incoming.update({
+                'half': 'final',
+                'createdAt': '2026-08-23T13:00:00Z',
+                'hasSettledScores': False,
+            })
+            incoming['groups'][0]['gameType'] = 3
+            incoming['groups'][0]['groupId'] = 1600001
+            incoming['groups'][0]['alliances'] = incoming['groups'][0]['alliances'][:4]
+            expected_ranks = [2, 5, 9, 12]
+            for row, rank in zip(incoming['groups'][0]['alliances'], expected_ranks):
+                row['overallRank'] = rank
+
+            created, _duplicate_id, summary = collector.save_capture(incoming, path, detailed=True)
+
+            self.assertTrue(created)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            rows = saved['groups'][0]['alliances']
+            self.assertEqual([row['finalRank'] for row in rows], expected_ranks)
+            self.assertTrue(all(row['weeklyPoints'] is None for row in rows))
+
+    def test_new_final_capture_persists_available_ranks_when_some_members_are_unranked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            incoming = self._capture(week=4, result_week=0, scores=[0] * 12)
+            incoming.update({
+                'half': 'final',
+                'createdAt': '2026-08-23T13:00:00Z',
+                'hasSettledScores': False,
+            })
+            incoming['groups'][0]['gameType'] = 3
+            incoming['groups'][0]['groupId'] = 1600001
+            incoming['groups'][0]['alliances'] = incoming['groups'][0]['alliances'][:4]
+            ranks = [2, None, 9, 12]
+            for row, rank in zip(incoming['groups'][0]['alliances'], ranks):
+                row['overallRank'] = rank
+
+            collector.save_capture(incoming, path, detailed=True)
+
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            rows = saved['groups'][0]['alliances']
+            self.assertEqual([row.get('finalRank') for row in rows], ranks)
+            self.assertTrue(all(row.get('weeklyPoints') is None for row in rows))
 
     def test_targeted_settlement_rejects_a_different_battlefield_scope(self):
         with tempfile.TemporaryDirectory() as tmp:

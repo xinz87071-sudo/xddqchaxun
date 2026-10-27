@@ -424,6 +424,56 @@ describe('local Jiuyou import packages', () => {
     expect(result?.groups[0]?.alliances[0]).not.toHaveProperty('weeklyPoints')
   })
 
+  it('settles and displays all returned alliances in a short final group', () => {
+    const partialFinal = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 0,
+      createdAt: '2026-08-24T01:00:00Z',
+    }) as {
+      capture: {
+        half: string
+        detectedHalf: string
+        primaryGameType: number
+        primaryGroupId: number
+        groups: Array<{
+          gameType: number
+          groupId: number
+          tier: 'elite' | 'divine'
+          alliances: Array<{ overallRank: number | null }>
+        }>
+      }
+    }
+    partialFinal.capture.half = 'final'
+    partialFinal.capture.detectedHalf = 'lower'
+    partialFinal.capture.primaryGameType = 3
+    partialFinal.capture.primaryGroupId = 1600001
+    partialFinal.capture.groups[0].gameType = 3
+    partialFinal.capture.groups[0].groupId = 1600001
+    partialFinal.capture.groups[0].tier = 'elite'
+    const expectedRanks = [2, 5, 9, 12]
+    partialFinal.capture.groups[0].alliances = partialFinal.capture.groups[0].alliances
+      .slice(0, expectedRanks.length)
+      .map((alliance, index) => ({ ...alliance, overallRank: expectedRanks[index] }))
+
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      partialFinal,
+      { id: 'short-final-group' },
+    )
+    const published = publishJiuyouCapture(
+      confirmJiuyouCapture(imported.capture, '2026-08-24T01:05:00Z'),
+      '2026-08-24T01:10:00Z',
+    )
+    const result = buildJiuyouPublicCapture([published], {
+      eventMonth: '2026-08', weekIndex: 4, zone: 1, half: 'final',
+    })
+
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances.map((row) => row.finalRank)).toEqual(expectedRanks)
+    expect(result?.groups[0].alliances).toHaveLength(expectedRanks.length)
+    expect(result?.groups[0].settled).toBe(true)
+  })
+
   it('settles final ranks collected after the fourth Sunday while still in the event month', () => {
     const partialFinal = localImportFixture({
       weekIndex: 4,
@@ -1075,6 +1125,32 @@ describe('jiuyou result projection', () => {
     expect(store.captures[0].groups[0].alliances[11]).toMatchObject({ weeklyPoints: 12, finalRank: 1 })
   })
 
+  it('infers first-week results for every returned alliance in a short group', () => {
+    const group = divineGroup()
+    group.tier = 'divine'
+    group.gameType = 2
+    group.alliances = group.alliances.slice(0, 3).map((alliance, index) => ({
+      ...alliance,
+      score: [1, null, 12][index],
+      weeklyPoints: null,
+      finalRank: null,
+    }))
+    const store = normalizeJiuyouCaptureStore({
+      version: 1,
+      captures: [{
+        ...captureFixture(),
+        weekIndex: 1,
+        resultWeekIndex: 1,
+        hasSettledScores: false,
+        createdAt: '2026-08-05T12:00:00Z',
+        groups: [group],
+      }],
+    })
+
+    expect(store.captures[0].groups[0].alliances.map((alliance) => alliance.weeklyPoints)).toEqual([1, null, 12])
+    expect(store.captures[0].groups[0].alliances.map((alliance) => alliance.finalRank)).toEqual([12, null, 1])
+  })
+
   it.each([11, 12])('exposes known elite first-week results without inventing missing results (%i rows)', (size) => {
     const group = divineGroup()
     group.tier = 'elite'
@@ -1668,6 +1744,58 @@ describe('jiuyou public projection', () => {
     const partialProjection = buildJiuyouPublicCapture([partial], { eventMonth: '2026-08', weekIndex: 2 })
     expect(partialProjection?.groups[0]).not.toHaveProperty('settled')
     expect(partialProjection?.groups[0]).toMatchObject({ resultAvailable: true })
+  })
+
+  it('exposes any saved weekly settlement result without the aggregate score flag', () => {
+    const capture = captureFixture()
+    capture.status = 'confirmed'
+    capture.publishedAt = '2026-08-05T03:00:00Z'
+    capture.hasSettledScores = false
+    capture.groups = [{
+      gameType: 2,
+      groupId: 100009,
+      groupLabel: '神威I',
+      tier: 'divine',
+      alliances: [
+        { seedRank: 1, unionId: 'u-1', name: '有结果', leaderName: '', power: '10', score: 120, overallRank: null, finalRank: 9, weeklyPoints: 4 },
+        { seedRank: 2, unionId: 'u-2', name: '无结果甲', leaderName: '', power: '9', score: 118, overallRank: null, finalRank: null, weeklyPoints: null },
+        { seedRank: 3, unionId: 'u-3', name: '无结果乙', leaderName: '', power: '8', score: 116, overallRank: null, finalRank: null, weeklyPoints: null },
+      ],
+    }]
+
+    const result = buildJiuyouPublicCapture([capture], { eventMonth: '2026-08', weekIndex: 2 })
+
+    expect(result?.groups[0].alliances).toHaveLength(3)
+    expect(result?.groups[0]).toMatchObject({ resultAvailable: true })
+  })
+
+  it('exposes available final ranks without requiring every listed alliance to have one', () => {
+    const capture = captureFixture()
+    capture.half = 'final'
+    capture.weekIndex = 4
+    capture.createdAt = '2026-08-24T01:00:00Z'
+    capture.status = 'confirmed'
+    capture.publishedAt = '2026-08-24T01:05:00Z'
+    capture.groups = [{
+      gameType: 3,
+      groupId: 1600001,
+      groupLabel: '群英A',
+      tier: 'elite',
+      alliances: [
+        { seedRank: 1, unionId: 'u-1', name: '妖盟1', leaderName: '', power: '10', score: null, overallRank: 2, finalRank: 2 },
+        { seedRank: 2, unionId: 'u-2', name: '妖盟2', leaderName: '', power: '9', score: null, overallRank: null, finalRank: null },
+        { seedRank: 3, unionId: 'u-3', name: '妖盟3', leaderName: '', power: '8', score: null, overallRank: 9, finalRank: 9 },
+      ],
+    }]
+
+    const result = buildJiuyouPublicCapture([capture], {
+      eventMonth: '2026-08', weekIndex: 4, zone: 1, half: 'final',
+    })
+
+    expect(result?.groups[0].alliances).toHaveLength(3)
+    expect(result?.groups[0].alliances.map((alliance) => alliance.finalRank)).toEqual([2, undefined, 9])
+    expect(result?.groups[0]).not.toHaveProperty('settled')
+    expect(result?.groups[0]).toMatchObject({ resultAvailable: true })
   })
 
   it('builds navigation only from published zone and half captures', () => {
