@@ -1169,7 +1169,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--login-diagnostics-file", default="", help="脱敏登录证据文件（不包含认证材料）")
     p.add_argument("--login-player-id", type=int, default=0)
     p.add_argument("--language", default="zh_cn")
-    p.add_argument("--login-timeout", type=float, default=10)
+    # Game WSS acknowledgements can arrive after a transient server-side
+    # delay. Keep the wait bounded, but do not classify a 10-second delay as
+    # a dead session before the existing-JSON one-shot recovery can run.
+    p.add_argument("--login-timeout", type=float, default=20)
     p.add_argument("--timeout", type=float, default=15)
     p.add_argument("--ping-wait", type=float, default=1)
     p.add_argument("--send-ping", action="store_true", default=True)

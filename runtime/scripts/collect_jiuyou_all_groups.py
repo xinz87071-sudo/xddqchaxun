@@ -505,13 +505,16 @@ async def run_batch(
             try:
                 capture = await collector.collect_live(args, update)
             except collector.holy.WebSocketLoginError as error:
-                # Existing-JSON jobs may refresh once only after the material
-                # has passed binding/validation and WSS explicitly reported
-                # session expiry. Missing acknowledgements do not prove expiry
-                # and must not cause another channel password login.
+                # Existing-JSON jobs may refresh once after the material has
+                # passed binding/validation and the WSS handshake either
+                # explicitly reports expiry or reaches its bounded response
+                # deadline without an acknowledgement. A no-response is not
+                # proof of expiry, but leaving a stale JSON in place makes the
+                # whole batch fail permanently; the one-shot gate below keeps
+                # this recovery bounded and prevents refresh loops.
                 # All setup, connect, cancellation and group-read failures stay
                 # on their original no-fallback path.
-                eligible_reasons = {'session_expired'}
+                eligible_reasons = {'login_no_response', 'session_expired'}
                 if (
                     account.get('loginMode') != 'existing_json'
                     or not args.existing_login_json_only

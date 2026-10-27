@@ -983,6 +983,12 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertEqual(result['accountSuccess'], 1)
         self.assertNotIn('loginMode', json.dumps(public_job))
 
+    def test_jiuyou_wss_login_timeout_allows_transient_server_delay(self):
+        args = collector.holy.build_arg_parser().parse_args([
+            '--account-id', 'account-json',
+        ])
+        self.assertEqual(args.login_timeout, 20)
+
     def test_existing_json_confirmed_expiry_refreshes_once_then_collects_with_strict_batch_flags(self):
         calls = []
 
@@ -1029,6 +1035,37 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertNotIn('accountId', json.dumps(persisted_job))
         self.assertNotIn('loginMode', json.dumps(persisted_job))
 
+    def test_existing_json_no_response_refreshes_once_then_collects(self):
+        calls = []
+
+        async def fake_collect_live(args, _update):
+            calls.append({
+                'existingOnly': args.existing_login_json_only,
+                'forceRefresh': getattr(args, 'force_account_login_refresh', False),
+            })
+            if len(calls) == 1:
+                raise collector.holy.WebSocketLoginError('login_no_response')
+            return self._capture(args.account_id, [401001])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            account = self._account('account-json', 1)
+            account['loginMode'] = 'existing_json'
+            result, persisted_job, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), [account], fake_collect_live,
+            )
+
+        self.assertEqual(calls, [
+            {'existingOnly': True, 'forceRefresh': False},
+            {'existingOnly': False, 'forceRefresh': True},
+        ])
+        row = result['accounts'][0]
+        self.assertEqual(row['status'], 'success')
+        self.assertTrue(row['sessionRefreshAttempted'])
+        self.assertTrue(row['sessionRefreshRecovered'])
+        self.assertEqual(row['originalWSFailureReason'], 'login_no_response')
+        self.assertNotIn('accountId', json.dumps(persisted_job))
+        self.assertNotIn('loginMode', json.dumps(persisted_job))
+
     def test_existing_json_ret30_refresh_is_bounded_to_one_attempt_and_reports_safe_reason(self):
         calls = []
 
@@ -1064,7 +1101,6 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             ('network connect timeout', TimeoutError('WebSocket connection timeout')),
             ('group query error', RuntimeError('分组查询返回 ret=4')),
             ('non-session login ret', collector.holy.WebSocketLoginError('login_rejected', 7)),
-            ('missing ack is unknown, not expired', collector.holy.WebSocketLoginError('login_no_response')),
         ]
         for label, failure in cases:
             with self.subTest(label=label):
