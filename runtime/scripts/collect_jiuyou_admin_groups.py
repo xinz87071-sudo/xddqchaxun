@@ -172,7 +172,7 @@ def completed_week_index(now: dt.datetime | None = None) -> int:
 
 
 def final_settlement_ready(capture: dict[str, Any]) -> bool:
-    """Final rank snapshots become authoritative after Sunday 21:00 China time."""
+    """Accept final ranks from the fourth-round Sunday cutoff through month end."""
     created_at = str(capture.get('createdAt') or '').strip()
     event_month = str(capture.get('eventMonth') or '').strip()
     try:
@@ -180,14 +180,17 @@ def final_settlement_ready(capture: dict[str, Any]) -> bool:
     except ValueError:
         return False
     china = _as_china_time(captured_at)
-    if china.weekday() != 6 or f'{china.year:04d}-{china.month:02d}' != event_month:
+    if f'{china.year:04d}-{china.month:02d}' != event_month:
         return False
-    if len(month_competition_saturdays(china.year, china.month)) < 4:
+    saturdays = month_competition_saturdays(china.year, china.month)
+    if len(saturdays) < 4:
         return False
-    fourth_saturday = month_competition_saturdays(china.year, china.month)[3]
-    if china.date() <= fourth_saturday:
+    final_sunday = saturdays[3] + dt.timedelta(days=1)
+    if china.date() < final_sunday:
         return False
-    return china.hour >= 21
+    if china.date() == final_sunday:
+        return (china.hour, china.minute, china.second, china.microsecond) >= (21, 0, 0, 0)
+    return True
 
 
 def atomic_write_json(path: pathlib.Path, value: Any) -> None:
@@ -809,6 +812,16 @@ def _same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return _capture_scope(left) == _capture_scope(right)
 
 
+def _same_final_settlement_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Final placement may cross a manually corrected zone, but not its event week."""
+    return (
+        str(left.get('eventMonth') or '') == str(right.get('eventMonth') or '')
+        and left.get('half') == 'final'
+        and right.get('half') == 'final'
+        and capture_schedule_week(left) == capture_schedule_week(right)
+    )
+
+
 MAX_SETTLEMENT_ACCOUNT_IDS = 32
 MAX_SETTLEMENT_ACCOUNT_ID_LENGTH = 128
 
@@ -856,7 +869,9 @@ def _same_capture_period(left: dict[str, Any], right: dict[str, Any]) -> bool:
     )
 
 
-def _capture_group_scope_matches(capture: dict[str, Any], group: dict[str, Any]) -> bool:
+def _capture_group_scope_matches(
+    capture: dict[str, Any], group: dict[str, Any], *, allow_manual_final_zone: bool = False,
+) -> bool:
     try:
         location = classify_group_id(
             clean_int(group.get('groupId')), clean_int(group.get('gameType')),
@@ -864,6 +879,8 @@ def _capture_group_scope_matches(capture: dict[str, Any], group: dict[str, Any])
     except (RuntimeError, TypeError, ValueError):
         return False
     half = 'final' if clean_int(group.get('gameType')) in (3, 4) else location['half']
+    if allow_manual_final_zone and capture.get('half') == 'final' and half == 'final':
+        return True
     return (capture.get('zone'), capture.get('half')) == (location['zone'], half)
 
 
@@ -1685,7 +1702,10 @@ def _auto_settle(
                 continue
         if target_id is not None and str(capture.get('id') or '') != target_id:
             continue
-        if not _same_scope(capture, incoming):
+        if not (
+            _same_scope(capture, incoming)
+            or (is_final and _same_final_settlement_scope(capture, incoming))
+        ):
             continue
         candidates.append(capture)
     target_week = optional_int(incoming.get('weekIndex')) if is_final else result_week
@@ -2282,11 +2302,14 @@ def settle_capture(
             raise ValueError('未找到要结算的九幽分组记录')
         if not isinstance(incoming, dict):
             raise ValueError('采集账号未返回有效的九幽结算结果')
-        if not _same_scope(target, incoming):
+        is_final = target.get('half') == 'final'
+        scope_matches = _same_scope(target, incoming) or (
+            is_final and _same_final_settlement_scope(target, incoming)
+        )
+        if not scope_matches:
             raise ValueError('采集账号返回的战区或半区与要结算的记录不一致')
         target_week = capture_schedule_week(target)
         result_week_value = optional_int(incoming.get('resultWeekIndex'))
-        is_final = target.get('half') == 'final'
         if not is_final and result_week_value != target_week:
             raise ValueError('采集结果周与要结算记录的赛程周不一致')
         if is_final and (
@@ -2304,8 +2327,12 @@ def settle_capture(
             if target_group is None:
                 continue
             if not (
-                _capture_group_scope_matches(target, target_group)
-                and _capture_group_scope_matches(incoming, source_group)
+                _capture_group_scope_matches(
+                    target, target_group, allow_manual_final_zone=is_final,
+                )
+                and _capture_group_scope_matches(
+                    incoming, source_group, allow_manual_final_zone=is_final,
+                )
             ):
                 continue
             if _reliable_capture_group_match(target, target_group, incoming, source_group):

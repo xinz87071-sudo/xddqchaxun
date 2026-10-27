@@ -27,6 +27,33 @@ class RuntimeOutputPathTests(unittest.TestCase):
 
 
 class CollectJiuyouAdminGroupsTests(unittest.TestCase):
+    def test_final_settlement_remains_ready_after_fourth_sunday_until_month_end(self):
+        before_cutoff = {'eventMonth': '2026-10', 'createdAt': '2026-10-25T12:59:00Z'}
+        at_cutoff = {'eventMonth': '2026-10', 'createdAt': '2026-10-25T13:00:00Z'}
+        after_cutoff = {'eventMonth': '2026-10', 'createdAt': '2026-10-26T01:00:00Z'}
+        month_end = {'eventMonth': '2026-10', 'createdAt': '2026-10-31T15:59:00Z'}
+        next_month = {'eventMonth': '2026-10', 'createdAt': '2026-10-31T16:00:00Z'}
+
+        self.assertFalse(collector.final_settlement_ready(before_cutoff))
+        self.assertTrue(collector.final_settlement_ready(at_cutoff))
+        self.assertTrue(collector.final_settlement_ready(after_cutoff))
+        self.assertTrue(collector.final_settlement_ready(month_end))
+        self.assertFalse(collector.final_settlement_ready(next_month))
+        self.assertEqual(
+            collector.capture_schedule_week({
+                'eventMonth': month_end['eventMonth'],
+                'weekIndex': 4,
+                'createdAt': month_end['createdAt'],
+            }),
+            4,
+        )
+
+    def test_event_schedule_never_creates_a_fifth_week(self):
+        fifth_saturday = dt.datetime(2026, 10, 31, 21, 0, tzinfo=collector.CHINA_TZ)
+
+        self.assertEqual(collector.event_schedule(fifth_saturday), ('2026-10', 4))
+        self.assertEqual(collector.completed_week_index(fifth_saturday), 4)
+
     def test_login_source_requires_exactly_one_account_or_login_json(self):
         with self.assertRaisesRegex(SystemExit, '2'):
             collector.parse_cli_args(['--job-id', 'job-only'])
@@ -2787,10 +2814,109 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             target = self._capture(week=1, result_week=0, scores=[0] * 12)
             incoming = self._capture(week=2, result_week=1, scores=list(range(1, 13)))
             incoming['half'] = 'lower'
+            incoming['zone'] = 2
             self.assertEqual(collector.save_capture(target, path), (True, None))
 
             with self.assertRaisesRegex(ValueError, '战区或半区'):
                 collector.settle_capture(target['id'], incoming, path)
+
+    def test_final_settlement_completes_manually_classified_group_after_cutoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            target_group = self._group(
+                scores=[None] * 12,
+                game_type=3,
+                group_id=1600001,
+                tier='elite',
+                union_start=3200010001,
+            )
+            target_group['alliances'] = target_group['alliances'][:11]
+            for index, row in enumerate(target_group['alliances'], 1):
+                row['finalRank'] = 13 - index
+            target = self._capture(
+                week=4,
+                result_week=0,
+                scores=[None] * 12,
+                status='confirmed',
+                groups=[target_group],
+            )
+            target.update({
+                'eventMonth': '2026-10',
+                'createdAt': '2026-10-25T13:00:00Z',
+                'zone': 13,
+                'half': 'final',
+                'detectedZone': 1,
+                'detectedHalf': 'lower',
+                'primaryGameType': 3,
+                'primaryGroupId': 1600001,
+            })
+            incoming = copy.deepcopy(target)
+            incoming['id'] = 'auto-detected-final-capture'
+            incoming['createdAt'] = '2026-10-26T01:00:00Z'
+            incoming['zone'] = 1
+            incoming['status'] = 'pending_review'
+            incoming['reviewedAt'] = None
+            incoming['publishedAt'] = None
+            incoming['groups'][0]['alliances'] = self._group(
+                scores=[None] * 12,
+                game_type=3,
+                group_id=1600001,
+                tier='elite',
+                union_start=3200010001,
+            )['alliances']
+            for index, row in enumerate(incoming['groups'][0]['alliances'], 1):
+                row['overallRank'] = index
+            self._seed_json_captures(path, target)
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            saved = json.loads(path.read_text(encoding='utf-8'))['captures'][0]
+            self.assertTrue(summary['updated'])
+            self.assertEqual(summary['settledGroupCount'], 1)
+            self.assertEqual(saved['zone'], 13)
+            self.assertEqual(saved['half'], 'final')
+            self.assertEqual(saved['status'], 'confirmed')
+            self.assertEqual(saved['reviewedAt'], target['reviewedAt'])
+            self.assertEqual(saved['publishedAt'], target['publishedAt'])
+            self.assertEqual(len(saved['groups'][0]['alliances']), 12)
+            self.assertEqual(
+                [row['finalRank'] for row in saved['groups'][0]['alliances']],
+                list(range(1, 13)),
+            )
+
+    def test_targeted_final_settlement_rejects_a_different_schedule_week(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            group = self._group(
+                scores=[None] * 12,
+                game_type=3,
+                group_id=1600001,
+                tier='elite',
+                union_start=3200010001,
+            )
+            target = self._capture(week=4, result_week=0, groups=[group])
+            target.update({
+                'eventMonth': '2026-10',
+                'createdAt': '2026-10-25T13:00:00Z',
+                'zone': 13,
+                'half': 'final',
+                'detectedZone': 1,
+                'detectedHalf': 'lower',
+            })
+            incoming = copy.deepcopy(target)
+            incoming.update({
+                'id': 'different-final-week',
+                'weekIndex': 3,
+                'createdAt': '2026-10-17T13:00:00Z',
+                'zone': 1,
+            })
+            self._seed_json_captures(path, target)
+            before = path.read_bytes()
+
+            with self.assertRaisesRegex(ValueError, '战区或半区'):
+                collector.settle_capture(target['id'], incoming, path)
+
+            self.assertEqual(path.read_bytes(), before)
 
     def test_missing_baseline_keeps_group_unsettled(self):
         with tempfile.TemporaryDirectory() as tmp:

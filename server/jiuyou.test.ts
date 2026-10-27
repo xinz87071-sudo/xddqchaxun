@@ -424,6 +424,66 @@ describe('local Jiuyou import packages', () => {
     expect(result?.groups[0]?.alliances[0]).not.toHaveProperty('weeklyPoints')
   })
 
+  it('settles final ranks collected after the fourth Sunday while still in the event month', () => {
+    const partialFinal = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 0,
+      createdAt: '2026-08-23T13:30:00Z',
+    })
+    partialFinal.capture.half = 'final'
+    partialFinal.capture.detectedHalf = 'lower'
+    partialFinal.capture.primaryGameType = 3
+    partialFinal.capture.primaryGroupId = 1600001
+    partialFinal.capture.groups[0].gameType = 3
+    partialFinal.capture.groups[0].groupId = 1600001
+    partialFinal.capture.groups[0].tier = 'elite'
+    partialFinal.capture.groups[0].alliances.splice(11, 1)
+
+    const first = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      partialFinal,
+      { id: 'local-import-manual-final-zone' },
+    )
+    first.store.captures[0].zone = 13
+    first.store.captures[0].status = 'confirmed'
+    first.store.captures[0].reviewedAt = '2026-08-23T14:00:00Z'
+    first.store.captures[0].publishedAt = '2026-08-23T14:05:00Z'
+    first.store.captures[0].groups[0].alliances.forEach((row, index) => {
+      Object.assign(row, { finalRank: 12 - index })
+    })
+
+    const lateFinal = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 0,
+      createdAt: '2026-08-24T04:30:00Z',
+    })
+    lateFinal.capture.half = 'final'
+    lateFinal.capture.detectedHalf = 'lower'
+    lateFinal.capture.primaryGameType = 3
+    lateFinal.capture.primaryGroupId = 1600001
+    lateFinal.capture.groups[0].gameType = 3
+    lateFinal.capture.groups[0].groupId = 1600001
+    lateFinal.capture.groups[0].tier = 'elite'
+    const imported = importJiuyouLocalPackage(
+      first.store,
+      lateFinal,
+      { id: 'local-import-final-after-cutoff' },
+    )
+
+    expect(imported.status).toBe('updated')
+    expect(imported.capture).toMatchObject({
+      zone: 13,
+      status: 'confirmed',
+      reviewedAt: '2026-08-23T14:00:00Z',
+      publishedAt: '2026-08-23T14:05:00Z',
+    })
+    expect(imported.capture.groups[0].alliances).toHaveLength(12)
+    expect(imported.settledGroupCount).toBe(1)
+    expect(imported.capture.groups[0].alliances.map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+  })
+
   it('does not settle final seed ranks before the Sunday 21:00 cutoff', () => {
     const preMatch = localImportFixture({
       weekIndex: 4,

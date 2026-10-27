@@ -746,6 +746,17 @@ function sameJiuyouScope(left: JiuyouCapture, right: JiuyouCapture): boolean {
   return left.eventMonth === right.eventMonth && left.zone === right.zone && left.half === right.half
 }
 
+function sameFinalJiuyouSettlementScope(left: JiuyouCapture, right: JiuyouCapture): boolean {
+  return left.eventMonth === right.eventMonth
+    && left.weekIndex === right.weekIndex
+    && left.half === 'final'
+    && right.half === 'final'
+}
+
+function sameJiuyouImportScope(left: JiuyouCapture, right: JiuyouCapture): boolean {
+  return sameJiuyouScope(left, right) || sameFinalJiuyouSettlementScope(left, right)
+}
+
 function importScoreSnapshot(capture: JiuyouCapture, completeGroupsOnly: boolean): Map<string, {
   score: number | null
   overallRank: number | null
@@ -1015,7 +1026,10 @@ function autoSettleImportedCapture(
   const currentScores = importScoreSnapshot(incoming, false)
   if (!currentScores.size) return { settledGroupCount: 0, scoreUpdateCount: 0 }
   let candidates = captures.filter((capture) => (
-    (!targetId || capture.id === targetId) && sameJiuyouScope(capture, incoming)
+    (!targetId || capture.id === targetId)
+    && (isFinal
+      ? sameFinalJiuyouSettlementScope(capture, incoming)
+      : sameJiuyouScope(capture, incoming))
   ))
   const targetWeekIndex = isFinal ? incoming.weekIndex : incoming.resultWeekIndex
   const exact = candidates.filter((capture) => capture.weekIndex === targetWeekIndex)
@@ -1160,7 +1174,7 @@ export function importJiuyouLocalPackage(
   const incoming = normalizeJiuyouLocalImport(input, options.id)
   const incomingKeys = captureImportKeys(incoming)
   const matches = next.captures.filter((capture) => [...incomingKeys].some((key) => captureImportKeys(capture).has(key)))
-  if (matches.some((capture) => !sameJiuyouScope(capture, incoming))) {
+  if (matches.some((capture) => !sameJiuyouImportScope(capture, incoming))) {
     throw new Error('导入分组与已有记录战区或半区不一致，未写入')
   }
   if (matches.length > 1) throw new Error('导入分组与多份已有记录冲突，未写入')
@@ -1354,7 +1368,20 @@ function isJiuyouSplitHalf(value: unknown): value is Extract<JiuyouHalf, 'upper'
   return value === 'upper' || value === 'lower'
 }
 
-/** The final runs on the Sunday immediately after the fourth scheduled weekly round. */
+/** Returns the Sunday following the fourth scheduled weekly round. */
+function jiuyouFinalSundayDay(year: number, month: number): number | null {
+  let saturdayCount = 0
+  for (let day = 1; day <= 31; day += 1) {
+    const candidate = new Date(Date.UTC(year, month - 1, day))
+    if (candidate.getUTCMonth() + 1 !== month) break
+    if (candidate.getUTCDay() !== 6) continue
+    saturdayCount += 1
+    if (saturdayCount === 4) return day + 1
+  }
+  return null
+}
+
+/** Final-period captures remain in scope through the end of their event month. */
 function isJiuyouFinalSchedule(eventMonth: string, createdAt: string): boolean {
   const parsed = new Date(createdAt)
   if (!/^\d{4}-\d{2}$/.test(eventMonth) || !Number.isFinite(parsed.getTime())) return false
@@ -1362,20 +1389,19 @@ function isJiuyouFinalSchedule(eventMonth: string, createdAt: string): boolean {
   const year = chinaTime.getUTCFullYear()
   const month = chinaTime.getUTCMonth() + 1
   if (`${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}` !== eventMonth) return false
-  if (chinaTime.getUTCDay() !== 0) return false
-  let saturdayCount = 0
-  for (let day = 1; day < chinaTime.getUTCDate(); day += 1) {
-    if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() === 6) saturdayCount += 1
-  }
-  return saturdayCount === 4
+  const finalSundayDay = jiuyouFinalSundayDay(year, month)
+  return finalSundayDay != null && chinaTime.getUTCDate() >= finalSundayDay
 }
 
-/** Final ranks are not authoritative until the Sunday 21:00 match cutoff. */
+/** Final ranks are authoritative after the fourth-round Sunday 21:00 cutoff. */
 function isJiuyouFinalSettlementReady(eventMonth: string, createdAt: string): boolean {
   if (!isJiuyouFinalSchedule(eventMonth, createdAt)) return false
   const parsed = new Date(createdAt)
   const chinaTime = new Date(parsed.getTime() + 8 * 60 * 60 * 1000)
-  return chinaTime.getUTCHours() >= 21
+  const finalSundayDay = jiuyouFinalSundayDay(chinaTime.getUTCFullYear(), chinaTime.getUTCMonth() + 1)
+  if (finalSundayDay == null) return false
+  return chinaTime.getUTCDate() > finalSundayDay
+    || (chinaTime.getUTCDate() === finalSundayDay && chinaTime.getUTCHours() >= 21)
 }
 
 function jiuyouHalfSortOrder(value: JiuyouHalf): number {
