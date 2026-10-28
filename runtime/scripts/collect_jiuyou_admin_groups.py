@@ -2369,6 +2369,11 @@ def settle_capture(
                 source_row['seedRank'] = _row_seed_rank(target_by_union[union_id])
 
         before = copy.deepcopy(target)
+        if is_final and not final_settlement_ready({
+            'eventMonth': target.get('eventMonth'),
+            'createdAt': target.get('finalSettlementVerifiedAt'),
+        }):
+            target['finalSettlementVerifiedAt'] = str(incoming.get('createdAt') or '').strip()
         target['weekIndex'] = target_week
         baseline_overrides: dict[tuple[tuple[int, int], str], int | None] = {}
         for group in before.get('groups') or []:

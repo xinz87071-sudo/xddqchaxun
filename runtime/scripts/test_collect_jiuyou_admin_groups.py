@@ -2930,6 +2930,51 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                 list(range(1, 13)),
             )
 
+    def test_targeted_final_settlement_records_verification_when_ranks_are_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            database = pathlib.Path(tmp) / 'jiuyou.sqlite3'
+            os.environ['XDDQ_JIUYOU_DB'] = str(database)
+            path = pathlib.Path(tmp) / 'captures.json'
+            group = self._group(
+                scores=[None] * 12,
+                game_type=3,
+                group_id=1600001,
+                tier='elite',
+                union_start=3200010001,
+            )
+            for index, row in enumerate(group['alliances'], 1):
+                row['overallRank'] = index
+                row['finalRank'] = index
+            target = self._capture(week=4, result_week=4, scores=[None] * 12, groups=[group])
+            target.update({
+                'eventMonth': '2026-10',
+                'createdAt': '2026-10-24T16:12:26Z',
+                'zone': 1,
+                'half': 'final',
+                'detectedZone': 1,
+                'detectedHalf': 'lower',
+                'primaryGameType': 3,
+                'primaryGroupId': 1600001,
+                'hasSettledScores': True,
+            })
+            incoming = copy.deepcopy(target)
+            incoming['id'] = 'after-cutoff-final-settlement'
+            incoming['createdAt'] = '2026-10-26T01:00:00Z'
+            self._seed_sqlite_capture(database, target)
+
+            summary = collector.settle_capture(target['id'], incoming, path)
+
+            conn = sqlite3.connect(database)
+            try:
+                saved = json.loads(conn.execute(
+                    'SELECT payload FROM jiuyou_captures WHERE id = ?',
+                    (target['id'],),
+                ).fetchone()[0])
+            finally:
+                conn.close()
+            self.assertTrue(summary['updated'])
+            self.assertEqual(saved['finalSettlementVerifiedAt'], incoming['createdAt'])
+
     def test_targeted_final_settlement_rejects_a_different_schedule_week(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'captures.json'

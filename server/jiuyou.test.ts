@@ -561,6 +561,34 @@ describe('local Jiuyou import packages', () => {
     expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
   })
 
+  it('preserves final ranks verified after cutoff when the capture itself predates cutoff', () => {
+    const input = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 4,
+      createdAt: '2026-10-24T16:12:26Z',
+    })
+    input.capture.eventMonth = '2026-10'
+    input.capture.half = 'final'
+    input.capture.detectedHalf = 'lower'
+    input.capture.primaryGameType = 3
+    input.capture.primaryGroupId = 1600001
+    input.capture.groups[0].gameType = 3
+    input.capture.groups[0].groupId = 1600001
+    input.capture.groups[0].tier = 'elite'
+    const capture = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      input,
+      { id: 'pre-cutoff-final-capture' },
+    ).capture
+    Object.assign(capture, { finalSettlementVerifiedAt: '2026-10-26T01:00:00Z' })
+
+    const normalized = normalizeJiuyouCaptureStore({ captures: [capture] }).captures[0]
+
+    expect(normalized.groups[0].alliances.map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+  })
+
   it('keeps a completed import unsettled when its group ranks are incomplete', () => {
     const input = localImportFixture({
       weekIndex: 2,

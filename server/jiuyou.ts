@@ -123,6 +123,8 @@ export interface JiuyouCapture {
   weekIndex: number
   resultWeekIndex: number
   createdAt: string
+  /** Server-side proof that a final capture was verified after the settlement cutoff. */
+  finalSettlementVerifiedAt?: string
   publishedAt?: string | null
   reviewedAt: string | null
   status: JiuyouReviewStatus
@@ -591,10 +593,15 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
   const detectedZone = primaryLocation?.zone ?? persistedDetectedZone ?? zone
   const detectedHalf = primaryLocation?.half ?? persistedDetectedHalf ?? half
   const resultWeekIndex = finiteInteger(value.resultWeekIndex) ?? 0
+  const storedFinalSettlementVerifiedAt = textValue(value.finalSettlementVerifiedAt)
+  const finalSettlementVerifiedAt = storedFinalSettlementVerifiedAt
+    && isJiuyouFinalSettlementReady(eventMonth, storedFinalSettlementVerifiedAt)
+    ? storedFinalSettlementVerifiedAt
+    : undefined
   if (half === 'final') {
     groups = groups.map((group) => inferFinalGroupSettlement(
       group,
-      isJiuyouFinalSettlementReady(eventMonth, createdAt),
+      Boolean(finalSettlementVerifiedAt) || isJiuyouFinalSettlementReady(eventMonth, createdAt),
     ))
   } else {
     // Ordinary-week placement is derived data. Discard persisted values first
@@ -620,6 +627,7 @@ function normalizeJiuyouCapture(value: Record<string, unknown>): JiuyouCapture {
     weekIndex,
     resultWeekIndex,
     createdAt,
+    ...(finalSettlementVerifiedAt ? { finalSettlementVerifiedAt } : {}),
     publishedAt: textValue(value.publishedAt) || null,
     reviewedAt: textValue(value.reviewedAt) || null,
     status: value.status === 'confirmed' ? 'confirmed' : 'pending_review',
