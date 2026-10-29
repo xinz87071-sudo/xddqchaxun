@@ -394,13 +394,13 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertIsNone(session)
             self.assertIn("no_response", reason)
-            self.assertEqual(raw_open.await_count, 1)
-            self.assertEqual(sdk.call_count, 1)
+            self.assertEqual(raw_open.await_count, 2)
+            self.assertEqual(sdk.call_count, 2)
             self.assertIsNone(again)
-            self.assertIn("recovery_budget_account_fallback_used", again_reason)
-            self.assertEqual(sdk.call_count, 1)
+            self.assertIn("no_response", again_reason)
+            self.assertFalse(budget.path.exists())
 
-    async def test_fallback_identity_survives_changed_player_id(self):
+    async def test_account_binding_is_stable_without_a_daily_fallback_denylist(self):
         with tempfile.TemporaryDirectory() as tmp:
             candidate = self.candidate()
             changed = self.candidate()
@@ -412,6 +412,8 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
             second = collector.RefreshCoordinator(
                 True, timeout=1, recovery_budget=budget
             )
+            self.assertEqual(collector.recovery_account_key(candidate),
+                             collector.recovery_account_key(changed))
             with patch.object(
                 collector.refresh_login,
                 "refresh_account_login_material",
@@ -424,8 +426,8 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
                     changed, cause=collector.RepeatedWssNoResponse()
                 )
             self.assertIn("fixture failure", first_reason)
-            self.assertIn("recovery_budget_account_fallback_used", second_reason)
-            self.assertEqual(sdk.call_count, 1)
+            self.assertIn("fixture failure", second_reason)
+            self.assertEqual(sdk.call_count, 2)
 
     async def test_sdk_thread_lease_is_held_until_cancelled_worker_drains(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -483,14 +485,16 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
                         await task
                     except asyncio.CancelledError:
                         pass
-            state = json.loads(budget.path.read_text(encoding="utf-8"))
-            self.assertEqual(state["stop"], "blocked")
-            denied, reason = await second.refresh(
-                self.candidate(), cause=collector.RepeatedWssNoResponse()
-            )
-            self.assertIsNone(denied)
-            self.assertIn("recovery_budget_blocked", reason)
-            self.assertEqual(calls, ["started"])
+            self.assertFalse(budget.path.exists())
+            # The cancelled owner has drained and released its lease. Its
+            # actual SDK rejection must not become a persistent pool stop.
+            with patch.object(collector.refresh_login,
+                              "refresh_account_login_material", new=slow_sdk):
+                failed, reason = await second.refresh(
+                    self.candidate(), cause=collector.RepeatedWssNoResponse())
+            self.assertIsNone(failed)
+            self.assertIn("opaque provider response", reason)
+            self.assertEqual(calls, ["started", "started"])
 
     async def test_refresh_coordinator_rejects_non_expiry_even_if_called_directly(self):
         with tempfile.TemporaryDirectory() as tmp:

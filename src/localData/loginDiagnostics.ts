@@ -70,7 +70,7 @@ const substageLabels: Record<LoginCaptchaSubstage, string> = {
   auto_challenge_changed: '验证码题目发生变化', auto_unsupported_layout: '验证码布局不受支持',
   auto_sdk_rejected: 'SDK 验证被拒绝', auto_sdk_frequency: '服务端验证码频率限制',
   auto_timeout: '自动验证码超时', auto_browser_error: '自动验证码浏览器错误',
-  auto_gate_blocked: '本地冷却/排队阻止，验证码步骤未执行', auto_invalid_proof: '验证码证明无效',
+  auto_gate_blocked: '验证码执行锁不可用或等待超时，验证码步骤未执行', auto_invalid_proof: '验证码证明无效',
   auto_identity_mismatch: '渠道身份不匹配', auto_captcha_repeated: '验证码再次出现',
   auto_risk_control: '服务端明确触发风控', auto_network_profile_unsupported: '验证码网络配置不受支持',
   auto_invalid_configuration: '自动验证码配置无效',

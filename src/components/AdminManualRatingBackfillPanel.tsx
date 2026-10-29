@@ -185,7 +185,7 @@ export function AdminManualRatingBackfillPanel() {
       </div>
       <p className="hint admin-manual-rating-count-note">目标妖盟数按唯一妖盟统计；账号尝试数按责任范围重叠的账号分别统计。</p>
       {coverage && coverage.targetUnionTotal === 0 && !loadingCoverage && (
-        <p className="error" role="alert">所选山头范围没有可采集的妖盟目标，任务不会启动。</p>
+        <p className="error" role="alert">山头 {coverage.requestedMinSid}–{coverage.requestedMaxSid}：当前网站目录未找到可采集的妖盟目标，任务不会启动。</p>
       )}
 
       <div className="admin-manual-rating-ranges">

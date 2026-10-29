@@ -599,10 +599,18 @@ export async function updateCrossAccountSettings(id: string, input: { topN: numb
   )
 }
 
-export async function startCrossAccountManualRatingCollection(accountId: string) {
-  return fetchJson<{ jobId: string; status: 'running' }>(
+export async function startCrossAccountManualRatingCollection(
+  accountId: string,
+  input: { minSid: number; maxSid: number },
+) {
+  return fetchJson<{
+    jobId: string
+    status: 'running'
+    requestedMinSid: number
+    requestedMaxSid: number
+  }>(
     `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/manual-rating-collection`,
-    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS },
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: JSON.stringify(input) },
   )
 }
 

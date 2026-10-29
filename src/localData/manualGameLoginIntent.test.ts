@@ -29,7 +29,7 @@ describe('manual-start client intent is explicit and limited', () => {
     const requests = observeRequests()
     await refreshLoginMaterialCrossAccount('fixture')
     await startRatingAccountCollection('fixture')
-    await startCrossAccountManualRatingCollection('fixture')
+    await startCrossAccountManualRatingCollection('fixture', { minSid: 1, maxSid: 2 })
     await startCrossAccountJiuyouGroupCapture('fixture')
     await startMonthlyRatingUpdate()
     await startFullUnionUpdate()

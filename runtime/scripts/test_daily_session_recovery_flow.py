@@ -78,7 +78,7 @@ class DailySessionRecoveryFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.refreshes,['fixture-0'])
         self.assertEqual([s.token for s in self.sockets],['fresh-fixture-0'])
         self.assertEqual(sessions[0].session_source,'refreshed')
-        self.assertEqual(json.loads(self.budget_path.read_text())['fallback_attempts'],1)
+        self.assertFalse(self.budget_path.exists())
         await pool.close_session(sessions[0])
 
     async def test_invalid_json_bootstraps_but_no_credentials_or_disabled_mode_stays_off(self):
@@ -94,20 +94,25 @@ class DailySessionRecoveryFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.refreshes,[])
         self.assertFalse(self.budget_path.exists())
 
-    async def test_bootstrap_keeps_existing_global_pause_and_reports_it_without_sdk(self):
+    async def test_bootstrap_ignores_legacy_global_pause_without_rewriting_it(self):
         self.write_catalog();(self.root/'old-0.json').unlink()
         candidates=pool.load_candidates(self.catalog,include_unready=True,private_csv=self.saved_credentials())
         coordinator=self.coordinator()
-        with coordinator.recovery_budget.attempt('other-account',fallback=False) as attempt:
-            attempt.finish('blocked')
+        self.budget_path.parent.mkdir(parents=True)
+        self.budget_path.write_text(json.dumps({
+            'schema': 1, 'day': '2099-01-01', 'fallback_attempts': 24,
+            'fallback_failures': 2, 'stop': 'blocked', 'accounts': {},
+        }), encoding='utf-8')
         before=self.budget_path.read_bytes()
         progress=[]
         with self.protocol_and_sdk_fixtures():
             sessions,_=await pool.select_pool(candidates,1,1,1,coordinator,progress.append)
-        self.assertEqual(sessions,[]);self.assertEqual(self.refreshes,[]);self.assertEqual(self.sockets,[])
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(self.refreshes, ['fixture-0'])
+        self.assertEqual([s.token for s in self.sockets], ['fresh-fixture-0'])
         self.assertEqual(self.budget_path.read_bytes(),before)
-        self.assertEqual(progress[-1]['automaticRefreshPause'],'recovery_budget_blocked')
-        self.assertIn('自动刷新已暂停',str(pool.NoUsableSessionError(progress[-1])))
+        self.assertFalse(progress[-1].get('automaticRefreshPause'))
+        await pool.close_session(sessions[0])
 
     async def test_candidate_account_filter_never_falls_through_to_other_accounts(self):
         self.write_catalog(count=2)
@@ -196,7 +201,7 @@ class DailySessionRecoveryFlowTests(unittest.IsolatedAsyncioTestCase):
         for socket in self.sockets:
             socket.close.assert_awaited_once()
 
-    async def test_fresh_json_still_unknown_stops_after_two_accounts_across_stage_boundaries(self):
+    async def test_fresh_json_still_unknown_does_not_stop_later_accounts_or_stages(self):
         self.write_catalog(count=3)
         self.accept_new_json = False
         with self.protocol_and_sdk_fixtures():
@@ -205,14 +210,14 @@ class DailySessionRecoveryFlowTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(first, [])
             self.assertEqual(len(failures), 3)
-            self.assertEqual(len(self.refreshes), 2)
+            self.assertCountEqual(self.refreshes, ['fixture-0', 'fixture-1', 'fixture-2'])
 
             second, failures = await member.pool.select_pool(
                 member.pool.load_candidates(self.catalog), 3, 1, 1, self.coordinator()
             )
             self.assertEqual(second, [])
             self.assertEqual(len(failures), 3)
-            self.assertEqual(len(self.refreshes), 2)
+            self.assertCountEqual(self.refreshes, ['fixture-0', 'fixture-1', 'fixture-2'] * 2)
 
         # Fresh HTTP JSON is not authentication proof, and stays unknown.
         rows = json.loads(self.catalog.read_text(encoding="utf-8"))
@@ -224,13 +229,11 @@ class DailySessionRecoveryFlowTests(unittest.IsolatedAsyncioTestCase):
             "code" not in row["loginDiagnostics"]["stages"]["wss_login"]
             for row in rows
         ))
-        budget_text = self.budget_path.read_text(encoding="utf-8")
-        for sensitive_fixture in ("fixture-0", "fresh-fixture", str(self.catalog)):
-            self.assertNotIn(sensitive_fixture, budget_text)
+        self.assertFalse(self.budget_path.exists())
         for socket in self.sockets:
             socket.close.assert_awaited_once()
 
-    async def test_structured_captcha_stops_other_accounts_and_later_collector(self):
+    async def test_structured_captcha_reports_failure_without_stopping_other_accounts_or_stages(self):
         self.write_catalog(count=2)
         self.forced_refresh_result = {
             "ok": False,
@@ -255,9 +258,8 @@ class DailySessionRecoveryFlowTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(sessions, [])
                 self.assertEqual(len(failures), 2)
-            self.assertEqual(len(self.refreshes), 1)
-        state = json.loads(self.budget_path.read_text(encoding="utf-8"))
-        self.assertEqual(state["stop"], "blocked")
+            self.assertCountEqual(self.refreshes, ['fixture-0', 'fixture-1'] * 2)
+        self.assertFalse(self.budget_path.exists())
 
     async def test_finish_storage_failure_closes_fresh_wss_instead_of_returning_success(self):
         self.write_catalog()

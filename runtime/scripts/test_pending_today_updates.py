@@ -13,7 +13,7 @@ import collect_full_union_pool as union_pool
 
 
 class PendingTodayUpdateTests(unittest.TestCase):
-    def test_refresh_coordinator_enforces_budget_and_terminal_failures(self):
+    def test_refresh_coordinator_keeps_only_bounded_per_task_attempts(self):
         coordinator = union_pool.RefreshCoordinator(True, 20, max_attempts=1)
         candidate = SimpleNamespace(account_id='cross-test')
 
@@ -23,16 +23,15 @@ class PendingTodayUpdateTests(unittest.TestCase):
             coordinator.can_refresh(candidate),
             (False, 'refresh attempt budget exhausted'),
         )
-        coordinator.terminal['cross-blocked'] = '渠道登录触发防刷封禁'
-        blocked = SimpleNamespace(account_id='cross-blocked')
-        allowed, reason = coordinator.can_refresh(blocked)
-        self.assertFalse(allowed)
-        self.assertIn('防刷', reason)
+        self.assertEqual(coordinator.can_refresh(SimpleNamespace(account_id='other')), (True, ''))
+        fresh_task = union_pool.RefreshCoordinator(True, 20, max_attempts=1)
+        self.assertEqual(fresh_task.can_refresh(candidate), (True, ''))
 
-    def test_refresh_coordinator_classifies_terminal_login_errors(self):
-        self.assertTrue(union_pool.RefreshCoordinator._is_terminal_error('渠道登录触发防刷封禁'))
-        self.assertTrue(union_pool.RefreshCoordinator._is_terminal_error('账号或密码错误'))
-        self.assertFalse(union_pool.RefreshCoordinator._is_terminal_error('temporary timeout'))
+    def test_refresh_coordinator_preserves_actual_failure_diagnostics(self):
+        classify = union_pool.RefreshCoordinator._recovery_outcome
+        self.assertEqual(classify('渠道登录触发防刷封禁'), 'blocked')
+        self.assertEqual(classify('账号或密码错误'), 'account_blocked')
+        self.assertEqual(classify('temporary timeout'), 'failed')
 
     def test_history_writer_reuses_connection_and_commits_each_union(self):
         with tempfile.TemporaryDirectory() as temp_dir:

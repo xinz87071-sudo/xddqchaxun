@@ -74,7 +74,7 @@ def main() -> int:
         'test_jiuyou_baseline', 'test_repair_jiuyou_baselines',
         'test_jiuyou_concurrent_login',
         'test_game_ws_session', 'test_direct_union_detail_ws', 'test_direct_member_attrs_ws',
-        'test_session_recovery_budget', 'test_daily_session_recovery_flow',
+        'test_session_recovery_budget', 'test_daily_session_recovery_flow', 'test_local_login_limits_removed',
         'test_collect_full_union_pool', 'test_pool_selection_pipeline', 'test_pool_captcha_failure_scope',
         'test_collect_full_member_pool_rating', 'test_collect_full_member_pool_session',
         'test_collect_zone1_jiuyou_power', 'test_collect_cross_union_power',

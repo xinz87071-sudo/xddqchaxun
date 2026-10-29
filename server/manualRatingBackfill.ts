@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { sanitizeLoginDiagnostics } from '../src/localData/loginDiagnostics.js'
+import type { PhysicalServer } from '../src/localData/physicalServerIndex.ts'
 import type { StoredCrossAccount } from '../src/localData/types.ts'
 
 /** A persisted, inclusive responsibility range for one cross-server account. */
@@ -61,6 +62,7 @@ export interface BuildManualRatingTargetsInput {
   catalog: readonly unknown[]
   regions: readonly SourceRegion[]
   mountains: readonly MountainCatalogRow[]
+  physicalServers?: ReadonlyMap<number, PhysicalServer>
 }
 
 export interface SnapshotInput {
@@ -559,8 +561,9 @@ export function resolveAccountHomeMountain(
   account: Pick<StoredCrossAccount, 'serverId'>,
   regions: SourceRegion[],
   mountains: MountainCatalogRow[],
+  physicalServers?: ReadonlyMap<number, PhysicalServer>,
 ): { sid: number; name: string } | null {
-  return createAccountHomeMountainResolver(regions, mountains)(account)
+  return createAccountHomeMountainResolver(regions, mountains, physicalServers)(account)
 }
 
 /**
@@ -572,7 +575,53 @@ export function resolveAccountHomeMountain(
 export function createAccountHomeMountainResolver(
   regions: readonly SourceRegion[],
   mountains: readonly MountainCatalogRow[],
+  physicalServers?: ReadonlyMap<number, PhysicalServer>,
 ): AccountHomeMountainResolver {
+  if (physicalServers !== undefined) {
+    const mountainCountsBySid = new Map<number, number>()
+    const candidatesBySid = new Map<number, MountainCandidate>()
+    for (const mountain of mountains) {
+      const sid = positiveInteger(mountain.sid)
+      if (sid == null) continue
+      mountainCountsBySid.set(sid, (mountainCountsBySid.get(sid) || 0) + 1)
+      const candidate = normalizedMountainCandidate(sid, mountain.name)
+      if (candidate) candidatesBySid.set(sid, candidate)
+    }
+
+    const resolvedByServerId = new Map<number, { sid: number; name: string }>()
+    for (const [serverId, physical] of physicalServers) {
+      const mountainSid = physical?.mountainSid
+      if (
+        !Number.isSafeInteger(serverId)
+        || !/^\d{6,7}$/u.test(String(serverId))
+        || physical?.id !== serverId
+        || physical.kind !== 'mountain'
+        || mountainSid == null
+        || !Number.isSafeInteger(mountainSid)
+        || mountainSid < 1
+        || typeof physical.label !== 'string'
+      ) continue
+
+      const sid = mountainSid
+      const mountain = candidatesBySid.get(sid)
+      const labelSegments = parseMountainSegments(physical.label)
+      const labelMountain = labelSegments.length === 1 ? labelSegments[0]?.name : null
+      if (
+        mountainCountsBySid.get(sid) !== 1
+        || !mountain
+        || !labelMountain
+        || mountainNameKey(labelMountain) !== mountainNameKey(mountain.name)
+      ) continue
+      resolvedByServerId.set(serverId, { sid: mountain.sid, name: mountain.name })
+    }
+
+    return (account) => {
+      const serverId = positiveInteger(account.serverId)
+      if (serverId == null || !/^\d{6,7}$/u.test(String(serverId))) return null
+      return resolvedByServerId.get(serverId) || null
+    }
+  }
+
   const candidatesByName = new Map<string, MountainCandidate[]>()
   for (const mountain of mountains) {
     const candidate = normalizedMountainCandidate(mountain.sid, mountain.name)
@@ -690,7 +739,7 @@ export function createAccountHomeMountainResolver(
 /** Convert the application's explicit catalog DTO into deterministic collector targets. */
 export function buildManualRatingTargets(input: BuildManualRatingTargetsInput): ManualRatingTarget[] {
   const normalized: NormalizedTarget[] = []
-  const resolveHomeMountain = createAccountHomeMountainResolver(input.regions, input.mountains)
+  const resolveHomeMountain = createAccountHomeMountainResolver(input.regions, input.mountains, input.physicalServers)
   for (const value of input.catalog) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const row = value as Partial<ManualRatingCatalogTargetRow>
@@ -1129,7 +1178,9 @@ export function buildPendingManualRatingBackfillJob(snapshot: ManualRatingTarget
     throw new Error('手动补评级目标快照无效')
   }
   if (!snapshot.targets.length) {
-    throw new RangeError('所选山头范围没有可采集的妖盟目标，任务未启动')
+    throw new RangeError(
+      `山头 ${snapshot.requestedMinSid}–${snapshot.requestedMaxSid}：当前网站目录未找到可采集的妖盟目标，任务未启动。`,
+    )
   }
   return {
     schemaVersion: 1 as const,

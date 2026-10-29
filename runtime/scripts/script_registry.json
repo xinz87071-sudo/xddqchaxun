@@ -122,9 +122,11 @@
       "role": "web-entry",
       "dependencies": [
         "capture_mumu_login_material.py",
+        "cross_server_scope.py",
         "direct_cross_top_unions_ws.py",
         "history_db.py",
-        "login_diagnostics.py"
+        "login_diagnostics.py",
+        "server_identity.py"
       ]
     },
     "collect_cross_union_power.py": {
@@ -237,6 +239,10 @@
       "role": "web-support",
       "dependencies": []
     },
+    "cross_server_scope.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
     "daily_update_cross_regions.py": {
       "role": "web-entry",
       "dependencies": [
@@ -266,11 +272,13 @@
     "direct_cross_top_unions_ws.py": {
       "role": "web-support",
       "dependencies": [
+        "cross_server_scope.py",
         "direct_member_attrs_ws.py",
         "direct_union_detail_ws.py",
         "game_ws_session.py",
         "login_diagnostics.py",
-        "rating_merge_epochs.py"
+        "rating_merge_epochs.py",
+        "server_identity.py"
       ]
     },
     "direct_guixu_ws.py": {
@@ -365,7 +373,8 @@
     "import_rating_accounts_from_workbook.py": {
       "role": "cli-or-maintenance",
       "dependencies": [
-        "private_accounts_workbook.py"
+        "private_accounts_workbook.py",
+        "server_identity.py"
       ]
     },
     "jiuyou_existing_login_json.py": {
@@ -502,6 +511,10 @@
       "dependencies": []
     },
     "runtime_paths.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "server_identity.py": {
       "role": "web-support",
       "dependencies": []
     },

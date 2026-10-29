@@ -6,13 +6,10 @@ reads account libraries, opens a browser in the parent, or changes network route
 from __future__ import annotations
 
 from contextlib import contextmanager
-import hashlib
-import json
 import math
 import os
 from pathlib import Path
 import time
-import uuid
 
 from auto_captcha.common import CaptchaFailure, REASONS
 from runtime_paths import runtime_root
@@ -20,10 +17,6 @@ from runtime_paths import runtime_root
 APPID = "190330050"
 MAX_WAIT_SECONDS = 60.
 MAX_SOLVE_SECONDS = 180.
-ACCOUNT_NORMAL_SECONDS = 60.
-GLOBAL_NORMAL_SECONDS = 8.
-ACCOUNT_RISK_SECONDS = 1200.
-GLOBAL_RISK_SECONDS = 60.
 
 
 class _Busy(Exception):
@@ -64,22 +57,21 @@ def _number(value):
 
 
 class CaptchaAdmission:
-    """One cross-process CAPTCHA owner; normal cooldown queues, risk stops.
+    """One live CAPTCHA owner, with no local risk or normal cooldown.
 
-    This gates the new CAPTCHA branch, not successful no-CAPTCHA authentication.
-    The existing login_gateway still serializes the original account login flow.
+    Old admission JSON is intentionally ignored and preserved. The OS lock is
+    the authority for active ownership and is released if the process exits.
+    A bounded wait is only a resource-lock timeout, not a risk restriction.
     """
     def __init__(self, path, account, *, clock=time.time, monotonic=time.monotonic,
                  sleep=time.sleep, cancelled=None, max_wait_seconds=MAX_WAIT_SECONDS):
         if not isinstance(account,str) or not account.strip():
             raise CaptchaFailure("invalid_configuration")
         self.path=Path(path)
-        self.key=hashlib.sha256(account.strip().lower().encode("utf-8")).hexdigest()
-        self.clock,self.monotonic,self.sleep=clock,monotonic,sleep
+        self.monotonic,self.sleep=monotonic,sleep
         self.cancelled=cancelled
         self.max_wait=min(MAX_WAIT_SECONDS,_number(max_wait_seconds))
         self.guard=None
-        self.lease=None
 
     def _cancel(self):
         if self.cancelled is not None:
@@ -89,41 +81,6 @@ class CaptchaAdmission:
                 raise CaptchaFailure("cancelled") from None
             if stop:
                 raise CaptchaFailure("cancelled")
-
-    def _read(self):
-        try:
-            if not self.path.exists():
-                return {"version":1,"lastNow":0,"global":{"until":0,"risk":False},"accounts":{},"active":None}
-            if self.path.stat().st_size>1024*1024:
-                raise ValueError()
-            state=json.loads(self.path.read_text(encoding="utf-8"))
-            if state["version"]!=1 or type(state["accounts"]) is not dict:
-                raise ValueError()
-            _number(state["lastNow"])
-            for key,item in [("",state["global"]),*state["accounts"].items()]:
-                if key and (len(key)!=64 or any(c not in "0123456789abcdef" for c in key)):
-                    raise ValueError()
-                _number(item["until"])
-                if type(item["risk"]) is not bool:
-                    raise ValueError()
-            active=state["active"]
-            if active is not None:
-                if type(active) is not dict or type(active.get("id")) is not str:
-                    raise ValueError()
-                _number(active["until"])
-            return state
-        except Exception:
-            raise CaptchaFailure("gate_blocked") from None
-
-    def _write(self,state):
-        temporary=self.path.with_name(self.path.name+"."+uuid.uuid4().hex+".tmp")
-        try:
-            with temporary.open("x",encoding="utf-8") as handle:
-                json.dump(state,handle,allow_nan=False,sort_keys=True)
-                handle.flush(); os.fsync(handle.fileno())
-            os.replace(temporary,self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
     def _pause(self,deadline,seconds=.1):
         self._cancel()
@@ -139,44 +96,15 @@ class CaptchaAdmission:
         while True:
             self._cancel()
             guard=_exclusive(self.path.with_suffix(".lock"))
-            entered=False
-            keep=False
-            wait=.1
             try:
-                guard.__enter__(); entered=True
-                state=self._read(); now=_number(self.clock())
-                if now<state["lastNow"]:
-                    raise CaptchaFailure("gate_blocked")
-                items=[state["global"],state["accounts"].get(self.key,{"until":0,"risk":False})]
-                # Explicit/pessimistic risk never sleeps then silently retries.
-                if any(item["risk"] and item["until"]>now for item in items):
-                    raise CaptchaFailure("gate_blocked")
-                active=state["active"]
-                if active is not None and active["until"]>now:
-                    raise CaptchaFailure("gate_blocked")
-                until=max(item["until"] for item in items)
-                if until>now+1e-8:
-                    wait=min(.1,until-now)
-                else:
-                    lease=uuid.uuid4().hex
-                    state["accounts"][self.key]={"until":now+ACCOUNT_RISK_SECONDS,"risk":True}
-                    state["global"]={"until":now+GLOBAL_RISK_SECONDS,"risk":True}
-                    state["active"]={"id":lease,"until":now+MAX_SOLVE_SECONDS+MAX_WAIT_SECONDS}
-                    state["lastNow"]=now
-                    self._write(state)
-                    self.guard,self.lease=guard,lease
-                    keep=True
-                    return
+                guard.__enter__()
             except _Busy:
-                pass
-            except CaptchaFailure:
-                raise
+                self._pause(deadline)
+                continue
             except Exception:
                 raise CaptchaFailure("gate_blocked") from None
-            finally:
-                if entered and not keep:
-                    guard.__exit__(None,None,None)
-            self._pause(deadline,wait)
+            self.guard=guard
+            return
 
     def abandon(self):
         guard,self.guard=self.guard,None
@@ -184,22 +112,8 @@ class CaptchaAdmission:
             guard.__exit__(None,None,None)
 
     def finish(self, *, risk=False):
-        if self.guard is None:
-            return
-        try:
-            state=self._read(); now=_number(self.clock())
-            if now<state["lastNow"] or not state["active"] or state["active"]["id"]!=self.lease:
-                raise CaptchaFailure("gate_blocked")
-            state["accounts"][self.key]={"until":now+(ACCOUNT_RISK_SECONDS if risk else ACCOUNT_NORMAL_SECONDS),"risk":bool(risk)}
-            state["global"]={"until":now+(GLOBAL_RISK_SECONDS if risk else GLOBAL_NORMAL_SECONDS),"risk":bool(risk)}
-            state["lastNow"]=now; state["active"]=None
-            self._write(state); self.lease=None
-        except CaptchaFailure:
-            raise
-        except Exception:
-            raise CaptchaFailure("gate_blocked") from None
-        finally:
-            self.abandon()
+        # Keep the callback signature, but never persist a risk/cooldown stop.
+        self.abandon()
 
 
 def browser_proxy(profile,environ):
@@ -287,6 +201,6 @@ def failure(reason):
     risk=reason in {"risk_control","sdk_frequency"}
     return LoginStageError("captcha","risk_control" if risk else "failed",
                            message=("验证码服务明确限制本次请求" if risk else
-                                    "本地验证码冷却/排队未结束，验证步骤未执行" if reason=="gate_blocked" else
+                                    "验证码执行锁不可用或等待超时，验证步骤未执行" if reason=="gate_blocked" else
                                     "自动验证码未完成，已停止"),
                            substage="auto_"+reason)

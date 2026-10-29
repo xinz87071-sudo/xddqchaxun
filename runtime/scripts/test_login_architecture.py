@@ -1,12 +1,29 @@
 import ast
 import json
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+import build_script_registry
 from build_script_registry import build_registry
 
 
 class LoginArchitectureTests(unittest.TestCase):
+    def test_registry_excludes_local_ignored_debug_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root/'runtime'/'scripts'
+            scripts.mkdir(parents=True)
+            (root/'server').mkdir()
+            (root/'server'/'entry.ts').write_text("const script = 'entry.py'", encoding='utf-8')
+            for name in ('entry.py', 'debug_fixture.py', 'fixture_debug.py',
+                         'probe_fixture.py', 'render_index.py', 'probe_union_list_target.py'):
+                (scripts/name).write_text('def main(): pass\n', encoding='utf-8')
+            with patch.object(build_script_registry, '__file__', str(scripts/'build_script_registry.py')):
+                registry = build_registry()
+            self.assertEqual(set(registry['scripts']), {'entry.py', 'probe_union_list_target.py'})
+
     def test_all_credential_tasks_reach_the_automatic_worker_and_no_adb_exception_remains(self):
         registry = build_registry()
         self.assertEqual(registry['migrationExceptions'], {})

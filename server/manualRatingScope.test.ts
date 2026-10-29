@@ -92,7 +92,7 @@ describe('manual rating account scope', () => {
     expect(remove).not.toContain('runPrivateWorkbookSync')
   })
 
-  it('uses the saved account range for collection and rejects only missing or out-of-catalog ranges', () => {
+  it('requires the submitted range to match the saved scope instead of silently replacing it', () => {
     const collect = routeBlock(
       'const manualRatingCollectionMatch = pathname.match(',
       'const collectMatch = pathname.match(',
@@ -108,7 +108,11 @@ describe('manual rating account scope', () => {
     expect(collect).not.toContain('loadAccountCrossRegionMountainRange')
     expect(startBlock).not.toContain('loadAccountCrossRegionMountainRange')
     expect(startBlock).not.toContain('manualRatingScopesMatch')
-    expect(startBlock).toContain('normalizeManualRatingScope(account.manualRatingScope, context.catalog.maxSid)')
+    expect(startBlock).toContain('validateManualRatingCollectionScope(input, account.manualRatingScope, context.catalog.maxSid)')
+    expect(collect).toContain('readRequestJson(req)')
+    expect(collect).toContain('startCrossAccountManualRatingCollectionJob(accountId, input)')
+    expect(collect).toContain('manual_rating_scope_changed')
+    expect(collect).toContain('admin_cross_account_manual_rating_collection_rejected')
     expect(startBlock).toContain('requested.minSid')
     expect(startBlock).toContain('requested.maxSid')
   })
@@ -127,5 +131,9 @@ describe('manual rating account scope', () => {
     expect(remove).toContain('rows: safeRows')
     expect(source).toContain('createAccountHomeMountainResolver')
     expect(source).toContain('sanitizeStoredCrossAccounts')
+    expect(post).toContain('manualRatingScopeWritePending = true')
+    expect(post).toContain('manualRatingScopeWritePending = false')
+    expect(post).toContain('activeManualRatingJobId')
+    expect(remove).toContain('manualRatingScopeWritePending = false')
   })
 })

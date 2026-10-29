@@ -86,7 +86,7 @@ python -m venv 'D:\桌面\xddqchaxun\.venv-auto-captcha'
 ## 运行约束
 
 - XDDQ_AUTO_CAPTCHA_HEADLESS 只能为 0/1，网站默认 1。显式 0 才显示 worker 的独立 Chromium；不复用用户浏览器资料。
-- 自动求解时限最多 180 秒；正常本地等待最多 60 秒；Node 查询预算统一追加 240 秒，不再只给带人工标记的任务追加。
+- 自动求解时限最多 180 秒；并发执行锁等待最多 60 秒（不是风控冷却）；Node 查询预算统一追加 240 秒，不再只给带人工标记的任务追加。
 - direct、HTTP、HTTPS profile 可转给浏览器；代理凭据只经 stdin 传入 worker，不进入 argv、状态或日志。
 - vpn_chained_socks5 目前不能等价转给 Chromium。需要验证码时返回 auto_network_profile_unsupported，不静默改成直连或另一出口。配置该 profile 的账号不能被算作已完成自动验证码验收。
 - 账号、密码、原始登录表单和 CookieJar 留在原登录进程；worker 只收 attempt/appid/时限、浏览器 proxy 配置和 headless 标志。
@@ -98,11 +98,13 @@ python -m venv 'D:\桌面\xddqchaxun\.venv-auto-captcha'
 
 门禁仅在新的验证码分支启用；既有 login_gateway 继续负责原始登录串行化。因此无验证码的正常账号登录不依赖验证码模型或浏览器，也不会额外创建验证码门禁。
 
-门禁文件：runtime/outputs/automatic_captcha/admission.json；有跨进程独占锁，只有账号 SHA-256、截止时间与随机 lease。
-正常账号60秒/全局8秒，有界等待而不是直接按登录失败跳过；明确风险账号1200秒/全局60秒，停止而不是睡完自动再过题。崩溃遗留悲观 reservation，不自动删除；损坏、时钟回退或等待预算耗尽也失败关闭。
-这些数值是本地保护策略，未声称是服务器风控阈值。
+2026-10-29 源码策略：已删除正常账号 60 秒/全局 8 秒、风险账号 1200 秒/全局 60 秒等本地冷却。
+仅使用 runtime/outputs/automatic_captcha/admission.lock 做跨进程互斥；正常结束、异常清理或进程退出后释放，不留下风控预约。
+旧 admission.json 的冷却、风险、reservation、损坏或未来日期均不再参与准入，也不读取、改写或删除。无需清空生产旧状态文件。
+保留单次任务超时、取消、并发锁不可用的明确失败；这些只描述本次执行资源，不创建后续账号或全池封锁。
 
-auto_gate_blocked 表示本地冷却/排队阻止；auto_sdk_frequency / auto_risk_control 才表示明确服务端风险。
+auto_gate_blocked 表示执行锁不可用或等待超时；auto_sdk_frequency / auto_risk_control 表示 SDK/服务端明确拒绝本次请求，仍如实报告而非伪造成功。
+当前账号失败不会给其他账号设置冷却、每日熔断或九幽整批停止。每日恢复与调度边界见 DAILY_COLLECTION_SESSION_RECOVERY.md；发布状态需单独核验。
 worker 返回 ret=0 仅代表 SDK proof；只有本次续交渠道严格数字成功且账号匹配，captcha 才标为 passed/code=0。之后 player/login、WSS、业务成功各有独立证据。
 状态回调的存储故障映射 account_storage/storage_error；取消保持 auto_cancelled，不伪装成浏览器或腾讯错误。
 

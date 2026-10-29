@@ -143,7 +143,7 @@ describe('manual rating backfill administrator routes', () => {
       'const collectMatch = pathname.match(',
     )
     expect(route).toContain('/manual-rating-collection')
-    expect(route).toContain('startCrossAccountManualRatingCollectionJob(accountId)')
+    expect(route).toContain('startCrossAccountManualRatingCollectionJob(accountId, input)')
     expect(route).toContain("error: 'manual_rating_scope_missing'")
 
     const oldRoute = sourceBlock(

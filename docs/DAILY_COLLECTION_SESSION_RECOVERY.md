@@ -1,87 +1,80 @@
-# 每日采集：WSS 无响应的受限会话恢复
+# 每日采集：WSS 会话恢复与并发互斥
 
-## 修复背景
+## 当前策略（2026-10-29 源码）
 
-2026-10-18 和 2026-10-19 的生产每日任务正常触发，但既有登录材料对应的 WSS 登录大面积返回 `wss_login/no_response`。原逻辑只有明确的 WSS 登录 `ret=30` 才调用 SDK / player-login 刷新，因此没有恢复机会。`no_response` 是未知状态，不等同于已确认会话过期、密码错误或风控；本修复扩展的是恢复策略，不改变诊断含义。
+取消网站采集链路自行添加的风险冷却、日级额度和连带暂停。本文描述当前源码，不代表已经提交或部署；离线测试不能替代真实登录与入库验收。
 
-离线 fixture 只能验证恢复控制流，不能代替线上恢复验收；具体发布状态以对应提交、线上脚本与验收记录为准，不能因为本地测试通过就宣称采集已经恢复。
+- 删除每账号每日一次、全池每日 24 次 fallback 配额。
+- 删除连续两次 fallback 失败后当日熔断。
+- 删除验证码/风险导致全池当日暂停，以及失败账号的进程内风险黑名单。
+- 删除验证码正常账号 60 秒/全局 8 秒、风险账号 1200 秒/全局 60 秒的本地冷却。
+- 九幽一个账号遇到验证码/风险时只记录该账号失败，其他进行中和排队账号继续，不再整批取消。
+- 九幽手动范围任务不再因历史 tokenStatus=error 拒绝所选账号；管理员显式 disabled、缺少材料且无凭据、未知账号或错范围仍拒绝。
 
-## 新控制流
-
-### 2026-10-19 后续：缺失材料的首次获取与暂停可见性
-
-- 两个每日 collector 在自动刷新开启时，也会接纳“没有/损坏 JSON，但存在唯一、未停用、非空已保存凭据”的账号。它们以本地 `LoginMaterialUnavailable` 标记进入网关，不先尝试空 Token 的 WSS。
-- 初次取材料使用与 no-response fallback 相同的跨进程租约、每账号每天一次和全池日级预算；验证码、明确限制和连续失败仍会停止，不清空保护状态。`--no-auto-refresh` 不启动这个流程。
-- 区服相同不是账号相同。旧材料目录兜底必须精确匹配已保存 playerId，不再借用同跨服另一账号最新 JSON；明确材料的 playerId 也会核对。
-- 获取成功后仍须真实 WSS `ret=0` 才能进入采集；后续成员阶段读取刚写回的材料，不需要人工预先点击刷新。
-- 最终失败作业保留 `validation.automaticRefreshPause` 等诊断，消息明确显示 `recovery_budget_blocked` 等暂停原因，不只留下泛化的“没有可用 WSS 会话”。
-- 新增 `--account-id` 精确限制两个 collector 的账号范围，用于单账号生产验收；找不到目标就失败，不自动回退到其他账号。
-
-2026-10-19 的生产只读审计发现：79 个运行账号中 16 个没有显式可读材料，且当日恢复状态为 `stop=blocked`。管理员页手动刷新不受这一自动恢复预算约束，因此“手动刷新后能采集”不能证明后台已自动刷新。此次只在管理员明确允许后，备份并解除旧全池暂停，保留所有计数及验证码 gate，并限制为原授权账号做一次真实链路验收；具体线上结果另存部署验收记录。
+## 恢复控制流
 
 ```text
-使用已有 JSON 验证 WSS
-  ├─ ret=0：接纳真实认证会话
-  ├─ 明确 WSS ret=30：按既有显式过期流程，受限串行刷新
+无可用 JSON，但有唯一、未停用、非空已保存凭据
+  → 串行获取 JSON → 一次 WSS 验证
+已有 JSON
+  ├─ WSS ret=0：接纳真实认证会话
+  ├─ 明确 WSS ret=30：串行刷新 JSON → 一次 WSS 验证
   ├─ typed wss_login/no_response：原 JSON 再重连一次
-  │    ├─ ret=0：接纳会话，不调用 SDK
-  │    ├─ 明确 WSS ret=30：按显式过期流程
-  │    ├─ 再次 typed wss_login/no_response：申请当日 fallback 配额
-  │    │    ├─ 配额允许：串行刷新 JSON，并执行一次真实 WSS 验证
-  │    │    │    ├─ ret=0：恢复成功；后续阶段可复用新材料
-  │    │    │    └─ 失败：保留该失败诊断，不递归刷新
-  │    │    └─ 配额/熔断/锁/状态异常：明确记录原因，不调用 SDK
-  │    └─ 其他错误：失败，不触发 fallback
-  └─ 连接、网络、无效响应、一般拒绝、业务 ret=30：不直接触发 SDK 刷新
+  │    ├─ ret=0：接纳，不调用 SDK
+  │    ├─ 明确 ret=30 或再次 no_response：串行刷新 → 一次 WSS 验证
+  │    │    ├─ ret=0：恢复成功，后续阶段可复用新材料
+  │    │    └─ 失败：如实记录，不在本次刷新内递归重试
+  │    └─ 其他错误：失败，不自动改作会话过期
+  └─ 连接/网络/无效响应/一般拒绝/业务 ret=30：不直接触发 SDK 刷新
 ```
 
-应用层 WSS 登录和业务请求严格区分。业务请求超时可能按原有逻辑重连，但只有重连后的 WSS 登录符合上述条件，才能进入会话恢复。共享的底层 `open_session()` 仍是单次认证，取得新 JSON 后不会递归进入恢复流程。
+HTTP 返回 JSON、SDK 返回 proof、渠道接受票据、player/login 成功和 WSS ret=0 是不同阶段，不能互相冒充。
+账号/区服绑定、原会话和票据一致性、代理一致性、管理员禁用与 --no-auto-refresh 均保留。
+单任务的 max_attempts（默认每账号 2 次）、单次验证码求解和等待超时仍有界；新阶段/新任务不继承日级配额或风险停止，不增加无限循环。
+显式 --account-id 只允许指定账号，找不到不借用其他账号材料。
 
-## 跨进程预算和停止条件
+## 跨进程互斥与旧文件
 
-所有全盟、成员、小世界/神脊补采和三轮 pending 子进程共享：
+RecoveryBudget 保留原 API 名称及构造参数以兼容调用方，现在仅持有：
 
 ```text
-${XDDQ_RUNTIME_ROOT}/locks/session-recovery.json
+${XDDQ_RUNTIME_ROOT}/locks/session-recovery.json.lock
 ```
 
-- 按北京时间日历日计数；旧日有效状态到次日重置。
-- 新增 no-response fallback 每账号每天最多一次，全池每天最多 24 次。
-- 连续两次 fallback 恢复失败，当天停止继续 fallback；成功会清零连续失败数。
-- 验证码或风控会持久化为当天全池自动刷新停止；密码/凭据错误只阻断该账号。
-- 显式 WSS `ret=30` 保留既有每进程每账号尝试上限，不消耗 no-response fallback 配额；仍受验证码/风控全池停止和账号停止约束。
-- 进程间独占租约覆盖配额预留、SDK 刷新和新 JSON WSS 验证，不能仅锁住计数而并发执行刷新。
-- 配额在刷新副作用发生前预留；中断不退回本次配额，避免重启绕过限制。
-- 状态损坏、读写失败或锁冲突时 fail-closed：不擅自清空状态后继续刷新。
+互斥覆盖 SDK 刷新和新 JSON WSS 验证；取消时先等待正在运行的 SDK worker 结束再释放，不允许尚未结束的登录与新登录重叠。
+锁冲突和锁文件 I/O 错误仍明确失败，不降级成无锁运行；风险/失败/success outcome 本身不持久化任何停止状态。
+旧 session-recovery.json 完全不再读取、改写、删除；其中 blocked、次数、未来日期或损坏内容都不会阻断新任务。
+验证码分支同样只使用 admission.lock，忽略并保留旧 admission.json。发布时继续保护所有 runtime，不需要删除旧 JSON。
+历史任务中的 recovery_budget_* 诊断仍可显示；旧失败任务不会被改成成功，新任务不会产生旧日级配额/熔断拒绝。
 
-状态文件只保存 schema、北京日期、计数、固定停止标记和账号身份散列，不保存密码、Token、登录 JSON、原始账号名或登录材料路径。它属于 runtime，不进入发布归档，不由本地测试或发布复制覆盖。不要通过手动删除生产状态文件来反复重试。
+## 保留的非风控停止条件
 
-预算限制的是 SDK/HTTP 刷新，不是所有 WSS 握手。定时脚本实际有九次 collector 调用（全盟、全成员、缺等级补采和三轮各自的全盟/成员）；每个有工作的阶段仍可能对无响应的已有 JSON 做初次校验和一次重连。因此全池持续无响应时握手等待会增加，但不会据此在九个进程中反复刷新账号。
+- 真实 SDK/渠道拒绝、错误密码、无效票据和身份不匹配让当前尝试失败；不伪造通过。
+- 九幽连续网络/会话故障、活动周期切换、用户取消等原任务控制继续保留；它们不是风险黑名单。
+- 管理员 disabled、范围不匹配、缺输入、不可用依赖和不支持的网络 profile 不绕过。
+- 未接入网站的旧 tencent_captcha.ProtocolSolver 与独立 collect_zone1_jiuyou_power CLI 不在本轮网站链路修改范围；不会因名称相似误替换实际入口。
 
-## 代码范围
+## 代码与离线验证
 
-- `runtime/scripts/collect_full_union_pool.py`：重复 no-response 类型、一次原材料重连、pool selection、RefreshCoordinator 和全盟运行中重连。
-- `runtime/scripts/collect_full_member_pool.py`：成员重连复用同一恢复策略。
-- `runtime/scripts/session_recovery_budget.py`：跨进程租约、日级预算和熔断。
-- `runtime/scripts/test_session_recovery_budget.py`：预算、互斥、日期及 fail-closed 测试。
-- `runtime/scripts/test_daily_session_recovery_flow.py`：临时账号目录与 JSON、模拟 WSS 的完整恢复及后续阶段复用验证。
-- 现有 pool/member 回归测试：保留过期、未知、业务错误、禁用自动刷新等边界。
-
-## 离线验证
-
-从代码源根目录执行；测试器阻止外部网络、外部进程和真实 runtime 私密数据访问：
+核心：automatic_captcha.py、session_recovery_budget.py、collect_full_union_pool.py、collect_jiuyou_all_groups.py、jiuyou_pool.py。
+成员、小世界/神脊补采和 pending 子进程复用全盟恢复策略；所有网站凭据入口仍经 login_gateway → channel_login → automatic_captcha → worker。
 
 ```powershell
-python runtime/scripts/run_login_tests_offline.py test_session_recovery_budget test_daily_session_recovery_flow test_game_ws_session test_collect_full_union_pool test_collect_full_member_pool_session test_pending_today_updates test_collect_full_member_pool_rating test_login_diagnostics
+python runtime/scripts/run_login_tests_offline.py
+python runtime/scripts/run_login_tests_offline.py test_pending_today_updates
+# 此套件含一个只访问临时目录的真实子进程文件锁测试，其余调用均为 mock：
+cd runtime/scripts
+python -m unittest test_jiuyou_pool
 ```
 
-验证重点不是把未知错误改成“过期”，而是：原 JSON 恢复不需要 SDK；重复无响应仅有限刷新；取得 HTTP JSON 不等于 WSS 通过；刷新失败不递归；后续 collector 新建 coordinator 也不能绕过日级预算。
+受保护测试器阻止外部网络、浏览器/外部进程和真实私密 runtime 访问。验证旧 blocked 状态不阻止恢复、同账号跨阶段可再次尝试、超过 24 个账号可顺序执行、无冷却 sleep、真实活锁仍互斥、异常释放、九幽其他账号继续及真实失败不被改成成功。
 
-## 生产验收
+## 线上验收边界
 
-1. 先在既有授权账号上受控执行单账号获取新 JSON 和 WSS 登录验证，记录明确阶段结果，不批量重试。
-2. 新材料可恢复时，再按正常提交、测试、推送和用户确认流程部署补丁，保留生产 runtime。
-3. 检查线上 commit 与实际 served scripts，然后验证单账号的 `wss_login=passed, code=0`，以及目标采集数据的当天 SQLite 记录。
-4. 若新材料依旧 `no_response`，不声称修复已恢复采集；保持熔断，补充无敏感值的帧数量、消息 ID 等证据，继续定位底层响应问题。
+本地通过不等于线上生效。发布须核验服务器 commit 和实际脚本；按约定真实账号执行时，以 WSS ret=0 与目标业务数据入库为准。
+无需清理生产旧风险状态，不自动批量登录或无限重试；若服务端明确拒绝，保留真实阶段、错误码和脱敏证据，不能声称客户端能取消服务端限制。
 
-网站 health、刷新 HTTP 成功、产物时间戳变化都不能替代真实 WSS 认证和当天目标数据入库验收。
+## 历史背景
+
+2026-10-18/19 的每日任务曾大量出现 WSS no_response，原来只有明确 ret=30 才刷新；随后增加重复 no_response 的有界恢复与日级预算。
+2026-10-29 排查确认，旧全池 blocked 状态会把一次验证码失败扩散到当天其他账号。当前策略删除的是这些客户端自行持久化的限制，不改变 no_response 的未知语义。

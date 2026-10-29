@@ -710,8 +710,8 @@ async def run_batch(
                     return 'batch_stopped_network_failures'
             else:
                 consecutive_network_session_failures = 0
-            if failure_code == 'risk_control_or_captcha':
-                return 'batch_stopped_risk_control'
+            # Report the actual account failure without stopping unrelated
+            # in-flight or queued accounts. No local risk-based batch halt.
             return None
         finally:
             _refresh_counts(job)

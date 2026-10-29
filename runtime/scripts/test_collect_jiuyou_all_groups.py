@@ -570,7 +570,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     coordinator.parse_args(base + [option, value])
 
-    def test_risk_control_stops_refill_and_cancels_every_inflight_session(self):
+    def test_risk_control_fails_only_current_account_and_keeps_refilling(self):
         calls = []
         closed = []
         cancelled = []
@@ -584,6 +584,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                     await risk_signal.wait()
                     raise RuntimeError('captcha challenge')
                 await blocker.wait()
+                return self._capture(args.account_id, [100001])
             except asyncio.CancelledError:
                 cancelled.append(args.account_id)
                 raise
@@ -599,6 +600,10 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             live_job = json.loads((jobs / f'{job_id}.json').read_text(encoding='utf-8'))
             self.assertEqual(live_job['activeAccountCount'], 16)
             risk_signal.set()
+            try:
+                await self._wait_until(lambda: batch.done() or len(calls) > 16)
+            finally:
+                blocker.set()
             return await batch
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -607,19 +612,17 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                 pathlib.Path(tmp), accounts, fake_collect_live, scenario=scenario,
             )
 
-            self.assertEqual(len(calls), 16)
-            self.assertEqual(len(closed), 16)
-            self.assertEqual(len(cancelled), 15)
-            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(len(calls), 20)
+            self.assertEqual(len(closed), 20)
+            self.assertEqual(cancelled, [])
             self.assertEqual(result['accountFailed'], 1)
-            self.assertEqual(result['accountSkipped'], 19)
+            self.assertEqual(result['accountSuccess'], 19)
+            self.assertEqual(result['accountSkipped'], 0)
             self.assertEqual(result['accountCompleted'], 20)
             self.assertEqual(result['activeAccountCount'], 0)
             self.assertEqual(persisted_job['accounts'][0]['failureCode'], 'risk_control_or_captcha')
-            self.assertTrue(all(row['status'] == 'skipped' for row in persisted_job['accounts'][1:]))
+            self.assertTrue(all(row['status'] == 'success' for row in persisted_job['accounts'][1:]))
             self.assertTrue(all(row['status'] not in ('queued', 'running') for row in persisted_job['accounts']))
-            self.assertIn('验证码或防刷', result['accounts'][1]['message'])
-            self.assertIn('验证码或防刷', result['message'])
 
     def test_three_consecutive_network_failures_stop_refill_and_drain_active_sessions(self):
         calls = []
@@ -1140,7 +1143,7 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         self.assertFalse(result['accounts'][0]['sessionRefreshAttempted'])
         self.assertFalse(result['accounts'][0]['sessionRefreshRecovered'])
 
-    def test_captcha_during_one_shot_refresh_stops_batch_and_cancels_inflight_accounts(self):
+    def test_captcha_during_one_shot_refresh_does_not_cancel_other_accounts(self):
         blocker = None
         calls = []
         cancelled = []
@@ -1161,7 +1164,12 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
         async def scenario(job_id, accounts, jobs, database):
             nonlocal blocker
             blocker = asyncio.Event()
-            return await coordinator.run_batch(job_id, accounts)
+            batch = asyncio.create_task(coordinator.run_batch(job_id, accounts))
+            try:
+                await self._wait_until(lambda: batch.done() or len(calls) >= 18)
+            finally:
+                blocker.set()
+            return await batch
 
         with tempfile.TemporaryDirectory() as tmp:
             accounts = [self._account(f'account-{index}', index + 1) for index in range(18)]
@@ -1171,13 +1179,16 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             )
 
         self.assertEqual(calls.count('account-0'), 2)
-        self.assertEqual(len(cancelled), 15)
+        self.assertEqual(len(calls), 19)
+        self.assertEqual(cancelled, [])
         self.assertEqual(result['accounts'][0]['failureCode'], 'risk_control_or_captcha')
         self.assertTrue(result['accounts'][0]['sessionRefreshAttempted'])
         self.assertFalse(result['accounts'][0]['sessionRefreshRecovered'])
         self.assertEqual(result['accounts'][0]['originalWSFailureReason'], 'session_expired')
-        self.assertEqual(result['accounts'][1]['status'], 'skipped')
-        self.assertIn('验证码或防刷', result['message'])
+        self.assertEqual(result['accountFailed'], 1)
+        self.assertEqual(result['accountSuccess'], 17)
+        self.assertEqual(result['accountSkipped'], 0)
+        self.assertTrue(all(row['status'] == 'success' for row in result['accounts'][1:]))
         self.assertNotIn('loginMode', json.dumps(persisted_job))
 
     def test_shared_collection_lock_is_nonblocking_and_uses_configured_path(self):

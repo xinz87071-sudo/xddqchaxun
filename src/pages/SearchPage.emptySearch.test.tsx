@@ -38,6 +38,8 @@ vi.mock('../localData/client', () => ({
 vi.mock('../components/PowerText', () => ({ PowerText: () => null }))
 vi.mock('../components/MemberSearchFilters', () => ({ MemberSearchFilters: () => null }))
 vi.mock('../components/SearchCrossResults', () => ({ SearchCrossResults: () => null }))
+// The page now reads auth context; this no-DOM harness must stub that hook too.
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: null }) }))
 
 import { SearchPage } from './SearchPage'
 

@@ -1,4 +1,8 @@
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { buildPhysicalServerIndex } from '../src/localData/physicalServerIndex.ts'
+import type { MountainReference } from '../src/localData/types.ts'
 import {
   buildFailedManualRatingBackfillJob,
   buildManualRatingCoverage,
@@ -118,6 +122,73 @@ describe('manual rating backfill domain model', () => {
     expect(resolve({ serverId: 3114782 })).toEqual({ sid: 740, name: '镜花山' })
     expect(resolve({ serverId: 3114795 })).toEqual({ sid: 740, name: '镜花山' })
     expect(resolve({ serverId: 3114805 })).toEqual({ sid: 741, name: '泛灵山' })
+  })
+
+  it('resolves real seven-digit target servers through the maintained physical mountain index', () => {
+    const reference = JSON.parse(fs.readFileSync(
+      fileURLToPath(new URL('../samples/mountains.json', import.meta.url)),
+      'utf8',
+    )) as MountainReference
+    const mountains = (reference.mountains || []).flatMap((row) => (
+      Number.isSafeInteger(Number(row.sid)) && row.name
+        ? [{ sid: Number(row.sid), name: row.name }]
+        : []
+    ))
+    const physicalServers = buildPhysicalServerIndex(reference)
+
+    expect(resolveAccountHomeMountain({ serverId: 3120781 }, [], mountains, physicalServers))
+      .toEqual({ sid: 1041, name: '若月山' })
+    expect(resolveAccountHomeMountain({ serverId: 3120923 }, [], mountains, physicalServers))
+      .toEqual({ sid: 1048, name: '混元山' })
+
+    expect(buildManualRatingTargets({
+      catalog: [
+        { unionId: '31207818833', regionId: 911, serverId: 3120781, unionName: '若月测试盟' },
+        { unionId: '31209232549', regionId: 912, serverId: 3120923, unionName: '混元测试盟' },
+      ],
+      // The source-region row is deliberately stale and does not cover either target.
+      regions: [{ id: 911, name: '陈伯山1-陈伯山12', bid: 3120361, eid: 3120372, min_sid: 1019, max_sid: 1019 }],
+      mountains,
+      physicalServers,
+    })).toEqual([
+      { targetSid: 1041, targetRegionId: 911, targetUnionId: '31207818833', targetServerId: 3120781, unionName: '若月测试盟' },
+      { targetSid: 1048, targetRegionId: 912, targetUnionId: '31209232549', targetServerId: 3120923, unionName: '混元测试盟' },
+    ])
+  })
+
+  it('fails closed with a supplied physical index for missing, conflicting, special, or mismatched identities', () => {
+    const regions = [{ id: 1, name: '蓬莱山1-蓬莱山20', bid: 310001, eid: 310020, minSid: 1, maxSid: 1 }]
+    const mountains = [{ sid: 1, name: '蓬莱山' }, { sid: 2, name: '方丈山' }]
+    const legacy = resolveAccountHomeMountain({ serverId: 310001 }, regions, mountains)
+    expect(legacy).toEqual({ sid: 1, name: '蓬莱山' })
+    expect(resolveAccountHomeMountain({ serverId: 310001 }, regions, mountains, new Map())).toBeNull()
+
+    const mismatch = new Map([[310001, {
+      id: 310001, label: '方丈山1服', mountainSid: 1, kind: 'mountain' as const,
+    }]])
+    expect(resolveAccountHomeMountain({ serverId: 310001 }, regions, mountains, mismatch)).toBeNull()
+
+    const special = new Map([[3120855, {
+      id: 3120855, label: '陈伯1服', mountainSid: null, kind: 'special-linked' as const,
+    }]])
+    expect(resolveAccountHomeMountain({ serverId: 3120855 }, regions, mountains, special)).toBeNull()
+    expect(resolveAccountHomeMountain({ serverId: 3999999 }, regions, mountains, special)).toBeNull()
+
+    const conflictingIndex = buildPhysicalServerIndex({
+      mountains: [
+        { sid: 1, name: '蓬莱山', bid: 310001, eid: 310020 },
+        { sid: 2, name: '方丈山', bid: 310001, eid: 310020 },
+      ],
+    })
+    expect(conflictingIndex.has(310001)).toBe(false)
+    expect(resolveAccountHomeMountain({ serverId: 310001 }, regions, mountains, conflictingIndex)).toBeNull()
+
+    const duplicatedMountainSid = new Map([[310001, {
+      id: 310001, label: '蓬莱山1服', mountainSid: 1, kind: 'mountain' as const,
+    }]])
+    expect(resolveAccountHomeMountain(
+      { serverId: 310001 }, regions, [...mountains, { sid: 1, name: '蓬莱山' }], duplicatedMountainSid,
+    )).toBeNull()
   })
 
   it('deduplicates target snapshot keys and keeps a stable sorted digest', () => {
@@ -279,7 +350,7 @@ describe('manual rating backfill domain model', () => {
     })
 
     expect(() => buildPendingManualRatingBackfillJob(snapshot))
-      .toThrowError(new RangeError('所选山头范围没有可采集的妖盟目标，任务未启动'))
+      .toThrowError(new RangeError('山头 740–800：当前网站目录未找到可采集的妖盟目标，任务未启动。'))
   })
 
   it('projects historical completed 0/0 artifacts as not executed', () => {

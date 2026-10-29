@@ -173,8 +173,9 @@ def plan_manual_collection(accounts, selection, disabled_accounts=None, event_mo
 
     Manual mode intentionally does not consult discovery state and never adds
     backup accounts.  A configured scope is a locked assignment: unknown,
-    disabled, risk-blocked, or unusable accounts fail the plan instead of
-    silently disappearing or being replaced.
+    disabled or unusable accounts fail the plan instead of silently
+    disappearing or being replaced. A historical token error is diagnostic,
+    not an administrative disable or a ban on a new login attempt.
     """
     if not isinstance(selection, dict):
         raise ValueError('Invalid manual primary account map')
@@ -194,8 +195,6 @@ def plan_manual_collection(accounts, selection, disabled_accounts=None, event_mo
             raise ValueError(f'Unknown selected primary account: {account_id}')
         if account_id in disabled or account.get('tokenStatus') == 'disabled':
             raise ValueError(f'Selected primary account is disabled: {account_id}')
-        if account.get('tokenStatus') == 'error':
-            raise ValueError(f'Selected primary account is blocked: {account_id}')
         if not account.get('loginMaterialPath'):
             if not account.get('hasCredentials'):
                 raise ValueError(f'Selected primary account has no login material or credentials: {account_id}')

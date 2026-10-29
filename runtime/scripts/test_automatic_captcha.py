@@ -28,53 +28,43 @@ class AdmissionTests(unittest.TestCase):
     def gate(self, account="synthetic-a", **kwargs):
         return CaptchaAdmission(self.path, account, clock=lambda:self.now,
                                 monotonic=lambda:self.now, sleep=self.sleep, **kwargs)
-    def test_normal_cooldown_waits_before_distinct_account_instead_of_failing(self):
-        first = self.gate()
-        first.begin(); first.finish(risk=False)
-        second = self.gate("synthetic-b")
-        second.begin(); second.finish(risk=False)
-        self.assertAlmostEqual(sum(self.sleeps), 8, places=5)
-        self.assertFalse(json.loads(self.path.read_text())["active"])
-    def test_same_account_normal_cooldown_waits_sixty_seconds(self):
-        gate = self.gate()
-        gate.begin(); gate.finish(risk=False)
-        gate.begin(); gate.finish(risk=False)
-        self.assertAlmostEqual(sum(self.sleeps), 60, places=5)
-    def test_risk_cooldown_never_waits_and_never_rewrites_state(self):
-        gate = self.gate()
-        gate.begin(); gate.finish(risk=True)
-        before = self.path.read_bytes()
-        with self.assertRaises(CaptchaFailure) as caught:
-            self.gate("synthetic-b").begin()
-        self.assertEqual(caught.exception.reason, "gate_blocked")
+    def test_normal_completion_does_not_delay_distinct_account(self):
+        first = self.gate(); first.begin(); first.finish(risk=False)
+        second = self.gate("synthetic-b"); second.begin(); second.finish(risk=False)
         self.assertEqual(self.sleeps, [])
-        self.assertEqual(self.path.read_bytes(), before)
-    def test_cancelled_wait_keeps_existing_reservation(self):
+        self.assertFalse(self.path.exists())
+    def test_same_account_can_begin_again_without_cooldown(self):
         gate = self.gate()
         gate.begin(); gate.finish(risk=False)
-        before = self.path.read_bytes()
-        with self.assertRaises(CaptchaFailure) as caught:
-            self.gate("synthetic-b", cancelled=lambda:self.now>1000).begin()
-        self.assertEqual(caught.exception.reason, "cancelled")
-        self.assertEqual(self.path.read_bytes(), before)
-    def test_corrupt_and_clock_rollback_are_not_reset(self):
+        gate.begin(); gate.finish(risk=False)
+        self.assertEqual(self.sleeps, [])
+    def test_risk_completion_does_not_block_or_delay_following_account(self):
+        gate = self.gate(); gate.begin(); gate.finish(risk=True)
+        second = self.gate("synthetic-b"); second.begin(); second.finish(risk=False)
+        self.assertEqual(self.sleeps, [])
+        self.assertFalse(self.path.exists())
+    def test_cancelled_lock_wait_does_not_release_the_existing_owner(self):
+        owner = self.gate(); owner.begin()
+        try:
+            with self.assertRaises(CaptchaFailure) as caught:
+                self.gate("synthetic-b", cancelled=lambda:self.now>1000).begin()
+            self.assertEqual(caught.exception.reason, "cancelled")
+            self.assertIsNotNone(owner.guard)
+        finally:
+            owner.finish()
+        second = self.gate("synthetic-b"); second.begin(); second.finish()
+    def test_corrupt_legacy_state_and_wall_clock_rollback_are_ignored(self):
         self.path.write_text("broken", encoding="utf-8")
-        with self.assertRaises(CaptchaFailure):
-            self.gate().begin()
-        self.assertEqual(self.path.read_text(), "broken")
-        self.path.unlink()
-        gate = self.gate(); gate.begin(); gate.finish(risk=False)
-        before = self.path.read_bytes()
+        gate = self.gate(); gate.begin(); gate.finish()
         self.now -= 1
-        with self.assertRaises(CaptchaFailure):
-            self.gate().begin()
-        self.assertEqual(self.path.read_bytes(), before)
-    def test_crash_reservation_is_durable_and_state_has_no_raw_account(self):
+        gate = self.gate(); gate.begin(); gate.finish()
+        self.assertEqual(self.path.read_text(), "broken")
+        self.assertEqual(self.sleeps, [])
+    def test_abandoned_owner_does_not_leave_a_durable_risk_reservation(self):
         gate = self.gate(); gate.begin(); gate.abandon()
-        text = self.path.read_text()
-        self.assertNotIn("synthetic-a",text)
-        with self.assertRaises(CaptchaFailure):
-            self.gate("synthetic-b").begin()
+        second = self.gate("synthetic-b"); second.begin(); second.finish()
+        self.assertFalse(self.path.exists())
+        self.assertNotIn(b"synthetic", self.path.with_suffix(".lock").read_bytes())
     def test_live_lock_wait_is_bounded(self):
         gate = self.gate(); gate.begin()
         try:
@@ -84,6 +74,10 @@ class AdmissionTests(unittest.TestCase):
             self.assertLessEqual(sum(self.sleeps),.300001)
         finally:
             gate.finish(risk=False)
+    def test_gate_error_message_does_not_claim_a_cooldown(self):
+        error = automatic_captcha.failure("gate_blocked")
+        self.assertIn("执行锁", str(error))
+        self.assertNotIn("冷却", str(error))
 
 
 class HandlerTests(unittest.TestCase):
@@ -128,7 +122,8 @@ class HandlerTests(unittest.TestCase):
         handler(self.challenge); handler.finish(risk=False)
         self.assertEqual(solver.call_args.kwargs["proxy"],{
             "server":"http://proxy.invalid:1234","username":"synthetic-user","password":"synthetic-password"})
-        self.assertNotIn("synthetic-password",self.path.read_text())
+        self.assertFalse(self.path.exists())
+        self.assertNotIn(b"synthetic-password", self.path.with_suffix(".lock").read_bytes())
     def test_invalid_headless_configuration_stops_without_worker_or_state(self):
         solver=Mock()
         handler=AutomaticCaptchaHandler(account="synthetic",network_profile=DIRECT_PROFILE,

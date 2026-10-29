@@ -796,12 +796,10 @@ class RefreshCoordinator:
         self.timeout = timeout
         self.max_attempts = max(0, int(max_attempts))
         self.attempts: dict[str, int] = {}
-        self.terminal: dict[str, str] = {}
         self.lock = asyncio.Lock()
         if recovery_budget is None:
-            # Construction is intentionally lazy with respect to storage: the
-            # budget object does not inspect its file until an eligible refresh
-            # reaches ``attempt`` below.
+            # Legacy name, now a live cross-process mutex only. It never reads
+            # historical daily quota or risk-stop state.
             from session_recovery_budget import RecoveryBudget
 
             recovery_budget = RecoveryBudget(
@@ -811,8 +809,7 @@ class RefreshCoordinator:
 
     def can_refresh(self, candidate: Candidate) -> tuple[bool, str]:
         account_id = candidate.account_id
-        if account_id in self.terminal:
-            return False, self.terminal[account_id]
+        # Keep a bounded task lifecycle, not a risk-based account blacklist.
         attempts = self.attempts.get(account_id, 0)
         if attempts >= self.max_attempts:
             return False, "refresh attempt budget exhausted"
@@ -912,12 +909,6 @@ class RefreshCoordinator:
         ):
             return "blocked"
         return "failed"
-
-    @staticmethod
-    def _is_terminal_error(message: str) -> bool:
-        return RefreshCoordinator._recovery_outcome(message) in {
-            "blocked", "account_blocked",
-        }
 
     @staticmethod
     def _control_diagnostic_reason(diagnostics: Any) -> str:
@@ -1101,8 +1092,6 @@ class RefreshCoordinator:
                         except BaseException as exc:
                             finish_error = exc
 
-                    if outcome == "account_blocked":
-                        self.terminal[candidate.account_id] = reason or "credential recovery blocked"
                     if finish_error is not None:
                         await self._quiet_close(refreshed_session)
                         refreshed_session = None

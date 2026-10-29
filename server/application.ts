@@ -223,6 +223,7 @@ import {
   type SourceRegion,
 } from './manualRatingBackfill.ts'
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
+import { ManualRatingScopeConflictError, validateManualRatingCollectionScope } from './manualRatingCollectionScope.ts'
 import {
   buildAdminRatingManagement,
   queryAdminRatingManagementCoverage,
@@ -382,6 +383,7 @@ const fullPoolControl = new CollectionJobControl(LOCAL_COLLECTION_JOBS_ROOT)
 let activeJiuyouJobId: string | null = null
 let jiuyouStartPending = false
 let activeManualRatingJobId: string | null = null
+let manualRatingScopeWritePending = false
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
 const guildOverviewService = createGuildOverviewService({
@@ -1511,12 +1513,13 @@ async function loadManualRatingProjectionContext() {
   const mountains: MountainCatalogRow[] = catalog.names.flatMap((name, index) => (
     name.trim() ? [{ sid: index + 1, name }] : []
   ))
-  return { regions, catalog, mountains }
+  const physicalServers = buildPhysicalServerIndex(reference)
+  return { regions, reference, catalog, mountains, physicalServers }
 }
 
 async function sanitizeStoredCrossAccounts(accounts: StoredCrossAccount[]): Promise<ReturnType<typeof sanitizeCrossAccount>[]> {
-  const { regions, mountains } = await loadManualRatingProjectionContext()
-  const resolveHomeMountain = createAccountHomeMountainResolver(regions as unknown as SourceRegion[], mountains)
+  const { regions, mountains, physicalServers } = await loadManualRatingProjectionContext()
+  const resolveHomeMountain = createAccountHomeMountainResolver(regions as unknown as SourceRegion[], mountains, physicalServers)
   return Promise.all(accounts.map(async (account) => {
     const safe = sanitizeCrossAccount(account, resolveHomeMountain(account))
     const rawPath = cleanText(account.loginMaterialPath)
@@ -1563,13 +1566,11 @@ async function hasUsableManualRatingLoginMaterial(account: StoredCrossAccount): 
 }
 
 async function loadManualRatingBackfillPlanningContext() {
-  const [{ regions, catalog, mountains }, alliances, storedAccounts, physicalReference] = await Promise.all([
+  const [{ regions, catalog, mountains, physicalServers }, alliances, storedAccounts] = await Promise.all([
     loadManualRatingProjectionContext(),
     loadRegistrationAlliances(true),
     loadStoredAccounts(),
-    loadMountainReference(),
   ])
-  const physicalServers = buildPhysicalServerIndex(physicalReference)
   const canonicalCatalog: ManualRatingCatalogTargetRow[] = alliances.flatMap((alliance) => {
     const unionId = normalizeRegistrationUnionId(alliance.unionId)
     if (!unionId) return []
@@ -1588,6 +1589,7 @@ async function loadManualRatingBackfillPlanningContext() {
     catalog: canonicalCatalog.filter((row) => !excludedIds.has(row.unionId)),
     regions: regions as unknown as SourceRegion[],
     mountains,
+    physicalServers,
   })
   const safeRows = await sanitizeStoredCrossAccounts(storedAccounts)
   const safeAccounts = await Promise.all(safeRows.map(async (account, index) => ({
@@ -2084,7 +2086,7 @@ async function jiuyouScheduleView(accountQuery = '') {
     loadStoredAccounts(),
     loadManualRatingProjectionContext(),
   ])
-  const { regions, mountains } = mountainContext
+  const { regions, mountains, physicalServers } = mountainContext
   const accountOptions = buildJiuyouAccountOptions(
     privateRows,
     runtimeAccounts,
@@ -2102,7 +2104,7 @@ async function jiuyouScheduleView(accountQuery = '') {
   const regionById = new Map(regions.map((region) => [Number(region.id), region]))
   const accountRowsById = new Map(privateRows.map((row) => [String(row.account_id || '').trim(), row]))
   const runtimeById = new Map(runtimeAccounts.map((account) => [account.id, account]))
-  const resolveHomeMountain = createAccountHomeMountainResolver(regions as unknown as SourceRegion[], mountains)
+  const resolveHomeMountain = createAccountHomeMountainResolver(regions as unknown as SourceRegion[], mountains, physicalServers)
   const query = accountQuery.trim()
   const matchingAccountIds = new Set(privateRows
     .filter((row) => {
@@ -3948,7 +3950,8 @@ async function readManualRatingBackfillJob(jobId: string): Promise<{
   return { job, attempts }
 }
 
-async function startCrossAccountManualRatingCollectionJob(accountId: string) {
+async function startCrossAccountManualRatingCollectionJob(accountId: string, input: unknown) {
+  if (manualRatingScopeWritePending) throw new Error('山头范围保存正在执行，请稍后重试')
   if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
   ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
@@ -3972,8 +3975,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
     ])
     const account = accounts.find((row) => row.id === accountId)
     if (!account) throw new RangeError('未找到跨区账号')
-    if (!account.manualRatingScope) throw new RangeError('请先保存手动山头范围')
-    const requested = normalizeManualRatingScope(account.manualRatingScope, context.catalog.maxSid)
+    const requested = validateManualRatingCollectionScope(input, account.manualRatingScope, context.catalog.maxSid)
 
     const generatedAt = new Date().toISOString()
     const snapshot = buildManualRatingTargetSnapshot({
@@ -3993,8 +3995,10 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
     const jobDirectory = path.join(LOCAL_MANUAL_RATING_ROOT, jobId)
     const targetSnapshotFile = path.join(jobDirectory, 'target_snapshot.json')
     const jobFile = path.join(jobDirectory, 'job.json')
+    // Reject an empty plan before writing artifacts or launching any login.
+    const pendingJob = buildPendingManualRatingBackfillJob(snapshot)
     await writeJsonAtomic(targetSnapshotFile, snapshot)
-    await writeJsonAtomic(jobFile, buildPendingManualRatingBackfillJob(snapshot))
+    await writeJsonAtomic(jobFile, pendingJob)
 
     const settleProcess = async (message: string) => {
       if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
@@ -4052,7 +4056,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
       })
     } catch {
       await settleProcess('无法启动单账号手动补评级采集器')
-      return jobId
+      return { jobId, requestedMinSid: requested.minSid, requestedMaxSid: requested.maxSid }
     }
     child.once('exit', (code) => {
       void settleProcess(
@@ -4065,7 +4069,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
       void settleProcess('无法启动单账号手动补评级采集器')
         .catch((error) => console.error('[manual-rating-account]', error instanceof Error ? error.name : 'Error'))
     })
-    return jobId
+    return { jobId, requestedMinSid: requested.minSid, requestedMaxSid: requested.maxSid }
   } catch (error) {
     if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
     if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
@@ -4074,6 +4078,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string) {
 }
 
 async function startManualRatingBackfillJob(input: unknown) {
+  if (manualRatingScopeWritePending) throw new Error('山头范围保存正在执行，请稍后重试')
   if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
   ensureGuixuNotCollecting()
   if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
@@ -6122,11 +6127,11 @@ function localDataMiddleware(): HttpMiddleware {
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross-regions/options') {
-            const [regions, { catalog }] = await Promise.all([
+            const [regions, { catalog, reference }] = await Promise.all([
               loadMaintainedRegions(),
               loadManualRatingProjectionContext(),
             ])
-            const rows = buildAdminCrossRegionOptions(regions)
+            const rows = buildAdminCrossRegionOptions(regions, reference)
             return sendJson(res, 200, { rows, mountainCatalogMaxSid: catalog.maxSid })
           }
 
@@ -6577,62 +6582,86 @@ function localDataMiddleware(): HttpMiddleware {
           if (manualRatingScopePostMatch && req.method === 'POST') {
             const accountId = decodeURIComponent(manualRatingScopePostMatch[1])
             const input = await readRequestJson(req)
-            const accounts = await loadStoredAccounts()
-            const account = accounts.find((row) => row.id === accountId)
-            if (!account) {
-              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
-            }
-            const { catalog } = await loadManualRatingProjectionContext()
-            let scope: { minSid: number; maxSid: number }
-            try {
-              scope = normalizeManualRatingScope(input, catalog.maxSid)
-            } catch {
-              return sendJson(res, 400, {
-                ok: false,
-                error: 'invalid_manual_rating_scope',
-                message: '范围无效，请填写当前山头目录内的有效整数范围',
+            if (manualRatingScopeWritePending || activeManualRatingJobId || activeCollectionAccounts.has(accountId)) {
+              return sendJson(res, 409, {
+                ok: false, error: 'manual_rating_scope_busy',
+                message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
               })
             }
-            const updatedAt = new Date().toISOString()
-            const updated: StoredCrossAccount = {
-              ...account,
-              manualRatingScope: {
-                ...scope,
+            // Serialize scope changes against task planning and active collectors.
+            manualRatingScopeWritePending = true
+            try {
+              const accounts = await loadStoredAccounts()
+              const account = accounts.find((row) => row.id === accountId)
+              if (!account) {
+                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+              }
+              const { catalog } = await loadManualRatingProjectionContext()
+              let scope: { minSid: number; maxSid: number }
+              try {
+                scope = normalizeManualRatingScope(input, catalog.maxSid)
+              } catch {
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'invalid_manual_rating_scope',
+                  message: '范围无效，请填写当前山头目录内的有效整数范围',
+                })
+              }
+              const updatedAt = new Date().toISOString()
+              const updated: StoredCrossAccount = {
+                ...account,
+                manualRatingScope: {
+                  ...scope,
+                  updatedAt,
+                },
                 updatedAt,
-              },
-              updatedAt,
+              }
+              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+              const safeAccount = safeRows.find((row) => row.id === accountId)
+              auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
+                accountId,
+                minSid: scope.minSid,
+                maxSid: scope.maxSid,
+              }, authUser)
+              return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
+            } finally {
+              manualRatingScopeWritePending = false
             }
-            const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-            await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
-            const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-            const safeAccount = safeRows.find((row) => row.id === accountId)
-            auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
-              accountId,
-              minSid: scope.minSid,
-              maxSid: scope.maxSid,
-            }, authUser)
-            return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
           }
 
           const manualRatingScopeDeleteMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
           if (manualRatingScopeDeleteMatch && req.method === 'DELETE') {
             const accountId = decodeURIComponent(manualRatingScopeDeleteMatch[1])
-            const accounts = await loadStoredAccounts()
-            const account = accounts.find((row) => row.id === accountId)
-            if (!account) {
-              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            if (manualRatingScopeWritePending || activeManualRatingJobId || activeCollectionAccounts.has(accountId)) {
+              return sendJson(res, 409, {
+                ok: false, error: 'manual_rating_scope_busy',
+                message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
+              })
             }
-            const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
-            const updated: StoredCrossAccount = {
-              ...accountWithoutScope,
-              updatedAt: new Date().toISOString(),
+            // Serialize scope changes against task planning and active collectors.
+            manualRatingScopeWritePending = true
+            try {
+              const accounts = await loadStoredAccounts()
+              const account = accounts.find((row) => row.id === accountId)
+              if (!account) {
+                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+              }
+              const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
+              const updated: StoredCrossAccount = {
+                ...accountWithoutScope,
+                updatedAt: new Date().toISOString(),
+              }
+              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+              const safeAccount = safeRows.find((row) => row.id === accountId)
+              auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
+              return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
+            } finally {
+              manualRatingScopeWritePending = false
             }
-            const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-            await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
-            const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-            const safeAccount = safeRows.find((row) => row.id === accountId)
-            auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
-            return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
           }
 
           const manualRatingCollectionMatch = pathname.match(
@@ -6640,6 +6669,7 @@ function localDataMiddleware(): HttpMiddleware {
           )
           if (manualRatingCollectionMatch && req.method === 'POST') {
             const accountId = decodeURIComponent(manualRatingCollectionMatch[1])
+            const input = await readRequestJson(req)
             const accounts = await loadStoredAccounts()
             const account = accounts.find((row) => row.id === accountId)
             if (!account) {
@@ -6653,16 +6683,29 @@ function localDataMiddleware(): HttpMiddleware {
               })
             }
             try {
-              const jobId = await startCrossAccountManualRatingCollectionJob(accountId)
+              const result = await startCrossAccountManualRatingCollectionJob(accountId, input)
               auditRequest(req, 'admin_cross_account_manual_rating_collection_started', true, {
                 accountId,
-                jobId,
-                minSid: account.manualRatingScope.minSid,
-                maxSid: account.manualRatingScope.maxSid,
+                jobId: result.jobId,
+                minSid: result.requestedMinSid,
+                maxSid: result.requestedMaxSid,
               }, authUser)
-              return sendJson(res, 202, { jobId, status: 'running' })
+              return sendJson(res, 202, { ...result, status: 'running' })
             } catch (error) {
               const message = error instanceof Error ? error.message : '无法启动单账号手动补评级任务'
+              if (error instanceof RangeError || error instanceof ManualRatingScopeConflictError || message.includes('正在执行')) {
+                auditRequest(req, 'admin_cross_account_manual_rating_collection_rejected', false, {
+                  accountId,
+                  requestedMinSid: cleanInteger(input.minSid),
+                  requestedMaxSid: cleanInteger(input.maxSid),
+                  savedMinSid: account.manualRatingScope.minSid,
+                  savedMaxSid: account.manualRatingScope.maxSid,
+                  reason: message,
+                }, authUser)
+              }
+              if (error instanceof ManualRatingScopeConflictError) {
+                return sendJson(res, 409, { ok: false, error: 'manual_rating_scope_changed', message })
+              }
               if (error instanceof RangeError) {
                 return sendJson(res, 400, { ok: false, error: 'invalid_manual_rating_scope', message })
               }

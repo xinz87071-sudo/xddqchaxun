@@ -1,5 +1,6 @@
-import type { AdminCrossRegionOption, RegionRow } from './types.ts'
+import type { AdminCrossRegionOption, MountainReference, RegionRow } from './types.ts'
 import { buildMountainBounds } from './ownedCrossRegions.ts'
+import { buildPhysicalServerIndex } from './physicalServerIndex.ts'
 
 function asInteger(value: unknown): number | null {
   const numeric = Number(value)
@@ -26,16 +27,36 @@ function formatMountainRange(range: { minSid: number | null; maxSid: number | nu
 }
 
 /** Converts the public region directory into credential-import options. */
-export function buildAdminCrossRegionOptions(regions: RegionRow[]): AdminCrossRegionOption[] {
-  const derivedMountainBounds = buildMountainBounds(regions)
+export function buildAdminCrossRegionOptions(
+  regions: RegionRow[],
+  reference?: MountainReference,
+): AdminCrossRegionOption[] {
+  const physicalServers = reference === undefined ? null : buildPhysicalServerIndex(reference)
+  const derivedMountainBounds = physicalServers == null ? buildMountainBounds(regions) : null
   return regions
     .map((region) => {
       const bid = asInteger(region.bid)
       const eid = asInteger(region.eid)
       if (bid == null || eid == null || bid <= 0 || eid < bid) return null
-      const mountainRange = mountainBoundsForRegion(region)
-        || derivedMountainBounds.get(region.id)
-        || null
+      let mountainRange: CrossRegionMountainRange | null
+      if (physicalServers) {
+        let minSid: number | null = null
+        let maxSid: number | null = null
+        for (let serverId = bid; serverId <= eid; serverId += 1) {
+          const physical = physicalServers.get(serverId)
+          if (physical?.kind !== 'mountain' || physical.mountainSid == null) continue
+          minSid = minSid == null ? physical.mountainSid : Math.min(minSid, physical.mountainSid)
+          maxSid = maxSid == null ? physical.mountainSid : Math.max(maxSid, physical.mountainSid)
+        }
+        mountainRange = minSid == null || maxSid == null ? null : { minSid, maxSid }
+      } else {
+        const legacyBounds = mountainBoundsForRegion(region)
+          || derivedMountainBounds?.get(region.id)
+          || null
+        mountainRange = legacyBounds?.minSid != null && legacyBounds.maxSid != null
+          ? { minSid: legacyBounds.minSid, maxSid: legacyBounds.maxSid }
+          : null
+      }
       return {
         id: region.id,
         name: region.display_name || region.name || `跨服 ${region.id}`,

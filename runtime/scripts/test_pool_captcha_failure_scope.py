@@ -1,6 +1,4 @@
 """Offline regression tests for local captcha errors during pool recovery."""
-import hashlib
-import json
 import pathlib
 import tempfile
 import unittest
@@ -187,11 +185,10 @@ class PoolCaptchaFailureScopeTests(unittest.TestCase):
 
 
 class PoolCaptchaBudgetIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_account_blocked_finish_preserves_pool_stop_and_failure_count(self):
+    async def test_local_captcha_failure_does_not_deny_a_later_attempt(self):
         with tempfile.TemporaryDirectory() as tmp:
             budget = RecoveryBudget(pathlib.Path(tmp) / "session-recovery.json")
-            # Establish an existing fallback failure so the assertion proves
-            # account_blocked neither increments nor clears the pool counter.
+            # A prior failed account must not poison later account recovery.
             with budget.attempt("prior-fallback-account", fallback=True) as lease:
                 self.assertTrue(lease.allowed)
                 lease.finish("failed")
@@ -227,15 +224,17 @@ class PoolCaptchaBudgetIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertIsNone(session)
             self.assertIn("验证码本地定位失败", reason)
-            self.assertIn(candidate.account_id, coordinator.terminal)
-
-            state = json.loads(budget.path.read_text(encoding="utf-8"))
-            account_digest = hashlib.sha256(
-                collector.recovery_account_key(candidate).encode("utf-8")
-            ).hexdigest()
-            self.assertIsNone(state["stop"])
-            self.assertEqual(state["fallback_failures"], 1)
-            self.assertEqual(state["accounts"][account_digest]["stop"], "account_blocked")
+            self.assertEqual(coordinator.can_refresh(candidate), (True, ""))
+            self.assertFalse(budget.path.exists())
+            with patch.object(
+                collector.RefreshCoordinator, "_await_sdk_to_finish",
+                new=AsyncMock(return_value=sdk_result),
+            ) as sdk:
+                again, again_reason = await coordinator.refresh(
+                    candidate, cause=collector.RepeatedWssNoResponse())
+            self.assertIsNone(again)
+            self.assertIn("验证码本地定位失败", again_reason)
+            sdk.assert_awaited_once()
 
 
 if __name__ == "__main__":

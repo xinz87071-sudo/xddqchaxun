@@ -964,24 +964,32 @@ describe('local data client', () => {
     ])
   })
 
-  it('starts one saved-scope rating job from the account card route', async () => {
-    const requests: Array<{ url: string; method?: string }> = []
+  it('sends an explicit manual rating range to the account collection route', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({
         url: typeof input === 'string' ? input : input.toString(),
         method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
       })
-      return new Response(JSON.stringify({ jobId: 'manual-account-job', status: 'running' }), {
+      return new Response(JSON.stringify({
+        jobId: 'manual-account-job',
+        status: 'running',
+        requestedMinSid: 1000,
+        requestedMaxSid: 1050,
+      }), {
         status: 202,
         headers: { 'Content-Type': 'application/json' },
       })
     }))
 
-    await startCrossAccountManualRatingCollection('account/a')
+    await expect(startCrossAccountManualRatingCollection('account/a', { minSid: 1000, maxSid: 1050 }))
+      .resolves.toMatchObject({ requestedMinSid: 1000, requestedMaxSid: 1050 })
 
     expect(requests).toEqual([{
       url: '/local-admin/cross-accounts/account%2Fa/manual-rating-collection',
       method: 'POST',
+      body: { minSid: 1000, maxSid: 1050 },
     }])
   })
 

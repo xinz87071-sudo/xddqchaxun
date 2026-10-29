@@ -67,7 +67,7 @@ describe('credential-free login evidence', () => {
     ['auto_sdk_frequency', '服务端验证码频率限制'],
     ['auto_timeout', '自动验证码超时'],
     ['auto_browser_error', '自动验证码浏览器错误'],
-    ['auto_gate_blocked', '本地冷却/排队阻止，验证码步骤未执行'],
+    ['auto_gate_blocked', '验证码执行锁不可用或等待超时，验证码步骤未执行'],
     ['auto_invalid_proof', '验证码证明无效'],
     ['auto_identity_mismatch', '渠道身份不匹配'],
     ['auto_captcha_repeated', '验证码再次出现'],

@@ -12,6 +12,23 @@ from account_pool_lock import pool_lock
 
 
 class PoolTests(unittest.TestCase):
+    def test_manual_historical_error_does_not_block_a_new_selected_attempt(self):
+        account = dict(accountId='fixture-account', tokenStatus='error',
+                       hasCredentials=True, loginMaterialPath='fixture.json')
+        for force_refresh in (False, True):
+            with self.subTest(force_refresh=force_refresh):
+                jobs = pool.plan_manual_collection(
+                    [account], {'1:upper': 'fixture-account'}, force_refresh=force_refresh)
+                self.assertEqual(len(jobs), 1)
+                self.assertEqual(jobs[0]['accountId'], 'fixture-account')
+                self.assertEqual(bool(jobs[0].get('needsRefresh')), force_refresh)
+
+    def test_manual_error_with_no_usable_login_input_is_still_rejected(self):
+        account = dict(accountId='fixture-account', tokenStatus='error',
+                       hasCredentials=False, loginMaterialPath=None)
+        with self.assertRaisesRegex(ValueError, 'no login material or credentials'):
+            pool.plan_manual_collection([account], {'1:upper': 'fixture-account'})
+
     def test_ineligible_rows_never_reach_login(self):
         rows = [dict(accountId='empty', tokenStatus='', hasCredentials=False, loginMaterialPath=None),
                 dict(accountId='error', tokenStatus='error', hasCredentials=True, loginMaterialPath='somewhere'),

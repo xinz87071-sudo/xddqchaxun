@@ -10,6 +10,12 @@ def build_registry():
     root = directory.parents[1]
     files = {p.relative_to(directory).as_posix(): p for p in directory.rglob('*.py')
              if not p.name.startswith('test_') and '__pycache__' not in p.parts
+             # Mirror the source-only exclusions in .gitignore; local debug
+             # helpers must not change the registry in a clean release.
+             and (p.parent != directory or not (
+                 p.name.startswith('debug_') or p.name.endswith('_debug.py')
+                 or p.name == 'render_index.py'
+                 or (p.name.startswith('probe_') and p.stem != 'probe_union_list_target')))
              and (p.name != '__init__.py' or p.parent != directory)}
     modules = {}
     for name, path in files.items():

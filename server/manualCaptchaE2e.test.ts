@@ -44,6 +44,7 @@ urllib.request.OpenerDirector.open = block_http_open
 
 import auto_captcha_process
 import channel_login
+from automatic_captcha import CaptchaAdmission
 from auto_captcha.common import CaptchaFailure
 from login_diagnostics import LoginStageError
 from network_profiles import DIRECT_PROFILE
@@ -132,16 +133,14 @@ if len(forms) == 2:
 
 gate_path = pathlib.Path(os.environ["XDDQ_RUNTIME_ROOT"]) / "outputs" / "automatic_captcha" / "admission.json"
 gate_released = False
+next_gate = CaptchaAdmission(gate_path, "next-synthetic-account", max_wait_seconds=0)
 try:
-    gate = json.loads(gate_path.read_text(encoding="utf-8"))
-    gate_released = (
-        gate.get("active") is None
-        and gate.get("global", {}).get("risk") is False
-        and bool(gate.get("accounts"))
-        and all(item.get("risk") is False for item in gate["accounts"].values())
-    )
-except Exception:
+    next_gate.begin()
+    gate_released = True
+except CaptchaFailure:
     pass
+finally:
+    next_gate.finish()
 
 print(json.dumps({
     "mode": os.environ.get("XDDQ_CAPTCHA_MODE"),
@@ -164,6 +163,7 @@ print(json.dumps({
     "originalFormBound": original_form_bound,
     "proofFieldsAdded": proof_fields_added,
     "gateReleased": gate_released,
+    "noPersistentRiskState": not gate_path.exists(),
 }, separators=(",", ":")))
 `
 
@@ -181,6 +181,7 @@ interface PythonResult {
   originalFormBound: boolean
   proofFieldsAdded: string[]
   gateReleased: boolean
+  noPersistentRiskState: boolean
 }
 
 let activeChild: ChildProcess | null = null
@@ -266,6 +267,7 @@ function expectSafeAutomaticResult(result: PythonResult, broker: ReturnType<type
   expect(result.networkConnectCount).toBe(0)
   expect(result.originalFormBound).toBe(true)
   expect(result.gateReleased).toBe(true)
+  expect(result.noPersistentRiskState).toBe(true)
   expect(broker.start).not.toHaveBeenCalled()
   expect(broker.createSession).not.toHaveBeenCalled()
   const serialized = JSON.stringify(result)
