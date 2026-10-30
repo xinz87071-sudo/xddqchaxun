@@ -1770,8 +1770,9 @@ async function loadRegistrationAlliances(includeExcluded = false): Promise<Regis
     return [{
       allianceId: cleanNumber(row.alliance_id) ?? 0,
       allianceName: selectResolvedRegistrationAllianceName(unionId, [
-        row.alliance_name,
+        // The directory supplies stable identity; successful collection supplies current names.
         latest?.alliance_name,
+        row.alliance_name,
         latest?.source_alliance_name,
       ]) || cleanText(row.alliance_name),
       regionId,
