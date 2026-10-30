@@ -16,6 +16,59 @@ from session_recovery_budget import RecoveryBudget
 
 
 class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wire_default_ret_topology_update_cannot_invalidate_without_member_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            members = [
+                {'region_id': 401, 'union_id': 'guild-a', 'player_id': 'p1', 'server_id': 3120001, 'rate': 4},
+                {'region_id': 401, 'union_id': 'guild-a', 'player_id': 'p2', 'server_id': 3120016, 'rate': 0},
+                {'region_id': 401, 'union_id': 'guild-b', 'player_id': 'p3', 'server_id': 3120002, 'rate': 2},
+                {'region_id': 402, 'union_id': 'guild-c', 'player_id': 'p4', 'server_id': 3120017, 'rate': 3},
+                # The routing alias must also retain its member rating.
+                {'region_id': 499, 'union_id': 'guild-d', 'player_id': 'p5', 'server_id': 3120032, 'rate': 1},
+                {'region_id': 404, 'union_id': 'other', 'player_id': 'p6', 'server_id': 3120101, 'rate': 2},
+            ]
+            for month in ('2026-09', '2026-10'):
+                collector.history_db.import_full_member_rows(
+                    members, recorded_at=f'{month}-01 08:00:00', db_path=db_path,
+                    successful_unions=[{'region_id': m['region_id'], 'union_id': m['union_id']} for m in members],
+                )
+            sessions = [self.session(region_id=rid) for rid in (401, 402, 403)]
+            for session in sessions:
+                session.websocket = SimpleNamespace(send=AsyncMock())
+            # Only the transport is replaced: actual wire decoding, validation,
+            # session recording, transactions, epoch logic and read APIs execute.
+            replies = [
+                (1651, b''.join(collector.cross.base.enc_int(2, sid) for sid in scope), [])
+                for scope in (range(3120001, 3120017), range(3120017, 3120033), range(3120001, 3120033))
+            ]
+            with (
+                patch.object(collector.cross.base, 'recv_until', new=AsyncMock(side_effect=replies)),
+                patch.object(collector.cross, 'beijing_timestamp', side_effect=[
+                    '2026-10-01 09:00:00', '2026-10-01 09:01:00', '2026-10-08 09:00:00',
+                ]),
+            ):
+                results = [await collector.record_session_rating_topology(
+                    session, db_path=db_path, timeout=5,
+                ) for session in sessions]
+            self.assertEqual([r['status'] for r in results], ['baseline', 'baseline', 'reference_updated'])
+            for region, union, expected in ((401, 'guild-a', 2), (401, 'guild-b', 1), (402, 'guild-c', 1), (499, 'guild-d', 1)):
+                rows = collector.history_db.query_current_union_members(
+                    region, union, db_path=db_path, rating_month='2026-10',
+                )
+                self.assertEqual(len(rows), expected)
+                expected_rates = {m['player_id']: str(m['rate']) for m in members
+                                  if m['region_id'] == region and m['union_id'] == union}
+                self.assertEqual({row['player_id']: row['rate'] for row in rows}, expected_rates)
+            historical = collector.history_db.query_current_union_members(
+                401, 'guild-a', db_path=db_path, rating_month='2026-09',
+            )
+            self.assertEqual({r['player_id']: r['rate'] for r in historical}, {'p1': '4', 'p2': '0'})
+            unaffected = collector.history_db.query_current_union_members(
+                404, 'other', db_path=db_path, rating_month='2026-10',
+            )
+            self.assertEqual(unaffected[0]['rate'], '2')
+
     def session(
         self, *, account_id: str = "fixture", region_id: int = 401
     ) -> collector.Session:
@@ -30,7 +83,7 @@ class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
         )
         return collector.Session(candidate=candidate, websocket=object())
 
-    async def test_direct_16_to_32_server_upgrade_records_exact_seven_digit_ids_and_cutoffs(self):
+    async def test_direct_16_to_32_records_exact_seven_digit_reference_without_rating_cutoffs(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / "history.sqlite3"
             first = self.session(region_id=401)
@@ -66,7 +119,8 @@ class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(baseline["status"], "baseline")
             self.assertTrue(baseline["confirmed"])
-            self.assertEqual(upgraded["status"], "upgrade")
+            self.assertEqual(upgraded["status"], "reference_updated")
+            self.assertFalse(upgraded['ledger']['ratingsInvalidated'])
             self.assertTrue(upgraded["recorded"])
             self.assertEqual(upgraded["regionId"], 402)
             self.assertEqual(upgraded["serverCount"], 32)
@@ -91,13 +145,12 @@ class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
                     "select region_id, source_path from rating_merge_region_baselines order by region_id"
                 ).fetchall()
             self.assertEqual(baseline_sources, [
-                (401, "manual-rating-backfill#201651#included-by-event"),
+                (401, "full-union-pool#201651"),
                 (402, "manual-rating-backfill#201651"),
             ])
-            self.assertEqual(event, (402, json.dumps(old_scope, separators=(",", ":")),
-                                     json.dumps(new_scope, separators=(",", ":")), 32))
-            self.assertEqual(cutoff, ("2026-10-08 08:00:00",))
-            self.assertEqual(queried_cutoff, "2026-10-08 08:00:00")
+            self.assertIsNone(event)
+            self.assertIsNone(cutoff)
+            self.assertIsNone(queried_cutoff)
 
     async def test_nonzero_and_empty_responses_are_not_recorded_or_raised(self):
         invalid_responses = (

@@ -293,6 +293,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         'create index if not exists idx_member_attr_lookup on member_attr_history(region_id, union_id, player_id, recorded_at)'
     )
     conn.execute(
+        'create index if not exists idx_member_attr_player_time on member_attr_history(player_id, recorded_at)'
+    )
+    conn.execute(
         '''
         create table if not exists member_daily_history (
           player_id text not null,
@@ -660,6 +663,7 @@ def _import_full_member_rows(
     successful_unions: Iterable[dict[str, Any]] = (),
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
     prefer_latest_union_names: bool = True,
+    observe_member_merge: bool = False,
 ) -> dict[str, Any]:
     """Upsert daily power/realm and latest-only member attributes."""
     normalized_at = normalize_recorded_at(recorded_at)
@@ -668,7 +672,17 @@ def _import_full_member_rows(
     latest_attr_rows = 0
     attr_failures = 0
     normalized_members: list[dict[str, Any]] = []
+    merge_observations: list[dict[str, Any]] = []
     with closing(connect_db(db_path)) as conn:
+        if observe_member_merge:
+            from member_merge_observations import observe_collected_member_merges
+            members = list(members)
+            successful_unions = list(successful_unions)
+            # Set the cutoff before writing fresh ratings, including unchanged
+            # legitimate grades and rate=0 collected in this same transaction.
+            merge_observations = observe_collected_member_merges(
+                conn, members, successful_unions, recorded_at=normalized_at,
+            )
         latest_union_names = {}
         if prefer_latest_union_names:
             latest_union_names = {
@@ -942,6 +956,7 @@ def _import_full_member_rows(
         'dailyRows': daily_rows,
         'latestAttributeRows': latest_attr_rows,
         'attributeFailures': attr_failures,
+        **({'memberMergeObservations': merge_observations} if observe_member_merge else {}),
         **membership_result,
     }
 
@@ -954,6 +969,7 @@ def import_full_member_rows(
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
     prefer_latest_union_names: bool = True,
     connection: sqlite3.Connection | None = None,
+    observe_member_merge: bool = False,
 ) -> dict[str, Any]:
     if connection is None:
         return _import_full_member_rows(
@@ -962,6 +978,7 @@ def import_full_member_rows(
             successful_unions=successful_unions,
             db_path=db_path,
             prefer_latest_union_names=prefer_latest_union_names,
+            observe_member_merge=observe_member_merge,
         )
 
     original_connect_db = connect_db
@@ -974,6 +991,7 @@ def import_full_member_rows(
             successful_unions=successful_unions,
             db_path=db_path,
             prefer_latest_union_names=prefer_latest_union_names,
+            observe_member_merge=observe_member_merge,
         )
     finally:
         globals()["connect_db"] = original_connect_db
@@ -2064,6 +2082,7 @@ def import_snapshot_file(
     *,
     region_id: int | None = None,
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    observe_member_merge: bool = False,
 ) -> dict[str, Any]:
     path = pathlib.Path(snapshot_path)
     artifact = load_snapshot(path)
@@ -2108,14 +2127,14 @@ def import_snapshot_file(
                 'memberRows': 0,
             }
 
-        # Confirmed topology is independent of member/attribute completeness.
-        # Legacy artifacts without a recorded successful response are not merge
-        # events. Live collectors also commit this immediately after the WSS
-        # response, before requesting members; replay here is idempotent.
+        # Successful direct topology remains a reference independent of member
+        # completeness. It cannot clear ratings: only a real member-observed
+        # tier upgrade may advance the automatic rating epoch.
         if artifact.get('crossServersRet') == 0 and not isinstance(artifact.get('crossServersRet'), bool):
             record_cross_region_observation(
                 conn, region_id=region, server_ids=artifact.get('crossServers') or [],
                 recorded_at=recorded_at, response_ret=0, source_path=source_path,
+                invalidate_ratings=False,
             )
 
         # 一次采集代表该跨区当天的完整 topN 与成员集；保留较晚采集时，
@@ -2274,6 +2293,7 @@ def import_snapshot_file(
         recorded_at=recorded_at,
         successful_unions=successful_unions,
         db_path=db_path,
+        observe_member_merge=observe_member_merge,
     )
     return {
         'ok': True,
@@ -2926,9 +2946,13 @@ def query_member_power_history(
     include_all_attributes: bool = False,
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> list[dict[str, Any]]:
-    params: list[Any] = [int(region_id), to_text(union_id), to_text(player_id)]
-    daily_where = 'where daily.region_id = ? and daily.union_id = ? and daily.player_id = ?'
-    legacy_where = 'where region_id = ? and union_id = ? and player_id = ?'
+    # The HTTP caller resolves the opaque member ID within the requested
+    # guild first. Once resolved, personal history follows the same globally
+    # stable player_id used by member_daily_history's primary key, not the
+    # player's current guild/region. Rating validity remains a separate path.
+    params: list[Any] = [to_text(player_id)]
+    daily_where = 'where daily.player_id = ?'
+    legacy_where = 'where player_id = ?'
     legacy_params = list(params)
     if days and days > 0:
         cutoff_timestamp = time.time() - days * 86400
@@ -2964,6 +2988,7 @@ def query_member_power_history(
             ''',
             params,
         ).fetchall()
+        result: list[dict[str, Any]] = []
         if daily_rows:
             legacy_daily_rows = conn.execute(
                 f'''
@@ -2974,7 +2999,7 @@ def query_member_power_history(
                          parry, reduce_parry, breaking_armor, reduce_breaking_armor,
                          row_number() over (
                            partition by substr(recorded_at, 1, 10)
-                           order by recorded_at desc
+                           order by recorded_at desc, source_path desc, region_id, union_id
                          ) as day_rank
                   from member_attr_history
                   {legacy_where}
@@ -3007,7 +3032,6 @@ def query_member_power_history(
                 }
                 for row in legacy_daily_rows
             }
-            result: list[dict[str, Any]] = []
             for row in daily_rows:
                 source_kind = to_text(row['source_kind'])
                 fallback = source_kind == 'prior-day'
@@ -3059,19 +3083,18 @@ def query_member_power_history(
                     item['source_kind'] = source_kind
                     item['source_recorded_at'] = row['source_recorded_at'] or row['recorded_at']
                 result.append(item)
-            return result
         rows = conn.execute(
             f'''
             with filtered as (
               select recorded_at, fight_power, realm_id, damage_buff, damage_reduction,
                      strong_heal, weak_heal, strong_spirit, weak_spirit,
-                     parry, reduce_parry, breaking_armor, reduce_breaking_armor
+                     parry, reduce_parry, breaking_armor, reduce_breaking_armor,
+                     row_number() over (
+                       partition by substr(recorded_at, 1, 10)
+                       order by recorded_at desc, source_path desc, region_id, union_id
+                     ) as day_rank
               from member_attr_history
               {legacy_where}
-            ), latest_per_day as (
-              select substr(recorded_at, 1, 10) as day, max(recorded_at) as recorded_at
-              from filtered
-              group by substr(recorded_at, 1, 10)
             )
             select filtered.recorded_at, filtered.fight_power, filtered.realm_id,
                    filtered.damage_buff, filtered.damage_reduction,
@@ -3079,13 +3102,16 @@ def query_member_power_history(
                    filtered.parry, filtered.reduce_parry, filtered.breaking_armor,
                    filtered.reduce_breaking_armor
             from filtered
-            inner join latest_per_day
-              on latest_per_day.recorded_at = filtered.recorded_at
+            where day_rank = 1
             order by filtered.recorded_at asc
             ''',
             legacy_params,
         ).fetchall()
-    return [
+    # Older raw snapshots may predate the daily table. Include their missing
+    # dates even when newer daily records exist, but keep one point per day
+    # and preserve the established daily row/provenance when both exist.
+    daily_days = {row['recorded_day'] for row in daily_rows}
+    result.extend([
         {
             'recorded_at': row['recorded_at'],
             'power': row['fight_power'] or '0',
@@ -3102,7 +3128,9 @@ def query_member_power_history(
             },
         }
         for row in rows
-    ]
+        if to_text(row['recorded_at'])[:10] not in daily_days
+    ])
+    return sorted(result, key=lambda row: row['recorded_at'][:10])
 
 
 SEARCH_SCOPES = {'all', 'alliances', 'members', 'regions'}

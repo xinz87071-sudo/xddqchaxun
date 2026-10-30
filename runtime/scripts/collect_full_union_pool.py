@@ -745,6 +745,7 @@ async def _record_session_rating_topology_once(
             recorded_at=recorded_at,
             response_ret=validated["ret"],
             source_path=source_path,
+            invalidate_ratings=False,
         )
         connection.commit()
     except Exception as exc:
@@ -772,7 +773,7 @@ async def _record_session_rating_topology_once(
     ledger_status = str(ledger_result.get("status") or "unknown")
     result = {
         "confirmed": True,
-        "recorded": ledger_status in {"baseline", "same_topology", "upgrade"},
+        "recorded": ledger_status in {"baseline", "same_topology", "reference_updated"},
         "status": ledger_status,
         "regionId": region_id,
         "serverCount": len(server_ids),

@@ -174,6 +174,16 @@ it('serves standard groups consistently through cross cards, registration, detai
               guild.regionId, guild.unionId, server, `fixture角色${server}`, guild.name, '1000000')
         }
       }
+      // A pre-transfer observation lives under another guild and source
+      // region, before daily history began. The current opaque member URL
+      // must still return it without changing membership or rating identity.
+      db.prepare(`insert into member_attr_history
+        (region_id,union_id,player_id,server_id,player_name,fight_power,damage_buff,
+         damage_reduction,ok,recorded_at,source_path)
+        values (901,'fixture-old-guild',?,?,?,'123456','100','0',1,?,?)`).run(
+        `${guilds[0].first}${guilds[0].unionId.slice(-4)}`, guilds[0].first,
+        `fixture角色${guilds[0].first}`, '2026-09-30 10:00:00', 'fixture-pre-transfer.json',
+      )
       const insertExisting = db.prepare(`insert into member_union_status
         (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
         values (700,?,?,?,?,?,'1000000',?,?)`)
@@ -344,6 +354,11 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     expect(combatHistory.rows).toEqual(expect.arrayContaining([expect.objectContaining({
       parry: '0', reduce_parry: '1234', breaking_armor: '900719925474099312345', reduce_breaking_armor: '12.50',
     })]))
+    expect(combatHistory.rows).toContainEqual(expect.objectContaining({
+      recorded_at: '2026-09-30 10:00:00', power: '123456', damage_buff: '100', damage_reduction: '0',
+    }))
+    expect(new Set(combatHistory.rows.map(row => String(row.recorded_at).slice(0, 10))).size)
+      .toBe(combatHistory.rows.length)
     // The same decoder/collector/SQLite values must reach both new ranking
     // pairs through the normal authenticated endpoint, without percent scaling.
     for (const [mode, expected] of [

@@ -22,6 +22,34 @@ from direct_cross_top_unions_ws import (
 
 
 class DirectCrossTopUnionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cross_server_wire_response_accepts_omitted_default_success_code(self):
+        # Live 1651 responses omit field 1 when ret is the protobuf default 0.
+        # Keep the real decoder and validation boundary, not a decoded mock.
+        payload = b''.join(cross_module.base.enc_int(2, sid) for sid in (3114529, 3114530))
+        socket = SimpleNamespace(send=AsyncMock())
+        with patch.object(cross_module.base, 'recv_until', new=AsyncMock(
+            return_value=(1651, payload, [(1651, 123456789, len(payload))]),
+        )):
+            response = await cross_module.request_cross_servers(socket, 123456789, 5, [])
+        self.assertEqual(response, {'ret': 0, 'serverList': [3114529, 3114530]})
+
+    async def test_cross_server_wire_errors_remain_rejected(self):
+        cases = (
+            (cross_module.base.enc_int(1, 1601) + cross_module.base.enc_int(2, 3114529), RuntimeError),
+            (b'', RuntimeError),
+            (cross_module.base.enc_int(1, 0), RuntimeError),
+            # An invalid ret encoding is not the same as an absent default.
+            (cross_module.base.enc_msg(1, b'bad') + cross_module.base.enc_int(2, 3114529), cross_module.base.ProtoError),
+        )
+        for payload, error_type in cases:
+            with self.subTest(payload=payload.hex()):
+                socket = SimpleNamespace(send=AsyncMock())
+                with patch.object(cross_module.base, 'recv_until', new=AsyncMock(
+                    return_value=(1651, payload, [(1651, 123456789, len(payload))]),
+                )):
+                    with self.assertRaises(error_type):
+                        await cross_module.request_cross_servers(socket, 123456789, 5, [])
+
     async def test_beijing_timestamp_is_stable_for_a_utc_host_fixture(self):
         utc_host_instant = datetime(2026, 8, 10, 12, 34, 56, tzinfo=timezone.utc)
         self.assertEqual(

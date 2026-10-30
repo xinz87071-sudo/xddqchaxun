@@ -359,6 +359,7 @@ def import_published_snapshots_to_history(
                 final_path,
                 region_id=region_id,
                 db_path=HISTORY_DB_PATH,
+                observe_member_merge=True,
             )
         )
     return imported

@@ -385,15 +385,20 @@ def record_cross_region_observation(
     recorded_at: str,
     response_ret: int = 0,
     source_path: str = "",
+    invalidate_ratings: bool = True,
 ) -> dict[str, Any]:
     """Record a successful direct response and invalidate confirmed upgrades.
 
     The function does not commit ``conn``. Reordered/duplicate IDs canonicalize
     to the same set. Shrinks, partial overlaps, failed/empty responses and
     stale timestamps preserve the last monotonic baseline and never trigger.
+    Automatic collectors pass invalidate_ratings=False: exact topology remains
+    available as a reference, but member observations own automatic epochs.
     """
     if not _valid_region_id(region_id):
         raise ValueError("region_id must be a positive integer")
+    if not isinstance(invalidate_ratings, bool):
+        raise ValueError("invalidate_ratings must be a boolean")
     timestamp = _valid_timestamp(recorded_at)
     if timestamp is None:
         raise ValueError("recorded_at must use YYYY-MM-DD HH:MM:SS")
@@ -489,6 +494,17 @@ def record_cross_region_observation(
             }
 
         included.sort(key=lambda item: item[0])
+        if not invalidate_ratings:
+            _write_baseline(
+                conn, region_id=region_id, server_ids=new_ids, recorded_at=timestamp,
+                source_path=str(source_path or ""), event_key=None,
+            )
+            conn.execute(f"release savepoint {savepoint}")
+            return {
+                "status": "reference_updated", "reason": "member_observations_own_rating_epochs",
+                "regionId": region_id, "serverIds": list(new_ids),
+                "affectedRegionIds": [], "mergeSize": len(new_ids), "ratingsInvalidated": False,
+            }
         old_ids = included[0][1]
         key = _event_key(
             region_id=region_id, recorded_at=timestamp, old_server_ids=old_ids,

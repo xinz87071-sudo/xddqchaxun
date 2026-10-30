@@ -853,6 +853,7 @@ def persist_completed_union(
         db_path=db_path,
         prefer_latest_union_names=False,
         connection=connection,
+        observe_member_merge=update_membership,
     )
     return {
         **result,

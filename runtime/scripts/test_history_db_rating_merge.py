@@ -191,7 +191,7 @@ class RatingMergeIntegrationTests(unittest.TestCase):
         self.collect([self.member(999, 'alias', 'pa', 310018, 0)], '2026-10-08 14:00:00')
         self.assertEqual(self.rates(999, 'alias'), {'pa': '0'})
 
-    def test_snapshot_replay_requires_success_provenance_and_is_idempotent(self):
+    def test_snapshot_exact_scope_is_reference_only_and_replay_cannot_clear_ratings(self):
         artifact = {
             'createdAt': '2026-10-08 12:00:00', 'crossServers': list(range(310001, 310033)),
             'topN': 0, 'unionCount': 0, 'memberCount': 0, 'okCount': 0,
@@ -201,14 +201,14 @@ class RatingMergeIntegrationTests(unittest.TestCase):
         path.write_text(json.dumps(artifact), encoding='utf-8')
         import_snapshot_file(path, region_id=201, db_path=self.db_path)
         self.assertEqual(self.rates(), {'p1': '4', 'p2': '3'})
-        # A separate later source avoids same-day replay skipping the observed event.
+        # Even a successful exact response is not a member-observed upgrade.
         artifact.update(createdAt='2026-10-08 12:01:00', crossServersRet=0)
         path.write_text(json.dumps(artifact), encoding='utf-8')
         import_snapshot_file(path, region_id=201, db_path=self.db_path)
-        self.assertEqual(self.rates(), {'p1': None, 'p2': None})
+        self.assertEqual(self.rates(), {'p1': '4', 'p2': '3'})
         import_snapshot_file(path, region_id=201, db_path=self.db_path)
         with closing(sqlite3.connect(self.db_path)) as conn:
-            self.assertEqual(conn.execute('select count(*) from rating_merge_events').fetchone()[0], 1)
+            self.assertEqual(conn.execute('select count(*) from rating_merge_events').fetchone()[0], 0)
 
     def test_read_only_cli_preserves_db_and_reports_empty_then_fresh(self):
         self.upgrade()

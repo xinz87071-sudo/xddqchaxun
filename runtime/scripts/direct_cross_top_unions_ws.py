@@ -103,9 +103,13 @@ def fight_to_int(v: Any) -> int:
 
 
 def decode_cross_servers(buf: bytes) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"ret": None, "serverList": []}
+    # The live 1651 success response omits the scalar default ret=0.
+    # Validation still rejects empty scopes and any explicit nonzero ret.
+    out: Dict[str, Any] = {"ret": 0, "serverList": []}
     for f in base.read_fields(buf):
-        if f.no == 1 and f.wire == 0:
+        if f.no == 1:
+            if f.wire != 0:
+                raise base.ProtoError("invalid cross-server ret wire type")
             out["ret"] = int(f.value)
         elif f.no == 2 and f.wire == 0:
             out["serverList"].append(int(f.value))
@@ -209,6 +213,7 @@ def record_rating_cross_servers_if_enabled(
             recorded_at=recorded_at,
             response_ret=validated["ret"],
             source_path=str(getattr(args, "output_dir", "") or ""),
+            invalidate_ratings=False,
         )
         conn.commit()
         return result
