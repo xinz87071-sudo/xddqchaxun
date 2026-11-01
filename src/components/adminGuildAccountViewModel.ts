@@ -47,6 +47,19 @@ export function formatManualRatingScope(scope: ManualRatingScope | null | undefi
   return `${formatMountainSid(scope.minSid)}–${formatMountainSid(scope.maxSid)} 山头`
 }
 
+function positiveIntegerSortValue(value: number | null | undefined): number {
+  return Number.isSafeInteger(value) && Number(value) > 0 ? Number(value) : Number.POSITIVE_INFINITY
+}
+
+export function sortCrossAccountsByHomeMountain(accounts: readonly SafeCrossAccount[]): SafeCrossAccount[] {
+  return [...accounts].sort((left, right) => (
+    positiveIntegerSortValue(left.homeMountainSid) - positiveIntegerSortValue(right.homeMountainSid)
+    || positiveIntegerSortValue(left.serverId) - positiveIntegerSortValue(right.serverId)
+    || (left.crossServerName || left.label).localeCompare(right.crossServerName || right.label, 'zh-CN')
+    || left.id.localeCompare(right.id)
+  ))
+}
+
 export function filterCrossAccounts(
   accounts: readonly SafeCrossAccount[],
   options: {

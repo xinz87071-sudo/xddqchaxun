@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Database, Layers3, MapPinned, MonitorDown, RefreshCw, Trash2 } from 'lucide-react'
 import {
   addManagedAlliance,
   fetchManagedAllianceDiscovery,
@@ -45,6 +46,7 @@ import {
   formatAccountHomeMountain,
   formatManualRatingScope,
   getPlayerSubmittedAt,
+  sortCrossAccountsByHomeMountain,
   type AccountPoolStatusFilter,
 } from './adminGuildAccountViewModel'
 
@@ -83,6 +85,7 @@ export function CrossAccountJiuyouGroupCaptureControl({
         disabled={account.canUseExistingLoginJson !== true || busy}
         onClick={() => onStart(account)}
       >
+        <Layers3 size={14} aria-hidden="true" />
         {starting ? '启动中…' : running ? '九幽分组采集中…' : '当前 JSON 采集九幽分组'}
       </button>
       {(running || starting) && <small role="status">九幽分组采集中</small>}
@@ -384,14 +387,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }, [activeJiuyouGroupJob, load, query, status])
 
-  const sortedAccounts = useMemo(
-    () => [...accounts].sort((left, right) => (
-      Number(left.regionId || Number.MAX_SAFE_INTEGER) - Number(right.regionId || Number.MAX_SAFE_INTEGER)
-      || left.label.localeCompare(right.label, 'zh-CN')
-    )),
-    [accounts],
-  )
-
   const accountMountainCatalog = useMemo(
     () => buildAccountMountainCatalog(accounts, crossRegions),
     [accounts, crossRegions],
@@ -405,13 +400,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   )
 
   const visibleAccounts = useMemo(() => {
-    return filterCrossAccounts(sortedAccounts, {
+    return sortCrossAccountsByHomeMountain(filterCrossAccounts(accounts, {
       query: accountPoolQuery,
       status: accountPoolStatus,
       range: effectiveAccountMountainRange,
       catalogRange: accountMountainCatalog,
-    })
-  }, [accountMountainCatalog, accountPoolQuery, accountPoolStatus, effectiveAccountMountainRange, sortedAccounts])
+    }))
+  }, [accountMountainCatalog, accountPoolQuery, accountPoolStatus, effectiveAccountMountainRange, accounts])
 
   const filteredCrossRegions = useMemo(() => {
     const normalized = crossRegionQuery.trim().toLocaleLowerCase()
@@ -814,7 +809,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           )}
       </div>}
 
-      {view === 'accounts' && <div className="admin-resource-pane">
+      {view === 'accounts' && <div className="admin-resource-pane admin-account-pane">
           <h3>跨服采集账号</h3>
           <div className="admin-account-mode" role="group" aria-label="账号导入方式">
             <button type="button" className={accountImportMode === 'catalog' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'catalog'} onClick={() => setAccountImportMode('catalog')}>选择已有跨服</button>
@@ -945,43 +940,22 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               const startingJiuyouGroups = startingJiuyouGroupAccountId === account.id
               const jiuyouResult = jiuyouGroupResults[account.id]
               return (
-                <div className={`admin-managed-row admin-account-row is-${loginState}`} key={account.id}>
-                  <span>
-                    <strong>{account.crossServerName || account.label}</strong>
-                    <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
-                    <small>采集编号：<code>{account.id}</code>{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}{playerSubmittedAt ? <b className="admin-account-purpose">玩家提交</b> : null}</small>
-                    <small>所在山头：{formatAccountHomeMountain(account)}</small>
-                    <small>
-                      跨服目录参考范围：{crossRegionMountainRange
-                        ? `${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}`
-                        : '暂无目录范围（手动范围仍可设置）'}
-                    </small>
-                    <small>
-                      已保存山头范围：{formatManualRatingScope(account.manualRatingScope)}
-                      {account.manualRatingScope && !manualRatingScopeReady ? '（超出当前山头目录，请重新设置）' : ''}
-                    </small>
-                    <small>
-                      本次手动补评级范围：{manualRatingDraftRange
-                        ? `山头 ${manualRatingDraftRange.minSid}–${manualRatingDraftRange.maxSid}${manualRatingScopeChanged ? '（启动前自动保存）' : ''}`
-                        : '请填写有效范围'}
-                    </small>
+                <article className={`admin-account-row admin-account-card is-${loginState}`} key={account.id} data-account-id={account.id} aria-label={`${account.crossServerName || account.label} 采集账号`}>
+                  <header className="admin-account-card-header">
+                    <div className="admin-account-card-heading">
+                      <strong>{account.crossServerName || account.label}</strong>
+                      <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
+                    </div>
+                    <em className={`admin-cross-account-status is-${loginState}`}>{crossAccountLoginStateLabel(loginState)}</em>
+                  </header>
+                  <div className="admin-account-card-body">
+                    <div className="admin-account-card-mountain">所在山头：<strong>{formatAccountHomeMountain(account)}</strong></div>
+                    <small className="admin-account-card-id">采集编号：<code>{account.id}</code></small>
+                    {(account.ratingAccount || playerSubmittedAt) ? <div className="admin-account-card-tags">{account.ratingAccount ? <b className="admin-account-purpose">评级账号</b> : null}{playerSubmittedAt ? <b className="admin-account-purpose">玩家提交</b> : null}</div> : null}
                     {playerSubmittedAt ? <small>玩家提交时间：{formatDate(playerSubmittedAt, true)}</small> : null}
                     <small>登录 JSON 采集：{capturedAt ? formatDate(capturedAt, true) : '未记录（旧资料不推断验证阶段）'}</small>
                     <small>游戏 WSS：{wssVerificationText(account.loginDiagnostics)}</small>
                     {account.loginMaterialFileExists === false ? <small className="admin-account-error">登录材料文件缺失或不可访问</small> : null}
-                    {diagnosticLines.length > 0 ? (
-                      <details className="admin-account-login-diagnostics">
-                        <summary>分阶段登录诊断</summary>
-                        {diagnosticLines.map((entry) => (
-                          <small key={entry.phase}>
-                            {entry.label}：{entry.text}
-                            {entry.code != null ? ` · 返回码 ${entry.code}` : ''}
-                            {entry.httpStatus != null ? ` · HTTP ${entry.httpStatus}` : ''}
-                            {` · ${formatDate(entry.at, true)}`}
-                          </small>
-                        ))}
-                      </details>
-                    ) : null}
                     {serverSelection?.accountId === account.id ? (
                       <div className="admin-account-server-selection">
                         <label>
@@ -1000,51 +974,85 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     ) : null}
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
                     {account.lastError ? <small className="admin-account-error">最近任务失败原因：{account.lastError}</small> : null}
-                    <span className="admin-account-scope-editor" aria-label={`${account.label} 手动补评级范围`}>
-                      <label>
-                        <span>起始山头</span>
-                        <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.minSid}
-                          disabled={rangeEditorDisabled}
-                          onChange={(event) => updateScopeDraft(account, 'minSid', event.target.value)} />
-                      </label>
-                      <label>
-                        <span>结束山头</span>
-                        <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.maxSid}
-                          disabled={rangeEditorDisabled}
-                          onChange={(event) => updateScopeDraft(account, 'maxSid', event.target.value)} />
-                      </label>
-                      <button type="button" className="btn btn-ghost btn-sm"
-                        disabled={rangeEditorDisabled || !manualRatingDraftRange}
-                        onClick={() => void saveManualRatingScope(account)}>
-                        {savingScope ? '保存中…' : '保存山头范围'}
-                      </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={rangeEditorDisabled || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
-                        清除范围
-                      </button>
-                    </span>
-                  </span>
-                  <span className="admin-managed-actions">
-                    <em className={`admin-cross-account-status is-${loginState}`}>{crossAccountLoginStateLabel(loginState)}</em>
+                    <details className="admin-account-scope-settings">
+                      <summary>山头范围设置</summary>
+                      <small>
+                        跨服目录参考范围：{crossRegionMountainRange
+                          ? `${crossRegionMountainRange.minSid}–${crossRegionMountainRange.maxSid}`
+                          : '暂无目录范围（手动范围仍可设置）'}
+                      </small>
+                      <small>
+                        已保存山头范围：{formatManualRatingScope(account.manualRatingScope)}
+                        {account.manualRatingScope && !manualRatingScopeReady ? '（超出当前山头目录，请重新设置）' : ''}
+                      </small>
+                      <small>
+                        本次手动补评级范围：{manualRatingDraftRange
+                          ? `山头 ${manualRatingDraftRange.minSid}–${manualRatingDraftRange.maxSid}${manualRatingScopeChanged ? '（启动前自动保存）' : ''}`
+                          : '请填写有效范围'}
+                      </small>
+                      <div className="admin-account-scope-editor" aria-label={`${account.label} 手动补评级范围`}>
+                        <label>
+                          <span>起始山头</span>
+                          <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.minSid}
+                            disabled={rangeEditorDisabled}
+                            onChange={(event) => updateScopeDraft(account, 'minSid', event.target.value)} />
+                        </label>
+                        <label>
+                          <span>结束山头</span>
+                          <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.maxSid}
+                            disabled={rangeEditorDisabled}
+                            onChange={(event) => updateScopeDraft(account, 'maxSid', event.target.value)} />
+                        </label>
+                        <button type="button" className="btn btn-ghost btn-sm"
+                          disabled={rangeEditorDisabled || !manualRatingDraftRange}
+                          onClick={() => void saveManualRatingScope(account)}>
+                          {savingScope ? '保存中…' : '保存山头范围'}
+                        </button>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={rangeEditorDisabled || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
+                          清除范围
+                        </button>
+                      </div>
+                    </details>
+                    {diagnosticLines.length > 0 ? (
+                      <details className="admin-account-login-diagnostics">
+                        <summary>分阶段登录诊断</summary>
+                        {diagnosticLines.map((entry) => (
+                          <small key={entry.phase}>
+                            {entry.label}：{entry.text}
+                            {entry.code != null ? ` · 返回码 ${entry.code}` : ''}
+                            {entry.httpStatus != null ? ` · HTTP ${entry.httpStatus}` : ''}
+                            {` · ${formatDate(entry.at, true)}`}
+                          </small>
+                        ))}
+                      </details>
+                    ) : null}
+                  </div>
+                  <footer className="admin-account-card-footer">
                     <div className="admin-account-actions">
                       <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'mumu-login')}>
+                        <MonitorDown size={14} aria-hidden="true" />
                         {collecting && activeAccountJob?.action === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'refresh-login')}>
+                        <RefreshCw size={14} aria-hidden="true" />
                         {collecting && activeAccountJob?.action === 'refresh-login' ? '重取中…' : '重新获取 JSON'}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
+                        <Database size={14} aria-hidden="true" />
                         {collecting && activeAccountJob?.action === 'collect-data'
                           ? '采集中…'
                           : account.ratingAccount ? '重新采集评级' : '使用 JSON 采集跨服'}
                       </button>
-                      <CrossAccountJiuyouGroupCaptureControl
-                        account={account}
-                        busy={accountJobBusy || busyKey === `collect:${account.id}`}
-                        starting={startingJiuyouGroups}
-                        running={collectingJiuyouGroups}
-                        result={jiuyouResult}
-                        onStart={startJiuyouGroupCapture}
-                      />
+                      <div className="admin-account-jiuyou-action">
+                        <CrossAccountJiuyouGroupCaptureControl
+                          account={account}
+                          busy={accountJobBusy || busyKey === `collect:${account.id}`}
+                          starting={startingJiuyouGroups}
+                          running={collectingJiuyouGroups}
+                          result={jiuyouResult}
+                          onStart={startJiuyouGroupCapture}
+                        />
+                      </div>
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -1054,6 +1062,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                           : '请先填写有效的山头范围'}
                         onClick={() => void startAccountJob(account, 'manual-rating')}
                       >
+                        <MapPinned size={14} aria-hidden="true" />
                         {startingManualRatingScope?.accountId === account.id
                           ? `正在准备山头 ${startingManualRatingScope.range.minSid}–${startingManualRatingScope.range.maxSid}…`
                           : collecting && activeAccountJob?.action === 'manual-rating'
@@ -1064,10 +1073,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                             ? manualRatingScopeChanged ? '保存范围并采集' : '刷新 JSON 并采集范围'
                             : '请先填写有效的山头范围'}
                       </button>
-                      <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}>移除</button>
+                      <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}><Trash2 size={14} aria-hidden="true" />移除</button>
                     </div>
-                  </span>
-                </div>
+                  </footer>
+                </article>
               )
             })}
             {!visibleAccounts.length && <div className="empty">没有匹配的跨服账号</div>}
