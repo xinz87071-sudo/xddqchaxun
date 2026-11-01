@@ -83,6 +83,7 @@ import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOve
 import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes } from './jiuyouAllGroups.ts'
 import { buildJiuyouScopeRunPlan } from './jiuyouScheduleRun.ts'
 import { readJiuyouExportFile } from './jiuyouExportFiles.ts'
+import { buildJiuyouCaptureJsonExport } from './jiuyouCaptureExport.ts'
 import { buildJiuyouExistingJsonPoolOptions } from './jiuyouExistingLoginJson.ts'
 import {
   buildCurrentRegistrationRegions,
@@ -5332,6 +5333,30 @@ function localDataMiddleware(): HttpMiddleware {
               activeJobId: activeJiuyouJobId,
               defaultPeriod: currentJiuyouPeriod(),
             })
+          }
+
+          const jiuyouCaptureExportMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/export$/)
+          if (jiuyouCaptureExportMatch && req.method === 'GET') {
+            // pathname has already been decoded once by the route middleware.
+            const captureId = jiuyouCaptureExportMatch[1]
+            const store = await loadJiuyouCaptureStore()
+            const capture = store.captures.find(item => item.id === captureId)
+            if (!capture) return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到要导出的九幽分组记录' })
+            try {
+              const exported = await buildJiuyouCaptureJsonExport(capture, { exportsRoot: LOCAL_JIUYOU_EXPORTS_ROOT })
+              auditRequest(req, 'admin_jiuyou_capture_json_exported', true, { captureId, source: exported.source, groupCount: capture.groups.length }, authUser)
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'application/json; charset=utf-8')
+              res.setHeader('Content-Length', String(exported.body.length))
+              res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}`)
+              res.setHeader('Cache-Control', 'no-store')
+              res.setHeader('X-Jiuyou-Export-Source', exported.source)
+              res.end(exported.body)
+              return
+            } catch {
+              auditRequest(req, 'admin_jiuyou_capture_json_exported', false, { captureId, reason: 'export_unavailable' }, authUser)
+              return sendJson(res, 503, { ok: false, error: 'capture_export_unavailable', message: '九幽 JSON 暂时无法导出，请稍后重试' })
+            }
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/schedule') {

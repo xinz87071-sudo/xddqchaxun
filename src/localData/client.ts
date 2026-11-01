@@ -814,6 +814,37 @@ export async function downloadJiuyouMatchTable(input: {
   }
 }
 
+export async function downloadJiuyouCaptureJson(captureId: string): Promise<'original' | 'stored'> {
+  const res = await fetch(`/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/export`, {
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw new Error(typeof data?.message === 'string' ? data.message : `导出失败（HTTP ${res.status}）`)
+  }
+  const source = res.headers.get('X-Jiuyou-Export-Source')
+  if (!res.headers.get('Content-Type')?.toLowerCase().includes('application/json')
+    || (source !== 'original' && source !== 'stored')) {
+    throw new Error('导出响应不是有效的九幽 JSON，请刷新页面后重试')
+  }
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  let filename = '问鼎台-九幽分组.json'
+  try { if (encodedFilename) filename = decodeURIComponent(encodedFilename) } catch { /* Use the safe fallback name. */ }
+  const file = await res.blob()
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = objectUrl
+    anchor.download = filename
+    anchor.click()
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+  return source
+}
+
 export async function downloadJiuyouLocalExport(jobId: string) {
   const res = await fetch(`/local-admin/jiuyou/local-exports/${encodeURIComponent(jobId)}`, {
     credentials: 'include',

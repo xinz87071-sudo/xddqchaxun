@@ -5,6 +5,7 @@ import {
   confirmJiuyouCapture,
   deleteAdminJiuyouDiscussionEntry,
   downloadJiuyouLocalExport,
+  downloadJiuyouCaptureJson,
   downloadJiuyouMatchTable,
   fetchAdminJiuyouDiscussionEntries,
   fetchJiuyouAccounts,
@@ -556,6 +557,8 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [loading, setLoading] = useState(true)
   const [accountsLoading, setAccountsLoading] = useState(true)
   const [busyKey, setBusyKey] = useState('')
+  const captureExportLocks = useRef(new Set<string>())
+  const [exportingCaptureIds, setExportingCaptureIds] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
   const [accountsError, setAccountsError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -866,6 +869,25 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       setError(reason instanceof Error ? reason.message : '启动九幽赛后结算失败')
     } finally {
       setBusyKey('')
+    }
+  }
+
+  async function exportCaptureJson(captureId: string) {
+    if (captureExportLocks.current.has(captureId)) return
+    captureExportLocks.current.add(captureId)
+    setExportingCaptureIds(new Set(captureExportLocks.current))
+    setError(null)
+    setMessage(null)
+    try {
+      const source = await downloadJiuyouCaptureJson(captureId)
+      setMessage(source === 'original'
+        ? '已导出原始采集 JSON（全部小组，可通过导入 JSON 回导）'
+        : '已导出可回导的入库数据 JSON（原始采集文件未保留或不可用，并非原文件）')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '导出九幽 JSON 失败')
+    } finally {
+      captureExportLocks.current.delete(captureId)
+      setExportingCaptureIds(new Set(captureExportLocks.current))
     }
   }
 
@@ -1304,6 +1326,18 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                     busy={busyKey === 'confirm:' + capture.id}
                     onConfirm={() => void confirm(capture)}
                   />
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-jiuyou-export={capture.id}
+                    disabled={exportingCaptureIds.has(capture.id)}
+                    title="导出全部小组，可通过导入 JSON 回导；优先原始采集文件，未保留时标注入库数据"
+                    aria-label={`导出第 ${capture.zone} 战区${halfLabel(capture.half)}全部分组 JSON`}
+                    onClick={() => void exportCaptureJson(capture.id)}
+                  >
+                    <Download size={15} aria-hidden="true" />
+                    {exportingCaptureIds.has(capture.id) ? '导出中…' : '导出 JSON'}
+                  </button>
                   <label className="jiuyou-settlement-account">
                     <span>结算账号</span>
                     <select

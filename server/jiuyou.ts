@@ -1067,8 +1067,76 @@ function autoSettleImportedCapture(
   return { settledGroupCount, scoreUpdateCount }
 }
 
+/** Rebuild a downloadable stored snapshot through the same strict collector parser.
+ * Review/publication/account bindings and server verification are never restored
+ * from an uploaded file. Derived ranks remain in the JSON for analysis; the
+ * importer recomputes them only from the existing validated score history.
+ */
+function normalizeJiuyouStoredExport(root: Record<string, unknown>, id: string): JiuyouCapture {
+  assertImportFields(root, new Set(['format', 'version', 'exportedAt', 'source', 'originalAvailable', 'notice', 'capture']), '导入文件')
+  if (root.version !== 1 || root.source !== 'stored' || root.originalAvailable !== false) {
+    throw new Error('入库导出文件来源或版本无效')
+  }
+  assertImportTimestamp(root.exportedAt, '导出时间')
+  assertImportText(root.notice, '导出说明', 1, 256)
+  const snapshot = importRecord(root.capture, '采集数据')
+  assertImportFields(snapshot, new Set([...LOCAL_IMPORT_CAPTURE_FIELDS,
+    'id', 'reviewedAt', 'publishedAt', 'status', 'finalSettlementVerifiedAt']), '采集数据')
+  assertImportText(snapshot.id, '记录编号', 1, 128)
+  if (snapshot.status !== 'pending_review' && snapshot.status !== 'confirmed') throw new Error('审核状态格式无效')
+  for (const key of ['reviewedAt', 'publishedAt', 'finalSettlementVerifiedAt']) {
+    if (snapshot[key] != null) assertImportTimestamp(snapshot[key], '历史记录时间')
+  }
+  const displayZone = assertImportInteger(snapshot.zone, '战区', 1, JIUYOU_ZONE_COUNT)
+  if (!isJiuyouHalf(snapshot.half)) throw new Error('采集数据格式无效')
+  const displayHalf = snapshot.half
+  const rawGroups = snapshot.groups
+  if (!Array.isArray(rawGroups) || rawGroups.length < 1 || rawGroups.length > 48) throw new Error('分组列表格式无效')
+  const factionImports: Array<{ gameType: number; groupId: number; factions: JiuyouFaction[] }> = []
+  const groups = rawGroups.map(rawGroup => {
+    const group = importRecord(rawGroup, '分组数据')
+    assertImportFields(group, new Set([...LOCAL_IMPORT_GROUP_FIELDS, 'factions']), '分组数据')
+    if (!Array.isArray(group.alliances) || group.alliances.length < 1 || group.alliances.length > 12) {
+      throw new Error('分组妖盟列表格式无效')
+    }
+    const alliances = group.alliances.map(rawAlliance => {
+      const row = importRecord(rawAlliance, '妖盟数据')
+      assertImportFields(row, new Set([...LOCAL_IMPORT_ALLIANCE_FIELDS, 'finalRank', 'weeklyPoints']), '妖盟数据')
+      assertImportOptionalInteger(row.finalRank, '历史结束排名', 1, 12)
+      assertImportOptionalInteger(row.weeklyPoints, '历史本周积分', 0, 12)
+      return Object.fromEntries([...LOCAL_IMPORT_ALLIANCE_FIELDS].map(key => [key, row[key]]))
+    })
+    if (group.factions != null) {
+      if (!Array.isArray(group.factions) || group.factions.length > 12) throw new Error('阵营列表格式无效')
+      const factions = group.factions.map(rawFaction => {
+        const faction = importRecord(rawFaction, '阵营数据')
+        assertImportFields(faction, new Set(['label', 'unionIds', 'neutral']), '阵营数据')
+        if (!Array.isArray(faction.unionIds) || faction.unionIds.length > 12 || typeof faction.neutral !== 'boolean') {
+          throw new Error('阵营成员格式无效')
+        }
+        return { label: assertImportText(faction.label, '阵营名称', 1, 24), neutral: faction.neutral,
+          unionIds: faction.unionIds.map(value => assertImportText(value, '阵营妖盟编号', 1, 32, /^\d+$/)) }
+      })
+      factionImports.push({ gameType: assertImportInteger(group.gameType, '分组类型', 1, 4),
+        groupId: assertImportInteger(group.groupId, '分组编号', 100000, Number.MAX_SAFE_INTEGER), factions })
+    }
+    return { ...Object.fromEntries([...LOCAL_IMPORT_GROUP_FIELDS].filter(key => key !== 'alliances').map(key => [key, group[key]])), alliances }
+  })
+  // Display location may have been manually corrected. All actual group origins
+  // must still pass the standard groupId/detected-location consistency checks.
+  const canonical = Object.fromEntries([...LOCAL_IMPORT_CAPTURE_FIELDS].map(key => [key, snapshot[key]]))
+  let capture = normalizeJiuyouLocalImport({ format: 'wendingtai-jiuyou-import', version: 1, exportedAt: root.exportedAt,
+    capture: { ...canonical, zone: snapshot.detectedZone,
+      half: displayHalf === 'final' ? 'final' : snapshot.detectedHalf, groups } }, id)
+  if ((capture.half === 'final') !== (displayHalf === 'final')) throw new Error('导出文件周赛或决赛归属不一致')
+  capture = { ...capture, zone: displayZone, half: displayHalf }
+  for (const factions of factionImports) capture = applyJiuyouFactions(capture, factions)
+  return capture
+}
+
 function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
   const root = importRecord(input, '导入文件')
+  if (root.format === 'wendingtai-jiuyou-capture-export') return normalizeJiuyouStoredExport(root, id)
   assertImportFields(root, LOCAL_IMPORT_ROOT_FIELDS, '导入文件')
   if (root.format !== 'wendingtai-jiuyou-import' || root.version !== 1) {
     throw new Error('导入文件版本不受支持')
@@ -1098,6 +1166,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
   const groups = rawGroups.map((rawGroup, groupIndex) => {
     const group = importRecord(rawGroup, `第${groupIndex + 1}个分组`)
     assertImportFields(group, LOCAL_IMPORT_GROUP_FIELDS, '分组数据')
+    if (group.groupLabel != null) assertImportText(group.groupLabel, '分组名称', 0, 64)
     const gameType = assertImportInteger(group.gameType, '分组类型', 1, 4)
     const groupId = assertImportInteger(group.groupId, '分组编号', 100000, Number.MAX_SAFE_INTEGER)
     const classification = classifyJiuyouGameType(gameType)
