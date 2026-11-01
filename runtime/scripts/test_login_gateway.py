@@ -39,14 +39,16 @@ class GatewayTests(unittest.TestCase):
             stored = json.loads((Path(tmp)/'jobs'/'fixture.json').read_text(encoding='utf-8'))
             self.assertEqual(stored['schemaVersion'], 2)
 
-    def test_cross_process_busy_never_calls_implementation(self):
+    def test_different_account_refresh_is_not_blocked_by_legacy_pool_lock(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'XDDQ_RUNTIME_ROOT': tmp}):
             with pool_lock(Path(tmp)/'locks'/'login-gateway'/'sentinel'):
-                with patch.object(gateway, '_unused', create=True) as implementation:
-                    result = gateway.run_pool_refresh(implementation, 'fixture', job_id='busy', jobs_dir=Path(tmp)/'jobs')
-                implementation.assert_not_called()
-            self.assertFalse(result['ok'])
-            self.assertEqual(result['errorCode'], 'login_gateway_busy')
+                calls = []
+                def implementation(account_id, **kwargs):
+                    calls.append(account_id)
+                    return {'ok': True, 'jobId': kwargs['job_id'], 'accountId': account_id}
+                result = gateway.run_pool_refresh(implementation, 'fixture', job_id='free', jobs_dir=Path(tmp)/'jobs')
+            self.assertEqual(calls, ['fixture'])
+            self.assertTrue(result['ok'])
 
     def test_threads_are_serialized_and_release_after_error(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'XDDQ_RUNTIME_ROOT': tmp}):

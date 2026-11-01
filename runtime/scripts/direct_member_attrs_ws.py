@@ -10,6 +10,7 @@
   outputs/direct_member_attrs_YYYYMMDD_HHMMSS.csv
 """
 from __future__ import annotations
+from account_task_lock import cli_account_lease
 
 import argparse
 import asyncio
@@ -410,7 +411,8 @@ def main() -> int:
     ap.add_argument("--sleep", type=float, default=0.08)
     args = ap.parse_args()
     try:
-        return asyncio.run(run(args))
+        with cli_account_lease(args):
+            return asyncio.run(run(args))
     except KeyboardInterrupt:
         return 130
     except Exception as e:

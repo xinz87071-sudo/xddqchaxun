@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from account_task_lock import AccountBusy, account_keys, task_lease
+
 import argparse
 import asyncio
 import copy
@@ -2738,6 +2740,10 @@ def retry_delay_seconds(args: Any, *, default: float = 0.25) -> float:
     return parsed
 
 
+@task_lease(lambda b: account_keys(getattr(b["args"], "account_id", ""),
+    accounts_file=getattr(b["args"], "accounts_file", holy.DEFAULT_ACCOUNTS_FILE),
+    private_csv=getattr(b["args"], "private_csv", None),
+    login_path=getattr(b["args"], "login_json", "")))
 async def collect_live(args: argparse.Namespace, update: Callable[[int, str], None]) -> dict[str, Any]:
     update(
         5,
@@ -3035,6 +3041,8 @@ def safe_failure_details(
     *,
     before_group_read: bool = False,
 ) -> dict[str, str]:
+    if isinstance(error, AccountBusy):
+        return {"code": "account_busy", "message": str(error)}
     text = holy._redact_error(error)
     lowered = text.lower()
     if isinstance(error, JiuyouBusinessRequestError):

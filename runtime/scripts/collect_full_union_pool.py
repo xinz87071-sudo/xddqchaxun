@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from account_task_lock import AccountBusy, AccountLease, account_keys, account_lease, task_lease
+
 import argparse
 import asyncio
 import csv
@@ -97,7 +99,9 @@ class NoUsableSessionError(RuntimeError):
     def __init__(self, validation):
         self.validation = dict(validation)
         reason = self.validation.get('automaticRefreshPause')
-        message = 'no account session passed WebSocket login'
+        message = ('所有候选游戏账号均正在执行其他任务，本次未登录；请等待账号空闲'
+                   if self.validation.get('busy') and self.validation.get('busy') == self.validation.get('checked')
+                   else 'no account session passed WebSocket login')
         if reason:
             message += f'; 自动刷新已暂停：{reason}；不会通过手动重试自动清空保护'
         super().__init__(message)
@@ -260,6 +264,7 @@ class Session:
     session_source: str = "existing"
     loginDiagnostics: dict[str, Any] | None = None
     diagnostic_owner: Any = field(default=None, repr=False, compare=False)
+    account_lease: Any = field(default=None, repr=False, compare=False)
     recovery_error: str | None = field(default=None, repr=False, compare=False)
     rating_topology_attempted: bool = field(
         default=False, init=False, repr=False, compare=False
@@ -579,6 +584,10 @@ def load_successful_today(
 
 
 async def open_session(candidate: Candidate, timeout: float) -> Session:
+    lease = AccountLease([*account_keys(candidate.account_id,
+                          accounts_file=candidate.accounts_file or refresh_login.ACCOUNTS_FILE,
+                          login_path=candidate.login_path), 'player:' + str(candidate.player_id)])
+    lease.acquire()
     owner = SimpleNamespace(
         _login_diagnostics=None,
         account_id=candidate.account_id,
@@ -604,13 +613,24 @@ async def open_session(candidate: Candidate, timeout: float) -> Session:
             websocket=websocket,
             loginDiagnostics=login_diagnostics.sanitize_diagnostics(getattr(owner, "_login_diagnostics", None)),
             diagnostic_owner=owner,
+            account_lease=lease,
         )
-    except Exception:
+    except BaseException:
+        lease.release()
         login_diagnostics.persist_account_evidence(owner)
         raise
 
 
 async def close_session(session: Session) -> None:
+    try:
+        await _close_session_socket(session)
+    finally:
+        if session.account_lease is not None:
+            session.account_lease.release()
+            session.account_lease = None
+
+
+async def _close_session_socket(session: Session) -> None:
     owner = session.diagnostic_owner
     if owner is None:
         try:
@@ -963,6 +983,10 @@ class RefreshCoordinator:
         except Exception:
             pass
 
+    @task_lease(lambda b: account_keys(b["candidate"].account_id,
+        accounts_file=b["candidate"].accounts_file or refresh_login.ACCOUNTS_FILE,
+        login_path=b["candidate"].login_path) + ['player:' + str(b["candidate"].player_id)],
+        on_busy=lambda b: (None, str(AccountBusy())))
     async def refresh(
         self, candidate: Candidate, *, cause: BaseException | None = None
     ) -> tuple[Session | None, str]:
@@ -1284,6 +1308,11 @@ async def select_pool(
             return
 
         assert error is not None
+        if isinstance(error, AccountBusy):
+            progress["busy"] = progress.get("busy", 0) + 1
+            report(candidate, "account_busy")
+            rejected.append({"account_id": candidate.account_id, "error": str(error), "code": "account_busy"})
+            return
         report(candidate, "validation_failed")
         error_text = safe_recovery_message(candidate, error)
         print(f"[pool] rejected account={candidate.account_id}: {error_text}")

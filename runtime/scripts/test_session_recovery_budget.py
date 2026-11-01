@@ -44,13 +44,13 @@ class RecoveryBudgetTests(unittest.TestCase):
         for fallback in (False, True):
             self.finish(self.make_budget(), "fixture", "failed", fallback=fallback)
         self.assertFalse(self.state_path.exists())
-        self.assertTrue(self.state_path.with_name("budget.json.lock").is_file())
+        self.assertEqual(len(list(self.root.glob("budget.json.*.lock"))), 1)
 
     def test_nested_missing_directory_is_created_for_lock_only(self):
         path = self.root / "missing" / "locks" / "session-recovery.json"
         self.finish(RecoveryBudget(path), "account", "success")
         self.assertFalse(path.exists())
-        self.assertTrue(path.with_name(path.name + ".lock").is_file())
+        self.assertEqual(len(list(path.parent.glob(path.name + ".*.lock"))), 1)
 
     def test_legacy_and_corrupt_state_are_not_read_or_rewritten(self):
         for original in (b'{"day":"2099-01-01","stop":"blocked"}', b'broken'):
@@ -99,7 +99,9 @@ class RecoveryBudgetTests(unittest.TestCase):
         worker.start()
         try:
             self.assertTrue(entered.wait(timeout=5))
-            with self.make_budget().attempt("second", fallback=True) as attempt:
+            with self.make_budget().attempt("second", fallback=True) as other:
+                self.assertTrue(other.allowed)
+            with self.make_budget().attempt("first", fallback=True) as attempt:
                 self.assertFalse(attempt.allowed)
                 self.assertEqual(attempt.reason, REASON_BUSY)
         finally:
@@ -135,7 +137,8 @@ class RecoveryBudgetTests(unittest.TestCase):
         self.finish(self.make_budget(), "private-name-password-token", "account_blocked")
         self.assertFalse(self.state_path.exists())
         files = list(self.root.iterdir())
-        self.assertEqual([path.name for path in files], ["budget.json.lock"])
+        self.assertEqual(len(files), 1)
+        self.assertRegex(files[0].name, r"^budget\.json\.[a-f0-9]{64}\.lock$")
         self.assertNotIn(b"private", files[0].read_bytes())
 
     def test_legacy_wall_clock_is_not_consulted(self):

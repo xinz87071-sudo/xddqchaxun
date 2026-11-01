@@ -61,3 +61,30 @@ it('keeps the refresh alive until delayed account metadata arrives', async () =>
   expect(host.querySelectorAll('.jiuyou-task-card')).toHaveLength(2)
   expect(button('刷新 JSON')?.disabled).toBe(false)
 })
+
+it('keeps another account available and polls both independently running jobs', async () => {
+  vi.useFakeTimers()
+  try {
+    const two = structuredClone(view)
+    two.config.primaryAccounts['2:upper'] = 'b'
+    two.scopes.push('2:upper')
+    two.accounts.push({ ...two.accounts[0], accountId: 'b', label: '第二账号', primaryScopes: ['2:upper'] })
+    vi.mocked(fetchJiuyouSchedule).mockResolvedValue(two)
+    vi.mocked(startJiuyouScopeRun).mockImplementation(async assignments => ({ jobId: Object.values(assignments).includes('b') ? 'job-b' : 'job-a' }))
+    vi.mocked(fetchJiuyouCaptureJob).mockImplementation(async id => ({ id, type: 'jiuyou-all-group-capture',
+      status: 'running', createdAt: '', finishedAt: null, message: '运行中', progress: 30 }))
+    await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
+    const cards = () => [...host.querySelectorAll<HTMLElement>('.jiuyou-task-card')]
+    const cardButton = (index: number, label: string) => [...cards()[index].querySelectorAll('button')].find(node => node.textContent === label)!
+    expect(cards()).toHaveLength(2)
+    await act(async () => cardButton(0, '启动本组').click())
+    expect(cardButton(1, '启动本组').disabled).toBe(false)
+    expect(cardButton(1, '刷新 JSON').disabled).toBe(false)
+    expect(cardButton(0, '刷新 JSON').disabled).toBe(true)
+    await act(async () => cardButton(1, '启动本组').click())
+    vi.mocked(fetchJiuyouCaptureJob).mockClear()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+    expect(fetchJiuyouCaptureJob).toHaveBeenCalledWith('job-a')
+    expect(fetchJiuyouCaptureJob).toHaveBeenCalledWith('job-b')
+  } finally { vi.useRealTimers() }
+})

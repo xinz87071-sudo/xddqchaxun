@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process'
 import { manualCaptchaBroker, spawnWithManualCaptcha as spawn, withGameLoginRequest, withoutManualGameLogin } from './manualCaptchaRuntime.ts'
 import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
+import { createAccountStorageLock } from './accountStorageLock.ts'
 import { sanitizeLoginGatewayJob, validateLoginServerSelection } from '../src/localData/loginGateway.js'
 import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
 import { buildPhysicalServerIndex } from '../src/localData/physicalServerIndex.ts'
@@ -11,7 +11,6 @@ import { buildRankingAllianceFilter } from './rankingAccess.ts'
 import { buildLoginCollectChildArgs, buildLoginCollectRunningJob, LoginCollectStartError, parseLoginCollectRegionId, terminalizeLoginCollectJob, validateLoginCollectMetadata } from './loginCollect.ts'
 import { parseMemberSearchFilters, type MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -321,6 +320,8 @@ const COLLECTION_LOCK_FILE = process.env.XDDQ_COLLECTION_LOCK_FILE
 // explicit environment override for the release venv and Windows setups.
 const PYTHON_COMMAND = process.env.XDDQ_PYTHON
   || (process.platform === 'win32' ? 'python' : 'python3')
+const accountStorage = createAccountStorageLock({ pythonCommand: PYTHON_COMMAND,
+  scriptsRoot: LOCAL_SCRIPTS_ROOT, runtimeRoot: RUNTIME_ROOT, directory: LOCAL_SECRETS_ROOT })
 let adminQueryAbort = new AbortController()
 const dailyUpdateSnapshot = new AdminQuerySnapshot<AdminDailyUpdateStatus>()
 const monthlyRatingKeysSnapshot = new AdminQuerySnapshot<string[]>()
@@ -331,7 +332,6 @@ const guixuService = createGuixuService({
   pythonCommand: PYTHON_COMMAND,
   scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'collect_guixu_admin.py'),
 })
-let guixuStartPending = false
 const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
   12,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_POOL_VALIDATION_CONCURRENCY) ?? 4)),
@@ -381,8 +381,9 @@ let activeFullMemberUpdateJobId: string | null = null
 let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = null
 const fullPoolControl = new CollectionJobControl(LOCAL_COLLECTION_JOBS_ROOT)
 let activeJiuyouJobId: string | null = null
-let jiuyouStartPending = false
+const activeJiuyouJobIds = new Set<string>()
 let activeManualRatingJobId: string | null = null
+const activeManualRatingJobIds = new Set<string>()
 let manualRatingScopeWritePending = false
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
@@ -392,12 +393,11 @@ const guildOverviewService = createGuildOverviewService({
   outputsRoot: LOCAL_OUTPUTS_ROOT,
   scriptsRoot: LOCAL_SCRIPTS_ROOT,
   pythonCommand: PYTHON_COMMAND,
-  isExternalBusy: legacyActivityCollectionBusy,
+  isExternalBusy: () => false,
   collectionLockFile: COLLECTION_LOCK_FILE,
   accountStore: { resolve: resolveSharedGuildOverviewAccount, save: saveSharedGuildOverviewAccount },
 })
 const registrationDiscoveryRate = new Map<string, number[]>()
-let privateWorkbookSyncQueue = Promise.resolve()
 interface OverviewSharedPoolSnapshot { version: string; accounts: StoredCrossAccount[]; credentials: Record<string, string>[] }
 let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
 let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
@@ -413,28 +413,13 @@ function getCrossProjectionCache() {
     projectionDb: path.join(RUNTIME_ROOT, 'cache', 'cross_projection.sqlite3'),
   }, {
     isCollecting: async () => Boolean(activeFullUnionUpdateJobId || activeFullMemberUpdateJobId
-      || activeRatingUpdateJobId || activeRegistrationDiscoveries.size) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
+      || activeRatingUpdateJobId || activeRegistrationDiscoveries.size || activeCollectionAccounts.size) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
   })
 }
 
-function isDailyCollectionServiceActive(): boolean {
-  if (process.platform === 'win32') return false
-  try {
-    execFileSync('/usr/bin/systemctl', ['is-active', '--quiet', 'wendingtai-daily-collection.service'], {
-      stdio: 'ignore',
-      timeout: 1000,
-    })
-    return true
-  } catch {
-    // Development and older installations may not have the optional unit.
-    return false
-  }
-}
-
 function spawnLockedCollection(command: string, args: string[], options: Parameters<typeof spawn>[2]) {
-  if (process.platform === 'win32') return spawn(command, args, options)
-  mkdirSync(path.dirname(COLLECTION_LOCK_FILE), { recursive: true, mode: 0o700 })
-  return spawn('/usr/bin/flock', [...(options?.detached ? ['--no-fork'] : []), '-E', '75', '-n', COLLECTION_LOCK_FILE, command, ...args], options)
+  // Collectors enforce account-scoped leases; never lock the whole process tree.
+  return spawn(command, args, options)
 }
 
 interface LocalStatusBase {
@@ -510,6 +495,7 @@ async function readGzipJson<T>(file: string, fallback: T): Promise<T> {
 }
 
 async function writeJson(file: string, value: unknown) {
+  if (file === LOCAL_ACCOUNTS_FILE) return writeJsonAtomic(file, value)
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.writeFile(file, JSON.stringify(value, null, 2), 'utf8')
 }
@@ -650,24 +636,12 @@ function localGuixuMumuAvailable(req: IncomingMessage) {
     && /^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(address)
 }
 
-function ensureGuixuNotCollecting() {
-  if (guildOverviewService.isBusy()) throw new Error('妖盟活动查询正在执行，请稍后重试')
-  if (guixuStartPending || guixuService.isBusy()) throw new Error('归墟战场采集正在执行，请稍后重试')
-}
-
-function legacyActivityCollectionBusy() {
-  return Boolean(guixuStartPending || guixuService.isBusy() || activeJiuyouJobId || jiuyouStartPending
-    || activeManualRatingJobId || activeCollectionAccounts.size || activeRatingUpdateJobId
-    || activeFullUnionUpdateJobId || activeFullMemberUpdateJobId || activeRegistrationDiscoveries.size)
-}
-
 const guildOverviewRouteHandler = createGuildOverviewRouteHandler({
   service: guildOverviewService,
   readJson: readRequestJson,
   sendJson,
   sendXlsx,
-  collectionBusy: async () => legacyActivityCollectionBusy() || isDailyCollectionServiceActive()
-    || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
+  collectionBusy: async () => false,
   resolveTarget: async (requestedRegionId, unionId) => {
     const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
     const data = identity ? await loadOwnedCrossGuild(requestedRegionId, unionId, identity) : null
@@ -1924,8 +1898,7 @@ function runPrivateWorkbookSync(direction: 'to-csv' | 'to-xlsx'): Promise<void> 
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
       env: {
-        ...process.env,
-        PYTHONIOENCODING: 'utf-8',
+        ...accountStorage.environment(),
         XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
       },
     })
@@ -1940,9 +1913,7 @@ function runPrivateWorkbookSync(direction: 'to-csv' | 'to-xlsx'): Promise<void> 
 }
 
 function syncPrivateWorkbook(direction: 'to-csv' | 'to-xlsx'): Promise<void> {
-  const next = privateWorkbookSyncQueue.then(() => runPrivateWorkbookSync(direction))
-  privateWorkbookSyncQueue = next.catch(() => undefined)
-  return next
+  return accountStorage.run(() => runPrivateWorkbookSync(direction))
 }
 
 async function readPrivateAccountRows(): Promise<Record<string, string>[]> {
@@ -2054,7 +2025,13 @@ async function writePrivateAccountRows(rows: Record<string, string>[]) {
     PRIVATE_ACCOUNT_HEADER.join(','),
     ...sortedRows.map((row) => PRIVATE_ACCOUNT_HEADER.map((key) => csvEscape(row[key] || '')).join(',')),
   ]
-  await fs.writeFile(LOCAL_PRIVATE_ACCOUNTS_FILE, `\uFEFF${lines.join('\n')}\n`, 'utf8')
+  const temporary = `${LOCAL_PRIVATE_ACCOUNTS_FILE}.${randomUUID()}.tmp`
+  try {
+    await fs.writeFile(temporary, `\uFEFF${lines.join('\n')}\n`, 'utf8')
+    await fs.rename(temporary, LOCAL_PRIVATE_ACCOUNTS_FILE)
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined)
+  }
   await syncPrivateWorkbook('to-xlsx')
 }
 
@@ -2186,35 +2163,37 @@ async function upsertPrivateCrossAccount(input: {
   password: string
   topN: number
 }) {
-  const rows = await readPrivateAccountRows()
-  const old = rows.find((row) => (
-    (cleanText(row.account_id) && cleanText(row.account_id) === input.accountId)
-    || (
-      Number(row.region_id) === input.regionId
-      && cleanText(row.account) === input.account
-    )
-  ))
-  const next = rows.filter((row) => row !== old)
-  next.push({
-    account_id: input.accountId,
-    region_id: String(input.regionId),
-    cross_server_name: input.crossServerName,
-    server_range: input.serverRange,
-    account: input.account,
-    password: input.password,
-    device_profile_id: old?.device_profile_id || '',
-    top_n: String(input.topN),
-    login_material_path: old?.login_material_path || '',
-    player_id: old?.player_id || '',
-    token_status: old?.token_status || 'pending',
-    last_verified_at: old?.last_verified_at || '',
-    note: old?.note || '管理员页录入；等待登录采集',
+  return await accountStorage.run(async () => {
+    const rows = await readPrivateAccountRows()
+    const old = rows.find((row) => (
+      (cleanText(row.account_id) && cleanText(row.account_id) === input.accountId)
+      || (
+        Number(row.region_id) === input.regionId
+        && cleanText(row.account) === input.account
+      )
+    ))
+    const next = rows.filter((row) => row !== old)
+    next.push({
+      account_id: input.accountId,
+      region_id: String(input.regionId),
+      cross_server_name: input.crossServerName,
+      server_range: input.serverRange,
+      account: input.account,
+      password: input.password,
+      device_profile_id: old?.device_profile_id || '',
+      top_n: String(input.topN),
+      login_material_path: old?.login_material_path || '',
+      player_id: old?.player_id || '',
+      token_status: old?.token_status || 'pending',
+      last_verified_at: old?.last_verified_at || '',
+      note: old?.note || '管理员页录入；等待登录采集',
   })
   next.sort((a, b) => (
     Number(a.region_id) - Number(b.region_id)
     || cleanText(a.account).localeCompare(cleanText(b.account))
   ))
   await writePrivateAccountRows(next)
+  })
 }
 
 async function upsertRuntimeCrossAccount(input: {
@@ -2230,65 +2209,67 @@ async function upsertRuntimeCrossAccount(input: {
   ratingAccount?: boolean
   playerSubmitted?: boolean
 }): Promise<{ account: StoredCrossAccount; rows: StoredCrossAccount[] }> {
-  const now = new Date().toISOString()
-  const accounts = await loadStoredAccounts()
-  const existing = input.accountId
-    ? accounts.find((account) => account.id === input.accountId)
-    : undefined
-  const safeAccount = cleanText(input.accountText).replace(/[^0-9A-Za-z_-]+/g, '').slice(0, 18)
-  const id = existing?.id || input.accountId || `cross-${input.regionId}-${safeAccount || randomUUID().slice(0, 8)}-${randomUUID().slice(0, 8)}`
-  const isRatingAccount = input.ratingAccount === true || existing?.ratingAccount === true
-  const ratingReviewStatus = isRatingAccount ? undefined : existing?.ratingReviewStatus
-  const retainedServerId = cleanInteger(existing?.serverId)
-  const requestedServerId = cleanInteger(input.serverId)
-  const isUsableServerId = (value: number | null) => value != null
-    && value >= 100_000
-    && value <= 9_999_999
-    && input.serverStart != null
-    && input.serverEnd != null
-    && value >= input.serverStart
-    && value <= input.serverEnd
-  const serverId = isUsableServerId(retainedServerId)
-    ? retainedServerId
-    : isUsableServerId(requestedServerId)
-      ? requestedServerId
-      : null
-  const account: StoredCrossAccount = {
-    ...(existing || {}),
-    id,
-    label: existing?.label || `${input.regionId} ${input.crossServerName}${input.accountText ? ` ${input.accountText}` : ''}`,
-    crossServerName: input.crossServerName,
-    regionId: input.regionId,
-    serverId,
-    playerId: existing?.playerId ?? null,
-    serverRange: input.serverRange,
-    serverStart: input.serverStart,
-    serverEnd: input.serverEnd,
-    topN: cleanTopN(input.topN ?? existing?.topN),
-    ratingAccount: isRatingAccount,
-    playerSubmittedAt: input.playerSubmitted === true ? now : (existing?.playerSubmittedAt ?? null),
-    ratingReviewStatus,
-    loginMaterialPath: existing?.loginMaterialPath,
-    tokenStatus: existing?.tokenStatus || 'pending',
-    lastVerifiedAt: existing?.lastVerifiedAt ?? null,
-    lastCollectedAt: existing?.lastCollectedAt ?? null,
-    lastError: existing?.lastError ?? null,
-    note: isRatingAccount ? '已加入跨服采集账号池；等待有效登录材料' : (existing?.note || '管理员页录入；等待处理'),
-    createdAt: existing?.createdAt || now,
-    updatedAt: now,
-  }
-  if (existing?.token) account.token = existing.token
-  const remaining = accounts
-    .filter((row) => row.id !== account.id)
-    .map((row) => (
-      input.ratingAccount === true && row.regionId === input.regionId
-        ? { ...row, ratingAccount: false, ratingReviewStatus: undefined }
-        : row
-    ))
-  const rows = [account, ...remaining]
-    .sort((a, b) => Number(a.regionId || 0) - Number(b.regionId || 0))
-  await writeJson(LOCAL_ACCOUNTS_FILE, rows)
-  return { account, rows }
+  return await accountStorage.run(async () => {
+    const now = new Date().toISOString()
+    const accounts = await loadStoredAccounts()
+    const existing = input.accountId
+      ? accounts.find((account) => account.id === input.accountId)
+      : undefined
+    const safeAccount = cleanText(input.accountText).replace(/[^0-9A-Za-z_-]+/g, '').slice(0, 18)
+    const id = existing?.id || input.accountId || `cross-${input.regionId}-${safeAccount || randomUUID().slice(0, 8)}-${randomUUID().slice(0, 8)}`
+    const isRatingAccount = input.ratingAccount === true || existing?.ratingAccount === true
+    const ratingReviewStatus = isRatingAccount ? undefined : existing?.ratingReviewStatus
+    const retainedServerId = cleanInteger(existing?.serverId)
+    const requestedServerId = cleanInteger(input.serverId)
+    const isUsableServerId = (value: number | null) => value != null
+      && value >= 100_000
+      && value <= 9_999_999
+      && input.serverStart != null
+      && input.serverEnd != null
+      && value >= input.serverStart
+      && value <= input.serverEnd
+    const serverId = isUsableServerId(retainedServerId)
+      ? retainedServerId
+      : isUsableServerId(requestedServerId)
+        ? requestedServerId
+        : null
+    const account: StoredCrossAccount = {
+      ...(existing || {}),
+      id,
+      label: existing?.label || `${input.regionId} ${input.crossServerName}${input.accountText ? ` ${input.accountText}` : ''}`,
+      crossServerName: input.crossServerName,
+      regionId: input.regionId,
+      serverId,
+      playerId: existing?.playerId ?? null,
+      serverRange: input.serverRange,
+      serverStart: input.serverStart,
+      serverEnd: input.serverEnd,
+      topN: cleanTopN(input.topN ?? existing?.topN),
+      ratingAccount: isRatingAccount,
+      playerSubmittedAt: input.playerSubmitted === true ? now : (existing?.playerSubmittedAt ?? null),
+      ratingReviewStatus,
+      loginMaterialPath: existing?.loginMaterialPath,
+      tokenStatus: existing?.tokenStatus || 'pending',
+      lastVerifiedAt: existing?.lastVerifiedAt ?? null,
+      lastCollectedAt: existing?.lastCollectedAt ?? null,
+      lastError: existing?.lastError ?? null,
+      note: isRatingAccount ? '已加入跨服采集账号池；等待有效登录材料' : (existing?.note || '管理员页录入；等待处理'),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    }
+    if (existing?.token) account.token = existing.token
+    const remaining = accounts
+      .filter((row) => row.id !== account.id)
+      .map((row) => (
+        input.ratingAccount === true && row.regionId === input.regionId
+          ? { ...row, ratingAccount: false, ratingReviewStatus: undefined }
+          : row
+      ))
+    const rows = [account, ...remaining]
+      .sort((a, b) => Number(a.regionId || 0) - Number(b.regionId || 0))
+    await writeJson(LOCAL_ACCOUNTS_FILE, rows)
+    return { account, rows }
+  })
 }
 
 function cleanInteger(value: unknown): number | null {
@@ -2442,7 +2423,7 @@ function submitPublicRegistrationDiscovery(unionId: unknown, req: IncomingMessag
   return submitRegistrationDiscovery(unionId, registrationDiscoveryClientKey(req), {
     isExcluded: (id) => siteAuth.excludedAllianceIds().has(id),
     activeJobId: (id) => activeRegistrationDiscoveries.get(id),
-    isBusy: () => guildOverviewService.isBusy() || guixuStartPending || guixuService.isBusy() || Boolean(activeJiuyouJobId || jiuyouStartPending),
+    isBusy: () => false,
     consumeRate: consumeRegistrationDiscoveryRate,
     start: startRegistrationDiscoveryJob,
     read: readRegistrationDiscoveryJob,
@@ -2503,9 +2484,6 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
         },
       })
       return
-    }
-    if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
-      throw new Error('全量 update running')
     }
 
     const serverId = resolvedTarget?.serverId ?? null
@@ -2641,8 +2619,7 @@ async function runRegistrationDiscovery(jobId: string, unionId: string) {
 async function startRegistrationDiscoveryJob(unionId: string) {
   const existing = activeRegistrationDiscoveries.get(unionId)
   if (existing) return existing
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行，请稍后重试')
+
   const jobId = randomUUID()
   // Reserve before the first filesystem await so Guixu cannot race an
   // already accepted registration collection (and duplicate submissions).
@@ -2728,19 +2705,20 @@ async function saveCrossRegionCredential(input: {
   ratingAccount?: boolean
   playerSubmitted?: boolean
 }) {
-  const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
-  const runtime = await upsertRuntimeCrossAccount({
-    accountId,
-    accountText: input.account,
-    regionId: input.regionId,
-    crossServerName: input.crossServerName,
-    serverRange: input.serverRange,
-    serverStart: input.serverStart,
-    serverEnd: input.serverEnd,
-    serverId: input.serverId,
-    topN: input.topN,
-    ratingAccount: input.ratingAccount,
-    playerSubmitted: input.playerSubmitted,
+  return await accountStorage.run(async () => {
+    const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
+    const runtime = await upsertRuntimeCrossAccount({
+      accountId,
+      accountText: input.account,
+      regionId: input.regionId,
+      crossServerName: input.crossServerName,
+      serverRange: input.serverRange,
+      serverStart: input.serverStart,
+      serverEnd: input.serverEnd,
+      serverId: input.serverId,
+      topN: input.topN,
+      ratingAccount: input.ratingAccount,
+      playerSubmitted: input.playerSubmitted,
   })
   await upsertPrivateCrossAccount({
     accountId: runtime.account.id,
@@ -2752,6 +2730,7 @@ async function saveCrossRegionCredential(input: {
     topN: cleanTopN(input.topN ?? runtime.account.topN),
   })
   return runtime
+  })
 }
 
 async function saveJiuyouCredential(input: {
@@ -3040,24 +3019,6 @@ async function updateJiuyouCapture(
   return store.captures[index]
 }
 
-function ensureJiuyouCollectionAvailable() {
-  ensureGuixuNotCollecting()
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  if (activeJiuyouJobId) throw new Error('已有九幽分组采集任务正在执行')
-  if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
-    throw new Error('账号登录或评级采集正在执行，请稍后重试')
-  }
-  if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
-    throw new Error('全量采集正在执行，请完成后再采集九幽分组')
-  }
-}
-
-function reserveJiuyouStart() {
-  if (jiuyouStartPending) throw new Error('已有九幽分组采集任务正在启动')
-  ensureJiuyouCollectionAvailable()
-  jiuyouStartPending = true
-}
-
 async function assertJiuyouChainedNetworkAvailable() {
   const requiredEnvironment = [
     'XDDQ_ZHIZHU_SOCKS5_USERNAME',
@@ -3130,6 +3091,7 @@ async function startJiuyouAllGroupsJob(
     env: { ...jiuyouCollectorEnvironment(), XDDQ_COLLECTION_LOCK_FILE: COLLECTION_LOCK_FILE,
       XDDQ_JIUYOU_EXPORT_PACKAGES: settings.exportPackages ? '1' : '0' },
   })
+  activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
   let finishing = false
   const finish = async () => {
@@ -3143,7 +3105,8 @@ async function startJiuyouAllGroupsJob(
       // Keep an explicit terminal result even if the child wrote malformed data.
       await writeJsonAtomic(jobFile, failInterruptedJiuyouAllGroupsJob(initialJob, new Date().toISOString())).catch(() => undefined)
     } finally {
-      if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+      activeJiuyouJobIds.delete(jobId)
+      if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
       await fs.unlink(planFile).catch(() => undefined)
     }
   }
@@ -3177,10 +3140,12 @@ async function startJiuyouCaptureJob(accountId: string) {
     windowsHide: true,
     env: jiuyouCollectorEnvironment(),
   })
+  activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
   const clear = () => {
-    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    activeJiuyouJobIds.delete(jobId)
+      if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
     if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
   }
   child.once('exit', clear)
@@ -3237,10 +3202,12 @@ async function startJiuyouLocalExportJob(accountId: string, collectionMode: 'dir
     windowsHide: true,
     env: jiuyouCollectorEnvironment(),
   })
+  activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
   const clear = () => {
-    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    activeJiuyouJobIds.delete(jobId)
+      if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
     if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
   }
   child.once('exit', clear)
@@ -3274,10 +3241,12 @@ async function startJiuyouMumuLocalExportJob() {
     message: '当前 MuMu 九幽采集任务等待启动',
     progress: 0,
   })
+  activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
 
   const clear = () => {
-    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    activeJiuyouJobIds.delete(jobId)
+      if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
   }
   const fail = async () => {
     clear()
@@ -3438,10 +3407,12 @@ async function startJiuyouSettlementJob(captureId: string, accountId: string) {
     windowsHide: true,
     env: jiuyouCollectorEnvironment(),
   })
+  activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
   const clear = () => {
-    if (activeJiuyouJobId === jobId) activeJiuyouJobId = null
+    activeJiuyouJobIds.delete(jobId)
+      if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
     if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
   }
   child.once('exit', clear)
@@ -3479,9 +3450,7 @@ async function readCollectionJob(jobId: string) {
 }
 
 function startCollectionJob(accountId: string, options: { useExistingLogin?: boolean } = {}) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
@@ -3512,9 +3481,7 @@ function startCollectionJob(accountId: string, options: { useExistingLogin?: boo
 }
 
 function startMumuLoginMaterialJob(accountId: string) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
@@ -3555,9 +3522,7 @@ function startMumuLoginMaterialJob(accountId: string) {
 }
 
 async function startLoginCollectJob(accountId: string, regionId: number, serverId?: number) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有采集任务正在执行')
   }
@@ -3612,9 +3577,7 @@ async function startLoginCollectJob(accountId: string, regionId: number, serverI
 }
 
 function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
   }
@@ -3653,9 +3616,7 @@ function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
 }
 
 function startRatingCollectionJob(accountId: string) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
   }
@@ -3745,17 +3706,9 @@ async function configureRatingAccountForRegion(
 }
 
 function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
+
   if (activeRatingUpdateJobId) {
     throw new Error('已有成员评级更新任务正在执行')
-  }
-  if (activeFullUnionUpdateJobId) {
-    throw new Error('全妖盟战力更新正在执行')
-  }
-  if (activeFullMemberUpdateJobId) {
-    throw new Error('全妖盟成员更新正在执行')
   }
   const jobId = randomUUID()
   const mode = options.onlyPendingMonth ? 'only-pending-month' : 'all-rating'
@@ -3805,18 +3758,9 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
 }
 
 function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再手动启动')
+
   if (activeFullUnionUpdateJobId) {
     throw new Error('已有全妖盟战力更新正在执行')
-  }
-  if (activeRatingUpdateJobId) {
-    throw new Error('成员评级更新正在执行')
-  }
-  if (activeFullMemberUpdateJobId) {
-    throw new Error('全妖盟成员更新正在执行')
   }
   const jobId = randomUUID()
   const mode = options.onlyPendingToday ? 'only-pending-today' : 'all-existing'
@@ -3857,18 +3801,9 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 }
 
 function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
-  if (activeManualRatingJobId) throw new Error('手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (isDailyCollectionServiceActive()) throw new Error('每日全量采集正在执行，请完成后再手动启动')
+
   if (activeFullMemberUpdateJobId) {
     throw new Error('已有全妖盟成员更新正在执行')
-  }
-  if (activeFullUnionUpdateJobId) {
-    throw new Error('全妖盟战力更新正在执行')
-  }
-  if (activeRatingUpdateJobId) {
-    throw new Error('成员评级更新正在执行')
   }
   const jobId = randomUUID()
   const mode = options.onlyPendingToday ? 'only-pending-today' : 'all-existing'
@@ -3953,20 +3888,10 @@ async function readManualRatingBackfillJob(jobId: string): Promise<{
 
 async function startCrossAccountManualRatingCollectionJob(accountId: string, input: unknown) {
   if (manualRatingScopeWritePending) throw new Error('山头范围保存正在执行，请稍后重试')
-  if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
-    throw new Error('账号登录或评级采集正在执行，请稍后重试')
-  }
-  if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
-    throw new Error('全量采集正在执行，请完成后再手动补评级')
-  }
-  if (isDailyCollectionServiceActive()) {
-    throw new Error('每日全量采集正在执行，请完成后再手动补评级')
-  }
+  if (activeCollectionAccounts.has(accountId)) throw new Error('该账号已有任务正在执行')
 
   const jobId = randomUUID()
+  activeManualRatingJobIds.add(jobId)
   activeManualRatingJobId = jobId
   activeCollectionAccounts.set(accountId, jobId)
   try {
@@ -4003,7 +3928,8 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string, inp
 
     const settleProcess = async (message: string) => {
       if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
-      if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
+      activeManualRatingJobIds.delete(jobId)
+      if (activeManualRatingJobId === jobId) activeManualRatingJobId = [...activeManualRatingJobIds].at(-1) ?? null
       const current = await readCollectionJob(jobId)
       if (current && ['success', 'failed'].includes(cleanText(current.status))) return
       await writeJsonAtomic(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
@@ -4073,27 +3999,17 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string, inp
     return { jobId, requestedMinSid: requested.minSid, requestedMaxSid: requested.maxSid }
   } catch (error) {
     if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
-    if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
+    activeManualRatingJobIds.delete(jobId)
+      if (activeManualRatingJobId === jobId) activeManualRatingJobId = [...activeManualRatingJobIds].at(-1) ?? null
     throw error
   }
 }
 
 async function startManualRatingBackfillJob(input: unknown) {
   if (manualRatingScopeWritePending) throw new Error('山头范围保存正在执行，请稍后重试')
-  if (activeManualRatingJobId) throw new Error('已有手动补评级任务正在执行')
-  ensureGuixuNotCollecting()
-  if (activeJiuyouJobId || jiuyouStartPending) throw new Error('九幽分组采集正在执行')
-  if (activeCollectionAccounts.size || activeRatingUpdateJobId) {
-    throw new Error('账号登录或评级采集正在执行，请稍后重试')
-  }
-  if (activeFullUnionUpdateJobId || activeFullMemberUpdateJobId) {
-    throw new Error('全量采集正在执行，请完成后再手动补评级')
-  }
-  if (isDailyCollectionServiceActive()) {
-    throw new Error('每日全量采集正在执行，请完成后再手动补评级')
-  }
 
   const jobId = randomUUID()
+  activeManualRatingJobIds.add(jobId)
   activeManualRatingJobId = jobId
   try {
     const context = await loadManualRatingBackfillPlanningContext()
@@ -4133,7 +4049,8 @@ async function startManualRatingBackfillJob(input: unknown) {
     await writeJsonAtomic(jobFile, pendingJob)
 
     const settleManualRatingBackfillProcess = async (message: string) => {
-      if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
+      activeManualRatingJobIds.delete(jobId)
+      if (activeManualRatingJobId === jobId) activeManualRatingJobId = [...activeManualRatingJobIds].at(-1) ?? null
       const artifact = await readManualRatingBackfillJob(jobId)
       const current = artifact?.job || pendingJob
       if (isManualRatingBackfillTerminalStatus(current.status)) return
@@ -4184,7 +4101,8 @@ async function startManualRatingBackfillJob(input: unknown) {
     })
     return jobId
   } catch (error) {
-    if (activeManualRatingJobId === jobId) activeManualRatingJobId = null
+    activeManualRatingJobIds.delete(jobId)
+      if (activeManualRatingJobId === jobId) activeManualRatingJobId = [...activeManualRatingJobIds].at(-1) ?? null
     throw error
   }
 }
@@ -5370,17 +5288,9 @@ function localDataMiddleware(): HttpMiddleware {
             if (input.source === 'mumu' && !localGuixuMumuAvailable(req)) {
               return sendJson(res, 403, { error: 'local_mumu_only', message: 'MuMu 采集仅在本机管理页可用' })
             }
-            let reserved = false
+
             try {
-              ensureJiuyouCollectionAvailable()
-              if (jiuyouStartPending) throw new Error('九幽采集正在启动，请稍后重试')
-              if (activeRegistrationDiscoveries.size) throw new Error('妖盟补录采集正在执行，请稍后重试')
-              if (guixuStartPending) throw new Error('归墟采集正在启动，请稍后重试')
-              guixuStartPending = true
-              reserved = true
-              if (isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
-                throw new Error('每日采集正在执行，请稍后重试')
-              }
+
               const accountId = cleanText(input.accountId)
               if (input.source === 'pool' && !(await loadGuixuAccountOptions()).some(row => row.accountId === accountId && row.ready)) {
                 return sendJson(res, 400, { error: 'invalid_guixu_account', message: '请选择可用的采集账号' })
@@ -5396,7 +5306,7 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'guixu_collector_unavailable',
                 message: busy ? '已有采集任务正在执行，请稍后重试' : '归墟采集器暂不可用，请稍后重试',
               })
-            } finally { if (reserved) guixuStartPending = false }
+            }
           }
 
           const guixuJobMatch = pathname.match(/^\/local-admin\/guixu\/jobs\/([0-9a-f-]{36})(\/workbook)?$/i)
@@ -5436,13 +5346,9 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, { ok: false, message: '启动参数无效' })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
-            let reserved = false
+
             try {
-              reserveJiuyouStart()
-              reserved = true
-              if (activeRegistrationDiscoveries.size || isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
-                throw new Error('已有采集任务正在执行，请稍后重试')
-              }
+
               const refreshLogin = input.refreshLogin === true
               const [runtimeAccounts, regions, privateRows] = await Promise.all([
                 loadStoredAccounts(), loadRoutingRegions(), refreshLogin ? readPrivateAccountRows() : Promise.resolve([]),
@@ -5462,7 +5368,7 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, busy ? 409 : invalid ? 400 : 503, { ok: false,
                 error: busy ? 'collection_busy' : invalid ? 'invalid_scope_plan' : 'jiuyou_batch_unavailable',
                 message: busy || invalid ? message : '分组任务暂不可用，请检查账号配置和采集器' })
-            } finally { if (reserved) jiuyouStartPending = false }
+            }
           }
 
           if (req.method === 'PUT' && pathname === '/local-admin/jiuyou/schedule') {
@@ -5582,10 +5488,9 @@ function localDataMiddleware(): HttpMiddleware {
                 message: '当前 MuMu 登录态只能在本机管理页使用',
               })
             }
-            let reserved = false
+
             try {
-              reserveJiuyouStart()
-              reserved = true
+
               const jobId = await startJiuyouMumuLocalExportJob()
               auditRequest(req, 'admin_jiuyou_mumu_export_started', true, { jobId }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued' })
@@ -5598,8 +5503,6 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'mumu_capture_unavailable',
                 message: busy ? rawMessage : '当前 MuMu 九幽采集暂不可用，请确认本机 MuMu 已登录后再试',
               })
-            } finally {
-              if (reserved) jiuyouStartPending = false
             }
           }
 
@@ -5642,10 +5545,9 @@ function localDataMiddleware(): HttpMiddleware {
                 message: '本机九幽采集只能在本地管理页启动',
               })
             }
-            let reserved = false
+
             try {
-              reserveJiuyouStart()
-              reserved = true
+
               const input = await readRequestJson(req)
               const collectionMode = cleanText(input.collectionMode)
               if (collectionMode && collectionMode !== 'vpn_chained_socks5') {
@@ -5674,8 +5576,6 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'jiuyou_account_invalid',
                 message,
               })
-            } finally {
-              if (reserved) jiuyouStartPending = false
             }
           }
 
@@ -5788,14 +5688,9 @@ function localDataMiddleware(): HttpMiddleware {
               intervalSeconds: body.intervalSeconds === undefined ? 0 : body.intervalSeconds as number,
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
-            let reserved = false
+
             try {
-              reserveJiuyouStart()
-              reserved = true
-              if (activeRegistrationDiscoveries.size) throw new Error('妖盟补录采集正在执行，请稍后重试')
-              if (isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
-                throw new Error('每日采集正在执行，请稍后重试')
-              }
+
               const [privateRows, runtimeAccounts, regions] = await Promise.all([
                 existingLoginJsonOnly ? Promise.resolve([]) : readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
               ])
@@ -5818,8 +5713,6 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'jiuyou_batch_unavailable',
                 message: busy ? '已有采集任务正在执行，请稍后重试' : '全部账号分组任务暂不可用，请检查账号库和采集器',
               })
-            } finally {
-              if (reserved) jiuyouStartPending = false
             }
           }
 
@@ -5830,14 +5723,9 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_account_input', message: '此入口仅使用当前账号的已有登录 JSON' })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
-            let reserved = false
+
             try {
-              reserveJiuyouStart()
-              reserved = true
-              if (activeRegistrationDiscoveries.size) throw new Error('妖盟补录采集正在执行，请稍后重试')
-              if (isDailyCollectionServiceActive() || await isCollectionLockHeld(COLLECTION_LOCK_FILE)) {
-                throw new Error('每日采集正在执行，请稍后重试')
-              }
+
               const accountId = decodeURIComponent(accountJiuyouJsonCaptureMatch[1])
               const [runtimeAccounts, regions] = await Promise.all([loadStoredAccounts(), loadRoutingRegions()])
               const matchingAccounts = runtimeAccounts.filter(account => account.id === accountId)
@@ -5861,16 +5749,13 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'jiuyou_batch_unavailable',
                 message: busy ? '已有采集任务正在执行，请稍后重试' : '当前 JSON 分组采集暂不可用',
               })
-            } finally {
-              if (reserved) jiuyouStartPending = false
             }
           }
 
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/captures') {
-            let reserved = false
+
             try {
-              reserveJiuyouStart()
-              reserved = true
+
               const accountId = await resolveJiuyouCaptureAccount(await readRequestJson(req))
               const jobId = await startJiuyouCaptureJob(accountId)
               auditRequest(req, 'admin_jiuyou_capture_started', true, { jobId })
@@ -5886,8 +5771,6 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'jiuyou_account_invalid',
                 message,
               })
-            } finally {
-              if (reserved) jiuyouStartPending = false
             }
           }
 
@@ -5947,10 +5830,8 @@ function localDataMiddleware(): HttpMiddleware {
               })
             }
 
-            let reserved = false
             try {
-              reserveJiuyouStart()
-              reserved = true
+
               let accountId = selection.accountId
               if (selection.source === 'legacy') {
                 const saved = await saveJiuyouCredentialByAccountId(accountId)
@@ -5971,8 +5852,6 @@ function localDataMiddleware(): HttpMiddleware {
                 error: busy ? 'collection_busy' : 'jiuyou_settlement_unavailable',
                 message,
               })
-            } finally {
-              if (reserved) jiuyouStartPending = false
             }
           }
 
@@ -6324,21 +6203,23 @@ function localDataMiddleware(): HttpMiddleware {
 
           const regionSettingsMatch = pathname.match(/^\/local-admin\/cross-regions\/(\d+)\/settings$/)
           if (regionSettingsMatch && req.method === 'POST') {
-            const input = await readRequestJson(req)
-            const regionId = Number(regionSettingsMatch[1])
-            const topN = cleanTopN(input.topN)
-            const accounts = await loadStoredAccounts()
-            const nextAccounts = accounts.map((account) => (
-              account.regionId === regionId
-                ? { ...account, topN, updatedAt: new Date().toISOString() }
-                : account
-            ))
-            await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
-            const privateRows = await readPrivateAccountRows()
-            await writePrivateAccountRows(privateRows.map((row) => (
-              Number(row.region_id) === regionId ? { ...row, top_n: String(topN) } : row
-            )))
-            return sendJson(res, 200, { ok: true, rows: nextAccounts.map(sanitizeCrossAccount) })
+            return await accountStorage.run(async () => {
+              const input = await readRequestJson(req)
+              const regionId = Number(regionSettingsMatch[1])
+              const topN = cleanTopN(input.topN)
+              const accounts = await loadStoredAccounts()
+              const nextAccounts = accounts.map((account) => (
+                account.regionId === regionId
+                  ? { ...account, topN, updatedAt: new Date().toISOString() }
+                  : account
+              ))
+              await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const privateRows = await readPrivateAccountRows()
+              await writePrivateAccountRows(privateRows.map((row) => (
+                Number(row.region_id) === regionId ? { ...row, top_n: String(topN) } : row
+              )))
+              return sendJson(res, 200, { ok: true, rows: nextAccounts.map(sanitizeCrossAccount) })
+            })
           }
 
           if (pathname === '/local-admin/rating-accounts/monthly-update' && req.method === 'POST') {
@@ -6581,88 +6462,92 @@ function localDataMiddleware(): HttpMiddleware {
 
           const manualRatingScopePostMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
           if (manualRatingScopePostMatch && req.method === 'POST') {
-            const accountId = decodeURIComponent(manualRatingScopePostMatch[1])
-            const input = await readRequestJson(req)
-            if (manualRatingScopeWritePending || activeManualRatingJobId || activeCollectionAccounts.has(accountId)) {
-              return sendJson(res, 409, {
-                ok: false, error: 'manual_rating_scope_busy',
-                message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
-              })
-            }
-            // Serialize scope changes against task planning and active collectors.
-            manualRatingScopeWritePending = true
-            try {
-              const accounts = await loadStoredAccounts()
-              const account = accounts.find((row) => row.id === accountId)
-              if (!account) {
-                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
-              }
-              const { catalog } = await loadManualRatingProjectionContext()
-              let scope: { minSid: number; maxSid: number }
-              try {
-                scope = normalizeManualRatingScope(input, catalog.maxSid)
-              } catch {
-                return sendJson(res, 400, {
-                  ok: false,
-                  error: 'invalid_manual_rating_scope',
-                  message: '范围无效，请填写当前山头目录内的有效整数范围',
+            return await accountStorage.run(async () => {
+              const accountId = decodeURIComponent(manualRatingScopePostMatch[1])
+              const input = await readRequestJson(req)
+              if (manualRatingScopeWritePending || activeCollectionAccounts.has(accountId)) {
+                return sendJson(res, 409, {
+                  ok: false, error: 'manual_rating_scope_busy',
+                  message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
                 })
               }
-              const updatedAt = new Date().toISOString()
-              const updated: StoredCrossAccount = {
-                ...account,
-                manualRatingScope: {
-                  ...scope,
+              // Serialize scope changes against task planning and active collectors.
+              manualRatingScopeWritePending = true
+              try {
+                const accounts = await loadStoredAccounts()
+                const account = accounts.find((row) => row.id === accountId)
+                if (!account) {
+                  return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+                }
+                const { catalog } = await loadManualRatingProjectionContext()
+                let scope: { minSid: number; maxSid: number }
+                try {
+                  scope = normalizeManualRatingScope(input, catalog.maxSid)
+                } catch {
+                  return sendJson(res, 400, {
+                    ok: false,
+                    error: 'invalid_manual_rating_scope',
+                    message: '范围无效，请填写当前山头目录内的有效整数范围',
+                  })
+                }
+                const updatedAt = new Date().toISOString()
+                const updated: StoredCrossAccount = {
+                  ...account,
+                  manualRatingScope: {
+                    ...scope,
+                    updatedAt,
+                  },
                   updatedAt,
-                },
-                updatedAt,
+                }
+                const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+                await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+                const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+                const safeAccount = safeRows.find((row) => row.id === accountId)
+                auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
+                  accountId,
+                  minSid: scope.minSid,
+                  maxSid: scope.maxSid,
+                }, authUser)
+                return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
+              } finally {
+                manualRatingScopeWritePending = false
               }
-              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
-              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-              const safeAccount = safeRows.find((row) => row.id === accountId)
-              auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
-                accountId,
-                minSid: scope.minSid,
-                maxSid: scope.maxSid,
-              }, authUser)
-              return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
-            } finally {
-              manualRatingScopeWritePending = false
-            }
+            })
           }
 
           const manualRatingScopeDeleteMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
           if (manualRatingScopeDeleteMatch && req.method === 'DELETE') {
-            const accountId = decodeURIComponent(manualRatingScopeDeleteMatch[1])
-            if (manualRatingScopeWritePending || activeManualRatingJobId || activeCollectionAccounts.has(accountId)) {
-              return sendJson(res, 409, {
-                ok: false, error: 'manual_rating_scope_busy',
-                message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
-              })
-            }
-            // Serialize scope changes against task planning and active collectors.
-            manualRatingScopeWritePending = true
-            try {
-              const accounts = await loadStoredAccounts()
-              const account = accounts.find((row) => row.id === accountId)
-              if (!account) {
-                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+            return await accountStorage.run(async () => {
+              const accountId = decodeURIComponent(manualRatingScopeDeleteMatch[1])
+              if (manualRatingScopeWritePending || activeCollectionAccounts.has(accountId)) {
+                return sendJson(res, 409, {
+                  ok: false, error: 'manual_rating_scope_busy',
+                  message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
+                })
               }
-              const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
-              const updated: StoredCrossAccount = {
-                ...accountWithoutScope,
-                updatedAt: new Date().toISOString(),
+              // Serialize scope changes against task planning and active collectors.
+              manualRatingScopeWritePending = true
+              try {
+                const accounts = await loadStoredAccounts()
+                const account = accounts.find((row) => row.id === accountId)
+                if (!account) {
+                  return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+                }
+                const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
+                const updated: StoredCrossAccount = {
+                  ...accountWithoutScope,
+                  updatedAt: new Date().toISOString(),
+                }
+                const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+                await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+                const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+                const safeAccount = safeRows.find((row) => row.id === accountId)
+                auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
+                return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
+              } finally {
+                manualRatingScopeWritePending = false
               }
-              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
-              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-              const safeAccount = safeRows.find((row) => row.id === accountId)
-              auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
-              return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
-            } finally {
-              manualRatingScopeWritePending = false
-            }
+            })
           }
 
           const manualRatingCollectionMatch = pathname.match(
@@ -6802,25 +6687,27 @@ function localDataMiddleware(): HttpMiddleware {
 
           const accountSettingsMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/settings$/)
           if (accountSettingsMatch && req.method === 'POST') {
-            const input = await readRequestJson(req)
-            const accountId = decodeURIComponent(accountSettingsMatch[1])
-            const topN = cleanTopN(input.topN)
-            const accounts = await loadStoredAccounts()
-            const account = accounts.find((row) => row.id === accountId)
-            if (!account) {
-              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
-            }
-            const updated = { ...account, topN, updatedAt: new Date().toISOString() }
-            const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-            await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
-            const privateRows = await readPrivateAccountRows()
-            await writePrivateAccountRows(privateRows.map((row) => (
-              cleanText(row.account_id) === accountId ? { ...row, top_n: String(topN) } : row
-            )))
-            return sendJson(res, 200, {
-              ok: true,
-              account: sanitizeCrossAccount(updated),
-              rows: nextAccounts.map(sanitizeCrossAccount),
+            return await accountStorage.run(async () => {
+              const input = await readRequestJson(req)
+              const accountId = decodeURIComponent(accountSettingsMatch[1])
+              const topN = cleanTopN(input.topN)
+              const accounts = await loadStoredAccounts()
+              const account = accounts.find((row) => row.id === accountId)
+              if (!account) {
+                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+              }
+              const updated = { ...account, topN, updatedAt: new Date().toISOString() }
+              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+              await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const privateRows = await readPrivateAccountRows()
+              await writePrivateAccountRows(privateRows.map((row) => (
+                cleanText(row.account_id) === accountId ? { ...row, top_n: String(topN) } : row
+              )))
+              return sendJson(res, 200, {
+                ok: true,
+                account: sanitizeCrossAccount(updated),
+                rows: nextAccounts.map(sanitizeCrossAccount),
+            })
             })
           }
 
@@ -6845,23 +6732,25 @@ function localDataMiddleware(): HttpMiddleware {
 
           const deleteAccountMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)$/)
           if (deleteAccountMatch && req.method === 'DELETE') {
-            const accountId = decodeURIComponent(deleteAccountMatch[1])
-            if (activeCollectionAccounts.has(accountId)) {
-              return sendJson(res, 409, {
-                ok: false,
-                error: 'account_collection_running',
-                message: '该账号正在采集，完成后再移除',
-              })
-            }
-            const accounts = await loadStoredAccounts()
-            if (!accounts.some((account) => account.id === accountId)) {
-              return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
-            }
-            const privateRows = await readPrivateAccountRows()
-            await writePrivateAccountRows(privateRows.filter((row) => cleanText(row.account_id) !== accountId))
-            const nextAccounts = accounts.filter((account) => account.id !== accountId)
-            await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
-            return sendJson(res, 200, { ok: true, rows: nextAccounts.map(sanitizeCrossAccount) })
+            return await accountStorage.run(async () => {
+              const accountId = decodeURIComponent(deleteAccountMatch[1])
+              if (activeCollectionAccounts.has(accountId)) {
+                return sendJson(res, 409, {
+                  ok: false,
+                  error: 'account_collection_running',
+                  message: '该账号正在采集，完成后再移除',
+                })
+              }
+              const accounts = await loadStoredAccounts()
+              if (!accounts.some((account) => account.id === accountId)) {
+                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+              }
+              const privateRows = await readPrivateAccountRows()
+              await writePrivateAccountRows(privateRows.filter((row) => cleanText(row.account_id) !== accountId))
+              const nextAccounts = accounts.filter((account) => account.id !== accountId)
+              await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              return sendJson(res, 200, { ok: true, rows: nextAccounts.map(sanitizeCrossAccount) })
+            })
           }
 
           if (pathname === '/local-admin/cross-accounts') {
@@ -6875,14 +6764,17 @@ function localDataMiddleware(): HttpMiddleware {
               return sendJson(res, 200, { rows: rows.map(row => ({ ...row, canUseExistingLoginJson: readyJsonIds.has(row.id) })) })
             }
             if (req.method === 'POST') {
-              const input = await readRequestJson(req)
-              const account = makeStoredAccount(input)
-              const nextAccounts = [account, ...accounts]
-              await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
-              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-              return sendJson(res, 201, {
-                account: safeRows.find((row) => row.id === account.id),
-                rows: safeRows,
+              return await accountStorage.run(async () => {
+                const accounts = await loadStoredAccounts()
+                const input = await readRequestJson(req)
+                const account = makeStoredAccount(input)
+                const nextAccounts = [account, ...accounts]
+                await writeJson(LOCAL_ACCOUNTS_FILE, nextAccounts)
+                const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+                return sendJson(res, 201, {
+                  account: safeRows.find((row) => row.id === account.id),
+                  rows: safeRows,
+              })
               })
             }
           }
@@ -7208,9 +7100,6 @@ function apiMiddleware(): HttpMiddleware {
             if (alliance && !needsDiscovery) {
               const managed = siteAuth.setManagedAlliance(localUser, alliance, 'active', 'admin')
               return sendJson(res, 200, { ok: true, status: 'active', alliance: managed })
-            }
-            if (guixuStartPending || guixuService.isBusy() || activeJiuyouJobId || jiuyouStartPending) {
-              return sendJson(res, 409, { error: 'collection_busy', message: '已有采集任务正在执行，请稍后重试' })
             }
             const jobId = await startRegistrationDiscoveryJob(unionId)
             return sendJson(res, 202, { ok: true, status: 'discovering', jobId })

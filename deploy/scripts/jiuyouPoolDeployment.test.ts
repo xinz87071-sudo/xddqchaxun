@@ -46,13 +46,14 @@ describe('Jiuyou pool systemd deployment', () => {
     expect(wrapper).not.toMatch(/(?:password|cookie|secret_id|signature)\s*=/i)
   })
 
-  it('takes the same shared lock as daily collection before starting a tick', () => {
-    expect(wrapper).toContain('daily-collection.lock')
+  it('takes a scheduler-only lock without blocking other collection types', () => {
+    expect(wrapper).toContain('jiuyou-scheduled-run.lock')
+    expect(wrapper).not.toContain('daily-collection.lock')
     expect(wrapper).toContain('exec 9>"$lock_file"')
     expect(wrapper).toContain('/usr/bin/flock -n 9')
     expect(wrapper.indexOf('exec 9>"$lock_file"')).toBeLessThan(wrapper.indexOf('exec "$python_command"'))
-    expect(wrapper).toContain('collector_pattern=')
-    expect(wrapper).toContain('[j]iuyou_pool.py')
+    expect(wrapper).not.toContain('collector_pattern=')
+    expect(wrapper).not.toContain('/usr/bin/pgrep')
   })
 
   it('keeps schedule and authoritative SQLite merge boundaries explicit in the operator runbook', () => {

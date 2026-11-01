@@ -94,6 +94,7 @@ it('uses the explicit saved range over HTTP and refuses stale, empty or concurre
 
   try {
     await mkdir(scripts, { recursive: true })
+    await writeFile(path.join(scripts, 'account_task_lock.py'), await readFile(path.join(repositoryRoot, 'runtime/scripts/account_task_lock.py')))
     await mkdir(markers, { recursive: true })
     await writeFile(path.join(scripts, 'collect_manual_rating_account.py'), fakeCollector, 'utf8')
     const maintained = JSON.parse(await readFile(path.join(repositoryRoot, 'samples', 'mountains.json'), 'utf8'))

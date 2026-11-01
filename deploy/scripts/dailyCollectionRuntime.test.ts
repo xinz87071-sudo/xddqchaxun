@@ -193,14 +193,14 @@ describe('daily collection runtime harness', () => {
     expect(result.records).toHaveLength(9)
   })
 
-  runRuntimeTest('does not invoke collectors when the shared lock or process guard is busy', () => {
+  runRuntimeTest('blocks duplicate scheduled runs but allows unrelated collector processes', () => {
     const lockBusy = runHarness({ lockBusy: true })
     expect(lockBusy.status).toBe(0)
     expect(lockBusy.records).toHaveLength(0)
 
     const processBusy = runHarness({ processBusy: true })
     expect(processBusy.status).toBe(0)
-    expect(processBusy.records).toHaveLength(0)
+    expect(processBusy.records).toHaveLength(9)
   })
 
   runRuntimeTest('stops before a retry member stage when Beijing date changes mid-round', () => {

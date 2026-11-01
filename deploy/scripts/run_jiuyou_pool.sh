@@ -14,7 +14,7 @@ pool_file="${XDDQ_JIUYOU_POOL_FILE:-$runtime_root/secrets/cross_accounts.private
 config_file="${XDDQ_JIUYOU_SCHEDULE_FILE:-$runtime_root/config/jiuyou_schedule.json}"
 state_dir="${XDDQ_JIUYOU_STATE_DIR:-$runtime_root/outputs/jiuyou_pool}"
 lock_root="$runtime_root/locks"
-lock_file="${XDDQ_COLLECTION_LOCK_FILE:-$lock_root/daily-collection.lock}"
+lock_file="$lock_root/jiuyou-scheduled-run.lock"
 pool_script="$scripts_root/jiuyou_pool.py"
 
 export XDDQ_RUNTIME_ROOT="$runtime_root"
@@ -79,19 +79,10 @@ done
 mkdir -p "$lock_root"
 exec 9>"$lock_file"
 if ! /usr/bin/flock -n 9; then
-  echo 'Jiuyou pool skipped because another collection holds the shared lock.'
+  echo 'Jiuyou pool skipped because this scheduled tick is already active.'
   exit 0
 fi
-export XDDQ_COLLECTION_LOCK_HELD=1
-
-# The shared lock covers current collectors.  This process check also avoids
-# overlapping with an older collector invocation that predates the shared
-# lock.  The bracketed command names prevent pgrep from matching itself.
-collector_pattern='[c]ollect_full_union_pool.py|[c]ollect_full_member_pool.py|[d]aily_update_cross_regions.py|[c]ollect_jiuyou_admin_groups.py|[j]iuyou_pool.py'
-if /usr/bin/pgrep -f "$collector_pattern" >/dev/null 2>&1; then
-  echo 'Jiuyou pool skipped because another collection process is running.'
-  exit 0
-fi
+# Other collectors may run: game accounts are leased independently by Python.
 
 # One timer event can only cause one discovery attempt per month and
 # one collection attempt per scheduled date: those markers are persisted by

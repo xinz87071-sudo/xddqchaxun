@@ -5,6 +5,8 @@ session material stay in process memory and are never written or echoed.
 """
 from __future__ import annotations
 
+from account_task_lock import AccountBusy, AccountLease
+
 import argparse
 import asyncio
 from contextlib import contextmanager, nullcontext
@@ -489,7 +491,7 @@ async def collect_guild_overview(
     except Exception:
         return _response("error", "invalid_request", ["请求参数不完整或格式无效。"])
 
-    lock_factory = deps.get("lock_factory", query_locks)
+    lock_factory = deps.get("lock_factory", lambda: AccountLease(["37:" + request["account"]["username"].casefold()]))
     try:
         lock_context = lock_factory()
         with lock_context:
@@ -524,6 +526,8 @@ async def collect_guild_overview(
             result["loginDiagnostics"] = login_diagnostics.sanitize_diagnostics(
                 getattr(deps.get("_diagnostics_owner"), "_login_diagnostics", deps.get("_login_diagnostics")))
             return result
+    except AccountBusy:
+        return _response("unavailable", "account_busy", [str(AccountBusy())])
     except LockBusy:
         return _response("unavailable", "collection_busy", ["妖盟概览或每日采集正在运行，本次查询未启动。"])
     except Exception:

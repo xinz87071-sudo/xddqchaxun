@@ -68,7 +68,7 @@ export function AdminGuixuPanel() {
   const startPending = useRef(false)
   const selectedJob = summary?.jobs.find(job => job.id === selectedId) || null
   const filteredAccounts = useMemo(() => filterGuixuAccounts(accounts, query), [accounts, query])
-  const busy = starting || Boolean(summary?.activeJobId)
+  const busy = starting
   const ready = source === 'mumu' ? summary?.localMumuAvailable === true : accounts.some(row => row.accountId === accountId && row.ready)
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -106,14 +106,11 @@ export function AdminGuixuPanel() {
     const poll = async () => {
       let finished = false
       try {
-        const job = await fetchGuixuJob(jobId, controller.signal)
+        const next = await fetchGuixuSummary(controller.signal)
         if (controller.signal.aborted) return
         consecutiveFailures = 0
-        finished = job.status !== 'running'
-        setSummary(current => current ? {
-          ...current, activeJobId: finished ? null : job.id,
-          jobs: [job, ...current.jobs.filter(row => row.id !== job.id)],
-        } : current)
+        finished = !next.activeJobId
+        setSummary(next)
         setError(null)
       } catch (e) {
         if (!controller.signal.aborted) {

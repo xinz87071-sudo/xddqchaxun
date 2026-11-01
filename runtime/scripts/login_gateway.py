@@ -17,6 +17,7 @@ from typing import Any, Mapping
 import uuid
 
 from account_pool_lock import pool_lock
+from account_task_lock import AccountBusy, AccountLease, account_lease
 from login_diagnostics import LoginStageError, mark_failure, mark_stage, material_ready, sanitize_diagnostics
 from runtime_paths import runtime_root
 
@@ -110,11 +111,13 @@ def run_pool_refresh(implementation, account_id: str, **kwargs):
     kwargs.update(job_id=job_id, jobs_dir=directory)
     started = datetime.now(timezone.utc).isoformat()
     try:
-        with login_lock():
+        from refresh_login_material_from_credentials import ACCOUNTS_FILE, PRIVATE_CSV
+        with account_lease(account_id, accounts_file=kwargs.get('accounts_file', ACCOUNTS_FILE),
+                           private_csv=kwargs.get('private_csv', PRIVATE_CSV)):
             result = implementation(account_id, **kwargs)
-    except GatewayBusy as exc:
-        result = {'ok': False, 'jobId': job_id, 'accountId': account_id, 'errorCode': 'login_gateway_busy',
-                  'error': str(exc), 'loginDiagnostics': mark_failure(None, exc)}
+    except AccountBusy as exc:
+        result = {'ok': False, 'jobId': job_id, 'accountId': account_id, 'errorCode': 'account_busy',
+                  'skipped': True, 'error': str(exc), 'message': str(exc)}
     result = decorate_job(result)
     # The backend's own job includes progress, timestamps and safe fixed errors.
     # Preserve it rather than replacing it with the smaller private return value.
@@ -140,7 +143,7 @@ def refresh_pool(account_id: str, **kwargs):
 
 
 def capture_current(implementation, *args, **kwargs):
-    with login_lock():
+    with AccountLease(['device:mumu']):
         return implementation(*args, **kwargs)
 
 
@@ -158,7 +161,7 @@ def credentials_material(username: str, password: str, *, server_id: int | None,
     def record(phase, status, code):
         nonlocal diagnostic
         diagnostic = mark_stage(diagnostic, phase, status, code=code)
-    with login_lock():
+    with AccountLease(['37:' + username.strip().casefold()]):
         phase = 'account_storage'
         try:
             context_path = deps.get('sdk_context_path') or (

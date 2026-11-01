@@ -110,15 +110,15 @@ describe('Jiuyou settlement summary sanitizer', () => {
 })
 
 describe('Jiuyou settlement HTTP contract', () => {
-  it('resolves and rejects the account before reserving, backing up, or spawning a worker', () => {
+  it('resolves and rejects the account before backing up or spawning a worker', () => {
     const routeStart = applicationSource.indexOf("const jiuyouSettlementMatch = pathname.match(")
     const routeEnd = applicationSource.indexOf('const jiuyouJobMatch = pathname.match(', routeStart)
     const route = applicationSource.slice(routeStart, routeEnd)
     expect(route).toContain('selectJiuyouSettlementAccount({')
     expect(route).toContain('buildJiuyouPoolAccountOptions(')
     expect(route).toContain('buildJiuyouAccountOptions(')
-    expect(route.indexOf('if (!selection.ok)')).toBeLessThan(route.indexOf('reserveJiuyouStart()'))
-    expect(route.indexOf('reserveJiuyouStart()')).toBeLessThan(route.indexOf('backupJiuyouCaptureStoreForSettlement()'))
+    expect(route).not.toContain('reserveJiuyouStart()')
+    expect(route.indexOf('if (!selection.ok)')).toBeLessThan(route.indexOf('backupJiuyouCaptureStoreForSettlement()'))
     expect(route.indexOf('backupJiuyouCaptureStoreForSettlement()')).toBeLessThan(route.indexOf('startJiuyouSettlementJob('))
     expect(applicationSource).toContain('sanitizeJiuyouRegularCaptureJob(job)')
   })

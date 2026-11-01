@@ -2303,11 +2303,11 @@ describe('jiuyou capture server range', () => {
 })
 
 describe('jiuyou capture start guard', () => {
-  it('reserves the Jiuyou login slot before asynchronous credential persistence', () => {
-    expect(applicationSource).toContain('let jiuyouStartPending = false')
-    expect(applicationSource).toContain('reserveJiuyouStart()')
-    expect(applicationSource).toContain('activeJiuyouJobId || jiuyouStartPending')
-    expect(applicationSource).toContain('if (reserved) jiuyouStartPending = false')
+  it('tracks concurrent Jiuyou jobs without reserving a whole-site login slot', () => {
+    expect(applicationSource).toContain('const activeJiuyouJobIds = new Set<string>()')
+    expect(applicationSource).toContain('activeJiuyouJobIds.delete(jobId)')
+    expect(applicationSource).not.toContain('jiuyouStartPending')
+    expect(applicationSource).not.toContain('reserveJiuyouStart()')
   })
 
   it('exposes premium public data and an accountId-only admin start path', () => {

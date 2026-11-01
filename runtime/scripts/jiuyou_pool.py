@@ -509,7 +509,7 @@ def main(argv=None):
             if pathlib.Path(worker_python).resolve() != pathlib.Path(sys.executable).resolve():
                 command = [worker_python, str(pathlib.Path(__file__).resolve()), *(sys.argv[1:] if argv is None else argv)]
                 return subprocess.run(command, env=dict(os.environ, XDDQ_JIUYOU_REEXEC='1')).returncode
-        with pool_lock(args.pool):
+        with pool_lock(runtime / "locks" / "jiuyou-scheduler" / "sentinel"):
             now = datetime.now(CHINA)
             month = now.strftime('%Y-%m')
             state_path = state_dir / f'{month}.json'

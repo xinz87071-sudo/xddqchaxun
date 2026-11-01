@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import nullcontext, contextmanager
 import datetime as dt
 import itertools
 import json
@@ -24,6 +24,7 @@ from typing import Any, Iterator
 
 import collect_jiuyou_admin_groups as collector
 import account_pool_lock
+from account_task_lock import task_lease, account_keys, AccountBusy
 from login_diagnostics import sanitize_diagnostics
 
 
@@ -424,6 +425,11 @@ async def run_batch(
     loop = asyncio.get_running_loop()
     last_start_time: float | None = None
 
+    @task_lease(lambda b: account_keys(b['account']['accountId'],
+        accounts_file=b['account'].get('accountsFile') or collector.holy.DEFAULT_ACCOUNTS_FILE,
+        private_csv=b['account'].get('privateCsv') or collector.holy.DEFAULT_PRIVATE_CSV),
+        on_busy=lambda b: {'error': AccountBusy(), 'progress': 0,
+                          'completionOrder': next(completion_order)})
     async def collect_account(
         account: dict[str, Any],
         cancel_event: threading.Event,
@@ -686,6 +692,10 @@ async def run_batch(
             )
             consecutive_network_session_failures = 0
             return None
+        except collector.AccountBusy:
+            account["status"] = "skipped"
+            public_row.update(status="skipped", failureCode="account_busy", message=str(collector.AccountBusy()))
+            return None
         except ScopeMismatchError:
             account['status'] = 'failed'
             public_row.update(status='failed', failureCode='scope_mismatch',
@@ -856,7 +866,8 @@ async def run_batch(
     _refresh_counts(job)
     if job['accountSuccess'] == 0:
         job['status'] = 'failed'
-        job['message'] = '没有账号成功读取九幽分组'
+        only_busy = all(row.get('failureCode') == 'account_busy' for row in job['accounts'])
+        job['message'] = '所有所选账号均正在执行其他任务，本次已跳过，请等待账号空闲' if only_busy else '没有账号成功读取九幽分组'
         job['requiresAdminAttention'] = True
     else:
         job['status'] = 'success'
@@ -968,14 +979,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        with collection_lock(), shared_account_pool_lock():
-            job = asyncio.run(run_batch(
-                job_id,
-                accounts,
-                concurrency=cli.concurrency,
-                interval_seconds=cli.interval_seconds,
-                export_packages=os.environ.get('XDDQ_JIUYOU_EXPORT_PACKAGES') == '1',
-            ))
+        job = asyncio.run(run_batch(
+            job_id,
+            accounts,
+            concurrency=cli.concurrency,
+            interval_seconds=cli.interval_seconds,
+            export_packages=os.environ.get('XDDQ_JIUYOU_EXPORT_PACKAGES') == '1',
+        ))
     except CollectionLockBusy:
         job = _lock_busy_job(
             job_id, accounts, concurrency=cli.concurrency, interval_seconds=cli.interval_seconds,

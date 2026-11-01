@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 from rating_merge_epochs import init_rating_merge_schema, record_cross_region_observation
 from login_diagnostics import LoginStageError, failure_details, record_runtime_stage
 from game_ws_session import open_authenticated_websocket, load_game_login_material
+from account_task_lock import cli_account_lease
 from cross_server_scope import validate_cross_server_scope
 from server_identity import player_server_id
 
@@ -852,7 +853,8 @@ def main() -> int:
     ap.add_argument("--expected-server-end", type=int, default=0, help="可选；账号预期服段结束区服")
     args = ap.parse_args()
     try:
-        return asyncio.run(run(args))
+        with cli_account_lease(args):
+            return asyncio.run(run(args))
     except KeyboardInterrupt:
         return 130
     except Exception as e:

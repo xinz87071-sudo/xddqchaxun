@@ -2,6 +2,8 @@
 """Single-group, serial Guixu WarSeason collector for the local admin API."""
 from __future__ import annotations
 
+from account_task_lock import AccountBusy, AccountLease, account_lease
+
 import argparse
 import asyncio
 import datetime as dt
@@ -257,7 +259,11 @@ async def collect_job(
             diagnostics_owner, phase, status, code=code, http_status=http_status
         )
 
+    lease = account_lease(account_id, accounts_file=runtime / "secrets" / "cross_accounts.local.json") if source == "pool" else AccountLease(["device:mumu"])
+    lease_entered = False
     try:
+        lease.__enter__()
+        lease_entered = True
         stage("login", 0, 1, "准备登录会话")
         # login_resolver's result is never added to job/capture/workbook.
         login = await asyncio.to_thread(resolver, source, str(account_id or ""))
@@ -393,6 +399,9 @@ async def collect_job(
             terminal_status = "success"
             terminal_message = "16 盟成员与工作簿采集完成"
         stage("export", 1, 1, "工作簿生成完成")
+    except AccountBusy:
+        terminal_status = "error"
+        terminal_message = str(AccountBusy())
     except guixu.diagnostics.LoginStageError as exc:
         caught_error = exc
         terminal_status = "error"
@@ -473,6 +482,8 @@ async def collect_job(
             # clients, preserve the collector's terminal connection evidence.
             if guixu.diagnostics.stage(diagnostics_owner._login_diagnostics, "connection").get("status") != "closed":
                 record_stage("connection", "closed")
+        if lease_entered:
+            lease.__exit__(None, None, None)
         # Write the final sanitized evidence once per task instead of taking a
         # repeated account-library read/write lock for every request response.
         try:

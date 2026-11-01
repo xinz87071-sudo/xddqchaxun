@@ -144,7 +144,7 @@ describe('归墟 collection job service', () => {
     })
 
     const first = service.startCollection({ source: 'pool', accountId: 'account-17' })
-    await expect(service.startCollection({ source: 'mumu' })).rejects.toThrow('已有归墟采集任务')
+    await expect(service.startCollection({ source: 'pool', accountId: 'account-17' })).rejects.toThrow('该账号已有归墟采集任务')
     const queued = await first
 
     expect(service.isBusy()).toBe(true)
@@ -176,6 +176,30 @@ describe('归墟 collection job service', () => {
     await service.close()
     expect(service.isBusy()).toBe(false)
     expect((await service.getJob(queued.id))?.status).toBe('error')
+  })
+
+  it('runs different accounts concurrently and releases only the finished reservation', async () => {
+    const roots = await fixtureRoots()
+    const children = new Map<string, FakeChild>()
+    const service = makeService({ ...roots, runner: (_command, args) => {
+      const child = new FakeChild()
+      children.set(args[args.indexOf('--job-id') + 1], child)
+      return child as unknown as ChildProcess
+    } })
+    try {
+      const [first, second] = await Promise.all([
+        service.startCollection({ source: 'pool', accountId: 'account-a' }),
+        service.startCollection({ source: 'pool', accountId: 'account-b' }),
+      ])
+      expect(first.id).not.toBe(second.id)
+      expect(children.size).toBe(2)
+      children.get(first.id)!.finish(1)
+      await waitForJob(service, first.id, 'error')
+      expect(service.isBusy()).toBe(true)
+      await expect(service.startCollection({ source: 'pool', accountId: 'account-b' })).rejects.toThrow('该账号')
+      await service.startCollection({ source: 'pool', accountId: 'account-a' })
+    } finally { await service.close() }
+    expect(service.isBusy()).toBe(false)
   })
 
   it('accepts a successful 16-alliance manifest and returns only the controlled workbook', async () => {

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from account_task_lock import account_keys, task_lease, AccountBusy
+
 import argparse
 import calendar
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -18,6 +20,7 @@ from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 import history_db
+import collect_cross_region as cross_collector
 from login_diagnostics import (
     LoginStageError, MESSAGES, is_explicit_session_expiry, material_ready, sanitize_diagnostics,
 )
@@ -544,19 +547,21 @@ def refresh_login_material_for_daily(account: dict[str, Any]) -> dict[str, Any]:
     account_id = str(account.get('id') or '').strip()
     if not account_id:
         return {'ok': False, 'error': '账号缺少 accountId'}
-    # SDK 登录会触发渠道风控，所有刷新必须单通道执行；同时保护运行态账号 JSON 与私密 CSV。
+    # Only this batch's SDK stage is queued; other jobs/accounts are independent.
+    # The refresh implementation protects its short storage writes itself.
     with SDK_REFRESH_GATE:
-        with SAVE_ACCOUNT_LOCK:
-            result = refresh_account_login_material(
-                account_id,
-                job_id=f'daily-refresh-{account_region_id(account)}-{uuid.uuid4().hex[:8]}',
-                allow_mumu_context=False,
-            )
-            if result.get('loginDiagnostics'):
-                account['loginDiagnostics'] = sanitize_diagnostics(result['loginDiagnostics'])
-            return result
+        result = refresh_account_login_material(
+            account_id,
+            job_id=f'daily-refresh-{account_region_id(account)}-{uuid.uuid4().hex[:8]}',
+            allow_mumu_context=False,
+        )
+        if result.get('loginDiagnostics'):
+            account['loginDiagnostics'] = sanitize_diagnostics(result['loginDiagnostics'])
+        return result
 
 
+@task_lease(lambda b: account_keys(str(b["account"].get("id") or ""), accounts_file=cross_collector.ACCOUNTS_FILE),
+    on_busy=lambda b: make_result_row(b["account"], status="skipped", message=str(AccountBusy()), started_at=now_iso()))
 def run_one_account(
     account: dict[str, Any],
     *,
@@ -852,6 +857,4 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    from account_pool_lock import pool_lock
-    with pool_lock(PRIVATE_CSV):
-        raise SystemExit(main())
+    raise SystemExit(main())

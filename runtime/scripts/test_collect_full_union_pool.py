@@ -530,7 +530,7 @@ class FullPoolLoginRefreshTests(unittest.IsolatedAsyncioTestCase):
                         cause=collector.RepeatedWssNoResponse(),
                     )
                     self.assertIsNone(denied)
-                    self.assertIn("recovery_budget_busy", reason)
+                    self.assertIn("该游戏账号正在执行其他任务", reason)
                     self.assertEqual(calls, ["started"])
                 finally:
                     release.set()

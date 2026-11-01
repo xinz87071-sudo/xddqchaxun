@@ -7,6 +7,7 @@ file is used, so old blocked/quota state cannot suppress a new account attempt.
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import pathlib
 from contextlib import contextmanager
@@ -91,9 +92,9 @@ class RecoveryBudget:
         self.failure_limit = failure_limit
 
 
-    def _try_lock(self) -> tuple[object | None, str]:
+    def _try_lock(self, account_key="") -> tuple[object | None, str]:
         """Return (open lock file, reason); empty reason means the lock is held."""
-        lock_path = self.path.with_name(self.path.name + ".lock")
+        lock_path = self.path.with_name(self.path.name + "." + hashlib.sha256(account_key.encode()).hexdigest() + ".lock")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             handle = lock_path.open("a+b", buffering=0)
@@ -165,7 +166,7 @@ class RecoveryBudget:
             raise ValueError("account_key must be a non-empty string")
         if not isinstance(fallback, bool):
             raise ValueError("fallback must be a boolean")
-        lock, reason = self._try_lock()
+        lock, reason = self._try_lock(account_key)
         if reason:
             yield RecoveryAttempt(False, reason)
             return

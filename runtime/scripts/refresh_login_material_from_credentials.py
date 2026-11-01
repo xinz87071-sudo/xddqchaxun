@@ -8,6 +8,8 @@ secrets/login_materials/*.secrets.json。失败时只标记错误，不清空旧
 
 from __future__ import annotations
 
+from account_task_lock import storage_lock
+
 import argparse
 import json
 import os
@@ -758,7 +760,7 @@ def _refresh_account_login_material_impl(
     try:
         set_progress(job, 1, '读取跨服账号与私密 CSV')
         write_job(job_id, job, jobs_dir)
-        with account_library_lock if account_library_lock is not None else nullcontext():
+        with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
             _check_cancelled(cancel_event)
             if strict_batch_runtime:
                 account, accounts = find_unique_enabled_runtime_account(account_id, accounts_file)
@@ -784,7 +786,7 @@ def _refresh_account_login_material_impl(
 
         set_progress(job, 2, '加载 SDK 设备上下文')
         write_job(job_id, job, jobs_dir)
-        with account_library_lock if account_library_lock is not None else nullcontext():
+        with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
             _check_cancelled(cancel_event)
             # New per-account device profiles also share one backing file.
             sdk_context, device_profile_id = resolve_sdk_context_for_credential(
@@ -869,7 +871,7 @@ def _refresh_account_login_material_impl(
             # Concurrent aliases can resolve to the same player in the same
             # second. Give each refresh its own directory so login material
             # atomic temp paths cannot collide across accounts.
-            output_dir=pathlib.Path(output_dir) / job_id if account_library_lock is not None else pathlib.Path(output_dir),
+            output_dir=pathlib.Path(output_dir) / job_id,
             timeout=timeout,
             job=job,
             job_id=job_id,
@@ -883,7 +885,7 @@ def _refresh_account_login_material_impl(
 
         set_progress(job, 5, '写入登录 JSON 并更新账号状态')
         write_job(job_id, job, jobs_dir)
-        with account_library_lock if account_library_lock is not None else nullcontext():
+        with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
             _check_cancelled(cancel_event)
             if strict_batch_runtime:
                 account, accounts, _credential, private_rows = _validate_strict_batch_association(
@@ -893,7 +895,7 @@ def _refresh_account_login_material_impl(
                     expected_identity=strict_credential_identity,
                 )
                 latest_account = account
-            elif account_library_lock is not None:
+            else:
                 # Other account logins may have finished since the initial read.
                 # Merge into the current catalog, never write a stale snapshot.
                 accounts = read_accounts(accounts_file)
@@ -954,7 +956,7 @@ def _refresh_account_login_material_impl(
             # A library-sync failure must not erase already-issued HTTP material.
             # Still expose its distinct storage phase instead of a false green row.
             try:
-                with account_library_lock if account_library_lock is not None else nullcontext():
+                with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
                     current_accounts = read_accounts(accounts_file)
                     current = next((item for item in current_accounts if clean_text(item.get('id')) == account_id), None)
                     if current and current.get('loginMaterialPath') == latest_account.get('loginMaterialPath'):
@@ -965,7 +967,7 @@ def _refresh_account_login_material_impl(
         if (strict_batch_runtime and latest_account is not None and strict_credential_identity is not None
                 and not runtime_account_persisted and not cancelled):
             try:
-                with account_library_lock if account_library_lock is not None else nullcontext():
+                with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
                     latest_account, accounts, _credential, live_private_rows = _validate_strict_batch_association(
                         account_id,
                         accounts_file=accounts_file,
@@ -985,10 +987,9 @@ def _refresh_account_login_material_impl(
                 pass
         elif latest_account is not None and not runtime_account_persisted and not cancelled and not strict_batch_runtime:
             try:
-                with account_library_lock if account_library_lock is not None else nullcontext():
-                    if account_library_lock is not None or not accounts:
-                        accounts = read_accounts(accounts_file)
-                        latest_account = next((row for row in accounts if clean_text(row.get('id')) == account_id), latest_account)
+                with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
+                    accounts = read_accounts(accounts_file)
+                    latest_account = next((row for row in accounts if clean_text(row.get('id')) == account_id), latest_account)
                     write_accounts(replace_account(accounts, apply_failure_account(latest_account, message, diagnostics)), accounts_file)
             except Exception:
                 pass
@@ -999,9 +1000,8 @@ def _refresh_account_login_material_impl(
         # best-effort account error writeback.
         if private_rows and not account_library_error and not cancelled and not strict_batch_runtime:
             try:
-                with account_library_lock if account_library_lock is not None else nullcontext():
-                    if account_library_lock is not None:
-                        _, private_rows = find_private_credential(account_id, private_csv, latest_account)
+                with storage_lock(pathlib.Path(accounts_file).parent), (account_library_lock if account_library_lock is not None else nullcontext()):
+                    _, private_rows = find_private_credential(account_id, private_csv, latest_account)
                     write_private_rows(update_private_failure(private_rows, account_id, message), private_csv)
             except Exception:
                 pass

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from account_task_lock import account_keys, task_lease, busy_job, lease_environment, storage_transaction
+
 import argparse
 import json
 import os
@@ -14,9 +16,10 @@ import time
 import uuid
 from typing import Any
 from login_diagnostics import sanitize_diagnostics
+from runtime_paths import runtime_root
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = runtime_root(__file__)
 JOBS_DIR = ROOT / "outputs" / "collection_jobs"
 ACCOUNTS_FILE = ROOT / "secrets" / "cross_accounts.local.json"
 REFRESH_SCRIPT = pathlib.Path(__file__).with_name("refresh_login_material_from_credentials.py")
@@ -107,6 +110,7 @@ def account_region_id(account_id: str) -> int:
     return 0
 
 
+@storage_transaction(lambda b: ACCOUNTS_FILE.parent)
 def record_account_failure(account_id: str, message: str) -> None:
     accounts = read_json(ACCOUNTS_FILE, [])
     if not isinstance(accounts, list):
@@ -145,12 +149,15 @@ def run_child(command: list[str]) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         command,
         cwd=ROOT,
+        env=lease_environment(),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
     )
 
 
+@task_lease(lambda b: account_keys(b["account_id"], accounts_file=ACCOUNTS_FILE),
+            on_busy=lambda b: busy_job(b, jobs_dir=JOBS_DIR))
 def collect_rating(account_id: str, job_id: str = "") -> dict[str, Any]:
     job_id = job_id or str(uuid.uuid4())
     started_at = now_iso()

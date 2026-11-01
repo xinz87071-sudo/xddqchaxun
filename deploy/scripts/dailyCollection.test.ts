@@ -62,6 +62,7 @@ describe('daily collection deployment', () => {
     expect(shellSource).toContain('Scheduled pending-member retry round $retry_round was not started because the Beijing date changed.')
     expect(shellSource).toContain('Scheduled retry rounds finished after the Beijing date changed.')
     expect(shellSource).not.toMatch(/--(?:account|password|token)\b/i)
-    expect(shellSource).toContain('collector_pattern=')
+    expect(shellSource).not.toContain('collector_pattern=')
+    expect(shellSource).not.toContain('/usr/bin/pgrep')
   })
 })

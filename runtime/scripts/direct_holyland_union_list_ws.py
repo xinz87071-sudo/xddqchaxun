@@ -35,6 +35,7 @@ import time
 from urllib.parse import quote
 from typing import Any, Dict, List, Optional, Tuple
 from contextlib import nullcontext
+from account_task_lock import storage_lock
 from login_diagnostics import (
     LoginStageError, MESSAGES, failure_details, merge_account_evidence,
     record_runtime_stage, sanitize_diagnostics,
@@ -630,7 +631,7 @@ def persist_login_evidence(args: argparse.Namespace) -> None:
     accounts_file = _path_from_arg(_arg(args, 'accounts_file'), DEFAULT_ACCOUNTS_FILE)
     lock = getattr(args, 'account_library_lock', None)
     try:
-        with lock if lock is not None else nullcontext():
+        with storage_lock(accounts_file.parent), (lock if lock is not None else nullcontext()):
             accounts = refresh_login_material_from_credentials.read_accounts(accounts_file)
             matching = [item for item in accounts if item.get('id') == account_id]
             if len(matching) != 1:

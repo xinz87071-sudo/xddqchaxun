@@ -16,6 +16,46 @@ import collect_jiuyou_all_groups as coordinator
 
 
 class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
+    def test_busy_accounts_are_skipped_without_login_while_free_accounts_collect(self):
+        self._assert_external_account_occupancy(['a'], ['b'])
+
+    def test_all_busy_accounts_report_explicit_reason_without_any_login(self):
+        self._assert_external_account_occupancy(['a', 'b'], [])
+
+    def _assert_external_account_occupancy(self, occupied, expected_calls):
+        import account_task_lock as locks
+        calls = []
+        ready, release = threading.Event(), threading.Event()
+        async def collect(args, update):
+            calls.append(args.account_id)
+            return self._capture(args.account_id, [100001])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with mock.patch.dict(os.environ, {'XDDQ_ACCOUNT_LOCK_ROOT': str(root/'locks')}):
+                def holder():
+                    keys = [key for account_id in occupied for key in locks.account_keys(
+                        account_id, accounts_file=collector.holy.DEFAULT_ACCOUNTS_FILE,
+                        private_csv=collector.holy.DEFAULT_PRIVATE_CSV)]
+                    with locks.AccountLease(keys):
+                        ready.set()
+                        release.wait(10)
+                thread = threading.Thread(target=holder)
+                thread.start()
+                self.assertTrue(ready.wait(5))
+                try:
+                    result, _, _ = self._run_with_temp_store(root,
+                        [self._account('a', 1), self._account('b', 2)], collect)
+                finally:
+                    release.set()
+                    thread.join(5)
+        self.assertEqual(calls, expected_calls)
+        busy = [row for row in result['accounts'] if row.get('failureCode') == 'account_busy']
+        self.assertEqual(len(busy), len(occupied))
+        self.assertTrue(all(row['status'] == 'skipped' for row in busy))
+        if not expected_calls:
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('所有所选账号均正在执行其他任务', result['message'])
+
     def test_scope_for_group_uses_bracket_aware_twenty_zone_mapping(self):
         self.assertEqual(
             coordinator._scope_for_group(1, 4000001),

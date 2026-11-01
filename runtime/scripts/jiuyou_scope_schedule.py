@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
 import datetime as dt
 import os
 import pathlib
@@ -79,12 +78,9 @@ def _execute_manual_scope_jobs(jobs, state, state_path, runtime_root, *, pool_fi
         for job in jobs:
             state['collections'][job['scopeKey']] = {'status': 'running', 'accountId': job['accountId'], 'jobId': job_id, 'startedAt': started}
         collector.atomic_write_json(pathlib.Path(state_path), state)
-        # Production's wrapper already holds the inherited flock. Direct CLI
-        # callers still acquire the same daily-collection lock as the web UI.
+        # Scheduler state is serialized by its own lock; game sessions lease accounts.
         try:
-            lock = nullcontext() if os.environ.get('XDDQ_COLLECTION_LOCK_HELD') == '1' else batch.collection_lock()
-            with lock:
-                result = asyncio.run(batch.run_batch(job_id, accounts, export_packages=True))
+            result = asyncio.run(batch.run_batch(job_id, accounts, export_packages=True))
         except Exception:
             result = batch._interrupted_job(job_id, accounts, min(16, max(1, len(accounts))), 0)
             if result is None:

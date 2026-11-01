@@ -7,6 +7,8 @@ Current-MuMu capture remains available through its separate explicit entry.
 """
 from __future__ import annotations
 
+from account_task_lock import account_keys, task_lease, busy_job
+
 import argparse
 import json
 import re
@@ -31,6 +33,8 @@ def redact(value: Any) -> str:
     return json.dumps(clean(value),ensure_ascii=False,sort_keys=True)
 
 
+@task_lease(lambda b: account_keys(b["account_id"], accounts_file=collect_cross_region.ACCOUNTS_FILE),
+            on_busy=lambda b: busy_job(b, jobs_dir=collect_cross_region.JOBS_DIR))
 def login_and_collect(account_id: str, job_id: str = "", adb_path="", serial="", server_id: int | None = None):
     # adb/serial are accepted only for old CLI compatibility and are never used.
     job_id=job_id or str(uuid.uuid4())

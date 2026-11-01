@@ -9,6 +9,8 @@ helpers in this file are intentionally deterministic and offline-testable.
 
 from __future__ import annotations
 
+from account_task_lock import AccountBusy, account_keys, task_lease, storage_transaction
+
 import argparse
 import asyncio
 import dataclasses
@@ -727,6 +729,7 @@ def _not_executed_attempts(
     return rows
 
 
+@task_lease(lambda b: account_keys(b["account"].account_id, accounts_file=b["accounts_file"]))
 async def collect_account_targets(
     account: EligibleManualAccount,
     work_items: Sequence[ManualRatingWorkItem],
@@ -1274,6 +1277,7 @@ def _valid_mountain_row(value: Mapping[str, Any], min_sid: int, max_sid: int) ->
     }
 
 
+@storage_transaction(lambda b: b["path"])
 def update_manual_rating_backfill_state(
     path: pathlib.Path | str,
     job: Mapping[str, Any],
@@ -1539,6 +1543,8 @@ async def run_manual_rating_backfill(
                 )
             except asyncio.CancelledError:
                 raise
+            except AccountBusy as error:
+                return _failure_attempts(job_id, items, error=str(error), error_category='account_busy')
             except Exception as error:
                 return _failure_attempts(
                     job_id,

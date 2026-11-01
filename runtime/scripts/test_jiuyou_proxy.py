@@ -15,7 +15,7 @@ import jiuyou_proxy_runner as runner
 
 class JiuyouProxyTests(unittest.TestCase):
     def test_collection_rejects_wrong_half_before_reading_groups(self):
-        args = argparse.Namespace(expected_jiuyou_scope=('2026-09', 2, 'lower'), timeout=1)
+        args = argparse.Namespace(account_id='fixture-proxy', expected_jiuyou_scope=('2026-09', 2, 'lower'), timeout=1)
         ws = AsyncMock()
         collector = runner.collector
         with patch.object(collector, 'reconnect', new=AsyncMock(return_value=(ws, 1, []))), patch.object(

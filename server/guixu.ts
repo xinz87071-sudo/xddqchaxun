@@ -304,8 +304,8 @@ export function createGuixuService(options: GuixuServiceOptions) {
   const clock = options.clock || (() => new Date())
   const timeoutMs = Math.max(1, Math.min(MAX_JOB_RUNTIME_MS, options.timeoutMs ?? MAX_JOB_RUNTIME_MS))
 
-  let activeJobId: string | null = null
-  let activeRun: ActiveRun | null = null
+  const activeJobs = new Map<string, string>()
+  const activeRuns = new Map<string, ActiveRun>()
   let closed = false
   const knownJobs = new Map<string, InternalJob>()
   const finalizing = new Set<string>()
@@ -325,7 +325,7 @@ export function createGuixuService(options: GuixuServiceOptions) {
       jobsStat = await fs.lstat(jobsPath)
     } catch (error) {
       if (!isMissing(error)) throw new Error('归墟任务目录不可用')
-      await fs.mkdir(jobsPath)
+      await fs.mkdir(jobsPath).catch(error => { if (!isAlreadyExists(error)) throw error })
       jobsStat = await fs.lstat(jobsPath)
     }
     if (!jobsStat.isDirectory() || jobsStat.isSymbolicLink()) throw new Error('归墟任务目录不可用')
@@ -443,7 +443,7 @@ export function createGuixuService(options: GuixuServiceOptions) {
   }
 
   async function markStale(job: InternalJob, directory: string | null): Promise<InternalJob> {
-    if (job.id === activeJobId || job.status !== 'running') return job
+    if (activeJobs.has(job.id) || job.status !== 'running') return job
     const stale = errorJob(job, '服务重启后任务中断，未重新执行')
     await writeManifest(stale, directory).catch(() => {})
     return stale
@@ -479,7 +479,7 @@ export function createGuixuService(options: GuixuServiceOptions) {
   async function finalize(jobId: string, result: { exitCode?: number | null; signal?: NodeJS.Signals | null; failure?: 'spawn' | 'timeout' | 'shutdown' }) {
     if (finalizing.has(jobId)) return
     finalizing.add(jobId)
-    const run = activeRun?.id === jobId ? activeRun : null
+    const run = activeRuns.get(jobId) ?? null
     if (run) {
       clearTimeout(run.timeout)
       if (run.killTimeout) clearTimeout(run.killTimeout)
@@ -530,8 +530,8 @@ export function createGuixuService(options: GuixuServiceOptions) {
       if (directory) await writeManifest(finished, directory).catch(() => {})
       knownJobs.set(jobId, finished)
     }
-    if (activeJobId === jobId) activeJobId = null
-    if (activeRun?.id === jobId) activeRun = null
+    activeJobs.delete(jobId)
+    activeRuns.delete(jobId)
   }
 
   async function listJobs(): Promise<GuixuJob[]> {
@@ -562,12 +562,11 @@ export function createGuixuService(options: GuixuServiceOptions) {
   }
 
   async function getSummary() {
-    return { activeJobId, jobs: await listJobs() }
+    return { activeJobId: [...activeJobs.keys()].at(-1) ?? null, activeJobIds: [...activeJobs.keys()], jobs: await listJobs() }
   }
 
   async function startCollection(input: GuixuCollectionInput): Promise<GuixuJob> {
     if (closed) throw new Error('归墟采集服务已关闭')
-    if (activeJobId) throw new Error('已有归墟采集任务正在执行')
     let source: GuixuSource
     let accountId: string | undefined
     if (input && input.source === 'pool') {
@@ -582,7 +581,9 @@ export function createGuixuService(options: GuixuServiceOptions) {
     // Reserve synchronously, before any mkdir/write/spawn await, so parallel
     // start requests in this process cannot both launch a collector.
     const jobId = randomUUID()
-    activeJobId = jobId
+    const accountKey = source === 'mumu' ? 'device:mumu' : `account:${accountId}`
+    if ([...activeJobs.values()].includes(accountKey)) throw new Error('该账号已有归墟采集任务正在执行')
+    activeJobs.set(jobId, accountKey)
     const createdAt = nowIso()
     const initial: InternalJob = {
       id: jobId,
@@ -627,18 +628,19 @@ export function createGuixuService(options: GuixuServiceOptions) {
         child,
         timedOut: false,
         timeout: setTimeout(() => {
-          if (activeRun?.id !== jobId) return
-          activeRun.timedOut = true
+          const currentRun = activeRuns.get(jobId)
+          if (!currentRun) return
+          currentRun.timedOut = true
           child.kill('SIGTERM')
-          activeRun.killTimeout = setTimeout(() => child.kill('SIGKILL'), 1_000)
-          activeRun.killTimeout.unref?.()
-          activeRun.hardTimeout = setTimeout(() => {
+          currentRun.killTimeout = setTimeout(() => child.kill('SIGKILL'), 1_000)
+          currentRun.killTimeout.unref?.()
+          currentRun.hardTimeout = setTimeout(() => {
             void finalize(jobId, { failure: 'timeout' })
           }, 5_000)
-          activeRun.hardTimeout.unref?.()
+          currentRun.hardTimeout.unref?.()
         }, timeoutMs),
       }
-      activeRun = run
+      activeRuns.set(jobId, run)
       run.timeout.unref?.()
       child.once('error', () => { void finalize(jobId, { failure: 'spawn' }) })
       child.once('close', (exitCode, signal) => {
@@ -649,7 +651,7 @@ export function createGuixuService(options: GuixuServiceOptions) {
       const failed = errorJob(initial, '无法启动归墟采集器')
       if (directory) await writeManifest(failed, directory).catch(() => {})
       knownJobs.set(jobId, failed)
-      if (activeJobId === jobId) activeJobId = null
+      activeJobs.delete(jobId)
       throw new Error('无法启动归墟采集器')
     }
   }
@@ -703,15 +705,13 @@ export function createGuixuService(options: GuixuServiceOptions) {
   async function close() {
     if (closed) return
     closed = true
-    const run = activeRun
-    if (!run) {
-      activeJobId = null
-      return
-    }
-    run.child.kill('SIGTERM')
-    run.killTimeout = setTimeout(() => run.child.kill('SIGKILL'), 1_000)
-    run.killTimeout.unref?.()
-    await finalize(run.id, { failure: 'shutdown' })
+    await Promise.all([...activeRuns.values()].map(async run => {
+      run.child.kill('SIGTERM')
+      run.killTimeout = setTimeout(() => run.child.kill('SIGKILL'), 1_000)
+      run.killTimeout.unref?.()
+      await finalize(run.id, { failure: 'shutdown' })
+    }))
+    activeJobs.clear()
   }
 
   return {
@@ -720,7 +720,7 @@ export function createGuixuService(options: GuixuServiceOptions) {
     getSummary,
     startCollection,
     readWorkbook,
-    isBusy: () => activeJobId !== null,
+    isBusy: () => activeJobs.size > 0,
     close,
   }
 }

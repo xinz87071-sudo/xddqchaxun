@@ -43,7 +43,10 @@ it.each(['union', 'member'] as const)('restores a %s job and stops it only after
   await act(async () => button(label)!.click())
   expect(fixture.stop).toHaveBeenCalledExactlyOnceWith(kind, 'fixture')
   expect(element.textContent).toContain('停止中（可重试）')
-  expect(button('更新全部成员')?.disabled || button('更新全部妖盟')?.disabled).toBe(true)
+  // Stopping one batch keeps its own duplicate protection, not a site-wide lock.
+  const otherKindButton = kind === 'union' ? '更新全部成员' : '更新全部妖盟'
+  expect(button(otherKindButton)?.disabled).toBe(false)
+  expect(button('更新中…')?.disabled).toBe(true)
   fixture.status = 'stopped'
   await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
   expect(element.textContent).toContain('已停止；已入库数据保留')
@@ -59,5 +62,6 @@ it('does not remove stop controls or unlock a new job when a stop request fails'
   await act(async () => button('停止成员更新')!.click())
   expect(element.textContent).toContain('fixture network failure')
   expect(button('停止成员更新')).toBeDefined()
-  expect(button('更新全部妖盟')?.disabled).toBe(true)
+  expect(button('更新全部妖盟')?.disabled).toBe(false)
+  expect(button('更新中…')?.disabled).toBe(true)
 })

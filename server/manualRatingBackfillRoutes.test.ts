@@ -111,7 +111,8 @@ describe('manual rating backfill administrator routes', () => {
     expect(block).toContain('settleManualRatingBackfillProcess')
     expect(block).toContain('buildFailedManualRatingBackfillJob')
     expect(block).toContain('isManualRatingBackfillTerminalStatus')
-    expect(block).toContain('activeManualRatingJobId = null')
+    expect(block).toContain('activeManualRatingJobIds.delete(jobId)')
+    expect(block).toContain('if (activeManualRatingJobId === jobId)')
   })
 
   it('projects task reads through a whitelist and never returns disk paths or raw artifacts', () => {
@@ -154,7 +155,7 @@ describe('manual rating backfill administrator routes', () => {
     expect(oldRoute).toContain("account.ratingAccount !== true")
   })
 
-  it('adds bidirectional exclusion without changing the old rating command contract', () => {
+  it('removes cross-task exclusion without changing the old rating command contract', () => {
     const manual = sourceBlock(
       'async function startManualRatingBackfillJob',
       '\nfunction localDataMiddleware',
@@ -167,10 +168,9 @@ describe('manual rating backfill administrator routes', () => {
       'activeFullUnionUpdateJobId',
       'activeFullMemberUpdateJobId',
       'isDailyCollectionServiceActive()',
-    ]) expect(manual).toContain(state)
+    ]) expect(manual).not.toContain(state)
 
     const oldStarters = [
-      ['function ensureJiuyouCollectionAvailable()', '\nfunction reserveJiuyouStart'],
       ['function startCollectionJob(', '\nfunction startMumuLoginMaterialJob'],
       ['function startMumuLoginMaterialJob(', '\nasync function startLoginCollectJob'],
       ['async function startLoginCollectJob(', '\nfunction startRefreshLoginMaterialJob'],
@@ -178,10 +178,10 @@ describe('manual rating backfill administrator routes', () => {
       ['function startRatingCollectionJob(', '\nasync function configureRatingAccountForRegion'],
       ['function startRatingMonthlyUpdateJob(', '\nfunction startFullUnionUpdateJob'],
       ['function startFullUnionUpdateJob(', '\nfunction startFullMemberUpdateJob'],
-      ['function startFullMemberUpdateJob(', '\nfunction localDataMiddleware'],
+      ['function startFullMemberUpdateJob(', '\nasync function startCrossAccountManualRatingCollectionJob'],
     ] as const
     for (const [start, end] of oldStarters) {
-      expect(sourceBlock(start, end)).toContain('activeManualRatingJobId')
+      expect(sourceBlock(start, end)).not.toContain('if (activeManualRatingJobId')
     }
 
     const oldRating = sourceBlock(

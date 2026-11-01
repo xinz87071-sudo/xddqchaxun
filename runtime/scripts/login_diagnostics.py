@@ -312,8 +312,9 @@ def persist_account_evidence(owner: Any) -> None:
     path = pathlib.Path(source)
     temp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
     external_lock = getattr(owner, 'account_library_lock', None)
+    from account_task_lock import storage_lock
     try:
-        with _metadata_lock, external_lock if external_lock is not None else nullcontext():
+        with storage_lock(path.parent), _metadata_lock, (external_lock if external_lock is not None else nullcontext()):
             accounts = json.loads(path.read_text(encoding='utf-8-sig'))
             if not isinstance(accounts, list):
                 raise ValueError('Invalid account metadata')

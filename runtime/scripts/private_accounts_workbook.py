@@ -17,6 +17,7 @@ from typing import Any, Iterable, Mapping
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
+from account_task_lock import storage_transaction
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -276,6 +277,7 @@ def write_sync_state(private_csv: pathlib.Path | str, fingerprint: str) -> None:
     temp_path.replace(path)
 
 
+@storage_transaction(lambda b: pathlib.Path(b['private_csv']).parent)
 def sync_csv_from_workbook(
     private_csv: pathlib.Path | str = DEFAULT_PRIVATE_CSV,
     headers: Iterable[str] = PRIVATE_ACCOUNT_HEADER,
@@ -303,6 +305,7 @@ def sync_csv_from_workbook(
     return sorted_rows
 
 
+@storage_transaction(lambda b: pathlib.Path(b['private_csv']).parent)
 def sync_workbook_from_csv(
     private_csv: pathlib.Path | str = DEFAULT_PRIVATE_CSV,
     headers: Iterable[str] = PRIVATE_ACCOUNT_HEADER,

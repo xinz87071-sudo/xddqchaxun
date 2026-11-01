@@ -584,6 +584,36 @@ describe('guild overview service', () => {
     await service.close()
   })
 
+  it('runs different accounts together and does not release another account when one finishes', async () => {
+    const roots = await createRoots()
+    const releases = new Map<string, (value: string) => void>()
+    const runner: GuildOverviewRunner = request => new Promise(resolve => { releases.set(request.unionId, resolve) })
+    const service = createGuildOverviewService({ ...roots, pythonCommand: 'unused', runner })
+    try {
+      await configure(service)
+      await service.setEnabled(412, 'union-b', true, 'B')
+      await service.configureAccount(412, 'union-b', { ...credentials, username: 'other-fixture-user' })
+      await service.setEnabled(413, 'union-alias', true, 'alias')
+      await service.configureAccount(413, 'union-alias', { ...credentials, username: 'other-fixture-user' })
+      await service.startQuery(411, 'union-411', 'wanmeng', 311154)
+      await service.startQuery(412, 'union-b', 'wanmeng', 311154)
+      expect(releases.size).toBe(2)
+      await expect(service.startQuery(413, 'union-alias', 'wanmeng', 311154)).rejects.toMatchObject({ code: 'query_busy' })
+      releases.get('union-411')!(successOutput(snapshot()))
+      for (let n = 0; n < 100 && (await service.getState(411, 'union-411')).job?.status === 'running'; n++) {
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      expect((await service.getState(411, 'union-411')).job?.status).toBe('success')
+      expect(service.isBusy()).toBe(true)
+      await expect(service.startQuery(413, 'union-alias', 'wanmeng', 311154)).rejects.toMatchObject({ code: 'query_busy' })
+      releases.get('union-b')!(successOutput(snapshot(412, 'union-b')))
+      await waitUntilIdle(service)
+    } finally {
+      for (const [union, resolve] of releases) resolve(successOutput(snapshot(union === 'union-b' ? 412 : 411, union)))
+      await service.close()
+    }
+  })
+
   it('waits for the injected runner to stop on close and keeps the busy lock until it exits', async () => {
     const roots = await createRoots()
     const runner: GuildOverviewRunner = (_request, context) => new Promise((_resolve, reject) => {

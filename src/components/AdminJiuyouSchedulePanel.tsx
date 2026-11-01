@@ -176,8 +176,15 @@ export function AdminJiuyouSchedulePanel() {
   const [accountsLoading, setAccountsLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [starting, setStarting] = useState(false)
-  const [job, setJob] = useState<JiuyouCaptureJob | null>(null)
-  const [refreshJob, setRefreshJob] = useState<{ accountId: string; jobId: string } | null>(null)
+  const [jobs, setJobs] = useState<JiuyouCaptureJob[]>([])
+  const runAccounts = useRef(new Map<string, string[]>())
+  const job = jobs.at(-1) || null
+  function setJob(next: JiuyouCaptureJob | null) {
+    if (!next) return
+    setJobs(current => current.some(row => row.id === next.id)
+      ? current.map(row => row.id === next.id ? next : row) : [...current, next])
+  }
+  const [refreshJobs, setRefreshJobs] = useState<Array<{ accountId: string; jobId: string }>>([])
   const [serverSelection, setServerSelection] = useState<{ accountId: string; jobId: string; candidates: number[]; chosen: string } | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -205,33 +212,34 @@ export function AdminJiuyouSchedulePanel() {
     void loadInitial()
   }, [])
 
-  const activeJobId = job && (job.status === 'queued' || job.status === 'running') ? job.id : null
-  const actionBusy = busy || starting || Boolean(activeJobId || refreshJob)
+  const activeJobIdsKey = jobs.filter(row => row.status === 'queued' || row.status === 'running').map(row => row.id).sort().join(',')
+  const actionBusy = busy || starting
+  const runningAccounts = new Set(jobs.filter(run => ["queued", "running"].includes(run.status)).flatMap(run => runAccounts.current.get(run.id) || []))
 
   useEffect(() => {
-    if (!activeJobId) return
+    if (!activeJobIdsKey) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const poll = async () => {
-      try {
-        const next = await fetchJiuyouCaptureJob(activeJobId)
-        if (cancelled) return
-        setJob(next)
-        if (next.status !== 'queued' && next.status !== 'running') return
-      } catch (reason) {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : '读取任务状态失败，稍后自动重试')
-      }
+      await Promise.all(activeJobIdsKey.split(',').map(async id => {
+        try {
+          const next = await fetchJiuyouCaptureJob(id)
+          if (!cancelled) setJob(next)
+        } catch (reason) {
+          if (!cancelled) setError(reason instanceof Error ? reason.message : '读取任务状态失败，稍后自动重试')
+        }
+      }))
       if (!cancelled) timer = setTimeout(() => void poll(), 2000)
     }
     void poll()
     return () => { cancelled = true; if (timer) clearTimeout(timer) }
-  }, [activeJobId])
+  }, [activeJobIdsKey])
 
   useEffect(() => {
-    if (!refreshJob) return
+    if (!refreshJobs.length) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const poll = async () => {
+    const pollOne = async (refreshJob: { accountId: string; jobId: string }) => {
       try {
         const status = await fetchCollectionJob(refreshJob.jobId)
         if (cancelled) return
@@ -257,26 +265,29 @@ export function AdminJiuyouSchedulePanel() {
           } catch {
             if (!cancelled && status.status === 'success') setMessage('登录 JSON 已刷新；账号信息暂未更新，请稍后重新加载页面')
           } finally {
-            if (!cancelled) setRefreshJob(null)
+            if (!cancelled) setRefreshJobs(current => current.filter(row => row.jobId !== refreshJob.jobId))
           }
           return
         }
       } catch (reason) {
         if (!cancelled) setError(reason instanceof Error ? reason.message : '读取刷新任务失败，稍后自动重试')
       }
+    }
+    const poll = async () => {
+      await Promise.all(refreshJobs.map(pollOne))
       if (!cancelled) timer = setTimeout(() => void poll(), 2000)
     }
     void poll()
     return () => { cancelled = true; if (timer) clearTimeout(timer) }
-  }, [refreshJob])
+  }, [refreshJobs])
 
   async function refreshAccount(accountId: string, selection?: { serverId: number; selectionJobId: string }) {
-    if (actionBusy) return
+    if (actionBusy || runningAccounts.has(accountId) || refreshJobs.some(row => row.accountId === accountId)) return
     if (selection && !window.confirm(`选择区服 ${selection.serverId} 将发起一次新的登录尝试，是否继续？`)) return
     setStarting(true); setError(null); setMessage(null)
     try {
       const result = await refreshLoginMaterialCrossAccount(accountId, selection)
-      setRefreshJob({ accountId, jobId: result.jobId })
+      setRefreshJobs(current => [...current, { accountId, jobId: result.jobId }])
       setServerSelection(null)
     } catch (reason) { setError(reason instanceof Error ? reason.message : '刷新登录 JSON 失败') }
     finally { setStarting(false) }
@@ -290,6 +301,7 @@ export function AdminJiuyouSchedulePanel() {
       if (!selectedRows.length) throw new Error('请先添加分组并选择账号')
       const assignments = Object.fromEntries(selectedRows.map(row => [formatJiuyouScheduleScope(row.zone, row.half), row.accountId]))
       const result = await startJiuyouScopeRun(assignments, config.refreshLogin)
+      runAccounts.current.set(result.jobId, selectedRows.map(row => row.accountId))
       setJob({ id: result.jobId, type: 'jiuyou-all-group-capture', status: 'queued',
         createdAt: new Date().toISOString(), finishedAt: null, message: '任务已提交，正在启动各组', progress: 0 })
       setMessage('任务已启动；不同账号并发，同一账号的分组依次执行')
@@ -407,10 +419,11 @@ export function AdminJiuyouSchedulePanel() {
   }
 
   const accountById = new Map(mergedAccountOptions.map(account => [account.accountId, account]))
-  const resultByScope = new Map((job?.accounts || []).filter(result => result.scopeKey).map(result => [result.scopeKey!, result]))
+  const resultByScope = new Map(jobs.flatMap(run => (run.accounts || []).filter(result => result.scopeKey).map(result => [result.scopeKey!, result] as const)))
+  const jobByScope = new Map(jobs.flatMap(run => (run.accounts || []).filter(result => result.scopeKey).map(result => [result.scopeKey!, run.id] as const)))
   const summary = { total: rows.length, ready: rows.filter(row => accountById.get(row.accountId)?.hasLoginMaterial).length,
-    running: job?.accounts?.filter(row => row.status === 'running').length || 0,
-    completed: job?.accountCompleted || 0 }
+    running: [...resultByScope.values()].filter(row => row.status === 'running').length,
+    completed: [...resultByScope.values()].filter(row => !['queued', 'running'].includes(row.status)).length }
 
   return (
     <section className="section jiuyou-workbench" aria-labelledby="jiuyou-schedule-title">
@@ -418,7 +431,7 @@ export function AdminJiuyouSchedulePanel() {
         <div><h3 id="jiuyou-schedule-title">九幽采集工作台</h3>
           <p>按战区配置采集账号，一键并发启动。各组独立跟踪进度，同一账号依次执行。</p></div>
         {rows.length > 0 && <button type="button" className="btn" disabled={actionBusy} onClick={() => void startRows(rows)}>
-          {starting ? '正在启动…' : activeJobId ? '采集进行中…' : '立即启动全部'}
+          {starting ? '正在启动…' : '立即启动全部'}
         </button>}
       </header>
       <div className="jiuyou-workbench__summary" aria-label="分组运行概览">
@@ -465,8 +478,8 @@ export function AdminJiuyouSchedulePanel() {
       <div className="jiuyou-workbench__grid" aria-label="九幽战区配置">
         {rows.map(row => <AdminJiuyouTaskCard key={row.id} scopeLabel={formatJiuyouScheduleScopeLabel(row.zone, row.half)}
           account={row.accountId ? accountById.get(row.accountId) : undefined}
-          result={resultByScope.get(formatJiuyouScheduleScope(row.zone, row.half))} jobId={job?.id}
-          busy={actionBusy} refreshing={refreshJob?.accountId === row.accountId}
+          result={resultByScope.get(formatJiuyouScheduleScope(row.zone, row.half))} jobId={jobByScope.get(formatJiuyouScheduleScope(row.zone, row.half))}
+          busy={actionBusy || runningAccounts.has(row.accountId) || refreshJobs.some(job => job.accountId === row.accountId)} refreshing={refreshJobs.some(job => job.accountId === row.accountId)}
           onRefresh={() => void refreshAccount(row.accountId)} onStart={() => void startRows([row])}>
           <fieldset className="jiuyou-task-card__editor" disabled={actionBusy}>
             <label><span>战区</span><select value={row.zone} onChange={event => updateRow(row.id, { zone: Number(event.target.value) })}>

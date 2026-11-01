@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from account_task_lock import account_keys, task_lease, busy_job, lease_environment, storage_lock
+
 import argparse
 import json
 import locale
@@ -18,6 +20,7 @@ import uuid
 from typing import Any
 
 import history_db
+from runtime_paths import runtime_root
 from server_identity import player_server_id as resolve_player_server_id
 from cross_server_scope import validate_cross_server_scope
 from login_diagnostics import (
@@ -26,7 +29,7 @@ from login_diagnostics import (
 )
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = runtime_root(__file__)
 SECRETS_DIR = ROOT / 'secrets'
 ACCOUNTS_FILE = SECRETS_DIR / 'cross_accounts.local.json'
 OUTPUT_DIR = ROOT / 'outputs'
@@ -152,9 +155,10 @@ def load_accounts() -> list[dict[str, Any]]:
 
 
 def save_account(updated: dict[str, Any]) -> None:
-    accounts = load_accounts()
-    next_accounts = [updated if item.get('id') == updated.get('id') else item for item in accounts]
-    write_json(ACCOUNTS_FILE, next_accounts)
+    with storage_lock(ACCOUNTS_FILE.parent):
+        accounts = load_accounts()
+        next_accounts = [updated if item.get('id') == updated.get('id') else item for item in accounts]
+        write_json(ACCOUNTS_FILE, next_accounts)
 
 
 def load_login_token(path: pathlib.Path) -> str:
@@ -195,7 +199,7 @@ def process_failure_text(stdout: bytes | None, stderr: bytes | None) -> str:
 
 
 def run_command(args: list[str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    return subprocess.run(args, env=lease_environment(), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
 
 def account_top_n(account: dict[str, Any], default: int = 3) -> int:
@@ -444,6 +448,7 @@ def run_capture_command(args: list[str], job_id: str, job: dict[str, Any]) -> su
     process = subprocess.Popen(
         args,
         cwd=ROOT,
+        env=lease_environment(),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=0,
@@ -519,6 +524,8 @@ def is_expired_error(message: str) -> bool:
     return is_explicit_session_expiry(message)
 
 
+@task_lease(lambda b: account_keys(b["account_id"], accounts_file=ACCOUNTS_FILE),
+            on_busy=lambda b: busy_job(b, jobs_dir=JOBS_DIR))
 def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[str, Any]:
     account, region_id = find_account(account_id)
     job_id = job_id or str(uuid.uuid4())
@@ -577,6 +584,8 @@ def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[s
         return job
 
 
+@task_lease(lambda b: account_keys(b["account_id"], accounts_file=ACCOUNTS_FILE),
+            on_busy=lambda b: busy_job(b, jobs_dir=JOBS_DIR))
 def collect(account_id: str, job_id: str = '') -> dict[str, Any]:
     account, region_id = find_account(account_id)
 
@@ -675,6 +684,8 @@ def collect(account_id: str, job_id: str = '') -> dict[str, Any]:
         return job
 
 
+@task_lease(lambda b: account_keys(b["account_id"], accounts_file=ACCOUNTS_FILE),
+            on_busy=lambda b: busy_job(b, jobs_dir=JOBS_DIR))
 def capture_login_material_only(account_id: str, job_id: str = '') -> dict[str, Any]:
     account, region_id = find_account(account_id)
     job_id = job_id or str(uuid.uuid4())

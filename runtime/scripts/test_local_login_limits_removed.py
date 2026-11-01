@@ -40,9 +40,12 @@ class RemovedLocalLoginLimitsTests(unittest.TestCase):
         first, second = RecoveryBudget(path), RecoveryBudget(path)
         with first.attempt('fixture-one', fallback=True) as owner:
             self.assertTrue(owner.allowed)
-            with second.attempt('fixture-two', fallback=False) as contender:
+            with second.attempt('fixture-one', fallback=False) as contender:
                 self.assertFalse(contender.allowed)
                 self.assertEqual(contender.reason, REASON_BUSY)
+            with second.attempt('fixture-two', fallback=False) as independent:
+                self.assertTrue(independent.allowed)
+                independent.finish('success')
             owner.finish('blocked')
         with second.attempt('fixture-two', fallback=False) as next_owner:
             self.assertTrue(next_owner.allowed, next_owner.reason)
@@ -78,7 +81,7 @@ class RemovedLocalLoginLimitsTests(unittest.TestCase):
         def sleep(seconds):
             now[0] += seconds
         try:
-            contender = CaptchaAdmission(path, 'contender', monotonic=lambda: now[0],
+            contender = CaptchaAdmission(path, 'owner', monotonic=lambda: now[0],
                                          sleep=sleep, max_wait_seconds=0.3)
             with self.assertRaises(CaptchaFailure) as raised:
                 contender.begin()

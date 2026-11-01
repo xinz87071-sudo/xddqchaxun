@@ -537,7 +537,7 @@ export function AdminPage() {
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullUnionJobId || activeRatingJobId || activeFullMemberJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullUnionJobId)}
               onClick={() => void onFullUnionUpdate('only-pending-today')}
             >
               {activeFullUnionJobId && activeFullUnionMode === 'only-pending-today' ? '更新中…' : '更新今日未成功'}
@@ -545,7 +545,7 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullUnionJobId || activeRatingJobId || activeFullMemberJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullUnionJobId)}
               onClick={() => void onFullUnionUpdate('all-existing')}
             >
               {activeFullUnionJobId && activeFullUnionMode === 'all-existing' ? '更新中…' : '更新全部妖盟'}
@@ -588,7 +588,7 @@ export function AdminPage() {
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullMemberJobId || activeFullUnionJobId || activeRatingJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullMemberJobId)}
               onClick={() => void onFullMemberUpdate('only-pending-today')}
             >
               {activeFullMemberJobId && activeFullMemberMode === 'only-pending-today' ? '更新中…' : '更新今日未成功'}
@@ -596,7 +596,7 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullMemberJobId || activeFullUnionJobId || activeRatingJobId)}
+              disabled={Boolean(!collectionControlReady || activeFullMemberJobId)}
               onClick={() => void onFullMemberUpdate('all-existing')}
             >
               {activeFullMemberJobId && activeFullMemberMode === 'all-existing' ? '更新中…' : '更新全部成员'}
@@ -688,7 +688,7 @@ export function AdminPage() {
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(activeRatingJobId || activeFullUnionJobId || activeFullMemberJobId)}
+              disabled={Boolean(activeRatingJobId)}
               onClick={() => void onRatingUpdate('only-pending-month')}
             >
               {activeRatingJobId && activeRatingMode === 'only-pending-month' ? '更新中…' : '更新本月未成功'}
@@ -696,7 +696,7 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(activeRatingJobId || activeFullUnionJobId || activeFullMemberJobId)}
+              disabled={Boolean(activeRatingJobId)}
               onClick={() => void onRatingUpdate('all-rating')}
             >
               {activeRatingJobId && activeRatingMode === 'all-rating' ? '更新中…' : '一键更新所有'}

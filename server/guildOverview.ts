@@ -139,6 +139,7 @@ interface JobRecord {
 }
 
 interface ActiveRun {
+  accountKey: string
   id: string
   guildKey: string
   regionId: number
@@ -647,7 +648,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
   const jobs = new Map<string, JobRecord>()
   const lastStartByGuild = new Map<string, number>()
   const epochs = new Map<string, number>()
-  let active: ActiveRun | null = null
+  const active = new Map<string, ActiveRun>()
   let closed = false
   let closingPromise: Promise<void> | null = null
   let lockTail: Promise<void> = Promise.resolve()
@@ -981,7 +982,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     processFailed: boolean,
   ) {
     await withLock(async () => {
-      const stillActive = active === plan.active
+      const stillActive = active.get(plan.guildKey) === plan.active
       try {
         const store = await readStore()
         const row = findGuild(store, { regionId: plan.regionId, unionId: plan.unionId })
@@ -1061,8 +1062,8 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
           })
         }
       } finally {
-        if (active === plan.active) {
-          active = null
+        if (active.get(plan.guildKey) === plan.active) {
+          active.delete(plan.guildKey)
           plan.active.resolveDone()
         }
       }
@@ -1071,9 +1072,9 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
 
   function launch(plan: LaunchPlan) {
     // This synchronous second check runs after every awaited store/lock operation and immediately before the runner.
-    if (active !== plan.active || closed || closingPromise || !noExternalBusy()) {
-      if (active === plan.active) {
-        active = null
+    if (active.get(plan.guildKey) !== plan.active || closed || closingPromise || !noExternalBusy()) {
+      if (active.get(plan.guildKey) === plan.active) {
+        active.delete(plan.guildKey)
         plan.active.resolveDone()
       }
       jobs.delete(plan.guildKey)
@@ -1113,8 +1114,8 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       () => finishRun(plan, null, true),
     ).catch(() => {
       // finishRun contains public-safe failure handling; this final catch prevents an unhandled rejection.
-      if (active === plan.active) {
-        active = null
+      if (active.get(plan.guildKey) === plan.active) {
+        active.delete(plan.guildKey)
         plan.active.resolveDone()
       }
     })
@@ -1207,7 +1208,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       if (!enabled) {
         nextEpoch(guildKey(target.regionId, target.unionId))
         jobs.delete(guildKey(target.regionId, target.unionId))
-        if (active?.guildKey === guildKey(target.regionId, target.unionId)) active.controller.abort()
+        if (active.has(guildKey(target.regionId, target.unionId))) active.get(guildKey(target.regionId, target.unionId))?.controller.abort()
       }
       await writeStore(store)
     })
@@ -1223,7 +1224,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     const key = guildKey(target.regionId, target.unionId)
     await withLock(async () => {
       ensureOpen()
-      if (active?.guildKey === key) throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
+      if (active.has(key)) throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
       const store = await readStore()
       const previous = findGuild(store, target)
       if (!previous?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
@@ -1288,7 +1289,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     const key = guildKey(target.regionId, target.unionId)
     await withLock(async () => {
       ensureOpen()
-      if (active?.guildKey === key) throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
+      if (active.has(key)) throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
       const store = await readStore()
       const guild = findGuild(store, target)
       if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
@@ -1350,7 +1351,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       ensureOpen()
       const guild = findGuild(await readStore(), target)
       if (!guild?.enabled) throw new GuildOverviewError(409, 'guild_disabled', SAFE_MESSAGES.guildDisabled)
-      if (active?.guildKey === guildKey(target.regionId, target.unionId)) {
+      if (active.has(guildKey(target.regionId, target.unionId))) {
         throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
       }
       // Re-check under the store lock at the write boundary so a queued save cannot
@@ -1373,7 +1374,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       ensureOpen()
       const guild = findGuild(await readStore(), target)
       if (!guild?.enabled) throw new GuildOverviewError(404, 'overview_record_not_found', SAFE_MESSAGES.recordNotFound)
-      if (active?.guildKey === guildKey(target.regionId, target.unionId)) {
+      if (active.has(guildKey(target.regionId, target.unionId))) {
         throw new GuildOverviewError(409, 'guild_query_busy', SAFE_MESSAGES.guildBusy)
       }
       const stored = withRecordStorage(() => recordStore.get(target, id))
@@ -1435,7 +1436,10 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
           throw new GuildOverviewError(409, 'overview_record_not_current', SAFE_MESSAGES.recordNotCurrent)
         }
       }
-      if (active) throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
+      const accountKey = account.username.trim().toLocaleLowerCase('en-US')
+      if (active.has(key) || [...active.values()].some(run => run.accountKey === accountKey)) {
+        throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
+      }
       if (!noExternalBusy()) throw new GuildOverviewError(409, 'query_busy', SAFE_MESSAGES.queryBusy)
       const now = safeNow(clock)
       const previousStart = lastStartByGuild.get(key)
@@ -1448,6 +1452,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
       let resolveDone!: () => void
       const done = new Promise<void>((resolve) => { resolveDone = resolve })
       const run: ActiveRun = {
+        accountKey,
         id: job.id,
         guildKey: key,
         regionId: target.regionId,
@@ -1460,7 +1465,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
         done,
         resolveDone,
       }
-      active = run
+      active.set(key, run)
       jobs.set(key, { guildKey: key, job })
       return {
         guildKey: key,
@@ -1508,9 +1513,9 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     if (closed) return
     if (closingPromise) return await closingPromise
     closingPromise = (async () => {
-      const running = active
-      if (running) running.controller.abort()
-      if (running) await running.done
+      const running = [...active.values()]
+      for (const run of running) run.controller.abort()
+      await Promise.all(running.map(run => run.done))
       closed = true
     })()
     await closingPromise
@@ -1529,7 +1534,7 @@ export function createGuildOverviewService(options: GuildOverviewServiceOptions)
     attachLatestToRecord,
     startQuery,
     getJob,
-    isBusy: () => active !== null,
+    isBusy: () => active.size > 0,
     close,
   }
 }

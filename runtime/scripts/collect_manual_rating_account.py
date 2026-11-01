@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from account_task_lock import account_keys, task_lease, busy_job, lease_environment
+
 import argparse
 import json
 import os
@@ -126,6 +128,7 @@ def run_child(command: list[str]) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         command,
         cwd=ROOT,
+        env=lease_environment(),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -138,6 +141,8 @@ def child_failure(job_id: str, jobs_dir: pathlib.Path, fallback: str) -> str:
     return (message or fallback).replace('\n', ' ')[:300]
 
 
+@task_lease(lambda b: account_keys(b["account_id"], accounts_file=b["accounts_file"]),
+            on_busy=lambda b: busy_job(b, jobs_dir=b["jobs_dir"]))
 def collect_manual_rating_account(
     *,
     account_id: str,

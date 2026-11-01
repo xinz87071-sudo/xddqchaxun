@@ -272,6 +272,7 @@ async function start(directory: string, adminPassword: string): Promise<RunningF
   await mkdir(path.join(secretsRoot), { recursive: true })
   await mkdir(path.join(secretsRoot, 'login_materials'), { recursive: true })
   await mkdir(scriptsRoot, { recursive: true })
+  await writeFile(path.join(scriptsRoot, 'account_task_lock.py'), await readFile(path.join(repositoryRoot, 'runtime/scripts/account_task_lock.py')))
   await mkdir(captureRoot, { recursive: true })
   await mkdir(path.dirname(collectionLock), { recursive: true })
   await writeAccountCsv(path.join(secretsRoot, 'cross_accounts.private.csv'), fixtureAccounts)
@@ -627,27 +628,29 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       if (account.password) expect(planJson).not.toContain(account.password)
     }
 
-    const duplicateClick = await postAllGroups(fixture)
-    expect(duplicateClick.status).toBe(409)
-    await duplicateClick.arrayBuffer()
+    // HTTP admission is no longer a site-wide mutex. Actual game-account
+    // contention is enforced inside the Python worker, tested separately.
+    const concurrentBatch = await postAllGroups(fixture)
+    expect(concurrentBatch.status).toBe(202)
+    const concurrentStart = await concurrentBatch.json() as { jobId: string }
     const singleAccountCapture = await fixture.adminRequest('/local-admin/jiuyou/captures', {
       method: 'POST',
       headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
       body: JSON.stringify({ accountId: 'fixture-ready-a' }),
     })
-    expect(singleAccountCapture.status).toBe(409)
+    expect(singleAccountCapture.status).toBe(202)
     await singleAccountCapture.arrayBuffer()
 
-    // New guild discovery also uses game sessions; it must not start a parallel
-    // login while the all-account batch owns the collection slot.
+    // Discovery is not rejected merely because an unrelated batch is running.
     const guildDiscovery = await fixture.request('/api/registration/discovery', {
       method: 'POST', headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
       body: JSON.stringify({ unionId: '31999999999' }),
     })
-    expect(guildDiscovery.status).toBe(409)
+    expect(guildDiscovery.status).not.toBe(409)
     await guildDiscovery.arrayBuffer()
 
     const summaryJob = await waitForStatus(fixture, started.jobId!, 'success')
+    await waitForStatus(fixture, concurrentStart.jobId, 'success')
     expect(summaryJob).toMatchObject({
       id: started.jobId,
       type: 'jiuyou-all-group-capture',
@@ -695,8 +698,9 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
     if (process.platform === 'linux') {
       lockChild = await holdDailyLock(fixture)
       const dailyLockResponse = await postAllGroups(fixture)
-      expect(dailyLockResponse.status).toBe(409)
-      await dailyLockResponse.arrayBuffer()
+      expect(dailyLockResponse.status).toBe(202)
+      const dailyConcurrent = await dailyLockResponse.json() as { jobId: string }
+      await waitForStatus(fixture, dailyConcurrent.jobId, 'success')
       await stop(lockChild)
       lockChild = undefined
     }
@@ -834,12 +838,13 @@ it('starts single-account and pool-wide existing-JSON captures from runtime fixt
     expect(singlePlanJson).not.toContain('login_materials')
     expect(singlePlanJson).not.toContain('loginMaterialPath')
 
-    // Targeted and bulk JSON-only requests use the same collection reserve.
+    // A targeted run does not reserve the entire pool at the HTTP layer.
     const bulkDuringTarget = await postAllGroups(fixture, { existingLoginJsonOnly: true })
-    expect(bulkDuringTarget.status).toBe(409)
-    await bulkDuringTarget.arrayBuffer()
+    expect(bulkDuringTarget.status).toBe(202)
+    const concurrentBulk = await bulkDuringTarget.json() as { jobId: string }
     const singleJsonJob = await waitForStatus(fixture, singleJsonStart.jobId!, 'success')
     expect(singleJsonJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1 })
+    await waitForStatus(fixture, concurrentBulk.jobId, 'success')
     await waitForIdle(fixture)
 
     const existingJsonBatchResponse = await postAllGroups(fixture, {
@@ -983,13 +988,17 @@ it('starts configured scopes without enabling the saved schedule and reloads the
     const response = await post({ primaryAccounts: { '1:upper': 'fixture-ready-a', '2:upper': 'fixture-ready-a' }, refreshLogin: true })
     const started = await response.json() as { jobId: string }
     expect(response.status, JSON.stringify(started)).toBe(202)
-    expect((await post({ primaryAccounts: { '1:upper': 'fixture-ready-a' } })).status).toBe(409)
+    const concurrentResponse = await post({ primaryAccounts: { '3:upper': 'fixture-ready-b' }, refreshLogin: true })
+    const concurrent = await concurrentResponse.json() as { jobId: string }
+    expect(concurrentResponse.status, JSON.stringify(concurrent)).toBe(202)
     await waitForStatus(fixture, started.jobId, 'success')
+    await waitForStatus(fixture, concurrent.jobId, 'success')
     const after = await (await fixture.adminRequest('/local-admin/jiuyou/schedule')).json() as { config: unknown; lastRun: { id: string; accounts: unknown[] } }
     expect(after.config).toEqual(before.config)
-    expect(after.lastRun.id).toBe(started.jobId)
-    expect(after.lastRun.accounts).toHaveLength(2)
-    expect(after.lastRun.accounts[0]).toMatchObject({ scopeKey: '1:upper', progress: 45 })
+    expect(after.lastRun.id).toBe(concurrent.jobId)
+    const original = await (await fixture.adminRequest(`/local-admin/jiuyou/jobs/${started.jobId}`)).json() as typeof after.lastRun
+    expect(original.accounts).toHaveLength(2)
+    expect(original.accounts[0]).toMatchObject({ scopeKey: '1:upper', progress: 45 })
     expect(JSON.stringify(after.lastRun)).not.toContain('fixture-nested-password')
     // Real offline transport -> current collector -> batch archive -> HTTP
     // download -> existing importer. No live account or external connection.

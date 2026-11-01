@@ -14,6 +14,7 @@
   - 只实现本目标所需的 protobuf wire 编解码，不依赖 protoc。
 """
 from __future__ import annotations
+from account_task_lock import cli_account_lease
 
 import argparse
 import asyncio
@@ -669,7 +670,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_arg_parser().parse_args()
     try:
-        return asyncio.run(run(args))
+        with cli_account_lease(args):
+            return asyncio.run(run(args))
     except KeyboardInterrupt:
         return 130
     except Exception as e:

@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "serverReferencedScripts": [
+    "account_task_lock.py",
     "capture_mumu_login_material.py",
     "collect_cross_region.py",
     "collect_full_member_pool.py",
@@ -25,6 +26,10 @@
   "scripts": {
     "account_pool_lock.py": {
       "role": "web-support",
+      "dependencies": []
+    },
+    "account_task_lock.py": {
+      "role": "web-entry",
       "dependencies": []
     },
     "auto_captcha/__init__.py": {
@@ -121,11 +126,13 @@
     "collect_cross_region.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "capture_mumu_login_material.py",
         "cross_server_scope.py",
         "direct_cross_top_unions_ws.py",
         "history_db.py",
         "login_diagnostics.py",
+        "runtime_paths.py",
         "server_identity.py"
       ]
     },
@@ -150,6 +157,7 @@
     "collect_full_union_pool.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "collection_control.py",
         "direct_cross_top_unions_ws.py",
         "direct_union_detail_ws.py",
@@ -163,6 +171,7 @@
     "collect_guild_overview.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "direct_union_detail_ws.py",
         "game_ws_session.py",
         "guild_overview_protocol.py",
@@ -173,6 +182,7 @@
     "collect_guixu_admin.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "direct_guixu_ws.py",
         "guixu_workbook.py",
         "runtime_paths.py"
@@ -181,6 +191,7 @@
     "collect_jiuyou_admin_groups.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "direct_holyland_union_list_ws.py"
       ]
     },
@@ -188,6 +199,7 @@
       "role": "web-entry",
       "dependencies": [
         "account_pool_lock.py",
+        "account_task_lock.py",
         "collect_jiuyou_admin_groups.py",
         "jiuyou_scope_schedule.py",
         "login_diagnostics.py"
@@ -203,6 +215,7 @@
     "collect_manual_rating_account.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "collect_manual_rating_backfill.py",
         "login_diagnostics.py",
         "refresh_login_material_from_credentials.py"
@@ -211,6 +224,7 @@
     "collect_manual_rating_backfill.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "collect_full_union_pool.py",
         "direct_cross_top_unions_ws.py",
         "history_db.py",
@@ -220,9 +234,11 @@
     "collect_rating_account.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "collect_cross_region.py",
         "login_diagnostics.py",
-        "refresh_login_material_from_credentials.py"
+        "refresh_login_material_from_credentials.py",
+        "runtime_paths.py"
       ]
     },
     "collect_zone1_jiuyou_power.py": {
@@ -246,7 +262,7 @@
     "daily_update_cross_regions.py": {
       "role": "web-entry",
       "dependencies": [
-        "account_pool_lock.py",
+        "account_task_lock.py",
         "collect_cross_region.py",
         "history_db.py",
         "login_diagnostics.py",
@@ -272,6 +288,7 @@
     "direct_cross_top_unions_ws.py": {
       "role": "web-support",
       "dependencies": [
+        "account_task_lock.py",
         "cross_server_scope.py",
         "direct_member_attrs_ws.py",
         "direct_union_detail_ws.py",
@@ -293,6 +310,7 @@
     "direct_holyland_union_list_ws.py": {
       "role": "web-support",
       "dependencies": [
+        "account_task_lock.py",
         "direct_union_detail_ws.py",
         "game_ws_session.py",
         "jiuyou_existing_login_json.py",
@@ -304,6 +322,7 @@
     "direct_member_attrs_ws.py": {
       "role": "web-support",
       "dependencies": [
+        "account_task_lock.py",
         "direct_union_detail_ws.py",
         "game_ws_session.py",
         "login_diagnostics.py"
@@ -312,6 +331,7 @@
     "direct_union_detail_ws.py": {
       "role": "web-support",
       "dependencies": [
+        "account_task_lock.py",
         "game_ws_session.py",
         "login_diagnostics.py"
       ]
@@ -356,6 +376,7 @@
     "history_db.py": {
       "role": "web-entry",
       "dependencies": [
+        "member_merge_observations.py",
         "member_search.py",
         "rating_merge_epochs.py"
       ]
@@ -409,6 +430,7 @@
     "login_and_collect_cross_region.py": {
       "role": "web-entry",
       "dependencies": [
+        "account_task_lock.py",
         "collect_cross_region.py",
         "login_diagnostics.py",
         "login_gateway.py"
@@ -416,12 +438,15 @@
     },
     "login_diagnostics.py": {
       "role": "web-support",
-      "dependencies": []
+      "dependencies": [
+        "account_task_lock.py"
+      ]
     },
     "login_gateway.py": {
       "role": "web-entry",
       "dependencies": [
         "account_pool_lock.py",
+        "account_task_lock.py",
         "capture_mumu_login_material.py",
         "channel_login.py",
         "game_server_discovery.py",
@@ -435,6 +460,12 @@
     "manual_captcha.py": {
       "role": "library-or-research",
       "dependencies": []
+    },
+    "member_merge_observations.py": {
+      "role": "web-support",
+      "dependencies": [
+        "rating_merge_epochs.py"
+      ]
     },
     "member_search.py": {
       "role": "web-support",
@@ -454,7 +485,9 @@
     },
     "private_accounts_workbook.py": {
       "role": "web-entry",
-      "dependencies": []
+      "dependencies": [
+        "account_task_lock.py"
+      ]
     },
     "probe_union_list_target.py": {
       "role": "cli-or-maintenance",
@@ -488,6 +521,7 @@
     "refresh_login_material_from_credentials.py": {
       "role": "web-support",
       "dependencies": [
+        "account_task_lock.py",
         "channel_login.py",
         "device_profiles.py",
         "game_server_discovery.py",

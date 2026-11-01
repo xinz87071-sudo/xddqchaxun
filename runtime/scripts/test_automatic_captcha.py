@@ -33,6 +33,15 @@ class AdmissionTests(unittest.TestCase):
         second = self.gate("synthetic-b"); second.begin(); second.finish(risk=False)
         self.assertEqual(self.sleeps, [])
         self.assertFalse(self.path.exists())
+    def test_distinct_accounts_can_solve_at_the_same_time(self):
+        first = self.gate(); first.begin()
+        second = self.gate('synthetic-b', max_wait_seconds=.1)
+        try:
+            second.begin()
+            self.assertEqual(self.sleeps, [])
+        finally:
+            second.finish()
+            first.finish()
     def test_same_account_can_begin_again_without_cooldown(self):
         gate = self.gate()
         gate.begin(); gate.finish(risk=False)
@@ -47,7 +56,7 @@ class AdmissionTests(unittest.TestCase):
         owner = self.gate(); owner.begin()
         try:
             with self.assertRaises(CaptchaFailure) as caught:
-                self.gate("synthetic-b", cancelled=lambda:self.now>1000).begin()
+                self.gate(cancelled=lambda:self.now>1000).begin()
             self.assertEqual(caught.exception.reason, "cancelled")
             self.assertIsNotNone(owner.guard)
         finally:
@@ -64,12 +73,12 @@ class AdmissionTests(unittest.TestCase):
         gate = self.gate(); gate.begin(); gate.abandon()
         second = self.gate("synthetic-b"); second.begin(); second.finish()
         self.assertFalse(self.path.exists())
-        self.assertNotIn(b"synthetic", self.path.with_suffix(".lock").read_bytes())
+        self.assertNotIn(b"synthetic", gate.lock_path.read_bytes())
     def test_live_lock_wait_is_bounded(self):
         gate = self.gate(); gate.begin()
         try:
             with self.assertRaises(CaptchaFailure) as caught:
-                self.gate("synthetic-b", max_wait_seconds=.3).begin()
+                self.gate(max_wait_seconds=.3).begin()
             self.assertEqual(caught.exception.reason,"gate_blocked")
             self.assertLessEqual(sum(self.sleeps),.300001)
         finally:
@@ -123,7 +132,7 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(solver.call_args.kwargs["proxy"],{
             "server":"http://proxy.invalid:1234","username":"synthetic-user","password":"synthetic-password"})
         self.assertFalse(self.path.exists())
-        self.assertNotIn(b"synthetic-password", self.path.with_suffix(".lock").read_bytes())
+        self.assertNotIn(b"synthetic-password", handler.gate.lock_path.read_bytes())
     def test_invalid_headless_configuration_stops_without_worker_or_state(self):
         solver=Mock()
         handler=AutomaticCaptchaHandler(account="synthetic",network_profile=DIRECT_PROFILE,

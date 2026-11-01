@@ -31,12 +31,10 @@ describe('Full-member collector default throughput', () => {
 })
 
 describe('Scheduled collection overlap guard', () => {
-  it('checks the optional systemd daily collection unit before manual full updates', () => {
-    expect(applicationSource).toContain("wendingtai-daily-collection.service")
-    expect(applicationSource).toContain("systemctl', ['is-active', '--quiet'")
-    expect(applicationSource).toContain('每日全量采集正在执行，请完成后再手动启动')
-    expect(applicationSource).toContain("'-E', '75', '-n', COLLECTION_LOCK_FILE")
-    expect(applicationSource).toContain("options?.detached ? ['--no-fork']")
+  it('lets manual tasks use free accounts during the scheduled collection', () => {
+    expect(applicationSource).not.toContain('isDailyCollectionServiceActive')
+    expect(applicationSource).not.toContain("'-E', '75', '-n', COLLECTION_LOCK_FILE")
+    expect(applicationSource).toContain('return spawn(command, args, options)')
     expect(applicationSource).toContain('spawnLockedCollection(fullUpdateCommand, fullUpdateArgs')
     expect(collectionControlSource).toContain('run.code === 75')
   })

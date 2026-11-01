@@ -197,6 +197,7 @@ except BaseException as error:
 `
 
   await mkdir(scriptsRoot, { recursive: true })
+  await writeFile(path.join(scriptsRoot, 'account_task_lock.py'), await readFile(path.join(repositoryRoot, 'runtime/scripts/account_task_lock.py')))
   await writeFile(path.join(scriptsRoot, 'collect_guixu_admin.py'), pythonSource, 'utf8')
   // Account catalog reads the fixture CSV through the production sync contract;
   // this harmless stub deliberately performs no edits or network activity.
@@ -541,7 +542,7 @@ finally:
     const busy = await fixture.adminRequest('/local-admin/guixu/collections', {
       method: 'POST',
       headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: 'pool', accountId: 'fixture-success' }),
+      body: JSON.stringify({ source: 'pool', accountId: 'fixture-hold' }),
     })
     expect(busy.status).toBe(409)
     const busyError = await busy.json() as { error: string }
@@ -552,9 +553,9 @@ finally:
       headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
       body: JSON.stringify({ unionId: '91234567890' }),
     })
-    expect(registrationBusy.status).toBe(409)
-    const registrationBusyError = await registrationBusy.json() as { error: string }
-    expect(registrationBusyError.error).toBe('collection_busy')
+    expect(registrationBusy.status).not.toBe(409)
+    const registrationBusyError = await registrationBusy.json() as { error?: string }
+    expect(registrationBusyError.error).not.toBe('collection_busy')
 
     await waitForStatus(fixture, held.jobId, 'success')
     await waitForIdle(fixture)

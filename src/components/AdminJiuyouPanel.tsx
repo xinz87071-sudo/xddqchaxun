@@ -847,7 +847,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   }
 
   async function settle(capture: JiuyouCapture, accountId: string) {
-    if (accountsLoading || activeJobId) return
+    if (accountsLoading || Boolean(busyKey)) return
     setBusyKey(`settlement:${capture.id}`)
     setError(null)
     setMessage(null)
@@ -1125,7 +1125,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
               {mode === 'catalog' && (
                 <AdminJiuyouExistingJsonAccountToggle
                   checked={singleAccountExistingJsonOnly}
-                  disabled={accountsLoading || Boolean(activeJobId) || busyKey === 'capture'}
+                  disabled={accountsLoading || busyKey === 'capture'}
                   onChange={(checked) => {
                     setSingleAccountExistingJsonOnly(checked)
                     setSelectedAccountId('')
@@ -1181,21 +1181,21 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         <button
           type="submit"
           className="btn jiuyou-capture-submit"
-          disabled={Boolean(activeJobId || busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length))}
+          disabled={Boolean(busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length))}
         >
           {mode === 'local_import' ? <FileUp size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
-          {activeJobId ? '采集中…' : mode === 'local_import' ? '导入分组' : mode === 'local_mumu_export' ? '开始 MuMu 采集' : mode === 'local_chained_export' ? '开始分段采集' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
+          {busyKey === 'capture' ? '启动中…' : mode === 'local_import' ? '导入分组' : mode === 'local_mumu_export' ? '开始 MuMu 采集' : mode === 'local_chained_export' ? '开始分段采集' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
         </button>
       </form>
 
       <JiuyouBatchEntryPlacement targetId={batchEntryTargetId}>
         <details className="jiuyou-all-group-capture-entry jiuyou-workbench__settings">
-          <summary>全部账号扫描（高级）<small>未配置范围时使用；与工作台任务互斥</small></summary>
+          <summary>全部账号扫描（高级）<small>未配置范围时使用；占用账号自动跳过</small></summary>
           <AdminJiuyouAllGroupCaptureControl
             accountOptions={batchAccountOptions}
             existingJsonAccountOptions={existingJsonBatchAccountOptions}
             accountsLoading={accountsLoading}
-            busy={Boolean(activeJobId || busyKey)}
+            busy={Boolean(busyKey)}
             existingLoginJsonOnly={existingLoginJsonOnly}
             concurrencyValue={batchConcurrencyInput}
             intervalSecondsValue={batchIntervalSecondsInput}
@@ -1282,7 +1282,6 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           const isFinalCapture = capture.half === 'final'
           const settlementAccountId = selectedJiuyouSettlementAccountId(capture, settlementAccountSelections, settlementAccountOptions)
           const settlementUnavailable = accountsLoading
-            || Boolean(activeJobId)
             || busyKey === 'all-group-capture'
             || settlementAccountOptions.length === 0
             || !settlementAccountId
@@ -1310,7 +1309,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                     <select
                       aria-label="结算账号"
                       value={settlementAccountId}
-                      disabled={accountsLoading || Boolean(activeJobId) || busyKey === 'all-group-capture' || settlementAccountOptions.length === 0 || busyKey === `settlement:${capture.id}`}
+                      disabled={accountsLoading || busyKey === 'all-group-capture' || settlementAccountOptions.length === 0 || busyKey === `settlement:${capture.id}`}
                       style={{ width: '10rem', maxWidth: '12rem', minWidth: 0 }}
                       onChange={(event) => {
                         const accountId = event.currentTarget.value

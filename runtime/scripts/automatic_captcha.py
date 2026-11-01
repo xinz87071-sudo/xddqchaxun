@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import math
+import hashlib
 import os
 from pathlib import Path
 import time
@@ -57,7 +58,7 @@ def _number(value):
 
 
 class CaptchaAdmission:
-    """One live CAPTCHA owner, with no local risk or normal cooldown.
+    """One live CAPTCHA owner per account, with no local risk or normal cooldown.
 
     Old admission JSON is intentionally ignored and preserved. The OS lock is
     the authority for active ownership and is released if the process exits.
@@ -68,6 +69,8 @@ class CaptchaAdmission:
         if not isinstance(account,str) or not account.strip():
             raise CaptchaFailure("invalid_configuration")
         self.path=Path(path)
+        identity=hashlib.sha256(account.strip().casefold().encode('utf-8')).hexdigest()
+        self.lock_path=self.path.with_name(self.path.stem + '.' + identity + '.lock')
         self.monotonic,self.sleep=monotonic,sleep
         self.cancelled=cancelled
         self.max_wait=min(MAX_WAIT_SECONDS,_number(max_wait_seconds))
@@ -95,7 +98,7 @@ class CaptchaAdmission:
         deadline=self.monotonic()+self.max_wait
         while True:
             self._cancel()
-            guard=_exclusive(self.path.with_suffix(".lock"))
+            guard=_exclusive(self.lock_path)
             try:
                 guard.__enter__()
             except _Busy:

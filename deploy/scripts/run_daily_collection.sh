@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the complete initial three-stage collection and three bounded retry
-# rounds serially while one shared lock is held. Stages cannot overlap, and
+# rounds serially while a scheduled-run lock is held. Stages cannot overlap, and
 # subsequent stages are not started after the Beijing date changes.
 set -uo pipefail
 
@@ -14,7 +14,7 @@ lock_file="${XDDQ_COLLECTION_LOCK_FILE:-$lock_root/daily-collection.lock}"
 mkdir -p "$lock_root"
 exec 9>"$lock_file"
 if ! /usr/bin/flock -n 9; then
-  echo 'Daily collection skipped because another collection holds the shared lock.'
+  echo 'Daily collection skipped because this scheduled run is already active.'
   exit 0
 fi
 
@@ -46,14 +46,7 @@ for collector in "$union_collector" "$member_collector"; do
   fi
 done
 
-# The shared lock makes the timer/manual full-update boundary atomic. This
-# process check also avoids older collectors that predate the shared lock.
-collector_pattern='[c]ollect_full_union_pool.py|[c]ollect_full_member_pool.py|[d]aily_update_cross_regions.py|[c]ollect_jiuyou_admin_groups.py'
-if /usr/bin/pgrep -f "$collector_pattern" >/dev/null 2>&1; then
-  echo 'Daily collection skipped because a mutually exclusive collection is already running.'
-  exit 0
-fi
-
+# Other tasks may run concurrently. Each live game account is leased by Python.
 today="$(TZ=Asia/Shanghai date +%Y%m%d)"
 result=0
 
