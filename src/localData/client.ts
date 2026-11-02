@@ -912,6 +912,15 @@ export async function confirmJiuyouCapture(captureId: string) {
   )
 }
 
+export async function deleteJiuyouCapture(captureId: string) {
+  const result = await fetchJson<{ ok: true; captureId: string }>(
+    `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}`,
+    { method: 'DELETE' },
+  )
+  jiuyouPageCache.clear()
+  return result
+}
+
 export async function publishJiuyouCapture(captureId: string) {
   return fetchJson<{ ok: true; capture: JiuyouCapture }>(
     `/local-admin/jiuyou/captures/${encodeURIComponent(captureId)}/publish`,
@@ -1052,7 +1061,9 @@ export async function fetchLocalJiuyouPage(
   const pending = fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(url)
     .then((data) => normalizeJiuyouPublicPage(data))
     .then((data) => {
-      jiuyouPageCache.set(url, { data, expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS })
+      if (jiuyouPageCache.get(url)?.pending === pending) {
+        jiuyouPageCache.set(url, { data, expiresAt: Date.now() + LOCAL_DATA_CACHE_TTL_MS })
+      }
       return data
     })
     .catch((error: unknown) => {

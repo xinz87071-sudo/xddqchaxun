@@ -145,6 +145,7 @@ import {
   resolveMumuLoginMaterialPath,
 } from './jiuyouMumuCapture.ts'
 import {
+  deleteJiuyouDatabaseCaptureAtPath,
   loadJiuyouDatabaseStore,
   saveJiuyouDatabaseStoreAtPath,
 } from './jiuyouDatabase.ts'
@@ -2868,6 +2869,14 @@ async function saveJiuyouCaptureStore(store: JiuyouCaptureStore) {
   saveJiuyouDatabaseStoreAtPath(LOCAL_JIUYOU_DATABASE, store)
 }
 
+let jiuyouCaptureStoreMutation = Promise.resolve()
+
+function withJiuyouCaptureStoreMutation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = jiuyouCaptureStoreMutation.then(operation, operation)
+  jiuyouCaptureStoreMutation = result.then(() => undefined, () => undefined)
+  return result
+}
+
 async function loadJiuyouLocalExportUsage(): Promise<Array<Record<string, unknown>>> {
   const entries = await fs.readdir(LOCAL_JIUYOU_JOBS_ROOT, { withFileTypes: true }).catch(() => [])
   const jobs = await Promise.all(entries
@@ -3012,12 +3021,14 @@ async function updateJiuyouCapture(
   captureId: string,
   updater: (capture: JiuyouCaptureStore['captures'][number]) => JiuyouCaptureStore['captures'][number],
 ) {
-  const store = await loadJiuyouCaptureStore()
-  const index = store.captures.findIndex((capture) => capture.id === captureId)
-  if (index < 0) return null
-  store.captures[index] = updater(store.captures[index])
-  await saveJiuyouCaptureStore(store)
-  return store.captures[index]
+  return withJiuyouCaptureStoreMutation(async () => {
+    const store = await loadJiuyouCaptureStore()
+    const index = store.captures.findIndex((capture) => capture.id === captureId)
+    if (index < 0) return null
+    store.captures[index] = updater(store.captures[index])
+    await saveJiuyouCaptureStore(store)
+    return store.captures[index]
+  })
 }
 
 async function assertJiuyouChainedNetworkAvailable() {
@@ -5335,6 +5346,20 @@ function localDataMiddleware(): HttpMiddleware {
             })
           }
 
+          const jiuyouCaptureDeleteMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)$/)
+          if (jiuyouCaptureDeleteMatch && req.method === 'DELETE') {
+            const captureId = jiuyouCaptureDeleteMatch[1]
+            return await withJiuyouCaptureStoreMutation(async () => {
+              await loadJiuyouCaptureStore()
+              if (!deleteJiuyouDatabaseCaptureAtPath(LOCAL_JIUYOU_DATABASE, captureId)) {
+                auditRequest(req, 'admin_jiuyou_capture_deleted', false, { captureId, reason: 'capture_not_found' }, authUser)
+                return sendJson(res, 404, { ok: false, error: 'capture_not_found', message: '未找到九幽分组记录' })
+              }
+              auditRequest(req, 'admin_jiuyou_capture_deleted', true, { captureId }, authUser)
+              return sendJson(res, 200, { ok: true, captureId })
+            })
+          }
+
           const jiuyouCaptureExportMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)\/export$/)
           if (jiuyouCaptureExportMatch && req.method === 'GET') {
             // pathname has already been decoded once by the route middleware.
@@ -5648,14 +5673,16 @@ function localDataMiddleware(): HttpMiddleware {
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/imports') {
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouImport)) return
             try {
-              const result = importJiuyouLocalPackage(
-                await loadJiuyouCaptureStore(),
-                await readRequestJson(req, JIUYOU_IMPORT_MAX_BODY_BYTES),
-                { id: randomUUID() },
-              )
-              if (result.status !== 'duplicate') {
-                await saveJiuyouCaptureStore(result.store)
-              }
+              const input = await readRequestJson(req, JIUYOU_IMPORT_MAX_BODY_BYTES)
+              const result = await withJiuyouCaptureStoreMutation(async () => {
+                const imported = importJiuyouLocalPackage(
+                  await loadJiuyouCaptureStore(),
+                  input,
+                  { id: randomUUID() },
+                )
+                if (imported.status !== 'duplicate') await saveJiuyouCaptureStore(imported.store)
+                return imported
+              })
               const message = result.status === 'created'
                 ? '本地分组已导入，等待管理员审核'
                 : result.status === 'updated'

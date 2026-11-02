@@ -30,6 +30,46 @@ function prepareSchema(db: DatabaseSync) {
       payload TEXT NOT NULL
     )
   `)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS jiuyou_database_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    )
+  `)
+}
+
+const LEGACY_IMPORT_META_KEY = 'legacy_json_import_completed'
+
+function legacyImportCompleted(db: DatabaseSync) {
+  const row = db.prepare('SELECT value FROM jiuyou_database_meta WHERE key = ?').get(LEGACY_IMPORT_META_KEY) as { value?: string } | undefined
+  return row?.value === '1'
+}
+
+function markLegacyImportCompleted(db: DatabaseSync) {
+  db.prepare('INSERT OR IGNORE INTO jiuyou_database_meta (key, value) VALUES (?, ?)')
+    .run(LEGACY_IMPORT_META_KEY, '1')
+}
+
+function insertCaptures(db: DatabaseSync, captures: JiuyouCapture[]) {
+  const statement = db.prepare(`
+    INSERT OR IGNORE INTO jiuyou_captures (
+      id, event_month, week_index, zone, half, status, published_at, created_at, payload
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  for (const capture of captures) {
+    const row = captureRow(capture)
+    statement.run(
+      row.id,
+      row.eventMonth,
+      row.weekIndex,
+      row.zone,
+      row.half,
+      row.status,
+      row.publishedAt,
+      row.createdAt,
+      row.payload,
+    )
+  }
 }
 
 function captureRow(capture: JiuyouCapture) {
@@ -64,8 +104,8 @@ function readRows(db: DatabaseSync): JiuyouCapture[] {
 }
 
 /**
- * The SQLite file is authoritative. A legacy JSON store is imported only when
- * the database has no rows, so existing installations can migrate safely.
+ * The SQLite file is authoritative. Import legacy JSON only for an empty,
+ * uninitialized database; an intentionally emptied database stays empty.
  */
 export function loadJiuyouDatabaseStore(
   databasePath: string,
@@ -75,8 +115,24 @@ export function loadJiuyouDatabaseStore(
   const db = new DatabaseSync(databasePath)
   try {
     prepareSchema(db)
-    const count = Number((db.prepare('SELECT COUNT(*) AS count FROM jiuyou_captures').get() as { count?: number } | undefined)?.count || 0)
-    if (count === 0 && legacyStore.captures.length) saveJiuyouDatabaseStore(db, legacyStore)
+    if (legacyStore.captures.length && !legacyImportCompleted(db)) {
+      const hasRows = Boolean(db.prepare('SELECT 1 FROM jiuyou_captures LIMIT 1').get())
+      if (!hasRows) {
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          const stillEmpty = !db.prepare('SELECT 1 FROM jiuyou_captures LIMIT 1').get()
+          if (stillEmpty && !legacyImportCompleted(db)) {
+            const normalized = normalizeJiuyouCaptureStore(legacyStore)
+            insertCaptures(db, normalized.captures)
+            markLegacyImportCompleted(db)
+          }
+          db.exec('COMMIT')
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+      }
+    }
     return { version: 1, captures: readRows(db) }
   } finally {
     db.close()
@@ -107,6 +163,7 @@ function saveJiuyouDatabaseStore(db: DatabaseSync, store: JiuyouCaptureStore) {
         row.payload,
       )
     }
+    markLegacyImportCompleted(db)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -120,6 +177,27 @@ export function saveJiuyouDatabaseStoreAtPath(databasePath: string, store: Jiuyo
   try {
     prepareSchema(db)
     saveJiuyouDatabaseStore(db, store)
+  } finally {
+    db.close()
+  }
+}
+
+/** Delete one persisted capture without rewriting neighboring rows. */
+export function deleteJiuyouDatabaseCaptureAtPath(databasePath: string, captureId: string) {
+  mkdirSync(path.dirname(databasePath), { recursive: true })
+  const db = new DatabaseSync(databasePath)
+  try {
+    prepareSchema(db)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = db.prepare('DELETE FROM jiuyou_captures WHERE id = ?').run(captureId)
+      if (Number(result.changes) > 0) markLegacyImportCompleted(db)
+      db.exec('COMMIT')
+      return Number(result.changes) > 0
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   } finally {
     db.close()
   }
