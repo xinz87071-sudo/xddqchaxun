@@ -8,6 +8,8 @@ import json
 import re
 import sqlite3
 import time
+import sys
+import argparse
 from contextlib import closing
 from pathlib import Path
 
@@ -328,3 +330,63 @@ def summary_inventory(db_path: Path) -> dict:
             derived[table] = len(derived_keys(conn, table, column)) if table in tables(conn) else None
         return {'reportKind': 'inventory-audit', 'dailyRows': rows[0], 'distinctPlayers': rows[1],
                 'firstDay': rows[2], 'lastDay': rows[3], 'ratingMonths': months, 'derivedPoints': derived}
+
+
+def strict_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('planner_invalid_input')
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise ValueError('planner_invalid_input')
+
+
+class SafeParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError('planner_invalid_input')
+
+
+def main(argv: list[str] | None = None) -> int:
+    def emit(kind, value):
+        print(json.dumps({'type': kind, 'value' if kind == 'result' else 'code': value},
+                         ensure_ascii=True, allow_nan=False, separators=(',', ':')), flush=True)
+    try:
+        parser = SafeParser(add_help=False)
+        parser.add_argument('operation', choices=('summary', 'scope-audit'))
+        parser.add_argument('--db', required=True)
+        parser.add_argument('--evidence-root')
+        args = parser.parse_args(argv)
+        request = None
+        if args.operation == 'scope-audit':
+            if not args.evidence_root:
+                raise ValueError('planner_invalid_input')
+            raw = sys.stdin.buffer.read(65537)
+            if len(raw) > 65536:
+                raise ValueError('planner_invalid_input')
+            request = json.loads(raw, object_pairs_hook=strict_pairs, parse_constant=reject_constant)
+            if (not isinstance(request, dict) or set(request) != {'schemaVersion', 'operation', 'scope'}
+                    or type(request['schemaVersion']) is not int or request['schemaVersion'] != 1
+                    or request['operation'] != 'scope-audit'):
+                raise ValueError('planner_invalid_input')
+            validate_scope(request['scope'])
+    except (ValueError, TypeError, KeyError, UnicodeError):
+        emit('error', 'planner_invalid_input')
+        return 2
+    try:
+        if sys.version_info < (3, 12):
+            raise RuntimeError('planner_python_unavailable')
+        result = (summary_inventory(Path(args.db)) if args.operation == 'summary' else
+                  audit_scope(Path(args.db), request['scope'], Path(args.evidence_root)))
+        emit('result', result)
+        return 0
+    except Exception:
+        emit('error', 'planner_unavailable')
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

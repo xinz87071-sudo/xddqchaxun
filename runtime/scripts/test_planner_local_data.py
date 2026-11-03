@@ -2,6 +2,9 @@ import unittest
 import sqlite3
 import hashlib
 import json
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 from contextlib import closing
 from planner_test_support import planner_fixture, seed_current_scope
@@ -171,3 +174,32 @@ class PlannerProvenanceTests(unittest.TestCase):
         self.assertEqual(result[0]['elapsedSeconds'], 86400)
         for replacement in [{'power': '1'}, {'scopeKey': 'two'}, {'at': first['at']}, {'playerId': 'y'}]:
             self.assertEqual(eligible_growth_intervals([first, {**second, **replacement}]), [])
+
+
+class PlannerProtocolTests(unittest.TestCase):
+    def cli(self, fixture, raw, operation='scope-audit'):
+        return subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('planner_local_data.py')),
+            operation, '--db', str(fixture.db_path), '--evidence-root', str(fixture.evidence_root)],
+            input=raw, capture_output=True, text=True, encoding='utf-8', timeout=5)
+
+    def test_strict_protocol_rejects_invalid_input_without_exposing_paths(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            good = {'schemaVersion': 1, 'operation': 'scope-audit', 'scope': f.scope}
+            raw = json.dumps(good)
+            for bad in [raw + '{}', raw.replace('"schemaVersion": 1', '"schemaVersion": true'),
+                        raw.replace('"schemaVersion": 1', '"schemaVersion": NaN'),
+                        raw.replace('"schemaVersion": 1', '"schemaVersion": 1, "schemaVersion": 1')]:
+                with self.subTest(raw=bad[:30]):
+                    result = self.cli(f, bad)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(json.loads(result.stdout), {'type': 'error', 'code': 'planner_invalid_input'})
+                    self.assertNotIn(str(f.db_path), result.stdout + result.stderr)
+
+    def test_protocol_returns_one_result_and_summary_remains_diagnostic(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            result = self.cli(f, json.dumps({'schemaVersion': 1, 'operation': 'scope-audit', 'scope': f.scope}))
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            self.assertEqual(json.loads(result.stdout)['value']['dataState'], 'ready')
