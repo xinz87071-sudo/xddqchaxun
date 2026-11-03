@@ -1,9 +1,11 @@
 import unittest
 import sqlite3
 import hashlib
+import json
+from unittest.mock import patch
 from contextlib import closing
 from planner_test_support import planner_fixture, seed_current_scope
-from planner_local_data import open_readonly, audit_scope, summary_inventory
+from planner_local_data import open_readonly, audit_scope, summary_inventory, classify_point, eligible_growth_intervals
 
 
 class PlannerFixtureTests(unittest.TestCase):
@@ -111,3 +113,61 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(report['reportKind'], 'inventory-audit')
             self.assertEqual(report['dailyRows'], 3)
             self.assertNotIn('ready', str(report))
+
+
+class PlannerProvenanceTests(unittest.TestCase):
+    def test_requires_positive_proof_and_derived_wins(self):
+        for args, want in [((False, False, False), 'unproven'), ((False, False, True), 'observed'),
+                           ((True, False, True), 'backfill'), ((False, True, True), 'projection')]:
+            self.assertEqual(classify_point(backfilled=args[0], projected=args[1], observed=args[2]), want)
+
+    def test_current_raw_file_without_exact_timestamp_does_not_prove_observation(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            file = f.evidence_root / 'full_member_data_synthetic.json'
+            raw = json.loads(file.read_text(encoding='utf-8'))
+            for member in raw['members']:
+                member.pop('recorded_at')
+            file.write_text(json.dumps(raw), encoding='utf-8')
+            report = audit_scope(f.db_path, f.scope, f.evidence_root)
+            self.assertEqual(report['dataState'], 'blocked')
+            self.assertEqual(report['counts']['unprovenPoints'], 3)
+
+    def test_backfill_and_projection_endpoints_never_become_current_observations(self):
+        for table, create, insert, field in [
+            ('member_daily_backfill_provenance', 'player_id text, recorded_day text, source_kind text',
+             "'synthetic-1','2026-11-03','prior-day'", 'backfillPoints'),
+            ('member_daily_projection_audit', 'player_id text, target_day text',
+             "'synthetic-1','2026-11-03'", 'projectedPoints'),
+        ]:
+            with self.subTest(table=table), planner_fixture() as f:
+                seed_current_scope(f)
+                with closing(sqlite3.connect(f.db_path)) as conn, conn:
+                    conn.execute(f'CREATE TABLE {table} ({create})')
+                    conn.execute(f'INSERT INTO {table} VALUES ({insert})')
+                report = audit_scope(f.db_path, f.scope, f.evidence_root)
+                self.assertEqual(report['counts'][field], 1)
+                self.assertEqual(report['dataState'], 'blocked')
+
+    def test_no_network_needed_for_positive_scope(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            with patch('socket.create_connection', side_effect=AssertionError('network')), \
+                 patch('urllib.request.urlopen', side_effect=AssertionError('network')):
+                self.assertEqual(audit_scope(f.db_path, f.scope, f.evidence_root)['dataState'], 'ready')
+
+    def test_adjacent_derived_point_is_not_skipped_to_make_growth_pair(self):
+        points = [{'playerId': 'x', 'at': f'2026-08-{day}T12:00:00+08:00', 'power': power,
+                   'source': source, 'scopeKey': 'one'} for day, power, source in
+                  [('15', '100', 'observed'), ('16', '110', 'projection'), ('17', '125', 'observed')]]
+        self.assertEqual(eligible_growth_intervals(points), [])
+
+    def test_growth_preserves_big_integers_and_excludes_negative_scope_or_time_conflicts(self):
+        first = {'playerId': 'x', 'at': '2026-11-01T10:00:00+08:00',
+                 'power': '9007199254740993123', 'source': 'observed', 'scopeKey': 'one'}
+        second = {**first, 'at': '2026-11-02T10:00:00+08:00', 'power': '9007199254740993126'}
+        result = eligible_growth_intervals([second, first])
+        self.assertEqual(result[0]['deltaPower'], '3')
+        self.assertEqual(result[0]['elapsedSeconds'], 86400)
+        for replacement in [{'power': '1'}, {'scopeKey': 'two'}, {'at': first['at']}, {'playerId': 'y'}]:
+            self.assertEqual(eligible_growth_intervals([first, {**second, **replacement}]), [])
