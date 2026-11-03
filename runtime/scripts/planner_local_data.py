@@ -11,6 +11,7 @@ import time
 import sys
 import argparse
 from contextlib import closing
+from collections import Counter
 from pathlib import Path
 
 from history_db import query_monthly_rated_members
@@ -144,9 +145,12 @@ def classify_point(*, backfilled: bool, projected: bool, observed: bool) -> str:
 
 def eligible_growth_intervals(points: list[dict]) -> list[dict]:
     ordered = sorted(points, key=lambda p: (p['playerId'], timestamp(p['at'])))
+    occurrences = Counter((p['playerId'], timestamp(p['at'])) for p in ordered)
     result = []
     for left, right in zip(ordered, ordered[1:]):
-        if (left['playerId'] != right['playerId'] or left['source'] != 'observed'
+        if (occurrences[(left['playerId'], timestamp(left['at']))] != 1
+                or occurrences[(right['playerId'], timestamp(right['at']))] != 1
+                or left['playerId'] != right['playerId'] or left['source'] != 'observed'
                 or right['source'] != 'observed' or left['scopeKey'] != right['scopeKey']):
             continue
         elapsed = (timestamp(right['at']) - timestamp(left['at'])).total_seconds()
@@ -166,13 +170,15 @@ def point_key(row):
             row['region_id'], str(row['union_id']), row['server_id'])
 
 
-def observation_proofs(evidence_root):
+def observation_proofs(evidence_root, as_of_day):
     """Only fixed, bounded local artifact names; legacy rows lacking time abstain."""
     root = Path(evidence_root).resolve()
     if not root.is_dir():
         return set(), []
     proofs, versions, total = set(), [], 0
-    files = sorted([*root.glob('full_member_data_*.json'), *root.glob('full_member_data_*.json.gz')])
+    prefix = 'full_member_data_' + as_of_day.replace('-', '')
+    files = sorted(set([*root.glob(prefix + '*.json'), *root.glob(prefix + '*.json.gz'),
+                        *root.glob('full_member_data_latest.json'), *root.glob('full_member_data_latest.json.gz')]))
     # No recursive scan. Excess inventory cannot produce an implicit clean bill.
     if len(files) > 64:
         return set(), ['evidence-inventory-over-limit']
@@ -207,13 +213,35 @@ def observation_proofs(evidence_root):
     return proofs, versions
 
 
-def derived_keys(conn, table, day_column):
+def derived_keys(conn, table, day_column, day=None):
     if table not in tables(conn):
         return set()
     columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
     if not {'player_id', day_column} <= columns:
         raise sqlite3.OperationalError('planner_schema_unsupported')
-    return {(row[0], row[1]) for row in conn.execute(f'SELECT DISTINCT player_id,{day_column} FROM {table}')}
+    where = f' WHERE {day_column}=?' if day is not None else ''
+    return {(row[0], row[1]) for row in conn.execute(f'SELECT DISTINCT player_id,{day_column} FROM {table}' + where,
+                                                   (day,) if day is not None else ())}
+
+
+def had_invalidated_game_rating(conn, aliases, union, player, month, server):
+    existing = tables(conn)
+    for region in aliases:
+        cutoff = get_rating_cutoff(conn, region, month, server)
+        if not cutoff:
+            continue
+        old = list(conn.execute('''SELECT first_success_at FROM member_monthly_ratings
+            WHERE rating_month=? AND region_id=? AND union_id=? AND player_id=? AND source IN ('full-member','game')''',
+            (month, region, union, player)))
+        old.extend(conn.execute('''SELECT recorded_at FROM member_rating_observations
+            WHERE region_id=? AND union_id=? AND player_id=?''', (region, union, player)))
+        if 'member_monthly_ratings_merge_archive' in existing:
+            old.extend(conn.execute('''SELECT first_success_at FROM member_monthly_ratings_merge_archive
+                WHERE rating_month=? AND region_id=? AND union_id=? AND player_id=? AND source IN ('full-member','game')''',
+                (month, region, union, player)))
+        if any(timestamp(row[0]).strftime('%Y-%m') == month and timestamp(row[0]) < timestamp(cutoff) for row in old):
+            return True
+    return False
 
 
 def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seconds: float = 28.0) -> dict:
@@ -235,15 +263,21 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
     if not any(g['unionId'] == scope['target']['unionId'] for g in guilds):
         block('pool_incomplete')
     days, version_rows, seen = [], [], set()
-    proofs, proof_versions = observation_proofs(evidence_root)
+    try:
+        proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'])
+    except ValueError as error:
+        if str(error) != 'planner_snapshot_changed':
+            raise
+        proofs, proof_versions = set(), ['snapshot_changed']
+        block('snapshot_changed')
     with closing(open_readonly(db_path)) as conn:
         deadline(conn, timeout_seconds)
         required = {'member_union_status', 'member_daily_history', 'member_union_collection_runs',
                     'member_monthly_ratings', 'member_rating_observations'}
         if not required <= tables(conn):
             raise sqlite3.OperationalError('planner_schema_unsupported')
-        backfilled = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day')
-        projected = derived_keys(conn, 'member_daily_projection_audit', 'target_day')
+        backfilled = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', scope['asOfDay'])
+        projected = derived_keys(conn, 'member_daily_projection_audit', 'target_day', scope['asOfDay'])
         rated = query_monthly_rated_members(conn, scope['ratingMonth'])
         # The shared reader applies merge cutoffs. This stricter consumer also
         # refuses labels/imports that do not identify direct game evidence.
@@ -281,7 +315,6 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 counts['ownMembers'] += len(members)
             for member in members:
                 player = member['player_id']
-                key = (member['region_id'], union, player)
                 if player in seen:
                     block('roster_mismatch')
                 seen.add(player)
@@ -299,7 +332,11 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                         or daily['region_id'] != member['region_id'] or daily['union_id'] != union
                         or daily['server_id'] != member['server_id']):
                     block('roster_mismatch')
-                version_rows.append([dict(daily) if daily else None, rated.get(key)])
+                candidate_rates = {rated[(alias, union, player)] for alias in ids if (alias, union, player) in rated}
+                effective_rate = next(iter(candidate_rates)) if len(candidate_rates) == 1 else None
+                if len(candidate_rates) > 1:
+                    block('roster_mismatch')
+                version_rows.append([dict(daily) if daily else None, effective_rate])
                 source_key = (player, scope['asOfDay'])
                 source = classify_point(backfilled=source_key in backfilled, projected=source_key in projected,
                                         observed=daily is not None and point_key(daily) in proofs)
@@ -307,12 +344,11 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                     counts[{'backfill': 'backfillPoints', 'projection': 'projectedPoints', 'unproven': 'unprovenPoints'}[source]] += 1
                     block('roster_mismatch')
                 version_rows.append(source)
-                if key in rated:
+                if effective_rate is not None:
                     counts['ratedMembers'] += 1
                 else:
                     block('rating_missing')
-                    cutoff = get_rating_cutoff(conn, member['region_id'], scope['ratingMonth'], member['server_id'])
-                    if cutoff:
+                    if had_invalidated_game_rating(conn, ids, union, player, scope['ratingMonth'], member['server_id']):
                         block('rating_invalidated')
         conn.rollback()
     return {'schemaVersion': 1, 'dataDay': max(days, default=None), 'snapshotVersion': digest([scope, version_rows, proof_versions]),
@@ -327,7 +363,7 @@ def summary_inventory(db_path: Path) -> dict:
         derived = {}
         for table, column in [('member_daily_backfill_provenance', 'recorded_day'),
                               ('member_daily_projection_audit', 'target_day')]:
-            derived[table] = len(derived_keys(conn, table, column)) if table in tables(conn) else None
+            derived[table] = conn.execute(f'SELECT count(*) FROM (SELECT DISTINCT player_id,{column} FROM {table})').fetchone()[0] if table in tables(conn) else None
         return {'reportKind': 'inventory-audit', 'dailyRows': rows[0], 'distinctPlayers': rows[1],
                 'firstDay': rows[2], 'lastDay': rows[3], 'ratingMonths': months, 'derivedPoints': derived}
 

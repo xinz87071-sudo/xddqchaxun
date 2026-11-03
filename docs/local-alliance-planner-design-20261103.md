@@ -2,7 +2,7 @@
 
 日期：2026-11-03（Asia/Shanghai）
 
-状态：用户已于 2026-11-03 审阅通过，进入分步实施计划；尚未进入业务代码实现。
+状态：用户已于 2026-11-03 审阅通过；阶段 A（只读数据预检 CLI 与受保护 readiness 接口）已在隔离分支实现并完成目标验收。尚未合回 main、同步 5199 或上线；阶段 B/C/D 未执行，真实规划仍因数据与模型不足而停算。详见 `D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103/docs/ALLIANCE_PLANNER_DATA_READINESS.md`。
 
 ## 1. 已确认的目标
 

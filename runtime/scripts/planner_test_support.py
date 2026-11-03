@@ -61,6 +61,6 @@ def seed_current_scope(fixture):
                 'server_id': 310001, 'fight_power': power, 'recorded_at': stamp})
         for union, count in [('test-a', 2), ('test-b', 1)]:
             connection.execute('INSERT INTO member_union_collection_runs VALUES (101,?,?,?)', (union, stamp, count))
-    (fixture.evidence_root / 'full_member_data_synthetic.json').write_text(json.dumps({
+    (fixture.evidence_root / 'full_member_data_20261103_synthetic.json').write_text(json.dumps({
         'status': 'complete', 'members': members,
     }), encoding='utf-8')

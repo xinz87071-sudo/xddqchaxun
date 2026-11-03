@@ -173,7 +173,7 @@ export interface PlannerReadinessService {
 - Consumes：第 1 节已冻结合同及现有 `history_db.init_db(conn)`（仅测试创建库）。
 - Produces：public 类型；测试上下文管理器 `planner_fixture() -> Iterator[PlannerFixture]`，其中 fixture 有 `db_path: Path`、`evidence_root: Path`、`scope: dict`；fixture 只位于 TemporaryDirectory。
 
-- [ ] **Step 1: 写失败的合同测试。**
+- [x] **Step 1: 写失败的合同测试。**
 
 ```ts
 import { describe, expect, it } from 'vitest'
@@ -197,13 +197,13 @@ describe('planner public contract', () => {
 })
 ```
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`node node_modules/vitest/vitest.mjs run server/alliancePlannerContract.test.ts`，随后 `node node_modules/typescript/bin/tsc -b --pretty false`。
 
 Expected：缺少 shared 模块/类型导致失败；若仅类型导入被 Vitest 擦除，tsc 必须确认 RED，不把运行时通过误作类型已验证。
 
-- [ ] **Step 3: 写入第 1.1 节完整类型，建立小型 fixture。**
+- [x] **Step 3: 写入第 1.1 节完整类型，建立小型 fixture。**
 
 ```python
 from contextlib import closing, contextmanager
@@ -242,7 +242,7 @@ def planner_fixture():
 
 该基础工厂故意是空库/未知目录；Task 2 在同一测试支持文件增加 `seed_current_scope(fixture) -> None`，生成 2 个已知妖盟、3 个角色、同日成功采集证据、3 条有效月评级及完整名额。所有名字使用“合成测试”，战力包含 `9007199254740993123`，任何报告不得称其为真实数据。
 
-- [ ] **Step 4: 运行 GREEN 与类型检查。**
+- [x] **Step 4: 运行 GREEN 与类型检查。**
 
 在 `test_planner_local_data.py` 中加入夹具本身的测试，使本任务独立可验收：
 
@@ -262,7 +262,7 @@ class PlannerFixtureTests(unittest.TestCase):
 
 Run：上述 Vitest + tsc，以及 `python -B -m unittest discover -s runtime/scripts -p test_planner_local_data.py -v`。确认 fixture 构造没有访问真实 runtime；新增类型无 Number 战力字段。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 Run：`git diff --check`；仅 stage 本任务 4 个文件，commit `test: define local planner readiness contracts`。
 
@@ -277,7 +277,7 @@ Run：`git diff --check`；仅 stage 本任务 4 个文件，commit `test: defin
 - Consumes：scope JSON、已存在的历史库、本站证据根；真实评级复用 `history_db.query_monthly_rated_members(conn, month)`，仅传入只读连接，不调用写库入口。
 - Produces：`open_readonly`、`audit_scope`、`summary_inventory`；返回 1.3 节 PlannerDataAudit，不输出个人明细。
 
-- [ ] **Step 1: 写失败测试，包含不存在数据库及真实只读限制。**
+- [x] **Step 1: 写失败测试，包含不存在数据库及真实只读限制。**
 
 ```python
 import sqlite3
@@ -310,13 +310,13 @@ class PlannerReadonlyTests(unittest.TestCase):
 
 再增加参数化夹具用例：同日完整数据可使 dataState ready；旧日期 stale；成员缺失/重复/同人战力不一致 roster_mismatch；月评级缺失 rating_missing；合区失效 rating_invalidated；原始 status.rate=4 但当月无真实证据仍视为缺失；真实 rate=0 正确保留；未知名额 quota_unknown。
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`python -B -m unittest discover -s runtime/scripts -p test_planner_local_data.py -v`。
 
 Expected：首次因缺少 planner_local_data 模块失败；不得用真实库去造失败。
 
-- [ ] **Step 3: 实现只读连接和单事务核查。**
+- [x] **Step 3: 实现只读连接和单事务核查。**
 
 ```python
 def open_readonly(db_path: Path) -> sqlite3.Connection:
@@ -355,13 +355,13 @@ def active_members(connection, region_ids, union_id):
 
 snapshotVersion 为查询所用数据、目录版本及必要元信息的 canonical JSON SHA-256；不能使用单独的文件 mtime 作为内容身份。summary_inventory 只返回范围/计数/月份，完全不列成员。
 
-- [ ] **Step 4: 运行 GREEN 与相关评级回归。**
+- [x] **Step 4: 运行 GREEN 与相关评级回归。**
 
 Run：预检 unittest，以及 `python -B -m unittest discover -s runtime/scripts -p test_history_db_rating_merge.py -v`。
 
 Expected：全部通过；用 fixture 库的 SHA-256、表清单、行数前后对比证明未改库。生产并发库不使用易受并发影响的全文件 hash 作为唯一写入证明。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 仅提交本任务 3 个文件，commit `feat: audit planner data with read-only snapshots`。
 
@@ -376,7 +376,7 @@ Expected：全部通过；用 fixture 库的 SHA-256、表清单、行数前后�
 - Consumes：成员日记录、backfill/projection 审计键，以及本站原始成功采集产物的正面来源证据。
 - Produces：`classify_point`、`eligible_growth_intervals`；audit_scope 的去敏来源计数。不产生拟合参数或已验证模型。
 
-- [ ] **Step 1: 写失败测试，防止“没有审计行即实测”。**
+- [x] **Step 1: 写失败测试，防止“没有审计行即实测”。**
 
 ```python
 from planner_local_data import classify_point, eligible_growth_intervals
@@ -398,11 +398,11 @@ def test_neither_side_of_a_derived_endpoint_is_a_growth_sample(self):
 
 这些函数测试放入 unittest.TestCase 方法中。另测负增长、同一时间、逆序时间、角色不同、scopeKey 不同、超大整数；负增长只列诊断，不置零变成有效样本。
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`python -B -m unittest discover -s runtime/scripts -p test_planner_local_data.py -v`。Expected：缺少函数或错误纳入派生端点导致失败。
 
-- [ ] **Step 3: 实现确定性分类和相邻区间。**
+- [x] **Step 3: 实现确定性分类和相邻区间。**
 
 ```python
 def classify_point(*, backfilled: bool, projected: bool, observed: bool) -> str:
@@ -419,11 +419,11 @@ eligible_growth_intervals 按 playerId 和带时区时间排序，只检查原�
 
 旧版本产物无法证明来源时计入 unprovenPoints。审计表存在但字段不兼容时返回 schema 不支持；不存在来源审计表时不能假定全库干净。补齐/外推重叠键计数先去重，避免重复膨胀。当日规划基准本身是派生值或无法获得实测证明时，返回 roster_mismatch，不让 dataState ready；仅旧历史来源未知时报告成长样本缺口，不把它伪装成当前名册缺失。
 
-- [ ] **Step 4: 运行 GREEN，验证不联网。**
+- [x] **Step 4: 运行 GREEN，验证不联网。**
 
 在测试中 patch `socket.create_connection`、`urllib.request.urlopen` 为抛 AssertionError；运行上述 unittest，所有正例/阻塞例仍通过。fixture 中派生审计记录及真实日历史内容前后保持相同。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 仅提交本任务 3 个文件，commit `feat: exclude derived planner history intervals`。
 
@@ -437,7 +437,7 @@ eligible_growth_intervals 按 playerId 和带时区时间排序，只检查原�
 - Consumes：`CurrentRegionCatalog`、`FullUnionPoolArtifact` 和安全目标；复用 `createCurrentRegionGuildResolver`，不改既有合区归属规则。
 - Produces：`buildPlannerScope` 与第 1.2 节内部类型。
 
-- [ ] **Step 1: 写失败测试锁定失败目标仍在分母内。**
+- [x] **Step 1: 写失败测试锁定失败目标仍在分母内。**
 
 ```ts
 import { describe, expect, it } from 'vitest'
@@ -464,11 +464,11 @@ describe('planner scoped inventory', () => {
 
 fixture 的 CurrentRegionCatalog 省略字段仅限该单元测试，不让生产代码接收不完整 catalog。追加共享源 region 对应两个实际范围、重复归属、无 bid/eid、只有 exportBoundarySource、旧 unavailable/缺 queried_at、缺 member_count、原始字符串名额和 rate 顺序的测试。
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`node node_modules/vitest/vitest.mjs run server/alliancePlannerScope.test.ts`。Expected：缺模块/函数。
 
-- [ ] **Step 3: 实现范围与清单转换。**
+- [x] **Step 3: 实现范围与清单转换。**
 
 ```ts
 const resolver = createCurrentRegionGuildResolver(input.catalog)
@@ -493,11 +493,11 @@ if (!region || region.bid == null || region.eid == null || !region.sequenceKey) 
 
 当前名额从目标的 `grade_list` 按 rate 4、3、2、1 提取 `limit`：四档必须都有合法非负整数；任一缺失则 null，不取 current/成员计数，不补默认 `[2,3,5,5]`。本阶段不声称已验证名额转移规则。
 
-- [ ] **Step 4: 运行 GREEN 和合区相关回归。**
+- [x] **Step 4: 运行 GREEN 和合区相关回归。**
 
 Run：新增 scope 测试，以及 `node node_modules/vitest/vitest.mjs run server/regionMergeProjection.test.ts server/currentRegionBoundaryHttp.test.ts`；若某文件在执行时被重命名，先定位同职责测试并记录实际命令，不静默跳过。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 仅提交本任务 2 个文件，commit `feat: resolve planner scopes without shrinking coverage`。
 
@@ -515,7 +515,7 @@ Run：新增 scope 测试，以及 `node node_modules/vitest/vitest.mjs run serv
 - Consumes：第 1.4 节固定函数签名；Python 路径、脚本路径、库及证据根由服务端配置注入。
 - Produces：stdin JSON 适配、单结果 schema 校验、超时/取消/输出限额和安全错误；不修改现有 jsonLineProcess，避免影响搜索等旧消费者。
 
-- [ ] **Step 1: 写失败测试，先证明 stdin 通道有效。**
+- [x] **Step 1: 写失败测试，先证明 stdin 通道有效。**
 
 ```ts
 import { expect, it } from 'vitest'
@@ -531,11 +531,11 @@ it('writes one strict JSON input and parses one bounded result', async () => {
 
 再以 Node 子进程夹具测试：stderr 私密文本不出现在 Error.message；超时后进程不存活；AbortSignal 已取消不 spawn；stdin 超限不 spawn；一条无换行大输出被终止；两条 result/非法 JSON/非零退出/错误 schema 拒绝。
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`node node_modules/vitest/vitest.mjs run server/plannerJsonProcess.test.ts server/alliancePlannerDataRunner.test.ts`。
 
-- [ ] **Step 3: 实现新 helper，接入固定 Python 命令。**
+- [x] **Step 3: 实现新 helper，接入固定 Python 命令。**
 
 ```ts
 const child = spawn(command, args, {
@@ -552,11 +552,11 @@ createPlannerDataRunner 固定执行 `python -B <script> scope-audit --db <confi
 
 CLI `summary --db ...` 返回 `reportKind:'inventory-audit'`、数据日期/数量/月份/派生来源计数；不带 ready 声明、不输出角色。任何未知 operation 禁止尝试外部数据层。
 
-- [ ] **Step 4: 运行 GREEN 与旧 helper 回归。**
+- [x] **Step 4: 运行 GREEN 与旧 helper 回归。**
 
 Run：新增 TS/Python 测试及 `node node_modules/vitest/vitest.mjs run server/jsonLineProcess.test.ts`。确认 worker 没有留后台进程。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 仅提交本任务 6 个文件，commit `feat: bound planner preflight process IO`。
 
@@ -570,7 +570,7 @@ Run：新增 TS/Python 测试及 `node node_modules/vitest/vitest.mjs run server
 - Consumes：scope builder、data runner、注入的 Asia/Shanghai 当前日与来源版本函数。
 - Produces：`createPlannerReadinessService` 和第 1.4 节 `PlannerReadinessService`；公开响应不包含 raw IDs、路径、SQL 或模型参数。
 
-- [ ] **Step 1: 写失败测试，数据 ready 不能绕过模型门槛。**
+- [x] **Step 1: 写失败测试，数据 ready 不能绕过模型门槛。**
 
 测试内先构造完整依赖，导入 `vi`、`expect` 和 `createPlannerReadinessService`，不用真实库：
 
@@ -638,11 +638,11 @@ it('waits for active cancellation and rejects reads after close', async () => {
 })
 ```
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`node node_modules/vitest/vitest.mjs run server/alliancePlannerReadiness.test.ts`。
 
-- [ ] **Step 3: 实现有界服务和 public 映射。**
+- [x] **Step 3: 实现有界服务和 public 映射。**
 
 ```ts
 const modelIssues: PlannerIssue[] = [
@@ -658,11 +658,11 @@ inspect 的顺序为：校验目标 → 获取全局占位 → 读取 sourceVers
 
 当前 date 用 `Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date())` 拼为 YYYY-MM-DD，不用机器默认时区。`dataDay` 来自真实数据，不重贴今天日期。modelIssues 在本阶段始终存在，不读取任意 JSON 的 validated 标记，也不触发模型构建。
 
-- [ ] **Step 4: 运行 GREEN 与类型检查。**
+- [x] **Step 4: 运行 GREEN 与类型检查。**
 
 Run：新增 readiness 测试、scope/runner 测试、`node node_modules/typescript/bin/tsc -b --pretty false`。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 仅提交本任务 2 个文件，commit `feat: expose fail-closed planner readiness`。
 
@@ -679,7 +679,7 @@ Run：新增 readiness 测试、scope/runner 测试、`node node_modules/typescr
 - Consumes：readiness service；已有 cookie user、会员校验、实际合区解析和本盟权限；沿用 `resolveGuildTrendTarget` 的目标选择限制并复核解析后的候选 source IDs。
 - Produces：`GET /local-data/alliance-planner/readiness`；本功能 URL namespace 内的方法不匹配/未知路径在本地返回，不落入其他代理。
 
-- [ ] **Step 1: 写失败的授权测试。**
+- [x] **Step 1: 写失败的授权测试。**
 
 以现有 `guildOverviewRoutes.test.ts` 的依赖注入/假 req/res 方式建立 fixture。以下为该测试文件的 helper；完整 readiness 合成响应按 Task 1 contract 构造，授权拒绝测试不能调用 inspect：
 
@@ -730,11 +730,11 @@ it('does not allow a member to select another guild', async () => {
 
 再测试 admin 显式选择、会员绑定本盟经实际合区重投影仍可访问、共享旧 region 的外盟仍拒绝、缺目标参数、mini token 不能突破既有白名单、限流、库不可用 503、业务 blocked 200、忙 409、非 GET 405、namespace 未知子路由 404。401/403/405/429 都不得调用 SQL worker。
 
-- [ ] **Step 2: 运行 RED。**
+- [x] **Step 2: 运行 RED。**
 
 Run：`node node_modules/vitest/vitest.mjs run server/alliancePlannerRoutes.test.ts server/alliancePlannerHttp.test.ts`。
 
-- [ ] **Step 3: 实现 handler 并最小挂载。**
+- [x] **Step 3: 实现 handler 并最小挂载。**
 
 ```ts
 if (!url.pathname.startsWith('/local-data/alliance-planner/')) return false
@@ -754,13 +754,13 @@ handler 为 inspect 建立请求级 AbortController；在 `req.aborted` 或 `res
 
 HTTP 集成测试用临时 runtime、临时 auth 库和合成 evidence，并禁止出站网络；绝不能在真实 5199 auth 库创建测试账号。
 
-- [ ] **Step 4: 运行 GREEN、相邻安全回归及构建。**
+- [x] **Step 4: 运行 GREEN、相邻安全回归及构建。**
 
 Run：新增 routes/http 测试及 `node node_modules/vitest/vitest.mjs run server/guildAccess.test.ts server/currentRatingVisibility.test.ts server/security.test.ts`；再运行 `npm run build`。
 
 Expected：新增接口在 dev 与生产 application 同一路径；未增加前端页面或更改旧采集行为。
 
-- [ ] **Step 5: 审查并提交。**
+- [x] **Step 5: 审查并提交。**
 
 仅提交本任务 5 个文件，commit `feat: add authorized local planner readiness endpoint`。
 
@@ -777,7 +777,7 @@ Expected：新增接口在 dev 与生产 application 同一路径；未增加前
 - Consumes：阶段 A CLI、接口、fixture 回归和前 7 项已提交差异。
 - Produces：可独立运行的预检工具、明确的数据缺口报告和进入阶段 B 的样本/字段合同；不是可用真实规划声明。
 
-- [ ] **Step 1: 先写验收回归，禁止写库/联网/冒充模型。**
+- [x] **Step 1: 先写验收回归，禁止写库/联网/冒充模型。**
 
 在 Python 测试中给临时只读库设置 authorizer，拒绝写操作；给网络入口打断言。测试方法加入已有 unittest.TestCase，patch 从 unittest.mock 导入：
 
@@ -801,7 +801,7 @@ def test_audit_never_attempts_database_mutation(self):
 
 连接必须由 audit_scope 的 finally 关闭，即使报错也不能泄漏。给网络入口打断言；TS HTTP 测试证明 dataState ready 时整体 status 仍 blocked，未暴露 jobs POST。验证输出不含 `player_id`、`source_path`、`dbPath`、`token` 或成员名字字段。
 
-- [ ] **Step 2: 运行目标回归，确认旧行为未被破坏。**
+- [x] **Step 2: 运行目标回归，确认旧行为未被破坏。**
 
 ```powershell
 $env:PYTHONDONTWRITEBYTECODE='1'
@@ -814,7 +814,7 @@ node node_modules/vitest/vitest.mjs run server/guildAccess.test.ts server/curren
 
 Expected：测试真实运行且全部通过；若有既有失败先归因并记录，不改无关逻辑来凑全绿。
 
-- [ ] **Step 3: 只读核查本机 5199 实际库存，不启动服务/采集。**
+- [x] **Step 3: 只读核查本机 5199 实际库存，不启动服务/采集。**
 
 ```powershell
 python -B runtime/scripts/planner_local_data.py summary --db 'D:\桌面\问鼎台5199\runtime\data\xddq_history.sqlite3'
@@ -824,7 +824,7 @@ python -B runtime/scripts/planner_local_data.py summary --db 'D:\桌面\问鼎�
 
 报告区分：本机副本状态、线上状态未核查、目录完整性、评级月份、实测来源可识别数量、派生/未知来源、未准备模型。若数据与上轮不同，写实际日期和原因，不将内存中的旧统计当作当前事实。
 
-- [ ] **Step 4: 最终检查构建与差异，编写运维文档。**
+- [x] **Step 4: 最终检查构建与差异，编写运维文档。**
 
 ```powershell
 npm run build
@@ -837,7 +837,7 @@ git status --short
 
 本阶段不运行 sync:local、不启动/重启 5199、不训练模型。构建和接口夹具通过只证明源代码工程链路；实际服务未加载不得称上线。
 
-- [ ] **Step 5: 提交阶段交接并复核工作区。**
+- [x] **Step 5: 提交阶段交接并复核工作区。**
 
 仅提交本任务的运维文档、计划完成记录和最终守卫测试（不含 runtime 报告），commit `test: verify planner readiness acceptance boundaries`。最终列出：实际测试命令/通过数、提交范围、只读报告路径、仍存在的数据及模型阻塞；报告原始数据库未被本功能修改。
 
@@ -864,9 +864,79 @@ git status --short
 - 空库、不完整库、旧日库和不存在的库不是同一种结果；只有系统错误返回服务不可用，真实准备缺口通过 blocked 解释。
 - 已知目录覆盖、游戏总体、真实评级证据和模型可用性四者不混为一谈。
 - 所有代码步骤给出核心实现/测试片段，实际执行须补齐已明确的分支并完成列明回归，不得删用例或以 mock 成功替代真实只读验证。
-- 本计划尚未执行；复选框全部保持未完成。
+- 本计划已由用户选择主线程分批执行；8 项任务的完成、例外和验证见第 4 节。复选框表示阶段 A 交付，不表示真实数据或模型已具备，也不是全仓测试/上线声明。
 
-执行方式二选一：
+执行方式记录（用户已选择第 1 项，本阶段未使用第 2 项）：
 
 1. 主线程分批执行：使用 executing-plans，严格按任务顺序 TDD，每个任务核对差异；当前不依赖不可用的 worker 模型。
 2. 指定 GPT-6 Luna worker 执行：路由恢复可用后，使用 subagent-driven-development，按用户要求的命名/隔离/模型执行，Sol 两阶段审查与最终整合；不静默改用其他模型。
+
+## 4. 阶段 A 执行记录（2026-11-03）
+
+用户明确选择主线程按 8 项任务顺序执行。指定模型此前启动失败，本次没有另换 worker；以下审查均为主线程自审，不冒称独立审阅。
+
+隔离源码：`D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103`。
+分支：`feat/alliance-preflight-20261103`，起点 `b073564`。
+原生 worktree 创建因聊天注册的工作目录范围拒绝源码路径，改用仓库已忽略的 `.worktrees/` 创建 Git linked worktree；未覆盖主目录改动。
+复用原源码的 node_modules junction，未安装依赖。下列命令均在该隔离源码目录执行，非运行副本。
+
+### 4.1 任务与提交
+
+| 任务 | 完成内容 | 提交 |
+| --- | --- | --- |
+| 1 | 冻结 public 合同、测试库与证据夹具 | `340f8c4` |
+| 2 | 一致只读连接、同日成员/当月评级预检、严格 CLI | `5ccb044` |
+| 3 | 补齐/外推优先分类、未知来源弃权、相邻实测成长区间 | `8c602f5` |
+| 4 | union-aware 实际合区、保留失败分母、名额来源 | `f91dd49` |
+| 5 | 有界 JSON stdin/stdout、固定命令、进程取消/回收 | `7765013` |
+| 6 | 数据与模型门槛分离、版本变化阻塞、脱敏输出 | `2db3bbe` |
+| 7 | 鉴权后的本地 GET、独立限流、HTTP/mini/归属保护 | `ca60740` |
+| 8 | 最终只读/无网络守卫、真实 HTTP 生命周期验收、只读库存及文档 | 本次阶段交接提交 |
+
+任务 1–7 均按 RED → 最小实现 → GREEN → 差异审查分项提交。任务 8 的验收还发现并修正了生产边界，不是只加测试：
+
+- 同角色同时间多条记录不能任意选作成长端点；旧日期文件不耗尽当天证据读取预算。
+- 读取中证据更换返回 snapshot_changed；非零退出仅接受指定退出码上的白名单协议错误。
+- 只有真实旧游戏证据被合区 cutoff 排除时才报 rating_invalidated；可信 source aliases 内稳定角色可关联评级，范围外和冲突评级不借用。
+- 派生来源查询限制当天、库存去重改用 SQL 聚合，避免全表集合载入；去掉本功能新增 lint warning。
+- HTTP 验收使用真实临时 Python worker，覆盖客户端断连后 PID 消失及槽位释放、后续真实预检成功、应用 close 等待 PID 回收；dataState ready 时整体仍 blocked。
+
+边界修复先有失败用例，再修正为通过；最终只补充已有行为的端到端验收不宣称新增生产逻辑。测试写入仅发生在临时目录，未改采集器补来源、历史评级逻辑或真实数据库。
+
+### 4.2 最终验证与已知例外
+
+证据根（Git 忽略）：`D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103/artifacts/alliance-planner-preflight/`。
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'
+$env:PYTHONDONTWRITEBYTECODE='1'
+python -B -m unittest discover -s runtime/scripts -p test_planner_local_data.py -v
+# 26 项通过，python-preflight.log。
+
+node node_modules/vitest/vitest.mjs run server/alliancePlannerContract.test.ts server/alliancePlannerScope.test.ts server/plannerJsonProcess.test.ts server/alliancePlannerDataRunner.test.ts server/alliancePlannerReadiness.test.ts server/alliancePlannerRoutes.test.ts server/alliancePlannerHttp.test.ts server/guildAccess.test.ts server/currentRatingVisibility.test.ts server/jsonLineProcess.test.ts server/regionMergeProjection.test.ts server/currentRegionBoundaryHttp.test.ts server/security.test.ts server/miniDataPaths.test.ts server/guildOverviewRoutes.test.ts
+# 15 文件、100 项通过，typescript-regressions.log。
+
+npm run build
+# exit 0，build.log；包含 TypeScript 构建检查。
+npm run lint
+# exit 0，lint.log；其他文件仍有既存 warnings。
+git diff --check
+# exit 0。
+```
+
+既有 `test_history_db_rating_merge.py`：自然日期 9 通过、1 失败。原 main/b073564 同样复现 `test_partial_fresh_zero_archives_expired_snapshot_and_restores_only_collected_member` 第 139 行 `monthlyUpdated` 预期 1、实际 0；固定 2026-10 的夹具与当前 2026-11 的当月刷新限制冲突。本功能未修改该测试或业务模块。
+仅在临时测试进程 mock `rating_merge_epochs._current_shanghai_month` 为 `2026-10` 时 10 项通过。证据分别为 `rating-natural-clock.log`、`rating-main-natural-clock.log`、`rating-fixture-clock.log`；不以固定钟结果替代自然日期失败。未运行全仓测试，不声称全仓全绿或可直接发布。
+
+### 4.3 本机库存和阶段交接
+
+以 `summary --db D:/桌面/问鼎台5199/runtime/data/xddq_history.sqlite3` 重新只读核查：
+
+- 日记录 3,775,929、角色 134,385，日期 2026-08-01 至 2026-09-27。
+- 月评级仅 2026-09，9,619 条；补齐键 121,422、外推键 121,511。
+- 库查询前后大小 1,148,715,008 bytes，LastWriteTimeUtc 均为 `2026-10-27T02:47:20.1798587Z`；另有只读拒写、authorizer 零写尝试及临时库哈希回归，不以元数据未变作为唯一只读证据。
+- 证据为 `local-inventory.json`、`db-file-metadata.json`，仅去敏汇总，不含个人明细。
+- 没有可信真实 scope 导出，本次不手工编造参考池；库存不能证明任何实际范围 ready，也不能证明历史数据实测来源已识别。
+- 现有 full-member 产物不保证逐条 recorded_at；缺少精确时间证据的点仍为 unproven，未将 mtime/completedAt 当实测。线上数据库状态未核查。
+
+阶段 A 软件交付完成，真实规划仍停算。运维说明为 `D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103/docs/ALLIANCE_PLANNER_DATA_READINESS.md`。
+未合回 main、未推送、未同步 5199、未启动/重启实际服务、未发布；未训练/启用模型、未采集或登录游戏。隔离分支与证据目录保留供审查。阶段 B/C/D 未执行，不自动进入模型训练或采集。

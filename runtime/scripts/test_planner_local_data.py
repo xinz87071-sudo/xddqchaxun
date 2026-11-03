@@ -99,6 +99,24 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertIn('rating_invalidated', {i['code'] for i in result['issues']})
             self.assertEqual(result['counts']['ratedMembers'], 0)
 
+    def test_cutoff_without_old_game_evidence_is_missing_not_invalidated(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, 'DELETE FROM member_monthly_ratings')
+            self.change(f, "INSERT INTO rating_merge_invalidations VALUES(101,'2026-11-02 00:00:00','synthetic-merge')")
+            self.assertNotIn('rating_invalidated', {i['code'] for i in self.audit(f)['issues']})
+
+    def test_rating_alias_is_joined_only_inside_the_trusted_frozen_scope(self):
+        for alias_in_scope, wanted in [(True, 3), (False, 0)]:
+            with self.subTest(alias_in_scope=alias_in_scope), planner_fixture() as f:
+                seed_current_scope(f)
+                self.change(f, 'UPDATE member_monthly_ratings SET region_id=201')
+                if alias_in_scope:
+                    f.scope['sourceRegionIds'].append(201)
+                    for guild in f.scope['guilds']:
+                        guild['sourceRegionIds'].append(201)
+                self.assertEqual(self.audit(f)['counts']['ratedMembers'], wanted)
+
     def test_unknown_quota_is_not_zero_and_failed_guild_keeps_denominator(self):
         with planner_fixture() as f:
             seed_current_scope(f)
@@ -117,6 +135,25 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(report['dailyRows'], 3)
             self.assertNotIn('ready', str(report))
 
+    def test_audit_never_attempts_database_mutation(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            writes = []
+            conn = open_readonly(f.db_path)
+            forbidden = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
+                sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_DROP_TABLE, sqlite3.SQLITE_ALTER_TABLE}
+            def authorize(operation, first, second, database, trigger):
+                if operation in forbidden:
+                    writes.append(operation)
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+            conn.set_authorizer(authorize)
+            with patch('planner_local_data.open_readonly', return_value=conn):
+                self.assertEqual(self.audit(f)['dataState'], 'ready')
+            self.assertEqual(writes, [])
+            with self.assertRaises(sqlite3.ProgrammingError):
+                conn.execute('select 1')
+
 
 class PlannerProvenanceTests(unittest.TestCase):
     def test_requires_positive_proof_and_derived_wins(self):
@@ -127,7 +164,7 @@ class PlannerProvenanceTests(unittest.TestCase):
     def test_current_raw_file_without_exact_timestamp_does_not_prove_observation(self):
         with planner_fixture() as f:
             seed_current_scope(f)
-            file = f.evidence_root / 'full_member_data_synthetic.json'
+            file = f.evidence_root / 'full_member_data_20261103_synthetic.json'
             raw = json.loads(file.read_text(encoding='utf-8'))
             for member in raw['members']:
                 member.pop('recorded_at')
@@ -174,6 +211,29 @@ class PlannerProvenanceTests(unittest.TestCase):
         self.assertEqual(result[0]['elapsedSeconds'], 86400)
         for replacement in [{'power': '1'}, {'scopeKey': 'two'}, {'at': first['at']}, {'playerId': 'y'}]:
             self.assertEqual(eligible_growth_intervals([first, {**second, **replacement}]), [])
+
+    def test_conflicting_same_time_points_do_not_choose_a_growth_endpoint(self):
+        points = [{'playerId': 'x', 'at': at, 'power': power, 'source': 'observed', 'scopeKey': 'one'}
+                  for at, power in [('2026-11-01T10:00:00+08:00', '100'),
+                                    ('2026-11-01T10:00:00+08:00', '110'),
+                                    ('2026-11-02T10:00:00+08:00', '120')]]
+        self.assertEqual(eligible_growth_intervals(points), [])
+
+    def test_many_old_files_do_not_hide_current_positive_proof(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            for number in range(65):
+                (f.evidence_root / f'full_member_data_202609{number:02}_synthetic.json').write_text('{}')
+            self.assertEqual(audit_scope(f.db_path, f.scope, f.evidence_root)['dataState'], 'ready')
+
+    def test_evidence_replacement_is_snapshot_change_not_an_empty_guild(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            with patch('planner_local_data.observation_proofs', side_effect=ValueError('planner_snapshot_changed')):
+                report = audit_scope(f.db_path, f.scope, f.evidence_root)
+            self.assertEqual(report['dataState'], 'blocked')
+            self.assertIn('snapshot_changed', {i['code'] for i in report['issues']})
+            self.assertEqual(report['counts']['activeMembers'], 3)
 
 
 class PlannerProtocolTests(unittest.TestCase):

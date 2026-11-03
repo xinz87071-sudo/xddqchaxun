@@ -39,7 +39,7 @@ export function createPlannerReadinessService(deps: {
       if (pending) return Promise.reject(new PlannerProcessError('planner_busy'))
       if (!Number.isSafeInteger(target.regionId) || target.regionId <= 0 || typeof target.unionId !== 'string'
           || !target.unionId.trim() || target.unionId.length > 128 || target.unionId !== target.unionId.trim()
-          || /[\x00-\x1f]/.test(target.unionId)) return Promise.reject(new PlannerProcessError('planner_invalid_input'))
+          || [...target.unionId].some(char => char.charCodeAt(0) < 32)) return Promise.reject(new PlannerProcessError('planner_invalid_input'))
       if (signal?.aborted) return Promise.reject(new PlannerProcessError('planner_cancelled'))
       const active = new AbortController()
       controller = active

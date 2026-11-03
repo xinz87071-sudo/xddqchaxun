@@ -50,3 +50,9 @@ it('cancels and reaps a live process', async () => {
   setTimeout(() => controller.abort(), 100)
   await expect(pending).rejects.toMatchObject({ code: 'planner_cancelled' })
 })
+it('recognizes only allowlisted protocol error codes on their specified exit status', async () => {
+  await expect(run(`console.log(JSON.stringify({type:'error',code:'planner_invalid_input'}));process.exit(2)`))
+    .rejects.toMatchObject({ code: 'planner_invalid_input' })
+  await expect(run(`console.log(JSON.stringify({type:'error',code:'private-path-secret'}));process.exit(1)`))
+    .rejects.toMatchObject({ message: 'planner_process_failed' })
+})

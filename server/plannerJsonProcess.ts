@@ -57,13 +57,18 @@ export async function runPlannerJsonProcess(command: string, args: string[], inp
   try {
     const exitCode = await closed
     if (failure) throw failure
+    const lines = Buffer.concat(chunks).toString('utf8').trim().split(/\r?\n/)
+    if (lines.length !== 1 || !lines[0]) throw new PlannerProcessError(exitCode === 0 ? 'planner_invalid_result' : 'planner_process_failed')
+    let result: unknown
+    try { result = JSON.parse(lines[0]) } catch { throw new PlannerProcessError(exitCode === 0 ? 'planner_invalid_result' : 'planner_process_failed') }
     if (exitCode !== 0) {
-      // Python protocol details are not trusted on an unsuccessful exit.
+      if (result && typeof result === 'object' && 'type' in result && result.type === 'error' && 'code' in result) {
+        if (exitCode === 2 && result.code === 'planner_invalid_input') throw new PlannerProcessError('planner_invalid_input')
+        if (exitCode === 1 && result.code === 'planner_unavailable') throw new PlannerProcessError('planner_unavailable')
+      }
       throw new PlannerProcessError('planner_process_failed')
     }
-    const lines = Buffer.concat(chunks).toString('utf8').trim().split(/\r?\n/)
-    if (lines.length !== 1 || !lines[0]) throw new PlannerProcessError('planner_invalid_result')
-    try { return JSON.parse(lines[0]) } catch { throw new PlannerProcessError('planner_invalid_result') }
+    return result
   } finally {
     clearTimeout(timer)
     if (forceKill) clearTimeout(forceKill)
