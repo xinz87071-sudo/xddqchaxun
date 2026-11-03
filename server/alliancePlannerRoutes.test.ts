@@ -1,0 +1,80 @@
+import { EventEmitter } from 'node:events'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { expect, it, vi } from 'vitest'
+import type { PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
+import { resolveGuildTrendTarget, type GuildAccessUser } from './guildAccess.ts'
+import { isMiniAllowedLocalDataPath } from './miniDataPaths.ts'
+import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
+
+const member: GuildAccessUser = { role: 'member', region_id: 101, union_id: 'test-a' }
+const base = '/local-data/alliance-planner/readiness'
+function fixture() {
+  const inspect = vi.fn(async (_target: PlannerTarget, _signal?: AbortSignal): Promise<PlannerReadiness> => { throw Object.assign(new Error('private-path'), { code: 'planner_unavailable' }) })
+  const sendJson = vi.fn(), audit = vi.fn(), allowRead = vi.fn(() => true)
+  const handler = createAlliancePlannerRouteHandler({ inspect, sendJson, audit, allowRead,
+    resolveTarget: async (user, url) => {
+      const target = resolveGuildTrendTarget(user, { regionId: url.searchParams.get('regionId') ?? undefined,
+        unionId: url.searchParams.get('unionId') ?? undefined })
+      if (!target.ok) throw Object.assign(new Error('private'), { code: target.error })
+      return { regionId: target.regionId, unionId: target.unionId }
+    } })
+  const request = async (method = 'GET', user: GuildAccessUser | null = member, pathname = base) => {
+    const req = Object.assign(new EventEmitter(), { method }) as IncomingMessage
+    const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, setHeader: vi.fn() }) as unknown as ServerResponse
+    const handled = await handler({ req, res, user, url: new URL('http://127.0.0.1' + pathname) })
+    return { handled, status: sendJson.mock.calls.at(-1)?.[1], body: sendJson.mock.calls.at(-1)?.[2], req, res }
+  }
+  return { request, inspect, sendJson, audit, allowRead, handler }
+}
+it('authorizes before touching planner data', async () => {
+  const f = fixture()
+  expect((await f.request('GET', null)).status).toBe(401)
+  expect((await f.request('GET', { ...member, role: 'user' })).status).toBe(403)
+  expect((await f.request('GET', member, base + '?regionId=102&unionId=foreign')).status).toBe(403)
+  expect(f.inspect).not.toHaveBeenCalled()
+})
+it('reserves its namespace and never turns jobs into a proxy', async () => {
+  const f = fixture()
+  expect((await f.request('POST')).status).toBe(405)
+  expect((await f.request('POST', member, '/local-data/alliance-planner/jobs')).status).toBe(404)
+  expect((await f.request('GET', member, '/local-data/alliance-planner')).status).toBe(404)
+  expect((await f.request('GET', member, base + '?dbPath=private')).status).toBe(400)
+  expect(f.inspect).not.toHaveBeenCalled()
+})
+it('maps safe service failures and limits expensive reads', async () => {
+  const f = fixture()
+  expect((await f.request()).status).toBe(503)
+  expect(JSON.stringify(f.sendJson.mock.calls)).not.toContain('private-path')
+  f.inspect.mockRejectedValueOnce(Object.assign(new Error('private'), { code: 'planner_busy' }))
+  expect((await f.request()).status).toBe(409)
+  f.allowRead.mockReturnValue(false)
+  expect((await f.request()).handled).toBe(true)
+  expect(f.inspect).toHaveBeenCalledTimes(2)
+})
+it('passes an administrator explicit target but never trusts readiness inputs', async () => {
+  const f = fixture()
+  await f.request('GET', { ...member, role: 'admin' }, base + '?regionId=102&unionId=other')
+  expect(f.inspect.mock.calls[0][0]).toEqual({ regionId: 102, unionId: 'other' })
+  expect((await f.request('GET', { ...member, role: 'admin' }, base + '?regionId=102')).status).toBe(400)
+})
+it('keeps mini tokens outside this website-only endpoint', () => {
+  expect(isMiniAllowedLocalDataPath(base, 'GET')).toBe(false)
+})
+it('aborts a live disconnected request and removes listeners', async () => {
+  const f = fixture()
+  let started!: () => void
+  const active = new Promise<void>(resolve => { started = resolve })
+  f.inspect.mockImplementation((_target, signal) => new Promise((_resolve, reject) => {
+    signal!.addEventListener('abort', () => reject(Object.assign(new Error('private'), { code: 'planner_cancelled' })), { once: true })
+    started()
+  }))
+  const req = Object.assign(new EventEmitter(), { method: 'GET' }) as IncomingMessage
+  const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false }) as unknown as ServerResponse
+  const task = f.handler({ req, res, user: member, url: new URL('http://127.0.0.1' + base) })
+  await active
+  res.emit('close')
+  await task
+  expect(f.sendJson).not.toHaveBeenCalled()
+  expect(res.listenerCount('close')).toBe(0)
+  expect(req.listenerCount('aborted')).toBe(0)
+})

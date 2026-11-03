@@ -1,5 +1,10 @@
 import { manualCaptchaBroker, spawnWithManualCaptcha as spawn, withGameLoginRequest, withoutManualGameLogin } from './manualCaptchaRuntime.ts'
 import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
+import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
+import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePlannerReadiness.ts'
+import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
+import { buildPlannerScope } from './alliancePlannerScope.ts'
+import { readCrossProjectionVersion } from './crossProjectionVersion.ts'
 import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
 import { createAccountStorageLock } from './accountStorageLock.ts'
 import { sanitizeLoginGatewayJob, validateLoginServerSelection } from '../src/localData/loginGateway.js'
@@ -10,7 +15,7 @@ import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
 import { buildRankingAllianceFilter } from './rankingAccess.ts'
 import { buildLoginCollectChildArgs, buildLoginCollectRunningJob, LoginCollectStartError, parseLoginCollectRegionId, terminalizeLoginCollectJob, validateLoginCollectMetadata } from './loginCollect.ts'
 import { parseMemberSearchFilters, type MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -248,6 +253,7 @@ import { decodeLocalCsvBuffer } from './csvEncoding.ts'
 import type {
   CurrentRegionCatalog,
   CurrentRegionDefinition,
+  FullUnionPoolArtifact,
   ReferenceUnionIndex,
   LocalCrossTopOutput,
   LocalCrossSnapshot,
@@ -4119,7 +4125,7 @@ async function startManualRatingBackfillJob(input: unknown) {
   }
 }
 
-function localDataMiddleware(): HttpMiddleware {
+function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePlannerRouteHandler>): HttpMiddleware {
   return async (req, res, next) => {
         const url = new URL(req.url || '/', 'http://127.0.0.1')
         const pathname = decodeURIComponent(url.pathname)
@@ -4156,6 +4162,10 @@ function localDataMiddleware(): HttpMiddleware {
           const authUserIsAdmin = Boolean(authUser && authUser.role === 'admin')
           const browserAdmin = Boolean(!miniIdentity?.reviewAccess && cookieUser && authUserIsAdmin)
           const premiumAllowed = hasPremiumAccess(authUser?.role)
+
+          const plannerUrl = new URL(url)
+          plannerUrl.pathname = resolvedLocalDataPath
+          if (await plannerHandler({ req, res, url: plannerUrl, user: authUser })) return
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
             const board = parseLocalRankingBoard(url.searchParams.get('board'))
@@ -7475,9 +7485,70 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     : null
   registrationCatalogTimer?.unref()
 
+  const plannerPaths = {
+    db: LOCAL_HISTORY_DB, regions: LOCAL_REGIONS_FILE, mountains: LOCAL_MOUNTAIN_CATALOG_FILE,
+    reference: LOCAL_REFERENCE_INDEX_FILE, full: LOCAL_FULL_UNION_FILE,
+    discoveries: LOCAL_REGISTRATION_DISCOVERIES_FILE, state: LOCAL_REGION_MERGE_STATE_FILE,
+  }
+  const evidenceRoot = path.join(LOCAL_OUTPUTS_ROOT, 'full_member_pool')
+  const plannerRunner = createPlannerDataRunner({ python: PYTHON_COMMAND,
+    scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'planner_local_data.py'), dbPath: LOCAL_HISTORY_DB,
+    evidenceRoot, cwd: PROJECT_ROOT })
+  const plannerReadinessService = createPlannerReadinessService({
+    currentDay: plannerShanghaiDay,
+    audit: plannerRunner.audit,
+    readSourceVersion: async () => {
+      const version = await readCrossProjectionVersion(plannerPaths)
+      const evidence: Array<[string, string]> = []
+      try {
+        for (const name of (await fs.readdir(evidenceRoot)).filter(name => /^full_member_data_.*\.json(?:\.gz)?$/.test(name)).sort()) {
+          const stat = await fs.stat(path.join(evidenceRoot, name), { bigint: true })
+          evidence.push([name, `${stat.size}:${stat.mtimeNs}:${stat.ino}`])
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        evidence.push(['inventory', 'missing'])
+      }
+      return createHash('sha256').update(JSON.stringify([version.key, evidence])).digest('hex')
+    },
+    resolveScope: async (target, asOfDay) => {
+      const projection = await getCrossProjectionCache().read()
+      const version = await readCrossProjectionVersion(plannerPaths)
+      const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
+      const scope = buildPlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
+        catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool })
+      // A last-good display generation is useful for browsing, never a current
+      // planning snapshot. Do not label it with the newer source version.
+      if (projection.refreshing || projection.refreshFailed) {
+        scope.physicalBounds = null
+        scope.guilds = []
+        scope.populationEvidence = 'unresolved'
+        scope.issues.push({ code: 'snapshot_changed', message: '合区目录正在刷新，请稍后重试' })
+      }
+      return scope
+    },
+  })
+  const plannerHandler = createAlliancePlannerRouteHandler({
+    inspect: plannerReadinessService.inspect, sendJson,
+    allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerReadiness),
+    audit: (req, user, detail) => auditRequest(req, 'alliance_planner_readiness', detail.status !== 'failed', detail, user),
+    resolveTarget: async (user, url) => {
+      const target = resolveGuildTrendTarget(user, { regionId: url.searchParams.get('regionId') ?? undefined,
+        unionId: url.searchParams.get('unionId') ?? undefined })
+      if (!target.ok) throw Object.assign(new Error('planner_target_rejected'), { code: target.error })
+      const identity = await resolveOwnedCrossGuildIdentity(target.regionId, target.unionId)
+      if (!identity) throw Object.assign(new Error('planner_target_rejected'), { code: 'guild_not_found' })
+      const accessIds = resolvedGuildRegionIds(target.regionId, identity, identity.canonicalRegionId)
+      if (!accessIds.some(regionId => canReadGuildTrends(user, regionId, target.unionId))) {
+        throw Object.assign(new Error('planner_target_rejected'), { code: 'own_guild_required' })
+      }
+      return { regionId: identity.canonicalRegionId, unionId: target.unionId }
+    },
+  })
+
   const assembly = createHttpMiddlewareAssembly(
     securityMiddleware(),
-    localDataMiddleware(),
+    localDataMiddleware(plannerHandler),
     apiMiddleware(),
   )
   return {
@@ -7487,7 +7558,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
-      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close()])
+      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close(), plannerReadinessService.close()])
     },
   }
 }

@@ -83,7 +83,7 @@ export function createPlannerReadinessService(deps: {
           return { status: 'blocked', dataState: data.dataState === 'ready' && dataCodes.size === 0 ? 'ready' : 'blocked',
             asOfDay, dataDay: data.dataDay, ratingMonth: scope.ratingMonth,
             target: { regionId: target.regionId, unionId: target.unionId },
-            snapshotVersion: before === after ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, 1])).digest('hex') : null,
+            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, 1])).digest('hex') : null,
             counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, activeMembers: c.activeMembers,
               ratedMembers: c.ratedMembers, ownMembers: c.ownMembers, backfillPoints: c.backfillPoints,
               projectedPoints: c.projectedPoints, unprovenPoints: c.unprovenPoints },
