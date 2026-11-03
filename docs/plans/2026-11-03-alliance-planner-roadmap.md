@@ -70,3 +70,4 @@
 - 本机只读库存仍止于 2026-09-27，月评级仅 2026-09；没有本站已校验模型。阶段 A 完成不等于数据已备齐或能实际规划。
 - 未合回 main、未推送、未同步运行副本、未发布，未训练或启用模型、未启动采集；线上数据库状态未核查。阶段 B/C/D 均未执行。
 - 交接文档：`D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103/docs/ALLIANCE_PLANNER_DATA_READINESS.md`。
+- 用户进一步明确原包也是可继续优化的半成品。本轮重新运行原包 62 项离线测试，并在合成输入上复现快速路径准备门槛、越界评级与回放未知事件的三处校验缺口；尚未修复或移植，不改变上述阶段完成状态。复核与后续顺序见 `D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103/docs/local-alliance-planner-progress-review-20261103.md`。
