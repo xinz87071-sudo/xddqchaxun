@@ -1,5 +1,9 @@
 import unittest
-from planner_test_support import planner_fixture
+import sqlite3
+import hashlib
+from contextlib import closing
+from planner_test_support import planner_fixture, seed_current_scope
+from planner_local_data import open_readonly, audit_scope, summary_inventory
 
 
 class PlannerFixtureTests(unittest.TestCase):
@@ -10,3 +14,100 @@ class PlannerFixtureTests(unittest.TestCase):
             self.assertEqual(fixture.scope['catalogVersion'], 'synthetic-catalog-v1')
             self.assertNotIn('问鼎台5199', str(root))
         self.assertFalse(root.exists())
+
+
+class PlannerReadonlyTests(unittest.TestCase):
+    def audit(self, fixture):
+        return audit_scope(fixture.db_path, fixture.scope, fixture.evidence_root)
+
+    def change(self, fixture, sql):
+        with closing(sqlite3.connect(fixture.db_path)) as conn, conn:
+            conn.execute(sql)
+
+    def test_missing_database_is_not_created(self):
+        with planner_fixture() as f:
+            path = f.db_path.parent / 'missing.sqlite3'
+            with self.assertRaises(FileNotFoundError):
+                open_readonly(path)
+            self.assertFalse(path.exists())
+
+    def test_connection_rejects_writes(self):
+        with planner_fixture() as f, closing(open_readonly(f.db_path)) as conn:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute('create table forbidden(value text)')
+
+    def test_unknown_catalog_is_blocked_not_empty_ready(self):
+        with planner_fixture() as f:
+            self.assertIn('pool_incomplete', {i['code'] for i in self.audit(f)['issues']})
+
+    def test_current_complete_scope_and_zero_rating(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            before = hashlib.sha256(f.db_path.read_bytes()).hexdigest()
+            report = self.audit(f)
+            self.assertEqual(report['dataState'], 'ready')
+            self.assertEqual(report['counts']['ratedMembers'], 3)
+            self.assertEqual(report['counts']['ownMembers'], 2)
+            self.assertEqual(report['dataDay'], '2026-11-03')
+            self.assertNotIn('9007199254740993123', str(report))
+            self.assertEqual(hashlib.sha256(f.db_path.read_bytes()).hexdigest(), before)
+
+    def test_roster_gaps_conflicts_and_missing_rating_are_not_zero_filled(self):
+        for sql, code in [
+            ("DELETE FROM member_union_status WHERE player_id='synthetic-1'", 'roster_mismatch'),
+            ("UPDATE member_daily_history SET fight_power='1' WHERE player_id='synthetic-1'", 'roster_mismatch'),
+            ("DELETE FROM member_monthly_ratings WHERE player_id='synthetic-1'", 'rating_missing'),
+            ("UPDATE member_daily_history SET recorded_day='2026-11-02'", 'stale_snapshot'),
+            ("UPDATE member_union_status SET server_id=320001 WHERE player_id='synthetic-1'", 'roster_mismatch'),
+        ]:
+            with self.subTest(sql=sql), planner_fixture() as f:
+                seed_current_scope(f)
+                self.change(f, sql)
+                result = self.audit(f)
+                self.assertEqual(result['dataState'], 'blocked')
+                self.assertIn(code, {i['code'] for i in result['issues']})
+
+    def test_status_rate_is_not_monthly_evidence(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, 'DELETE FROM member_monthly_ratings')
+            self.change(f, "UPDATE member_union_status SET rate='4'")
+            self.assertEqual(self.audit(f)['counts']['ratedMembers'], 0)
+
+    def test_manual_monthly_source_is_not_game_evidence(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, "UPDATE member_monthly_ratings SET source='manual'")
+            self.assertEqual(self.audit(f)['counts']['ratedMembers'], 0)
+
+    def test_same_player_cannot_count_in_two_guilds(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, "INSERT INTO member_union_status(region_id,union_id,player_id,server_id,last_power,first_seen_at,last_seen_at) VALUES(101,'test-b','synthetic-1',310001,'1','2026-11-03 10:00:00','2026-11-03 10:00:00')")
+            self.assertIn('roster_mismatch', {i['code'] for i in self.audit(f)['issues']})
+
+    def test_invalidated_rating_does_not_survive_merge(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, "INSERT INTO rating_merge_invalidations VALUES(101,'2026-11-02 00:00:00','synthetic-merge')")
+            result = self.audit(f)
+            self.assertIn('rating_invalidated', {i['code'] for i in result['issues']})
+            self.assertEqual(result['counts']['ratedMembers'], 0)
+
+    def test_unknown_quota_is_not_zero_and_failed_guild_keeps_denominator(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            f.scope['currentQuota'] = None
+            f.scope['guilds'][1]['disposition'] = 'failed'
+            report = self.audit(f)
+            self.assertEqual(report['counts']['expectedGuilds'], 2)
+            self.assertEqual(report['dataState'], 'blocked')
+            self.assertTrue({'pool_incomplete', 'quota_unknown'} <= {i['code'] for i in report['issues']})
+
+    def test_inventory_is_diagnostic_not_ready(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            report = summary_inventory(f.db_path)
+            self.assertEqual(report['reportKind'], 'inventory-audit')
+            self.assertEqual(report['dailyRows'], 3)
+            self.assertNotIn('ready', str(report))
