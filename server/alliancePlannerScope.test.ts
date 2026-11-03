@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest'
+import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact } from '../src/localData/types.ts'
+import { buildPlannerScope } from './alliancePlannerScope.ts'
+
+const region: CurrentRegionDefinition = { id: 101, sourceRegionIds: [101], unionIds: ['test-a', 'test-b'],
+  name: '合成测试', displayName: '合成测试', sortOrder: 1, bid: 310001, eid: 310016,
+  minSid: 1, maxSid: 16, size: 16, bandLabel: '16合区', sequenceKey: 'fixture' }
+function catalog(regions = [region]): CurrentRegionCatalog {
+  return { regions, currentBySourceId: new Map(regions.map(r => [r.id, r])),
+    state: { version: 2, updatedAt: '', regions: {} }, diagnostics: {
+      sourceRegionCount: 1, currentRegionCount: 1, tierCounts: { 1: 0, 4: 0, 8: 0, 16: 1, 32: 0 },
+      guildEvidenceAccepted: 0, guildsRejectedBySourceRange: 0, serverIdsRejectedByWidth: 0,
+      remoteServerIdsExcluded: 0, directlyRaisedRegions: 0, propagatedRaisedRegions: 0, mergeBoundariesRejected: 0,
+    } }
+}
+const pool: FullUnionPoolArtifact = { status: 'partial', total: 2, results: [
+  { status: 'success', union_id: 'test-a', source_region_id: 101, server_id: 310001, member_count: 2,
+    queried_at: '2026-11-03 10:00:00', grade_list: [4, 3, 2, 1].map(rate => ({ rate, limit: String(rate + 1), current: 99 })) },
+  { status: 'failed', union_id: 'test-b', source_region_id: 101, server_id: 310002 },
+] }
+function build(fullUnionPool = pool, current = catalog()) {
+  return buildPlannerScope({ target: { regionId: 101, unionId: 'test-a' }, asOfDay: '2026-11-03',
+    catalog: current, catalogVersion: 'synthetic', fullUnionPool })
+}
+describe('planner scope', () => {
+  it('keeps failed and missing known guilds in denominator', () => {
+    const scope = build()
+    expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a', 'test-b'])
+    expect(scope.guilds[1].disposition).toBe('failed')
+    expect(build({ results: [pool.results![0]] }).guilds.map(g => g.unionId)).toEqual(['test-a', 'test-b'])
+    expect(scope.populationEvidence).toBe('known-catalog-only')
+  })
+  it('reads limit in 4,3,2,1 order, not current', () => {
+    expect(build().currentQuota).toEqual([5, 4, 3, 2])
+    expect(build({ results: [{ ...pool.results![0], grade_list: [{ rate: 4, current: 99 }] }] }).currentQuota).toBeNull()
+  })
+  it.each([undefined, 'reference_range', 'member_span'] as const)('does not guess physical bounds from display (%s)', source => {
+    const changed = { ...region, ...(source ? { exportBoundarySource: source } : { bid: null }) }
+    expect(build(pool, catalog([changed])).physicalBounds).toBeNull()
+  })
+  it('does not treat old unavailable as an absent target', () => {
+    const scope = build({ results: [{ ...pool.results![0], status: 'unavailable', queried_at: '2026-10-01 10:00:00' }] })
+    expect(scope.guilds.find(g => g.unionId === 'test-a')?.disposition).toBe('failed')
+    expect(scope.issues.map(i => i.code)).toContain('pool_incomplete')
+  })
+  it('fails closed when the same union has conflicting alias rows', () => {
+    const scope = build({ results: [pool.results![0], { ...pool.results![0], member_count: 9 }] })
+    expect(scope.issues.map(i => i.code)).toContain('roster_mismatch')
+  })
+  it('does not resolve duplicate explicit ownership by map insertion order', () => {
+    const other = { ...region, id: 102, bid: 310017, eid: 310032 }
+    expect(build(pool, catalog([region, other])).issues.map(i => i.code)).toContain('scope_unresolved')
+  })
+})
