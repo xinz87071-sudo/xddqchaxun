@@ -130,7 +130,7 @@ def active_members(conn, region_ids, union_id):
     if not region_ids:
         return []
     marks = ','.join('?' for _ in region_ids)
-    return [dict(row) for row in conn.execute(f'''SELECT player_id,server_id,region_id,union_id,last_power,last_seen_at
+    return [dict(row) for row in conn.execute(f'''SELECT player_id,server_id,region_id,union_id,player_name,last_power,last_seen_at
         FROM member_union_status WHERE region_id IN ({marks}) AND union_id=? AND departed_at IS NULL
         ORDER BY player_id,region_id''', [*region_ids, union_id])]
 
@@ -244,7 +244,8 @@ def had_invalidated_game_rating(conn, aliases, union, player, month, server):
     return False
 
 
-def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seconds: float = 28.0) -> dict:
+def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seconds: float = 28.0,
+                include_snapshot: bool = False) -> dict:
     validate_scope(scope)
     counts = dict(expectedGuilds=None, completeGuilds=0, activeMembers=0, ratedMembers=0,
                   ownMembers=0, backfillPoints=0, projectedPoints=0, unprovenPoints=0)
@@ -262,7 +263,7 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         block('quota_unknown')
     if not any(g['unionId'] == scope['target']['unionId'] for g in guilds):
         block('pool_incomplete')
-    days, version_rows, seen = [], [], set()
+    days, version_rows, seen, snapshot_rows = [], [], set(), []
     try:
         proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'])
     except ValueError as error:
@@ -346,13 +347,24 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 version_rows.append(source)
                 if effective_rate is not None:
                     counts['ratedMembers'] += 1
+                    snapshot_rows.append({'playerId': player, 'regionId': member['region_id'],
+                        'unionId': union, 'name': str(member.get('player_name') or '')[:100],
+                        'power': power, 'rate': effective_rate,
+                        'own': union == scope['target']['unionId']})
                 else:
                     block('rating_missing')
                     if had_invalidated_game_rating(conn, ids, union, player, scope['ratingMonth'], member['server_id']):
                         block('rating_invalidated')
         conn.rollback()
-    return {'schemaVersion': 1, 'dataDay': max(days, default=None), 'snapshotVersion': digest([scope, version_rows, proof_versions]),
-            'dataState': 'blocked' if issues else 'ready', 'counts': counts, 'issues': list(issues.values())}
+    audit = {'schemaVersion': 1, 'dataDay': max(days, default=None), 'snapshotVersion': digest([scope, version_rows, proof_versions]),
+             'dataState': 'blocked' if issues else 'ready', 'counts': counts, 'issues': list(issues.values())}
+    if not include_snapshot:
+        return audit
+    return {'audit': audit, 'snapshot': None if issues else {
+        'asOfDay': scope['asOfDay'], 'ratingMonth': scope['ratingMonth'], 'scopeKey': scope['scopeKey'],
+        'catalogVersion': scope['catalogVersion'], 'target': scope['target'],
+        'currentQuota': scope['currentQuota'], 'populationEvidence': scope['populationEvidence'],
+        'snapshotVersion': audit['snapshotVersion'], 'members': snapshot_rows}}
 
 
 def summary_inventory(db_path: Path) -> dict:
@@ -392,12 +404,12 @@ def main(argv: list[str] | None = None) -> int:
                          ensure_ascii=True, allow_nan=False, separators=(',', ':')), flush=True)
     try:
         parser = SafeParser(add_help=False)
-        parser.add_argument('operation', choices=('summary', 'scope-audit'))
+        parser.add_argument('operation', choices=('summary', 'scope-audit', 'scope-snapshot'))
         parser.add_argument('--db', required=True)
         parser.add_argument('--evidence-root')
         args = parser.parse_args(argv)
         request = None
-        if args.operation == 'scope-audit':
+        if args.operation in ('scope-audit', 'scope-snapshot'):
             if not args.evidence_root:
                 raise ValueError('planner_invalid_input')
             raw = sys.stdin.buffer.read(65537)
@@ -406,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             request = json.loads(raw, object_pairs_hook=strict_pairs, parse_constant=reject_constant)
             if (not isinstance(request, dict) or set(request) != {'schemaVersion', 'operation', 'scope'}
                     or type(request['schemaVersion']) is not int or request['schemaVersion'] != 1
-                    or request['operation'] != 'scope-audit'):
+                    or request['operation'] != args.operation):
                 raise ValueError('planner_invalid_input')
             validate_scope(request['scope'])
     except (ValueError, TypeError, KeyError, UnicodeError):
@@ -416,7 +428,8 @@ def main(argv: list[str] | None = None) -> int:
         if sys.version_info < (3, 12):
             raise RuntimeError('planner_python_unavailable')
         result = (summary_inventory(Path(args.db)) if args.operation == 'summary' else
-                  audit_scope(Path(args.db), request['scope'], Path(args.evidence_root)))
+                  audit_scope(Path(args.db), request['scope'], Path(args.evidence_root),
+                              include_snapshot=args.operation == 'scope-snapshot'))
         emit('result', result)
         return 0
     except Exception:

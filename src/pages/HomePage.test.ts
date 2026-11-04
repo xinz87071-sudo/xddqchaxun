@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const source = fs.readFileSync(fileURLToPath(new URL('./HomePage.tsx', import.meta.url)), 'utf8')
+const source = fs.readFileSync(fileURLToPath(new URL('./HomePage.tsx', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 const styles = fs.readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 
 describe('HomePage data summary loading state', () => {

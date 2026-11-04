@@ -56,3 +56,8 @@ it('recognizes only allowlisted protocol error codes on their specified exit sta
   await expect(run(`console.log(JSON.stringify({type:'error',code:'private-path-secret'}));process.exit(1)`))
     .rejects.toMatchObject({ message: 'planner_process_failed' })
 })
+it('allows a bounded large snapshot line only when explicitly configured', async () => {
+  const raw = await runPlannerJsonProcess(process.execPath,['-e',"process.stdout.write(JSON.stringify({value:'x'.repeat(600000)}))"],{},
+    { ...opts,maxLineBytes:2097152 }) as {value:string}
+  expect(raw.value).toHaveLength(600000)
+})

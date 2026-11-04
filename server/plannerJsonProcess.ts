@@ -7,7 +7,7 @@ export class PlannerProcessError extends Error {
 
 /** One bounded JSON request/result; process exit, not a signal, completes cleanup. */
 export async function runPlannerJsonProcess(command: string, args: string[], input: unknown,
-  options: { cwd: string; signal?: AbortSignal; timeoutMs: number; maxInputBytes: number; maxOutputBytes: number }): Promise<unknown> {
+  options: { cwd: string; signal?: AbortSignal; timeoutMs: number; maxInputBytes: number; maxOutputBytes: number; maxLineBytes?: number }): Promise<unknown> {
   if (options.signal?.aborted) throw new PlannerProcessError('planner_cancelled')
   let encoded: string
   try { encoded = JSON.stringify(input) + '\n' } catch { throw new PlannerProcessError('planner_invalid_input') }
@@ -15,6 +15,7 @@ export async function runPlannerJsonProcess(command: string, args: string[], inp
   const child = spawn(command, args, { cwd: options.cwd, windowsHide: true, shell: false,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' } })
+  const maxLineBytes = Math.min(options.maxLineBytes ?? 512 * 1024, options.maxOutputBytes)
   let failure: PlannerProcessError | undefined
   let forceKill: ReturnType<typeof setTimeout> | undefined
   let bytes = 0, lineBytes = 0, stderrBytes = 0
@@ -39,9 +40,9 @@ export async function runPlannerJsonProcess(command: string, args: string[], inp
     for (const byte of chunk) {
       if (byte === 10) lineBytes = 0
       else lineBytes++
-      if (lineBytes > 512 * 1024) break
+      if (lineBytes > maxLineBytes) break
     }
-    if (bytes > options.maxOutputBytes || lineBytes > 512 * 1024) stop('planner_output_limit')
+    if (bytes > options.maxOutputBytes || lineBytes > maxLineBytes) stop('planner_output_limit')
     else chunks.push(chunk)
   })
   child.stderr.on('data', (chunk: Buffer) => {

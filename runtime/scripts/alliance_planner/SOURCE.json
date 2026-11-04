@@ -1,0 +1,94 @@
+{
+  "sourceProject": "local-alliance-planner",
+  "sourceDate": "2026-11-04",
+  "vendorVersion": "wendingtai-core-v1",
+  "excluded": [
+    "data.py",
+    "cli.py",
+    "__main__.py",
+    "external-data-and-parameters"
+  ],
+  "files": [
+    {
+      "source": "src/xddq_planner/__init__.py",
+      "sha256": "c2069e831d247751e47a15cb8697eceb919dd7556228675830de8eb11f8652a2"
+    },
+    {
+      "source": "src/xddq_planner/cloud_only.py",
+      "sha256": "361f1679b40d7b65ee5fc61bdd07e7eaf2ec0b4a5dab4acfc033bd811266d6c2"
+    },
+    {
+      "source": "src/xddq_planner/growth.py",
+      "sha256": "1a336f3ed006abdf653e42a5535db55e0c78888b97031b25c5b377f332c769ab"
+    },
+    {
+      "source": "src/xddq_planner/model.py",
+      "sha256": "e9b2a8aece602bc0f6fc09010aeb9936b5745a4a196a098abba366b63e161003"
+    },
+    {
+      "source": "src/xddq_planner/objective.py",
+      "sha256": "d4e87944b2e18bafcaa3e21885592f6646843cc4174b5d44bad669cc50a98490"
+    },
+    {
+      "source": "src/xddq_planner/planner.py",
+      "sha256": "e6ccb30aa04787403bcfd644109258792e7e58fc65a6259e2b70e3512508f804"
+    },
+    {
+      "source": "src/xddq_planner/quota.py",
+      "sha256": "2b744a3e51f264d9be182463e8887e444056bf2842f65415dda7fde872c007d9"
+    },
+    {
+      "source": "src/xddq_planner/search.py",
+      "sha256": "4ecd91d14d24ca7be34582cc917e881ea4865746a43229f3256de7d7725bca95"
+    },
+    {
+      "source": "src/xddq_planner/special.py",
+      "sha256": "f6827a876630a54222f2c7c5c319d83075bdd584047f094f238a7abdf927db6c"
+    }
+  ],
+  "legacyRules": "retained_only_for_reference_fixtures; production worker requires explicit local policies",
+  "sourceHashesVerifiedOn": "2026-11-04",
+  "localHashConvention": "sha256 of UTF-8 bytes with CRLF normalized to LF; originals above retain raw source SHA-256",
+  "localFiles": [
+    {
+      "file": "xddq_planner/__init__.py",
+      "sha256Lf": "c2069e831d247751e47a15cb8697eceb919dd7556228675830de8eb11f8652a2"
+    },
+    {
+      "file": "xddq_planner/cloud_only.py",
+      "sha256Lf": "6ff371bc32d50de22664c49ccaa1e461352b65c8174d44f7d424439c345aba90"
+    },
+    {
+      "file": "xddq_planner/growth.py",
+      "sha256Lf": "0eb5d5f984cc1aeab5510bc769e52117c7acfe02a94eef619c0e7c123f9ee12f"
+    },
+    {
+      "file": "xddq_planner/model.py",
+      "sha256Lf": "27748c73a22af59816555bfc66dcb6bea891331fd16b7d91744ade1212fc43c2"
+    },
+    {
+      "file": "xddq_planner/objective.py",
+      "sha256Lf": "d4e87944b2e18bafcaa3e21885592f6646843cc4174b5d44bad669cc50a98490"
+    },
+    {
+      "file": "xddq_planner/planner.py",
+      "sha256Lf": "fc9d4fadb7037b24bf097aa9ef06b8d61a173ff40cffc27d68b709bd38c9d33d"
+    },
+    {
+      "file": "xddq_planner/quota.py",
+      "sha256Lf": "38fa45d3cb6cdae212d339b65ca7b55517c1407b0f522718b253056ecd3e4791"
+    },
+    {
+      "file": "xddq_planner/search.py",
+      "sha256Lf": "63047af9e87ea0710400348c215ce492fb6d33f25381003cd08d4ddb1a9a97a0"
+    },
+    {
+      "file": "xddq_planner/special.py",
+      "sha256Lf": "f6827a876630a54222f2c7c5c319d83075bdd584047f094f238a7abdf927db6c"
+    },
+    {
+      "file": "xddq_planner/validation.py",
+      "sha256Lf": "11a91ae9da170f9ce34a61b389f6be808a5bb1b2c0dd6bea5539e8b0463a4af8"
+    }
+  ]
+}

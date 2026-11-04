@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { randomBytes } from 'node:crypto'
-import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { randomBytes, createHash } from 'node:crypto'
+import { cp, copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -105,7 +105,71 @@ with closing(sqlite3.connect(db)) as c,c:
     expect(report.counts).toMatchObject({ activeMembers: 1, ratedMembers: 1, ownMembers: 1 })
     expect(report.issues.map((i: { code: string }) => i.code)).toContain('growth_unavailable')
     expect(JSON.stringify(report)).not.toMatch(/player_id|dbPath|source_path|合成测试盟|synthetic-http-1/)
-    expect((await fetch(base + '/local-data/alliance-planner/jobs', { method: 'POST', headers: { ...headers, Origin: base } })).status).toBe(404)
+    const jobStart = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method: 'POST',
+      headers: { ...headers, Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshotVersion: report.snapshotVersion, mode: 'counts', counts: [0,0,0,0,1], namedIds: [], protectedIds: [], capacity: 65, currentQuota: null }) })
+    expect(jobStart.status).toBe(202)
+    const started = await jobStart.json() as { id: string }
+    let jobStatus = 'running'
+    // Respect the real 40-reads/minute bucket instead of letting fixture
+    // timing decide whether a 25ms polling loop is rate-limited under load.
+    for (let n=0;n<15 && jobStatus==='running';n++) {
+      await new Promise(r=>setTimeout(r,1000))
+      const poll = await fetch(`${base}/local-data/alliance-planner/jobs/${started.id}?regionId=101&unionId=${union}`, { headers })
+      expect(poll.status).toBe(200)
+      jobStatus = (await poll.json() as { status: string }).status
+    }
+    expect(jobStatus).toBe('blocked')
+    const membersResponse = await fetch(`${base}/local-data/alliance-planner/members?regionId=101&unionId=${union}`, { headers })
+    expect(membersResponse.status).toBe(200)
+    const roster = await membersResponse.json() as { members: Array<{id:string}> }
+    expect(roster.members).toHaveLength(1)
+    expect(roster.members[0].id).toMatch(/^member_[A-Za-z0-9_-]{32}$/)
+    expect(JSON.stringify(roster)).not.toContain('synthetic-http-1')
+    // Capture only the synthetic fixture's resolved scope. No production data,
+    // candidate or configuration is opened, copied, promoted or written here.
+    const scopeFile = path.join(dir, 'scope.json')
+    await copyFile(path.join(scripts, 'planner_local_data.py'), path.join(scripts, 'planner_original.py'))
+    await writeFile(path.join(scripts, 'planner_local_data.py'), `import sys,json,io,runpy
+from pathlib import Path
+raw=sys.stdin.buffer.read(65537)
+Path(${JSON.stringify(scopeFile)}).write_text(json.dumps(json.loads(raw)['scope']),encoding='utf-8')
+sys.stdin=io.TextIOWrapper(io.BytesIO(raw),encoding='utf-8')
+runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_name='__main__')
+`)
+    const scoped = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers })
+    expect(scoped.status).toBe(200); await scoped.arrayBuffer()
+    await copyFile(path.resolve('runtime/scripts/planner_local_data.py'), path.join(scripts, 'planner_local_data.py'))
+    const captured = JSON.parse(await readFile(scopeFile,'utf8')) as { scopeKey: string }
+    const syntheticBundle = JSON.parse(execFileSync('python',['-B','-c',
+      'import json;from test_planner_local_policies import bundle;print(json.dumps(bundle()))'], { cwd:path.resolve('runtime/scripts'),encoding:'utf8',windowsHide:true }))
+    syntheticBundle.scopeKeys=[captured.scopeKey]
+    const encoded=JSON.stringify(syntheticBundle)
+    await put('runtime/outputs/alliance_planner/models/synthetic.json', syntheticBundle)
+    await put('runtime/config/alliance_planner_models.json', {schemaVersion:1,activeBundle:{file:'synthetic.json',sha256:createHash('sha256').update(encoded).digest('hex')}})
+    for (const name of ['local_alliance_planner.py','planner_local_policies.py']) await copyFile(path.resolve('runtime/scripts',name),path.join(scripts,name))
+    await cp(path.resolve('runtime/scripts/alliance_planner/xddq_planner'),path.join(scripts,'alliance_planner/xddq_planner'),{recursive:true})
+    const readyResponse = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers })
+    expect(readyResponse.status).toBe(200)
+    const approved = await readyResponse.json() as PlannerReadiness
+    expect(approved.status).toBe('ready')
+    expect(approved.snapshotVersion).not.toBe(report.snapshotVersion)
+    const positive = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method:'POST',
+      headers:{...headers,Origin:base,'Content-Type':'application/json'},body:JSON.stringify({snapshotVersion:approved.snapshotVersion,
+        mode:'counts',counts:[0,0,0,0,1],namedIds:[],protectedIds:[],capacity:65,currentQuota:null}) })
+    expect(positive.status).toBe(202)
+    const positiveJob=await positive.json() as {id:string}
+    let finished: {status:string;result?:{verification:Record<string,boolean>}} = {status:'running'}
+    for(let n=0;n<15 && finished.status==='running';n++) {
+      await new Promise(r=>setTimeout(r,1000))
+      const poll=await fetch(`${base}/local-data/alliance-planner/jobs/${positiveJob.id}?regionId=101&unionId=${union}`,{headers})
+      expect(poll.status).toBe(200);finished=await poll.json() as typeof finished
+    }
+    expect(finished.status).toBe('succeeded')
+    expect(finished.result?.verification.admissionsAndSlotsChecked).toBe(true)
+    expect(JSON.stringify(finished)).not.toMatch(/synthetic-http-1|baseQuotas|scopeKeys|reportSha256|dbPath/)
+    // Revoking the disposable approved fixture restores fail-closed behavior.
+    await rm(path.join(dir,'runtime/config/alliance_planner_models.json'))
     expect((await fetch(base + '/local-data/alliance-planner/unknown', { headers })).status).toBe(404)
     // Replace only the disposable configured test worker, not project source.
     // Both HTTP disconnect and app shutdown must reap a real child.
@@ -146,7 +210,13 @@ time.sleep(60)
     plannerPids.delete(disconnectedPid)
     // A subsequent real audit proves the single-worker slot was released.
     await copyFile(path.resolve('runtime/scripts/planner_local_data.py'), path.join(scripts, 'planner_local_data.py'))
-    const recovered = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers, signal: AbortSignal.timeout(25000) })
+    let recovered = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers, signal: AbortSignal.timeout(25000) })
+    // OS PID disappearance can precede delivery of Node's child close event.
+    // Occupancy must remain held until that event, then become reusable.
+    for (let n = 0; recovered.status === 409 && n < 20; n++) {
+      await recovered.arrayBuffer(); await new Promise(r => setTimeout(r, 25))
+      recovered = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers, signal: AbortSignal.timeout(25000) })
+    }
     expect(recovered.status).toBe(200)
     expect((await recovered.json() as PlannerReadiness).status).toBe('blocked')
     await rm(pidFile)

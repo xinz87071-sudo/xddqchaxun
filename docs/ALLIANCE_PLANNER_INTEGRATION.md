@@ -1,0 +1,92 @@
+# 合盟规划：接入与验收说明
+
+更新日期：2026-11-04（Asia/Shanghai）。本说明记录工程集成，不代替真实数据和模型的业务验收。
+
+## 1. 页面与权限
+
+- 入口：会员导航“合盟规划”、本盟详情按钮及 `/alliance-planner`。
+- 普通会员仅能规划当前绑定本盟；管理员可明确选择试点妖盟。所有权限在后端复核，不依赖前端隐藏。
+- 页面先显示本站数据日期、当月评级、范围完整性、模型/规则状态和具体阻塞原因；数据检查未通过，不展示部分名册。
+- 人数模式生成同评级平均战力的虚拟目标，仅供情景测算；点名模式使用所选本站成员。结果与JSON都标注模式及名额来源。
+- 卡增长默认**每30天1.5%**，按实际天数线性折算，可调整。这是用户控制情景，不是全体自然成长率；少涨战力不自动视为储备。
+- 保护成员的含义是“不退盟、不安排卡增长”。不会在页面暗中改变核心语义。
+
+## 2. 计算与安全边界
+
+链路：登录/会员和来源校验 → 只读可信范围快照 → 已批准的本站策略 → 有界Python worker → fresh快照的独立回放 → 白名单结果。
+
+- 纯计算内核位于 `runtime/scripts/alliance_planner/xddq_planner/`，来源及原始/本地哈希见同级 `SOURCE.json`。原项目保留未修改。
+- 不复制原项目的 `data.py`、联网CLI、外站参数或缓存；数据适配及worker不出站联网。
+- 已修复快速路径绕过准备检查、越界评级/负索引、未知回放事件和默认模型静默回退；容量、名额、唯一ID和完整评级均严格检查。
+- 本站成长、五档评级和名额/结算规则显式注入搜索及独立回放；生产不沿用原包经验常量。
+- 成功主方案和备选方案均独立回放。输出是预算内已找到的可行方案，不宣称全局最优；预算耗尽不等于数学无解。
+- 战力按整数字符串及Python大整数处理，不经过JS浮点数；禁止客户端提交原始成员池、模型或脚本路径。
+- 数据库只读事务构建完整快照，版本绑定数据/范围/模型哈希；启动任务时重新核验。原始角色ID仅留服务端，页面与worker使用HMAC public ID。
+- 任务归属以登录用户ID绑定；管理员可查看必要诊断，但不能取消他人任务。普通会员绑定变更后不能继续读取旧盟任务。
+- 全局一个活动任务，准备阶段也占用；默认搜索5秒、最多10秒、外层30秒。取消和关闭须等实际子进程退出才释放占用。
+- POST请求体64KiB；worker输入4MiB、输出2MiB，快照输出2MiB；单行上限显式匹配。任务内存最多64条/1小时，重启清空。
+
+## 3. 接口
+
+均位于现有同源鉴权、安全和限流链路内，不绕过mini-token访问限制。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/local-data/alliance-planner/readiness` | 只读准备报告 |
+| GET | `/local-data/alliance-planner/members` | 完整且数据合格的public-ID名册；可显式确认四档quota |
+| POST | `/local-data/alliance-planner/jobs` | 严格参数、重新预检后计算；未就绪返回blocked任务 |
+| GET | `/local-data/alliance-planner/jobs/:id` | 有权限的任务状态与结果 |
+| DELETE | `/local-data/alliance-planner/jobs/:id` | 取消自己的任务 |
+
+名额未知不会填经验值。手动确认仅替代当前quota，不绕过成员来源、日期、评级、总体覆盖或模型检查；修改名额后页面要求重新预检。
+
+## 4. 模型状态：已经训练不等于已经启用
+
+2026-11-04定向核读既有离线报告：
+
+`D:/桌面/xddq妖盟网页/outputs/alliance_server_model_20261103/daily_growth_20261104/reports/TRAINING.md`
+
+- 来自已下载服务器只读快照，接受11,326,435条每日观测；本轮没有重新下载或训练该批数据。
+- 1/7/14/28天最终留出MAPE为0.578% / 2.023% / 3.428% / 6.377%，同覆盖不增长基线为0.609% / 2.565% / 4.655% / 9.065%。这不是与参考站的准确率比较。
+- 四份仍是 `enabled=false`、`eligible_for_planner=false` 的候选。28天留出只有六个起点，不等于自然月或多月安排已验证；历史观测增长也不是已识别的无控制因果潜能。
+- 当前策略合同为显式战力区间及精确日跨度因子、四个评级排名前缀及规则版本；超支持范围/未知跨度停算，不外推填空。核心不支持真实下降，因此拒绝下降因子，而非篡改真实训练标签。
+- 模型还须具备训练/留出时间顺序、范围、验证报告哈希和管理员明确确认；不得把上述四候选自动换格式后启用，也不得将1.5%当作自然成长模型。
+
+模型读取路径为 `runtime/config/alliance_planner_models.json` 和 `runtime/outputs/alliance_planner/models/`。本次**不创建真实启用配置、不放入合成批准模型**。未就绪是正常保护结果，不是用默认值绕过的程序故障。
+
+## 5. 验证证据
+
+证据根（Git忽略）：
+
+`D:/桌面/xddqchaxun/.worktrees/alliance-preflight-20261103/artifacts/alliance-planner-integration-20261104/`
+
+- Python：移植纯核61项，数据/策略38项，worker11项，原项目离线回归62项通过。包含真实日历推进、大整数、禁网、非零控增长、独立回放及非法输入。
+- HTTP：真实application、临时SQLite与真实Python worker，验证无模型blocked、仅临时合成批准模型ready→成功→回放、撤销恢复blocked，以及断连/关闭回收；未改真实runtime。
+- 页面：blocked/default1.5、人数/点名/保护、手动quota、轮询/取消/导出及100人分批展示。
+- 浏览器：独立headless Edge，1440桌面/390手机、明暗主题，结果来自真实worker的合成输入；报告 `fixtureOnly=true`、`realDatabase=false`，无横向溢出或pageerror。不是对真实用户数据的规划效果验收。
+- 主线程审查新增文件及全量差异。指定GPT-6 Luna审查启动返回模型不受支持（404），没有独立审查结果，不静默替换模型。
+- 最终固定代码单worker全仓：**306文件通过、2170项通过、7项跳过**，636.45秒，见 `full-vitest-acceptance-serial.log`。构建/类型检查通过，lint退出0（仍有仓库既存warnings），差异空白检查通过。
+- 前序失败日志保留：修复3项接线/换行静态测试不一致、请求mode数组类型宽松，以及HTTP夹具过快轮询触发真实40次/分钟限流；没有提高生产限流。重型评级HTTP原main单worker基线2项通过；最终使用单worker、60秒测试级上限避免并发干扰，不改变生产30秒硬上限或业务断言。
+- 同步工具已用一次性Git/文件夹具验证覆盖前备份、新文件清单、hash校验、保护目录、已知上次同步及拒绝无关副本改动；不操作真实数据库。源码合回与实际副本收据在第6节追加。
+
+复验（PowerShell，代码源或隔离worktree）：
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'
+$env:PYTHONPATH='runtime/scripts/alliance_planner'
+python -B -m unittest discover -s runtime/scripts/alliance_planner/tests -p 'test_*.py'
+Remove-Item Env:PYTHONPATH
+python -B -m unittest discover -s runtime/scripts -p 'test_planner_*.py'
+python -B -m unittest discover -s runtime/scripts -p 'test_local_alliance_planner.py'
+npx vitest run --maxWorkers=1 --testTimeout=60000 --hookTimeout=30000 --reporter=dot
+npm run build
+npm run lint
+git diff --check
+```
+
+## 6. 集成与运行副本边界
+
+- 唯一代码源：`D:/桌面/xddqchaxun`；运行副本：`D:/桌面/问鼎台5199`。
+- 仅按本功能提交清单定向同步，先备份已存在文件、记录新增文件及SHA-256，再核验副本一致；不使用可能覆盖无关差异的全量同步。
+- 保护 `runtime/data`、`config`、`outputs`、`secrets`、`cache`、`logs`、`backups`，不拷贝候选私有缓存，不运行迁移或采集。
+- 不发布线上，不自动启动/重启5199；文件同步、构建通过、进程加载、真实业务就绪分别报告。未启动不能称为真实服务已加载。

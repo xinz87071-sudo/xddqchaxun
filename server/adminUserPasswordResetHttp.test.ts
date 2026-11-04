@@ -112,7 +112,7 @@ it('keeps the password-reset route wired into the existing application middlewar
   expect(routeCallIndex).toBeGreaterThan(localUserLookup)
 
   expect(application).toMatch(/createSecurityMiddleware\(/)
-  expect(application).toMatch(/createHttpMiddlewareAssembly\(\s*securityMiddleware\(\)\s*,\s*localDataMiddleware\(\)\s*,\s*apiMiddleware\(\)/)
+  expect(application).toMatch(/createHttpMiddlewareAssembly\(\s*securityMiddleware\(\)\s*,\s*localDataMiddleware\(plannerHandler\)\s*,\s*apiMiddleware\(\)/)
   expect(assembly).toMatch(/return\s*\[\s*security\s*,\s*localData\s*,\s*api\s*\]/)
 })
 

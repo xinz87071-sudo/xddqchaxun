@@ -1,55 +1,104 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
+import type { PlannerMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
 import type { GuildAccessUser } from './guildAccess.ts'
+import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
+import { PlannerProcessError } from './plannerJsonProcess.ts'
 
 const errorStatus: Record<string, number> = { admin_required: 403, invalid_guild_target: 400, guild_target_required: 403,
-  guild_not_found: 404, own_guild_required: 403, planner_busy: 409, planner_closed: 503,
-  planner_cancelled: 409, planner_unavailable: 503, planner_invalid_input: 400 }
+  guild_not_found: 404, own_guild_required: 403, planner_busy: 409, planner_closed: 503, planner_job_not_found: 404,
+  planner_cancelled: 409, planner_unavailable: 503, planner_invalid_input: 400, planner_input_limit: 413, planner_timeout: 408 }
+
+/** This reader owns and removes all listeners, including disconnect and timeout. */
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] ?? ''))) throw new PlannerProcessError('planner_invalid_input')
+  if (Number(req.headers['content-length'] ?? 0) > 65536) throw new PlannerProcessError('planner_input_limit')
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []; let size = 0
+    const cleanup = () => { clearTimeout(timer); req.removeListener('data', data); req.removeListener('end', end); req.removeListener('aborted', aborted); req.removeListener('error', aborted) }
+    const fail = (code: string) => { cleanup(); reject(new PlannerProcessError(code)); req.resume() }
+    const data = (chunk: Buffer | string) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); size += bytes.length
+      if (size > 65536) fail('planner_input_limit'); else chunks.push(bytes)
+    }
+    const end = () => { cleanup(); try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { reject(new PlannerProcessError('planner_invalid_input')) } }
+    const aborted = () => fail('planner_cancelled')
+    const timer = setTimeout(() => fail('planner_timeout'), 10000); timer.unref()
+    req.on('data', data); req.once('end', end); req.once('aborted', aborted); req.once('error', aborted)
+    if (req.aborted || req.destroyed) aborted()
+  })
+}
+
 export function createAlliancePlannerRouteHandler(options: {
   inspect(target: PlannerTarget, signal?: AbortSignal): Promise<PlannerReadiness>
+  members?(target: PlannerTarget, signal?: AbortSignal, quota?: number[]): Promise<{ readiness: PlannerReadiness; members: PlannerMember[]; currentQuota: number[] | null }>
+  jobs?: ReturnType<typeof createPlannerJobs>
   resolveTarget(user: GuildAccessUser, url: URL): Promise<PlannerTarget>
   sendJson(res: ServerResponse, status: number, value: unknown): void
   allowRead(req: IncomingMessage, res: ServerResponse): boolean
+  allowStart?(req: IncomingMessage, res: ServerResponse): boolean
   audit(req: IncomingMessage, user: GuildAccessUser, detail: Record<string, unknown>): void
 }) {
-  return async ({ req, res, url, user }: { req: IncomingMessage; res: ServerResponse; url: URL; user: GuildAccessUser | null }): Promise<boolean> => {
+  return async ({ req, res, url, user }: { req: IncomingMessage; res: ServerResponse; url: URL; user: (GuildAccessUser & { id?: number }) | null }): Promise<boolean> => {
     const root = '/local-data/alliance-planner'
     if (url.pathname !== root && !url.pathname.startsWith(root + '/')) return false
     const send = (status: number, error: string) => { options.sendJson(res, status, { error }); return true }
     if (!user) return send(401, 'authentication_required')
     if (user.role !== 'admin' && user.role !== 'member') return send(403, 'membership_required')
-    if (url.pathname !== root + '/readiness') return send(404, 'planner_route_not_found')
-    if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return send(405, 'method_not_allowed') }
+    const readiness = url.pathname === root + '/readiness'
+    const members = url.pathname === root + '/members' && Boolean(options.members)
+    const start = url.pathname === root + '/jobs' && Boolean(options.jobs)
+    const match = url.pathname.match(/^\/local-data\/alliance-planner\/jobs\/([a-f0-9-]{36})$/)
+    const jobId = options.jobs && match ? match[1] : null
+    if (!readiness && !members && !start && !jobId) return send(404, 'planner_route_not_found')
+    const methods = start ? ['POST'] : jobId ? ['GET','DELETE'] : ['GET']
+    if (!methods.includes(req.method ?? '')) { res.setHeader('Allow', methods.join(', ')); return send(405, 'method_not_allowed') }
     const keys = [...url.searchParams.keys()]
-    if (keys.some(key => !['regionId', 'unionId'].includes(key)) || keys.length !== new Set(keys).size) return send(400, 'planner_invalid_input')
-    if (!options.allowRead(req, res)) return true
+    if (keys.some(key => !['regionId', 'unionId', ...(members ? ['quota'] : [])].includes(key)) || keys.length !== new Set(keys).size) return send(400, 'planner_invalid_input')
+    let quota: number[] | undefined
+    if (members && url.searchParams.has('quota')) {
+      const value = url.searchParams.get('quota')!
+      if (!/^(0|[1-9][0-9]{0,2})(,(0|[1-9][0-9]{0,2})){3}$/.test(value)) return send(400, 'planner_invalid_input')
+      quota = value.split(',').map(Number)
+      if (quota.some(n => n > 200)) return send(400, 'planner_invalid_input')
+    }
+    const allow = req.method === 'GET' ? options.allowRead : options.allowStart ?? options.allowRead
+    if (!allow(req, res)) return true
     const controller = new AbortController()
     let disconnected = false
     const abort = () => { disconnected = true; controller.abort() }
     const closed = () => { if (!res.writableEnded) abort() }
-    req.once('aborted', abort)
-    res.once('close', closed)
+    req.once('aborted', abort); res.once('close', closed)
     try {
       if (req.aborted || res.destroyed) { abort(); return true }
       const target = await options.resolveTarget(user, url)
       if (disconnected) return true
-      const result = await options.inspect(target, controller.signal)
+      let result: unknown, status = 200
+      if (start || jobId) {
+        if (!Number.isSafeInteger(user.id) || user.id! < 1) return send(401, 'authentication_required')
+        if (start) {
+          const body = await readBody(req)
+          if (disconnected || res.destroyed) return true
+          result = options.jobs!.start(user.id!, target, parsePlannerRequest(body)); status = 202
+        } else {
+          const job = options.jobs!.get(user.id!, jobId!, user.role === 'admin')
+          if (!job || job.target.regionId !== target.regionId || job.target.unionId !== target.unionId) return send(404, 'planner_job_not_found')
+          result = req.method === 'DELETE' ? options.jobs!.cancel(user.id!, jobId!) : job
+        }
+      } else result = members ? await options.members!(target, controller.signal, quota) : await options.inspect(target, controller.signal)
       if (!disconnected && !res.destroyed) {
-        options.audit(req, user, { regionId: target.regionId, unionId: target.unionId,
-          status: result.status, issues: result.issues.map(i => i.code), snapshotVersion: result.snapshotVersion })
-        options.sendJson(res, 200, result)
+        const report = result as { status?: string; issues?: Array<{ code: string }>; snapshotVersion?: string }
+        options.audit(req, user, { action: readiness ? 'readiness' : members ? 'members' : req.method,
+          regionId: target.regionId, unionId: target.unionId, status: report.status ?? 'read',
+          issues: report.issues?.map(i => i.code), snapshotVersion: report.snapshotVersion })
+        options.sendJson(res, status, result)
       }
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
         && Object.hasOwn(errorStatus, error.code) ? error.code : 'planner_unavailable'
       if (!disconnected && !res.destroyed) {
-        options.audit(req, user, { status: 'failed', code })
-        options.sendJson(res, errorStatus[code], { error: code })
+        options.audit(req, user, { status: 'failed', code }); options.sendJson(res, errorStatus[code], { error: code })
       }
-    } finally {
-      req.removeListener('aborted', abort)
-      res.removeListener('close', closed)
-    }
+    } finally { req.removeListener('aborted', abort); res.removeListener('close', closed) }
     return true
   }
 }

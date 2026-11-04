@@ -82,6 +82,14 @@ export function Layout({ children }: { children: ReactNode }) {
                 九幽
               </NavLink>
               <NavLink
+                to="/alliance-planner"
+                className={({ isActive }) => (isActive ? 'active' : undefined)}
+                onMouseEnter={() => preloadRoute('/alliance-planner')}
+                onFocus={() => preloadRoute('/alliance-planner')}
+              >
+                合盟规划
+              </NavLink>
+              <NavLink
                 to="/search"
                 className={({ isActive }) => (isActive ? 'active' : undefined)}
                 onMouseEnter={() => preloadRoute('/search')}

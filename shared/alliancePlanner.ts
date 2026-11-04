@@ -25,6 +25,43 @@ export interface PlannerReadiness {
     unprovenPoints: number
   }
   populationEvidence: 'known-catalog-only' | 'game-total-confirmed' | 'unresolved'
-  models: { growth: 'unavailable'; rating: 'unavailable'; rules: 'unverified' }
+  models: { growth: 'unavailable' | 'validated'; rating: 'unavailable' | 'validated'; rules: 'unverified' | 'validated' }
+  modelVersion?: string
   issues: PlannerIssue[]
+}
+
+export interface PlannerMember { id: string; name: string; power: string; rate: number; own: boolean }
+export interface PlannerRequest {
+  snapshotVersion: string
+  mode: 'counts' | 'named'
+  counts: number[]
+  namedIds: string[]
+  protectedIds: string[]
+  capacity: number
+  currentQuota: number[] | null
+  holdGrowthPercent: number
+  budgetMs: number
+}
+export interface PlannerTimeline {
+  month: number; date: string; holds: string[]; powers: Record<string, string>
+  quotaBefore: number[]; quotaAfter: number[]; countsBefore: number[] | null; countsAfter: number[] | null
+  events: Array<{ type: 'retire' | 'arrival' | 'quota'; id?: string; label?: string; tier?: number; from?: number; to?: number; count?: number }>
+}
+export interface PlannerResult {
+  target: PlannerTarget; targetMode: 'counts' | 'named'; hypotheticalTargets: boolean; quotaSource: 'site' | 'user'
+  status: 'succeeded' | 'limited' | 'incomplete'
+  complete: boolean; month: number | null; timeline: PlannerTimeline[]
+  finalRoster: Array<{ id: string; name: string; power: string }>
+  verification: Record<string, boolean> | null
+  holderCount: number; holdPersonDays: number; runtimeMs: number; checked: number
+  alternatives: Array<{ month: number; holderCount: number; choiceLabel: string; verification: Record<string, boolean>; timeline: PlannerTimeline[] }>
+  optimality: { bestFound: boolean; globalOptimalityProven: false }
+  snapshotVersion: string; asOfDay: string; modelVersion: string; ruleVersion: string
+  assumptions: { holdGrowthPercentPer30Days: number; controlledGrowthIsUserScenario: true; unusedGrowthIsAutomaticReserve: false }
+  reason: string | null
+}
+export type PlannerJobStatus = 'running' | 'succeeded' | 'blocked' | 'limited' | 'incomplete' | 'cancelled' | 'failed'
+export interface PlannerJob {
+  id: string; status: PlannerJobStatus; target: PlannerTarget; createdAt: string; completedAt?: string
+  issues?: PlannerIssue[]; error?: string; result?: PlannerResult
 }

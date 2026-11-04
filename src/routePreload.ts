@@ -1,3 +1,4 @@
+export const loadAlliancePlannerPage = () => import('./pages/AlliancePlannerPage')
 export const loadAccountPage = () => import('./pages/AccountPage')
 export const loadAdminPage = () => import('./pages/AdminPage')
 export const loadCrossServersPage = () => import('./pages/CrossServersPage')
@@ -19,6 +20,7 @@ export function preloadRoute(pathname: string) {
   if (pathname === '/rankings') return preload(loadRankingsPage)
   if (pathname === '/register') return preload(loadRegisterPage)
   if (pathname === '/search') return preload(loadSearchPage)
+  if (pathname === '/alliance-planner') return preload(loadAlliancePlannerPage)
   if (pathname === '/player-compare') return preload(loadPlayerComparePage)
   if (pathname === '/cross-servers' || pathname.startsWith('/cross-servers/')) {
     return preload(loadCrossServersPage)

@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto'
-import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
+import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget, PlannerMember } from '../shared/alliancePlanner.ts'
 import type { PlannerScopeEnvelope } from './alliancePlannerScope.ts'
-import type { PlannerDataAudit } from './alliancePlannerDataRunner.ts'
+import type { PlannerDataAudit, PlannerRawMember, PlannerRawSnapshot, PlannerSnapshotRead } from './alliancePlannerDataRunner.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 
+export interface PlannerLoaded {
+  readiness: PlannerReadiness
+  snapshot?: Omit<PlannerRawSnapshot, 'members'> & { members: PlannerMember[]; quotaSource: 'site' | 'user' }
+  bundle?: Record<string, unknown>
+}
 export interface PlannerReadinessService {
   inspect(target: PlannerTarget, signal?: AbortSignal): Promise<PlannerReadiness>
+  load(target: PlannerTarget, signal?: AbortSignal, currentQuota?: number[]): Promise<PlannerLoaded>
   close(): Promise<void>
 }
 const messages: Record<PlannerIssueCode, string> = {
@@ -29,17 +35,21 @@ export function createPlannerReadinessService(deps: {
   audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit>
   currentDay(): string
   readSourceVersion(): Promise<string>
+  models?(scope: PlannerScopeEnvelope, day: string): Promise<{ bundle: Record<string, unknown>; sha256: string } | null>
+  snapshot?(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerSnapshotRead>
+  publicId?(member: PlannerRawMember): string
 }): PlannerReadinessService {
   let closed = false
   let controller: AbortController | null = null
-  let pending: Promise<PlannerReadiness> | null = null
-  return {
-    inspect(target, signal) {
+  let pending: Promise<PlannerLoaded> | null = null
+  function load(target: PlannerTarget, signal?: AbortSignal, currentQuota?: number[], includeSnapshot = true): Promise<PlannerLoaded> {
       if (closed) return Promise.reject(new PlannerProcessError('planner_closed'))
       if (pending) return Promise.reject(new PlannerProcessError('planner_busy'))
       if (!Number.isSafeInteger(target.regionId) || target.regionId <= 0 || typeof target.unionId !== 'string'
           || !target.unionId.trim() || target.unionId.length > 128 || target.unionId !== target.unionId.trim()
           || [...target.unionId].some(char => char.charCodeAt(0) < 32)) return Promise.reject(new PlannerProcessError('planner_invalid_input'))
+      if (currentQuota !== undefined && (!Array.isArray(currentQuota) || currentQuota.length !== 4
+          || !currentQuota.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 200))) return Promise.reject(new PlannerProcessError('planner_invalid_input'))
       if (signal?.aborted) return Promise.reject(new PlannerProcessError('planner_cancelled'))
       const active = new AbortController()
       controller = active
@@ -60,7 +70,7 @@ export function createPlannerReadinessService(deps: {
         if (active.signal.aborted) cancelled()
         operation.then(resolve, reject).finally(() => active.signal.removeEventListener('abort', cancelled))
       })
-      const work = (async (): Promise<PlannerReadiness> => {
+      const work = (async (): Promise<PlannerLoaded> => {
         try {
           ensureActive()
           const asOfDay = deps.currentDay()
@@ -72,7 +82,11 @@ export function createPlannerReadinessService(deps: {
               || scope.asOfDay !== asOfDay || scope.ratingMonth !== asOfDay.slice(0, 7)) {
             throw new PlannerProcessError('planner_unavailable')
           }
-          const data = await deps.audit(scope, active.signal)
+          if (currentQuota !== undefined) scope.currentQuota = [...currentQuota] as [number, number, number, number]
+          const loaded = includeSnapshot && deps.snapshot ? await deps.snapshot(scope, active.signal) : null
+          const data = loaded?.audit ?? await deps.audit(scope, active.signal)
+          ensureActive()
+          const model = deps.models ? await read(deps.models(scope, asOfDay)) : null
           ensureActive()
           const after = await read(deps.readSourceVersion())
           ensureActive()
@@ -80,16 +94,22 @@ export function createPlannerReadinessService(deps: {
           if (before !== after) dataCodes.add('snapshot_changed')
           if (data.dataState === 'ready' && data.dataDay !== asOfDay) dataCodes.add('stale_snapshot')
           const c = data.counts
-          return { status: 'blocked', dataState: data.dataState === 'ready' && dataCodes.size === 0 ? 'ready' : 'blocked',
+          const readiness: PlannerReadiness = { status: model && dataCodes.size === 0 ? 'ready' : 'blocked', dataState: data.dataState === 'ready' && dataCodes.size === 0 ? 'ready' : 'blocked',
             asOfDay, dataDay: data.dataDay, ratingMonth: scope.ratingMonth,
             target: { regionId: target.regionId, unionId: target.unionId },
-            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, 1])).digest('hex') : null,
+            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, 1])).digest('hex') : null,
             counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, activeMembers: c.activeMembers,
               ratedMembers: c.ratedMembers, ownMembers: c.ownMembers, backfillPoints: c.backfillPoints,
               projectedPoints: c.projectedPoints, unprovenPoints: c.unprovenPoints },
             populationEvidence: scope.populationEvidence,
-            models: { growth: 'unavailable', rating: 'unavailable', rules: 'unverified' },
-            issues: [...new Set([...dataCodes, ...modelCodes])].map(publicIssue) }
+            models: model ? { growth: 'validated', rating: 'validated', rules: 'validated' } : { growth: 'unavailable', rating: 'unavailable', rules: 'unverified' },
+            ...(model ? { modelVersion: model.sha256 } : {}),
+            issues: [...new Set([...dataCodes, ...(model ? [] : modelCodes)])].map(publicIssue) }
+          if (!includeSnapshot || !loaded?.snapshot || !readiness.snapshotVersion) return { readiness }
+          if (!deps.publicId) throw new PlannerProcessError('planner_unavailable')
+          const members = loaded.snapshot.members.map(m => ({ id: deps.publicId!(m), name: m.name, power: m.power, rate: m.rate, own: m.own }))
+          if (members.some(m => !/^member_[A-Za-z0-9_-]{32}$/.test(m.id)) || new Set(members.map(m => m.id)).size !== members.length) throw new PlannerProcessError('planner_unavailable')
+          return { readiness, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion, members, quotaSource: currentQuota === undefined ? 'site' : 'user' }, ...(model ? { bundle: model.bundle } : {}) }
         } catch (error) {
           if (active.signal.aborted) ensureActive()
           if (error instanceof PlannerProcessError && ['planner_cancelled', 'planner_timeout'].includes(error.code)) throw error
@@ -102,7 +122,10 @@ export function createPlannerReadinessService(deps: {
       })
       pending = work
       return work
-    },
+  }
+  return {
+    inspect: async (target, signal) => (await load(target, signal, undefined, false)).readiness,
+    load,
     async close() {
       closed = true
       controller?.abort()

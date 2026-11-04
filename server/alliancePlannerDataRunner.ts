@@ -10,6 +10,12 @@ export interface PlannerDataAudit {
   counts: PlannerReadiness['counts']
   issues: PlannerIssue[]
 }
+export interface PlannerRawMember { playerId: string; regionId: number; unionId: string; name: string; power: string; rate: number; own: boolean }
+export interface PlannerRawSnapshot {
+  asOfDay: string; ratingMonth: string; scopeKey: string; catalogVersion: string; target: PlannerScopeEnvelope['target']
+  currentQuota: number[]; populationEvidence: PlannerReadiness['populationEvidence']; snapshotVersion: string; members: PlannerRawMember[]
+}
+export interface PlannerSnapshotRead { audit: PlannerDataAudit; snapshot: PlannerRawSnapshot | null }
 const issueCodes: PlannerIssueCode[] = ['stale_snapshot', 'scope_unresolved', 'pool_incomplete', 'roster_mismatch',
   'rating_missing', 'rating_invalidated', 'quota_unknown', 'snapshot_changed']
 function object(value: unknown): Record<string, unknown> {
@@ -51,17 +57,54 @@ function parseResult(raw: unknown): PlannerDataAudit {
 }
 
 export function createPlannerDataRunner(config: { python: string; scriptPath: string; dbPath: string; evidenceRoot: string; cwd: string }) {
-  return { async audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit> {
+  async function read(scope: PlannerScopeEnvelope, operation: 'scope-audit' | 'scope-snapshot', signal?: AbortSignal) {
     let raw: unknown
     try {
       raw = await runPlannerJsonProcess(config.python,
-        ['-B', config.scriptPath, 'scope-audit', '--db', config.dbPath, '--evidence-root', config.evidenceRoot],
-        { schemaVersion: 1, operation: 'scope-audit', scope },
-        { cwd: config.cwd, signal, timeoutMs: 30_000, maxInputBytes: 65536, maxOutputBytes: 2097152 })
+        ['-B', config.scriptPath, operation, '--db', config.dbPath, '--evidence-root', config.evidenceRoot],
+        { schemaVersion: 1, operation, scope },
+        { cwd: config.cwd, signal, timeoutMs: 30_000, maxInputBytes: 65536, maxOutputBytes: 2097152, maxLineBytes: 2097152 })
     } catch (error) {
       if (error instanceof PlannerProcessError && ['planner_cancelled', 'planner_timeout', 'planner_input_limit', 'planner_output_limit'].includes(error.code)) throw error
       throw new PlannerProcessError('planner_unavailable')
     }
-    return parseResult(raw)
-  } }
+    return raw
+  }
+  return {
+    async audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit> {
+      return parseResult(await read(scope, 'scope-audit', signal))
+    },
+    async snapshot(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerSnapshotRead> {
+      const envelope = object(await read(scope, 'scope-snapshot', signal)), value = object(envelope.value)
+      const audit = parseResult({ type: envelope.type, value: value.audit })
+      if (audit.dataState !== 'ready') {
+        if (value.snapshot !== null) throw new PlannerProcessError('planner_invalid_result')
+        return { audit, snapshot: null }
+      }
+      const s = object(value.snapshot), target = object(s.target)
+      if (s.asOfDay !== scope.asOfDay || s.ratingMonth !== scope.ratingMonth || s.scopeKey !== scope.scopeKey
+          || s.catalogVersion !== scope.catalogVersion || s.snapshotVersion !== audit.snapshotVersion
+          || target.regionId !== scope.target.regionId || target.unionId !== scope.target.unionId
+          || s.populationEvidence !== scope.populationEvidence || JSON.stringify(s.currentQuota) !== JSON.stringify(scope.currentQuota)
+          || !Array.isArray(s.members) || s.members.length !== audit.counts.activeMembers || s.members.length > 10000) {
+        throw new PlannerProcessError('planner_invalid_result')
+      }
+      const ids = new Set<string>()
+      const members = s.members.map((raw): PlannerRawMember => {
+        const m = object(raw)
+        if (typeof m.playerId !== 'string' || !m.playerId || m.playerId.length > 128 || [...m.playerId].some(c => c.charCodeAt(0)<32)
+            || !Number.isSafeInteger(m.regionId) || Number(m.regionId) <= 0 || typeof m.unionId !== 'string' || !m.unionId || m.unionId.length > 128
+            || typeof m.name !== 'string' || m.name.length > 100 || [...m.name].some(c => c.charCodeAt(0)<32)
+            || typeof m.power !== 'string' || !/^(0|[1-9][0-9]{0,79})$/.test(m.power)
+            || !Number.isSafeInteger(m.rate) || Number(m.rate) < 0 || Number(m.rate) > 4 || typeof m.own !== 'boolean'
+            || m.own !== (m.unionId === scope.target.unionId) || ids.has(m.playerId)) throw new PlannerProcessError('planner_invalid_result')
+        ids.add(m.playerId)
+        return { playerId: m.playerId, regionId: Number(m.regionId), unionId: m.unionId, name: m.name, power: m.power, rate: Number(m.rate), own: m.own }
+      })
+      if (members.filter(m => m.own).length !== audit.counts.ownMembers) throw new PlannerProcessError('planner_invalid_result')
+      return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
+        catalogVersion: scope.catalogVersion, target: { ...scope.target }, currentQuota: [...scope.currentQuota!],
+        populationEvidence: scope.populationEvidence, snapshotVersion: audit.snapshotVersion, members } }
+    },
+  }
 }

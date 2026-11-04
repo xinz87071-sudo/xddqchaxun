@@ -4,6 +4,10 @@ import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
 import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePlannerReadiness.ts'
 import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
 import { buildPlannerScope } from './alliancePlannerScope.ts'
+import { createPlannerJobs } from './alliancePlannerJobs.ts'
+import { createPlannerRunner } from './alliancePlannerRunner.ts'
+import { readPlannerModelBundle } from './alliancePlannerModels.ts'
+import { PlannerProcessError } from './plannerJsonProcess.ts'
 import { readCrossProjectionVersion } from './crossProjectionVersion.ts'
 import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
 import { createAccountStorageLock } from './accountStorageLock.ts'
@@ -7497,6 +7501,10 @@ export function createWendingtaiApplication(): WendingtaiApplication {
   const plannerReadinessService = createPlannerReadinessService({
     currentDay: plannerShanghaiDay,
     audit: plannerRunner.audit,
+    snapshot: plannerRunner.snapshot,
+    publicId: m => createMemberPublicId(MEMBER_PUBLIC_ID_SECRET, m.regionId, m.unionId, m.playerId),
+    models: (scope, day) => readPlannerModelBundle(path.join(RUNTIME_ROOT, 'config', 'alliance_planner_models.json'),
+      path.join(LOCAL_OUTPUTS_ROOT, 'alliance_planner', 'models'), scope.scopeKey, day),
     readSourceVersion: async () => {
       const version = await readCrossProjectionVersion(plannerPaths)
       const evidence: Array<[string, string]> = []
@@ -7528,8 +7536,24 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       return scope
     },
   })
+  const plannerCompute = createPlannerRunner({ python: PYTHON_COMMAND,
+    scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'local_alliance_planner.py'), cwd: PROJECT_ROOT })
+  const plannerJobs = createPlannerJobs({ run: plannerCompute.run,
+    prepare: async (target, request, signal) => {
+      const loaded = await plannerReadinessService.load(target, signal, request.currentQuota ?? undefined)
+      if (loaded.readiness.snapshotVersion !== request.snapshotVersion) throw new PlannerProcessError('planner_snapshot_changed')
+      if (loaded.readiness.status !== 'ready' || !loaded.snapshot || !loaded.bundle) return { readiness: loaded.readiness }
+      return { readiness: loaded.readiness, input: { schemaVersion: 1, snapshot: loaded.snapshot, bundle: loaded.bundle,
+        request: { ...request, currentQuota: request.currentQuota ?? loaded.snapshot.currentQuota } } }
+    },
+  })
   const plannerHandler = createAlliancePlannerRouteHandler({
-    inspect: plannerReadinessService.inspect, sendJson,
+    inspect: plannerReadinessService.inspect, sendJson, jobs: plannerJobs,
+    members: async (target, signal, quota) => {
+      const loaded = await plannerReadinessService.load(target, signal, quota)
+      return { readiness: loaded.readiness, members: loaded.snapshot?.members ?? [], currentQuota: loaded.snapshot?.currentQuota ?? null }
+    },
+    allowStart: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerStart),
     allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerReadiness),
     audit: (req, user, detail) => auditRequest(req, 'alliance_planner_readiness', detail.status !== 'failed', detail, user),
     resolveTarget: async (user, url) => {
@@ -7558,7 +7582,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
-      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close(), plannerReadinessService.close()])
+      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close(), plannerJobs.close(), plannerReadinessService.close()])
     },
   }
 }

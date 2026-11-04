@@ -17,6 +17,7 @@ describe('route chunk preloading', () => {
       'RegisterPage',
       'SearchPage',
       'PlayerComparePage',
+      'AlliancePlannerPage',
     ]) {
       expect(source).toContain(`() => import('./pages/${page}')`)
     }
@@ -27,6 +28,7 @@ describe('route chunk preloading', () => {
     expect(source).toContain("if (pathname === '/register') return preload(loadRegisterPage)")
     expect(source).toContain("if (pathname === '/search') return preload(loadSearchPage)")
     expect(source).toContain("if (pathname === '/player-compare') return preload(loadPlayerComparePage)")
+    expect(source).toContain("if (pathname === '/alliance-planner') return preload(loadAlliancePlannerPage)")
     expect(source).toContain("if (pathname === '/jiuyou') return preload(loadJiuyouPage)")
     expect(source).toContain("if (pathname === '/admin') return preload(loadAdminPage)")
     expect(source).toContain("if (pathname === '/me') return preload(loadAccountPage)")

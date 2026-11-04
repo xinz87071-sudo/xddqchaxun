@@ -71,3 +71,37 @@ it('uses the Beijing calendar across UTC midnight boundaries', () => {
   expect(plannerShanghaiDay(new Date('2026-11-02T16:00:00Z'))).toBe('2026-11-03')
   expect(plannerShanghaiDay(new Date('2026-11-02T15:59:59Z'))).toBe('2026-11-02')
 })
+
+it('enables only an explicit model and binds model changes to the snapshot version', async () => {
+  let sha256 = 'b'.repeat(64)
+  const service = createPlannerReadinessService({ ...fixture(), models: async () => ({ bundle: { version: 'synthetic' }, sha256 }) })
+  const first = await service.inspect(scope.target)
+  expect(first.status).toBe('ready')
+  expect(first.modelVersion).toBe(sha256)
+  sha256 = 'c'.repeat(64)
+  expect((await service.inspect(scope.target)).snapshotVersion).not.toBe(first.snapshotVersion)
+  await service.close()
+})
+
+it('loads a fresh private snapshot, maps IDs, and applies only an explicit quota override', async () => {
+  const deps = fixture()
+  deps.resolveScope.mockResolvedValue({ ...scope, currentQuota: null })
+  let received: PlannerScopeEnvelope | undefined
+  const service = createPlannerReadinessService({ ...deps,
+    models: async () => ({ bundle: { version: 'synthetic' }, sha256: 'b'.repeat(64) }),
+    snapshot: async s => {
+      received = s
+      return { audit: data, snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
+        catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!, populationEvidence: s.populationEvidence,
+        snapshotVersion: data.snapshotVersion, members: [{ playerId: 'PRIVATE', regionId: 101, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true }] } }
+    },
+    publicId: () => 'member_' + 'a'.repeat(32),
+  })
+  const loaded = await service.load(scope.target, undefined, [1,2,3,4])
+  expect(received?.currentQuota).toEqual([1,2,3,4])
+  expect(loaded.readiness.status).toBe('ready')
+  expect(loaded.snapshot?.members[0].id).toBe('member_' + 'a'.repeat(32))
+  expect(JSON.stringify(loaded.snapshot)).not.toContain('PRIVATE')
+  expect(loaded.snapshot?.snapshotVersion).toBe(loaded.readiness.snapshotVersion)
+  await service.close()
+})

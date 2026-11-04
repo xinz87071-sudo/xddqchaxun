@@ -1,0 +1,127 @@
+"""Bounded stdin/stdout-only local planner; no data fetching or activation."""
+import copy
+from datetime import date
+import json
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).with_name('alliance_planner')))
+from planner_local_policies import LocalPolicies, power_int
+from planner_local_data import strict_pairs, reject_constant
+from xddq_planner.planner import prepare, verify_sequential
+from xddq_planner.quota import quota_plan
+from xddq_planner.search import plan_sequential
+
+
+def run_plan(snapshot, request, bundle):
+    required = {'snapshotVersion','mode','counts','namedIds','protectedIds','capacity',
+                'currentQuota','holdGrowthPercent','budgetMs'}
+    if not isinstance(request, dict) or set(request) != required:
+        raise ValueError('planner_invalid_input')
+    if (not re.fullmatch('[a-f0-9]{64}', str(request['snapshotVersion']))
+            or request['snapshotVersion'] != snapshot['snapshotVersion']):
+        raise ValueError('planner_snapshot_changed')
+    day = snapshot['asOfDay']
+    date.fromisoformat(day)
+    if snapshot['ratingMonth'] != day[:7]:
+        raise ValueError('planner_invalid_input')
+    policy = LocalPolicies(bundle, day, snapshot['scopeKey'], request['holdGrowthPercent'])
+    members, seen = snapshot['members'], set()
+    if not isinstance(members, list) or not 1 <= len(members) <= 10000:
+        raise ValueError('planner_invalid_input')
+    for m in members:
+        if (not re.fullmatch(r'member_[A-Za-z0-9_-]{32}', str(m.get('id')))
+                or m['id'] in seen or type(m.get('rate')) is not int or not 0 <= m['rate'] <= 4
+                or type(m.get('own')) is not bool or not isinstance(m.get('name'), str) or len(m['name']) > 100):
+            raise ValueError('planner_invalid_input')
+        power_int(m['power']); seen.add(m['id'])
+    own = [m for m in members if m['own']]
+    if not own or len(own) > 200:
+        raise ValueError('planner_invalid_input')
+    for key in ('namedIds','protectedIds'):
+        ids=request[key]
+        if (not isinstance(ids,list) or len(ids)>200 or any(not isinstance(x,str) for x in ids)
+                or len(ids)!=len(set(ids)) or not set(ids)<=seen):
+            raise ValueError('planner_invalid_input')
+    if not set(request['protectedIds']) <= {m['id'] for m in own}:
+        raise ValueError('planner_invalid_input')
+    counts=request['counts']
+    if (not isinstance(counts,list) or len(counts)!=5
+            or any(type(x) is not int or not 0<=x<=200 for x in counts)
+            or request['mode'] not in ('counts','named')
+            or (request['mode']=='counts' and (not 1<=sum(counts)<=200 or request['namedIds']))
+            or (request['mode']=='named' and (not request['namedIds'] or any(counts)))
+            or type(request['capacity']) is not int or not 1<=request['capacity']<=200
+            or type(request['budgetMs']) is not int or not 100<=request['budgetMs']<=10000):
+        raise ValueError('planner_invalid_input')
+    if not isinstance(request['currentQuota'],list) or request['currentQuota'] != snapshot.get('currentQuota'):
+        raise ValueError('planner_invalid_input')
+    quota_plan([0]*5,[0]*5,base=policy.base,current=request['currentQuota'])
+    rows=[{'id':m['id'],'name':m['name'],'power':m['power'],'rate':m['rate']} for m in members]
+    p={'overview':{'date':day,'days':0,'guild':{'total':len(own)},
+                   'members':[{'id':m['id'],'name':m['name'],'power':m['power'],'changes':{}} for m in own]},
+       'context':{'day':day,'ratings':{'ready':True,'missing':False,
+                  'ratingDate':day[:7]+'-01','members':[{'id':m['id'],'rate':m['rate']} for m in members]}},
+       'region':{'catalogDay':day,'ratingDate':day[:7]+'-01','defaultModel':policy.version,'members':rows,
+                 'candidateModels':[{'id':policy.version,'_localPolicy':policy,'pool':{
+                     'memberCount':len(rows),'topMembers':[{'id':m['id'],'power':m['power']} for m in rows]}}]},
+       'cohorts':{'day':day,'_localPolicy':policy},'_localPolicy':policy,'baseQuotas':policy.base,
+       'capacity':request['capacity'],'current':request['currentQuota'],
+       'arrivals':counts,'named':[{'id':mid} for mid in request['namedIds']],
+       'lockedIds':request['protectedIds'],'memberGrowth':{},'specialGrowth':[]}
+    result=plan_sequential(copy.deepcopy(p),budget_ms=request['budgetMs'])
+    if result.get('complete'):
+        # Fresh environment and full independent event replay, including month 0.
+        result['verification']=verify_sequential(prepare(copy.deepcopy(p)),result)
+        for alternative in result.get('alternativePlans',[]):
+            alternative['verification']=verify_sequential(prepare(copy.deepcopy(p)),alternative)
+    status='succeeded' if result.get('complete') else ('limited' if result.get('status')=='limited' else 'incomplete')
+    env=prepare(copy.deepcopy(p))
+    labels={m['id']:m['name'] for m in env.actors}
+    powers={m['id']:m['power'] for m in env.actors}
+    if result.get('timeline'): powers.update(result['timeline'][-1]['powers'])
+    final=[{'id':mid,'name':labels.get(mid,''),'power':powers[mid]} for mid in result.get('finalTeam',[])]
+    return {'status':status,'complete':bool(result.get('complete')),'month':result.get('month'),
+            'target':snapshot['target'],'targetMode':request['mode'],'hypotheticalTargets':request['mode']=='counts',
+            'quotaSource':snapshot.get('quotaSource','site'),
+            'timeline':result.get('timeline',[]),'finalRoster':final,
+            'verification':result.get('verification'),
+            'holderCount':result.get('holderCount',0),'holdPersonDays':result.get('holdPersonDays',0),
+            'runtimeMs':result.get('runtimeMs',0),'checked':result.get('checked',0),
+            'alternatives':[{k:a.get(k) for k in ('month','holderCount','choiceLabel','verification','timeline')}
+                            for a in result.get('alternativePlans',[])],
+            'optimality':{'bestFound':bool(result.get('complete')),'globalOptimalityProven':False},
+            'snapshotVersion':snapshot['snapshotVersion'],'asOfDay':day,'modelVersion':policy.version,
+            'ruleVersion':bundle['rules']['version'],
+            'assumptions':{'holdGrowthPercentPer30Days':request['holdGrowthPercent'],
+                           'controlledGrowthIsUserScenario':True,'unusedGrowthIsAutomaticReserve':False},
+            'reason':result.get('reason')}
+
+
+def main():
+    def emit(kind,value):
+        print(json.dumps({'type':kind,'value' if kind=='result' else 'code':value},
+                         ensure_ascii=True,allow_nan=False,separators=(',',':')),flush=True)
+    def deny_network(event,args):
+        if event in ('socket.connect','socket.getaddrinfo','socket.bind'):
+            raise RuntimeError('planner_network_disabled')
+    sys.addaudithook(deny_network)
+    try:
+        raw=sys.stdin.buffer.read(4*1024*1024+1)
+        if len(raw)>4*1024*1024: raise ValueError('planner_invalid_input')
+        data=json.loads(raw,object_pairs_hook=strict_pairs,parse_constant=reject_constant)
+        if not isinstance(data,dict) or set(data)!={'schemaVersion','snapshot','request','bundle'} or type(data['schemaVersion']) is not int or data['schemaVersion']!=1:
+            raise ValueError('planner_invalid_input')
+        result=run_plan(data['snapshot'],data['request'],data['bundle'])
+        encoded=json.dumps({'type':'result','value':result},ensure_ascii=True,allow_nan=False,separators=(',',':'))
+        if len(encoded.encode())>2*1024*1024: raise ValueError('planner_invalid_input')
+        print(encoded,flush=True)
+        return 0
+    except (ValueError,TypeError,KeyError,UnicodeError,OverflowError):
+        emit('error','planner_invalid_input'); return 2
+    except Exception:
+        emit('error','planner_unavailable'); return 1
+
+
+if __name__=='__main__': raise SystemExit(main())

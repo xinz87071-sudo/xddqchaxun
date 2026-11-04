@@ -6,6 +6,7 @@ import { Layout } from './components/Layout'
 import { HomePage } from './pages/HomePage'
 import { LoginPage } from './pages/LoginPage'
 import {
+  loadAlliancePlannerPage,
   loadAccountPage,
   loadAdminPage,
   loadCrossServersPage,
@@ -19,6 +20,7 @@ import {
   loadPlayerComparePage,
 } from './routePreload'
 
+const AlliancePlannerPage = lazy(() => loadAlliancePlannerPage().then(({ AlliancePlannerPage }) => ({ default: AlliancePlannerPage })))
 const AccountPage = lazy(() => loadAccountPage().then(({ AccountPage }) => ({ default: AccountPage })))
 const AdminPage = lazy(() => loadAdminPage().then(({ AdminPage }) => ({ default: AdminPage })))
 const CrossServersPage = lazy(() => loadCrossServersPage().then(({ CrossServersPage }) => ({ default: CrossServersPage })))
@@ -74,6 +76,7 @@ export default function App() {
               <Route path="/register"><RegisterPage /></Route>
               <Route path="/rankings"><RankingsPage /></Route>
               <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
+              <Route path="/alliance-planner"><RequireMember><AlliancePlannerPage /></RequireMember></Route>
               <Route path="/player-compare"><RequireMember><PlayerComparePage /></RequireMember></Route>
               <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
               <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>

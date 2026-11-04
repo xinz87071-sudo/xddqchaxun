@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { RegistrationDiscoveryDialog } from './RegistrationDiscoveryDialog'
 
-const source = fs.readFileSync(fileURLToPath(new URL('./RegistrationDiscoveryDialog.tsx', import.meta.url)), 'utf8')
+const source = fs.readFileSync(fileURLToPath(new URL('./RegistrationDiscoveryDialog.tsx', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 
 const noop = () => undefined
 

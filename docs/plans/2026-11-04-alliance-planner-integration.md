@@ -1,0 +1,37 @@
+# 问鼎台合盟规划修复与接入实施计划
+
+> 执行：按已批准设计使用 executing-plans / TDD；指定 GPT-6 Luna 只读审查再次因模型不支持失败，主线程执行和自审，不换模型、不冒称独立审查。
+
+**Goal:** 修正本站移植内核三处已复现守卫，完成受保护任务与页面，整合源码并定向同步 5199。
+**Spec:** D:/桌面/xddqchaxun/docs/local-alliance-planner-design-20261103.md
+**Architecture:** 既有只读 readiness → 严格参数与任务归属 → 服务端快照/显式模型策略 → 有界 Python 纯计算与独立回放。页面只展示本站数据，不提交成员池/模型参数。无已验证模型时真实任务 blocked；合成夹具仅用于测试。
+**Tech Stack:** React / TypeScript / Node / stdlib Python，复用现有路由和子进程边界。
+
+## 全局边界
+
+- 唯一代码源 xddqchaxun，沿用 feat/alliance-preflight-20261103 worktree；原项目保留不覆盖。
+- 本盟卡增长默认每30天1.5%，显式可调；不混入外部群体模型训练。
+- 本站已训练成长候选仍未启用；不存在真实五档评级和规则启用证据时停算，不沿用原经验常量。
+- 不外站联网、不采集、不改历史库、不发布线上、不自动重启/启动5199。
+- 定向同步前备份，排除 runtime/data、runtime/config、runtime/outputs、runtime/secrets。
+
+## 顺序与验收
+
+- [x] 1. 纯核来源冻结与三处守卫：alliance_planner/xddq_planner，tests；先复现 readiness 绕过、非法 rate/tier、未知回放事件，再最小修复；旧纯核回归保持通过。
+- [x] 2. 本站策略与 worker：planner_local_policies.py、local_alliance_planner.py；严格模型/规则输入、不继承固定评级/名额、不强迫受控成长；大整数、禁网、独立回放和结果归一化测试。
+- [x] 3. 有界任务与权限：shared/alliancePlanner.ts、server/alliancePlannerJobs.ts、Runner/Routes；POST/GET/DELETE、自身任务、全局/用户1任务、取消/30秒硬超时、64KiB请求限制；绕过预检必须失败。
+- [x] 4. 问鼎台页面与入口：AlliancePlannerPage、localData client、App/Layout/GuildPage；准备状态、人数/点名、1.5%控制、保护、任务、逐月结果/JSON；不可用时展示真实原因。
+- [x] 5. 集成验收：Python/相关TS、类型检查、构建、lint、差异审查、桌面/移动端；区分合成链路和真实阻塞。
+- [ ] 6. 源码整合与5199定向同步：保留备份和hash，保护运行数据；不启动/重启，不冒称生产上线或真实规划成功。
+
+## 2026-11-04 验收进度
+
+- 1–4 已实现并通过目标回归；Python 纯核61项、数据/策略38项、worker11项、原包离线回归62项通过。
+- 真实 application HTTP + 临时SQLite + Python worker 已覆盖 blocked → 临时合成模型 ready → 成功及独立回放；没有启用真实模型或修改真实数据库。
+- 已核看1440桌面和390手机、明暗主题截图；合成夹具链路无横向溢出及pageerror，不冒称真实业务效果。
+- 最终固定代码、单worker全仓回归：306文件通过，2170项通过、7项跳过，636.45秒；命令使用 `--maxWorkers=1 --testTimeout=60000 --hookTimeout=30000`，不改变生产30秒任务上限。
+- 前序迭代发现并修复3项接线/换行静态测试不一致、模式参数的数组类型宽松和HTTP夹具25/50ms轮询触发真实限流。既有重型评级HTTP套件在原main单worker基线为2项通过；未弱化业务断言或生产限流。所有失败与复验日志保留。
+- 构建/类型检查通过，lint退出0（仅仓库既存warnings）；新增文件和纯核本地差异已自审，原9模块来源哈希及改造后10模块的LF规范哈希已核对。
+- 定向同步预览为70个文件：59个新增、11个副本与起点一致，无覆盖冲突；备份/新增/hash/保护目录/拒绝无关副本改动均用一次性Git夹具验证。
+- 指定GPT-6 Luna审查返回模型不受支持（404），没有独立审查产物；由主线程逐项自审，不静默更换模型。
+- 工程验收与真实模型启用分离；实际范围仍受数据、当月评级和显式批准模型的门槛保护。

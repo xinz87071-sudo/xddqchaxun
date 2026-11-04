@@ -20,6 +20,7 @@ export const REQUEST_RATE_LIMITS = {
   memberVerify: { bucket: 'member-verify', limit: 30, windowMs: 10 * 60_000 },
   rankingRead: { bucket: 'ranking-read', limit: 120, windowMs: 60_000 },
   ownGuildTrendRead: { bucket: 'own-guild-trend-read', limit: 40, windowMs: 60_000 },
+  alliancePlannerStart: { bucket: 'alliance-planner-start', limit: 10, windowMs: 60_000 },
   alliancePlannerReadiness: { bucket: 'alliance-planner-readiness', limit: 40, windowMs: 60_000 },
   crossRegionsFull: { bucket: 'cross-regions-full', limit: 12, windowMs: 60_000 },
   crossMemberExport: { bucket: 'cross-member-export', limit: 4, windowMs: 10 * 60_000 },
