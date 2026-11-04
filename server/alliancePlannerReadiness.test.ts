@@ -105,3 +105,24 @@ it('loads a fresh private snapshot, maps IDs, and applies only an explicit quota
   expect(loaded.snapshot?.snapshotVersion).toBe(loaded.readiness.snapshotVersion)
   await service.close()
 })
+
+it('never releases executable input for missing ratings even with an approved model and explicit quota', async () => {
+  const service = createPlannerReadinessService({ ...fixture(),
+    models: async () => ({ bundle: { version: 'synthetic' }, sha256: 'b'.repeat(64) }),
+    snapshot: async s => ({ audit: { ...data, dataState: 'blocked',
+      counts: { ...data.counts, ratedMembers: 0 }, issues: [{ code: 'rating_missing', message: 'internal' }] },
+      // An inconsistent reader must not leak a partial snapshot to callers.
+      snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
+        catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!,
+        populationEvidence: s.populationEvidence, snapshotVersion: data.snapshotVersion,
+        members: [{ playerId: 'PRIVATE', regionId: 101, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true }] } }),
+    publicId: () => 'member_' + 'a'.repeat(32),
+  })
+  const loaded = await service.load(scope.target, undefined, [1,2,3,4])
+  expect(loaded.readiness.status).toBe('blocked')
+  expect(loaded.readiness.models.growth).toBe('validated')
+  expect(loaded.readiness.issues.map(i => i.code)).toContain('rating_missing')
+  expect(loaded.snapshot).toBeUndefined()
+  expect(loaded.bundle).toBeUndefined()
+  await service.close()
+})

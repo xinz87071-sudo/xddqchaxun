@@ -105,7 +105,9 @@ export function createPlannerReadinessService(deps: {
             models: model ? { growth: 'validated', rating: 'validated', rules: 'validated' } : { growth: 'unavailable', rating: 'unavailable', rules: 'unverified' },
             ...(model ? { modelVersion: model.sha256 } : {}),
             issues: [...new Set([...dataCodes, ...(model ? [] : modelCodes)])].map(publicIssue) }
-          if (!includeSnapshot || !loaded?.snapshot || !readiness.snapshotVersion) return { readiness }
+          // Model readiness must never override a failed data/rating check,
+          // including an inconsistent reader returning a partial snapshot.
+          if (!includeSnapshot || !loaded?.snapshot || !readiness.snapshotVersion || readiness.dataState !== 'ready') return { readiness }
           if (!deps.publicId) throw new PlannerProcessError('planner_unavailable')
           const members = loaded.snapshot.members.map(m => ({ id: deps.publicId!(m), name: m.name, power: m.power, rate: m.rate, own: m.own }))
           if (members.some(m => !/^member_[A-Za-z0-9_-]{32}$/.test(m.id)) || new Set(members.map(m => m.id)).size !== members.length) throw new PlannerProcessError('planner_unavailable')

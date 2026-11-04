@@ -64,3 +64,9 @@ describe('guild activity overview entry', () => {
     expect(source).toContain('妖盟概览')
   })
 })
+
+describe('guild alliance planner entry', () => {
+  it('does not offer the planner entry for a guild without any displayed rating', () => {
+    expect(source).toContain('{canViewGuildTrend && premiumAccess && guild.has_rating === true && (')
+  })
+})

@@ -48,6 +48,19 @@ it('shows actual blockers, defaults controlled growth to 1.5, and never starts o
   expect(h.start).not.toHaveBeenCalled()
   expect(h.members.mock.calls[0][0]).toBeUndefined()
 })
+it('explains collected-rating eligibility and never submits missing-rating data even with validated models', async () => {
+  const readiness = { ...ready(), status: 'blocked', dataState: 'blocked',
+    issues: [{ code: 'rating_missing', message: '缺少当月真实游戏评级' }] } as PlannerReadiness
+  h.members.mockResolvedValue({ readiness, currentQuota: [1,1,1,1], members: [] })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.textContent).toContain('仅已采集当月有效游戏评级的妖盟可计算')
+  expect(container.textContent).toContain('人工评级不能代替采集评级')
+  await input('#ap-count-0', '1')
+  expect(button('开始规划').disabled).toBe(true)
+  await click('开始规划')
+  expect(h.start).not.toHaveBeenCalled()
+  expect(container.querySelectorAll('.ap-member')).toHaveLength(0)
+})
 it('submits public selections, polls a real job contract and exports the verified result', async () => {
   vi.useFakeTimers()
   h.start.mockResolvedValue({ id: 'test-job', target, status: 'running' })

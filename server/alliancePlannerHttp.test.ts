@@ -130,17 +130,30 @@ with closing(sqlite3.connect(db)) as c,c:
     // candidate or configuration is opened, copied, promoted or written here.
     const scopeFile = path.join(dir, 'scope.json')
     await copyFile(path.join(scripts, 'planner_local_data.py'), path.join(scripts, 'planner_original.py'))
-    await writeFile(path.join(scripts, 'planner_local_data.py'), `import sys,json,io,runpy
+    const captureFixtureScope = async () => {
+      await writeFile(path.join(scripts, 'planner_local_data.py'), `import sys,json,io,runpy
 from pathlib import Path
 raw=sys.stdin.buffer.read(65537)
 Path(${JSON.stringify(scopeFile)}).write_text(json.dumps(json.loads(raw)['scope']),encoding='utf-8')
 sys.stdin=io.TextIOWrapper(io.BytesIO(raw),encoding='utf-8')
 runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_name='__main__')
 `)
-    const scoped = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers })
-    expect(scoped.status).toBe(200); await scoped.arrayBuffer()
-    await copyFile(path.resolve('runtime/scripts/planner_local_data.py'), path.join(scripts, 'planner_local_data.py'))
-    const captured = JSON.parse(await readFile(scopeFile,'utf8')) as { scopeKey: string }
+      try {
+        for (let n = 0; n < 8; n++) {
+          const scoped = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers })
+          expect(scoped.status).toBe(200); await scoped.arrayBuffer()
+          const captured = JSON.parse(await readFile(scopeFile,'utf8')) as { scopeKey: string; physicalBounds: unknown; guilds: unknown[] }
+          // A DB mutation asynchronously refreshes the real projection cache.
+          // Wait for its authoritative scope instead of approving last-good data.
+          if (captured.physicalBounds && captured.guilds.length) return captured
+          await new Promise(r => setTimeout(r, 500))
+        }
+        throw new Error('fixture_scope_refresh_timeout')
+      } finally {
+        await copyFile(path.resolve('runtime/scripts/planner_local_data.py'), path.join(scripts, 'planner_local_data.py'))
+      }
+    }
+    const captured = await captureFixtureScope()
     const syntheticBundle = JSON.parse(execFileSync('python',['-B','-c',
       'import json;from test_planner_local_policies import bundle;print(json.dumps(bundle()))'], { cwd:path.resolve('runtime/scripts'),encoding:'utf8',windowsHide:true }))
     syntheticBundle.scopeKeys=[captured.scopeKey]
@@ -168,6 +181,36 @@ runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_
     expect(finished.status).toBe('succeeded')
     expect(finished.result?.verification.admissionsAndSlotsChecked).toBe(true)
     expect(JSON.stringify(finished)).not.toMatch(/synthetic-http-1|baseQuotas|scopeKeys|reportSha256|dbPath/)
+    // A real collected rating is mandatory even after an approved model has
+    // succeeded. A direct POST with manual quota must re-audit, not reuse
+    // the former roster or treat missing rating as zero.
+    execFileSync('python', ['-B', '-c', `import sqlite3,sys
+from contextlib import closing
+with closing(sqlite3.connect(sys.argv[1])) as c,c:
+ c.execute('DELETE FROM member_monthly_ratings')
+`, path.join(dir, 'history.sqlite3')], { windowsHide: true })
+    const unratedResponse = await fetch(`${base}/local-data/alliance-planner/members?regionId=101&unionId=${union}&quota=1,1,1,1`, { headers })
+    expect(unratedResponse.status).toBe(200)
+    const unrated = await unratedResponse.json() as { readiness: PlannerReadiness; members: unknown[] }
+    expect(unrated.readiness.status).toBe('blocked')
+    expect(unrated.readiness.dataState).toBe('blocked')
+    expect(unrated.members).toEqual([])
+    const rejectedStart = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method: 'POST',
+      headers: { ...headers, Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshotVersion: approved.snapshotVersion, mode: 'counts', counts: [0,0,0,0,1],
+        namedIds: [], protectedIds: [], capacity: 65, currentQuota: [1,1,1,1] }) })
+    expect(rejectedStart.status).toBe(202)
+    const rejectedJob = await rejectedStart.json() as { id: string }
+    let rejected: { status: string; result?: unknown; error?: string } = { status: 'running' }
+    for (let n = 0; n < 15 && rejected.status === 'running'; n++) {
+      await new Promise(r => setTimeout(r, 1000))
+      const poll = await fetch(`${base}/local-data/alliance-planner/jobs/${rejectedJob.id}?regionId=101&unionId=${union}`, { headers })
+      expect(poll.status).toBe(200)
+      rejected = await poll.json() as typeof rejected
+    }
+    expect(rejected.status).toBe('failed')
+    expect(rejected.error).toBe('planner_snapshot_changed')
+    expect(rejected.result).toBeUndefined()
     // Revoking the disposable approved fixture restores fail-closed behavior.
     await rm(path.join(dir,'runtime/config/alliance_planner_models.json'))
     expect((await fetch(base + '/local-data/alliance-planner/unknown', { headers })).status).toBe(404)

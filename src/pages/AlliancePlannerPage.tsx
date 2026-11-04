@@ -94,6 +94,7 @@ export function AlliancePlannerPage() {
     <header className="ap-heading"><div><p className="ap-eyebrow">问鼎台 · 本站数据</p><h1>合盟规划</h1>
       <p className="page-sub">估计群体成长，选择本盟卡增长安排，寻找更早完成合盟的可行方案。</p></div>
       <span className="ap-tag">本地模型 · 独立回放</span></header>
+    <p className="ap-note">仅已采集当月有效游戏评级的妖盟可计算；人工评级不能代替采集评级。过期或因合区失效的评级不参与规划，仍需通过完整成员、参考池及模型检查。</p>
     {isAdmin && <form className="ap-admin" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setParams({ regionId: String(f.get('regionId')), unionId: String(f.get('unionId')) }) }}>
       <label>区服编号<input name="regionId" inputMode="numeric" defaultValue={selectedRegion ?? String(user?.region_id || '')} required /></label>
       <label>妖盟编号<input name="unionId" defaultValue={selectedUnion ?? user?.union_id ?? ''} required /></label><button className="btn btn-ghost" disabled={busy}>切换妖盟</button>
