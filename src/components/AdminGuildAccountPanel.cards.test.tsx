@@ -4,11 +4,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SafeCrossAccount } from '../localData/types'
 
-const fixture = vi.hoisted(() => ({ rows: [] as SafeCrossAccount[], refresh: vi.fn(), remove: vi.fn(), saveScope: vi.fn() }))
+const fixture = vi.hoisted(() => ({ rows: [] as SafeCrossAccount[], refresh: vi.fn(), remove: vi.fn(), saveScope: vi.fn(), job: vi.fn() }))
 vi.mock('../localData/client', async original => ({ ...await original<Record<string, unknown>>(),
   fetchCrossAccounts: async () => fixture.rows,
   fetchAdminCrossRegionOptions: async () => ({ rows: [], mountainCatalogMaxSid: 1055 }),
   refreshLoginMaterialCrossAccount: (...args: unknown[]) => fixture.refresh(...args),
+  fetchCollectionJob: (...args: unknown[]) => fixture.job(...args),
   deleteCrossAccount: (...args: unknown[]) => fixture.remove(...args),
   updateCrossAccountManualRatingScope: (...args: unknown[]) => fixture.saveScope(...args),
 }))
@@ -30,6 +31,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network in card fixture') }))
   fixture.rows = [account('high', 184, 6), account('unknown', null, 1), account('low', 147, 19)]
   fixture.refresh.mockRejectedValue(new Error('fixture stopped before starting a real job'))
+  fixture.job.mockImplementation(() => new Promise(() => {}))
   fixture.remove.mockResolvedValue({ rows: [] })
   fixture.saveScope.mockImplementation(async (id: string, range: { minSid: number; maxSid: number }) => ({
     rows: fixture.rows.map(row => row.id === id ? { ...row, manualRatingScope: { ...range, updatedAt: at } } : row),
@@ -100,5 +102,101 @@ describe('cross-account cards', () => {
     expect(buttons.find(button => button.textContent?.includes('当前 JSON 采集九幽分组'))?.disabled).toBe(true)
     expect(buttons.find(button => button.textContent?.includes('请先填写有效的山头范围'))?.disabled).toBe(true)
     expect(buttons.find(button => button.textContent?.includes('重新获取 JSON'))?.disabled).toBe(false)
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+function refreshButton(id: string) {
+  const card = cards().find(card => card.dataset.accountId === id)!
+  return [...card.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => /重新获取 JSON|重取中|启动中/.test(button.textContent || ''))!
+}
+
+describe('parallel account JSON refresh', () => {
+  it('starts different accounts before either POST resolves and keeps reversed results separate', async () => {
+    const lowStart = deferred<{ jobId: string; status: string }>()
+    const highStart = deferred<{ jobId: string; status: string }>()
+    const lowJob = deferred<Record<string, unknown>>()
+    const highJob = deferred<Record<string, unknown>>()
+    fixture.refresh.mockImplementation((id: string) => id === 'low' ? lowStart.promise : highStart.promise)
+    fixture.job.mockImplementation((id: string) => id === 'job-low' ? lowJob.promise : highJob.promise)
+    await render()
+    await act(async () => { refreshButton('low').click() })
+    expect(refreshButton('low').disabled).toBe(true)
+    expect(refreshButton('high').disabled).toBe(false)
+    await act(async () => { refreshButton('high').click() })
+    expect(refreshButton('high').disabled).toBe(true)
+    expect(refreshButton('unknown').disabled).toBe(false)
+    await act(async () => {
+      lowStart.resolve({ jobId: 'job-low', status: 'running' })
+      highStart.resolve({ jobId: 'job-high', status: 'running' })
+    })
+    await act(async () => { highJob.resolve({ id: 'job-high', accountId: 'high', status: 'success' }) })
+    expect(cards().find(card => card.dataset.accountId === 'high')!.textContent).toContain('登录 JSON 已重新获取')
+    expect(refreshButton('high').disabled).toBe(false)
+    expect(refreshButton('low').disabled).toBe(true)
+    await act(async () => { lowJob.resolve({ id: 'job-low', accountId: 'low', status: 'failed', message: '测试账号渠道拒绝' }) })
+    expect(cards().find(card => card.dataset.accountId === 'low')!.textContent).toContain('测试账号渠道拒绝')
+    expect(cards().find(card => card.dataset.accountId === 'high')!.textContent).toContain('登录 JSON 已重新获取')
+    expect(refreshButton('low').disabled).toBe(false)
+  })
+
+  it('blocks repeated clicks for one account synchronously but leaves another available', async () => {
+    fixture.refresh.mockImplementation(() => new Promise(() => {}))
+    await render()
+    await act(async () => { const button = refreshButton('low'); button.click(); button.click() })
+    expect(fixture.refresh).toHaveBeenCalledTimes(1)
+    expect(refreshButton('high').disabled).toBe(false)
+  })
+
+  it('keeps another card enabled while a server-accepted job is still running', async () => {
+    fixture.refresh.mockResolvedValue({ jobId: 'job-low', status: 'running' })
+    fixture.job.mockResolvedValue({ id: 'job-low', accountId: 'low', status: 'running' })
+    await render()
+    await act(async () => { refreshButton('low').click() })
+    expect(refreshButton('low').disabled).toBe(true)
+    expect(refreshButton('high').disabled).toBe(false)
+    const low = cards().find(card => card.dataset.accountId === 'low')!
+    expect([...low.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('当前 MuMu'))!.disabled).toBe(true)
+  })
+
+  it('keeps role-server choices separate and only submits the explicitly confirmed account', async () => {
+    fixture.refresh.mockImplementation(async (id: string) => ({ jobId: `job-${id}`, status: 'running' }))
+    fixture.job.mockImplementation(async (id: string) => ({
+      id, accountId: id.slice(4), status: 'failed', errorCode: 'server_selection_required',
+      serverCandidates: id === 'job-low' ? [310001, 310002] : [320001, 320002], message: '请选择角色区服',
+    }))
+    await render()
+    await act(async () => { refreshButton('low').click(); refreshButton('high').click() })
+    const low = cards().find(card => card.dataset.accountId === 'low')!
+    const high = cards().find(card => card.dataset.accountId === 'high')!
+    const lowSelect = low.querySelector<HTMLSelectElement>('.admin-account-server-selection select')!
+    const highSelect = high.querySelector<HTMLSelectElement>('.admin-account-server-selection select')!
+    expect([...lowSelect.options].map(option => option.value)).toEqual(['', '310001', '310002'])
+    expect([...highSelect.options].map(option => option.value)).toEqual(['', '320001', '320002'])
+    await act(async () => { lowSelect.value = '310002'; lowSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await act(async () => { [...low.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '用所选区服登录一次')!.click() })
+    expect(fixture.refresh).toHaveBeenLastCalledWith('low', { serverId: 310002, selectionJobId: 'job-low' })
+    expect(highSelect.value).toBe('')
+  })
+
+  it('retries only the status GET after a transient error, never the login POST', async () => {
+    vi.useFakeTimers()
+    try {
+      fixture.refresh.mockResolvedValue({ jobId: 'job-low', status: 'running' })
+      fixture.job.mockRejectedValueOnce(new Error('HTTP 429')).mockResolvedValue({ id: 'job-low', accountId: 'low', status: 'success' })
+      await render()
+      await act(async () => { refreshButton('low').click() })
+      expect(cards().find(card => card.dataset.accountId === 'low')!.textContent).toContain('不会重新登录')
+      expect(refreshButton('low').disabled).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+      expect(cards().find(card => card.dataset.accountId === 'low')!.textContent).toContain('登录 JSON 已重新获取')
+      expect(fixture.refresh).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
   })
 })

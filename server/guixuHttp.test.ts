@@ -386,6 +386,18 @@ it('runs an authenticated offline Guixu HTTP collection and downloads the real 1
     expect(anonymous.status).toBe(401)
     await anonymous.arrayBuffer()
 
+    // Invalid inputs never reach the collector; exceeding the former eight-request
+    // window still returns validation errors, not an admin frequency quota.
+    for (let index = 0; index < 20; index += 1) {
+      const invalid = await fixture.adminRequest('/local-admin/guixu/collections', {
+        method: 'POST', headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'invalid' }),
+      })
+      expect(invalid.status).toBe(400)
+      expect(invalid.headers.get('Retry-After')).toBeNull()
+      await invalid.arrayBuffer()
+    }
+
     const initialSummaryResponse = await fixture.adminRequest('/local-admin/guixu')
     expect(initialSummaryResponse.status).toBe(200)
     const initialSummary = await initialSummaryResponse.json() as { jobs: unknown[]; activeJobId: string | null; localMumuAvailable: boolean }

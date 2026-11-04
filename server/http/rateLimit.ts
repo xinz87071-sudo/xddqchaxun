@@ -35,6 +35,8 @@ export const REQUEST_RATE_LIMITS = {
 } as const satisfies Record<string, RequestRateLimitPolicy>
 
 interface EnforceRequestRateLimitOptions {
+  /** Set only by the server after browser-admin authentication, never request input. */
+  authenticatedAdmin?: boolean
   request: IncomingMessage
   response: ServerResponse
   limiter: InMemoryRateLimiter
@@ -45,6 +47,7 @@ interface EnforceRequestRateLimitOptions {
 }
 
 export function enforceRequestRateLimit({
+  authenticatedAdmin = false,
   request,
   response,
   limiter,
@@ -53,6 +56,7 @@ export function enforceRequestRateLimit({
   sendJson,
   record,
 }: EnforceRequestRateLimitOptions) {
+  if (authenticatedAdmin) return true
   const ip = requestIp(request, config)
   const result = limiter.check(`${policy.bucket}:${ip}`, policy.limit, policy.windowMs)
   response.setHeader('X-RateLimit-Remaining', String(result.remaining))
