@@ -17,7 +17,6 @@ import {
   fetchCrossAccounts,
   fetchJiuyouCaptureJob,
   fetchPrivateCrossCredentials,
-  refreshLoginMaterialCrossAccount,
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
   startCrossAccountManualRatingCollection,
@@ -27,7 +26,7 @@ import {
 } from '../localData/client'
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
 import { loginDiagnosticLines, wssVerificationText } from '../localData/loginDiagnostics'
-import { loginServerCandidates } from '../localData/loginGateway'
+import { useAccountJsonRefreshJobs } from './adminAccountJsonRefresh'
 import { findAdminCrossRegionMountainRange } from '../localData/adminCrossRegionOptions'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
@@ -52,7 +51,7 @@ import {
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
 type AccountImportMode = 'catalog' | 'manual'
-type AccountJobAction = 'mumu-login' | 'refresh-login' | 'collect-data' | 'manual-rating'
+type AccountJobAction = 'mumu-login' | 'collect-data' | 'manual-rating'
 type JiuyouGroupAccountResult = JiuyouGroupAccountData & {
   success: boolean
   groupCount?: number
@@ -200,9 +199,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [startingJiuyouGroupAccountId, setStartingJiuyouGroupAccountId] = useState<string | null>(null)
   const [jiuyouGroupResults, setJiuyouGroupResults] = useState<Record<string, JiuyouGroupAccountResult>>({})
   const [activeAccountJobPhase, setActiveAccountJobPhase] = useState('')
-  const [serverSelection, setServerSelection] = useState<{
-    accountId: string; jobId: string; candidates: number[]; chosen: string
-  } | null>(null)
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -252,6 +248,8 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       setLoading(false)
     }
   }, [view])
+
+  const jsonRefresh = useAccountJsonRefreshJobs(() => load(query, status))
 
   useEffect(() => { void load('', 'all') }, [load])
 
@@ -320,15 +318,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               ].join('；')
             : action === 'mumu-login'
             ? '当前 MuMu 登录 JSON 已获取'
-            : action === 'refresh-login'
-              ? '登录 JSON 已重新获取'
-              : '账号数据采集已完成'
+            : '账号数据采集已完成'
           setMessage(label)
         } else {
-          if (action === 'refresh-login' && job.errorCode === 'server_selection_required') {
-            const candidates = loginServerCandidates(job.serverCandidates)
-            if (candidates.length) setServerSelection({ accountId: activeAccountJob.accountId, jobId, candidates, chosen: '' })
-          }
           setError(job.message || '账号采集失败，请查看失败原因后重试')
         }
       } catch (reason) {
@@ -527,6 +519,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   }
 
   async function removeAccount(account: SafeCrossAccount) {
+    if (jsonRefresh.isBusy(account.id)) return
     if (!window.confirm(`确定移除“${account.crossServerName || account.label}”的这个账号吗？`)) return
     setBusyKey(`account:${account.id}`)
     setError(null)
@@ -542,32 +535,26 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
-  async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction,
-    selection?: { serverId: number; selectionJobId: string }) {
+  async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction) {
+    if (jsonRefresh.isBusy(account.id)) return
     if (action === 'manual-rating') {
       await startManualRatingCollection(account)
       return
     }
-    if (selection && !window.confirm(`选择区服 ${selection.serverId} 将发起一次新的登录尝试，不会自动重试。是否继续？`)) return
     setBusyKey(`collect:${account.id}`)
     setError(null)
     setMessage(null)
     try {
       const result = action === 'mumu-login'
         ? await captureMumuLoginMaterialCrossAccount(account.id)
-        : action === 'refresh-login'
-          ? await refreshLoginMaterialCrossAccount(account.id, selection)
-          : account.ratingAccount
+        : account.ratingAccount
             ? await startRatingAccountCollection(account.id)
             : await collectExistingLoginCrossAccount(account.id)
       setActiveAccountJob({ accountId: account.id, jobId: result.jobId, action })
-      setServerSelection(current => current?.accountId === account.id ? null : current)
       setActiveAccountJobPhase('')
       setMessage(action === 'mumu-login'
         ? '正在从当前 MuMu 获取登录 JSON…'
-        : action === 'refresh-login'
-          ? '正在重新获取登录 JSON…'
-          : account.ratingAccount
+        : account.ratingAccount
             ? '正在重新采集游戏评级…'
             : '正在使用现有登录 JSON 采集跨服…')
     } catch (reason) {
@@ -578,6 +565,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   }
 
   async function startManualRatingCollection(account: SafeCrossAccount) {
+    if (jsonRefresh.isBusy(account.id)) return
     if (activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId
       || startingManualRatingScope || manualRatingStartLocks.current.size > 0
       || busyKey === `scope:${account.id}`) return
@@ -613,7 +601,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           action: 'manual-rating',
           requestedRange,
         })
-        setServerSelection((current) => current?.accountId === account.id ? null : current)
         setActiveAccountJobPhase('refresh-login')
         setMessage(`正在刷新 JSON，随后采集山头 ${requestedRange.minSid}–${requestedRange.maxSid}…`)
       },
@@ -634,6 +621,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   }
 
   async function startJiuyouGroupCapture(account: SafeCrossAccount) {
+    if (jsonRefresh.isBusy(account.id)) return
     let confirmed = false
     try {
       const result = await requestCurrentJsonJiuyouGroupCapture(account, {
@@ -918,6 +906,8 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               const loginState = classifyCrossAccountLoginState(account)
               const playerSubmittedAt = getPlayerSubmittedAt(account)
               const collecting = activeAccountJob?.accountId === account.id
+              const refreshJob = jsonRefresh.states[account.id]
+              const refreshing = jsonRefresh.isBusy(account.id)
               const canUseLoginMaterial = account.hasLoginMaterial && account.loginMaterialFileExists !== false
                 && account.tokenStatus !== 'expired'
               const diagnosticLines = loginDiagnosticLines(account.loginDiagnostics)
@@ -933,11 +923,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                 && !isSameManualRatingRange(account.manualRatingScope, manualRatingDraftRange)
               const savingScope = busyKey === `scope:${account.id}`
               const accountJobBusy = Boolean(activeAccountJob || activeJiuyouGroupJob
-                || startingJiuyouGroupAccountId || startingManualRatingScope)
+                || startingJiuyouGroupAccountId || startingManualRatingScope || refreshing)
               const accountCollecting = busyKey === `collect:${account.id}`
               const rangeEditorDisabled = savingScope || accountJobBusy || accountCollecting
               const collectingJiuyouGroups = activeJiuyouGroupJob?.accountId === account.id
               const startingJiuyouGroups = startingJiuyouGroupAccountId === account.id
+              const refreshBlocked = refreshing || collecting || collectingJiuyouGroups || startingJiuyouGroups
+                || startingManualRatingScope?.accountId === account.id || savingScope || accountCollecting
               const jiuyouResult = jiuyouGroupResults[account.id]
               return (
                 <article className={`admin-account-row admin-account-card is-${loginState}`} key={account.id} data-account-id={account.id} aria-label={`${account.crossServerName || account.label} 采集账号`}>
@@ -956,20 +948,23 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     <small>登录 JSON 采集：{capturedAt ? formatDate(capturedAt, true) : '未记录（旧资料不推断验证阶段）'}</small>
                     <small>游戏 WSS：{wssVerificationText(account.loginDiagnostics)}</small>
                     {account.loginMaterialFileExists === false ? <small className="admin-account-error">登录材料文件缺失或不可访问</small> : null}
-                    {serverSelection?.accountId === account.id ? (
+                    {refreshJob?.status === 'needs_selection' ? (
                       <div className="admin-account-server-selection">
                         <label>
                           <span>选择角色区服（不会自动遍历）</span>
-                          <select value={serverSelection.chosen} disabled={accountJobBusy}
-                            onChange={event => setServerSelection(current => current ? { ...current, chosen: event.target.value } : null)}>
+                          <select value={refreshJob.chosen || ''} disabled={refreshBlocked}
+                            onChange={event => jsonRefresh.choose(account.id, event.target.value)}>
                             <option value="">请明确选择区服</option>
-                            {serverSelection.candidates.map(sid => <option key={sid} value={sid}>{sid}</option>)}
+                            {refreshJob.candidates?.map(sid => <option key={sid} value={sid}>{sid}</option>)}
                           </select>
                         </label>
-                        <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || !serverSelection.chosen}
-                          onClick={() => void startAccountJob(account, 'refresh-login', {
-                            serverId: Number(serverSelection.chosen), selectionJobId: serverSelection.jobId,
-                          })}>用所选区服登录一次</button>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked || !refreshJob.chosen}
+                          onClick={() => {
+                            const serverId = Number(refreshJob.chosen)
+                            if (window.confirm(`选择区服 ${serverId} 将发起一次新的登录尝试，不会自动重试。是否继续？`)) {
+                              void jsonRefresh.start(account.id, { serverId, selectionJobId: refreshJob.jobId! })
+                            }
+                          }}>用所选区服登录一次</button>
                       </div>
                     ) : null}
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
@@ -1033,9 +1028,9 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         <MonitorDown size={14} aria-hidden="true" />
                         {collecting && activeAccountJob?.action === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'refresh-login')}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked} onClick={() => void jsonRefresh.start(account.id)}>
                         <RefreshCw size={14} aria-hidden="true" />
-                        {collecting && activeAccountJob?.action === 'refresh-login' ? '重取中…' : '重新获取 JSON'}
+                        {refreshing ? '重取中…' : '重新获取 JSON'}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
                         <Database size={14} aria-hidden="true" />
@@ -1074,6 +1069,8 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                             : '请先填写有效的山头范围'}
                       </button>
                       <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}><Trash2 size={14} aria-hidden="true" />移除</button>
+                      {refreshJob ? <small role={refreshJob.status === 'failed' ? 'alert' : 'status'}
+                        className={refreshJob.status === 'failed' ? 'admin-account-error' : undefined}>{refreshJob.message}</small> : null}
                     </div>
                   </footer>
                 </article>

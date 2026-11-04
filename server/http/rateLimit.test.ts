@@ -15,6 +15,22 @@ const applicationSource = fs.readFileSync(
 )
 
 describe('request rate-limit policies', () => {
+  it('does not consume a quota for an authenticated admin route', () => {
+    const limiter = new InMemoryRateLimiter()
+    const response = { setHeader: vi.fn() } as unknown as ServerResponse
+    const options = {
+      request: { headers: {}, socket: { remoteAddress: '198.51.100.8' } } as unknown as IncomingMessage,
+      response, limiter,
+      policy: { bucket: 'admin-fixture', limit: 1, windowMs: 60_000 },
+      config: loadSecurityConfig({ WENDINGTAI_TRUST_PROXY: 'false' }),
+      sendJson: vi.fn(), record: vi.fn(), authenticatedAdmin: true,
+    }
+    for (let i = 0; i < 100; i += 1) expect(enforceRequestRateLimit(options)).toBe(true)
+    expect(response.setHeader).not.toHaveBeenCalled()
+    expect(options.sendJson).not.toHaveBeenCalled()
+    expect(enforceRequestRateLimit({ ...options, authenticatedAdmin: false })).toBe(true)
+    expect(enforceRequestRateLimit({ ...options, authenticatedAdmin: false })).toBe(false)
+  })
   it('keeps expensive reads and Jiuyou writes in separate buckets', () => {
     expect(REQUEST_RATE_LIMITS.crossRegionsFull).toMatchObject({
       bucket: 'cross-regions-full',

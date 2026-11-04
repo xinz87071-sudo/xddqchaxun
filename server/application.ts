@@ -552,8 +552,10 @@ function enforceRateLimit(
   req: IncomingMessage,
   res: ServerResponse,
   policy: RequestRateLimitPolicy,
+  authenticatedAdmin = false,
 ) {
   return enforceRequestRateLimit({
+    authenticatedAdmin,
     request: req,
     response: res,
     limiter: REQUEST_LIMITER,
@@ -5304,7 +5306,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'POST' && pathname === '/local-admin/guixu/collections') {
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.guixuCollect)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.guixuCollect, browserAdmin)) return
             const input = await readRequestJson(req)
             if (!input || (input.source !== 'pool' && input.source !== 'mumu')
               || Object.keys(input).some(key => key !== 'source' && key !== 'accountId')
@@ -5341,7 +5343,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const job = await guixuService.getJob(jobId)
             if (!job) return sendJson(res, 404, { error: 'guixu_job_not_found', message: '未找到归墟采集任务' })
             if (!guixuJobMatch[2]) return sendJson(res, 200, { job })
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.guixuExport)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.guixuExport, browserAdmin)) return
             try {
               const workbook = await guixuService.readWorkbook(jobId)
               auditRequest(req, 'admin_guixu_workbook_downloaded', true, { jobId }, authUser)
@@ -5409,7 +5411,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               || ('refreshLogin' in input && typeof input.refreshLogin !== 'boolean')) {
               return sendJson(res, 400, { ok: false, message: '启动参数无效' })
             }
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
 
             try {
 
@@ -5571,7 +5573,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/match-tables') {
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouMatchExport)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouMatchExport, browserAdmin)) return
             let request: JiuyouMatchExportRequest | null = null
             try {
               request = parseJiuyouMatchExportRequest(await readRequestJson(req))
@@ -5685,7 +5687,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/imports') {
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouImport)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouImport, browserAdmin)) return
             try {
               const input = await readRequestJson(req, JIUYOU_IMPORT_MAX_BODY_BYTES)
               const result = await withJiuyouCaptureStoreMutation(async () => {
@@ -5753,7 +5755,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               concurrency: body.concurrency === undefined ? 16 : body.concurrency as number,
               intervalSeconds: body.intervalSeconds === undefined ? 0 : body.intervalSeconds as number,
             }
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
 
             try {
 
@@ -5788,7 +5790,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) {
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_account_input', message: '此入口仅使用当前账号的已有登录 JSON' })
             }
-            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups)) return
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
 
             try {
 
