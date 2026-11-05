@@ -19,6 +19,8 @@ function developmentApplicationPlugin(): Plugin {
   return {
     name: 'wendingtai-development-application',
     async configureServer(server) {
+      // Vitest also creates a Vite server; never open the real site's stores.
+      if (process.env.VITEST === 'true') return
       const { createWendingtaiApplication } = await server.ssrLoadModule('/server/application.ts')
       const application = createWendingtaiApplication()
       closeApplication = application.close
@@ -30,7 +32,9 @@ function developmentApplicationPlugin(): Plugin {
 
 // Fixed IPv4 + 5199 keeps local development compatible with the existing URL.
 export default defineConfig({
-  cacheDir: path.join(RUNTIME_ROOT, 'cache', 'vite'),
+  cacheDir: process.env.VITEST === 'true'
+    ? path.join(PROJECT_ROOT, 'node_modules', '.cache', 'vitest')
+    : path.join(RUNTIME_ROOT, 'cache', 'vite'),
   build: {
     rollupOptions: {
       output: {
