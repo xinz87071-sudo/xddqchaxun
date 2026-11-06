@@ -87,6 +87,7 @@ import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
 import { createLatestPowerService, selectLatestPowerTargets } from './latestPower.ts'
+import { latestPowerConcurrency } from '../shared/latestPower.ts'
 import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
 import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOverviewRoutes.ts'
@@ -5308,9 +5309,12 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const input = req.method === 'POST' ? await readRequestJson(req) : {
               minSid: Number(url.searchParams.get('minSid')), maxSid: Number(url.searchParams.get('maxSid')),
             }
-            if (!input || Object.keys(input).some(key => key !== 'minSid' && key !== 'maxSid')) {
-              return sendJson(res, 400, { error: 'invalid_range', message: '仅接受山头起止范围' })
+            if (!input || Array.isArray(input) || Object.keys(input).some(key => key !== 'minSid' && key !== 'maxSid' && !(req.method === 'POST' && key === 'concurrency'))) {
+              return sendJson(res, 400, { error: 'invalid_range', message: '仅接受山头起止范围和并发数' })
             }
+            let concurrency: number
+            try { concurrency = latestPowerConcurrency((input as Record<string, unknown>).concurrency) }
+            catch { return sendJson(res, 400, { error: 'invalid_concurrency', message: '并发数必须为正整数' }) }
             const context = await loadOwnedCrossRegions()
             let targets
             try { targets = selectLatestPowerTargets(context.rows, context.mountains, input) }
@@ -5318,8 +5322,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (req.method === 'GET') return sendJson(res, 200, { total: targets.length, targets: targets.slice(0, 50) })
             if (!targets.length) return sendJson(res, 400, { error: 'no_targets', message: '所选范围没有网站已有妖盟' })
             try {
-              const job = await latestPowerService.start({ minSid: input.minSid as number, maxSid: input.maxSid as number, targets })
-              auditRequest(req, 'admin_latest_power_started', true, { jobId: job.id, total: job.total }, authUser)
+              const job = await latestPowerService.start({ minSid: input.minSid as number, maxSid: input.maxSid as number, concurrency, targets })
+              auditRequest(req, 'admin_latest_power_started', true, { jobId: job.id, total: job.total, concurrency: job.concurrency }, authUser)
               return sendJson(res, 202, { job })
             } catch (error) {
               const busy = error instanceof Error && error.message.includes('正在执行')

@@ -16,7 +16,7 @@ export function fetchLatestPowerSummary(signal?: AbortSignal) {
 export function fetchLatestPowerPreview(range: MountainRangeValue, signal?: AbortSignal) {
   return request<LatestPowerPreview>(`/local-admin/latest-power/preview?minSid=${range.minSid}&maxSid=${range.maxSid}`, { signal })
 }
-export function startLatestPower(range: MountainRangeValue, signal?: AbortSignal) {
+export function startLatestPower(range: MountainRangeValue & { concurrency?: number }, signal?: AbortSignal) {
   return request<{ job: LatestPowerJob }>('/local-admin/latest-power/jobs', { method: 'POST', body: JSON.stringify(range), signal })
 }
 export async function fetchLatestPowerJob(id: string, signal?: AbortSignal) {

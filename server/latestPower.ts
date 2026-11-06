@@ -2,11 +2,11 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
-import { LATEST_POWER_ERRORS, latestPowerCsv, type LatestPowerJob, type LatestPowerResult, type LatestPowerTarget } from '../shared/latestPower.ts'
+import { LATEST_POWER_ERRORS, latestPowerConcurrency, latestPowerCsv, type LatestPowerJob, type LatestPowerResult, type LatestPowerTarget } from '../shared/latestPower.ts'
 
 interface Range { minSid: number; maxSid: number }
 interface Region { minSid: number | null; maxSid: number | null; alliances: Array<{ unionId: string; name: string; serverId?: number }> }
-interface Input extends Range { targets: LatestPowerTarget[] }
+interface Input extends Range { targets: LatestPowerTarget[]; concurrency?: number }
 interface Options {
   runtimeRoot: string
   outputsRoot: string
@@ -98,7 +98,7 @@ export function createLatestPowerService(options: Options) {
       ids.add(row.unionId)
       return { unionId: row.unionId, unionName: row.unionName, serverId: row.serverId }
     })
-    return { ...range, targets }
+    return { ...range, targets, concurrency: latestPowerConcurrency(input.concurrency) }
   }
   async function finalize(id: string, reason: string) {
     const job = known.get(id)!
@@ -145,7 +145,7 @@ export function createLatestPowerService(options: Options) {
           const count = (value: number) => Number.isSafeInteger(value) ? Math.max(0, Math.min(total, value)) : 0
           known.set(job.id, { id: job.id, status: job.status, createdAt: Number.isFinite(Date.parse(job.createdAt)) ? new Date(job.createdAt).toISOString() : new Date().toISOString(),
             updatedAt: Number.isFinite(Date.parse(job.updatedAt)) ? new Date(job.updatedAt).toISOString() : new Date().toISOString(),
-            minSid: input.minSid, maxSid: input.maxSid, total, completed: count(job.completed), succeeded: count(job.succeeded), failed: count(job.failed),
+            minSid: input.minSid, maxSid: input.maxSid, concurrency: input.concurrency!, total, completed: count(job.completed), succeeded: count(job.succeeded), failed: count(job.failed),
             csvReady: job.csvReady === true && job.status !== 'running', ...(LATEST_POWER_ERRORS.has(job.error ?? '') ? { error: job.error } : {}) })
           snapshots.set(job.id, input)
           if (job.status === 'running') await finalize(job.id, 'interrupted')
@@ -188,7 +188,7 @@ export function createLatestPowerService(options: Options) {
         const id = randomUUID(), now = new Date().toISOString()
         await fs.mkdir(path.join(root, id), { mode: 0o700 })
         const job: LatestPowerJob = { id, status: 'running', createdAt: now, updatedAt: now, minSid: input.minSid, maxSid: input.maxSid,
-          total: input.targets.length, completed: 0, succeeded: 0, failed: 0, csvReady: false }
+          concurrency: input.concurrency!, total: input.targets.length, completed: 0, succeeded: 0, failed: 0, csvReady: false }
         snapshots.set(id, input); known.set(id, job)
         try {
           await write(id, 'input.json', JSON.stringify(input))

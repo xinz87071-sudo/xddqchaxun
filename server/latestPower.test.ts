@@ -40,7 +40,7 @@ describe('latest power range and job isolation', () => {
     const input = { minSid: 16, maxSid: 17, targets: selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 }) }
     const [a, b] = await Promise.allSettled([f.service.start(input), f.service.start(input)])
     expect([a.status, b.status].sort()).toEqual(['fulfilled', 'rejected'])
-    expect(JSON.parse(await readFile(path.join(f.directory(), 'input.json'), 'utf8'))).toEqual(input)
+    expect(JSON.parse(await readFile(path.join(f.directory(), 'input.json'), 'utf8'))).toEqual({ ...input, concurrency: 8 })
     await f.service.close()
   })
   it('validates worker result identity and produces a CSV with every row, without leaking worker errors', async () => {
@@ -65,7 +65,8 @@ describe('latest power range and job isolation', () => {
     const job = await f.service.start({ minSid: 1, maxSid: 1, targets: selectLatestPowerTargets(rows, mountains, { minSid: 1, maxSid: 1 }) })
     f.child.emit('close', 1)
     await expect.poll(async () => (await f.service.getJob(job.id))?.status).toBe('error')
-    expect((await f.service.readCsv(job.id)).buffer.toString()).toContain('worker_failed')
+    expect((await f.service.readCsv(job.id)).buffer.toString()).not.toContain('worker_failed')
+    expect((await f.service.getJob(job.id))?.error).toBe('worker_failed')
     await f.service.close()
     const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
     expect((await restored.listJobs())[0].id).toBe(job.id)
@@ -103,7 +104,8 @@ describe('latest power range and job isolation', () => {
     const job = await service.start({ minSid: 1, maxSid: 1, targets: selectLatestPowerTargets(rows, mountains, { minSid: 1, maxSid: 1 }) })
     await expect.poll(async () => (await service.getJob(job.id))?.status).toBe('error')
     expect(kills).toBe(1)
-    expect((await service.readCsv(job.id)).buffer.toString()).toContain('timeout')
+    expect((await service.readCsv(job.id)).buffer.toString()).not.toContain('timeout')
+    expect((await service.getJob(job.id))?.error).toBe('timeout')
     await service.close()
   })
   it('marks a previously running job interrupted on restart, without spawning or losing rows', async () => {
@@ -114,7 +116,8 @@ describe('latest power range and job isolation', () => {
     await writeFile(path.join(f.directory(), 'job.json'), JSON.stringify(job))
     const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs'), runner: () => { throw new Error('must not spawn') } })
     expect((await restored.getJob(job.id))?.completed).toBe(targets.length)
-    expect((await restored.readCsv(job.id)).buffer.toString()).toContain('interrupted')
+    expect((await restored.readCsv(job.id)).buffer.toString()).not.toContain('interrupted')
+    expect((await restored.getJob(job.id))?.error).toBe('interrupted')
     await restored.close()
   })
   it('rejects tampered verified results instead of exporting arbitrary artifact fields', async () => {
@@ -137,5 +140,53 @@ describe('latest power range and job isolation', () => {
     await expect(f.service.start({ minSid: 1, maxSid: 1, targets: selectLatestPowerTargets(rows, mountains, { minSid: 1, maxSid: 1 }) })).rejects.toThrow()
     expect(await f.service.listJobs()).toEqual([])
     await f.service.close()
+  })
+  it('persists configured concurrency above eight and restores it from the host snapshot', async () => {
+    const f = await fixture()
+    const job = await f.service.start({ minSid: 1, maxSid: 1, concurrency: 12, targets: selectLatestPowerTargets(rows, mountains, { minSid: 1, maxSid: 1 }) })
+    expect(job.concurrency).toBe(12)
+    expect(JSON.parse(await readFile(path.join(f.directory(), 'input.json'), 'utf8')).concurrency).toBe(12)
+    await f.service.close()
+    const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
+    expect((await restored.getJob(job.id))?.concurrency).toBe(12)
+    await restored.close()
+  })
+  it('rejects invalid concurrency before leaving a task or spawning a worker', async () => {
+    const f = await fixture()
+    for (const concurrency of [0, -1, 1.5, '2', true, null, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(f.service.start({ minSid: 1, maxSid: 1, concurrency, targets: selectLatestPowerTargets(rows, mountains, { minSid: 1, maxSid: 1 }) } as Parameters<typeof f.service.start>[0])).rejects.toThrow()
+    }
+    expect(await f.service.listJobs()).toEqual([])
+    expect(f.directory()).toBe('')
+    await f.service.close()
+  })
+  it('exports exactly five columns even for historical jobs while keeping internal failure diagnostics', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    await writeFile(path.join(f.directory(), 'results.json'), JSON.stringify([
+      { ...targets[0], power: '900719925474099312345', method: 'official_rank', ok: true, error: '', collectedAt: '2026-11-06T00:00:00Z' },
+    ]))
+    f.child.emit('close', 1)
+    await expect.poll(async () => (await f.service.getJob(job.id))?.status).toBe('partial')
+    await f.service.close()
+    const input = JSON.parse(await readFile(path.join(f.directory(), 'input.json'), 'utf8')); delete input.concurrency
+    const oldJob = JSON.parse(await readFile(path.join(f.directory(), 'job.json'), 'utf8')); delete oldJob.concurrency
+    await writeFile(path.join(f.directory(), 'input.json'), JSON.stringify(input))
+    await writeFile(path.join(f.directory(), 'job.json'), JSON.stringify(oldJob))
+    await writeFile(path.join(f.directory(), 'result.csv'), 'legacy CSV with eight columns')
+    const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
+    try {
+      expect((await restored.getJob(job.id))?.concurrency).toBe(8)
+      const csv = (await restored.readCsv(job.id)).buffer.toString().replace(/^\uFEFF/, '').trimEnd().split('\r\n')
+      expect(csv[0]).toBe('"采集时间","妖盟编号","妖盟名称","精确战力","战力（万亿）"')
+      expect(csv).toHaveLength(3)
+      expect(csv.every(line => line.split(',').length === 5)).toBe(true)
+      expect(csv[1]).toContain('900719925474099312345')
+      expect(csv[2]).toMatch(/,"",""$/)
+      const verified = JSON.parse(await readFile(path.join(f.directory(), 'verified-results.json'), 'utf8'))
+      expect(verified[1].error).toBe('worker_failed')
+      expect(verified[0].method).toBe('official_rank')
+    } finally { await restored.close() }
   })
 })

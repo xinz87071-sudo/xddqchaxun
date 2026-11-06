@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -141,6 +142,76 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         parsed = list(csv.reader(io.StringIO(text)))
         self.assertEqual(parsed[1][2], "'=cmd()")
         self.assertIn('900719925474099312345', parsed[1])
+        self.assertEqual(parsed[0], ['采集时间', '妖盟编号', '妖盟名称', '精确战力', '战力（万亿）'])
+        self.assertEqual(len(parsed[1]), 5)
+        failed = tool.failure({'unionId': '3110010002', 'unionName': '失败盟', 'serverId': 311001}, 'query_timeout')
+        failure_csv = list(csv.reader(io.StringIO(tool.csv_text([failed]))))
+        self.assertEqual(failure_csv[1][1:], ['3110010002', '失败盟', '', ''])
+        self.assertEqual(failed['error'], 'query_timeout')
+
+    async def test_configured_concurrency_default_and_pool_or_target_bounds(self):
+        for configured, account_count, target_count, expected in [(None, 12, 12, 8), (1, 5, 6, 1), (12, 12, 15, 12), (50, 3, 6, 3), (50, 10, 2, 2)]:
+            with self.subTest(concurrency=configured, accounts=account_count, targets=target_count):
+                targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(target_count)]
+                candidates = [{'keys': ['player:' + str(i)], 'login': {'playerId': i}} for i in range(account_count)]
+                reached, release = asyncio.Event(), asyncio.Event()
+                active, maximum, connected = 0, 0, 0
+                class Connection:
+                    async def close(self): pass
+                async def connect(candidate):
+                    nonlocal connected
+                    connected += 1
+                    return Connection()
+                async def query(ws, player, target):
+                    nonlocal active, maximum
+                    active += 1
+                    maximum = max(maximum, active)
+                    if active == expected: reached.set()
+                    try:
+                        await release.wait()
+                        return '1', 'official_rank'
+                    finally: active -= 1
+                with tempfile.TemporaryDirectory() as root:
+                    with patch.object(tool, 'load_accounts', return_value=candidates), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query):
+                        kwargs = {} if configured is None else {'concurrency': configured}
+                        task = asyncio.create_task(tool.collect(targets, pathlib.Path(root), lambda rows: None, **kwargs))
+                        try:
+                            await asyncio.wait_for(reached.wait(), 2)
+                            self.assertEqual(maximum, expected)
+                            self.assertEqual(connected, expected)
+                            release.set()
+                            result = await asyncio.wait_for(task, 2)
+                            self.assertEqual(len(result), target_count)
+                            self.assertTrue(all(row['ok'] for row in result))
+                            self.assertLessEqual(maximum, expected)
+                        finally:
+                            release.set()
+                            if not task.done(): task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_invalid_concurrency_is_rejected_before_loading_account_material(self):
+        for value in [0, -1, 1.5, '2', True, None, 2**53]:
+            with self.subTest(value=value), patch.object(tool, 'load_accounts', side_effect=AssertionError('must not load materials')):
+                with self.assertRaises(ValueError):
+                    await tool.collect([], pathlib.Path('.'), lambda rows: None, concurrency=value)
+
+    def test_main_passes_snapshot_concurrency_to_collection_and_saves_five_columns(self):
+        selected = []
+        async def collect(targets, root, progress, *, concurrency=8):
+            selected.append(concurrency)
+            rows = [tool.failure(target, 'no_usable_json') for target in targets]
+            progress(rows)
+            return rows
+        with tempfile.TemporaryDirectory() as root:
+            directory = pathlib.Path(root)
+            (directory / 'input.json').write_text(json.dumps({'targets': [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}], 'concurrency': 12}), encoding='utf8')
+            with patch.object(sys, 'argv', ['collector', '--job-dir', root, '--runtime-root', root]), patch.object(tool, 'collect', side_effect=collect):
+                tool.main()
+            self.assertEqual(selected, [12])
+            parsed = list(csv.reader(io.StringIO((directory / 'result.csv').read_text(encoding='utf-8-sig'))))
+            self.assertEqual(len(parsed[0]), 5)
+            self.assertEqual(len(parsed[1]), 5)
+            self.assertEqual(json.loads((directory / 'results.json').read_text(encoding='utf8'))[0]['error'], 'no_usable_json')
 
     def test_non_rating_account_is_eligible_and_duplicate_material_not_reused(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -43,7 +43,7 @@ export function createAlliancePlannerRouteHandler(options: {
     if (url.pathname !== root && !url.pathname.startsWith(root + '/')) return false
     const send = (status: number, error: string) => { options.sendJson(res, status, { error }); return true }
     if (!user) return send(401, 'authentication_required')
-    if (user.role !== 'admin' && user.role !== 'member') return send(403, 'membership_required')
+    if (user.role !== 'admin') return send(403, 'admin_required')
     const readiness = url.pathname === root + '/readiness'
     const members = url.pathname === root + '/members' && Boolean(options.members)
     const start = url.pathname === root + '/jobs' && Boolean(options.jobs)

@@ -7,14 +7,19 @@ import { AdminLatestPowerPanel, LatestPowerJobCard } from './AdminLatestPowerPan
 import type { LatestPowerJob } from '../../shared/latestPower'
 
 const job: LatestPowerJob = { id: 'fixture', status: 'partial', createdAt: '2026-11-06T00:00:00Z', updatedAt: '2026-11-06T00:00:00Z',
-  minSid: 1, maxSid: 16, total: 10, completed: 10, succeeded: 8, failed: 2, csvReady: true }
+  minSid: 1, maxSid: 16, concurrency: 8, total: 10, completed: 10, succeeded: 8, failed: 2, csvReady: true }
 afterEach(() => { vi.unstubAllGlobals() })
 describe('latest power management UI', () => {
-  it('describes the existing JSON-only read and disables start until a preview is ready', () => {
+  it('removes the requested explanations and keeps a default concurrency control with start initially disabled', () => {
     const html = renderToStaticMarkup(<AdminLatestPowerPanel />)
     expect(html).toContain('最新战力下载')
-    expect(html).toContain('现有 JSON')
-    expect(html).toContain('不会自动刷新')
+    expect(html).not.toContain('现有 JSON')
+    expect(html).not.toContain('按山头范围，查询当前网站')
+    expect(html).not.toContain('与跨服页口径一致')
+    expect(html).not.toContain('当前范围共')
+    expect(html).not.toContain('查看目标预览')
+    expect(html).toContain('并发数')
+    expect(html).toContain('value="8"')
     expect(html).toContain('disabled=""')
   })
   it('allows partial CSV downloads with explicit failed counts, not a false full-success label', () => {
@@ -27,10 +32,10 @@ describe('latest power management UI', () => {
   })
   it('loads context and preview without POST; a double click starts only once', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    const requests: Array<{ url: string; method: string }> = []
+    const requests: Array<{ url: string; method: string; body?: unknown }> = []
     let resolvePost!: (value: Response) => void
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? 'GET'; requests.push({ url: String(url), method })
+      const method = init?.method ?? 'GET'; requests.push({ url: String(url), method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       if (method === 'POST') return new Promise<Response>(resolve => { resolvePost = resolve })
       return Response.json(String(url).includes('/preview') ? { total: 2, targets: [] } : { mountains: { minSid: 1, maxSid: 32, names: ['示例山'] }, jobs: [] })
     }))
@@ -39,12 +44,47 @@ describe('latest power management UI', () => {
     try {
       await act(async () => { root.render(<AdminLatestPowerPanel />); await new Promise(resolve => setTimeout(resolve, 20)) })
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)) })
-      expect(container.textContent).toContain('2 个妖盟')
+      expect(container.textContent).not.toContain('2 个妖盟')
+      expect(container.querySelector('details')).toBeNull()
+      expect(container.querySelector('input[aria-label="并发数"]')).not.toBeNull()
       expect(requests.every(row => row.method === 'GET')).toBe(true)
       const start = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('获取最新战力'))!
       await act(async () => { start.click(); start.click() })
       expect(requests.filter(row => row.method === 'POST')).toHaveLength(1)
+      expect(requests.find(row => row.method === 'POST')?.body).toEqual({ minSid: 1, maxSid: 32, concurrency: 8 })
       await act(async () => { resolvePost(Response.json({ job: { ...job, status: 'success' } })); await new Promise(resolve => setTimeout(resolve, 10)) })
+    } finally { await act(async () => root.unmount()); container.remove() }
+  })
+  it('submits user-selected concurrency above eight and prevents starting with invalid values', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const bodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') { bodies.push(JSON.parse(String(init.body))); return Response.json({ job: { ...job, status: 'success', concurrency: 12 } }) }
+      return Response.json(String(url).includes('/preview') ? { total: 2, targets: [{ unionId: '3110010001', unionName: '不显示的目标', serverId: 311001 }] }
+        : { mountains: { minSid: 1, maxSid: 32, names: [] }, jobs: [] })
+    }))
+    const container = document.createElement('div'); document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => { root.render(<AdminLatestPowerPanel />); await new Promise(resolve => setTimeout(resolve, 20)) })
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)) })
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="并发数"]')!
+      const start = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('获取最新战力'))!
+      const change = async (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(container.textContent).not.toContain('不显示的目标')
+      for (const invalid of ['', '0', '-1', '1.5', '9007199254740992']) {
+        await change(invalid)
+        expect(start.disabled).toBe(true)
+        await act(async () => start.click())
+        expect(bodies).toEqual([])
+      }
+      await change('12')
+      expect(start.disabled).toBe(false)
+      await act(async () => { start.click(); await new Promise(resolve => setTimeout(resolve, 10)) })
+      expect(bodies).toEqual([{ minSid: 1, maxSid: 32, concurrency: 12 }])
     } finally { await act(async () => root.unmount()); container.remove() }
   })
   it('does not let a pre-start context refresh overwrite the newly created running task', async () => {

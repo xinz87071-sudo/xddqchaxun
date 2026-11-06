@@ -6,6 +6,7 @@ export interface LatestPowerJob {
   updatedAt: string
   minSid: number
   maxSid: number
+  concurrency: number
   total: number
   completed: number
   succeeded: number
@@ -24,6 +25,11 @@ export const LATEST_POWER_ERRORS = new Set([
   'no_usable_json', 'account_busy', 'login_failed', 'query_failed', 'query_timeout',
   'anti_abuse', 'incomplete_detail', 'worker_failed', 'interrupted', 'timeout', 'stopped',
 ])
+export const DEFAULT_LATEST_POWER_CONCURRENCY = 8
+export function latestPowerConcurrency(value: unknown = DEFAULT_LATEST_POWER_CONCURRENCY): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error('并发数必须为正整数')
+  return value
+}
 export function latestPowerCsv(rows: LatestPowerResult[]): string {
   const safe = (value: string) => {
     const text = [...value].filter(character => {
@@ -39,8 +45,7 @@ export function latestPowerCsv(rows: LatestPowerResult[]): string {
     return `${scaled / 1000n}.${String(scaled % 1000n).padStart(3, '0')}万亿`
   }
   return '\uFEFF' + [
-    ['采集时间', '妖盟编号', '妖盟名称', '精确战力', '战力（万亿）', '查询状态', '战力来源', '失败原因'],
-    ...rows.map(row => [row.collectedAt, row.unionId, row.unionName, row.power ?? '', display(row.power),
-      row.ok ? '成功' : '失败', row.method === 'official_rank' ? '官方妖盟榜' : row.method === 'member_detail_sum' ? '完整成员详情求和' : '', row.error]),
+    ['采集时间', '妖盟编号', '妖盟名称', '精确战力', '战力（万亿）'],
+    ...rows.map(row => [row.collectedAt, row.unionId, row.unionName, row.power ?? '', display(row.power)]),
   ].map(row => row.map(safe).join(',')).join('\r\n') + '\r\n'
 }

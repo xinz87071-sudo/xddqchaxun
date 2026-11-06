@@ -22,19 +22,20 @@ it('serves bounded owned jobs and blocks untrusted readiness, foreign targets an
     },
   })
   const server = createServer((req, res) => { void handler({ req, res, url: new URL(req.url!, 'http://localhost'),
-    user: { id: Number(req.headers['x-user'] ?? 1), role: 'member', region_id: 101, union_id: req.headers['x-binding'] as string ?? target.unionId } }) })
+    user: { id: Number(req.headers['x-user'] ?? 1), role: req.headers['x-role'] === 'member' ? 'member' : 'admin', region_id: 101, union_id: req.headers['x-binding'] as string ?? target.unionId } }) })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/local-data/alliance-planner`
   const input = { snapshotVersion: 'a'.repeat(64), mode: 'counts', counts: [0,0,0,0,1], namedIds: [], protectedIds: [], capacity: 65, currentQuota: null }
   const start = (body: unknown, suffix = '') => fetch(base + '/jobs' + suffix, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   try {
     expect((await start({ ...input, ready: true })).status).toBe(400)
-    expect((await start(input, '?regionId=102&unionId=foreign')).status).toBe(403)
+    expect((await fetch(base + '/jobs?regionId=102&unionId=foreign', { method: 'POST', headers: { 'x-role': 'member', 'Content-Type': 'application/json' }, body: JSON.stringify(input) })).status).toBe(403)
     expect((await start({ data: 'x'.repeat(65536) })).status).toBe(413)
     const response = await start(input)
     expect(response.status).toBe(202)
     const job = await response.json() as { id: string }
-    expect((await fetch(base + '/jobs/' + job.id, { headers: { 'x-user': '2' } })).status).toBe(404)
+    expect((await fetch(base + '/jobs/' + job.id, { headers: { 'x-user': '2', 'x-role': 'member' } })).status).toBe(403)
+    expect((await fetch(base + '/jobs/' + job.id, { headers: { 'x-user': '2' } })).status).toBe(200)
     expect((await fetch(base + '/jobs/' + job.id, { headers: { 'x-binding': 'new-binding' } })).status).toBe(404)
     const read = await fetch(base + '/jobs/' + job.id)
     expect((await read.json() as { status: string }).status).toBe('blocked')

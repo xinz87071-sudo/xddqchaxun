@@ -27,7 +27,7 @@ from game_ws_session import open_authenticated_websocket
 import direct_union_detail_ws as base
 import direct_cross_top_unions_ws as cross
 
-CONCURRENCY = 8
+DEFAULT_CONCURRENCY = 8
 REQUEST_TIMEOUT = 15
 TOTAL_TIMEOUT = 20 * 60
 MAX_JSON_BYTES = 32 * 1024 * 1024
@@ -205,7 +205,14 @@ def failure(target, code):
             'error': code if code in SAFE_ERRORS else 'query_failed', 'collectedAt': now()}
 
 
-async def collect(targets, root, progress):
+def validate_concurrency(value):
+    if type(value) is not int or not 1 <= value <= 9007199254740991:
+        raise ValueError('invalid_concurrency')
+    return value
+
+
+async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
+    concurrency = validate_concurrency(concurrency)
     accounts = deque(load_accounts(root))
     pending = deque(targets)
     results = {}
@@ -268,7 +275,7 @@ async def collect(targets, root, progress):
                 if lease is not None:
                     lease.release()
 
-    tasks = [asyncio.create_task(worker()) for _ in range(min(CONCURRENCY, len(accounts)))]
+    tasks = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(accounts), len(targets)))]
     watcher = asyncio.create_task(stop.wait())
     combined = asyncio.gather(*tasks)
     try:
@@ -293,7 +300,7 @@ def csv_text(rows):
         return "'" + text if re.match(r'^\s*[=+\-@]', text) else text
     output = io.StringIO(newline='')
     writer = csv.writer(output)
-    writer.writerow(['采集时间', '妖盟编号', '妖盟名称', '精确战力', '战力（万亿）', '查询状态', '战力来源', '失败原因'])
+    writer.writerow(['采集时间', '妖盟编号', '妖盟名称', '精确战力', '战力（万亿）'])
     for row in rows:
         power = row['power']
         if power is not None:
@@ -301,8 +308,7 @@ def csv_text(rows):
             display = f'{scaled // 1000}.{scaled % 1000:03d}万亿'
         else:
             display = ''
-        writer.writerow([safe(value) for value in [row['collectedAt'], row['unionId'], row['unionName'], power or '', display,
-            '成功' if row['ok'] else '失败', {'official_rank': '官方妖盟榜', 'member_detail_sum': '完整成员详情求和'}.get(row['method'], ''), row['error']]])
+        writer.writerow([safe(value) for value in [row['collectedAt'], row['unionId'], row['unionName'], power or '', display]])
     return output.getvalue()
 
 
@@ -333,7 +339,11 @@ def main():
     input_path = directory / 'input.json'
     if input_path.is_symlink() or input_path.stat().st_size > MAX_JSON_BYTES:
         raise ValueError('invalid_input')
-    targets = json.loads(input_path.read_text(encoding='utf-8-sig'))['targets']
+    snapshot = json.loads(input_path.read_text(encoding='utf-8-sig'))
+    if not isinstance(snapshot, dict):
+        raise ValueError('invalid_input')
+    concurrency = validate_concurrency(snapshot.get('concurrency', DEFAULT_CONCURRENCY))
+    targets = snapshot['targets']
     if not isinstance(targets, list) or not 1 <= len(targets) <= 30000:
         raise ValueError('invalid_targets')
     seen = set()
@@ -349,7 +359,7 @@ def main():
         succeeded = sum(row['ok'] for row in rows)
         atomic_write(directory / 'progress.json', json.dumps({'completed': len(rows), 'succeeded': succeeded, 'failed': len(rows) - succeeded}))
 
-    results = asyncio.run(collect(targets, root, progress))
+    results = asyncio.run(collect(targets, root, progress, concurrency=concurrency))
     atomic_write(directory / 'result.csv', '\ufeff' + csv_text(results))
 
 

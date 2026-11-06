@@ -63,7 +63,7 @@ it('runs the real admin HTTP → snapshot → JSON-only Python → complete fail
     expect(login.status).toBe(200)
     const cookie = login.headers.get('set-cookie')!.split(';')[0]
     const request = (route: string, init?: RequestInit) => fetch(base + route, { ...init, headers: { Cookie: cookie, ...init?.headers }, signal: AbortSignal.timeout(15000) })
-    for (const route of ['/local-admin/latest-power', '/local-admin/latest-power/preview?minSid=1&maxSid=1', '/local-admin/latest-power/jobs/00000000-0000-0000-0000-000000000000/csv']) {
+    for (const route of ['/local-admin/latest-power', '/local-admin/latest-power/preview?minSid=1&maxSid=1', '/local-admin/latest-power/jobs/00000000-0000-0000-0000-000000000000/csv', '/local-data/alliance-planner/readiness']) {
       const response = await fetch(base + route); expect(response.status).toBe(401); await response.arrayBuffer()
     }
     const summaryResponse = await request('/local-admin/latest-power')
@@ -83,8 +83,15 @@ it('runs the real admin HTTP → snapshot → JSON-only Python → complete fail
     const post = (body: unknown, origin = base) => request('/local-admin/latest-power/jobs', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const crossOrigin = await post({ minSid: 1, maxSid: 1 }, 'http://attacker.invalid'); expect(crossOrigin.status).toBe(403); await crossOrigin.arrayBuffer()
     const invalid = await post({ minSid: 1, maxSid: 1, targets: [], loginPath: 'private.json' }); expect(invalid.status).toBe(400); await invalid.arrayBuffer()
-    const started = await post({ minSid: 1, maxSid: 1 }); expect(started.status).toBe(202)
+    for (const concurrency of [0, -1, 1.5, '12', null, true, Number.MAX_SAFE_INTEGER + 1]) {
+      const rejected = await post({ minSid: 1, maxSid: 1, concurrency })
+      expect(rejected.status).toBe(400); await rejected.arrayBuffer()
+    }
+    expect(await readdir(path.join(outputs, 'latest_power_jobs'))).toEqual([])
+    const started = await post({ minSid: 1, maxSid: 1, concurrency: 12 }); expect(started.status).toBe(202)
     const { job } = await started.json() as { job: LatestPowerJob }
+    expect(job.concurrency).toBe(12)
+    expect(JSON.parse(await readFile(path.join(outputs, 'latest_power_jobs', job.id, 'input.json'), 'utf8')).concurrency).toBe(12)
     await expect.poll(async () => {
       const result = await (await request(`/local-admin/latest-power/jobs/${job.id}`)).json() as { job: LatestPowerJob }
       return result.job.status
@@ -93,17 +100,27 @@ it('runs the real admin HTTP → snapshot → JSON-only Python → complete fail
     expect(csv.status).toBe(200)
     expect(csv.headers.get('Content-Type')).toContain('text/csv')
     const text = await csv.text()
-    expect(text).toContain('no_usable_json')
+    expect(text.split(/\r?\n/)[0]).toBe('"采集时间","妖盟编号","妖盟名称","精确战力","战力（万亿）"')
+    expect(text).not.toContain('no_usable_json')
     expect(text).not.toContain('"123"') // Never export old site power as a live result.
     for (const target of preview.targets) expect(text).toContain(target.unionId)
     const stored = JSON.parse(await readFile(path.join(outputs, 'latest_power_jobs', job.id, 'verified-results.json'), 'utf8'))
     expect(stored).toHaveLength(preview.total)
-    expect(stored.every((row: { power: unknown; ok: boolean }) => row.power === null && !row.ok)).toBe(true)
+    expect(stored.every((row: { power: unknown; ok: boolean; error: string }) => row.power === null && !row.ok && row.error === 'no_usable_json')).toBe(true)
+    const defaultStarted = await post({ minSid: 1, maxSid: 1 })
+    expect(defaultStarted.status).toBe(202)
+    const defaultJob = (await defaultStarted.json() as { job: LatestPowerJob }).job
+    expect(defaultJob.concurrency).toBe(8)
     // Reuse the same fixture session as an ordinary user: all admin endpoints
     // must recheck the authoritative role, not merely trust the cookie.
     const auth = new DatabaseSync(path.join(root, 'auth.sqlite3'))
     auth.prepare("update site_users set base_role='user' where username='fixtureadmin'").run(); auth.close()
     const forbidden = await request('/local-admin/latest-power'); expect(forbidden.status).toBe(403); await forbidden.arrayBuffer()
+    for (const [method, route] of [['GET', '/readiness'], ['GET', '/members'], ['POST', '/jobs'], ['GET', '/jobs/00000000-0000-0000-0000-000000000000'], ['DELETE', '/jobs/00000000-0000-0000-0000-000000000000']]) {
+      const denied = await request('/local-data/alliance-planner' + route, { method, headers: { Origin: base, 'Content-Type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toEqual({ error: 'admin_required' })
+    }
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : 'fixture failure'}\nfixture stderr: ${stderr.slice(-1500)}`)
   } finally {
