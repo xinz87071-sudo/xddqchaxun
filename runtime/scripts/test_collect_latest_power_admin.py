@@ -5,6 +5,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import collect_latest_power_admin as tool
@@ -194,6 +195,228 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(value=value), patch.object(tool, 'load_accounts', side_effect=AssertionError('must not load materials')):
                 with self.assertRaises(ValueError):
                     await tool.collect([], pathlib.Path('.'), lambda rows: None, concurrency=value)
+
+    async def test_only_failed_targets_get_three_extra_attempts_on_fresh_connections(self):
+        # Removing the bounded retry loop must break recovery and attempt counts.
+        for failures in (1, 3, 4):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(2)]
+                candidate = {'keys': ['player:retry-fixture'], 'login': {'playerId': 1}}
+                attempts, sockets, failed_sockets, checkpoints = {}, [], [], []
+                class Connection:
+                    closed = False
+                    async def close(self): self.closed = True
+                async def connect(account):
+                    self.assertTrue(all(ws.closed for ws in sockets))
+                    ws = Connection(); sockets.append(ws)
+                    return ws
+                async def query(ws, player, target):
+                    identity = target['unionId']
+                    attempts[identity] = attempts.get(identity, 0) + 1
+                    self.assertNotIn(ws, failed_sockets)
+                    if identity == '3110010001' and attempts[identity] <= failures:
+                        failed_sockets.append(ws)
+                        raise tool.CollectionFailure('query_timeout')
+                    return '123456789012345', 'official_rank'
+                with patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query):
+                    rows = await tool.collect(targets, root, lambda rows: checkpoints.append([dict(row) for row in rows]), concurrency=1)
+                self.assertEqual(attempts, {'3110010001': min(failures + 1, 4), '3110010002': 1})
+                self.assertEqual([row['unionId'] for row in rows], ['3110010001', '3110010002'])
+                self.assertEqual(rows[0]['ok'], failures < 4)
+                self.assertTrue(rows[1]['ok'])
+                self.assertTrue(all(ws.closed for ws in sockets))
+                self.assertFalse(any(row.get('retryPending') for row in rows))
+                self.assertEqual(checkpoints[-1], rows)
+                for checkpoint in checkpoints:
+                    self.assertEqual(len(checkpoint), len({row['unionId'] for row in checkpoint}))
+                lease = tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire()
+                lease.release()
+                parsed = list(csv.reader(io.StringIO(tool.csv_text(rows))))
+                self.assertEqual(len(parsed), 3)
+                self.assertTrue(all(len(row) == 5 for row in parsed))
+                if failures == 4:
+                    self.assertEqual(rows[0]['error'], 'query_timeout')
+                    self.assertEqual(parsed[1][3:], ['', ''])
+
+    async def test_retry_connections_keep_configured_concurrency_and_shared_account_lease(self):
+        targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(6)]
+        candidates = [{'keys': ['player:' + str(i)], 'login': {'playerId': i}} for i in range(3)]
+        active_players, attempts, sockets = set(), {}, []
+        maximum = 0
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            class Connection:
+                def __init__(self, player): self.player = player; self.closed = False
+                async def close(self):
+                    self.closed = True
+                    active_players.remove(self.player)
+            async def connect(candidate):
+                nonlocal maximum
+                player = candidate['login']['playerId']
+                self.assertNotIn(player, active_players)
+                with self.assertRaises(tool.AccountBusy):
+                    tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire()
+                active_players.add(player); maximum = max(maximum, len(active_players))
+                ws = Connection(player); sockets.append(ws)
+                return ws
+            async def query(ws, player, target):
+                identity = target['unionId']; attempts[identity] = attempts.get(identity, 0) + 1
+                await asyncio.sleep(.005)
+                if attempts[identity] == 1: raise tool.CollectionFailure('query_failed')
+                return '1', 'official_rank'
+            with patch.object(tool, 'load_accounts', return_value=candidates), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query):
+                rows = await tool.collect(targets, root, lambda rows: None, concurrency=2)
+            self.assertTrue(all(row['ok'] for row in rows))
+            self.assertEqual(list(attempts.values()), [2] * 6)
+            self.assertEqual(maximum, 2)
+            self.assertFalse(active_players)
+            self.assertTrue(all(ws.closed for ws in sockets))
+
+    async def test_existing_json_login_failure_gets_at_most_four_connection_attempts(self):
+        targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
+        candidate = {'keys': ['player:retry-login'], 'login': {'playerId': 1}}
+        for failures in (3, 4):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
+                connections = 0
+                class Connection:
+                    async def close(self): pass
+                async def connect(account):
+                    nonlocal connections
+                    connections += 1
+                    if connections <= failures: raise RuntimeError('rejected')
+                    return Connection()
+                with patch.object(tool, 'load_accounts', return_value=[candidate]) as load, patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', return_value=('1', 'official_rank')) as query:
+                    rows = await tool.collect(targets, pathlib.Path(directory), lambda rows: None)
+                self.assertEqual(connections, 4)
+                self.assertEqual(load.call_count, 1)
+                self.assertEqual(query.call_count, 1 if failures == 3 else 0)
+                self.assertEqual(rows[0]['ok'], failures == 3)
+                if failures == 4: self.assertEqual(rows[0]['error'], 'login_failed')
+
+    async def test_explicit_risk_stops_all_retries_and_preserves_every_target(self):
+        targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(3)]
+        candidate = {'keys': ['player:retry-risk'], 'login': {'playerId': 1}}
+        for operation in ('connect', 'query'):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                class Connection:
+                    closed = False
+                    async def close(self): self.closed = True
+                ws = Connection()
+                with patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=RuntimeError('captcha') if operation == 'connect' else None, return_value=ws) as connect, patch.object(tool, 'query', side_effect=tool.CollectionFailure('anti_abuse')) as query:
+                    rows = await tool.collect(targets, pathlib.Path(directory), lambda rows: None)
+                self.assertEqual(connect.call_count, 1)
+                self.assertEqual(query.call_count, 0 if operation == 'connect' else 1)
+                self.assertEqual([row['error'] for row in rows], ['anti_abuse'] * 3)
+                self.assertFalse(any(row.get('retryPending') for row in rows))
+                if operation == 'query': self.assertTrue(ws.closed)
+
+    async def test_all_retries_share_one_deadline_and_release_connections(self):
+        targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
+        candidate = {'keys': ['player:retry-deadline'], 'login': {'playerId': 1}}
+        sockets, checkpoints = [], []
+        class Connection:
+            closed = False
+            async def close(self): self.closed = True
+        async def connect(account):
+            ws = Connection(); sockets.append(ws); return ws
+        async def query(ws, player, target):
+            await asyncio.sleep(.04)
+            raise tool.CollectionFailure('query_timeout')
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            with patch.object(tool, 'TOTAL_TIMEOUT', .07), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query) as queried:
+                started = time.monotonic()
+                rows = await tool.collect(targets, root, lambda rows: checkpoints.append([dict(row) for row in rows]))
+            self.assertLess(time.monotonic() - started, 1)
+            self.assertGreaterEqual(queried.call_count, 1)
+            self.assertLessEqual(queried.call_count, 2)
+            self.assertEqual(rows[0]['error'], 'timeout')
+            self.assertEqual(checkpoints[-1], rows)
+            self.assertTrue(all(ws.closed for ws in sockets))
+            lease = tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire(); lease.release()
+
+    async def test_deadline_during_socket_cleanup_finishes_close_before_releasing_lease(self):
+        targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
+        candidate = {'keys': ['player:retry-slow-close'], 'login': {'playerId': 1}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            class Connection:
+                closed = False
+                async def close(socket):
+                    await asyncio.sleep(.05)
+                    with self.assertRaises(tool.AccountBusy):
+                        tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire()
+                    socket.closed = True
+            ws = Connection()
+            with patch.object(tool, 'TOTAL_TIMEOUT', .02), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=ws) as connect, patch.object(tool, 'query', side_effect=tool.CollectionFailure('query_failed')):
+                rows = await tool.collect(targets, root, lambda rows: None)
+            self.assertTrue(ws.closed)
+            self.assertEqual(connect.call_count, 1)
+            self.assertEqual(rows[0]['error'], 'timeout')
+            lease = tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire(); lease.release()
+
+    async def test_cancellation_during_retry_flushes_all_rows_without_starting_another_attempt(self):
+        targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(2)]
+        candidate = {'keys': ['player:retry-cancel'], 'login': {'playerId': 1}}
+        reached, attempts, sockets, checkpoints = asyncio.Event(), {}, [], []
+        class Connection:
+            closed = False
+            async def close(self): self.closed = True
+        async def connect(account):
+            ws = Connection(); sockets.append(ws); return ws
+        async def query(ws, player, target):
+            identity = target['unionId']; attempts[identity] = attempts.get(identity, 0) + 1
+            if identity == '3110010002': return '1', 'official_rank'
+            if attempts[identity] == 1: raise tool.CollectionFailure('query_failed')
+            reached.set()
+            await asyncio.Event().wait()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            with patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query):
+                task = asyncio.create_task(tool.collect(targets, root, lambda rows: checkpoints.append([dict(row) for row in rows])))
+                try:
+                    await asyncio.wait_for(reached.wait(), 2)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError): await task
+                finally:
+                    if not task.done(): task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(attempts, {'3110010001': 2, '3110010002': 1})
+            self.assertTrue(all(ws.closed for ws in sockets))
+            self.assertEqual(len(checkpoints[-1]), 2)
+            self.assertEqual(checkpoints[-1][0]['error'], 'stopped')
+            self.assertTrue(checkpoints[-1][1]['ok'])
+            lease = tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire(); lease.release()
+
+    def test_retry_checkpoint_does_not_report_pending_retry_as_completed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(2)]
+            (root / 'input.json').write_text(json.dumps({'targets': targets, 'concurrency': 1}), encoding='utf8')
+            candidate = {'keys': ['player:retry-progress'], 'login': {'playerId': 1}}
+            attempts, observed, observed_rows = {}, [], []
+            class Connection:
+                async def close(self): pass
+            async def query(ws, player, target):
+                identity = target['unionId']; attempts[identity] = attempts.get(identity, 0) + 1
+                if identity == '3110010001':
+                    if attempts[identity] > 1:
+                        observed_rows.append(json.loads((root / 'results.json').read_text(encoding='utf8')))
+                        observed.append(json.loads((root / 'progress.json').read_text(encoding='utf8')))
+                    raise tool.CollectionFailure('query_failed')
+                return '1', 'official_rank'
+            with patch.object(sys, 'argv', ['collector', '--job-dir', directory, '--runtime-root', directory]), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=Connection()), patch.object(tool, 'query', side_effect=query):
+                tool.main()
+            self.assertEqual(observed, [{'completed': 1, 'succeeded': 1, 'failed': 0}] * 3)
+            for checkpoint in observed_rows:
+                self.assertTrue(checkpoint[0]['retryPending'])
+                self.assertEqual(checkpoint[0]['error'], 'query_failed')
+            self.assertEqual(json.loads((root / 'progress.json').read_text(encoding='utf8')), {'completed': 2, 'succeeded': 1, 'failed': 1})
+            rows = json.loads((root / 'results.json').read_text(encoding='utf8'))
+            self.assertEqual(len(rows), 2)
+            self.assertFalse(any(row.get('retryPending') for row in rows))
+            self.assertEqual(len(list(csv.reader(io.StringIO((root / 'result.csv').read_text(encoding='utf-8-sig'))))), 3)
 
     def test_main_passes_snapshot_concurrency_to_collection_and_saves_five_columns(self):
         selected = []

@@ -134,6 +134,32 @@ describe('latest power range and job isolation', () => {
     await expect(f.service.readCsv(job.id)).rejects.toThrow()
     await f.service.close()
   })
+  it('keeps pending retries out of completed progress and recovers their failure after interruption', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    await writeFile(path.join(f.directory(), 'results.json'), JSON.stringify([
+      { ...targets[0], power: '123', ok: true, method: 'official_rank', error: '', collectedAt: '2026-11-06T00:00:00Z' },
+      { ...targets[1], power: null, ok: false, method: '', error: 'query_timeout', retryPending: true, collectedAt: '2026-11-06T00:00:00Z' },
+    ]))
+    await writeFile(path.join(f.directory(), 'progress.json'), JSON.stringify({ completed: 1, succeeded: 1, failed: 0 }))
+    expect(await f.service.getJob(job.id)).toMatchObject({ status: 'running', completed: 1, succeeded: 1, failed: 0, csvReady: false })
+    await f.service.close()
+    // Simulate a restart finding the original running metadata and durable rows.
+    await writeFile(path.join(f.directory(), 'job.json'), JSON.stringify(job))
+    const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs'), runner: () => { throw new Error('must not spawn') } })
+    try {
+      expect(await restored.getJob(job.id)).toMatchObject({ status: 'partial', completed: 2, succeeded: 1, failed: 1, error: 'interrupted', csvReady: true })
+      const verified = JSON.parse(await readFile(path.join(f.directory(), 'verified-results.json'), 'utf8'))
+      expect(verified).toHaveLength(2)
+      expect(verified[0]).toMatchObject({ unionId: '3110010001', ok: true, power: '123' })
+      expect(verified[1]).toMatchObject({ unionId: '11040300001', ok: false, power: null, error: 'query_timeout' })
+      expect(verified.some((row: { retryPending?: boolean }) => row.retryPending)).toBe(false)
+      const csv = (await restored.readCsv(job.id)).buffer.toString('utf8')
+      expect(csv.trim().split(/\r?\n/)).toHaveLength(3)
+      expect(csv).not.toContain('retryPending')
+    } finally { await restored.close() }
+  })
   it('does not leave a phantom running task if writing its input snapshot fails', async () => {
     const f = await fixture()
     vi.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('disk full'))

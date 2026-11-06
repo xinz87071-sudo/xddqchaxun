@@ -28,6 +28,7 @@ import direct_union_detail_ws as base
 import direct_cross_top_unions_ws as cross
 
 DEFAULT_CONCURRENCY = 8
+MAX_RETRIES = 3
 REQUEST_TIMEOUT = 15
 TOTAL_TIMEOUT = 20 * 60
 MAX_JSON_BYTES = 32 * 1024 * 1024
@@ -194,10 +195,22 @@ async def query(ws, player_id, target):
 
 
 async def close_socket(ws):
+    closing = asyncio.create_task(ws.close())
+    deadline = time.monotonic() + 3
     try:
-        await asyncio.wait_for(ws.close(), 3)
-    except (Exception, asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.shield(closing), 3)
+    except asyncio.CancelledError:
+        # A global stop can arrive while a failed socket is already closing.
+        # Keep its lease until bounded cleanup finishes; do not orphan close().
+        try:
+            await asyncio.wait_for(asyncio.shield(closing), max(0, deadline - time.monotonic()))
+        except (Exception, asyncio.CancelledError):
+            pass
+    except Exception:
         pass
+    finally:
+        if not closing.done(): closing.cancel()
+        await asyncio.gather(closing, return_exceptions=True)
 
 
 def failure(target, code):
@@ -213,29 +226,49 @@ def validate_concurrency(value):
 
 async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
     concurrency = validate_concurrency(concurrency)
-    accounts = deque(load_accounts(root))
-    pending = deque(targets)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TOTAL_TIMEOUT
+    account_pool = load_accounts(root)
+    accounts, pending = deque(), deque()
     results = {}
     stop = asyncio.Event()
     stop_reason = 'no_usable_json'
     last_report = 0.0
+    completed = 0
+    retry_pending = False
 
-    def record(row):
+    def stopped():
+        nonlocal stop_reason
+        if not stop.is_set() and loop.time() >= deadline:
+            stop_reason = 'timeout'; stop.set()
+        return stop.is_set()
+
+    def report(*, force=False):
         nonlocal last_report
-        results[row['unionId']] = row
         current = time.monotonic()
         # Polling is every two seconds. Bound checkpoint I/O and avoid rebuilding
-        # a whole 30k-row JSON on every individual target; always flush the last
-        # row. A supervisor interruption fills any uncheckpointed rows as failed.
-        if len(results) == len(targets) or current - last_report >= .5:
+        # a whole 30k-row JSON on every attempt. Flush each round and completion;
+        # retryable failure rows remain durable but do not count as completed.
+        if force or completed == len(targets) or current - last_report >= .5:
             progress([results[t['unionId']] for t in targets if t['unionId'] in results])
             last_report = current
 
+    def record(row, *, will_retry=False):
+        nonlocal completed
+        previous = results.get(row['unionId'])
+        if will_retry:
+            row['retryPending'] = True
+        elif previous is None or previous.get('retryPending'):
+            completed += 1
+        results[row['unionId']] = row
+        report()
+
     async def worker():
         nonlocal stop_reason
-        while accounts and pending and not stop.is_set():
+        while accounts and pending and not stopped():
             candidate = accounts.popleft()
             lease, ws = None, None
+            reusable = False
             try:
                 lock_root = os.environ.get('XDDQ_ACCOUNT_LOCK_ROOT') or pathlib.Path(root) / 'locks' / 'account-task-locks'
                 lease = AccountLease(candidate['keys'], root=lock_root).acquire()
@@ -243,20 +276,21 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
                 # it in this task so cancellation cannot orphan a returned socket
                 # between an outer wait_for task and the owning worker.
                 ws = await connect(candidate)
-                while pending and not stop.is_set():
+                reusable = True
+                while pending and not stopped():
                     target = pending.popleft()
                     try:
                         power, method = await asyncio.wait_for(query(ws, candidate['login']['playerId'], target), REQUEST_TIMEOUT * 2 + 2)
                         record({**target, 'power': power, 'method': method, 'ok': True, 'error': '', 'collectedAt': now()})
                     except asyncio.CancelledError:
-                        record(failure(target, stop_reason if stop.is_set() else 'timeout'))
+                        record(failure(target, stop_reason if stop.is_set() else 'stopped'))
                         raise
                     except Exception as exc:
                         code = failure_code(exc, 'query_timeout' if isinstance(exc, TimeoutError) else 'query_failed')
-                        record(failure(target, code))
                         if not stop.is_set(): stop_reason = code
                         if code == 'anti_abuse':
                             stop_reason = code; stop.set()
+                        record(failure(target, code), will_retry=retry_pending and not stopped())
                         # Never send another request on a socket whose response may
                         # arrive late and be mistaken for the next target's reply.
                         break
@@ -274,23 +308,54 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
                     await close_socket(ws)
                 if lease is not None:
                     lease.release()
+                # A query failure retires only this socket, not all remaining
+                # targets. Reacquire the lease and open a fresh connection for
+                # another target. Rejected login materials wait until next round.
+                if reusable and pending and not stopped():
+                    accounts.append(candidate)
 
-    tasks = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(accounts), len(targets)))]
+    async def run_rounds():
+        nonlocal retry_pending
+        if not account_pool:
+            return  # No existing JSON: never spin or fall back to SDK refresh.
+        for attempt in range(MAX_RETRIES + 1):
+            if stopped(): break
+            remaining = [target for target in targets if target['unionId'] not in results or results[target['unionId']].get('retryPending')]
+            if not remaining: break
+            retry_pending = attempt < MAX_RETRIES
+            accounts.extend(account_pool)
+            pending.extend(remaining)
+            await asyncio.gather(*(worker() for _ in range(min(concurrency, len(account_pool), len(remaining)))))
+            if stopped(): break
+            # Busy/rejected accounts may leave targets unqueried. Preserve their
+            # failure too, with the same bounded retry policy and no lost rows.
+            while pending:
+                record(failure(pending.popleft(), stop_reason), will_retry=retry_pending)
+            accounts.clear()
+            report(force=True)
+
+    combined = asyncio.create_task(run_rounds())
     watcher = asyncio.create_task(stop.wait())
-    combined = asyncio.gather(*tasks)
     try:
-        done, _pending = await asyncio.wait([combined, watcher], timeout=TOTAL_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        done, _pending = await asyncio.wait([combined, watcher], timeout=max(0, deadline - loop.time()), return_when=asyncio.FIRST_COMPLETED)
         if not done:
             stop_reason = 'timeout'; stop.set()
+        if combined in done:
+            combined.result()
+    except asyncio.CancelledError:
+        stop_reason = 'stopped'; stop.set()
+        raise
     finally:
-        for task in tasks:
-            if not task.done(): task.cancel()
+        if not combined.done(): combined.cancel()
         watcher.cancel()
-        await asyncio.gather(*tasks, watcher, return_exceptions=True)
-        await asyncio.gather(combined, return_exceptions=True)
+        await asyncio.gather(combined, watcher, return_exceptions=True)
         for target in targets:
-            if target['unionId'] not in results:
+            row = results.get(target['unionId'])
+            if row is None:
                 record(failure(target, stop_reason))
+            elif row.get('retryPending'):
+                record(failure(target, stop_reason if stop.is_set() else row['error']))
+        report(force=True)
     return [results[target['unionId']] for target in targets]
 
 
@@ -356,8 +421,9 @@ def main():
 
     def progress(rows):
         atomic_write(directory / 'results.json', json.dumps(rows, ensure_ascii=False))
-        succeeded = sum(row['ok'] for row in rows)
-        atomic_write(directory / 'progress.json', json.dumps({'completed': len(rows), 'succeeded': succeeded, 'failed': len(rows) - succeeded}))
+        completed = [row for row in rows if not row.get('retryPending')]
+        succeeded = sum(row['ok'] for row in completed)
+        atomic_write(directory / 'progress.json', json.dumps({'completed': len(completed), 'succeeded': succeeded, 'failed': len(completed) - succeeded}))
 
     results = asyncio.run(collect(targets, root, progress, concurrency=concurrency))
     atomic_write(directory / 'result.csv', '\ufeff' + csv_text(results))
