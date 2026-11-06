@@ -1,0 +1,142 @@
+import { useEffect, useRef, useState } from 'react'
+import { Download, Play, RefreshCw } from 'lucide-react'
+import { MountainRangeFilter } from './MountainRangeFilter'
+import type { MountainRangeValue } from './mountainRange'
+import { mountainLabel } from './mountainRange'
+import { downloadLatestPower, fetchLatestPowerJob, fetchLatestPowerPreview, fetchLatestPowerSummary, startLatestPower,
+  type LatestPowerJob, type LatestPowerPreview, type LatestPowerSummary } from '../localData/latestPower'
+import { formatDate } from '../utils/format'
+
+const STATUS = { running: '采集中', success: '全部成功', partial: '部分成功', error: '未成功' }
+const REASONS: Record<string, string> = { timeout: '任务超时，未完成的妖盟已记录为失败', interrupted: '任务被中断，未完成的妖盟已记录为失败',
+  worker_failed: '采集进程未完整结束，请下载 CSV 查看逐盟状态' }
+export function LatestPowerJobCard({ job, downloading = false, onDownload }: { job: LatestPowerJob; downloading?: boolean; onDownload: () => void }) {
+  return <div className="card guixu-job-card">
+    <div className="toolbar"><strong>{STATUS[job.status]}</strong>
+      <button className="btn btn-primary" disabled={!job.csvReady || job.status === 'running' || downloading} onClick={onDownload}>
+        <Download size={15} />{downloading ? '下载中…' : '下载战力 CSV'}</button></div>
+    <p role="status">已处理 {job.completed}/{job.total} · 成功 {job.succeeded} · 失败 {job.failed}</p>
+    {job.status === 'running' && <progress aria-label="最新战力采集进度" max={job.total || 1} value={job.completed} />}
+    <p className="muted">山头 {job.minSid}—{job.maxSid} · {formatDate(job.createdAt, true)}</p>
+    {job.error && <p className="muted">{REASONS[job.error] || '查询未完整成功，请查看 CSV 失败原因'}</p>}
+    {job.failed > 0 && <p className="muted">失败行保留在 CSV 中；不会用旧战力或零冒充成功。</p>}
+  </div>
+}
+
+export function AdminLatestPowerPanel() {
+  const [summary, setSummary] = useState<LatestPowerSummary | null>(null)
+  const [range, setRange] = useState<MountainRangeValue | null>(null)
+  const [preview, setPreview] = useState<(LatestPowerPreview & { key: string }) | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [starting, setStarting] = useState(false)
+  const [downloading, setDownloading] = useState(false)
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const mounted = useRef(false)
+  const pendingStart = useRef(false)
+  const contextGeneration = useRef(0)
+  const startController = useRef<AbortController | null>(null)
+  const rangeKey = range ? `${range.minSid}-${range.maxSid}` : ''
+  const previewReady = preview?.key === rangeKey
+  const activeId = summary?.jobs.find(job => job.status === 'running')?.id
+  const currentJob = summary?.jobs.find(job => job.id === selected) ?? summary?.jobs[0]
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; startController.current?.abort() }
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    const generation = ++contextGeneration.current
+    void fetchLatestPowerSummary(controller.signal).then(next => {
+      if (controller.signal.aborted || generation !== contextGeneration.current) return
+      setSummary(next); setError('')
+      setRange(current => current && current.minSid >= next.mountains.minSid && current.maxSid <= next.mountains.maxSid
+        ? current : { minSid: next.mountains.minSid, maxSid: next.mountains.maxSid })
+      setSelected(current => current ?? next.jobs[0]?.id ?? null)
+    }).catch(e => { if (!controller.signal.aborted && generation === contextGeneration.current) setError(e instanceof Error ? e.message : '加载失败') })
+    return () => controller.abort()
+  }, [refreshVersion])
+  useEffect(() => {
+    if (!range) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      void fetchLatestPowerPreview(range, controller.signal).then(next => {
+        if (!controller.signal.aborted) { setPreview({ ...next, key: rangeKey }); setError('') }
+      }).catch(e => { if (!controller.signal.aborted) { setPreview(null); setError(e instanceof Error ? e.message : '预览失败') } })
+    }, 150)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [range, rangeKey, refreshVersion])
+  useEffect(() => {
+    if (!activeId) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let failures = 0
+    const poll = async () => {
+      let finished = false
+      try {
+        const job = await fetchLatestPowerJob(activeId, controller.signal)
+        if (controller.signal.aborted) return
+        setSummary(current => current ? { ...current, jobs: current.jobs.map(row => row.id === job.id ? job : row) } : current)
+        failures = 0; setPollError(''); finished = job.status !== 'running'
+      } catch {
+        if (!controller.signal.aborted) { failures++; setPollError('暂时无法读取进度，后台任务可能仍在执行；正在重试，不会重复启动。') }
+      } finally {
+        if (!controller.signal.aborted && !finished) timer = setTimeout(() => void poll(), Math.min(10_000, 2000 * (failures + 1)))
+      }
+    }
+    void poll()
+    return () => { controller.abort(); if (timer) clearTimeout(timer) }
+  }, [activeId, refreshVersion])
+
+  async function start() {
+    if (pendingStart.current || activeId || !range || !previewReady || !preview?.total) return
+    pendingStart.current = true; setStarting(true); setError('')
+    ++contextGeneration.current
+    const controller = new AbortController(); startController.current = controller
+    try {
+      const { job } = await startLatestPower(range, controller.signal)
+      if (controller.signal.aborted || !mounted.current) return
+      setSelected(job.id)
+      setSummary(current => current ? { ...current, jobs: [job, ...current.jobs.filter(row => row.id !== job.id)] } : current)
+    } catch (e) {
+      if (mounted.current && !controller.signal.aborted) {
+        setError(e instanceof Error ? e.message : '启动失败')
+        // An interrupted POST response does not imply that the server job failed.
+        setRefreshVersion(current => current + 1)
+      }
+    } finally { pendingStart.current = false; if (mounted.current) setStarting(false) }
+  }
+  async function download() {
+    if (!currentJob?.csvReady || downloading) return
+    setDownloading(true)
+    try { await downloadLatestPower(currentJob.id) }
+    catch (e) { if (mounted.current) setError(e instanceof Error ? e.message : '下载失败') }
+    finally { if (mounted.current) setDownloading(false) }
+  }
+  return <section className="section guixu-admin-panel">
+    <div className="toolbar"><div><h2>最新战力下载</h2><p className="muted">按山头范围，查询当前网站已有妖盟的最新普通战力。</p></div>
+      <button className="btn btn-ghost" disabled={starting} onClick={() => setRefreshVersion(current => current + 1)}><RefreshCw size={15} />刷新任务</button></div>
+    {error && <p className="error" role="alert">{error}</p>}
+    {pollError && <p role="status">{pollError}</p>}
+    <div className="card guixu-collection-card">
+      <p className="muted">使用跨服账号池现有 JSON，不限评级账号；不会自动刷新 JSON、不进行 SDK 登录或 MuMu 采集，也不修改历史战力或评级。</p>
+      {summary && range && <MountainRangeFilter catalog={summary.mountains} value={range} onChange={setRange}
+        onReset={() => setRange({ minSid: summary.mountains.minSid, maxSid: summary.mountains.maxSid })} disabled={starting} />}
+      {range && summary && <p>{mountainLabel(range.minSid, summary.mountains.names)}—{mountainLabel(range.maxSid, summary.mountains.names)}</p>}
+      <p role="status">{previewReady ? `当前范围共 ${preview!.total} 个妖盟` : '正在读取范围预览…'}</p>
+      <p className="muted">与跨服页口径一致：纳入与范围相交的整个跨服区，不发现新妖盟。每行记录实际查询时间，并非同一时刻快照。</p>
+      {previewReady && preview!.targets.length > 0 && <details><summary>查看目标预览（最多 50 条）</summary>
+        <ul>{preview!.targets.slice(0, 50).map(target => <li key={target.unionId}>{target.unionName || '未命名妖盟'} · {target.unionId}</li>)}</ul></details>}
+      <button className="btn btn-primary" disabled={starting || !!activeId || !previewReady || !preview?.total} onClick={() => void start()}>
+        <Play size={15} />{starting ? '正在创建任务…' : activeId ? '已有战力任务执行中' : '获取最新战力'}</button>
+      <p className="muted">JSON 失效、账号被占用或查询失败均明确留行；任务结束后可下载含失败行的 CSV。</p>
+    </div>
+    {currentJob && <LatestPowerJobCard job={currentJob} downloading={downloading} onDownload={() => void download()} />}
+    <div className="card guixu-history-card"><h3>最近任务</h3>{!summary ? <p role="status">加载中…</p> : !summary.jobs.length ? <p className="muted">暂无任务</p>
+      : <div className="guixu-job-history">{summary.jobs.map(job => <button className="btn btn-ghost" key={job.id} onClick={() => setSelected(job.id)} aria-pressed={currentJob?.id === job.id}>
+        {formatDate(job.createdAt, true)} · 山头 {job.minSid}—{job.maxSid} · {STATUS[job.status]} · {job.completed}/{job.total}
+      </button>)}</div>}</div>
+  </section>
+}

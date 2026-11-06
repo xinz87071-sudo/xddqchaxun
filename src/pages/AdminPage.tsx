@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
@@ -50,7 +50,10 @@ import type {
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
 
+const AdminLatestPowerPanel = lazy(() => import('../components/AdminLatestPowerPanel').then(module => ({ default: module.AdminLatestPowerPanel })))
+
 function initialAdminSection(): AdminSectionId {
+  if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('section') === 'admin-latest-power') return 'admin-latest-power'
   if (typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('section') === 'admin-guild-overviews') {
     return 'admin-guild-overviews'
@@ -517,6 +520,7 @@ export function AdminPage() {
         </>
       )}
       {activeSection === 'admin-guixu' && <AdminGuixuPanel />}
+      {activeSection === 'admin-latest-power' && <Suspense fallback={<p role="status">加载最新战力模块…</p>}><AdminLatestPowerPanel /></Suspense>}
       {activeSection === 'admin-release-notes' && (
         <AdminReleaseNotesPanel />
       )}

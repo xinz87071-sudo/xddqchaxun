@@ -86,6 +86,7 @@ import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
+import { createLatestPowerService, selectLatestPowerTargets } from './latestPower.ts'
 import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
 import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOverviewRoutes.ts'
@@ -344,6 +345,8 @@ const guixuService = createGuixuService({
   pythonCommand: PYTHON_COMMAND,
   scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'collect_guixu_admin.py'),
 })
+const latestPowerService = createLatestPowerService({ runtimeRoot: RUNTIME_ROOT, outputsRoot: LOCAL_OUTPUTS_ROOT,
+  pythonCommand: PYTHON_COMMAND, scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'collect_latest_power_admin.py') })
 const FULL_POOL_VALIDATION_CONCURRENCY = Math.min(
   12,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_POOL_VALIDATION_CONCURRENCY) ?? 4)),
@@ -5296,6 +5299,51 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             })
           }
 
+          if (req.method === 'GET' && pathname === '/local-admin/latest-power') {
+            const [context, jobs] = await Promise.all([loadOwnedCrossRegions(), latestPowerService.listJobs()])
+            return sendJson(res, 200, { mountains: context.mountains, jobs })
+          }
+          if ((req.method === 'GET' && pathname === '/local-admin/latest-power/preview')
+            || (req.method === 'POST' && pathname === '/local-admin/latest-power/jobs')) {
+            const input = req.method === 'POST' ? await readRequestJson(req) : {
+              minSid: Number(url.searchParams.get('minSid')), maxSid: Number(url.searchParams.get('maxSid')),
+            }
+            if (!input || Object.keys(input).some(key => key !== 'minSid' && key !== 'maxSid')) {
+              return sendJson(res, 400, { error: 'invalid_range', message: '仅接受山头起止范围' })
+            }
+            const context = await loadOwnedCrossRegions()
+            let targets
+            try { targets = selectLatestPowerTargets(context.rows, context.mountains, input) }
+            catch { return sendJson(res, 400, { error: 'invalid_range', message: '请选择有效的山头起止范围' }) }
+            if (req.method === 'GET') return sendJson(res, 200, { total: targets.length, targets: targets.slice(0, 50) })
+            if (!targets.length) return sendJson(res, 400, { error: 'no_targets', message: '所选范围没有网站已有妖盟' })
+            try {
+              const job = await latestPowerService.start({ minSid: input.minSid as number, maxSid: input.maxSid as number, targets })
+              auditRequest(req, 'admin_latest_power_started', true, { jobId: job.id, total: job.total }, authUser)
+              return sendJson(res, 202, { job })
+            } catch (error) {
+              const busy = error instanceof Error && error.message.includes('正在执行')
+              return sendJson(res, busy ? 409 : 503, { error: busy ? 'collection_busy' : 'collector_unavailable',
+                message: busy ? '已有最新战力任务正在执行，请在任务结束后启动' : '战力任务暂时无法启动，请稍后重试' })
+            }
+          }
+          const latestPowerMatch = pathname.match(/^\/local-admin\/latest-power\/jobs\/([0-9a-f-]{36})(\/csv)?$/i)
+          if (latestPowerMatch && req.method === 'GET') {
+            const job = await latestPowerService.getJob(latestPowerMatch[1])
+            if (!job) return sendJson(res, 404, { error: 'job_not_found', message: '未找到战力任务' })
+            if (!latestPowerMatch[2]) return sendJson(res, 200, { job })
+            try {
+              const output = await latestPowerService.readCsv(job.id)
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+              res.setHeader('Content-Length', String(output.buffer.length))
+              res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(output.filename)}`)
+              res.setHeader('Cache-Control', 'no-store')
+              res.end(output.buffer)
+              return
+            } catch { return sendJson(res, 409, { error: 'csv_unavailable', message: '战力 CSV 尚未准备好，请刷新任务状态' }) }
+          }
+
           if (req.method === 'GET' && pathname === '/local-admin/guixu') {
             return sendJson(res, 200, { ...await guixuService.getSummary(), localMumuAvailable: localGuixuMumuAvailable(req) })
           }
@@ -7584,7 +7632,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
-      await Promise.all([guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close(), plannerJobs.close(), plannerReadinessService.close()])
+      await Promise.all([latestPowerService.close(), guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close(), plannerJobs.close(), plannerReadinessService.close()])
     },
   }
 }

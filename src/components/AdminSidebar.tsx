@@ -26,6 +26,7 @@ const items = [
   { id: 'admin-alliances', label: '妖盟管理', detail: '采集清单维护', icon: Waypoints },
   { id: 'admin-guild-overviews', label: '妖盟概览', detail: '功能开通与配置', icon: PanelsTopLeft },
   { id: 'admin-cross-accounts', label: '跨服采集账号', detail: '采集账号配置', icon: KeyRound },
+  { id: 'admin-latest-power', label: '最新战力下载', detail: '山头范围与战力 CSV', icon: DatabaseZap },
   { id: 'admin-daily-updates', label: '更新概览', detail: '今日数据进度', icon: RefreshCw },
   { id: 'admin-rating-management', label: '评级管理', detail: '当月缺失与范围', icon: ClipboardList },
   { id: 'admin-collection', label: '采集任务', detail: '全量与评级更新', icon: DatabaseZap },
