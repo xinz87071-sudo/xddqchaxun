@@ -349,6 +349,7 @@ describe('AdminRatingManagementView', () => {
     const html = renderToStaticMarkup(<AdminRatingManagementView data={fixture()} />)
 
     expect(html).toContain('当月成员评级')
+    expect(html).toContain('同服转盟且能核对到当月有效评级的成员计入已评级')
     expect(html).not.toContain('<select')
     expect(html).not.toContain('上月')
     expect(html).not.toContain('历史月份')

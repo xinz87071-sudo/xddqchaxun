@@ -102,11 +102,12 @@ class QueryRatingManagementTests(unittest.TestCase):
         first_success_at: str,
         month: str = "2026-10",
         union_id: str = "u-1",
+        source: str = "fixture",
     ) -> None:
         with self.connect() as db:
             db.execute(
-                "insert into member_monthly_ratings values (?, ?, ?, ?, ?, ?, 'fixture')",
-                (month, region_id, union_id, player_id, rate, first_success_at),
+                "insert into member_monthly_ratings values (?, ?, ?, ?, ?, ?, ?)",
+                (month, region_id, union_id, player_id, rate, first_success_at, source),
             )
 
     def add_observation(
@@ -382,6 +383,73 @@ class QueryRatingManagementTests(unittest.TestCase):
         result = self.query(sources=[1, 2])
         self.assertEqual(result['rows'][0]['totalMembers'], 1)
         self.assertEqual(result['rows'][0]['ratedMembers'], 0)
+
+    def test_same_server_transfer_counts_trusted_current_month_zero_but_not_true_missing(self) -> None:
+        self.add_run(1, "old", "2026-10-03 08:00:00", ["moved", "unrated", "legacy", "old-month"])
+        self.add_run(1, "u-1", "2026-10-07 08:00:00", ["moved", "unrated", "legacy", "old-month", "direct"])
+        with self.connect() as db:
+            db.execute("alter table member_union_status add column server_id integer")
+            db.execute("update member_union_status set server_id=310001")
+        self.add_monthly(1, "moved", 0, "2026-10-02 08:00:00", union_id="old", source="game")
+        self.add_monthly(1, "legacy", 4, "2026-10-02 08:00:00", union_id="old", source="legacy-daily")
+        self.add_monthly(1, "old-month", 4, "2026-09-30 08:00:00", month="2026-09", union_id="old", source="game")
+        self.add_monthly(1, "direct", 3, "2026-10-07 08:00:00")
+
+        row = self.query()["rows"][0]
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (5, 2, 3))
+        self.assertEqual(row["lastRatedAt"], "2026-10-07 08:00:00")
+
+    def test_transfer_requires_exact_server_older_roster_and_explicit_source(self) -> None:
+        self.add_run(1, "u-1", "2026-10-07 08:00:00", ["moved", "server-changed", "simultaneous", "later", "foreign"])
+        self.add_run(2, "old", "2026-10-03 08:00:00", ["moved", "server-changed", "later"])
+        self.add_run(2, "tie", "2026-10-07 08:00:00", ["simultaneous"])
+        self.add_run(3, "foreign", "2026-10-03 08:00:00", ["foreign"])
+        with self.connect() as db:
+            db.execute("alter table member_union_status add column server_id integer")
+            db.execute("update member_union_status set server_id=310001")
+            db.execute("update member_union_status set server_id=310002 where union_id='old' and player_id='server-changed'")
+        for player in ("moved", "server-changed"):
+            self.add_monthly(2, player, 3, "2026-10-02 08:00:00", union_id="old", source="full-member")
+        self.add_monthly(2, "simultaneous", 3, "2026-10-02 08:00:00", union_id="tie", source="game")
+        self.add_monthly(2, "later", 3, "2026-10-08 08:00:00", union_id="old", source="game")
+        self.add_monthly(3, "foreign", 3, "2026-10-02 08:00:00", union_id="foreign", source="game")
+
+        row = self.query(sources=[1, 2])["rows"][0]
+        self.assertEqual((row["ratedMembers"], row["missingMembers"]), (1, 4))
+
+    def test_transfer_does_not_restore_a_pre_merge_rating(self) -> None:
+        self.add_run(1, "u-1", "2026-10-11 08:00:00", ["server", "destination", "source", "fresh"])
+        self.add_run(2, "old", "2026-10-10 08:00:00", ["server", "destination", "source", "fresh"])
+        self.add_merge_tables()
+        with self.connect() as db:
+            db.execute("alter table member_union_status add column server_id integer")
+            db.execute("update member_union_status set server_id=310001")
+            db.execute("update member_union_status set server_id=310002 where player_id!='server'")
+        self.invalidate_server(310001, "2026-10-04 08:00:00")
+        self.invalidate_region(1, "2026-10-06 08:00:00")
+        self.invalidate_region(2, "2026-10-04 08:00:00")
+        for player, rated_at in [
+            ("server", "2026-10-03 08:00:00"),
+            ("destination", "2026-10-05 08:00:00"),
+            ("source", "2026-10-03 08:00:00"),
+            ("fresh", "2026-10-09 08:00:00"),
+        ]:
+            self.add_monthly(2, player, 4, rated_at, union_id="old", source="game")
+        row = self.query(sources=[1, 2])["rows"][0]
+        self.assertEqual((row["ratedMembers"], row["missingMembers"]), (1, 3))
+        self.assertEqual(row["lastRatedAt"], "2026-10-09 08:00:00")
+
+    def test_transfer_remains_missing_if_tied_current_aliases_disagree_on_home_server(self) -> None:
+        for region in (1, 2):
+            self.add_run(region, "u-1", "2026-10-07 08:00:00", ["p1"])
+        self.add_run(1, "old", "2026-10-03 08:00:00", ["p1"])
+        with self.connect() as db:
+            db.execute("alter table member_union_status add column server_id integer")
+            db.execute("update member_union_status set server_id=310000+region_id")
+        self.add_monthly(1, "p1", 0, "2026-10-02 08:00:00", union_id="old", source="game")
+        row = self.query(sources=[1, 2])["rows"][0]
+        self.assertTrue(row["rosterKnown"])
+        self.assertEqual((row["totalMembers"], row["ratedMembers"], row["missingMembers"]), (1, 0, 1))
 
 
 if __name__ == "__main__":

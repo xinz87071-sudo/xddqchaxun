@@ -92,7 +92,7 @@ export function AdminRatingManagementView({
           <span className="arm-eyebrow">当月成员评级</span>
           <h2 id="arm-title">{view.ratingMonth || '当前月份'}评级覆盖</h2>
           {view.generatedAt && <p className="arm-updated">统计更新于 {formatDate(view.generatedAt, true)}</p>}
-          <p className="arm-updated">合区升档后，原评级不再计入，需重新采集。</p>
+          <p className="arm-updated">同服转盟且能核对到当月有效评级的成员计入已评级。合区升档后，原评级不再计入，需重新采集。</p>
         </div>
         <div className="arm-header-actions">
           {onOpenAccounts && (

@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import json
 import pathlib
 import re
@@ -19,13 +20,30 @@ import sqlite3
 import sys
 from typing import Any
 
-from rating_merge_epochs import rating_validity_sql
+from rating_merge_epochs import get_rating_cutoff, rating_validity_sql
 
 
 MAX_STDIN_BYTES = 2 * 1024 * 1024
 MAX_TARGETS = 20_000
 MAX_SOURCE_IDS_PER_TARGET = 128
 RATING_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+SHANGHAI = timezone(timedelta(hours=8))
+TRANSFER_RATING_SOURCES = ("game", "full-member", "game-refresh-backfill")
+
+
+@dataclass(frozen=True)
+class RosterMember:
+    server_id: int | None
+    observed_at: str
+    source_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class TransferRating:
+    union_id: str
+    recorded_at: str
+    recorded_key: datetime
+    previous_roster_key: datetime
 
 
 def _month_bounds(value: str) -> tuple[str, str] | None:
@@ -85,7 +103,7 @@ def _normalize_targets(value: Any) -> tuple[list[dict[str, Any]], set[str]] | No
     return [normalized[key] for key in sorted(normalized)], conflicted
 
 
-def _timestamp_key(value: Any) -> datetime | None:
+def _timestamp_key(value: Any, default_timezone: timezone = timezone.utc) -> datetime | None:
     text = str(value or "").strip()
     if not text:
         return None
@@ -95,7 +113,7 @@ def _timestamp_key(value: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=default_timezone)
     return parsed.astimezone(timezone.utc)
 
 
@@ -134,7 +152,9 @@ def _query_latest_roster(
     db: sqlite3.Connection,
     union_id: str,
     source_region_ids: list[int],
-) -> set[str] | None:
+    *,
+    status_has_server_id: bool = False,
+) -> dict[str, RosterMember] | None:
     """Return the latest source-snapshot roster, or None when ambiguous/unknown."""
     if not source_region_ids:
         return None
@@ -168,7 +188,8 @@ def _query_latest_roster(
 
     latest_key = max(row[3] for row in parsed_runs)
     latest_runs = [row for row in parsed_runs if row[3] == latest_key]
-    snapshots: list[set[str]] = []
+    snapshots: list[dict[str, int | None]] = []
+    server_select = "server_id" if status_has_server_id else "null"
     for source_id, recorded_at, member_count, _ in latest_runs:
         # No member rows cannot be treated as a known-empty roster. Exact
         # last_seen_at ties the active list to the selected complete run and
@@ -176,25 +197,36 @@ def _query_latest_roster(
         if member_count <= 0:
             return None
         members = db.execute(
-            """
-            select player_id
+            f"""
+            select player_id, {server_select}
             from member_union_status
             where region_id = ? and union_id = ?
               and departed_at is null and last_seen_at = ?
             """,
             (source_id, union_id, recorded_at),
         ).fetchall()
-        roster = {str(row[0]).strip() for row in members if str(row[0] or "").strip()}
+        roster = {
+            str(row[0]).strip(): _positive_int(row[1])
+            for row in members if str(row[0] or "").strip()
+        }
         if len(roster) != member_count:
             return None
         snapshots.append(roster)
 
     first = snapshots[0]
-    if any(snapshot != first for snapshot in snapshots[1:]):
+    if any(snapshot.keys() != first.keys() for snapshot in snapshots[1:]):
         # Equal-time alias snapshots that disagree are ambiguous; never union
         # them, since doing so could resurrect a departed member.
         return None
-    return first
+    source_ids = tuple(sorted({row[0] for row in latest_runs}))
+    return {
+        player_id: RosterMember(
+            server_id if all(snapshot[player_id] == server_id for snapshot in snapshots) else None,
+            latest_runs[0][1],
+            source_ids,
+        )
+        for player_id, server_id in first.items()
+    }
 
 
 def _query_monthly_rates(
@@ -285,6 +317,77 @@ def _query_monthly_rates(
     return monthly, observations
 
 
+class SameServerTransferRatings:
+    """Fallback for already rated players who changed guilds within a current scope."""
+
+    def __init__(self, db: sqlite3.Connection, rating_month: str, bounds: tuple[str, str]) -> None:
+        self.db = db
+        self.rating_month = rating_month
+        self.start, self.end = (_timestamp_key(bound, SHANGHAI) for bound in bounds)
+        assert self.start is not None and self.end is not None
+        self.by_source: dict[int, dict[tuple[str, int], list[TransferRating]]] = {}
+        self.cutoffs: dict[tuple[int, int], datetime | None] = {}
+
+    def _source(self, source_id: int) -> dict[tuple[str, int], list[TransferRating]]:
+        if source_id in self.by_source:
+            return self.by_source[source_id]
+        candidates: dict[tuple[str, int], list[TransferRating]] = {}
+        trusted = ",".join("?" for _ in TRANSFER_RATING_SOURCES)
+        rows = self.db.execute(
+            f"""
+            select monthly.player_id, monthly.union_id, monthly.rate,
+                   monthly.first_success_at, status.server_id, status.last_seen_at
+            from member_monthly_ratings monthly
+            join member_union_status status
+              on status.region_id=monthly.region_id and status.union_id=monthly.union_id
+              and status.player_id=monthly.player_id
+            where monthly.rating_month=? and monthly.region_id=?
+              and monthly.source in ({trusted})
+            """,
+            (self.rating_month, source_id, *TRANSFER_RATING_SOURCES),
+        )
+        for player, union, rate, at, server, seen_at in rows:
+            server_id = _positive_int(server)
+            recorded_key = _timestamp_key(at, SHANGHAI)
+            previous_roster_key = _timestamp_key(seen_at, SHANGHAI)
+            if (
+                not player or not union or server_id is None or not _valid_rate(rate)
+                or recorded_key is None or previous_roster_key is None
+                or not self.start <= recorded_key < self.end
+                or not self._valid_at(source_id, server_id, recorded_key)
+            ):
+                continue
+            candidates.setdefault((str(player), server_id), []).append(
+                TransferRating(str(union), str(at), recorded_key, previous_roster_key),
+            )
+        self.by_source[source_id] = candidates
+        return candidates
+
+    def _valid_at(self, source_id: int, server_id: int, at: datetime) -> bool:
+        key = (source_id, server_id)
+        if key not in self.cutoffs:
+            cutoff = get_rating_cutoff(self.db, source_id, self.rating_month, server_id)
+            self.cutoffs[key] = _timestamp_key(cutoff, SHANGHAI)
+        bound = self.cutoffs[key]
+        return bound is None or at >= bound
+
+    def find(self, union_id: str, player_id: str, member: RosterMember, allowed_sources: list[int]) -> str | None:
+        server_id = member.server_id
+        roster_at = _timestamp_key(member.observed_at, SHANGHAI)
+        if server_id is None or roster_at is None:
+            return None
+        eligible = (
+            row for source in allowed_sources
+            for row in self._source(source).get((player_id, server_id), ())
+            if row.union_id != union_id
+            # A newer or simultaneous old-guild roster is conflicting evidence.
+            and max(row.recorded_key, row.previous_roster_key) < roster_at
+            and all(self._valid_at(current, server_id, row.recorded_key) for current in member.source_ids)
+        )
+        latest = max(eligible, key=lambda row: row.recorded_key, default=None)
+        return latest.recorded_at if latest else None
+
+
 def query_rating_management(
     db_path: pathlib.Path | str,
     rating_month: str,
@@ -327,6 +430,11 @@ def query_rating_management(
 
         status_has_server_id = "server_id" in _table_columns(db, "member_union_status")
         month_start, month_end = bounds
+        transfer_ratings = (
+            SameServerTransferRatings(db, str(rating_month), bounds)
+            if status_has_server_id and "member_monthly_ratings" in tables
+            and "source" in _table_columns(db, "member_monthly_ratings") else None
+        )
         aggregate: list[dict[str, Any]] = []
         for target in rows:
             union_id = target["unionId"]
@@ -334,7 +442,7 @@ def query_rating_management(
             if union_id in conflicted:
                 aggregate.append(_safe_unknown_row(union_id))
                 continue
-            roster = _query_latest_roster(db, union_id, source_ids)
+            roster = _query_latest_roster(db, union_id, source_ids, status_has_server_id=status_has_server_id)
             if not roster:
                 # Empty and unavailable rosters are deliberately both unknown;
                 # a zero-member row must never look like a complete rating.
@@ -352,10 +460,12 @@ def query_rating_management(
             )
             accepted_times: list[str] = []
             rated = 0
-            for player_id in roster:
+            for player_id, member in roster.items():
                 # A valid monthly snapshot wins. An in-month observation only
                 # fills a member not already represented in that table.
                 recorded_at = monthly.get(player_id) or observations.get(player_id)
+                if not recorded_at and transfer_ratings is not None:
+                    recorded_at = transfer_ratings.find(union_id, player_id, member, source_ids)
                 if recorded_at:
                     rated += 1
                     accepted_times.append(recorded_at)
