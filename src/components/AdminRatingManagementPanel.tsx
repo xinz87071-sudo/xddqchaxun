@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useReducer, useState, type CSSProperties } from 'react'
 import { ArrowUpRight, RefreshCw, Search } from 'lucide-react'
 import { fetchAdminRatingManagement } from '../localData/client'
-import type {
-  AdminRatingManagement,
-  RatingManagementUnion,
+import {
+  RATING_COVERAGE_MISSING_TOLERANCE,
+  type AdminRatingManagement,
+  type RatingManagementUnion,
 } from '../localData/ratingManagement'
 import { formatDate, formatNumber } from '../utils/format'
 import {
@@ -93,6 +94,7 @@ export function AdminRatingManagementView({
           <h2 id="arm-title">{view.ratingMonth || '当前月份'}评级覆盖</h2>
           {view.generatedAt && <p className="arm-updated">统计更新于 {formatDate(view.generatedAt, true)}</p>}
           <p className="arm-updated">同服转盟且能核对到当月有效评级的成员计入已评级。合区升档后，原评级不再计入，需重新采集。</p>
+          <p className="arm-updated">跨区名单完整且已有评级，合计缺 {RATING_COVERAGE_MISSING_TOLERANCE} 人及以下按已齐处理，实际缺评级人数仍保留。</p>
         </div>
         <div className="arm-header-actions">
           {onOpenAccounts && (
@@ -122,7 +124,7 @@ export function AdminRatingManagementView({
       {refreshError && <p className="arm-refresh-error" role="alert">{refreshError}</p>}
 
       <div className="arm-metrics" aria-live="polite">
-        <MetricCard label="已确认缺失人数" value={view.missingMemberCount == null ? '—' : formatNumber(view.missingMemberCount)} tone="red" />
+        <MetricCard label="实际缺评级人数" value={view.missingMemberCount == null ? '—' : formatNumber(view.missingMemberCount)} tone="red" />
         <MetricCard label="缺失跨区" value={view.missingRegionCount == null ? '—' : formatNumber(view.missingRegionCount)} tone="amber" />
         <MetricCard label="建议准备账号" value={view.estimatedAccountCount == null ? '—' : `约 ${formatNumber(view.estimatedAccountCount)} 个`} tone="blue" />
         <MetricCard label="待配置范围" value={view.unassignedRegionCount == null ? '—' : formatNumber(view.unassignedRegionCount)} tone="slate" />
@@ -181,8 +183,8 @@ export function AdminRatingManagementView({
                     className={`arm-region-tile is-${region.state.replace('_', '-')}${selected ? ' is-selected' : ''}`}
                     type="button"
                     key={region.key}
-                    title={`${region.name} · ${stateLabel(region.state)} · ${stateExplanation(region.state)}`}
-                    aria-label={`${region.name}，${stateLabel(region.state)}，${stateExplanation(region.state)}`}
+                      title={`${region.name} · ${stateLabel(region.state)} · ${stateExplanation(region.state, region.missingMembers)}`}
+                      aria-label={`${region.name}，${stateLabel(region.state)}，${stateExplanation(region.state, region.missingMembers)}`}
                     aria-pressed={selected}
                     aria-controls="arm-region-list"
                     style={fillStyle}
@@ -417,7 +419,7 @@ function RegionRow({
   expanded: boolean
   onToggleExpanded: () => void
 }) {
-  const incompleteUnions = region.unions.filter(isIncompleteUnion)
+  const incompleteUnions = region.needsAttention ? region.unions.filter(isIncompleteUnion) : []
   const hasUnknownUnions = incompleteUnions.some((union) => !union.rosterKnown)
   const hasMissingUnions = incompleteUnions.some((union) => union.rosterKnown && union.missingMembers > 0)
   const unionListLabel = hasUnknownUnions && hasMissingUnions

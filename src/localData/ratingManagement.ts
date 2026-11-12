@@ -1,6 +1,9 @@
 /** Current-month game ratings only; no latest-attempt or manual-rating fallback. */
 export type RatingCoverageState = 'complete' | 'partial' | 'missing' | 'unknown' | 'no_targets'
 
+/** Admin planning tolerance per cross-region; it does not supply ratings. */
+export const RATING_COVERAGE_MISSING_TOLERANCE = 3
+
 export interface RatingManagementUnion {
   unionId: string
   name: string

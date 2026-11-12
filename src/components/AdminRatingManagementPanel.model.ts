@@ -111,9 +111,11 @@ export function stateLabel(state: RatingCoverageState) {
   }
 }
 
-export function stateExplanation(state: RatingCoverageState) {
+export function stateExplanation(state: RatingCoverageState, missingMembers = 0) {
   switch (state) {
-    case 'complete': return '本月评级已齐'
+    case 'complete': return missingMembers > 0
+      ? `实际缺 ${formatNumber(missingMembers)} 人，按容差计为已齐`
+      : '本月评级已齐'
     case 'partial': return '本月仍有成员缺失评级'
     case 'missing': return '本月暂无有效评级'
     case 'unknown': return '当月覆盖尚待核查'
@@ -214,7 +216,7 @@ export function buildAdminRatingManagementView(
     regions: available ? matchingRegions.slice(0, limit).map((region) => ({
       ...region,
       statusLabel: stateLabel(region.state),
-      statusExplanation: stateExplanation(region.state),
+      statusExplanation: stateExplanation(region.state, region.missingMembers),
       ...mountainRangeLabels(region),
       serverRangeLabel: serverRangeLabel(region),
       ratedRatio: memberRatingRatio(region),

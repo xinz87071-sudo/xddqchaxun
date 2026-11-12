@@ -404,11 +404,29 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       ratedMembers: 0,
       missingMembers: 1,
     })
-    expect(firstRange!.suggestedAccountCount).toBe(1)
-    expect(secondRange!.suggestedAccountCount).toBe(1)
+    // The first cross has two known one-member deficits but at least one rating overall;
+    // its aggregate deficit is two, so it is complete for planning while raw counts remain.
+    expect(firstRange).toMatchObject({
+      state: 'complete',
+      totalMembers: 3,
+      ratedMembers: 1,
+      missingMembers: 2,
+      missingUnions: 2,
+      suggestedAccountCount: 0,
+    })
+    expect(secondRange).toMatchObject({
+      state: 'missing',
+      totalMembers: 1,
+      ratedMembers: 0,
+      missingMembers: 1,
+      missingUnions: 1,
+      suggestedAccountCount: 1,
+    })
     expect(unknownRange!.state).toBe('unknown')
     expect(unknownRange!.suggestedAccountCount).toBeNull()
-    expect(coverage.summary.estimatedAccounts).toBe(2)
+    expect(coverage.summary.completeRegions).toBe(1)
+    expect(coverage.summary.missingRegions).toBe(1)
+    expect(coverage.summary.estimatedAccounts).toBe(1)
     expect(coverage.summary.missingMembers).toBe(3)
 
     const manualResponse = await running.request('/local-admin/manual-rating/coverage?minSid=1&maxSid=1')

@@ -125,6 +125,96 @@ describe('admin rating management projection', () => {
     expect(output.summary.estimatedAccounts).toBe(2)
   })
 
+  it('marks a fully known cross complete at zero through three missing members, but not at four', () => {
+    const results = [0, 1, 2, 3, 4].map((missingMembers) => build({
+      regions: [region('threshold', 1, 310001, 310004, 1, 4)],
+      targets: [target('u', 'threshold', [1])],
+      coverage: [known('u', 6, 6 - missingMembers)],
+      accounts: [usableAccount('candidate', 1, 310001, 310004)],
+    }))
+
+    for (const [index, missingMembers] of [0, 1, 2, 3].entries()) {
+      expect(results[index].regions[0]).toMatchObject({
+        state: 'complete',
+        totalMembers: 6,
+        ratedMembers: 6 - missingMembers,
+        missingMembers,
+        missingUnions: missingMembers > 0 ? 1 : 0,
+        suggestedAccountCount: 0,
+        candidateAccountCount: 0,
+      })
+      expect(results[index].summary).toMatchObject({
+        completeRegions: 1,
+        missingRegions: 0,
+        missingMembers,
+        estimatedAccounts: 0,
+        candidateAccounts: 0,
+      })
+    }
+
+    expect(results[4].regions[0]).toMatchObject({
+      state: 'partial',
+      totalMembers: 6,
+      ratedMembers: 2,
+      missingMembers: 4,
+      missingUnions: 1,
+      suggestedAccountCount: 1,
+      candidateAccountCount: 1,
+    })
+    expect(results[4].summary).toMatchObject({
+      completeRegions: 0,
+      missingRegions: 1,
+      missingMembers: 4,
+      estimatedAccounts: 1,
+      candidateAccounts: 1,
+    })
+  })
+
+  it('applies the three-member threshold to the combined deficit across all known unions', () => {
+    const output = build({
+      regions: [region('combined', 1, 310001, 310004, 1, 4)],
+      targets: [target('u1', 'combined', [1]), target('u2', 'combined', [1])],
+      // Each union is individually short by only two, but the cross is short by four total.
+      coverage: [known('u1', 4, 2), known('u2', 4, 2)],
+      accounts: [usableAccount('candidate', 1, 310001, 310004)],
+    })
+
+    expect(output.regions[0]).toMatchObject({
+      state: 'partial',
+      totalUnions: 2,
+      totalMembers: 8,
+      ratedMembers: 4,
+      missingMembers: 4,
+      missingUnions: 2,
+      suggestedAccountCount: 1,
+      candidateAccountCount: 1,
+    })
+    expect(output.summary).toMatchObject({
+      missingRegions: 1,
+      completeRegions: 0,
+      missingMembers: 4,
+      estimatedAccounts: 1,
+    })
+  })
+
+  it('keeps a fully known but entirely unrated cross missing even when its deficit is at most three', () => {
+    const output = build({
+      regions: [region('unrated', 1, 310001, 310004, 1, 4)],
+      targets: [target('u1', 'unrated', [1]), target('u2', 'unrated', [1])],
+      coverage: [known('u1', 1, 0), known('u2', 1, 0)],
+    })
+
+    expect(output.regions[0]).toMatchObject({
+      state: 'missing',
+      totalMembers: 2,
+      ratedMembers: 0,
+      missingMembers: 2,
+      missingUnions: 2,
+      suggestedAccountCount: 1,
+    })
+    expect(output.summary).toMatchObject({ missingRegions: 1, completeRegions: 0, missingMembers: 2 })
+  })
+
   it('uses no_targets for empty canonical ranges and unknown for any unknown roster', () => {
     const output = build({
       regions: [region('empty', 1, 310001, 310001, 1, 1), region('unknown', 2, 310002, 310002, 2, 2)],
@@ -136,15 +226,15 @@ describe('admin rating management projection', () => {
     expect(output.summary.completeRegions).toBe(0)
   })
 
-  it('counts confirmed deficits in an unknown region but never estimates or assigns candidates there', () => {
+  it('keeps a cross unknown when any roster is unknown, while preserving confirmed deficits', () => {
     const output = build({
       regions: [region('mixed', 1, 310001, 310004, 1, 4)],
       targets: [target('known-missing', 'mixed', [1], 1), target('unknown-roster', 'mixed', [1], 2)],
-      coverage: [known('known-missing', 5, 1), unknown('unknown-roster')],
+      coverage: [known('known-missing', 5, 3), unknown('unknown-roster')],
       accounts: [usableAccount('candidate', 1, 310001, 310004)],
     })
-    expect(output.regions[0]).toMatchObject({ state: 'unknown', missingMembers: 4, suggestedAccountCount: null, candidateAccountCount: 0 })
-    expect(output.summary).toMatchObject({ missingRegions: 1, unknownRegions: 1, missingMembers: 4, estimatedAccounts: 0, candidateAccounts: 0 })
+    expect(output.regions[0]).toMatchObject({ state: 'unknown', missingMembers: 2, missingUnions: 1, suggestedAccountCount: null, candidateAccountCount: 0 })
+    expect(output.summary).toMatchObject({ missingRegions: 1, unknownRegions: 1, missingMembers: 2, estimatedAccounts: 0, candidateAccounts: 0 })
   })
 
   it('keeps unmapped roster deficits visible without fabricating a range or account estimate', () => {
@@ -210,10 +300,10 @@ describe('admin rating management projection', () => {
     })
 
     expect(output.regions[0]).toMatchObject({ key: 'a', candidateAccountCount: 2 })
-    expect(output.regions[1]).toMatchObject({ key: 'b', candidateAccountCount: 1 })
-    // One manual account spans both missing ranges; summary deduplicates account IDs.
+    expect(output.regions[1]).toMatchObject({ key: 'b', state: 'complete', missingMembers: 3, suggestedAccountCount: 0, candidateAccountCount: 0 })
+    // The manual scope spans both crosses, but is only considered where a suggestion remains; summary deduplicates account IDs.
     expect(output.summary.candidateAccounts).toBe(2)
-    expect(output.summary.estimatedAccounts).toBe(2)
+    expect(output.summary.estimatedAccounts).toBe(1)
   })
 
   it('does not count candidates on complete, invalid, or duplicate-ambiguous canonical ranges', () => {

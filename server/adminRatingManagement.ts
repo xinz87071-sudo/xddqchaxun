@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { RATING_COVERAGE_MISSING_TOLERANCE } from '../src/localData/ratingManagement.ts'
 import type {
   AdminRatingManagement,
   RatingCoverageState,
@@ -293,9 +294,8 @@ function stateFor(unions: readonly RatingManagementUnion[], unknownUnions: numbe
   const ratedMembers = unions.reduce((total, union) => total + union.ratedMembers, 0)
   const missingMembers = unions.reduce((total, union) => total + union.missingMembers, 0)
   if (totalMembers <= 0 || ratedMembers + missingMembers !== totalMembers) return 'unknown'
-  if (missingMembers === 0) return 'complete'
-  if (ratedMembers > 0) return 'partial'
-  return 'missing'
+  if (ratedMembers === 0) return 'missing'
+  return missingMembers <= RATING_COVERAGE_MISSING_TOLERANCE ? 'complete' : 'partial'
 }
 
 function exactAccountServerRange(account: AdminRatingManagementAccountInput) {
@@ -481,9 +481,9 @@ export function buildAdminRatingManagement(input: BuildAdminRatingManagementInpu
     for (const candidateId of candidateIds) candidatesForSummary.add(candidateId)
     if (state === 'complete') completeRegions += 1
     if (state === 'unknown') unknownRegions += 1
-    // This summary answers how many mapped physical ranges have a confirmed
-    // deficit, even if another union in the same range keeps its state unknown.
-    if (bucket.missingMembers > 0) missingRegions += 1
+    // Tolerated regions are operationally complete. For unknown coverage,
+    // still count a verified deficit rather than treating it as tolerated.
+    if (isMissing || (hasUnknown && bucket.missingMembers > 0)) missingRegions += 1
     if (suggestedAccountCount != null) estimatedAccounts += suggestedAccountCount
     if (isMissing && suggestedAccountCount != null && candidateIds.size === 0) unassignedRegions += 1
     totalMembers += bucket.totalMembers

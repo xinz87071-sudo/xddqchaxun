@@ -231,6 +231,27 @@ describe('AdminRatingManagementPanel view model', () => {
 })
 
 describe('AdminRatingManagementView', () => {
+  it('keeps actual member counts but hides a tolerated cross-region from the action list', () => {
+    const data = fixture({
+      regions: [makeRegion({
+        key: 'r-tolerated',
+        name: '容差跨区',
+        state: 'complete',
+        totalMembers: 195,
+        ratedMembers: 192,
+        missingMembers: 3,
+        suggestedAccountCount: 0,
+      })],
+    })
+    expect(buildAdminRatingManagementView(data).regions).toEqual([])
+    const html = renderToStaticMarkup(<AdminRatingManagementView data={data} showAll />)
+    expect(html).toContain('容差跨区 · 已齐')
+    expect(html).toContain('已评级 192 / 195 人')
+    expect(html).toContain('实际缺 3 人，按容差计为已齐')
+    expect(html).not.toContain('查看缺失妖盟')
+    expect(html).not.toContain('建议约')
+  })
+
   it('shows month, mountain names and SID/server range, short reason, and suggested/candidate accounts', () => {
     const html = renderToStaticMarkup(
       <AdminRatingManagementView
