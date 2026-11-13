@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule frozen daily Supreme lines at 06:00 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1min
+Unit=wendingtai-supreme-daily.service
+
+[Install]
+WantedBy=timers.target

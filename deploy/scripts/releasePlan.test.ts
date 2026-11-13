@@ -28,7 +28,7 @@ function writeState(stateDirectory: string, unit: string, property: string, valu
   writeFileSync(join(stateDirectory, `${unit}.${property}`), value)
 }
 
-function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dailyCollectorActive?: boolean; jiuyouTimerActive?: boolean; pythonProcessActive?: boolean; currentSymlink?: boolean } = {}) {
+function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dailyCollectorActive?: boolean; jiuyouTimerActive?: boolean; pythonProcessActive?: boolean; currentSymlink?: boolean; supremeTimerState?: string; supremeServiceState?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wendingtai-release-safety-'))
   const appDirectory = join(root, 'app')
   const fakeBin = join(root, 'fake-bin')
@@ -64,6 +64,10 @@ function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dai
     ['wendingtai-jiuyou-pool.timer', 'ActiveState', options.jiuyouTimerActive ? 'active' : 'inactive'],
     ['wendingtai-daily-collection.service', 'ActiveState', options.dailyCollectorActive ? 'active' : 'inactive'],
     ['wendingtai-jiuyou-pool.service', 'ActiveState', 'inactive'],
+    ['wendingtai-supreme-daily.timer', 'LoadState', options.supremeTimerState ? 'loaded' : 'not-found'],
+    ['wendingtai-supreme-daily.timer', 'ActiveState', options.supremeTimerState || 'inactive'],
+    ['wendingtai-supreme-daily.service', 'LoadState', options.supremeServiceState ? 'loaded' : 'not-found'],
+    ['wendingtai-supreme-daily.service', 'ActiveState', options.supremeServiceState || 'inactive'],
     ['wendingtai.service', 'ActiveState', 'active'],
     ['wendingtai.service', 'User', 'wendingtai'],
   ]) writeState(stateDirectory, unit, property, value)
@@ -101,6 +105,7 @@ function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dai
     'unit="${@: -1}"',
     'if [ "$action" = "start" ] || [ "$action" = "stop" ]; then',
     '  if [ "$action" = "start" ] && [ "${FAKE_FAIL_TIMER_START:-}" = "$unit" ]; then exit 7; fi',
+    '  if [ "$action" = "stop" ] && [ "${FAKE_KEEP_TIMER_ACTIVE:-}" = "$unit" ]; then exit 0; fi',
     '  if [ "$unit" = "wendingtai-backup.service" ] && [ "$action" = "start" ]; then',
     '    printf "$FAKE_BACKUP_ID" > "$FAKE_STATE_DIR/$unit.InvocationID"',
     '    printf success > "$FAKE_STATE_DIR/$unit.Result"',
@@ -181,7 +186,8 @@ function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dai
     stateDirectory,
     runRemote(overrides: Record<string, string> = {}, backupInvocation: string | null = invocationId) {
       const scriptPath = join(root, 'remote-release.sh')
-      writeFileSync(scriptPath, REMOTE_RELEASE_SCRIPT)
+      // Exercise the same failure/rollback branches without 120 fake command launches.
+      writeFileSync(scriptPath, REMOTE_RELEASE_SCRIPT.replace('for attempt in $(seq 1 120); do', 'for attempt in 1; do'))
       const remoteArguments = [
         '--noprofile', '--norc', shellPath(scriptPath),
         shellPath(appDirectory), shellPath(archivePath), commit, '5', '0', '0',
@@ -204,6 +210,7 @@ function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dai
           FAKE_FAIL_STALE_RM: '0',
           FAKE_FAIL_PREVIOUS_RM: '0',
           FAKE_FAIL_TIMER_START: '',
+          FAKE_KEEP_TIMER_ACTIVE: '',
           PATH: `${shellPath(fakeBin)}:/usr/bin:/bin`,
           ...overrides,
         },
@@ -418,6 +425,93 @@ fakeRemoteDescribe('release script with local fake commands', () => {
       expect(readFileSync(join(fixture.stateDirectory, 'wendingtai-daily-collection.timer.ActiveState'), 'utf8')).toBe('active')
       expect(realpathSync(join(fixture.appDirectory, 'current'))).toBe(fixture.oldRelease)
       expect(readFileSync(join(fixture.appDirectory, 'runtime', 'scripts', 'shared.py'), 'utf8')).toBe('old-version\n')
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  it('checks optional daily Supreme units and skips absent units on first deployment', () => {
+    const fixture = createFakeReleaseHarness({ pythonProcessActive: true })
+    try {
+      fixture.runRemote()
+      const commandLog = readFileSync(fixture.logPath, 'utf8')
+      expect(commandLog).toContain('show --property=LoadState --value wendingtai-supreme-daily.timer')
+      expect(commandLog).toContain('show --property=LoadState --value wendingtai-supreme-daily.service')
+      expect(commandLog).not.toContain('systemctl stop wendingtai-supreme-daily.timer')
+      expect(commandLog).not.toContain('systemctl start wendingtai-supreme-daily.timer')
+      expect(commandLog).not.toContain('systemctl stop wendingtai-supreme-daily.service')
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  it.each(['active', 'activating'])('blocks release during a %s daily Supreme computation without stopping it', (state) => {
+    const fixture = createFakeReleaseHarness({ supremeTimerState: 'active', supremeServiceState: state })
+    try {
+      const result = fixture.runRemote()
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('Supreme daily workload is active or could not be checked.')
+      const commandLog = readFileSync(fixture.logPath, 'utf8')
+      expect(commandLog).not.toContain('systemctl stop wendingtai.service')
+      expect(commandLog).not.toContain('systemctl stop wendingtai-supreme-daily.service')
+      expect(readFileSync(join(fixture.stateDirectory, 'wendingtai-supreme-daily.timer.ActiveState'), 'utf8')).toBe('active')
+      expect(realpathSync(join(fixture.appDirectory, 'current'))).toBe(fixture.oldRelease)
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  it('verifies an existing Supreme timer stopped before preparing the switch', () => {
+    const fixture = createFakeReleaseHarness({ supremeTimerState: 'active', supremeServiceState: 'inactive' })
+    try {
+      const result = fixture.runRemote({ FAKE_KEEP_TIMER_ACTIVE: 'wendingtai-supreme-daily.timer' })
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('Could not confirm that the Supreme daily timer is stopped.')
+      expect(readFileSync(fixture.logPath, 'utf8')).not.toContain('systemctl stop wendingtai.service')
+      expect(readFileSync(join(fixture.stateDirectory, 'wendingtai-supreme-daily.timer.ActiveState'), 'utf8')).toBe('active')
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  it.each(['timer', 'service'])('fails closed when the optional Supreme %s load state is unknown', (kind) => {
+    const fixture = createFakeReleaseHarness()
+    try {
+      writeState(fixture.stateDirectory, `wendingtai-supreme-daily.${kind}`, 'LoadState', 'error')
+      const result = fixture.runRemote()
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('Cannot safely determine load state')
+      expect(readFileSync(fixture.logPath, 'utf8')).not.toContain('systemctl stop wendingtai.service')
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  it.each(['active', 'inactive'])('restores the original %s Supreme timer after successful activation', (state) => {
+    const fixture = createFakeReleaseHarness({ supremeTimerState: state, supremeServiceState: 'inactive' })
+    try {
+      const result = fixture.runRemote()
+      expect(result.status, result.stderr || result.stdout).toBe(0)
+      const commandLog = readFileSync(fixture.logPath, 'utf8')
+      expect(commandLog).toContain('systemctl stop wendingtai-supreme-daily.timer')
+      expect(commandLog.match(/show --property=ActiveState --value wendingtai-supreme-daily.service/g)).toHaveLength(2)
+      expect(commandLog).not.toContain('systemctl start wendingtai-supreme-daily.service')
+      expect(readFileSync(join(fixture.stateDirectory, 'wendingtai-supreme-daily.timer.ActiveState'), 'utf8')).toBe(state)
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  it.each(['active', 'inactive'])('restores the original %s Supreme timer after candidate health failure', (state) => {
+    const fixture = createFakeReleaseHarness({ candidateHealthFails: true, supremeTimerState: state, supremeServiceState: 'failed' })
+    try {
+      const result = fixture.runRemote()
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('Health check failed.')
+      expect(readFileSync(join(fixture.stateDirectory, 'wendingtai-supreme-daily.timer.ActiveState'), 'utf8')).toBe(state)
+      const commandLog = readFileSync(fixture.logPath, 'utf8')
+      expect(commandLog).toContain('systemctl stop wendingtai-supreme-daily.timer')
+      expect(commandLog).not.toContain('systemctl stop wendingtai-supreme-daily.service')
     } finally {
       rmSync(fixture.root, { recursive: true, force: true })
     }

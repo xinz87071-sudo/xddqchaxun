@@ -2,10 +2,11 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -56,6 +57,7 @@ class BackupDatabaseCliTests(unittest.TestCase):
         *,
         outputs_root: Path | None,
         extra_args: tuple[str, ...] = (),
+        environment: dict[str, str] | None = None,
     ) -> int:
         history, auth = self.create_required_databases(root)
         argv = [
@@ -72,8 +74,11 @@ class BackupDatabaseCliTests(unittest.TestCase):
             os.environ,
             {
                 "XDDQ_OUTPUTS_ROOT": str(outputs_root) if outputs_root is not None else "",
+                "XDDQ_RUNTIME_ROOT": str(root / "runtime"),
+                "XDDQ_SUPREME_DAILY_DB": "",
                 "WENDINGTAI_BACKUP_RETENTION_COUNT": "7",
                 "WENDINGTAI_ALERT_WEBHOOK": "",
+                **(environment or {}),
             },
         ), patch.object(sys, "argv", argv):
             return mod.main()
@@ -209,6 +214,100 @@ class BackupDatabaseCliTests(unittest.TestCase):
 
     def test_non_file_optional_path_fails_without_publishing_partial_backup(self):
         self.assert_failed_optional_source_is_not_published(directory=True)
+
+    def assert_supreme_backup(self, root: Path, source: Path) -> None:
+        backup = self.latest_backup(root)
+        manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+        records = [item for item in manifest["databases"] if item["file"] == "supreme_daily.sqlite3"]
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(Path(record["source"]), source.absolute())
+        restored = backup / record["file"]
+        self.assertEqual(record["bytes"], restored.stat().st_size)
+        self.assertEqual(record["sha256"], hashlib.sha256(restored.read_bytes()).hexdigest())
+        with closing(sqlite3.connect(restored)) as connection:
+            self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(connection.execute("SELECT value FROM fixture").fetchone()[0], "daily result")
+
+    def test_supreme_daily_database_environment_overrides_runtime_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "custom-daily.sqlite3"
+            self.create_database(source, "daily result")
+            self.create_database(root / "runtime" / "data" / "supreme_daily.sqlite3", "not selected")
+            self.assertEqual(self.run_backup(root, outputs_root=None, environment={"XDDQ_SUPREME_DAILY_DB": str(source)}), 0)
+            self.assert_supreme_backup(root, source)
+
+    def test_supreme_daily_database_defaults_to_runtime_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "runtime" / "data" / "supreme_daily.sqlite3"
+            self.create_database(source, "daily result")
+            self.assertEqual(self.run_backup(root, outputs_root=None), 0)
+            self.assert_supreme_backup(root, source)
+
+    def test_supreme_daily_database_falls_back_to_relative_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "runtime" / "data" / "supreme_daily.sqlite3"
+            self.create_database(source, "daily result")
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(self.run_backup(root, outputs_root=None, environment={"XDDQ_RUNTIME_ROOT": ""}), 0)
+            finally:
+                os.chdir(previous_cwd)
+            self.assert_supreme_backup(root, source)
+
+    def test_supreme_daily_cli_overrides_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "selected.sqlite3"
+            other = root / "not-selected.sqlite3"
+            self.create_database(source, "daily result")
+            self.create_database(other, "not selected")
+            self.assertEqual(self.run_backup(root, outputs_root=None, extra_args=("--supreme-daily-db", str(source)), environment={"XDDQ_SUPREME_DAILY_DB": str(other)}), 0)
+            self.assert_supreme_backup(root, source)
+
+    def test_missing_supreme_daily_database_is_skipped_without_creating_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "runtime" / "data" / "supreme_daily.sqlite3"
+            self.assertEqual(self.run_backup(root, outputs_root=None), 0)
+            backup = self.latest_backup(root)
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            self.assertNotIn("supreme_daily.sqlite3", {item["file"] for item in manifest["databases"]})
+            self.assertFalse(source.exists())
+
+    def test_invalid_supreme_daily_source_never_publishes_partial_backup(self):
+        for source_kind in ("corrupt", "directory", "symlink"):
+            with self.subTest(source_kind=source_kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "runtime" / "data" / "supreme_daily.sqlite3"
+                source.parent.mkdir(parents=True)
+                source_metadata = nullcontext()
+                if source_kind == "directory":
+                    source.mkdir()
+                elif source_kind == "corrupt":
+                    source.write_bytes(b"invalid sqlite database")
+                else:
+                    target = root / "real.sqlite3"
+                    self.create_database(target, "daily result")
+                    try:
+                        source.symlink_to(target)
+                    except OSError:
+                        # Exercise link rejection even without Windows symlink privileges.
+                        self.create_database(source, "daily result")
+                        details = list(source.stat())
+                        details[0] = stat.S_IFLNK | 0o600
+                        symlink_details = os.stat_result(details)
+                        real_lstat = Path.lstat
+                        source_metadata = patch.object(
+                            Path, "lstat", lambda path: symlink_details if path == source else real_lstat(path)
+                        )
+                with source_metadata:
+                    self.assertEqual(self.run_backup(root, outputs_root=None), 1)
+                self.assertEqual(list((root / "backups").iterdir()), [])
 
 
 if __name__ == "__main__":

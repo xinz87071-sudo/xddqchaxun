@@ -8,6 +8,8 @@ import { createPlannerJobs } from './alliancePlannerJobs.ts'
 import { createPlannerRunner } from './alliancePlannerRunner.ts'
 import { parseSupremeGuildQuery, selectLegacySupremeScope, selectSupremeScope, unavailableSupremeLines, type SupremeScope } from './supremeLinesService.ts'
 import { createSupremeSegmentLinesRunner, createSupremeSegmentLinesService } from './supremeSegmentLinesService.ts'
+import { createSupremeDailyStore } from './supremeDailyStore.ts'
+import { createSupremeDailyLinesService } from './supremeDailyLinesService.ts'
 import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
 import { createSupremeTierTracker } from './supremeTierState.ts'
 import { readPlannerModelBundle } from './alliancePlannerModels.ts'
@@ -423,6 +425,11 @@ let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
 let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
 const jsonFileCache = new Map<string, { version: string; value: unknown }>()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
+const supremeDailyMode = process.env.XDDQ_SUPREME_LINES_MODE === 'daily'
+const supremeDailyStore = createSupremeDailyStore({
+  file: process.env.XDDQ_SUPREME_DAILY_DB || path.join(RUNTIME_ROOT, 'data', 'supreme_daily.sqlite3'),
+})
+const supremeDailyLinesService = createSupremeDailyLinesService({ read: supremeDailyStore.read })
 const supremeLinesService = createSupremeSegmentLinesService({
   version: () => getLocalRankingDataVersion(LOCAL_HISTORY_DB),
   calculate: createSupremeSegmentLinesRunner({ pythonCommand: PYTHON_COMMAND,
@@ -1490,6 +1497,12 @@ function loadSupremeRegionCatalog() {
 async function readInferredSupremeLines(catalog: CurrentRegionCatalog, scope: SupremeScope | null) {
   const now = new Date()
   if (!scope) return unavailableSupremeLines(now,null,'未取得可用的自推跨服范围。')
+  if (supremeDailyMode) {
+    const matches = catalog.regions.filter(region => region.id === scope.id && region.bid === scope.bid
+      && region.eid === scope.eid && region.size === scope.mergeSize && region.sequenceKey)
+    if (matches.length !== 1) return unavailableSupremeLines(now,scope,'自推范围无法唯一确定。')
+    return supremeDailyLinesService.read({ ...scope, sequenceKey: matches[0].sequenceKey! }, now)
+  }
   try {
     const topology = await supremeTierTracker.update(catalog.regions,now)
     return await supremeLinesService.read(topology,scope,now)

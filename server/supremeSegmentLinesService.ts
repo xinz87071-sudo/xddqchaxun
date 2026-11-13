@@ -27,7 +27,7 @@ export function buildSupremeModelCatalog(snapshot:SupremeTierSnapshot,mountains:
   })}
 }
 
-export function createSupremeSegmentLinesRunner(options:{pythonCommand:string;scriptPath:string;dbPath:string;mountainsPath:string;cacheDir:string}) {
+export function createSupremeSegmentLinesRunner(options:{pythonCommand:string;scriptPath:string;dbPath:string;mountainsPath:string;cacheDir:string; timeoutMs?:number; queryTimeoutSeconds?:number}) {
   return async(snapshot:SupremeTierSnapshot,now:Date):Promise<unknown>=>{
     const mountains=JSON.parse(await fs.readFile(options.mountainsPath,'utf8')) as {mountains:Mountain[]}
     const input=buildSupremeModelCatalog(snapshot,mountains.mountains)
@@ -36,7 +36,8 @@ export function createSupremeSegmentLinesRunner(options:{pythonCommand:string;sc
     await fs.writeFile(file,JSON.stringify(input),'utf8')
     try {
       const {stdout}=await execFileAsync(options.pythonCommand,['-B',options.scriptPath,'--db-path',options.dbPath,
-        '--catalog-path',file,'--as-of',now.toISOString()],{timeout:150_000,maxBuffer:8*1024*1024,windowsHide:true,encoding:'utf8',
+        '--catalog-path',file,'--as-of',now.toISOString(),
+        ...(options.queryTimeoutSeconds ? ['--query-timeout-seconds',String(options.queryTimeoutSeconds)] : [])],{timeout:options.timeoutMs ?? 150_000,maxBuffer:8*1024*1024,windowsHide:true,encoding:'utf8',
         env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONDONTWRITEBYTECODE:'1'}})
       const result:unknown=JSON.parse(stdout)
       // Derived diagnostic cache, never overwrite ratings/history or a frozen prediction.
@@ -46,6 +47,20 @@ export function createSupremeSegmentLinesRunner(options:{pythonCommand:string;sc
       return result
     } finally {await fs.rm(file,{force:true})}
   }
+}
+
+export function decodeSupremeSegmentLines(value:unknown,scope:SupremeScope,now:Date):GuildSupremeLinesData {
+  const row=value as Record<string,unknown>
+  const model=row?.model as Record<string,unknown>|undefined
+  if(model?.method!=='shared_segments_v1')throw new Error('unexpected prediction model')
+  const result=decodeSupremeLines(value,scope,now,true)
+  result.model={method:'shared_segments_v1',
+    segment:Array.isArray(model.segment)?model.segment.filter((v):v is number=>Number.isSafeInteger(v)):[],
+    flags:Array.isArray(model.flags)?model.flags.filter((v):v is string=>typeof v==='string').slice(0,64):[],
+    balancedError:typeof model.balancedError==='number'&&Number.isFinite(model.balancedError)?model.balancedError:null,
+    localSampleCount:Number.isSafeInteger(model.localSampleCount)?Number(model.localSampleCount):0,
+    anchorBackcastCount:Number.isSafeInteger(model.anchorBackcastCount)?Number(model.anchorBackcastCount):0}
+  return result
 }
 
 export function createSupremeSegmentLinesService(options:{version:()=>unknown;calculate:(snapshot:SupremeTierSnapshot,now:Date)=>Promise<unknown>}) {
@@ -60,16 +75,7 @@ export function createSupremeSegmentLinesService(options:{version:()=>unknown;ca
       const batch=await cache.getOrLoad('all-segments',version,()=>options.calculate(snapshot,now)) as {byScope?:Record<string,unknown>}
       const value=batch?.byScope?.[String(scope.id)] as Record<string,unknown>|undefined
       if(!value)return unavailableSupremeLines(now,scope,'当前范围尚无可识别的模型参考。')
-      const model=value.model as Record<string,unknown>|undefined
-      if(model?.method!=='shared_segments_v1')throw new Error('unexpected prediction model')
-      const result=decodeSupremeLines(value,scope,now,true)
-      result.model={method:'shared_segments_v1',
-        segment:Array.isArray(model.segment)?model.segment.filter((v):v is number=>Number.isSafeInteger(v)):[],
-        flags:Array.isArray(model.flags)?model.flags.filter((v):v is string=>typeof v==='string').slice(0,64):[],
-        balancedError:typeof model.balancedError==='number'&&Number.isFinite(model.balancedError)?model.balancedError:null,
-        localSampleCount:Number.isSafeInteger(model.localSampleCount)?Number(model.localSampleCount):0,
-        anchorBackcastCount:Number.isSafeInteger(model.anchorBackcastCount)?Number(model.anchorBackcastCount):0}
-      return result
+      return decodeSupremeSegmentLines(value,scope,now)
     } catch(error) {
       console.error('[supreme-segment-model]',error instanceof Error?error.message:'model read failed')
       return unavailableSupremeLines(now,scope,'模型计算暂未完成，请稍后重试。')

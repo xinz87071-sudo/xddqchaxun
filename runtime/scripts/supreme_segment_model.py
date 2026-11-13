@@ -214,7 +214,7 @@ def predict_catalog(scopes, observations, as_of, *, power_scales=None):
                              trainingObservations=len(observations), segments=len(segments)))
 
 
-def load_observations(db_path, scopes, now):
+def load_observations(db_path, scopes, now, *, query_timeout_seconds=120):
     """Read actual monthly labels and same-identity power history, never mutate DB."""
     anchor = now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
     at = now.strftime('%Y-%m-%d %H:%M:%S')
@@ -226,7 +226,7 @@ def load_observations(db_path, scopes, now):
     conn.execute('PRAGMA query_only=ON')
     indexes={r[1] for r in conn.execute('PRAGMA index_list(member_daily_history)')}
     player_index=' indexed by idx_member_daily_player' if 'idx_member_daily_player' in indexes else ''
-    deadline = time.monotonic()+120
+    deadline = time.monotonic()+query_timeout_seconds
     conn.set_progress_handler(lambda:int(time.monotonic()>deadline),10000)
     observations = []
     try:
@@ -275,10 +275,13 @@ def main():
     parser.add_argument('--db-path',required=True)
     parser.add_argument('--catalog-path',required=True)
     parser.add_argument('--as-of',required=True)
+    parser.add_argument('--query-timeout-seconds', type=int, default=120)
     args=parser.parse_args()
+    if not 1 <= args.query_timeout_seconds <= 86400:
+        parser.error('query timeout must be between 1 and 86400 seconds')
     now=_as_of(args.as_of)
     scopes=json.loads(Path(args.catalog_path).read_text(encoding='utf-8'))['regions']
-    observations=load_observations(args.db_path,scopes,now)
+    observations=load_observations(args.db_path,scopes,now,query_timeout_seconds=args.query_timeout_seconds)
     scales=load_scope_power_scales(args.db_path,scopes,observations,now)
     result=predict_catalog(scopes,observations,now,power_scales=scales)
     print(json.dumps(result,ensure_ascii=False,separators=(',',':')))

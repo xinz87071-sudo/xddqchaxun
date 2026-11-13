@@ -1,9 +1,14 @@
 import unittest
+from unittest.mock import patch
+import contextlib
+import io
+import json
+import sys
 import tempfile
 import sqlite3
 from pathlib import Path
 
-from supreme_segment_model import fit_boundary, predict_catalog, load_observations
+from supreme_segment_model import fit_boundary, predict_catalog, load_observations, main
 from query_supreme_lines import _as_of
 
 
@@ -118,6 +123,76 @@ class SegmentModelTests(unittest.TestCase):
         result = predict_catalog([scope(1, 1)], rows, '2026-11-12T12:00:00+08:00')
         self.assertEqual(result['byScope']['1']['today']['status'], 'estimated')
         self.assertEqual(result['byScope']['1']['latestPowerAt'], '2026-11-11 00:00:00')
+
+    def test_optional_query_timeout_preserves_the_default_and_allows_a_longer_readonly_query(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'timeout.sqlite3'
+            conn = sqlite3.connect(file)
+            conn.executescript('''
+              create table member_monthly_ratings(region_id integer,union_id text,player_id text,rate integer,rating_month text,source text,first_success_at text);
+              create table member_daily_history(player_id text,region_id integer,union_id text,recorded_day text,recorded_at text,server_id integer,fight_power text);
+            ''')
+            conn.executemany('insert into member_monthly_ratings values(?,?,?,?,?,?,?)', [
+                (1, 'u', str(player), 4, '2026-11', 'game', '2026-11-01 00:00:00')
+                for player in range(4000)
+            ])
+            conn.commit()
+            conn.close()
+            before = file.read_bytes()
+            now = _as_of('2026-11-12T12:00:00+08:00')
+            # First clock read sets the deadline; the progress handler then sees 121s.
+            clock_calls = []
+            def clock():
+                clock_calls.append(None)
+                return 0 if len(clock_calls) == 1 else 121
+            with patch('supreme_segment_model.time.monotonic', side_effect=clock):
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'interrupted'):
+                    load_observations(file, [scope(1, 1)], now)
+            self.assertGreater(len(clock_calls), 1)
+            clock_calls.clear()
+            with patch('supreme_segment_model.time.monotonic', side_effect=clock):
+                self.assertEqual(load_observations(file, [scope(1, 1)], now,
+                                                   query_timeout_seconds=3600), [])
+            self.assertGreater(len(clock_calls), 1)
+            self.assertEqual(file.read_bytes(), before)
+
+    def test_cli_keeps_the_120_second_default_and_passes_explicit_timeout_without_changing_math(self):
+        with tempfile.TemporaryDirectory() as folder:
+            catalog = Path(folder) / 'catalog.json'
+            catalog.write_text(json.dumps({'regions': []}), encoding='utf-8')
+            for extra, expected in [([], 120), (['--query-timeout-seconds', '1'], 1),
+                                    (['--query-timeout-seconds', '3600'], 3600),
+                                    (['--query-timeout-seconds', '86400'], 86400)]:
+                with (
+                    self.subTest(extra=extra),
+                    patch.object(sys, 'argv', ['supreme_segment_model.py', '--db-path', 'fixture.sqlite3',
+                                              '--catalog-path', str(catalog), '--as-of',
+                                              '2026-11-12T12:00:00+08:00', *extra]),
+                    patch('supreme_segment_model.load_observations', return_value=[]) as loader,
+                    patch('supreme_segment_model.load_scope_power_scales', return_value={}),
+                    patch('supreme_segment_model.predict_catalog', return_value={'fixture': True}) as predictor,
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    main()
+                    loader.assert_called_once_with('fixture.sqlite3', [],
+                        _as_of('2026-11-12T12:00:00+08:00'), query_timeout_seconds=expected)
+                    predictor.assert_called_once_with([], [], _as_of('2026-11-12T12:00:00+08:00'), power_scales={})
+                    self.assertEqual(json.loads(output.getvalue()), {'fixture': True})
+
+    def test_cli_rejects_invalid_timeout_before_reading_catalog_or_database(self):
+        for value in ('0', '-1', '86401', '1.5', 'nan'):
+            with (
+                self.subTest(value=value),
+                patch.object(sys, 'argv', ['supreme_segment_model.py', '--db-path', 'missing.sqlite3',
+                                          '--catalog-path', 'missing.json', '--as-of',
+                                          '2026-11-12T12:00:00+08:00', '--query-timeout-seconds', value]),
+                patch('supreme_segment_model.load_observations') as loader,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                loader.assert_not_called()
 
     def test_loader_uses_monthly_labels_and_same_identity_without_writing_database(self):
         with tempfile.TemporaryDirectory() as folder:

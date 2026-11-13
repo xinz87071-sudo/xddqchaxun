@@ -113,6 +113,13 @@ def main() -> int:
         default=str(pathlib.Path(outputs_root) / "guild_overview_records.sqlite3"),
         help="Optional activity overview records SQLite database",
     )
+    runtime_root = os.environ.get("XDDQ_RUNTIME_ROOT") or "runtime"
+    parser.add_argument(
+        "--supreme-daily-db",
+        default=os.environ.get("XDDQ_SUPREME_DAILY_DB")
+        or str(pathlib.Path(runtime_root) / "data" / "supreme_daily.sqlite3"),
+        help="Optional daily Supreme prediction results SQLite database",
+    )
     parser.add_argument(
         "--output-dir",
         default=os.environ.get("WENDINGTAI_BACKUP_ROOT", "runtime/backups"),
@@ -141,6 +148,11 @@ def main() -> int:
                     overview_records_source,
                     temporary / "guild_overview_records.sqlite3",
                 )
+            )
+        supreme_daily_source = pathlib.Path(args.supreme_daily_db).absolute()
+        if optional_database_exists_as_regular_file(supreme_daily_source):
+            databases.append(
+                backup_database(supreme_daily_source, temporary / "supreme_daily.sqlite3")
             )
         manifest = {
             "createdAt": now.isoformat(),

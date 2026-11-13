@@ -1,7 +1,8 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -12,6 +13,9 @@ import { applyLocalSearchChunk, readLocalSearchProgress } from '../src/localData
 import type { LocalSearchResponse } from '../src/localData/types.ts'
 import type { GuildSupremeLinesData } from '../shared/supremeLines.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
+import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
+import { createSupremeDailyStore } from './supremeDailyStore.ts'
+import { selectSupremeScope } from './supremeLinesService.ts'
 
 // Every database, output and login identity below is a generated fixture.
 // The child cannot read the checkout's runtime or start external collectors.
@@ -72,6 +76,7 @@ async function start(directory: string, password: string) {
       XDDQ_MOUNTAIN_CATALOG_FILE: path.join(directory, 'mountains.json'),
       XDDQ_HISTORY_DB: path.join(directory, 'history.sqlite3'),
       XDDQ_REGION_MERGE_STATE_FILE: path.join(directory, 'merge-state.json'),
+      XDDQ_SUPREME_LINES_MODE: 'daily',
       WENDINGTAI_AUTH_DB: path.join(directory, 'auth.sqlite3'),
       WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-real-admin-seed.json'),
       WENDINGTAI_ADMIN_USERNAME: 'fixtureadmin', WENDINGTAI_ADMIN_PASSWORD: password,
@@ -330,6 +335,41 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     expect(supreme.scope).toMatchObject({ id: existing.id, mergeSize: 32 })
     expect(supreme.today).toMatchObject({ targetDate: supreme.asOfDay, power: null })
     expect(supreme.nextMonth).toMatchObject({ targetDate: expect.stringMatching(/^\d{4}-\d{2}-01$/), power: null })
+    const dailyFile = path.join(directory, 'runtime', 'data', 'supreme_daily.sqlite3')
+    const tierFile = path.join(directory, 'runtime', 'data', 'supreme_inferred_tier_state.json')
+    const modelCache = path.join(directory, 'runtime', 'cache', 'supreme_segment_model')
+    expect(existsSync(dailyFile)).toBe(false)
+    expect(existsSync(tierFile)).toBe(false)
+    expect(existsSync(modelCache)).toBe(false)
+    // A background publication uses the same physical catalogue as the HTTP
+    // reader. The request must consume this exact frozen DTO, even though this
+    // fixture has no usable current-month model observations.
+    const inferredCatalog = await loadSupremeInferredCatalog({
+      regions: path.join(directory, 'regions.json'), mountains: path.join(directory, 'mountains.json'),
+      reference: path.join(outputRoot, 'reference_union_index', 'reference_union_index_latest.json'),
+      state: path.join(directory, 'merge-state.json'),
+    })
+    const inferredRegion = inferredCatalog.regions.find(region => region.id === existing.id)!
+    const inferredScope = selectSupremeScope(inferredRegion)!
+    const dailyScope = { ...inferredScope, sequenceKey: inferredRegion.sequenceKey! }
+    const generatedAt = new Date()
+    const fixedSupreme: GuildSupremeLinesData = {
+      ...supreme, latestPowerAt: generatedAt.toISOString(), anchorAt: observedAt, anchorKind: 'monthly',
+      sampleCount: 5, supremeCount: 1, growthSampleCount: 4,
+      today: { ...supreme.today, status: 'estimated', power: '1234567890123', message: 'fixture daily fixed' },
+      nextMonth: { ...supreme.nextMonth, status: 'estimated', power: '1350000000000', message: 'fixture daily fixed' },
+    }
+    const dailyStore = createSupremeDailyStore({ file: dailyFile })
+    const claim = dailyStore.claim(supreme.asOfDay, generatedAt)
+    if (claim.status !== 'claimed') throw new Error('fixture daily claim failed')
+    expect(dailyStore.publish(supreme.asOfDay, claim.token, generatedAt,
+      [{ scope: dailyScope, payload: fixedSupreme }])).toBe(true)
+    const frozenBytes = await readFile(dailyFile)
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fixedSupreme)
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fixedSupreme)
+    expect(await readFile(dailyFile)).toEqual(frozenBytes)
+    expect(existsSync(tierFile)).toBe(false)
+    expect(existsSync(modelCache)).toBe(false)
     const invalidSupreme = await running.request(`${supremeEndpoint}&asOf=2026-11-04`)
     expect(invalidSupreme.status).toBe(400)
     await invalidSupreme.arrayBuffer()
@@ -518,6 +558,10 @@ w.close()
     const restartedCards = restarted.rows
     expect(restartedCards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
       .toEqual(cards.map((card) => ({ id: card.id, label: card.label, size: card.size })))
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fixedSupreme)
+    expect(await readFile(dailyFile)).toEqual(frozenBytes)
+    expect(existsSync(tierFile)).toBe(false)
+    expect(existsSync(modelCache)).toBe(false)
   } finally {
     if (child) await stop(child)
     await rm(directory, { recursive: true, force: true })

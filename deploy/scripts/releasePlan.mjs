@@ -101,6 +101,8 @@ web_stop_started=0
 timer_state_saved=0
 daily_timer_active=0
 jiuyou_timer_active=0
+supreme_timer_present=0
+supreme_timer_active=0
 
 wait_for_health() {
   health_release="$1"
@@ -129,6 +131,13 @@ restore_timers() {
     if ! sudo -n systemctl start wendingtai-jiuyou-pool.timer </dev/null; then timer_restore_failed=1; fi
   else
     if ! sudo -n systemctl stop wendingtai-jiuyou-pool.timer </dev/null; then timer_restore_failed=1; fi
+  fi
+  if [ "$supreme_timer_present" = '1' ]; then
+    if [ "$supreme_timer_active" = '1' ]; then
+      if ! sudo -n systemctl start wendingtai-supreme-daily.timer </dev/null; then timer_restore_failed=1; fi
+    else
+      if ! sudo -n systemctl stop wendingtai-supreme-daily.timer </dev/null; then timer_restore_failed=1; fi
+    fi
   fi
   return "$timer_restore_failed"
 }
@@ -386,6 +395,15 @@ read_timer_state() {
   esac
 }
 
+optional_unit_present() {
+  unit_load_state="$(systemd_property LoadState "$1")" || return 1
+  case "$unit_load_state" in
+    loaded) printf '1' ;;
+    not-found) printf '0' ;;
+    *) echo "Cannot safely determine load state for $1: $unit_load_state" >&2; return 1 ;;
+  esac
+}
+
 daily_timer_active="$(read_timer_state wendingtai-daily-collection.timer)" || {
   echo 'Could not record the daily collection timer state.' >&2
   exit 1
@@ -394,9 +412,22 @@ jiuyou_timer_active="$(read_timer_state wendingtai-jiuyou-pool.timer)" || {
   echo 'Could not record the Jiuyou timer state.' >&2
   exit 1
 }
+supreme_timer_present="$(optional_unit_present wendingtai-supreme-daily.timer)" || {
+  echo 'Could not determine whether the Supreme daily timer is installed.' >&2
+  exit 1
+}
+if [ "$supreme_timer_present" = '1' ]; then
+  supreme_timer_active="$(read_timer_state wendingtai-supreme-daily.timer)" || {
+    echo 'Could not record the Supreme daily timer state.' >&2
+    exit 1
+  }
+fi
 timer_state_saved=1
 sudo -n systemctl stop wendingtai-daily-collection.timer </dev/null
 sudo -n systemctl stop wendingtai-jiuyou-pool.timer </dev/null
+if [ "$supreme_timer_present" = '1' ]; then
+  sudo -n systemctl stop wendingtai-supreme-daily.timer </dev/null
+fi
 
 verify_stopped_timer() {
   stopped_state="$(systemd_property ActiveState "$1")" || return 1
@@ -413,6 +444,12 @@ verify_stopped_timer wendingtai-jiuyou-pool.timer || {
   echo 'Could not confirm that the Jiuyou timer is stopped.' >&2
   exit 1
 }
+if [ "$supreme_timer_present" = '1' ]; then
+  verify_stopped_timer wendingtai-supreme-daily.timer || {
+    echo 'Could not confirm that the Supreme daily timer is stopped.' >&2
+    exit 1
+  }
+fi
 
 check_collector_inactive() {
   collector_state="$(systemd_property ActiveState "$1")" || return 1
@@ -435,6 +472,16 @@ assert_collector_idle() {
     echo 'Jiuyou workload is active or could not be checked.' >&2
     return 1
   }
+  supreme_service_present="$(optional_unit_present wendingtai-supreme-daily.service)" || {
+    echo 'Could not determine whether the Supreme daily service is installed.' >&2
+    return 1
+  }
+  if [ "$supreme_service_present" = '1' ]; then
+    check_collector_inactive wendingtai-supreme-daily.service || {
+      echo 'Supreme daily workload is active or could not be checked.' >&2
+      return 1
+    }
+  fi
   pgrep_status="$(sudo -n sh -c 'pgrep -u "$1" -f "$2" >/dev/null 2>&1; result=$?; printf "%s" "$result"; [ "$result" -le 1 ]' \
     sh "$service_user" '(^|[ /])python[0-9.]*( |$)')" || {
     echo 'Could not confirm there are no service-user Python processes.' >&2
