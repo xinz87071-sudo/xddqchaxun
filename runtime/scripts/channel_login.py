@@ -459,9 +459,10 @@ def channel_login(
 
     manual_requested = captcha_handler is None and os.environ.get('XDDQ_CAPTCHA_MODE') == 'manual'
 
-    def captcha_failure(reason, *, signal_source=None):
+    def captcha_failure(reason, *, signal_source=None, verify_code=None):
         if not manual_requested:
-            return automatic_captcha.failure(reason, signal_source=signal_source)
+            return automatic_captcha.failure(reason, signal_source=signal_source,
+                                             verify_code=verify_code)
         status, substage, message = {
             'cancelled': ('failed', 'cancelled', '人工验证码已取消'),
             'timeout': ('failed', 'manual_timeout', '等待人工验证码超时'),
@@ -594,7 +595,8 @@ def channel_login(
         record_failure(problem)
         raise problem from None
     except CaptchaFailure as exc:
-        problem = captcha_failure(exc.reason, signal_source=getattr(exc, 'signal_source', None))
+        problem = captcha_failure(exc.reason, signal_source=getattr(exc, 'signal_source', None),
+                                  verify_code=getattr(exc, 'verify_code', None))
         record_failure(problem)
         raise problem from None
     except LoginStageError as exc:

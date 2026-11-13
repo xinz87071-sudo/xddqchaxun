@@ -151,6 +151,21 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(actual,str(expected))
 
 
+class FailureTests(unittest.TestCase):
+    def test_sdk_rejected_verify_code_is_preserved_without_frequency_inference(self):
+        error = automatic_captcha.failure('sdk_rejected', verify_code=12)
+        self.assertEqual((error.phase, error.status, error.substage, error.numeric_code),
+                         ('captcha', 'failed', 'auto_sdk_rejected', 12))
+        self.assertIsNone(error.signal_source)
+
+    def test_other_reasons_and_invalid_codes_never_gain_numeric_code(self):
+        for reason, code in [('sdk_rejected', code) for code in
+                             (None, True, False, 0, -1, 1000000, '12', 12.0, [], {})] + [
+                                 ('sdk_frequency', 12), ('timeout', 12), ('risk_control', 12)]:
+            with self.subTest(reason=reason, code=code):
+                self.assertIsNone(automatic_captcha.failure(reason, verify_code=code).numeric_code)
+
+
 class ProofTests(unittest.TestCase):
     def test_binding_ret_and_material_are_strict(self):
         challenge={"attemptId":"synthetic-attempt","appid":"190330050","timeoutSeconds":180}

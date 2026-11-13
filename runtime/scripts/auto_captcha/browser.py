@@ -7,6 +7,7 @@ are imported only when a solve is requested.
 """
 from __future__ import annotations
 
+import json
 import math
 import struct
 import time
@@ -28,6 +29,10 @@ _MAX_SECONDS = 180.0
 _STABILITY_ROUNDS = 30
 _POLL_MS = 100
 _EXPECTED_FRAME_URL = FRAME_ORIGIN + FRAME_PATH
+_VERIFY_HOSTS = frozenset({'turing.captcha.qcloud.com', 'turing.captcha.gtimg.com'})
+_VERIFY_PATH = '/cap_union_new_verify'
+# Parsing/acceptance cap; Playwright still buffers the complete HTTP response.
+_MAX_VERIFY_BYTES = 16384
 
 _SHELL_HTML = f'''<!doctype html>
 <html><head><meta charset="utf-8"></head><body>
@@ -124,6 +129,62 @@ class _CallbackProofReady(Exception):
 
     def __init__(self, proof: dict[str, Any]):
         self.proof = proof
+
+
+class _VerifyState:
+    """Retain only one request identity and a bounded rejection code."""
+
+    __slots__ = ('started', 'request', 'finished', 'code')
+
+    def __init__(self) -> None:
+        self.started = False
+        self.request = None
+        self.finished = False
+        self.code: int | None = None
+
+
+def _verify_url_matches(url: Any) -> bool:
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme == 'https' and parsed.netloc in _VERIFY_HOSTS
+                and parsed.path == _VERIFY_PATH and not parsed.fragment)
+    except (TypeError, ValueError):
+        return False
+
+
+def _verify_rejection_code(body: Any) -> int | None:
+    if type(body) is not bytes or not 0 < len(body) <= _MAX_VERIFY_BYTES:
+        return None
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate JSON key')
+            result[key] = value
+        return result
+
+    def reject_constant(_value):
+        raise ValueError('invalid JSON constant')
+
+    try:
+        payload = json.loads(body.decode('utf-8'), object_pairs_hook=unique_object,
+                             parse_constant=reject_constant)
+        if type(payload) is not dict:
+            return None
+        code = payload.get('errorCode')
+        if type(code) is str:
+            if not code or not code.isascii() or not code.isdigit():
+                return None
+            digits = code.lstrip('0')
+            if len(digits) > 6:
+                return None
+            code = int(digits or '0')
+        return code if type(code) is int and 1 <= code <= 999999 else None
+    except (UnicodeError, ValueError, TypeError, RecursionError):
+        return None
 
 
 def _number(value: Any) -> float:
@@ -531,7 +592,7 @@ class StandaloneBrowserSolver:
     def _dispatch_one_gesture(self, context: Any, frame: Any,
                               start: tuple[float, float], end: tuple[float, float],
                               deadline: float, page: Any,
-                              state: _CallbackState) -> None:
+                              state: _CallbackState, verify: _VerifyState) -> None:
         self._ensure_frame_current(page, frame, state)
         try:
             # A cross-origin iframe is not guaranteed to have a separate CDP
@@ -576,6 +637,9 @@ class StandaloneBrowserSolver:
         finally:
             if press_attempted:
                 try:
+                    # Ignore verify traffic before this attempt's release, but
+                    # accept a request dispatched synchronously by this send.
+                    verify.started = True
                     session.send('Input.dispatchMouseEvent', {
                         'type': 'mouseReleased', 'x': end[0], 'y': end[1],
                         'button': 'left', 'buttons': 0, 'clickCount': 1,
@@ -627,6 +691,64 @@ class StandaloneBrowserSolver:
                 return False
         return accept
 
+    def _watch_verify_response(self, page: Any, frame: Any,
+                               state: _CallbackState, verify: _VerifyState) -> None:
+        def callback_arrived():
+            return state.failure is not None or state.result is not None
+
+        def requested(request):
+            if not verify.started or verify.request is not None or callback_arrived():
+                return
+            try:
+                if (not _verify_url_matches(request.url) or request.method != 'POST'
+                        or request.resource_type not in {'xhr', 'fetch'}
+                        or request.frame is not frame
+                        or getattr(frame, 'parent_frame', None) is not page.main_frame
+                        or not _frame_matches(getattr(frame, 'url', None))
+                        or request.redirected_from is not None
+                        or request.redirected_to is not None):
+                    return
+                if not callback_arrived():
+                    verify.request = request
+            except Exception:
+                # A missing/unreadable event is not an authoritative failure.
+                return
+
+        def finished(request):
+            if request is not verify.request or verify.finished or callback_arrived():
+                return
+            verify.finished = True
+            try:
+                response = request.response()
+                if callback_arrived() or response is None:
+                    return
+                if (response.request is not request or response.status != 200
+                        or response.url != request.url
+                        or request.redirected_from is not None
+                        or request.redirected_to is not None):
+                    return
+                headers = response.headers
+                if callback_arrived():
+                    return
+                length = headers.get('content-length')
+                if length is not None:
+                    if (type(length) is not str or not length.isascii()
+                            or not length.isdigit() or len(length) > 10
+                            or not 0 < int(length) <= _MAX_VERIFY_BYTES):
+                        return
+                # This reads Playwright's complete received response; the cap
+                # bounds JSON parsing/acceptance, not network/body buffering.
+                body = response.body()
+                if not callback_arrived():
+                    verify.code = _verify_rejection_code(body)
+            except Exception:
+                # Never expose a response body or exception. The driver checks
+                # SDK callback, cancellation and its original deadline next.
+                return
+
+        page.on('request', requested)
+        page.on('requestfinished', finished)
+
     def _run_browser(self, playwright: Any, challenge: dict, deadline: float,
                      plan_capture: Callable, capture_fingerprint: Callable,
                      assert_capture_matches: Callable) -> dict:
@@ -636,6 +758,7 @@ class StandaloneBrowserSolver:
         result: dict | None = None
         failure: str | None = None
         failure_source: str | None = None
+        failure_verify_code: int | None = None
         cleanup_failed = False
         try:
             self._check_abort(deadline)
@@ -678,6 +801,8 @@ class StandaloneBrowserSolver:
             self._check_callback_state(state)
             frame = self._resolve_frame(page, deadline, state)
             self._check_callback_state(state)
+            verify = _VerifyState()
+            self._watch_verify_response(page, frame, state, verify)
             self._wait_for_challenge_ready(page, frame, deadline, state)
             self._check_abort(deadline)
             self._emit('opened')
@@ -721,14 +846,12 @@ class StandaloneBrowserSolver:
             self._check_callback_state(state)
 
             self._dispatch_one_gesture(
-                context, frame, start, end, deadline, page, state)
+                context, frame, start, end, deadline, page, state, verify)
             self._check_callback_state(state)
             if state.failure is not None:
                 raise CaptchaFailure(state.failure, signal_source=state.signal_source)
             self._emit('dragged')
 
-            dragged_background = fresh_geometry['inner']['background_fingerprint']
-            changed_background = None
             while result is None:
                 self._check_callback_state(state)
                 self._check_abort(deadline)
@@ -740,38 +863,8 @@ class StandaloneBrowserSolver:
                     result = state.result
                     break
                 self._check_callback_state(state)
-                try:
-                    frames = [candidate for candidate in page.frames
-                              if candidate is not page.main_frame
-                              and getattr(candidate, 'parent_frame', None) is page.main_frame
-                              and _frame_matches(getattr(candidate, 'url', None))]
-                    self._check_callback_state(state)
-                    inner = None
-                    if len(frames) == 1:
-                        current_frame = frames[0]
-                        self._ensure_frame_current(page, current_frame, state)
-                        inner = current_frame.evaluate(_INNER_GEOMETRY_JS)
-                        self._check_callback_state(state)
-                except _CallbackProofReady:
-                    raise
-                except Exception:
-                    # SDK teardown/loading can temporarily hide or detach the
-                    # frame. A concurrent callback always wins over this read.
-                    self._check_callback_state(state)
-                    inner = None
-                self._check_abort(deadline)
-                self._check_callback_state(state)
-                background = (inner.get('background_fingerprint')
-                              if isinstance(inner, Mapping) else None)
-                if (isinstance(background, str) and background
-                        and background != dragged_background):
-                    # A new challenge is terminal for this one-shot attempt,
-                    # but one transient observation is not enough evidence.
-                    if background == changed_background:
-                        raise CaptchaFailure('challenge_changed')
-                    changed_background = background
-                else:
-                    changed_background = None
+                if verify.code is not None:
+                    raise CaptchaFailure('sdk_rejected', verify_code=verify.code)
                 try:
                     page.wait_for_timeout(min(_POLL_MS, self._remaining_ms(deadline)))
                 except Exception:
@@ -783,6 +876,7 @@ class StandaloneBrowserSolver:
         except CaptchaFailure as exc:
             failure = exc.reason
             failure_source = exc.signal_source
+            failure_verify_code = exc.verify_code
         except _CallbackProofReady as ready:
             result = ready.proof
         except Exception:
@@ -800,7 +894,8 @@ class StandaloneBrowserSolver:
                         except Exception:
                             cleanup_failed = True
         if failure is not None:
-            raise CaptchaFailure(failure, signal_source=failure_source) from None
+            raise CaptchaFailure(failure, signal_source=failure_source,
+                                 verify_code=failure_verify_code) from None
         if cleanup_failed or result is None:
             raise CaptchaFailure('browser_error') from None
         try:

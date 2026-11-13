@@ -5,6 +5,7 @@ open a socket, load the Tencent SDK, or read account material.
 """
 from __future__ import annotations
 
+import json
 import struct
 import sys
 import time
@@ -99,6 +100,8 @@ class FakeFrame:
             inner = geometry()['inner']
             if self.page.scenario.get('bad_child_size'):
                 inner['viewport']['width'] = 399
+            if 'initial_background_fingerprint' in self.page.scenario:
+                inner['background_fingerprint'] = self.page.scenario['initial_background_fingerprint']
             if self.page.cdp is not None and self.page.cdp.detached:
                 self.page.checkpoint('post_drag_geometry')
                 fingerprints = self.page.scenario.get('post_drag_fingerprints')
@@ -129,6 +132,43 @@ class FakeRoute:
         self.continued = True
 
 
+class FakeVerifyResponse:
+    def __init__(self, request, spec):
+        self.request = request
+        self.url = spec.get('response_url', request.url)
+        self.status = spec.get('status', 200)
+        self._body = spec.get('body', json.dumps(spec.get('json', {'errorCode': '12'})).encode())
+        self._headers = spec.get('headers', {'content-length': str(len(self._body))})
+
+    @property
+    def headers(self):
+        self.request.page.checkpoint('verify_headers')
+        return self._headers
+
+    def body(self):
+        self.request.page.checkpoint('verify_body')
+        return self._body
+
+
+class FakeVerifyRequest:
+    def __init__(self, page, spec):
+        self.page = page
+        self.url = spec.get('url', 'https://turing.captcha.qcloud.com/cap_union_new_verify')
+        self.method = spec.get('method', 'POST')
+        self.resource_type = spec.get('resource_type', 'xhr')
+        self.frame = (page.main_frame if spec.get('frame') == 'main'
+                      else FakeFrame(page, browser_module._EXPECTED_FRAME_URL,
+                                     page.main_frame) if spec.get('frame') == 'other'
+                      else page.challenge_frame)
+        self.redirected_from = object() if spec.get('redirected_from') else None
+        self.redirected_to = object() if spec.get('redirected_to') else None
+        self._response = FakeVerifyResponse(self, spec)
+
+    def response(self):
+        self.page.checkpoint('verify_response')
+        return self._response
+
+
 class FakeCDP:
     def __init__(self, page):
         self.page = page
@@ -138,6 +178,7 @@ class FakeCDP:
     def send(self, method, params):
         self.calls.append((method, dict(params)))
         index = len(self.calls)
+        self.page.checkpoint('cdp')
         if self.page.scenario.get('fail_cdp_at') == index:
             raise RuntimeError('untrusted fake CDP detail')
         if self.page.scenario.get('callback_at_cdp') == index:
@@ -178,6 +219,9 @@ class FakePage:
         self.closed = False
         self.cdp = None
         self.operation_counts = {}
+        self.handlers = {}
+        self.verify_requests = [FakeVerifyRequest(self, spec)
+                                for spec in scenario.get('verify_requests', [])]
 
     @property
     def frames(self):
@@ -190,6 +234,10 @@ class FakePage:
         self.operation_counts[operation] = count
         if self.scenario.get('advance_clock_at_operation') == (operation, count):
             self.scenario['clock'].now += 180
+        for event_operation, event_count, event, request_index in self.scenario.get('verify_events', []):
+            if (operation, count) == (event_operation, event_count):
+                for handler in tuple(self.handlers.get(event, [])):
+                    handler(self.verify_requests[request_index])
         if self.scenario.get('callback_at_operation') == (operation, count):
             self.binding({'page': self, 'frame': self.main_frame},
                          self.scenario.get('proof', VALID_PROOF))
@@ -202,6 +250,9 @@ class FakePage:
     def route(self, pattern, handler):
         assert pattern == '**/*'
         self.route_handler = handler
+
+    def on(self, event, handler):
+        self.handlers.setdefault(event, []).append(handler)
 
     def expose_binding(self, name, handler):
         assert name == '__standaloneCaptchaCallback'
@@ -777,27 +828,25 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
 
         self.solver._on_stage = stage
 
-    def test_post_drag_stable_new_challenge_ends_without_callback_or_second_gesture(self):
+    def test_post_drag_stable_dom_change_without_callback_keeps_original_deadline(self):
         self.scenario['post_drag_fingerprints'] = ['new-challenge', 'new-challenge']
         with self.assertRaises(CaptchaFailure) as raised:
             self.call_post_drag_solver()
-        self.assertEqual(raised.exception.reason, 'challenge_changed')
-        self.assertEqual(str(raised.exception), 'auto_captcha:challenge_changed')
+        self.assertEqual(raised.exception.reason, 'timeout')
+        self.assertEqual(str(raised.exception), 'auto_captcha:timeout')
         self.assertIsNone(raised.exception.signal_source)
         page = self.assert_post_drag_one_shot_cleanup()
-        self.assertEqual(page.operation_counts['post_drag_geometry'], 2)
-        self.assertLess(self.scenario['clock'].now, 0.4)
+        self.assertGreaterEqual(self.scenario['clock'].now, 180)
         self.assertEqual(self.stages, ['opened', 'planned', 'dragged'])
 
-    def test_post_drag_replaced_trusted_frame_ends_new_challenge_without_second_gesture(self):
+    def test_post_drag_replaced_frame_without_callback_keeps_original_deadline(self):
         self.set_post_drag_frame_layout('replaced')
         self.scenario['post_drag_fingerprints'] = ['new-challenge', 'new-challenge']
         with self.assertRaises(CaptchaFailure) as raised:
             self.call_post_drag_solver()
-        self.assertEqual(raised.exception.reason, 'challenge_changed')
+        self.assertEqual(raised.exception.reason, 'timeout')
         page = self.assert_post_drag_one_shot_cleanup()
-        self.assertEqual(page.operation_counts['post_drag_geometry'], 2)
-        self.assertLess(self.scenario['clock'].now, 0.4)
+        self.assertGreaterEqual(self.scenario['clock'].now, 180)
 
     def test_post_drag_untrusted_missing_or_ambiguous_frames_cannot_confirm_change(self):
         for layout in ('untrusted', 'nested', 'missing', 'ambiguous'):
@@ -813,50 +862,24 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
                 page = self.assert_post_drag_one_shot_cleanup()
                 self.assertEqual(page.operation_counts.get('post_drag_geometry', 0), 0)
 
-    def test_post_drag_frame_inventory_callback_wins_over_rebind_or_read_error(self):
-        for layout in ('replaced', 'ambiguous'):
-            for raises in (False, True):
-                for ret, duplicate in ((0, False), (1, False), (0, True)):
-                    with self.subTest(layout=layout, raises=raises,
-                                      ret=ret, duplicate=duplicate):
-                        self.setUp()
-                        self.set_post_drag_frame_layout(layout)
-                        self.scenario.update(
-                            callback_at_operation=('post_drag_frames', 1),
-                            proof={**VALID_PROOF, 'ret': ret}, duplicate_callback=duplicate)
-                        if raises:
-                            self.scenario['raise_at_operation'] = ('post_drag_frames', 1)
-                        if ret == 0 and not duplicate:
-                            result = self.call_post_drag_solver()
-                            self.assertEqual(result, {
-                                'attemptId': 'attempt-fixture-1', 'appid': '190330050',
-                                **VALID_PROOF})
-                        else:
-                            with self.assertRaises(CaptchaFailure) as raised:
-                                self.call_post_drag_solver()
-                            self.assertEqual(raised.exception.reason, 'sdk_rejected')
-                        self.assert_post_drag_one_shot_cleanup()
-                        self.assertLess(self.scenario['clock'].now, 0.3)
-
-    def test_post_drag_changed_fingerprint_must_repeat_consecutively(self):
+    def test_post_drag_changing_fingerprints_are_not_authoritative(self):
         self.scenario['post_drag_fingerprints'] = ['new-a', 'new-b', 'new-b']
         with self.assertRaises(CaptchaFailure) as raised:
             self.call_post_drag_solver()
-        self.assertEqual(raised.exception.reason, 'challenge_changed')
+        self.assertEqual(raised.exception.reason, 'timeout')
         page = self.assert_post_drag_one_shot_cleanup()
-        self.assertEqual(page.operation_counts['post_drag_geometry'], 3)
-        self.assertLess(self.scenario['clock'].now, 0.5)
+        self.assertGreaterEqual(self.scenario['clock'].now, 180)
 
-    def test_post_drag_read_cannot_confirm_change_after_deadline_but_callback_still_wins(self):
+    def test_post_drag_wait_deadline_preserves_callback_priority(self):
         for ret in (None, 0, 1):
             with self.subTest(ret=ret):
                 self.setUp()
                 self.scenario.update(
                     post_drag_fingerprints=['new-challenge', 'new-challenge'],
-                    advance_clock_at_operation=('post_drag_geometry', 2))
+                    advance_clock_at_operation=('wait', 2))
                 if ret is not None:
                     self.scenario.update(
-                        callback_at_operation=('post_drag_geometry', 2),
+                        callback_at_operation=('wait', 2),
                         proof={**VALID_PROOF, 'ret': ret})
                 if ret == 0:
                     result = self.call_post_drag_solver()
@@ -872,45 +895,21 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
     def test_post_drag_transient_change_recovery_preserves_later_success(self):
         self.scenario.update(
             post_drag_fingerprints=['transient', 'a81f12', 'transient', 'a81f12'],
-            callback_at_operation=('post_drag_geometry', 4))
+            callback_at_operation=('wait', 4))
         result = self.call_post_drag_solver()
         self.assertEqual(result, {
             'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
         page = self.assert_post_drag_one_shot_cleanup()
-        self.assertEqual(page.operation_counts['post_drag_geometry'], 4)
+        self.assertEqual(len(page.waits), 4)
         self.assertEqual(self.stages, ['opened', 'planned', 'dragged', 'sdk_passed'])
 
-    def test_post_drag_missing_or_failed_read_breaks_change_confirmation(self):
-        cases = (
-            {'post_drag_fingerprints': ['new-challenge', None, 'new-challenge'],
-             'callback_at_operation': ('post_drag_geometry', 4)},
-            {'post_drag_fingerprints': [
-                'new-challenge', RuntimeError('synthetic detached frame'), 'new-challenge'],
-             'callback_at_operation': ('post_drag_geometry', 4)},
-            {'post_drag_fingerprints': ['new-challenge'],
-             'missing_iframe_at_count': 7,
-             'callback_at_operation': ('iframe_count', 9)},
-            {'post_drag_fingerprints': ['new-challenge'],
-             'raise_at_operation': ('iframe_src', 7),
-             'callback_at_operation': ('iframe_count', 9)},
-        )
-        for scenario in cases:
-            with self.subTest(scenario=scenario):
-                self.setUp()
-                self.scenario.update(scenario)
-                result = self.call_post_drag_solver()
-                self.assertEqual(result, {
-                    'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
-                self.assert_post_drag_one_shot_cleanup()
-                self.assertLess(self.scenario['clock'].now, 0.6)
-
-    def test_post_drag_callback_wins_when_new_challenge_is_confirmed(self):
+    def test_post_drag_sdk_callback_is_authoritative_after_dom_change(self):
         for ret, duplicate in ((0, False), (1, False), (0, True)):
             with self.subTest(ret=ret, duplicate=duplicate):
                 self.setUp()
                 self.scenario.update(
                     post_drag_fingerprints=['new-challenge', 'new-challenge'],
-                    callback_at_operation=('post_drag_geometry', 2),
+                    callback_at_operation=('wait', 3),
                     proof={**VALID_PROOF, 'ret': ret}, duplicate_callback=duplicate)
                 if ret == 0 and not duplicate:
                     result = self.call_post_drag_solver()
@@ -923,34 +922,268 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
                     self.assertEqual(raised.exception.reason, 'sdk_rejected')
                     self.assertNotIn('sdk_passed', self.stages)
                 page = self.assert_post_drag_one_shot_cleanup()
-                self.assertEqual(page.operation_counts['post_drag_geometry'], 2)
+                self.assertEqual(len(page.waits), 3)
 
-    def test_post_drag_callback_wins_over_missing_frame_or_read_error(self):
+    def assert_late_post_drag_success(self):
+        try:
+            result = self.call_post_drag_solver()
+        except CaptchaFailure as exc:
+            self.assert_post_drag_one_shot_cleanup()
+            self.fail('Non-authoritative DOM state preempted a valid SDK callback: '
+                      + exc.reason)
+        self.assertEqual(result, {
+            'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+        self.assert_post_drag_one_shot_cleanup()
+        self.assertEqual(self.stages, ['opened', 'planned', 'dragged', 'sdk_passed'])
+
+    def test_post_drag_changed_dom_does_not_discard_late_success_callback(self):
+        for replaced_frame in (False, True):
+            with self.subTest(replaced_frame=replaced_frame):
+                self.setUp()
+                if replaced_frame:
+                    self.set_post_drag_frame_layout('replaced')
+                self.scenario.update(
+                    post_drag_fingerprints=['new-challenge', 'new-challenge'],
+                    # The first wait stabilizes the pre-drag capture. Deliver
+                    # this callback during the second post-drag wait, not as a
+                    # side effect of a DOM read that production may remove.
+                    callback_at_operation=('wait', 3))
+                self.assert_late_post_drag_success()
+
+    def test_post_drag_url_query_only_change_preserves_late_success_callback(self):
+        # Literal hashes observed by running _INNER_GEOMETRY_JS offline for
+        # url("https://example.invalid/same.png?token=old") and token=new.
+        # Both URLs identify the same image-byte fixture: a URL change alone
+        # is not an authoritative verification result.
+        self.scenario.update(
+            initial_background_fingerprint='993ef41b',
+            post_drag_fingerprints=['599b854c', '599b854c'],
+            callback_at_operation=('wait', 3))
+        self.assert_late_post_drag_success()
+
+    def test_post_drag_background_none_transition_preserves_late_success_callback(self):
+        # The existing geometry script returns ada7afdb for backgroundImage
+        # 'none' while the elements retain visible, positive rectangles.
+        # Two such observations followed by restoration are not SDK rejection.
+        self.scenario.update(
+            initial_background_fingerprint='993ef41b',
+            post_drag_fingerprints=['ada7afdb', 'ada7afdb', '993ef41b'],
+            callback_at_operation=('wait', 4))
+        self.assert_late_post_drag_success()
+
+    def test_post_drag_changed_dom_preserves_late_structural_callback_rejection(self):
         cases = (
-            ('iframe_count', 6, {'missing_iframe_at_count': 6}),
-            ('iframe_count', 6, {'raise_at_operation': ('iframe_count', 6)}),
-            ('iframe_src', 6, {'raise_at_operation': ('iframe_src', 6)}),
-            ('post_drag_geometry', 1, {'post_drag_fingerprints': [None]}),
-            ('post_drag_geometry', 1, {
-                'post_drag_fingerprints': [RuntimeError('synthetic detached frame')]}),
+            ({**VALID_PROOF, 'ret': 1}, False),
+            ({'ret': 0, 'randstr': 'rand-fixture'}, False),
+            (VALID_PROOF, True),
         )
-        for operation, occurrence, scenario in cases:
-            for ret in (0, 1):
-                with self.subTest(operation=operation, scenario=scenario, ret=ret):
+        for proof, duplicate in cases:
+            with self.subTest(proof=proof, duplicate=duplicate):
+                self.setUp()
+                self.scenario.update(
+                    post_drag_fingerprints=['new-challenge', 'new-challenge'],
+                    callback_at_operation=('wait', 3),
+                    proof=proof, duplicate_callback=duplicate)
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_post_drag_solver()
+                self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                self.assertIsNone(raised.exception.signal_source)
+                self.assert_post_drag_one_shot_cleanup()
+                self.assertNotIn('sdk_passed', self.stages)
+
+    def set_verify_response(self, spec=None):
+        self.scenario.update(
+            verify_requests=[spec or {}],
+            verify_events=[('cdp', 4, 'request', 0), ('wait', 2, 'requestfinished', 0)])
+
+    def test_verify_requests_before_release_cannot_preempt_later_sdk_success(self):
+        for cdp_index in (1, 2, 3):
+            for finished_during_input in (False, True):
+                with self.subTest(cdp_index=cdp_index,
+                                  finished_during_input=finished_during_input):
                     self.setUp()
+                    self.set_verify_response()
+                    finish = (('cdp', cdp_index) if finished_during_input else ('wait', 2))
                     self.scenario.update(
-                        scenario, callback_at_operation=(operation, occurrence),
-                        proof={**VALID_PROOF, 'ret': ret})
-                    if ret == 0:
-                        result = self.call_post_drag_solver()
-                        self.assertEqual(result, {
-                            'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+                        verify_events=[('cdp', cdp_index, 'request', 0),
+                                       (*finish, 'requestfinished', 0)],
+                        callback_at_operation=('wait', 3))
+                    self.assert_late_post_drag_success()
+
+    def test_verify_request_during_release_send_remains_authoritative(self):
+        for finish in (('cdp', 4), ('wait', 2)):
+            with self.subTest(finish=finish):
+                self.setUp()
+                self.set_verify_response()
+                self.scenario['verify_events'] = [
+                    ('cdp', 4, 'request', 0), (*finish, 'requestfinished', 0)]
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_post_drag_solver()
+                self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                self.assertEqual(raised.exception.verify_code, 12)
+                self.assertLess(self.scenario['clock'].now, 0.5)
+                self.assert_post_drag_one_shot_cleanup()
+
+    def test_trusted_verify_nonzero_code_ends_one_shot_with_bounded_code(self):
+        for code in (12, '12', '00012', 1, '999999'):
+            for host in ('turing.captcha.qcloud.com', 'turing.captcha.gtimg.com'):
+                with self.subTest(code=code, host=host):
+                    self.setUp()
+                    self.set_verify_response({
+                        'url': 'https://' + host + '/cap_union_new_verify',
+                        'json': {'errorCode': code, 'ticket': 'must-not-return'}})
+                    with self.assertRaises(CaptchaFailure) as raised:
+                        self.call_post_drag_solver()
+                    self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                    self.assertEqual(raised.exception.verify_code, int(code))
+                    self.assertEqual(str(raised.exception), 'auto_captcha:sdk_rejected')
+                    self.assertLess(self.scenario['clock'].now, 0.5)
+                    self.assert_post_drag_one_shot_cleanup()
+
+    def test_verify_zero_or_invalid_code_never_returns_response_tickets_as_proof(self):
+        for code in (0, '0', True, 12.0, -12, 1000000, '1000000', ' 12', '+12', '１２', '1e1', None, [], {}):
+            with self.subTest(code=code):
+                self.setUp()
+                self.set_verify_response({'json': {
+                    'errorCode': code, 'ticket': 'response-ticket', 'randstr': 'response-rand'}})
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_post_drag_solver()
+                self.assertEqual(raised.exception.reason, 'timeout')
+                self.assertIsNone(raised.exception.verify_code)
+                self.assertGreaterEqual(self.scenario['clock'].now, 180)
+                self.assert_post_drag_one_shot_cleanup()
+
+    def test_verify_zero_waits_for_real_callback_and_fetch_rejection_is_supported(self):
+        self.set_verify_response({'resource_type': 'fetch', 'json': {
+            'errorCode': 0, 'ticket': 'not-sdk-ticket', 'randstr': 'not-sdk-rand'}})
+        self.scenario['callback_at_operation'] = ('wait', 3)
+        self.assert_late_post_drag_success()
+        self.setUp()
+        self.set_verify_response({'resource_type': 'fetch'})
+        with self.assertRaises(CaptchaFailure) as raised:
+            self.call_post_drag_solver()
+        self.assertEqual(raised.exception.reason, 'sdk_rejected')
+        self.assertEqual(raised.exception.verify_code, 12)
+
+    def test_verify_requires_exact_origin_post_xhr_or_fetch_and_resolved_frame(self):
+        cases = (
+            {'url': 'http://turing.captcha.qcloud.com/cap_union_new_verify'},
+            {'url': 'https://turing.captcha.qcloud.com.evil.invalid/cap_union_new_verify'},
+            {'url': 'https://user@turing.captcha.qcloud.com/cap_union_new_verify'},
+            {'url': 'https://turing.captcha.qcloud.com/cap_union_new_verify/extra'},
+            {'url': 'https://turing.captcha.qcloud.com:443/cap_union_new_verify'},
+            {'method': 'GET'}, {'resource_type': 'document'}, {'frame': 'main'},
+            {'frame': 'other'}, {'redirected_from': True}, {'redirected_to': True},
+            {'response_url': 'https://example.invalid/cap_union_new_verify'}, {'status': 302},
+        )
+        for spec in cases:
+            with self.subTest(spec=spec):
+                self.setUp()
+                self.set_verify_response(spec)
+                self.scenario['callback_at_operation'] = ('wait', 3)
+                self.assert_late_post_drag_success()
+
+    def test_verify_malformed_duplicate_or_oversized_body_is_not_authoritative(self):
+        cases = (
+            {'body': b'not-json'}, {'body': b'[]'}, {'body': b'{}'},
+            {'body': b'{"errorCode":12,"errorCode":0}'},
+            {'body': b'{"errorCode":12,"extra":NaN}'}, {'body': b'\xff'},
+            {'body': b' ' * 16385},
+            {'body': b' ' * 16385, 'headers': {}},
+            {'body': b'{"errorCode":12}', 'headers': {'content-length': '16385'}},
+        )
+        for spec in cases:
+            with self.subTest(size=len(spec['body']), headers=spec.get('headers')):
+                self.setUp()
+                self.set_verify_response(spec)
+                self.scenario['callback_at_operation'] = ('wait', 3)
+                self.assert_late_post_drag_success()
+
+    def test_verify_tracks_only_first_post_gesture_request_and_matching_finished_object(self):
+        self.scenario.update(
+            verify_requests=[{'json': {'errorCode': 12}}, {'json': {'errorCode': 0}}, {}],
+            verify_events=[('plan', 1, 'request', 0), ('cdp', 4, 'request', 1),
+                           ('wait', 2, 'requestfinished', 0), ('wait', 2, 'request', 2),
+                           ('wait', 2, 'requestfinished', 2), ('wait', 2, 'requestfinished', 1)],
+            callback_at_operation=('wait', 3))
+        self.assert_late_post_drag_success()
+
+    def test_verify_failure_preserves_callback_priority_including_duplicate_and_invalid(self):
+        for operation in ('wait', 'verify_response', 'verify_headers', 'verify_body'):
+            for ret, duplicate in ((0, False), (1, False), (0, True)):
+                with self.subTest(operation=operation, ret=ret, duplicate=duplicate):
+                    self.setUp()
+                    self.set_verify_response()
+                    self.scenario.update(
+                        callback_at_operation=(operation, 2 if operation == 'wait' else 1),
+                        proof={**VALID_PROOF, 'ret': ret}, duplicate_callback=duplicate)
+                    if ret == 0 and not duplicate:
+                        self.assert_late_post_drag_success()
                     else:
                         with self.assertRaises(CaptchaFailure) as raised:
                             self.call_post_drag_solver()
                         self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                        self.assertIsNone(raised.exception.verify_code)
+                        self.assert_post_drag_one_shot_cleanup()
+
+    def test_verify_read_error_preserves_later_callback_and_original_timeout(self):
+        for operation in ('verify_response', 'verify_headers', 'verify_body'):
+            for callback in (False, True):
+                with self.subTest(operation=operation, callback=callback):
+                    self.setUp()
+                    self.set_verify_response()
+                    self.scenario['raise_at_operation'] = (operation, 1)
+                    if callback:
+                        self.scenario['callback_at_operation'] = ('wait', 3)
+                        self.assert_late_post_drag_success()
+                    else:
+                        with self.assertRaises(CaptchaFailure) as raised:
+                            self.call_post_drag_solver()
+                        self.assertEqual(raised.exception.reason, 'timeout')
+                        self.assertIsNone(raised.exception.verify_code)
+
+    def test_verify_read_exception_cannot_hide_concurrent_sdk_callback(self):
+        for operation in ('verify_response', 'verify_headers', 'verify_body'):
+            for ret, duplicate in ((0, False), (1, False), (0, True)):
+                with self.subTest(operation=operation, ret=ret, duplicate=duplicate):
+                    self.setUp()
+                    self.set_verify_response()
+                    self.scenario.update(
+                        callback_at_operation=(operation, 1),
+                        raise_at_operation=(operation, 1),
+                        proof={**VALID_PROOF, 'ret': ret}, duplicate_callback=duplicate)
+                    if ret == 0 and not duplicate:
+                        self.assert_late_post_drag_success()
+                    else:
+                        with self.assertRaises(CaptchaFailure) as raised:
+                            self.call_post_drag_solver()
+                        self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                        self.assertIsNone(raised.exception.verify_code)
                     self.assert_post_drag_one_shot_cleanup()
-                    self.assertLess(self.scenario['clock'].now, 0.3)
+
+    def test_verify_declared_oversized_response_is_not_read(self):
+        self.set_verify_response({'headers': {'content-length': '16385'}})
+        self.scenario['callback_at_operation'] = ('wait', 3)
+        self.assert_late_post_drag_success()
+        page = self.manager.playwright.chromium.browser.context.page
+        self.assertEqual(page.operation_counts.get('verify_body', 0), 0)
+
+    def test_verify_result_cannot_override_cancellation_or_deadline(self):
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                self.setUp()
+                self.set_verify_response()
+                if cancelled:
+                    self.solver._cancelled = lambda: (
+                        self.manager.playwright.chromium.browser.context is not None
+                        and self.manager.playwright.chromium.browser.context.page.operation_counts.get('verify_body', 0) > 0)
+                else:
+                    self.scenario['advance_clock_at_operation'] = ('verify_body', 1)
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_post_drag_solver()
+                self.assertEqual(raised.exception.reason, 'cancelled' if cancelled else 'timeout')
+                self.assertIsNone(raised.exception.verify_code)
+                self.assert_post_drag_one_shot_cleanup()
 
     def test_post_drag_unchanged_or_unavailable_challenge_keeps_original_deadline(self):
         for fingerprint in ('a81f12', None, RuntimeError('synthetic detached frame')):

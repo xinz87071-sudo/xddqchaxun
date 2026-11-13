@@ -120,6 +120,71 @@ class AutoCaptchaWorkerTests(unittest.TestCase):
                 for secret in ('raw-page', 'raw-callback', 'ticket-secret', 'rand-secret'):
                     self.assertNotIn(secret, output.getvalue().decode())
 
+    def test_rejected_failure_emits_only_bounded_verify_code(self):
+        FakeSolver.error = CaptchaFailure('sdk_rejected', verify_code=12)
+        result = worker.solve_payload(payload(), solver_factory=FakeSolver)
+        expected = {'version': 1, 'ok': False, 'reason': 'sdk_rejected', 'verifyCode': 12}
+        self.assertEqual(result, expected)
+        output = io.BytesIO()
+        worker.write_envelope(output, result)
+        self.assertEqual(json.loads(output.getvalue()), expected)
+        self.assertEqual(len(FakeSolver.calls), 2)
+
+    def test_failure_contract_keeps_only_sdk_rejected_integer_verify_code(self):
+        for code in (1, 12, 999999):
+            with self.subTest(code=code):
+                failure = CaptchaFailure('sdk_rejected', verify_code=code)
+                self.assertEqual(failure.verify_code, code)
+                self.assertEqual(failure.response_class, 'captcha_challenge')
+                self.assertEqual(str(failure), 'auto_captcha:sdk_rejected')
+        for code in (None, True, False, 0, -1, 1000000, '12', 12.0, [], {}):
+            with self.subTest(code=code):
+                failure = CaptchaFailure('sdk_rejected', verify_code=code)
+                self.assertIsNone(failure.verify_code)
+        for reason in ('sdk_frequency', 'timeout', 'risk_control', 'unknown'):
+            with self.subTest(reason=reason):
+                self.assertIsNone(CaptchaFailure(reason, verify_code=12).verify_code)
+
+    def test_solver_drops_invalid_or_inapplicable_verify_code(self):
+        for reason, code in [('sdk_rejected', code) for code in
+                             (None, True, False, 0, -1, 1000000, '12', 12.0, [], {})] + [
+                                 ('sdk_frequency', 12), ('timeout', 12), ('unknown', 12)]:
+            with self.subTest(reason=reason, code=code):
+                failure = RuntimeError('raw-response ticket-secret rand-secret')
+                failure.reason = reason
+                failure.verify_code = code
+                FakeSolver.error = failure
+                self.assertEqual(worker.solve_payload(payload(), solver_factory=FakeSolver), {
+                    'version': 1, 'ok': False,
+                    'reason': 'browser_error' if reason == 'unknown' else reason})
+
+    def test_writer_rejects_invalid_verify_codes_and_metadata_combinations(self):
+        invalid = [dict(version=1, ok=False, reason='sdk_rejected', verifyCode=code)
+                   for code in (None, True, False, 0, -1, 1000000, '12', 12.0, [], {})]
+        invalid.extend([
+            {'version': 1, 'ok': False, 'reason': 'timeout', 'verifyCode': 12},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'verifyCode': 12},
+            {'version': 1, 'ok': False, 'reason': 'sdk_rejected', 'verifyCode': 12,
+             'signalSource': 'sdk_callback'},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'verifyCode': 12,
+             'signalSource': 'sdk_callback'},
+            {'version': 1, 'ok': False, 'reason': 'sdk_rejected', 'verifyCode': 12,
+             'rawResponse': 'ticket-secret'},
+            {'version': 1, 'ok': True, 'proof': FakeSolver.result, 'verifyCode': 12},
+        ])
+        for envelope in invalid:
+            with self.subTest(envelope=envelope):
+                output = io.BytesIO()
+                worker.write_envelope(output, envelope)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {'version': 1, 'ok': False, 'reason': 'browser_error'})
+
+    def test_writer_preserves_legacy_rejection_without_verify_code(self):
+        envelope = {'version': 1, 'ok': False, 'reason': 'sdk_rejected'}
+        output = io.BytesIO()
+        worker.write_envelope(output, envelope)
+        self.assertEqual(json.loads(output.getvalue()), envelope)
+
     def test_solver_failure_drops_untrusted_or_inapplicable_signal_metadata(self):
         for reason, source in (
             ('sdk_frequency', 'https://secret.example/?ticket=secret'),

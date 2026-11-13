@@ -1,9 +1,15 @@
 import asyncio
+import io
+import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 import automatic_captcha
+import auto_captcha_process
+import auto_captcha_worker
 import channel_login as channel
 from auto_captcha.common import CaptchaFailure
 from login_diagnostics import LoginStageError
@@ -92,6 +98,51 @@ class ChannelAutomaticTests(unittest.TestCase):
         self.assertEqual(caught.exception.substage,"auto_dependency_missing")
         self.assertEqual(post.call_count,1)
         handler.finish.assert_called_once_with(risk=False)
+
+    def test_verify_rejection_roundtrip_reaches_channel_stage_code_without_retry(self):
+        solve_calls = []
+        post_calls = []
+        stages = []
+
+        class RejectedSolver:
+            def __init__(self, **kwargs):
+                pass
+
+            def __call__(self, challenge):
+                solve_calls.append(challenge)
+                raise CaptchaFailure('sdk_rejected', verify_code=12)
+
+        def worker_roundtrip(challenge, **kwargs):
+            payload = json.dumps({'version': 1, 'challenge': challenge,
+                                  'proxy': None, 'headless': True}).encode()
+            result = auto_captcha_worker.solve_payload(payload, solver_factory=RejectedSolver)
+            stream = io.BytesIO()
+            auto_captcha_worker.write_envelope(stream, result)
+            return auto_captcha_process._parse_output(stream.getvalue(), challenge)
+
+        def initial_post(form, timeout):
+            post_calls.append(form)
+            return {'code': 110403}
+
+        with TemporaryDirectory() as directory:
+            handler = automatic_captcha.AutomaticCaptchaHandler(
+                account='synthetic-account', network_profile=DIRECT_PROFILE,
+                gate_path=Path(directory) / 'gate.json', environ={}, solver=worker_roundtrip)
+            with patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler), \
+                 self.assertRaises(LoginStageError) as caught:
+                channel.channel_login(
+                    account='synthetic-account', password='synthetic-password',
+                    post=initial_post, network_profile=DIRECT_PROFILE,
+                    on_stage=lambda *stage: stages.append(stage))
+        self.assertEqual((caught.exception.phase, caught.exception.status,
+                          caught.exception.substage, caught.exception.numeric_code),
+                         ('captcha', 'failed', 'auto_sdk_rejected', 12))
+        self.assertEqual(stages, [('channel', 'captcha_required', 110403),
+                                  ('captcha', 'checking', None), ('captcha', 'failed', 12)])
+        self.assertEqual(len(post_calls), 1)
+        self.assertEqual(len(solve_calls), 1)
+        self.assertNotIn('频率', str(caught.exception))
+        self.assertNotIn('synthetic-password', str(caught.exception))
     def test_explicit_risk_and_local_gate_are_distinct(self):
         for reason,status in (("sdk_frequency","risk_control"),("gate_blocked","failed")):
             handler=Mock(side_effect=CaptchaFailure(reason))

@@ -255,7 +255,8 @@ def _parse_output(raw: Any, challenge: dict[str, Any]) -> dict[str, Any]:
     if (type(decoded.get("version")) is not int or decoded.get("version") != 1):
         raise CaptchaFailure("browser_error")
     if (set(decoded) in ({"version", "ok", "reason"},
-                        {"version", "ok", "reason", "signalSource"})
+                        {"version", "ok", "reason", "signalSource"},
+                        {"version", "ok", "reason", "verifyCode"})
             and decoded.get("ok") is False):
         reason = decoded.get("reason")
         if type(reason) is str and reason in REASONS:
@@ -264,7 +265,12 @@ def _parse_output(raw: Any, challenge: dict[str, Any]) -> dict[str, Any]:
                     reason != "sdk_frequency" or type(source) is not str
                     or source not in SIGNAL_SOURCES):
                 raise CaptchaFailure("browser_error")
-            raise CaptchaFailure(reason, signal_source=source)
+            code = decoded.get("verifyCode")
+            if "verifyCode" in decoded and (
+                    reason != "sdk_rejected" or type(code) is not int
+                    or not 1 <= code <= 999999):
+                raise CaptchaFailure("browser_error")
+            raise CaptchaFailure(reason, signal_source=source, verify_code=code)
         raise CaptchaFailure("browser_error")
     if set(decoded) != {"version", "ok", "proof"} or decoded.get("ok") is not True:
         raise CaptchaFailure("browser_error")

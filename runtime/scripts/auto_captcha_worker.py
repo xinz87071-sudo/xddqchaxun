@@ -297,6 +297,13 @@ def solve_payload(payload: bytes, *, solver_factory: Callable[..., Any] | None =
         if (reason == "sdk_frequency" and type(signal_source) is str
                 and signal_source in SIGNAL_SOURCES):
             response["signalSource"] = signal_source
+        try:
+            verify_code = getattr(exc, "verify_code", None)
+        except BaseException:
+            verify_code = None
+        if (reason == "sdk_rejected" and type(verify_code) is int
+                and 1 <= verify_code <= 999999):
+            response["verifyCode"] = verify_code
         return response
 
 
@@ -308,7 +315,8 @@ def write_envelope(stream: Any, envelope: dict[str, Any]) -> None:
         if (type(envelope.get("version")) is not int or envelope.get("version") != 1):
             raise ValueError("invalid envelope version")
         if set(envelope) in ({"version", "ok", "reason"},
-                             {"version", "ok", "reason", "signalSource"}):
+                             {"version", "ok", "reason", "signalSource"},
+                             {"version", "ok", "reason", "verifyCode"}):
             if (envelope.get("ok") is not False or type(envelope.get("reason")) is not str
                     or envelope.get("reason") not in REASONS):
                 raise ValueError("invalid failure envelope")
@@ -317,6 +325,11 @@ def write_envelope(stream: Any, envelope: dict[str, Any]) -> None:
                 if (envelope["reason"] != "sdk_frequency" or type(source) is not str
                         or source not in SIGNAL_SOURCES):
                     raise ValueError("invalid failure signal source")
+            if "verifyCode" in envelope:
+                code = envelope["verifyCode"]
+                if (envelope["reason"] != "sdk_rejected" or type(code) is not int
+                        or not 1 <= code <= 999999):
+                    raise ValueError("invalid failure verify code")
         elif set(envelope) == {"version", "ok", "proof"}:
             proof = envelope.get("proof")
             if (envelope.get("ok") is not True or type(proof) is not dict

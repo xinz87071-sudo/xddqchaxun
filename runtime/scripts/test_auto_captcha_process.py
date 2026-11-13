@@ -269,6 +269,53 @@ class AutoCaptchaProcessTests(unittest.TestCase):
                 self.mock_popen.assert_called_once()
                 self.mock_tree_cleanup.assert_called_once_with(self.proc)
 
+    def test_worker_verify_code_survives_parent_cleanup_without_retry(self):
+        for code in (1, 12, 999999):
+            with self.subTest(code=code):
+                self.mock_popen.reset_mock()
+                self.mock_tree_cleanup.reset_mock()
+                self.proc.stdout = json.dumps({
+                    'version': 1, 'ok': False, 'reason': 'sdk_rejected',
+                    'verifyCode': code}).encode()
+                with self.assertRaises(CaptchaFailure) as caught:
+                    process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
+                self.assertEqual(caught.exception.reason, 'sdk_rejected')
+                self.assertEqual(getattr(caught.exception, 'verify_code', None), code)
+                self.assertIsNone(caught.exception.signal_source)
+                self.assertEqual(caught.exception.response_class, 'captcha_challenge')
+                self.mock_popen.assert_called_once()
+                self.mock_tree_cleanup.assert_called_once_with(self.proc)
+
+    def test_parent_preserves_legacy_rejection_without_verify_code(self):
+        self.proc.stdout = b'{"version":1,"ok":false,"reason":"sdk_rejected"}'
+        with self.assertRaises(CaptchaFailure) as caught:
+            process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
+        self.assertEqual(caught.exception.reason, 'sdk_rejected')
+        self.assertIsNone(getattr(caught.exception, 'verify_code', None))
+
+    def test_parent_rejects_invalid_verify_codes_and_metadata_combinations(self):
+        invalid = [dict(version=1, ok=False, reason='sdk_rejected', verifyCode=code)
+                   for code in (None, True, False, 0, -1, 1000000, '12', 12.0, [], {})]
+        invalid.extend([
+            {'version': 1, 'ok': False, 'reason': 'timeout', 'verifyCode': 12},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'verifyCode': 12},
+            {'version': 1, 'ok': False, 'reason': 'sdk_rejected', 'verifyCode': 12,
+             'signalSource': 'sdk_callback'},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'verifyCode': 12,
+             'signalSource': 'sdk_callback'},
+            {'version': 1, 'ok': False, 'reason': 'sdk_rejected', 'verifyCode': 12,
+             'rawResponse': 'TICKET_SECRET'},
+            {'version': 1, 'ok': True, 'proof': self.proof, 'verifyCode': 12},
+        ])
+        for value in invalid:
+            with self.subTest(value=value):
+                self.proc.stdout = json.dumps(value).encode()
+                with self.assertRaises(CaptchaFailure) as caught:
+                    process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
+                self.assertEqual(caught.exception.reason, 'browser_error')
+                self.assertIsNone(getattr(caught.exception, 'verify_code', None))
+                self.assertEqual(str(caught.exception), 'auto_captcha:browser_error')
+
     def test_parent_rejects_invalid_or_inapplicable_signal_metadata(self):
         for reason, source in (
             ('sdk_frequency', None), ('sdk_frequency', True),
