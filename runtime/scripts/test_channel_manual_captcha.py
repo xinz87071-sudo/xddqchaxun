@@ -53,11 +53,10 @@ class ChannelAutomaticCaptchaCompatibilityTests(unittest.TestCase):
         factory.assert_not_called()
         manual_factory.assert_not_called()
 
-    def test_risk_frequency_and_http429_do_not_construct_default_handler(self):
+    def test_authoritative_risk_and_http429_do_not_construct_default_handler(self):
         for response in (
-            {'code': 110403, 'msg': '操作过于频繁，请稍后再试'},
             {'code': 429, 'msg': 'too many requests'},
-            {'code': 110403, 'msg': 'rate limit'},
+            {'code': 429, 'msg': '操作过于频繁，请稍后再试'},
         ):
             handler = mock.Mock()
             with self.subTest(response=response), \
@@ -81,6 +80,20 @@ class ChannelAutomaticCaptchaCompatibilityTests(unittest.TestCase):
                          ('channel', 'risk_control', 429))
         factory.assert_not_called()
         handler.assert_not_called()
+
+    def test_110403_descriptive_frequency_uses_one_challenge_and_one_resume(self):
+        for message in ('操作过于频繁，请稍后再试', 'rate limit'):
+            handler = mock.Mock(side_effect=ProofHandler())
+            with self.subTest(message=message):
+                with mock.patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler), \
+                     mock.patch('channel_login.post_channel_login', side_effect=[
+                         {'code': 110403, 'msg': message}, SUCCESS,
+                     ]) as post:
+                    result = channel_login(account='fixture-account', password='fixture-password')
+                self.assertTrue(result['ok'])
+                self.assertEqual(handler.call_count, 1)
+                self.assertEqual(post.call_count, 2)
+                handler.finish.assert_called_once_with(risk=False)
 
     def test_explicit_handler_gets_attempt_and_one_resume_preserves_form_and_opener(self):
         handler = ProofHandler()

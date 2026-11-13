@@ -62,10 +62,15 @@ class FakeLocator:
         self.page.locator_waits.append((self.selector, state, timeout))
 
     def count(self):
+        self.page.checkpoint('iframe_count')
+        if (self.page.scenario.get('missing_iframe_at_count')
+                == self.page.operation_counts['iframe_count']):
+            return 0
         return 1
 
     def get_attribute(self, name):
         if name == 'src' and self.selector == '#tcaptcha_iframe_dy':
+            self.page.checkpoint('iframe_src')
             if self.page.scenario.get('bad_src'):
                 return 'https://example.invalid/not-the-captcha'
             if (self.page.scenario.get('frame_changes_before_dispatch')
@@ -87,11 +92,15 @@ class FakeFrame:
 
     def evaluate(self, script):
         if script == browser_module._INNER_GEOMETRY_JS:
+            self.page.checkpoint('inner_geometry')
+            if (self.page.scenario.get('not_ready_at_inner_count')
+                    == self.page.operation_counts['inner_geometry']):
+                return None
             inner = geometry()['inner']
             if self.page.scenario.get('bad_child_size'):
                 inner['viewport']['width'] = 399
             return inner
-        if script == browser_module._BODY_TEXT_JS:
+        if 'document.body' in script:
             return self.page.scenario.get('frame_text', '') if self.is_child else ''
         raise AssertionError('unexpected frame evaluate input')
 
@@ -157,6 +166,16 @@ class FakePage:
         self.waits = []
         self.closed = False
         self.cdp = None
+        self.operation_counts = {}
+
+    def checkpoint(self, operation):
+        count = self.operation_counts.get(operation, 0) + 1
+        self.operation_counts[operation] = count
+        if self.scenario.get('callback_at_operation') == (operation, count):
+            self.binding({'page': self, 'frame': self.main_frame},
+                         self.scenario.get('proof', VALID_PROOF))
+        if self.scenario.get('raise_at_operation') == (operation, count):
+            raise RuntimeError('synthetic Frame was detached')
 
     def route(self, pattern, handler):
         assert pattern == '**/*'
@@ -189,15 +208,17 @@ class FakePage:
 
     def evaluate(self, script):
         if script == browser_module._OUTER_GEOMETRY_JS:
+            self.checkpoint('outer_geometry')
             changed = self.scenario.get('prechanged') and self.screenshot_count >= 3
             return geometry(frame_x=101 if changed else 100)['outer']
-        if script == browser_module._BODY_TEXT_JS:
+        if 'document.body' in script:
             return self.scenario.get('page_text', '')
         raise AssertionError('unexpected page evaluate input')
 
     def screenshot(self, *, type, full_page, timeout):
         assert type == 'png' and full_page is False and timeout > 0
         self.screenshot_count += 1
+        self.checkpoint('screenshot')
         if (self.scenario.get('frame_changes_before_dispatch')
                 and self.screenshot_count >= 3):
             self.challenge_frame.url = 'https://evil.example/drag_ele.html'
@@ -205,6 +226,7 @@ class FakePage:
 
     def wait_for_timeout(self, milliseconds):
         self.waits.append(milliseconds)
+        self.checkpoint('wait')
         if self.scenario.get('timeout_wait') and self.cdp is not None:
             time.sleep(milliseconds / 1000 + 0.003)
 
@@ -227,6 +249,7 @@ class FakeContext:
     def new_cdp_session(self, target):
         self.cdp_target = target
         self.page.cdp = FakeCDP(self.page)
+        self.page.checkpoint('cdp_session')
         return self.page.cdp
 
     def close(self):
@@ -286,6 +309,7 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
 
         def plan_capture(png, captured_geometry):
             self.model_calls['plan'] += 1
+            self.manager.playwright.chromium.browser.context.page.checkpoint('plan')
             if self.scenario.get('plan_error'):
                 raise self.scenario['plan_error']
             return SimpleNamespace(
@@ -300,6 +324,7 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
 
         def assert_capture_matches(plan, png, captured_geometry):
             self.model_calls['assert'] += 1
+            self.manager.playwright.chromium.browser.context.page.checkpoint('assert_capture')
             if self.scenario.get('prechanged'):
                 raise ValueError('do not expose this detail')
 
@@ -396,33 +421,77 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
             self.call_solver()
         self.assertEqual(raised.exception.reason, 'sdk_rejected')
 
-    def test_frequency_stops_before_inference_or_gesture(self):
-        self.scenario['frame_text'] = '验证码操作频繁，请稍后再试'
-        with self.assertRaises(CaptchaFailure) as raised:
-            self.call_solver()
-        self.assertEqual(raised.exception.reason, 'sdk_frequency')
-        self.assertEqual(getattr(raised.exception, 'signal_source', None), 'frame_text')
-        self.assertEqual(self.model_calls['plan'], 0)
-        browser = self.manager.playwright.chromium.browser
-        self.assertIsNone(browser.context.page.cdp)
+    def test_page_and_frame_frequency_words_do_not_override_valid_proof(self):
+        for field in ('page_text', 'frame_text'):
+            for text in ('验证码操作频繁，请稍后再试', '当前没有频繁操作限制',
+                         'not too frequent; no rate limit'):
+                with self.subTest(field=field, text=text):
+                    self.setUp()
+                    self.scenario[field] = text
+                    result = self.call_solver()
+                    self.assertEqual(result, {
+                        'attemptId': 'attempt-fixture-1', 'appid': '190330050',
+                        **VALID_PROOF,
+                    })
+                    page = self.manager.playwright.chromium.browser.context.page
+                    self.assertEqual([call[1]['type'] for call in page.cdp.calls], [
+                        'mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])
+                    self.assertEqual(self.model_calls, {
+                        'plan': 1, 'fingerprint': 3, 'assert': 1})
+                    self.assertEqual(self.stages, ['opened', 'planned', 'sdk_passed'])
 
-    def test_frequency_sources_stop_without_actions_and_survive_cleanup(self):
-        cases = (
-            ('page_text', {'page_text': '操作频繁 raw-page ticket-secret'}),
-            ('frame_text', {'frame_text': '操作频繁 raw-frame rand-secret'}),
-            ('sdk_callback', {'callback_on_goto': True,
-                              'proof': {'ret': 1, 'message': 'too frequent raw-callback',
-                                        'ticket': 'ticket-secret', 'randstr': 'rand-secret'}}),
+    def test_callback_description_does_not_override_structural_success(self):
+        for field in ('errMsg', 'errmsg', 'errorMessage', 'message'):
+            for early in (False, True):
+                with self.subTest(field=field, early=early):
+                    self.setUp()
+                    self.scenario.update(
+                        callback_on_goto=early,
+                        proof={**VALID_PROOF, 'errorCode': 0,
+                               field: '没有频繁限制; too frequent raw-description'})
+                    result = self.call_solver()
+                    self.assertEqual(result, {
+                        'attemptId': 'attempt-fixture-1', 'appid': '190330050',
+                        **VALID_PROOF,
+                    })
+                    self.assertNotIn(field, result)
+                    self.assertNotIn('errorCode', result)
+                    page = self.manager.playwright.chromium.browser.context.page
+                    if early:
+                        self.assertIsNone(page.cdp)
+                        self.assertEqual(self.model_calls['plan'], 0)
+                    else:
+                        self.assertEqual(len(page.cdp.calls), 4)
+
+    def test_structural_rejections_with_frequency_words_survive_cleanup(self):
+        invalid_proofs = (
+            {**VALID_PROOF, 'ret': 1},
+            {**VALID_PROOF, 'ret': True},
+            {**VALID_PROOF, 'errorCode': 7},
+            {**VALID_PROOF, 'errorCode': True},
+            {**VALID_PROOF, 'trerror': 'too frequent'},
+            {**VALID_PROOF, 'TrError': 0},
+            {**VALID_PROOF, 'trerror_code': 0},
+            {'ret': 0, 'randstr': 'rand-fixture'},
+            {'ret': 0, 'ticket': 'ticket-fixture'},
+            {**VALID_PROOF, 'ticket': ''},
+            {**VALID_PROOF, 'randstr': ''},
+            {**VALID_PROOF, 'ticket': 'ticket\n'},
+            {**VALID_PROOF, 'randstr': 'é'},
+            {**VALID_PROOF, 'ticket': 'trerror_fixture'},
         )
-        for source, scenario in cases:
-            with self.subTest(source=source):
+        for proof in invalid_proofs:
+            with self.subTest(proof=proof):
                 self.setUp()
-                self.scenario.update(scenario, page_close_error=True)
+                self.scenario.update(
+                    callback_on_goto=True, page_close_error=True,
+                    page_text='操作频繁', frame_text='too frequent',
+                    proof={**proof, 'message': 'too frequent raw-callback'})
                 with self.assertRaises(CaptchaFailure) as raised:
                     self.call_solver()
-                self.assertEqual(raised.exception.reason, 'sdk_frequency')
-                self.assertEqual(getattr(raised.exception, 'signal_source', None), source)
-                self.assertEqual(str(raised.exception), 'auto_captcha:sdk_frequency')
+                self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                self.assertIsNone(raised.exception.signal_source)
+                self.assertEqual(str(raised.exception), 'auto_captcha:sdk_rejected')
                 self.assertEqual(self.model_calls, {'plan': 0, 'fingerprint': 0, 'assert': 0})
                 browser = self.manager.playwright.chromium.browser
                 page = browser.context.page
@@ -433,26 +502,196 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
                 self.assertTrue(page.closed and browser.context.closed and browser.closed)
                 self.assertTrue(self.manager.exited)
 
-    def test_callback_frequency_during_gesture_preserves_source_and_only_releases(self):
-        self.scenario.update(callback_at_cdp=2, callback_on_release=False,
-                             proof={'ret': 1, 'message': 'too frequent raw-callback',
-                                    'ticket': 'ticket-secret', 'randstr': 'rand-secret'})
-        with self.assertRaises(CaptchaFailure) as raised:
-            self.call_solver()
-        self.assertEqual(raised.exception.reason, 'sdk_frequency')
-        self.assertEqual(getattr(raised.exception, 'signal_source', None), 'sdk_callback')
-        self.assertEqual(str(raised.exception), 'auto_captcha:sdk_frequency')
-        browser = self.manager.playwright.chromium.browser
-        page = browser.context.page
-        self.assertEqual([call[1]['type'] for call in page.cdp.calls], [
-            'mouseMoved', 'mousePressed', 'mouseReleased'])
-        self.assertTrue(page.cdp.detached)
-        self.assertEqual(self.stages, ['opened', 'planned'])
-        self.assertTrue(page.closed and browser.context.closed and browser.closed)
+    def test_callback_failure_during_gesture_only_releases_pointer(self):
+        for cdp_index, expected_events in (
+                (1, ['mouseMoved']),
+                (2, ['mouseMoved', 'mousePressed', 'mouseReleased']),
+                (3, ['mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])):
+            with self.subTest(cdp_index=cdp_index):
+                self.setUp()
+                self.scenario.update(callback_at_cdp=cdp_index, callback_on_release=False,
+                                     proof={'ret': 1, 'message': 'too frequent raw-callback',
+                                            'ticket': 'ticket-secret', 'randstr': 'rand-secret'})
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_solver()
+                self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                self.assertIsNone(raised.exception.signal_source)
+                self.assertEqual(str(raised.exception), 'auto_captcha:sdk_rejected')
+                browser = self.manager.playwright.chromium.browser
+                page = browser.context.page
+                self.assertEqual([call[1]['type'] for call in page.cdp.calls], expected_events)
+                self.assertTrue(page.cdp.detached)
+                self.assertEqual(self.stages, ['opened', 'planned'])
+                self.assertTrue(page.closed and browser.context.closed and browser.closed)
 
-    def test_duplicate_callback_overrides_frequency_without_stale_metadata(self):
+    def test_callback_at_async_checkpoints_prevents_later_work(self):
+        checkpoints = (
+            ('iframe_count', 1, 0, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('iframe_src', 1, 0, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('outer_geometry', 1, 0, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('inner_geometry', 1, 0, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('screenshot', 1, 1, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('outer_geometry', 2, 1, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('inner_geometry', 2, 1, {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('wait', 1, 1, {'plan': 0, 'fingerprint': 1, 'assert': 0}),
+            ('plan', 1, 2, {'plan': 1, 'fingerprint': 2, 'assert': 0}),
+            ('screenshot', 3, 3, {'plan': 1, 'fingerprint': 2, 'assert': 0}),
+            ('assert_capture', 1, 3, {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+            ('cdp_session', 1, 3, {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+        )
+        for operation, occurrence, screenshots, model_calls in checkpoints:
+            for ret in (0, 1):
+                with self.subTest(operation=operation, occurrence=occurrence, ret=ret):
+                    self.setUp()
+                    self.scenario.update(
+                        callback_at_operation=(operation, occurrence),
+                        proof={**VALID_PROOF, 'ret': ret, 'message': 'too frequent'})
+                    if ret == 0:
+                        result = self.call_solver()
+                        self.assertEqual(result, {
+                            'attemptId': 'attempt-fixture-1', 'appid': '190330050',
+                            **VALID_PROOF,
+                        })
+                        self.assertEqual(self.stages[-1], 'sdk_passed')
+                    else:
+                        with self.assertRaises(CaptchaFailure) as raised:
+                            self.call_solver()
+                        self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                        self.assertIsNone(raised.exception.signal_source)
+                        self.assertNotIn('sdk_passed', self.stages)
+                    browser = self.manager.playwright.chromium.browser
+                    page = browser.context.page
+                    self.assertEqual(page.screenshot_count, screenshots)
+                    self.assertEqual(self.model_calls, model_calls)
+                    if operation == 'cdp_session':
+                        self.assertEqual(page.cdp.calls, [])
+                        self.assertTrue(page.cdp.detached)
+                    else:
+                        self.assertIsNone(page.cdp)
+                    self.assertNotIn('dragged', self.stages)
+                    self.assertTrue(page.closed and browser.context.closed and browser.closed)
+                    self.assertTrue(self.manager.exited)
+
+    def test_callback_terminal_state_wins_over_frame_disappearance_or_api_error(self):
+        # The fifth count/src read is the existing frame check after the model's
+        # final capture assertion, immediately before gesture dispatch.
+        cases = (
+            ('iframe_count', 5, True, 'challenge_changed', 3,
+             {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+            ('iframe_count', 5, False, 'challenge_changed', 3,
+             {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+            ('iframe_src', 5, False, 'challenge_changed', 3,
+             {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+            ('inner_geometry', 1, False, 'unsupported_layout', 0,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('iframe_count', 1, False, 'browser_error', 0,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('iframe_src', 1, False, 'browser_error', 0,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('outer_geometry', 1, False, 'browser_error', 0,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('screenshot', 1, False, 'unsupported_layout', 1,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('outer_geometry', 2, False, 'unsupported_layout', 1,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('inner_geometry', 2, False, 'unsupported_layout', 1,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('wait', 1, False, 'browser_error', 1,
+             {'plan': 0, 'fingerprint': 1, 'assert': 0}),
+            ('cdp_session', 1, False, 'unsupported_layout', 3,
+             {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+        )
+        for operation, occurrence, missing, fallback, screenshots, model_calls in cases:
+            for ret in (None, 0, 1):
+                with self.subTest(operation=operation, occurrence=occurrence,
+                                  missing=missing, ret=ret):
+                    self.setUp()
+                    if missing:
+                        self.scenario['missing_iframe_at_count'] = occurrence
+                    else:
+                        self.scenario['raise_at_operation'] = (operation, occurrence)
+                    if ret is not None:
+                        self.scenario.update(
+                            callback_at_operation=(operation, occurrence),
+                            proof={**VALID_PROOF, 'ret': ret})
+                    if ret == 0:
+                        try:
+                            result = self.call_solver()
+                        except CaptchaFailure as exc:
+                            self.fail('SDK success was replaced by ' + exc.reason)
+                        self.assertEqual(result, {
+                            'attemptId': 'attempt-fixture-1', 'appid': '190330050',
+                            **VALID_PROOF,
+                        })
+                        self.assertEqual(self.stages[-1], 'sdk_passed')
+                    else:
+                        with self.assertRaises(CaptchaFailure) as raised:
+                            self.call_solver()
+                        self.assertEqual(raised.exception.reason,
+                                         fallback if ret is None else 'sdk_rejected')
+                        self.assertNotIn('sdk_passed', self.stages)
+                    browser = self.manager.playwright.chromium.browser
+                    page = browser.context.page
+                    self.assertEqual(page.screenshot_count, screenshots)
+                    self.assertEqual(self.model_calls, model_calls)
+                    if operation == 'cdp_session':
+                        self.assertEqual(page.cdp.calls, [])
+                    else:
+                        self.assertIsNone(page.cdp)
+                    self.assertNotIn('dragged', self.stages)
+                    self.assertTrue(page.closed and browser.context.closed and browser.closed)
+                    self.assertTrue(self.manager.exited)
+
+    def test_callback_wait_exception_preserves_terminal_state_in_each_loop(self):
+        cases = (
+            ('resolve', {'missing_iframe_at_count': 1}, 1, 0,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('ready', {'not_ready_at_inner_count': 1}, 1, 0,
+             {'plan': 0, 'fingerprint': 0, 'assert': 0}),
+            ('proof', {'callback_on_release': False}, 2, 3,
+             {'plan': 1, 'fingerprint': 3, 'assert': 1}),
+        )
+        for loop, scenario, occurrence, screenshots, model_calls in cases:
+            for ret in (None, 0, 1):
+                with self.subTest(loop=loop, ret=ret):
+                    self.setUp()
+                    self.scenario.update(scenario, raise_at_operation=('wait', occurrence))
+                    if ret is not None:
+                        self.scenario.update(
+                            callback_at_operation=('wait', occurrence),
+                            proof={**VALID_PROOF, 'ret': ret})
+                    if ret == 0:
+                        try:
+                            result = self.call_solver()
+                        except CaptchaFailure as exc:
+                            self.fail('SDK success was replaced by ' + exc.reason)
+                        self.assertEqual(result, {
+                            'attemptId': 'attempt-fixture-1', 'appid': '190330050',
+                            **VALID_PROOF,
+                        })
+                        self.assertEqual(self.stages[-1], 'sdk_passed')
+                    else:
+                        with self.assertRaises(CaptchaFailure) as raised:
+                            self.call_solver()
+                        self.assertEqual(raised.exception.reason,
+                                         'browser_error' if ret is None else 'sdk_rejected')
+                        self.assertNotIn('sdk_passed', self.stages)
+                    browser = self.manager.playwright.chromium.browser
+                    page = browser.context.page
+                    self.assertEqual(page.screenshot_count, screenshots)
+                    self.assertEqual(self.model_calls, model_calls)
+                    if loop == 'proof':
+                        self.assertEqual([call[1]['type'] for call in page.cdp.calls], [
+                            'mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])
+                        self.assertTrue(page.cdp.detached)
+                    else:
+                        self.assertIsNone(page.cdp)
+                    self.assertTrue(page.closed and browser.context.closed and browser.closed)
+                    self.assertTrue(self.manager.exited)
+
+    def test_duplicate_callback_rejects_descriptive_success_without_stale_metadata(self):
         self.scenario.update(duplicate_callback=True,
-                             proof={'ret': 1, 'message': 'too frequent raw-callback'})
+                             proof={**VALID_PROOF, 'message': 'too frequent raw-callback'})
         with self.assertRaises(CaptchaFailure) as raised:
             self.call_solver()
         self.assertEqual(raised.exception.reason, 'sdk_rejected')
@@ -550,19 +789,6 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
             'ret': 0, 'ticket': 'x' * 4097, 'randstr': 'xyz'}), 'sdk_rejected')
         self.assertEqual(browser_module._proof_reason({
             'ret': 0, 'ticket': 'abc', 'randstr': 'x' * 513}), 'sdk_rejected')
-
-    def test_channel_proof_classifies_frequency_markers_without_echoing_them(self):
-        reason = browser_module._proof_reason({
-            'ret': 1, 'errorMessage': 'Too many requests, try later'})
-        self.assertEqual(reason, 'sdk_frequency')
-
-    def test_page_level_frequency_stops_before_model(self):
-        self.scenario['page_text'] = '操作频繁，请稍候'
-        with self.assertRaises(CaptchaFailure) as raised:
-            self.call_solver()
-        self.assertEqual(raised.exception.reason, 'sdk_frequency')
-        self.assertEqual(getattr(raised.exception, 'signal_source', None), 'page_text')
-        self.assertEqual(self.model_calls['plan'], 0)
 
     def test_invalid_frame_source_rejected_before_capture(self):
         self.scenario['bad_src'] = True

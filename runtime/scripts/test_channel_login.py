@@ -9,6 +9,7 @@ from channel_login import (
     encrypt_37_password,
     normalize_channel_login_response,
 )
+from login_diagnostics import LoginStageError
 
 
 class FixedRng:
@@ -77,6 +78,37 @@ class ChannelLoginTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '未返回完整渠道登录材料'):
             normalize_channel_login_response({'code': 1, 'data': {'userinfo': {'uid': 'u'}}})
 
+    def test_success_code_and_complete_material_are_not_vetoed_by_descriptive_text(self):
+        for message in ('操作频繁，请稍后再试', '触发防刷封禁风控', 'too many requests; rate limit; blocked',
+                        '验证码 captcha'):
+            with self.subTest(message=message):
+                normalized = normalize_channel_login_response({
+                    'code': 1, 'message': message,
+                    'data': {'app_pst': 'fixture-token',
+                             'userinfo': {'uid': 'fixture-uid', 'login_account': 'fixture-account'}},
+                })
+                self.assertTrue(normalized['ok'])
+                self.assertEqual(normalized['responseCode'], 1)
+                self.assertEqual(normalized['uname'], 'fixture-account')
+
+    def test_descriptive_text_never_replaces_missing_material_validation(self):
+        with self.assertRaises(LoginStageError) as caught:
+            normalize_channel_login_response({
+                'code': 1, 'msg': '频繁 风控 captcha', 'data': {'userinfo': {'uid': 'fixture-uid'}},
+            })
+        self.assertEqual(caught.exception.status, 'invalid_response')
+
+    def test_failure_codes_do_not_become_success_with_complete_material(self):
+        for code in (301, 429, 500, None, '301', True):
+            with self.subTest(code=code):
+                with self.assertRaises(LoginStageError) as caught:
+                    normalize_channel_login_response({
+                        'code': code, 'msg': 'success',
+                        'data': {'app_pst': 'fixture-token',
+                                 'userinfo': {'uid': 'fixture-uid', 'login_account': 'fixture-account'}},
+                    })
+                self.assertNotEqual(caught.exception.status, 'passed')
+
     def test_110403_routes_to_captcha_even_with_legacy_antibrush_wording(self):
         with self.assertRaises(RuntimeError) as ctx:
             normalize_channel_login_response({'code': 110403, 'msg': '触发防刷封禁', 'data': None})
@@ -86,7 +118,7 @@ class ChannelLoginTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 'captcha_required')
         with self.assertRaises(RuntimeError) as frequency:
             normalize_channel_login_response({'code': 110403, 'msg': '操作频繁，请稍后再试'})
-        self.assertEqual(frequency.exception.status, 'risk_control')
+        self.assertEqual(frequency.exception.status, 'captcha_required')
 
 
 if __name__ == '__main__':

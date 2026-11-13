@@ -106,15 +106,6 @@ _INNER_GEOMETRY_JS = r'''() => {
   };
 }'''
 
-_BODY_TEXT_JS = r'''() => (document.body && document.body.innerText) || '' '''
-
-_FREQUENCY_MARKERS = (
-    '操作频繁', '请求频繁', '过于频繁', '访问频繁', '频繁',
-    'too frequent', 'too many requests', 'rate limit', 'rate-limit',
-    'frequency limit', 'frequent requests',
-)
-_PROOF_TEXT_FIELDS = ('errMsg', 'errmsg', 'errorMessage', 'message', 'trerror')
-
 
 class _CallbackState:
     """Keep only a validated, minimized proof; never retain the raw SDK object."""
@@ -219,21 +210,14 @@ def _frame_matches(url: Any) -> bool:
         return False
 
 
-def _has_frequency(text: Any) -> bool:
-    if not isinstance(text, str):
-        return False
-    lowered = text.casefold()
-    return any(marker.casefold() in lowered for marker in _FREQUENCY_MARKERS)
-
-
 def _proof_reason(proof: Any) -> str | None:
     """Return a fixed error code or None; never stringify SDK-controlled data."""
     if not isinstance(proof, dict):
         return 'sdk_rejected'
     if any(type(key) is not str for key in proof):
         return 'sdk_rejected'
-    if any(_has_frequency(proof.get(key)) for key in _PROOF_TEXT_FIELDS):
-        return 'sdk_frequency'
+    # Descriptive SDK text is not a verification result. Validate the
+    # structured status and proof below, irrespective of message wording.
     if any(key.casefold() == 'trerror' or key.casefold().startswith('trerror_')
            for key in proof):
         return 'sdk_rejected'
@@ -338,7 +322,7 @@ class StandaloneBrowserSolver:
         for round_index in range(_STABILITY_ROUNDS):
             self._check_callback_state(state)
             self._check_abort(deadline)
-            self._check_page_frequency(page, state)
+            self._check_callback_state(state)
             try:
                 count = iframe.count()
                 self._check_callback_state(state)
@@ -356,6 +340,7 @@ class StandaloneBrowserSolver:
             except CaptchaFailure:
                 raise
             except Exception:
+                self._check_callback_state(state)
                 raise CaptchaFailure('browser_error') from None
             if src is not None and not _frame_matches(src):
                 raise CaptchaFailure('unsupported_layout')
@@ -376,62 +361,44 @@ class StandaloneBrowserSolver:
             except CaptchaFailure:
                 raise
             except Exception:
+                self._check_callback_state(state)
                 if self._monotonic() >= deadline:
                     raise CaptchaFailure('timeout') from None
                 raise CaptchaFailure('browser_error') from None
         raise CaptchaFailure('timeout')
 
-    def _ensure_frame_current(self, page: Any, frame: Any) -> None:
-        """Rebind the current iframe URL before every capture and dispatch."""
+    def _ensure_frame_current(self, page: Any, frame: Any,
+                              state: _CallbackState) -> None:
+        """Rebind the iframe without overriding a concurrently delivered proof."""
+        self._check_callback_state(state)
         try:
             iframe = page.locator('#tcaptcha_iframe_dy')
+            self._check_callback_state(state)
             if (getattr(frame, 'parent_frame', None) is not page.main_frame
-                    or not _frame_matches(getattr(frame, 'url', None))
-                    or iframe.count() != 1
-                    or not _frame_matches(iframe.get_attribute('src'))):
+                    or not _frame_matches(getattr(frame, 'url', None))):
                 raise CaptchaFailure('challenge_changed')
+            count = iframe.count()
+            self._check_callback_state(state)
+            if count != 1:
+                raise CaptchaFailure('challenge_changed')
+            src = iframe.get_attribute('src')
+            self._check_callback_state(state)
+            if not _frame_matches(src):
+                raise CaptchaFailure('challenge_changed')
+        except _CallbackProofReady:
+            raise
         except CaptchaFailure:
             raise
         except Exception:
+            self._check_callback_state(state)
             raise CaptchaFailure('challenge_changed') from None
-
-    def _check_page_frequency(self, page: Any,
-                              state: _CallbackState | None = None) -> None:
-        try:
-            page_text = page.evaluate(_BODY_TEXT_JS)
-            if state is not None:
-                self._check_callback_state(state)
-        except Exception:
-            if state is not None:
-                self._check_callback_state(state)
-            raise CaptchaFailure('browser_error') from None
-        if _has_frequency(page_text):
-            raise CaptchaFailure('sdk_frequency', signal_source='page_text')
-
-    def _check_frequency(self, page: Any, frame: Any,
-                         state: _CallbackState | None = None) -> None:
-        try:
-            page_text = page.evaluate(_BODY_TEXT_JS)
-            if state is not None:
-                self._check_callback_state(state)
-            frame_text = frame.evaluate(_BODY_TEXT_JS)
-            if state is not None:
-                self._check_callback_state(state)
-        except Exception:
-            if state is not None:
-                self._check_callback_state(state)
-            raise CaptchaFailure('browser_error') from None
-        if _has_frequency(page_text):
-            raise CaptchaFailure('sdk_frequency', signal_source='page_text')
-        if _has_frequency(frame_text):
-            raise CaptchaFailure('sdk_frequency', signal_source='frame_text')
 
     def _wait_for_challenge_ready(self, page: Any, frame: Any, deadline: float,
                                   state: _CallbackState) -> None:
         for _ in range(_STABILITY_ROUNDS):
             self._check_callback_state(state)
             self._check_abort(deadline)
-            self._check_frequency(page, frame, state)
+            self._check_callback_state(state)
             try:
                 ready = frame.evaluate(_INNER_GEOMETRY_JS)
                 self._check_callback_state(state)
@@ -440,6 +407,7 @@ class StandaloneBrowserSolver:
             except CaptchaFailure:
                 raise
             except Exception:
+                self._check_callback_state(state)
                 raise CaptchaFailure('unsupported_layout') from None
             if ready is not None:
                 return
@@ -451,6 +419,7 @@ class StandaloneBrowserSolver:
             except CaptchaFailure:
                 raise
             except Exception:
+                self._check_callback_state(state)
                 if self._monotonic() >= deadline:
                     raise CaptchaFailure('timeout') from None
                 raise CaptchaFailure('browser_error') from None
@@ -461,7 +430,7 @@ class StandaloneBrowserSolver:
                       state: _CallbackState):
         self._check_callback_state(state)
         self._check_abort(deadline)
-        self._ensure_frame_current(page, frame)
+        self._ensure_frame_current(page, frame, state)
         self._check_callback_state(state)
         try:
             png = page.screenshot(type='png', full_page=False,
@@ -476,6 +445,7 @@ class StandaloneBrowserSolver:
         except CaptchaFailure:
             raise
         except Exception:
+            self._check_callback_state(state)
             if self._monotonic() >= deadline:
                 raise CaptchaFailure('timeout') from None
             raise CaptchaFailure('unsupported_layout') from None
@@ -500,7 +470,7 @@ class StandaloneBrowserSolver:
         for round_index in range(_STABILITY_ROUNDS):
             self._check_callback_state(state)
             self._check_abort(deadline)
-            self._check_frequency(page, frame, state)
+            self._check_callback_state(state)
             capture = self._capture_once(
                 page, frame, deadline, capture_fingerprint, state)
             _, geometry, fingerprint = capture
@@ -516,6 +486,7 @@ class StandaloneBrowserSolver:
             except CaptchaFailure:
                 raise
             except Exception:
+                self._check_callback_state(state)
                 if self._monotonic() >= deadline:
                     raise CaptchaFailure('timeout') from None
                 raise CaptchaFailure('browser_error') from None
@@ -561,13 +532,14 @@ class StandaloneBrowserSolver:
                               start: tuple[float, float], end: tuple[float, float],
                               deadline: float, page: Any,
                               state: _CallbackState) -> None:
-        self._ensure_frame_current(page, frame)
+        self._ensure_frame_current(page, frame, state)
         try:
             # A cross-origin iframe is not guaranteed to have a separate CDP
             # target. Input is dispatched once through the page target using
             # the root-viewport coordinates computed from the validated frame.
             session = context.new_cdp_session(page)
         except Exception:
+            self._check_callback_state(state)
             raise CaptchaFailure('unsupported_layout') from None
         press_attempted = False
         error: str | None = None
@@ -637,7 +609,7 @@ class StandaloneBrowserSolver:
                 reason = _proof_reason(proof)
                 if reason is not None:
                     state.failure = reason
-                    state.signal_source = 'sdk_callback' if reason == 'sdk_frequency' else None
+                    state.signal_source = None
                     return False
                 # Retain only the fields required by the shared proof contract.
                 # The SDK object and any unknown fields are dropped immediately.
@@ -703,7 +675,7 @@ class StandaloneBrowserSolver:
 
             self._check_callback_state(state)
             self._check_abort(deadline)
-            self._check_page_frequency(page, state)
+            self._check_callback_state(state)
             frame = self._resolve_frame(page, deadline, state)
             self._check_callback_state(state)
             self._wait_for_challenge_ready(page, frame, deadline, state)
@@ -729,7 +701,6 @@ class StandaloneBrowserSolver:
             # Re-capture immediately before dispatch.  The plan is bound both to
             # the model's pixel check and to exact capture geometry/fingerprint.
             self._check_callback_state(state)
-            self._check_frequency(page, frame, state)
             fresh_png, fresh_geometry, fresh_fingerprint = self._capture_once(
                 page, frame, deadline, capture_fingerprint, state)
             if (fresh_geometry != geometry or fresh_fingerprint != fingerprint
@@ -747,7 +718,7 @@ class StandaloneBrowserSolver:
                 raise CaptchaFailure('challenge_changed')
             self._check_callback_state(state)
             self._check_abort(deadline)
-            self._check_frequency(page, frame, state)
+            self._check_callback_state(state)
 
             self._dispatch_one_gesture(
                 context, frame, start, end, deadline, page, state)
@@ -766,10 +737,11 @@ class StandaloneBrowserSolver:
                     # drag again, or call channel/login APIs afterwards.
                     result = state.result
                     break
-                self._check_frequency(page, frame, state)
+                self._check_callback_state(state)
                 try:
                     page.wait_for_timeout(min(_POLL_MS, self._remaining_ms(deadline)))
                 except Exception:
+                    self._check_callback_state(state)
                     if self._monotonic() >= deadline:
                         raise CaptchaFailure('timeout') from None
                     raise CaptchaFailure('browser_error') from None

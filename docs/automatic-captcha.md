@@ -1,6 +1,10 @@
 # 网站统一自动验证码
 
-更新：2026-10-24（Asia/Shanghai）
+更新：2026-11-13（Asia/Shanghai）
+
+本次规则变更：页面、验证码框及 SDK 描述性文字不再作为提前停止依据；渠道描述文字也不覆盖明确成功码或精确的验证码挑战码。SDK 返回码、有效票据、账号绑定、HTTP 失败、超时和取消检查保留。历史失败记录及其诊断字段不清空，也不能凭历史 `auto_sdk_frequency` 认定账号受限。
+
+2026-11-13 已增加管理页面显式“手动验证后获取 JSON”入口；下方自动链路说明针对默认自动模式。自动失败不会自行切换人工模式。
 
 ## 状态与边界
 
@@ -18,7 +22,7 @@ D:\桌面\xddq妖盟网页\scripts 中的独立采集器原件未覆盖修改，
  -> 已有 login_gateway / 账号刷新入口
  -> 原渠道 POST
     -> 普通成功：原流程继续，不创建浏览器/验证码门禁
-    -> 精确整数 code=110403，且不是明确限频：
+    -> 精确整数 code=110403（不按描述文字否决）：
          自动适配器 -> 本地准入/有界等待 -> 独立 Python worker
          -> Chromium + 固定 hash 模型 -> 一次拖动 -> 本次 proof
          -> 原登录进程校验 attempt/appid/ret/ticket/randstr
@@ -27,7 +31,7 @@ D:\桌面\xddq妖盟网页\scripts 中的独立采集器原件未覆盖修改，
  -> 原 server/list、player/login、登录材料写入、WSS 与采集流程
 ~~~
 
-精确的 110403 以外不会为了尝试自动验证而强制开题；明确风险立即停止。任何失败都没有自动转人工、转旧协议、换账号、换出口或验证码循环。
+精确的 110403 以外不会为了尝试自动验证而强制开题；HTTP 429、明确失败码、无效票据或不完整登录材料仍然停止。110403 只启动一次验证码处理，续交仍返回 110403 时停止，不循环开题。任何失败都没有自动转人工、转旧协议、换账号、换出口或验证码循环。
 
 ## 实现位置
 
@@ -103,7 +107,7 @@ python -m venv 'D:\桌面\xddqchaxun\.venv-auto-captcha'
 旧 admission.json 的冷却、风险、reservation、损坏或未来日期均不再参与准入，也不读取、改写或删除。无需清空生产旧状态文件。
 保留单次任务超时、取消、并发锁不可用的明确失败；这些只描述本次执行资源，不创建后续账号或全池封锁。
 
-auto_gate_blocked 表示执行锁不可用或等待超时；auto_sdk_frequency / auto_risk_control 表示 SDK/服务端明确拒绝本次请求，仍如实报告而非伪造成功。
+auto_gate_blocked 表示执行锁不可用或等待超时。auto_sdk_frequency / auto_risk_control 的诊断契约保留以兼容既有记录和失败结果，但不能据标签推断账号受限；当前浏览器驱动不再根据页面、验证码框或 SDK 描述性文字生成 sdk_frequency。实际 SDK 非成功返回码、错误字段、无效或缺失票据仍失败，不伪造成功。
 当前账号失败不会给其他账号设置冷却、每日熔断或九幽整批停止。每日恢复与调度边界见 DAILY_COLLECTION_SESSION_RECOVERY.md；发布状态需单独核验。
 worker 返回 ret=0 仅代表 SDK proof；只有本次续交渠道严格数字成功且账号匹配，captcha 才标为 passed/code=0。之后 player/login、WSS、业务成功各有独立证据。
 状态回调的存储故障映射 account_storage/storage_error；取消保持 auto_cancelled，不伪装成浏览器或腾讯错误。

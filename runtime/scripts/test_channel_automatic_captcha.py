@@ -35,12 +35,16 @@ class ChannelAutomaticTests(unittest.TestCase):
         with patch.object(automatic_captcha,"AutomaticCaptchaHandler") as factory:
             result=channel.channel_login(account="synthetic-account",password="synthetic-password",post=lambda *_:SUCCESS)
         self.assertTrue(result["ok"]); factory.assert_not_called()
-    def test_string_challenge_code_never_opens_browser(self):
-        handler=Mock(side_effect=self.proof)
-        with self.assertRaises(LoginStageError):
-            channel.channel_login(account="synthetic-account",password="synthetic-password",
-                                 post=lambda *_:{"code":"110403"},captcha_handler=handler)
-        handler.assert_not_called()
+    def test_only_integer_code_field_can_open_browser(self):
+        for response in ({"code":"110403"}, {"code":110403.0}, {"code":True},
+                         {"ret":110403}, {"status":110403}):
+            handler=Mock(side_effect=self.proof)
+            calls=[]
+            with self.subTest(response=response), self.assertRaises(LoginStageError):
+                channel.channel_login(account="synthetic-account",password="synthetic-password",
+                    post=lambda *_:calls.append(1) or dict(response,msg="频繁 captcha"),captcha_handler=handler)
+            self.assertEqual(calls,[1])
+            handler.assert_not_called()
     def test_same_original_form_opener_and_one_continuation(self):
         handler=Mock(side_effect=self.proof)
         opener=object(); events=[]
@@ -55,11 +59,30 @@ class ChannelAutomaticTests(unittest.TestCase):
     def test_continuation_requires_numeric_one_and_exact_account(self):
         for response in (dict(SUCCESS,code="1"),
                          {"code":1,"data":{"app_pst":"synthetic","userinfo":{"uid":"synthetic","login_account":"different"}}},
-                         {"code":1,"data":{"app_pst":"synthetic","userinfo":{"uid":"synthetic"}}}):
+                         {"code":1,"data":{"app_pst":"synthetic","userinfo":{"uid":"synthetic"}}},
+                         {"code":1,"data":{"userinfo":{"uid":"synthetic","login_account":"synthetic-account"}}},
+                         {"code":1,"data":{"app_pst":"synthetic","userinfo":{"login_account":"synthetic-account"}}}):
             responses=iter([{"code":110403},response])
+            calls=[]
+            handler=Mock(side_effect=self.proof)
             with self.subTest(response=response),self.assertRaises(LoginStageError):
                 channel.channel_login(account="synthetic-account",password="synthetic-password",
-                                      captcha_handler=self.proof,post=lambda *_:next(responses))
+                    captcha_handler=handler,post=lambda *_:calls.append(1) or next(responses))
+            self.assertEqual(calls,[1,1])
+            self.assertEqual(handler.call_count,1)
+
+    def test_continuation_failure_code_and_429_never_retry_or_succeed(self):
+        for code,status in ((301,"rejected"),(429,"risk_control"),(500,"rejected")):
+            handler=Mock(side_effect=self.proof)
+            with self.subTest(code=code):
+                with patch.object(channel,"post_channel_login",side_effect=[
+                         {"code":110403},dict(SUCCESS,code=code,msg="频繁 too many rate limit")]) as post, \
+                     self.assertRaises(LoginStageError) as caught:
+                    channel.channel_login(account="synthetic-account",password="synthetic-password",
+                                          captcha_handler=handler)
+                self.assertEqual((caught.exception.numeric_code,caught.exception.status),(code,status))
+                self.assertEqual(post.call_count,2)
+                self.assertEqual(handler.call_count,1)
     def test_worker_failure_is_fixed_and_never_falls_back_or_resubmits(self):
         handler=Mock(side_effect=CaptchaFailure("dependency_missing"))
         with patch.object(automatic_captcha,"AutomaticCaptchaHandler",return_value=handler), \

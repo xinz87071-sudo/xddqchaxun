@@ -115,9 +115,9 @@ class ChannelCaptchaTests(unittest.TestCase):
         factory.assert_called_once()
         self.assertEqual(handler.call_count, 1)
 
-    def test_success_wrong_password_and_explicit_frequency_do_not_construct_handler(self):
+    def test_success_wrong_password_and_real_rate_limit_do_not_construct_handler(self):
         for response in (SUCCESS, {'code': 301, 'msg': '账号或密码错误'},
-                         {'code': 110403, 'msg': '操作过于频繁，请稍后再试'}):
+                         {'code': 429, 'msg': '操作过于频繁，请稍后再试'}):
             handler = Mock()
             with self.subTest(response=response), \
                  patch.object(automatic_captcha, 'AutomaticCaptchaHandler', return_value=handler) as factory:
@@ -128,6 +128,58 @@ class ChannelCaptchaTests(unittest.TestCase):
                     pass
                 factory.assert_not_called()
                 handler.assert_not_called()
+
+    def test_descriptive_text_on_first_success_never_opens_challenge(self):
+        response = dict(SUCCESS, msg='频繁 风控 too many rate limit blocked 验证码 captcha')
+        calls = []
+        with patch.object(automatic_captcha, 'AutomaticCaptchaHandler') as factory:
+            result = channel_login(account='fixture', password='fixture-pass',
+                                   post=lambda *_args: calls.append(1) or response)
+        self.assertTrue(result['ok'])
+        self.assertEqual(calls, [1])
+        factory.assert_not_called()
+
+    def test_descriptive_text_after_valid_proof_does_not_veto_success(self):
+        handler, calls, stages = ProofHandler(), [], []
+
+        def post(*_args):
+            calls.append(1)
+            return ({'code': 110403} if len(calls) == 1 else
+                    dict(SUCCESS, msg='频繁 风控 too many rate limit blocked 验证码 captcha'))
+
+        result = channel_login(account='fixture', password='fixture-pass', post=post,
+                               captcha_handler=handler, on_stage=lambda *event: stages.append(event))
+        self.assertTrue(result['ok'])
+        self.assertEqual(calls, [1, 1])
+        self.assertEqual(len(handler.calls), 1)
+        self.assertIn(('captcha', 'passed', 0), stages)
+
+    def test_frequency_description_on_110403_allows_only_one_challenge(self):
+        for message in ('操作过于频繁，请稍后再试', 'too many requests', 'rate limit'):
+            with self.subTest(message=message):
+                handler, calls = ProofHandler(), []
+
+                def post(*_args):
+                    calls.append(1)
+                    return {'code': 110403, 'msg': message} if len(calls) == 1 else SUCCESS
+
+                result = channel_login(account='fixture', password='fixture-pass', post=post,
+                                       captcha_handler=handler)
+                self.assertTrue(result['ok'])
+                self.assertEqual(calls, [1, 1])
+                self.assertEqual(len(handler.calls), 1)
+
+    def test_failed_codes_with_descriptive_text_never_construct_handler(self):
+        for code in (301, 429, 500):
+            calls = []
+            with self.subTest(code=code), \
+                 patch.object(automatic_captcha, 'AutomaticCaptchaHandler') as factory, \
+                 self.assertRaises(LoginStageError) as caught:
+                channel_login(account='fixture', password='fixture-pass',
+                              post=lambda *_args: calls.append(1) or {'code': code, 'msg': '频繁 风控 captcha'})
+            self.assertEqual(caught.exception.numeric_code, code)
+            self.assertEqual(calls, [1])
+            factory.assert_not_called()
 
     def test_legacy_solver_argument_fails_closed_without_invoking_old_solver(self):
         old_solver = Mock()
@@ -172,16 +224,31 @@ class ChannelCaptchaTests(unittest.TestCase):
         self.assertEqual(calls, [1, 1])
 
     def test_second_challenge_stops_after_one_handler_and_two_posts(self):
+        for message in ('', '操作频繁，请稍后再试', 'rate limit'):
+            with self.subTest(message=message):
+                handler, calls, stages = ProofHandler(), [], []
+
+                def post(*_args):
+                    calls.append(1)
+                    return {'code': 110403, 'msg': '' if len(calls) == 1 else message}
+
+                with self.assertRaises(LoginStageError) as raised:
+                    channel_login(account='fixture', password='fixture-pass', captcha_handler=handler,
+                                  on_stage=lambda *event: stages.append(event), post=post)
+                self.assertEqual(raised.exception.substage, 'auto_captcha_repeated')
+                self.assertEqual(len(handler.calls), 1)
+                self.assertEqual(calls, [1, 1])
+                self.assertNotIn(('captcha', 'passed', 0), stages)
+
+    def test_timeout_after_proof_stops_before_continuation(self):
         handler, calls = ProofHandler(), []
-        stages = []
-        with self.assertRaises(LoginStageError) as raised:
+        with patch('channel_login.time.monotonic', side_effect=[0, 2]), \
+             self.assertRaises(LoginStageError) as caught:
             channel_login(account='fixture', password='fixture-pass', captcha_handler=handler,
-                          on_stage=lambda *event: stages.append(event),
-                          post=lambda *_args: calls.append(1) or {'code': 110403})
-        self.assertEqual(raised.exception.substage, 'auto_captcha_repeated')
+                          captcha_timeout=1, post=lambda *_args: calls.append(1) or {'code': 110403})
+        self.assertEqual(caught.exception.substage, 'auto_timeout')
+        self.assertEqual(calls, [1])
         self.assertEqual(len(handler.calls), 1)
-        self.assertEqual(calls, [1, 1])
-        self.assertNotIn(('captcha', 'passed', 0), stages)
 
     def test_context_user_agent_and_opener_are_the_same_for_initial_and_resume(self):
         handler, opener = ProofHandler(), object()

@@ -365,9 +365,7 @@ def response_message(response: Mapping[str, Any]) -> str:
 
 
 def is_anti_abuse_response(code: Any, msg: str) -> bool:
-    text = f'{clean_text(code)} {clean_text(msg)}'.lower()
-    return safe_code(code) == 429 or any(
-        marker in text for marker in ('防刷', '封禁', '风控', '频繁', 'too many', 'rate limit', 'blocked'))
+    return safe_code(code) == 429
 
 
 def is_captcha_response(code: Any, msg: str) -> bool:
@@ -377,11 +375,8 @@ def is_captcha_response(code: Any, msg: str) -> bool:
 
 def is_channel_challenge(code: Any, msg: str) -> bool:
     # APK normalLoginCallbackSuccess explicitly routes 110403 to Tencent.
-    # Explicit frequency/rate-limit text is still a stop, never an excuse to
-    # request more challenges even when the upstream code is 110403.
-    lower = msg.lower()
-    return (safe_code(code) == 110403 and not any(
-        marker in lower for marker in ('频繁', 'too many', 'rate limit')))
+    # Descriptive text does not override the authoritative numeric code.
+    return type(code) is int and code == 110403
 
 
 def normalize_channel_login_response(
@@ -392,13 +387,13 @@ def normalize_channel_login_response(
 ) -> dict[str, Any]:
     code = response.get('code', response.get('ret', response.get('status')))
     msg = response_message(response)
-    if is_channel_challenge(code, msg):
-        raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码')
-    if is_anti_abuse_response(code, msg):
-        raise LoginStageError('channel', 'risk_control', code, '渠道登录触发防刷封禁')
-    if is_captcha_response(code, msg):
-        raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码')
     if safe_code(code) != 1:
+        if is_channel_challenge(code, msg):
+            raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码')
+        if is_anti_abuse_response(code, msg):
+            raise LoginStageError('channel', 'risk_control', code, '渠道登录触发防刷封禁')
+        if is_captcha_response(code, msg):
+            raise LoginStageError('channel', 'captcha_required', code, '渠道登录需要验证码')
         raise LoginStageError('channel', 'rejected' if safe_code(code) is not None else 'invalid_response',
                               code, '渠道登录未返回明确成功码')
 
