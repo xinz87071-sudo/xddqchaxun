@@ -104,6 +104,7 @@ function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dai
     'fi',
     'unit="${@: -1}"',
     'if [ "$action" = "start" ] || [ "$action" = "stop" ]; then',
+    '  if [ "$action" = "stop" ] && [ "$unit" = "wendingtai.service" ] && [ "${FAKE_FAIL_WEB_STOP:-0}" = "1" ]; then exit 8; fi',
     '  if [ "$action" = "start" ] && [ "${FAKE_FAIL_TIMER_START:-}" = "$unit" ]; then exit 7; fi',
     '  if [ "$action" = "stop" ] && [ "${FAKE_KEEP_TIMER_ACTIVE:-}" = "$unit" ]; then exit 0; fi',
     '  if [ "$unit" = "wendingtai-backup.service" ] && [ "$action" = "start" ]; then',
@@ -184,13 +185,13 @@ function createFakeReleaseHarness(options: { candidateHealthFails?: boolean; dai
     logPath,
     oldRelease,
     stateDirectory,
-    runRemote(overrides: Record<string, string> = {}, backupInvocation: string | null = invocationId) {
+    runRemote(overrides: Record<string, string> = {}, backupInvocation: string | null = invocationId, skipBackup = false) {
       const scriptPath = join(root, 'remote-release.sh')
       // Exercise the same failure/rollback branches without 120 fake command launches.
       writeFileSync(scriptPath, REMOTE_RELEASE_SCRIPT.replace('for attempt in $(seq 1 120); do', 'for attempt in 1; do'))
       const remoteArguments = [
         '--noprofile', '--norc', shellPath(scriptPath),
-        shellPath(appDirectory), shellPath(archivePath), commit, '5', '0', '0',
+        shellPath(appDirectory), shellPath(archivePath), commit, '5', '0', skipBackup ? '1' : '0',
       ]
       if (backupInvocation !== null) remoteArguments.push(backupInvocation)
       const result = spawnSync(gitBash, [
@@ -385,6 +386,22 @@ const fakeRemoteDescribe = fakeShellAvailable ? describe : describe.skip
 const supportsRealSymlinks = process.platform !== 'win32'
 
 fakeRemoteDescribe('release script with local fake commands', () => {
+  it('skips both database and code snapshots when no backup is explicitly requested', () => {
+    const fixture = createFakeReleaseHarness()
+    try {
+      // Stop before any cutover so this regression also runs without Windows symlinks.
+      const result = fixture.runRemote({ FAKE_FAIL_WEB_STOP: '1' }, null, true)
+      expect(result.status).not.toBe(0)
+      const commands = readFileSync(fixture.logPath, 'utf8')
+      expect(commands).toContain('systemctl stop wendingtai.service')
+      expect(commands).not.toContain('systemctl start wendingtai-backup.service')
+      expect(existsSync(join(fixture.appDirectory, 'code-backups'))).toBe(false)
+      expect(readFileSync(join(fixture.appDirectory, 'runtime', 'scripts', 'shared.py'), 'utf8')).toBe('old-version\n')
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  }, 20000)
+
   it.skipIf(!supportsRealSymlinks)('reuses the exact prepared backup without starting a second backup unit', () => {
     const fixture = createFakeReleaseHarness({ currentSymlink: true })
     try {

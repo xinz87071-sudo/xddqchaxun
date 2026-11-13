@@ -1032,6 +1032,14 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         <RefreshCw size={14} aria-hidden="true" />
                         {refreshing ? '重取中…' : '重新获取 JSON'}
                       </button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked}
+                        title="验证码由你手动完成，后台继续登录并保存 JSON；不会自动重试"
+                        onClick={() => void jsonRefresh.start(account.id, undefined, 'manual')}>
+                        {refreshing && refreshJob?.captchaMode === 'manual' ? '手动获取中…'
+                          : (refreshJob?.status === 'failed' && refreshJob.captchaMode !== 'manual')
+                            || (!refreshJob && account.loginDiagnostics?.lastFailure?.phase === 'captcha')
+                            ? '改为手动验证' : '手动验证后获取 JSON'}
+                      </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
                         <Database size={14} aria-hidden="true" />
                         {collecting && activeAccountJob?.action === 'collect-data'

@@ -10,7 +10,7 @@ const USAGE = `Usage: node deploy/scripts/release.mjs --host <host> --user <user
 Options:
   --app-dir <path>       Remote application root (default: /srv/wendingtai)
   --install-service      Install the versioned systemd unit before restart
-  --skip-backup          Explicitly skip the pre-switch SQLite backup
+  --skip-backup          Explicitly skip pre-switch SQLite and code snapshots
   --backup-invocation <32-hex>
                          Reuse this exact systemd backup InvocationID; it must finish successfully
                          before switching. This does not skip the SQLite backup.

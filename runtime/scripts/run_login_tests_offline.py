@@ -60,7 +60,7 @@ def main() -> int:
     names = sys.argv[1:] or [
         'test_login_diagnostics', 'test_login_gateway', 'test_login_architecture', 'test_collection_control',
         'test_guild_overview', 'test_channel_login', 'test_channel_captcha', 'test_tencent_captcha',
-        'test_manual_captcha', 'test_channel_manual_captcha',
+        'test_manual_captcha', 'test_channel_manual_captcha', 'test_channel_manual_mode',
         'test_automatic_captcha', 'test_channel_automatic_captcha',
         'test_auto_captcha_process', 'test_auto_captcha_worker',
         'auto_captcha.test_auto_captcha_browser', 'auto_captcha.test_auto_captcha_model',

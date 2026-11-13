@@ -30,7 +30,7 @@ describe('AdminPage', () => {
   it('offers daily pending updates and a separate monthly rating update', () => {
     expect(adminPageSource.match(/更新今日未成功/g)).toHaveLength(2)
     expect(adminPageSource).toContain('成员评级更新')
-    expect(adminPageSource).toContain('更新本月未成功')
+    expect(adminPageSource).toContain('更新本月待补全')
     expect(adminPageSource).toContain("onRatingUpdate('only-pending-month')")
     expect(adminPageSource).toContain("onRatingUpdate('all-rating')")
     expect(adminPageSource).toContain("onFullUnionUpdate('only-pending-today')")

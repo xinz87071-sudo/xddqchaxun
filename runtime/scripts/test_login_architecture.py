@@ -24,7 +24,7 @@ class LoginArchitectureTests(unittest.TestCase):
                 registry = build_registry()
             self.assertEqual(set(registry['scripts']), {'entry.py', 'probe_union_list_target.py'})
 
-    def test_all_credential_tasks_reach_the_automatic_worker_and_no_adb_exception_remains(self):
+    def test_all_credential_tasks_keep_automatic_default_and_manual_handler_is_explicit(self):
         registry = build_registry()
         self.assertEqual(registry['migrationExceptions'], {})
         def reachable(start):
@@ -51,7 +51,16 @@ class LoginArchitectureTests(unittest.TestCase):
                 self.assertNotIn('tencent_captcha.py', graph)
         channel = (Path(__file__).resolve().parent/'channel_login.py').read_text(encoding='utf-8')
         self.assertNotIn('ProtocolSolver', channel)
-        self.assertNotIn('manual_captcha.handler_from_env', channel)
+        self.assertIn("manual_requested = captcha_handler is None and os.environ.get('XDDQ_CAPTCHA_MODE') == 'manual'", channel)
+        self.assertIn('automatic = selected_handler is None and not manual_requested', channel)
+        tree = ast.parse(channel)
+        manual_calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute) and node.func.attr == 'handler_from_env'
+                        and isinstance(node.func.value, ast.Name) and node.func.value.id == 'manual_captcha']
+        self.assertEqual(len(manual_calls), 1)
+        self.assertTrue(any(isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+                            and node.test.id == 'manual_requested' and manual_calls[0] in list(ast.walk(node))
+                            for node in ast.walk(tree)))
         self.assertNotIn('settings_from_env', channel)
 
     def test_script_registry_is_current_and_all_server_references_exist(self):

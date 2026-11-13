@@ -15,8 +15,8 @@ SUCCESS={"code":1,"data":{"app_pst":"synthetic-token","userinfo":{"uid":"synthet
 class ChannelAutomaticTests(unittest.TestCase):
     def proof(self,challenge):
         return dict(challenge,ret=0,ticket="synthetic-ticket",randstr="synthetic-rand")
-    def test_every_legacy_environment_uses_automatic_default(self):
-        for mode in ("","off","manual","protocol","auto"):
+    def test_non_manual_environment_uses_automatic_default(self):
+        for mode in ("","off","protocol","auto"):
             with self.subTest(mode=mode):
                 handler=Mock(side_effect=self.proof)
                 with patch.dict(os.environ,{"XDDQ_CAPTCHA_MODE":mode,

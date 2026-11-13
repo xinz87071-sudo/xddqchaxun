@@ -511,12 +511,14 @@ if ! sudo -n test -d "$runtime_dir/scripts" </dev/null; then
   echo 'Persistent runtime/scripts is missing; release was not switched.' >&2
   exit 1
 fi
-sudo -n mkdir -p "$snapshot_dir"
-if [ -e "$snapshot_dir/runtime-scripts" ]; then
-  echo 'A runtime/scripts rollback snapshot already exists for this release ID; refusing to overwrite it.' >&2
-  exit 1
+if [ "$skip_backup" != '1' ]; then
+  sudo -n mkdir -p "$snapshot_dir"
+  if [ -e "$snapshot_dir/runtime-scripts" ]; then
+    echo 'A runtime/scripts rollback snapshot already exists for this release ID; refusing to overwrite it.' >&2
+    exit 1
+  fi
+  sudo -n cp -a "$runtime_dir/scripts" "$snapshot_dir/runtime-scripts"
 fi
-sudo -n cp -a "$runtime_dir/scripts" "$snapshot_dir/runtime-scripts"
 sudo -n cp -a "$release_dir/runtime/scripts" "$scripts_next_dir"
 
 # Recheck after pip and snapshot preparation; a new process could still start

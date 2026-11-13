@@ -119,7 +119,7 @@ class ChannelAutomaticCaptchaCompatibilityTests(unittest.TestCase):
     def test_old_manual_environment_modes_are_ignored_and_default_automatic_factory_is_used(self):
         env_cases = (
             {
-                'XDDQ_CAPTCHA_MODE': 'manual',
+                'XDDQ_CAPTCHA_MODE': 'auto',
                 manual_captcha.BROKER_URL_ENV: 'http://127.0.0.1:8778',
                 manual_captcha.BROKER_TOKEN_ENV: 'fixture-token',
             },

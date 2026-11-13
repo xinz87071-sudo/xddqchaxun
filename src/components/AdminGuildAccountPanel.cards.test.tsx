@@ -50,7 +50,7 @@ describe('cross-account cards', () => {
     expect(card.querySelector('.admin-account-card-header .admin-cross-account-status')).not.toBeNull()
     expect(card.querySelector('.admin-account-card-body')?.textContent).toContain('147 测试山')
     expect(card.querySelector('.admin-account-card-body')?.textContent).toContain('登录 JSON 采集')
-    expect(card.querySelectorAll('.admin-account-card-footer button')).toHaveLength(6)
+    expect(card.querySelectorAll('.admin-account-card-footer button')).toHaveLength(7)
     const folds = [...card.querySelectorAll('details')]
     expect(folds.map(fold => fold.querySelector('summary')?.textContent))
       .toEqual(['山头范围设置', '分阶段登录诊断'])
@@ -117,6 +117,55 @@ function refreshButton(id: string) {
 }
 
 describe('parallel account JSON refresh', () => {
+  it('starts one explicit manual job and directs the user to the CAPTCHA panel', async () => {
+    fixture.refresh.mockResolvedValue({ jobId: 'job-low', status: 'running' })
+    fixture.job.mockResolvedValue({ id: 'job-low', accountId: 'low', status: 'running' })
+    await render()
+    const low = cards().find(card => card.dataset.accountId === 'low')!
+    const manual = [...low.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === '手动验证后获取 JSON')
+    expect(manual).toBeDefined()
+    await act(async () => { manual!.click(); manual!.click() })
+    expect(fixture.refresh).toHaveBeenCalledExactlyOnceWith('low', undefined, { captchaMode: 'manual' })
+    expect(low.textContent).toContain('待处理的游戏验证码')
+    expect(refreshButton('low').disabled).toBe(true)
+    expect(refreshButton('high').disabled).toBe(false)
+    expect(low.textContent).not.toContain('登录 JSON 已重新获取')
+  })
+
+  it('offers manual recovery after failure without retrying the login automatically', async () => {
+    fixture.refresh.mockResolvedValue({ jobId: 'job-low', status: 'running' })
+    fixture.job.mockResolvedValue({ id: 'job-low', accountId: 'low', status: 'failed', message: '自动验证未完成' })
+    await render()
+    await act(async () => { refreshButton('low').click() })
+    expect(fixture.refresh).toHaveBeenCalledTimes(1)
+    const low = cards().find(card => card.dataset.accountId === 'low')!
+    const manual = [...low.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === '改为手动验证')
+    expect(manual).toBeDefined()
+    await act(async () => { manual!.click() })
+    expect(fixture.refresh).toHaveBeenCalledTimes(2)
+    expect(fixture.refresh).toHaveBeenLastCalledWith('low', undefined, { captchaMode: 'manual' })
+  })
+
+  it('preserves manual mode when the user confirms a role-server selection', async () => {
+    fixture.refresh.mockResolvedValue({ jobId: 'job-low', status: 'running' })
+    fixture.job.mockResolvedValue({ id: 'job-low', accountId: 'low', status: 'failed',
+      errorCode: 'server_selection_required', serverCandidates: [310001, 310002], message: '请选择角色区服' })
+    await render()
+    const low = cards().find(card => card.dataset.accountId === 'low')!
+    const manual = [...low.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === '手动验证后获取 JSON')
+    expect(manual).toBeDefined()
+    await act(async () => { manual!.click() })
+    const select = low.querySelector<HTMLSelectElement>('.admin-account-server-selection select')!
+    await act(async () => { select.value = '310002'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await act(async () => { [...low.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === '用所选区服登录一次')!.click() })
+    expect(fixture.refresh).toHaveBeenLastCalledWith('low', { serverId: 310002, selectionJobId: 'job-low' }, { captchaMode: 'manual' })
+  })
+
   it('starts different accounts before either POST resolves and keeps reversed results separate', async () => {
     const lowStart = deferred<{ jobId: string; status: string }>()
     const highStart = deferred<{ jobId: string; status: string }>()

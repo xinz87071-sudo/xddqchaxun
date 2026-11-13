@@ -451,15 +451,31 @@ def channel_login(
     cancelled: Callable[[], bool] = lambda: False,
     network_profile: Any = None,
 ) -> dict[str, Any]:
-    """One original login and at most one automatic proof/continuation.
+    """One original login and at most one proof/continuation.
 
-    Request headers, manual broker capabilities and legacy protocol settings do
-    not select a solver. captcha_handler is an explicit dependency-injection
-    seam; no production caller installs a manual handler.
+    Automatic remains the default. Explicit manual mode requires a private
+    loopback broker capability issued by the authenticated Node task launcher.
+    The optional captcha_handler remains an explicit dependency-injection seam.
     """
     import automatic_captcha
+    import manual_captcha
     from auto_captcha.common import CaptchaFailure
     from network_profiles import DIRECT_PROFILE
+
+    manual_requested = captcha_handler is None and os.environ.get('XDDQ_CAPTCHA_MODE') == 'manual'
+
+    def captcha_failure(reason):
+        if not manual_requested:
+            return automatic_captcha.failure(reason)
+        status, substage, message = {
+            'cancelled': ('failed', 'cancelled', '人工验证码已取消'),
+            'timeout': ('failed', 'manual_timeout', '等待人工验证码超时'),
+            'captcha_repeated': ('captcha_required', 'challenge_rejected', '人工验证后仍要求验证码，已停止本次登录'),
+            'identity_mismatch': ('invalid_response', 'manual_bridge', '人工验证后的账号身份不匹配'),
+            'invalid_proof': ('invalid_response', 'manual_bridge', '人工验证码凭据无效'),
+            'sdk_rejected': ('rejected', 'manual_bridge', '人工验证后的登录请求未通过'),
+        }.get(reason, ('failed', 'manual_bridge', '人工验证码连接未完成'))
+        return LoginStageError('captcha', status, message=message, substage=substage)
 
     ctx = normalize_sdk_context(sdk_context)
     form = build_channel_login_form(account=account, password=password, sdk_context=ctx, img_code=img_code)
@@ -473,7 +489,7 @@ def channel_login(
 
     def send(current_form):
         if cancelled():
-            raise automatic_captcha.failure('cancelled')
+            raise captcha_failure('cancelled')
         response = post(current_form, timeout) if post else post_channel_login(
             current_form, timeout=timeout, opener=active_opener, user_agent=user_agent)
         if not isinstance(response, Mapping):
@@ -492,7 +508,7 @@ def channel_login(
             raise
         except Exception:
             if cancelled():
-                raise automatic_captcha.failure('cancelled') from None
+                raise captcha_failure('cancelled') from None
             raise LoginStageError('account_storage', 'storage_error',
                                   message='登录阶段状态记录失败') from None
 
@@ -513,13 +529,13 @@ def channel_login(
             raise
 
     if captcha_solver is not None:
-        raise automatic_captcha.failure('invalid_configuration')
+        raise captcha_failure('invalid_configuration')
     if (isinstance(captcha_timeout, bool) or not isinstance(captcha_timeout, (int, float)) or
             not math.isfinite(captcha_timeout) or not 0 < captcha_timeout <= automatic_captcha.MAX_SOLVE_SECONDS):
-        raise automatic_captcha.failure('invalid_configuration')
+        raise captcha_failure('invalid_configuration')
     attempt_id = secrets.token_urlsafe(24)
     selected_handler = captcha_handler
-    automatic = selected_handler is None
+    automatic = selected_handler is None and not manual_requested
     if automatic:
         selected_handler = automatic_captcha.AutomaticCaptchaHandler(
             account=account, network_profile=network_profile, cancelled=cancelled)
@@ -530,6 +546,10 @@ def channel_login(
     try:
         record_stage('channel', 'captcha_required', 110403)
         record_stage('captcha', 'checking', None)
+        if manual_requested:
+            selected_handler = manual_captcha.handler_from_env(account=account, cancelled=cancelled)
+            if selected_handler is None:
+                raise manual_captcha.ManualCaptchaError('manual_bridge')
         if cancelled():
             raise CaptchaFailure('cancelled')
         proof = selected_handler(dict(challenge))
@@ -570,8 +590,16 @@ def channel_login(
         material = normalize(resumed_response)
         record_stage('captcha', 'passed', 0)
         return material
+    except manual_captcha.ManualCaptchaError as exc:
+        if manual_requested:
+            reason = {'manual_timeout': 'timeout', 'cancelled': 'cancelled'}.get(exc.substage, 'browser_error')
+            problem = captcha_failure(reason)
+        else:
+            problem = automatic_captcha.failure('browser_error')
+        record_failure(problem)
+        raise problem from None
     except CaptchaFailure as exc:
-        problem = automatic_captcha.failure(exc.reason)
+        problem = captcha_failure(exc.reason)
         record_failure(problem)
         raise problem from None
     except LoginStageError as exc:
@@ -579,7 +607,7 @@ def channel_login(
         record_failure(exc)
         raise
     except Exception:
-        problem = automatic_captcha.failure('browser_error')
+        problem = captcha_failure('browser_error')
         record_failure(problem)
         raise problem from None
     finally:

@@ -183,6 +183,7 @@
         "auto_captcha/common.py",
         "automatic_captcha.py",
         "login_diagnostics.py",
+        "manual_captcha.py",
         "network_profiles.py",
         "runtime_paths.py"
       ]
@@ -549,7 +550,7 @@
       ]
     },
     "manual_captcha.py": {
-      "role": "library-or-research",
+      "role": "web-support",
       "dependencies": []
     },
     "member_merge_observations.py": {

@@ -2,11 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, type SpawnOptions } from 'node:child_process'
 import type { IncomingMessage } from 'node:http'
 import { ManualCaptchaBroker } from './manualCaptchaBroker.ts'
+import { MANUAL_JSON_CAPTCHA_HEADER, manualJsonCaptchaAccountId } from '../shared/manualGameLogin.ts'
 
 export interface GameLoginActor { id: number; role: string }
 
 /** Request identity is inherited by asynchronous launches, never by unrelated jobs. */
-const actors = new AsyncLocalStorage<GameLoginActor>()
+const actors = new AsyncLocalStorage<GameLoginActor & { manualAccountId?: string }>()
 export const manualCaptchaBroker = new ManualCaptchaBroker()
 
 export function withGameLoginActor<T>(actor: GameLoginActor | null, operation: () => T): T {
@@ -26,14 +27,18 @@ export function manualCaptchaWaitBudgetMs(): number {
   return 240_000
 }
 
-/** Compatibility wrapper: request metadata no longer selects CAPTCHA mode. */
+/** Only the new, explicit single-account administrator action grants manual mode. */
 export async function withGameLoginRequest<T>(
-  _req: Pick<IncomingMessage, 'method' | 'url' | 'headers'>,
+  req: Pick<IncomingMessage, 'method' | 'url' | 'headers'>,
   actor: GameLoginActor | null,
   operation: () => T,
 ): Promise<Awaited<T>> {
-  // Keep request/actor context behavior for existing callers, but request
-  // headers and route metadata no longer select a manual CAPTCHA path.
+  const accountId = actor?.role === 'admin' && req.headers.authorization === undefined
+    ? manualJsonCaptchaAccountId(req.method, req.url, req.headers[MANUAL_JSON_CAPTCHA_HEADER]) : null
+  if (accountId && actor) {
+    await manualCaptchaBroker.start()
+    return await actors.run({ id: actor.id, role: actor.role, manualAccountId: accountId }, operation)
+  }
   if (actor && (actor.role === 'admin' || actor.role === 'member')) {
     return await withGameLoginActor(actor, operation)
   }
@@ -42,15 +47,44 @@ export async function withGameLoginRequest<T>(
 
 /**
  * Preserve spawn's stdio overloads and child options while enforcing automatic
- * CAPTCHA for every Node-launched task. The legacy export name remains for
- * existing callers; manual broker capabilities are never passed to children.
+ * CAPTCHA by default. An explicitly opted-in, account-bound JSON refresh may
+ * receive a fresh manual capability; no legacy/process capability is trusted.
  */
 export const spawnWithManualCaptcha = ((command: string, args: readonly string[], options: SpawnOptions = {}) => {
   const environment = { ...(options.env ?? process.env) }
   environment.XDDQ_CAPTCHA_MODE = 'auto'
   delete environment.XDDQ_MANUAL_CAPTCHA_URL
   delete environment.XDDQ_MANUAL_CAPTCHA_TOKEN
-  return spawn(command, args, { ...options, env: environment })
+  const actor = actors.getStore()
+  const argument = (flag: string) => {
+    const index = args.indexOf(flag)
+    return index >= 0 && args.lastIndexOf(flag) === index ? args[index + 1] : undefined
+  }
+  const accountId = argument('--account-id')
+  const jobId = argument('--job-id')
+  const isGateway = args[0]?.replaceAll('\\', '/').split('/').at(-1) === 'login_gateway.py'
+  if (!actor?.manualAccountId || actor.manualAccountId !== accountId || !jobId || !isGateway) {
+    return spawn(command, args, { ...options, env: environment })
+  }
+  const session = manualCaptchaBroker.createSession({ ownerUserId: actor.id, source: '登录 JSON 刷新', jobId })
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    session.close()
+  }
+  try {
+    const child = spawn(command, args, { ...options, env: {
+      ...environment, ...session.environment, XDDQ_CAPTCHA_MODE: 'manual',
+    } })
+    child.once('exit', close)
+    child.once('error', close)
+    child.once('close', close)
+    return child
+  } catch (error) {
+    close()
+    throw error
+  }
 }) as typeof spawn
 
 /** Generic aliases for new call sites; legacy names remain API-compatible. */

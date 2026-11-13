@@ -48,7 +48,7 @@ import type { ExportScope } from './exportScope'
 import type { RealmFilterKey } from '../utils/realm'
 import { readLocalSearchProgress } from './searchProgress'
 import type { AdminRatingManagement } from './ratingManagement'
-import { MANUAL_GAME_LOGIN_HEADERS } from '../../shared/manualGameLogin'
+import { MANUAL_GAME_LOGIN_HEADERS, MANUAL_JSON_CAPTCHA_HEADERS } from '../../shared/manualGameLogin'
 
 const LOCAL_DATA_CACHE_TTL_MS = 60_000
 const ownedCrossRegionsCache = new Map<string, {
@@ -509,10 +509,12 @@ export async function collectExistingLoginCrossAccount(id: string) {
   )
 }
 
-export async function refreshLoginMaterialCrossAccount(id: string, selection?: { serverId: number; selectionJobId: string }) {
+export async function refreshLoginMaterialCrossAccount(id: string, selection?: { serverId: number; selectionJobId: string }, options?: { captchaMode?: 'auto' | 'manual' }) {
   return fetchJson<{ jobId: string; status: 'running' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(id)}/refresh-login-material`,
-    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, ...(selection ? { body: JSON.stringify(selection) } : {}) },
+    { method: 'POST', headers: { ...MANUAL_GAME_LOGIN_HEADERS,
+      ...(options?.captchaMode === 'manual' ? MANUAL_JSON_CAPTCHA_HEADERS : {}) },
+      ...(selection ? { body: JSON.stringify(selection) } : {}) },
   )
 }
 

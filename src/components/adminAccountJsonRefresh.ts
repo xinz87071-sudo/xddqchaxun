@@ -9,6 +9,12 @@ export interface AccountJsonRefreshState {
   message: string
   candidates?: number[]
   chosen?: string
+  captchaMode?: 'auto' | 'manual'
+}
+
+function runningMessage(mode: 'auto' | 'manual' | undefined, message?: string) {
+  const text = message || '正在重新获取登录 JSON…'
+  return mode === 'manual' ? `${text} 如要求验证码，请在“待处理的游戏验证码”面板手动完成；完成登录后才会保存 JSON。` : text
 }
 
 /** Own jobs above the filtered card list; never retry a login POST automatically. */
@@ -30,7 +36,9 @@ export function useAccountJsonRefreshJobs(onFinished: () => Promise<void>) {
   }, [])
 
   const update = useCallback((accountId: string, next: AccountJsonRefreshState) => {
-    current.current = { ...current.current, [accountId]: next }
+    current.current = { ...current.current, [accountId]: {
+      ...next, captchaMode: next.captchaMode ?? current.current[accountId]?.captchaMode ?? 'auto',
+    } }
     if (mounted.current) setStates(current.current)
   }, [])
   const isBusy = useCallback((accountId: string) => {
@@ -52,7 +60,8 @@ export function useAccountJsonRefreshJobs(onFinished: () => Promise<void>) {
         throw new Error('任务返回的账号或编号不匹配')
       }
       if (job.status === 'running') {
-        update(accountId, { status: 'running', jobId, message: job.message || '正在重新获取登录 JSON…' })
+        update(accountId, { status: 'running', jobId,
+          message: runningMessage(current.current[accountId]?.captchaMode, job.message) })
         again()
         return
       }
@@ -72,7 +81,7 @@ export function useAccountJsonRefreshJobs(onFinished: () => Promise<void>) {
     }
   }, [update])
 
-  const start = useCallback(async (accountId: string, selection?: Selection) => {
+  const start = useCallback(async (accountId: string, selection?: Selection, captchaMode?: 'auto' | 'manual') => {
     // Reserve synchronously, before the POST resolves or React renders disabled buttons.
     if (isBusy(accountId)) return
     if (selection) {
@@ -80,12 +89,16 @@ export function useAccountJsonRefreshJobs(onFinished: () => Promise<void>) {
       if (previous?.status !== 'needs_selection' || previous.jobId !== selection.selectionJobId
         || !previous.candidates?.includes(selection.serverId)) return
     }
-    update(accountId, { status: 'starting', message: '正在启动登录 JSON 获取…' })
+    const mode = captchaMode ?? (selection ? current.current[accountId]?.captchaMode : 'auto') ?? 'auto'
+    update(accountId, { status: 'starting', captchaMode: mode,
+      message: runningMessage(mode, '正在启动登录 JSON 获取…') })
     try {
-      const result = await refreshLoginMaterialCrossAccount(accountId, selection)
+      const result = mode === 'manual'
+        ? await refreshLoginMaterialCrossAccount(accountId, selection, { captchaMode: 'manual' })
+        : await refreshLoginMaterialCrossAccount(accountId, selection)
       if (!mounted.current) return
       if (!result.jobId) throw new Error('服务端未返回登录任务编号')
-      update(accountId, { status: 'running', jobId: result.jobId, message: '正在重新获取登录 JSON…' })
+      update(accountId, { status: 'running', jobId: result.jobId, message: runningMessage(mode) })
       void poll(accountId, result.jobId)
     } catch (reason) {
       if (mounted.current) update(accountId, { status: 'failed',
