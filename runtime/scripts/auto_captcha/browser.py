@@ -727,6 +727,8 @@ class StandaloneBrowserSolver:
                 raise CaptchaFailure(state.failure, signal_source=state.signal_source)
             self._emit('dragged')
 
+            dragged_background = fresh_geometry['inner']['background_fingerprint']
+            changed_background = None
             while result is None:
                 self._check_callback_state(state)
                 self._check_abort(deadline)
@@ -738,6 +740,38 @@ class StandaloneBrowserSolver:
                     result = state.result
                     break
                 self._check_callback_state(state)
+                try:
+                    frames = [candidate for candidate in page.frames
+                              if candidate is not page.main_frame
+                              and getattr(candidate, 'parent_frame', None) is page.main_frame
+                              and _frame_matches(getattr(candidate, 'url', None))]
+                    self._check_callback_state(state)
+                    inner = None
+                    if len(frames) == 1:
+                        current_frame = frames[0]
+                        self._ensure_frame_current(page, current_frame, state)
+                        inner = current_frame.evaluate(_INNER_GEOMETRY_JS)
+                        self._check_callback_state(state)
+                except _CallbackProofReady:
+                    raise
+                except Exception:
+                    # SDK teardown/loading can temporarily hide or detach the
+                    # frame. A concurrent callback always wins over this read.
+                    self._check_callback_state(state)
+                    inner = None
+                self._check_abort(deadline)
+                self._check_callback_state(state)
+                background = (inner.get('background_fingerprint')
+                              if isinstance(inner, Mapping) else None)
+                if (isinstance(background, str) and background
+                        and background != dragged_background):
+                    # A new challenge is terminal for this one-shot attempt,
+                    # but one transient observation is not enough evidence.
+                    if background == changed_background:
+                        raise CaptchaFailure('challenge_changed')
+                    changed_background = background
+                else:
+                    changed_background = None
                 try:
                     page.wait_for_timeout(min(_POLL_MS, self._remaining_ms(deadline)))
                 except Exception:

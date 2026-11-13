@@ -15,12 +15,10 @@ import {
   fetchAdminCrossRegionOptions,
   fetchCollectionJob,
   fetchCrossAccounts,
-  fetchJiuyouCaptureJob,
   fetchPrivateCrossCredentials,
   saveCatalogCrossRegionCredential,
   saveCrossRegionCredential,
   startCrossAccountManualRatingCollection,
-  startCrossAccountJiuyouGroupCapture,
   startRatingAccountCollection,
   updateCrossAccountManualRatingScope,
 } from '../localData/client'
@@ -36,7 +34,8 @@ import {
   saveCurrentManualRatingRangeAndStart,
   type ManualRatingRange,
 } from './adminGuildAccountManualRating'
-import { createJiuyouGroupAccountJobPoller, projectJiuyouGroupAccountData, requestCurrentJsonJiuyouGroupCapture, type JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
+import type { JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
+import { useAccountJiuyouGroupJobs } from './adminGuildAccountJiuyouJobs'
 import { jiuyouSettlementStateLabel } from './adminJiuyouSettlement'
 import { MountainRangeFilter } from './MountainRangeFilter'
 import type { MountainRangeCatalog, MountainRangeValue } from './mountainRange'
@@ -66,6 +65,7 @@ export function CrossAccountJiuyouGroupCaptureControl({
   busy,
   starting,
   running,
+  queryError,
   result,
   onStart,
 }: {
@@ -73,6 +73,7 @@ export function CrossAccountJiuyouGroupCaptureControl({
   busy: boolean
   starting: boolean
   running: boolean
+  queryError?: string
   result?: JiuyouGroupAccountResult
   onStart: (account: SafeCrossAccount) => void | Promise<void>
 }) {
@@ -88,6 +89,7 @@ export function CrossAccountJiuyouGroupCaptureControl({
         {starting ? '启动中…' : running ? '九幽分组采集中…' : '当前 JSON 采集九幽分组'}
       </button>
       {(running || starting) && <small role="status">九幽分组采集中</small>}
+      {running && queryError && <small role="alert">任务进度查询异常，将继续查询原任务（不会重新启动）：{queryError}</small>}
       {!running && !starting && result && (
         <>
           <small role="status">
@@ -195,9 +197,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     range: ManualRatingRange
   } | null>(null)
   const manualRatingStartLocks = useRef(new Set<string>())
-  const [activeJiuyouGroupJob, setActiveJiuyouGroupJob] = useState<{ accountId: string; jobId: string } | null>(null)
-  const [startingJiuyouGroupAccountId, setStartingJiuyouGroupAccountId] = useState<string | null>(null)
-  const [jiuyouGroupResults, setJiuyouGroupResults] = useState<Record<string, JiuyouGroupAccountResult>>({})
   const [activeAccountJobPhase, setActiveAccountJobPhase] = useState('')
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -250,6 +249,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   }, [view])
 
   const jsonRefresh = useAccountJsonRefreshJobs(() => load(query, status))
+  const jiuyouGroupJobs = useAccountJiuyouGroupJobs(() => load(query, status))
 
   useEffect(() => { void load('', 'all') }, [load])
 
@@ -337,47 +337,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
       window.clearInterval(timer)
     }
   }, [activeAccountJob, load, query, status])
-
-  useEffect(() => {
-    if (!activeJiuyouGroupJob) return
-    const { accountId, jobId } = activeJiuyouGroupJob
-    const poller = createJiuyouGroupAccountJobPoller({
-      accountId,
-      jobId,
-      fetchJob: fetchJiuyouCaptureJob,
-      onStatus: (jobStatus) => {
-        if (jobStatus.status === 'queued' || jobStatus.status === 'running') return
-        setJiuyouGroupResults((current) => ({
-          ...current,
-          [jobStatus.accountId]: {
-            success: jobStatus.status === 'success',
-            groupCount: jobStatus.groupCount,
-            ...(typeof jobStatus.addedGroupCount === 'number'
-              && Number.isSafeInteger(jobStatus.addedGroupCount)
-              && jobStatus.addedGroupCount >= 0
-              ? { addedGroupCount: jobStatus.addedGroupCount }
-              : {}),
-            ...(typeof jobStatus.sessionRefreshAttempted === 'boolean'
-              ? { sessionRefreshAttempted: jobStatus.sessionRefreshAttempted }
-              : {}),
-            ...(typeof jobStatus.sessionRefreshRecovered === 'boolean'
-              ? { sessionRefreshRecovered: jobStatus.sessionRefreshRecovered }
-              : {}),
-            ...(jobStatus.originalWSFailureReason
-              ? { originalWSFailureReason: jobStatus.originalWSFailureReason }
-              : {}),
-            ...projectJiuyouGroupAccountData(jobStatus),
-          },
-        }))
-        setActiveJiuyouGroupJob(null)
-        void load(query, status)
-      },
-    })
-    void poller.start()
-    return () => {
-      poller.dispose()
-    }
-  }, [activeJiuyouGroupJob, load, query, status])
 
   const accountMountainCatalog = useMemo(
     () => buildAccountMountainCatalog(accounts, crossRegions),
@@ -536,7 +495,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   }
 
   async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction) {
-    if (jsonRefresh.isBusy(account.id)) return
+    if (jsonRefresh.isBusy(account.id) || jiuyouGroupJobs.hasBusy()) return
     if (action === 'manual-rating') {
       await startManualRatingCollection(account)
       return
@@ -566,7 +525,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
 
   async function startManualRatingCollection(account: SafeCrossAccount) {
     if (jsonRefresh.isBusy(account.id)) return
-    if (activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId
+    if (activeAccountJob || jiuyouGroupJobs.hasBusy()
       || startingManualRatingScope || manualRatingStartLocks.current.size > 0
       || busyKey === `scope:${account.id}`) return
 
@@ -622,34 +581,23 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
 
   async function startJiuyouGroupCapture(account: SafeCrossAccount) {
     if (jsonRefresh.isBusy(account.id)) return
-    let confirmed = false
     try {
-      const result = await requestCurrentJsonJiuyouGroupCapture(account, {
-        busy: Boolean(activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId) || busyKey === `collect:${account.id}`,
+      await jiuyouGroupJobs.start(account, {
+        busy: Boolean(activeAccountJob || startingManualRatingScope) || manualRatingStartLocks.current.size > 0 || busyKey.startsWith('collect:'),
         confirmStart: (message) => window.confirm(message),
-        startRequest: startCrossAccountJiuyouGroupCapture,
         onConfirmed: () => {
-          confirmed = true
-          setStartingJiuyouGroupAccountId(account.id)
-          setBusyKey(`collect:${account.id}`)
           setError(null)
           setMessage(null)
-          setJiuyouGroupResults((current) => {
-            const next = { ...current }
-            delete next[account.id]
-            return next
-          })
         },
       })
-      if (result) setActiveJiuyouGroupJob({ accountId: account.id, jobId: result.jobId })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '启动九幽分组采集失败')
-    } finally {
-      if (confirmed) {
-        setStartingJiuyouGroupAccountId(null)
-        setBusyKey('')
-      }
     }
+  }
+
+  function startJsonRefresh(accountId: string, selection?: { serverId: number; selectionJobId: string }, captchaMode?: 'auto' | 'manual') {
+    if (jiuyouGroupJobs.isBusy(accountId)) return
+    void jsonRefresh.start(accountId, selection, captchaMode)
   }
 
   function getScopeDraft(account: SafeCrossAccount) {
@@ -922,15 +870,20 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               const manualRatingScopeChanged = manualRatingDraftRange != null
                 && !isSameManualRatingRange(account.manualRatingScope, manualRatingDraftRange)
               const savingScope = busyKey === `scope:${account.id}`
-              const accountJobBusy = Boolean(activeAccountJob || activeJiuyouGroupJob
-                || startingJiuyouGroupAccountId || startingManualRatingScope || refreshing)
+              const accountJobBusy = Boolean(activeAccountJob || jiuyouGroupJobs.hasBusy()
+                || startingManualRatingScope || refreshing)
               const accountCollecting = busyKey === `collect:${account.id}`
               const rangeEditorDisabled = savingScope || accountJobBusy || accountCollecting
-              const collectingJiuyouGroups = activeJiuyouGroupJob?.accountId === account.id
-              const startingJiuyouGroups = startingJiuyouGroupAccountId === account.id
+              const jiuyouJob = jiuyouGroupJobs.states[account.id]
+              const collectingJiuyouGroups = jiuyouJob?.status === 'queued' || jiuyouJob?.status === 'running'
+              const startingJiuyouGroups = jiuyouJob?.status === 'starting'
+              const jiuyouCaptureBusy = Boolean(activeAccountJob || startingManualRatingScope || refreshing)
+                || busyKey.startsWith('collect:') || jiuyouGroupJobs.isBusy(account.id)
               const refreshBlocked = refreshing || collecting || collectingJiuyouGroups || startingJiuyouGroups
                 || startingManualRatingScope?.accountId === account.id || savingScope || accountCollecting
-              const jiuyouResult = jiuyouGroupResults[account.id]
+              const jiuyouResult = jiuyouJob?.status === 'success' || jiuyouJob?.status === 'failed'
+                ? { ...jiuyouJob, success: jiuyouJob.status === 'success' }
+                : undefined
               return (
                 <article className={`admin-account-row admin-account-card is-${loginState}`} key={account.id} data-account-id={account.id} aria-label={`${account.crossServerName || account.label} 采集账号`}>
                   <header className="admin-account-card-header">
@@ -962,7 +915,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                           onClick={() => {
                             const serverId = Number(refreshJob.chosen)
                             if (window.confirm(`选择区服 ${serverId} 将发起一次新的登录尝试，不会自动重试。是否继续？`)) {
-                              void jsonRefresh.start(account.id, { serverId, selectionJobId: refreshJob.jobId! })
+                              startJsonRefresh(account.id, { serverId, selectionJobId: refreshJob.jobId! })
                             }
                           }}>用所选区服登录一次</button>
                       </div>
@@ -1028,13 +981,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         <MonitorDown size={14} aria-hidden="true" />
                         {collecting && activeAccountJob?.action === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked} onClick={() => void jsonRefresh.start(account.id)}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked} onClick={() => startJsonRefresh(account.id)}>
                         <RefreshCw size={14} aria-hidden="true" />
                         {refreshing ? '重取中…' : '重新获取 JSON'}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked}
                         title="验证码由你手动完成，后台继续登录并保存 JSON；不会自动重试"
-                        onClick={() => void jsonRefresh.start(account.id, undefined, 'manual')}>
+                        onClick={() => startJsonRefresh(account.id, undefined, 'manual')}>
                         {refreshing && refreshJob?.captchaMode === 'manual' ? '手动获取中…'
                           : (refreshJob?.status === 'failed' && refreshJob.captchaMode !== 'manual')
                             || (!refreshJob && account.loginDiagnostics?.lastFailure?.phase === 'captcha')
@@ -1049,9 +1002,10 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                       <div className="admin-account-jiuyou-action">
                         <CrossAccountJiuyouGroupCaptureControl
                           account={account}
-                          busy={accountJobBusy || busyKey === `collect:${account.id}`}
+                          busy={jiuyouCaptureBusy}
                           starting={startingJiuyouGroups}
                           running={collectingJiuyouGroups}
+                          queryError={jiuyouJob?.queryError}
                           result={jiuyouResult}
                           onStart={startJiuyouGroupCapture}
                         />

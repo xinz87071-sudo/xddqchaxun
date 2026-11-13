@@ -11,7 +11,6 @@ import {
 import type { SafeCrossAccount } from '../localData/types'
 
 const source = fs.readFileSync(fileURLToPath(new URL('./AdminGuildAccountPanel.tsx', import.meta.url)), 'utf8')
-const jiuyouCaptureSource = fs.readFileSync(fileURLToPath(new URL('./adminGuildAccountJiuyou.ts', import.meta.url)), 'utf8')
 
 describe('AdminGuildAccountPanel', () => {
   type FixtureAccount = SafeCrossAccount & { playerSubmittedAt?: string | null }
@@ -158,27 +157,6 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('persistedMemberRatingCount')
   })
 
-  it('starts and polls a separate fail-closed current-JSON Jiuyou group job per account', () => {
-    expect(source).toContain('requestCurrentJsonJiuyouGroupCapture(account,')
-    expect(source).toContain('startRequest: startCrossAccountJiuyouGroupCapture')
-    expect(source).toContain('fetchJob: fetchJiuyouCaptureJob')
-    expect(source).toContain('const [activeJiuyouGroupJob, setActiveJiuyouGroupJob]')
-    expect(source).toContain('createJiuyouGroupAccountJobPoller({')
-    expect(source).toContain('<CrossAccountJiuyouGroupCaptureControl')
-    expect(source).toContain('account.canUseExistingLoginJson !== true')
-    expect(source).toContain('disabled={account.canUseExistingLoginJson !== true || busy}')
-    expect(source).toContain('当前 JSON 采集九幽分组')
-    expect(source).toContain('九幽分组采集成功')
-    expect(source).toContain('九幽分组采集失败')
-    expect(source).toContain('groupCount: jobStatus.groupCount')
-    expect(source).toContain('poller.dispose()')
-    expect(source).toContain('Boolean(activeAccountJob || activeJiuyouGroupJob || startingJiuyouGroupAccountId)')
-    expect(jiuyouCaptureSource).toContain('account.canUseExistingLoginJson !== true || options.busy')
-    expect(jiuyouCaptureSource).toContain('当前已有 JSON 采集九幽分组、积分排名与妖盟战力')
-    expect(jiuyouCaptureSource).toContain('会话失效时仅重新登录一次，渠道要求验证码时自动处理；验证码处理失败、超时或取消即停止')
-    expect(jiuyouCaptureSource).toContain('const job = await options.fetchJob(options.jobId)')
-    expect(jiuyouCaptureSource).toContain("job.status === 'success' || job.status === 'duplicate'")
-    expect(jiuyouCaptureSource).toContain('timer = schedule(poll, 2000)')
-    expect(jiuyouCaptureSource).toContain('if (timer !== undefined) cancel(timer)')
-  })
+  // Current-JSON eligibility, rendering, polling and account isolation are covered by
+  // AdminGuildAccountJiuyouCapture.test.tsx and AdminGuildAccountJiuyouConcurrency.test.tsx.
 })

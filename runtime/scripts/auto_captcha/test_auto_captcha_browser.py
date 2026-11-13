@@ -99,6 +99,17 @@ class FakeFrame:
             inner = geometry()['inner']
             if self.page.scenario.get('bad_child_size'):
                 inner['viewport']['width'] = 399
+            if self.page.cdp is not None and self.page.cdp.detached:
+                self.page.checkpoint('post_drag_geometry')
+                fingerprints = self.page.scenario.get('post_drag_fingerprints')
+                if fingerprints:
+                    index = self.page.operation_counts['post_drag_geometry'] - 1
+                    fingerprint = fingerprints[min(index, len(fingerprints) - 1)]
+                    if isinstance(fingerprint, Exception):
+                        raise fingerprint
+                    if fingerprint is None:
+                        return None
+                    inner['background_fingerprint'] = fingerprint
             return inner
         if 'document.body' in script:
             return self.page.scenario.get('frame_text', '') if self.is_child else ''
@@ -157,7 +168,7 @@ class FakePage:
         self.challenge_frame = FakeFrame(
             self, browser_module._EXPECTED_FRAME_URL,
             parent_frame=self.main_frame, is_child=True)
-        self.frames = [self.main_frame, self.challenge_frame]
+        self._frames = [self.main_frame, self.challenge_frame]
         self.route_handler = None
         self.route_events = []
         self.binding = None
@@ -168,12 +179,23 @@ class FakePage:
         self.cdp = None
         self.operation_counts = {}
 
+    @property
+    def frames(self):
+        if self.cdp is not None and self.cdp.detached:
+            self.checkpoint('post_drag_frames')
+        return self._frames
+
     def checkpoint(self, operation):
         count = self.operation_counts.get(operation, 0) + 1
         self.operation_counts[operation] = count
+        if self.scenario.get('advance_clock_at_operation') == (operation, count):
+            self.scenario['clock'].now += 180
         if self.scenario.get('callback_at_operation') == (operation, count):
             self.binding({'page': self, 'frame': self.main_frame},
                          self.scenario.get('proof', VALID_PROOF))
+            if self.scenario.get('duplicate_callback'):
+                self.binding({'page': self, 'frame': self.main_frame},
+                             self.scenario.get('proof', VALID_PROOF))
         if self.scenario.get('raise_at_operation') == (operation, count):
             raise RuntimeError('synthetic Frame was detached')
 
@@ -227,6 +249,8 @@ class FakePage:
     def wait_for_timeout(self, milliseconds):
         self.waits.append(milliseconds)
         self.checkpoint('wait')
+        if self.scenario.get('clock') is not None:
+            self.scenario['clock'].now += milliseconds / 1000
         if self.scenario.get('timeout_wait') and self.cdp is not None:
             time.sleep(milliseconds / 1000 + 0.003)
 
@@ -707,6 +731,239 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
         page = self.manager.playwright.chromium.browser.context.page
         self.assertEqual([call[1]['type'] for call in page.cdp.calls], [
             'mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])
+
+    def call_post_drag_solver(self):
+        self.scenario['callback_on_release'] = False
+        self.scenario['clock'] = SimpleNamespace(now=0.0)
+        with mock.patch.object(browser_module.time, 'monotonic',
+                               side_effect=lambda: self.scenario['clock'].now):
+            return self.call_solver()
+
+    def assert_post_drag_one_shot_cleanup(self):
+        browser = self.manager.playwright.chromium.browser
+        page = browser.context.page
+        self.assertEqual([call[1]['type'] for call in page.cdp.calls], [
+            'mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])
+        self.assertTrue(page.cdp.detached)
+        self.assertEqual(self.model_calls, {'plan': 1, 'fingerprint': 3, 'assert': 1})
+        self.assertTrue(page.closed and browser.context.closed and browser.closed)
+        self.assertTrue(self.manager.exited)
+        return page
+
+    def set_post_drag_frame_layout(self, layout):
+        def stage(value):
+            self.stages.append(value)
+            if value != 'dragged':
+                return
+            page = self.manager.playwright.chromium.browser.context.page
+            replacement = FakeFrame(
+                page, browser_module._EXPECTED_FRAME_URL,
+                parent_frame=page.main_frame, is_child=True)
+            if layout == 'ambiguous':
+                page._frames.append(replacement)
+                return
+            old_frame = page.challenge_frame
+            old_frame.parent_frame = None
+            page.challenge_frame = replacement
+            page._frames = [page.main_frame, replacement]
+            if layout == 'untrusted':
+                replacement.url = 'https://example.invalid/1/template/drag_ele.html'
+            elif layout == 'nested':
+                wrapper = FakeFrame(page, 'https://example.invalid/', page.main_frame)
+                replacement.parent_frame = wrapper
+                page._frames.insert(1, wrapper)
+            elif layout == 'missing':
+                page._frames = [page.main_frame]
+
+        self.solver._on_stage = stage
+
+    def test_post_drag_stable_new_challenge_ends_without_callback_or_second_gesture(self):
+        self.scenario['post_drag_fingerprints'] = ['new-challenge', 'new-challenge']
+        with self.assertRaises(CaptchaFailure) as raised:
+            self.call_post_drag_solver()
+        self.assertEqual(raised.exception.reason, 'challenge_changed')
+        self.assertEqual(str(raised.exception), 'auto_captcha:challenge_changed')
+        self.assertIsNone(raised.exception.signal_source)
+        page = self.assert_post_drag_one_shot_cleanup()
+        self.assertEqual(page.operation_counts['post_drag_geometry'], 2)
+        self.assertLess(self.scenario['clock'].now, 0.4)
+        self.assertEqual(self.stages, ['opened', 'planned', 'dragged'])
+
+    def test_post_drag_replaced_trusted_frame_ends_new_challenge_without_second_gesture(self):
+        self.set_post_drag_frame_layout('replaced')
+        self.scenario['post_drag_fingerprints'] = ['new-challenge', 'new-challenge']
+        with self.assertRaises(CaptchaFailure) as raised:
+            self.call_post_drag_solver()
+        self.assertEqual(raised.exception.reason, 'challenge_changed')
+        page = self.assert_post_drag_one_shot_cleanup()
+        self.assertEqual(page.operation_counts['post_drag_geometry'], 2)
+        self.assertLess(self.scenario['clock'].now, 0.4)
+
+    def test_post_drag_untrusted_missing_or_ambiguous_frames_cannot_confirm_change(self):
+        for layout in ('untrusted', 'nested', 'missing', 'ambiguous'):
+            with self.subTest(layout=layout):
+                self.setUp()
+                self.set_post_drag_frame_layout(layout)
+                self.scenario['post_drag_fingerprints'] = ['new-challenge', 'new-challenge']
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_post_drag_solver()
+                self.assertEqual(raised.exception.reason, 'timeout')
+                self.assertGreaterEqual(self.scenario['clock'].now, 180)
+                self.assertLess(self.scenario['clock'].now, 180.1)
+                page = self.assert_post_drag_one_shot_cleanup()
+                self.assertEqual(page.operation_counts.get('post_drag_geometry', 0), 0)
+
+    def test_post_drag_frame_inventory_callback_wins_over_rebind_or_read_error(self):
+        for layout in ('replaced', 'ambiguous'):
+            for raises in (False, True):
+                for ret, duplicate in ((0, False), (1, False), (0, True)):
+                    with self.subTest(layout=layout, raises=raises,
+                                      ret=ret, duplicate=duplicate):
+                        self.setUp()
+                        self.set_post_drag_frame_layout(layout)
+                        self.scenario.update(
+                            callback_at_operation=('post_drag_frames', 1),
+                            proof={**VALID_PROOF, 'ret': ret}, duplicate_callback=duplicate)
+                        if raises:
+                            self.scenario['raise_at_operation'] = ('post_drag_frames', 1)
+                        if ret == 0 and not duplicate:
+                            result = self.call_post_drag_solver()
+                            self.assertEqual(result, {
+                                'attemptId': 'attempt-fixture-1', 'appid': '190330050',
+                                **VALID_PROOF})
+                        else:
+                            with self.assertRaises(CaptchaFailure) as raised:
+                                self.call_post_drag_solver()
+                            self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                        self.assert_post_drag_one_shot_cleanup()
+                        self.assertLess(self.scenario['clock'].now, 0.3)
+
+    def test_post_drag_changed_fingerprint_must_repeat_consecutively(self):
+        self.scenario['post_drag_fingerprints'] = ['new-a', 'new-b', 'new-b']
+        with self.assertRaises(CaptchaFailure) as raised:
+            self.call_post_drag_solver()
+        self.assertEqual(raised.exception.reason, 'challenge_changed')
+        page = self.assert_post_drag_one_shot_cleanup()
+        self.assertEqual(page.operation_counts['post_drag_geometry'], 3)
+        self.assertLess(self.scenario['clock'].now, 0.5)
+
+    def test_post_drag_read_cannot_confirm_change_after_deadline_but_callback_still_wins(self):
+        for ret in (None, 0, 1):
+            with self.subTest(ret=ret):
+                self.setUp()
+                self.scenario.update(
+                    post_drag_fingerprints=['new-challenge', 'new-challenge'],
+                    advance_clock_at_operation=('post_drag_geometry', 2))
+                if ret is not None:
+                    self.scenario.update(
+                        callback_at_operation=('post_drag_geometry', 2),
+                        proof={**VALID_PROOF, 'ret': ret})
+                if ret == 0:
+                    result = self.call_post_drag_solver()
+                    self.assertEqual(result, {
+                        'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+                else:
+                    with self.assertRaises(CaptchaFailure) as raised:
+                        self.call_post_drag_solver()
+                    self.assertEqual(raised.exception.reason,
+                                     'timeout' if ret is None else 'sdk_rejected')
+                self.assert_post_drag_one_shot_cleanup()
+
+    def test_post_drag_transient_change_recovery_preserves_later_success(self):
+        self.scenario.update(
+            post_drag_fingerprints=['transient', 'a81f12', 'transient', 'a81f12'],
+            callback_at_operation=('post_drag_geometry', 4))
+        result = self.call_post_drag_solver()
+        self.assertEqual(result, {
+            'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+        page = self.assert_post_drag_one_shot_cleanup()
+        self.assertEqual(page.operation_counts['post_drag_geometry'], 4)
+        self.assertEqual(self.stages, ['opened', 'planned', 'dragged', 'sdk_passed'])
+
+    def test_post_drag_missing_or_failed_read_breaks_change_confirmation(self):
+        cases = (
+            {'post_drag_fingerprints': ['new-challenge', None, 'new-challenge'],
+             'callback_at_operation': ('post_drag_geometry', 4)},
+            {'post_drag_fingerprints': [
+                'new-challenge', RuntimeError('synthetic detached frame'), 'new-challenge'],
+             'callback_at_operation': ('post_drag_geometry', 4)},
+            {'post_drag_fingerprints': ['new-challenge'],
+             'missing_iframe_at_count': 7,
+             'callback_at_operation': ('iframe_count', 9)},
+            {'post_drag_fingerprints': ['new-challenge'],
+             'raise_at_operation': ('iframe_src', 7),
+             'callback_at_operation': ('iframe_count', 9)},
+        )
+        for scenario in cases:
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                self.scenario.update(scenario)
+                result = self.call_post_drag_solver()
+                self.assertEqual(result, {
+                    'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+                self.assert_post_drag_one_shot_cleanup()
+                self.assertLess(self.scenario['clock'].now, 0.6)
+
+    def test_post_drag_callback_wins_when_new_challenge_is_confirmed(self):
+        for ret, duplicate in ((0, False), (1, False), (0, True)):
+            with self.subTest(ret=ret, duplicate=duplicate):
+                self.setUp()
+                self.scenario.update(
+                    post_drag_fingerprints=['new-challenge', 'new-challenge'],
+                    callback_at_operation=('post_drag_geometry', 2),
+                    proof={**VALID_PROOF, 'ret': ret}, duplicate_callback=duplicate)
+                if ret == 0 and not duplicate:
+                    result = self.call_post_drag_solver()
+                    self.assertEqual(result, {
+                        'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+                    self.assertEqual(self.stages[-1], 'sdk_passed')
+                else:
+                    with self.assertRaises(CaptchaFailure) as raised:
+                        self.call_post_drag_solver()
+                    self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                    self.assertNotIn('sdk_passed', self.stages)
+                page = self.assert_post_drag_one_shot_cleanup()
+                self.assertEqual(page.operation_counts['post_drag_geometry'], 2)
+
+    def test_post_drag_callback_wins_over_missing_frame_or_read_error(self):
+        cases = (
+            ('iframe_count', 6, {'missing_iframe_at_count': 6}),
+            ('iframe_count', 6, {'raise_at_operation': ('iframe_count', 6)}),
+            ('iframe_src', 6, {'raise_at_operation': ('iframe_src', 6)}),
+            ('post_drag_geometry', 1, {'post_drag_fingerprints': [None]}),
+            ('post_drag_geometry', 1, {
+                'post_drag_fingerprints': [RuntimeError('synthetic detached frame')]}),
+        )
+        for operation, occurrence, scenario in cases:
+            for ret in (0, 1):
+                with self.subTest(operation=operation, scenario=scenario, ret=ret):
+                    self.setUp()
+                    self.scenario.update(
+                        scenario, callback_at_operation=(operation, occurrence),
+                        proof={**VALID_PROOF, 'ret': ret})
+                    if ret == 0:
+                        result = self.call_post_drag_solver()
+                        self.assertEqual(result, {
+                            'attemptId': 'attempt-fixture-1', 'appid': '190330050', **VALID_PROOF})
+                    else:
+                        with self.assertRaises(CaptchaFailure) as raised:
+                            self.call_post_drag_solver()
+                        self.assertEqual(raised.exception.reason, 'sdk_rejected')
+                    self.assert_post_drag_one_shot_cleanup()
+                    self.assertLess(self.scenario['clock'].now, 0.3)
+
+    def test_post_drag_unchanged_or_unavailable_challenge_keeps_original_deadline(self):
+        for fingerprint in ('a81f12', None, RuntimeError('synthetic detached frame')):
+            with self.subTest(fingerprint=fingerprint):
+                self.setUp()
+                self.scenario['post_drag_fingerprints'] = [fingerprint]
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_post_drag_solver()
+                self.assertEqual(raised.exception.reason, 'timeout')
+                self.assertGreaterEqual(self.scenario['clock'].now, 180)
+                self.assertLess(self.scenario['clock'].now, 180.1)
+                self.assert_post_drag_one_shot_cleanup()
+                self.assertNotIn('sdk_passed', self.stages)
 
     def test_pre_drag_capture_change_rejects_without_any_gesture(self):
         self.scenario['prechanged'] = True

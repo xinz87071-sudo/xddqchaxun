@@ -59,11 +59,13 @@ export function createJiuyouGroupAccountJobPoller(options: {
   jobId: string
   fetchJob: (jobId: string) => Promise<JiuyouGroupAccountJobResponse>
   onStatus: (status: JiuyouGroupAccountJobStatus) => void
+  onQueryError?: (message: string) => void
   schedule?: (callback: () => Promise<void>, intervalMs: number) => unknown
   cancel?: (timer: unknown) => void
 }) {
   let disposed = false
   let finished = false
+  let polling = false
   let timer: unknown
   const schedule = options.schedule || ((callback, intervalMs) => window.setInterval(callback, intervalMs))
   const cancel = options.cancel || ((handle) => window.clearInterval(handle as number))
@@ -73,7 +75,8 @@ export function createJiuyouGroupAccountJobPoller(options: {
     if (timer !== undefined) cancel(timer)
   }
   const poll = async () => {
-    if (disposed || finished) return
+    if (disposed || finished || polling) return
+    polling = true
     try {
       const job = await options.fetchJob(options.jobId)
       if (disposed || finished) return
@@ -110,11 +113,12 @@ export function createJiuyouGroupAccountJobPoller(options: {
         ...projectJiuyouGroupAccountData(job),
       })
       dispose()
-    } catch {
+    } catch (reason) {
       if (disposed || finished) return
-      finished = true
-      options.onStatus({ accountId: options.accountId, status: 'failed' })
-      dispose()
+      // A failed status GET is not a failed capture: retain this job and its account reservation.
+      options.onQueryError?.(reason instanceof Error ? reason.message : '网络异常')
+    } finally {
+      polling = false
     }
   }
   return {

@@ -3656,35 +3656,73 @@ function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
     throw new Error('该账号已有任务正在执行')
   }
   const jobId = randomUUID()
+  const createdAt = new Date().toISOString()
+  const jobPath = path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`)
   const refresher = path.join(LOCAL_SCRIPTS_ROOT, 'login_gateway.py')
   const args = [refresher, '--account-id', accountId, '--job-id', jobId]
   if (serverId != null) args.push('--server-id', String(serverId))
-  const child = spawn(PYTHON_COMMAND, args, {
-    cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
-    detached: false,
-    stdio: 'ignore',
-    windowsHide: true,
-    env: {
-      ...process.env,
-      PYTHONIOENCODING: 'utf-8',
-      XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
-    },
-  })
   activeCollectionAccounts.set(accountId, jobId)
-  child.once('exit', () => activeCollectionAccounts.delete(accountId))
-  child.once('error', async () => {
-    activeCollectionAccounts.delete(accountId)
-    await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
-      id: jobId,
-      accountId,
-      status: 'failed',
-      createdAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      schemaVersion: 2,
-      type: 'login-gateway',
-      state: 'failed',
-      message: '无法启动登录网关',
+  let settlement: Promise<void> | null = null
+  const settle = () => {
+    settlement ??= (async () => {
+      let tempFile: string | undefined
+      try {
+        // Bypass the API projection/cache: only ENOENT means a missing job.
+        const snapshot = async () => {
+          try { return await fs.readFile(jobPath, 'utf8') } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+            throw error
+          }
+        }
+        const before = await snapshot()
+        const current = before === null ? null : JSON.parse(before)
+        if (before !== null && (!current || typeof current !== 'object' || Array.isArray(current)
+          || current.id !== jobId || current.accountId !== accountId
+          || current.schemaVersion !== 2 || current.type !== 'login-gateway' || current.status !== 'running')) return
+        const safe = sanitizeLoginGatewayJob(current)
+        const terminal = {
+          ...safe,
+          id: jobId, accountId, schemaVersion: 2, type: 'login-gateway',
+          status: 'failed', state: 'failed', createdAt: safe?.createdAt || createdAt,
+          finishedAt: new Date().toISOString(), message: '登录网关进程已结束，但未完成任务',
+        }
+        await fs.mkdir(LOCAL_COLLECTION_JOBS_ROOT, { recursive: true })
+        tempFile = `${jobPath}.${randomUUID()}.tmp`
+        await fs.writeFile(tempFile, `${JSON.stringify(terminal, null, 2)}\n`, 'utf8')
+        // A child-published terminal record wins even if it appeared during I/O.
+        if (await snapshot() !== before) return
+        await fs.rename(tempFile, jobPath)
+      } catch {
+        // Never expose process/argv/filesystem details or reject an event handler.
+      } finally {
+        if (tempFile) await fs.unlink(tempFile).catch(() => undefined)
+        if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
+      }
+    })()
+    return settlement
+  }
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(PYTHON_COMMAND, args, {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      detached: false,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+      },
     })
+  } catch {
+    void settle()
+    return jobId
+  }
+  child.once('exit', settle)
+  child.once('close', settle)
+  child.once('error', () => {
+    // A failed kill/send can emit error while a spawned child remains alive.
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return settle()
   })
   return jobId
 }

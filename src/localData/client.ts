@@ -673,8 +673,26 @@ export async function updateCrossRegionSettings(regionId: number, input: { topN:
   )
 }
 
+/** Bound only progress reads, including body decoding; never restart/cancel a job. */
+async function fetchJobProgressJson<T>(url: string): Promise<T> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Reject first: aborting body consumption must not become fetchJson's null fallback.
+      reject(new Error('进度查询超时，请稍后重试'))
+      controller.abort()
+    }, 10_000)
+  })
+  try {
+    return await Promise.race([fetchJson<T>(url, { signal: controller.signal }), deadline])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export async function fetchCollectionJob(jobId: string) {
-  return fetchJson<CollectionJob>(`/local-admin/collect/jobs/${encodeURIComponent(jobId)}`)
+  return fetchJobProgressJson<CollectionJob>(`/local-admin/collect/jobs/${encodeURIComponent(jobId)}`)
 }
 
 export async function startMonthlyRatingUpdate(options: RatingUpdateStartOptions = {}) {
@@ -902,7 +920,7 @@ export async function settleJiuyouCapture(captureId: string, accountId?: string)
 }
 
 export async function fetchJiuyouCaptureJob(jobId: string) {
-  return fetchJson<JiuyouCaptureJob>(
+  return fetchJobProgressJson<JiuyouCaptureJob>(
     `/local-admin/jiuyou/jobs/${encodeURIComponent(jobId)}`,
   )
 }
