@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
 import fs from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import path from 'node:path'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   AdminManualRatingBackfillPanel,
@@ -11,10 +14,17 @@ import {
   isManualRatingJobActive,
   mergeManualRatingRanges,
 } from './manualRatingBackfillViewModel'
-import type { ManualRatingBackfillJob } from '../localData/types'
+import type { ManualRatingBackfillJob, ManualRatingCoverage } from '../localData/types'
+
+const client = vi.hoisted(() => ({ coverage: vi.fn(), start: vi.fn(), job: vi.fn() }))
+vi.mock('../localData/client', () => ({
+  fetchManualRatingCoverage: client.coverage,
+  startManualRatingBackfill: client.start,
+  fetchManualRatingBackfillJob: client.job,
+}))
 
 const source = fs.readFileSync(
-  fileURLToPath(new URL('./AdminManualRatingBackfillPanel.tsx', import.meta.url)),
+  path.resolve('src/components/AdminManualRatingBackfillPanel.tsx'),
   'utf8',
 )
 
@@ -111,7 +121,66 @@ const runningJob: ManualRatingBackfillJob = {
   ],
 }
 
+async function inspectCompletedJob(job: ManualRatingBackfillJob, check: (host: HTMLElement) => void,
+  coverageOverrides: Partial<ManualRatingCoverage> = {}) {
+  const coverage: ManualRatingCoverage = {
+    schemaVersion: 1, requestedMinSid: 1, requestedMaxSid: 1035, catalogMaxSid: 1035,
+    targetMountainTotal: 2, targetUnionTotal: job.targetUnionTotal, participatingAccountCount: 1,
+    unconfiguredAccountCount: 0, accounts: [], coveredRanges: [], unassignedRanges: [], noTargetRanges: [],
+    currentCompleteMissingRanges: [], currentNoTargetRanges: [], uncheckedRanges: [], lastCheckedAt: null,
+    ratingMonth: '2026-09',
+    ...coverageOverrides,
+  }
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  client.coverage.mockResolvedValue(coverage)
+  client.start.mockResolvedValue({ jobId: job.jobId, status: 'pending' })
+  client.job.mockResolvedValue(job)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<AdminManualRatingBackfillPanel />))
+    await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    const button = [...host.querySelectorAll('button')].find(element => element.textContent === '开始手动补评级')
+    expect(button?.disabled).toBe(false)
+    await act(async () => button!.click())
+    expect(client.job).toHaveBeenCalledWith(job.jobId)
+    check(host)
+  } finally {
+    await act(async () => root.unmount())
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  }
+}
+
 describe('AdminManualRatingBackfillPanel', () => {
+  it('explains unavailable quota checks while preserving pending targets and known member progress', async () => {
+    await inspectCompletedJob({ ...runningJob, status: 'completed' }, host => {
+      expect(host.querySelector('[role="status"]')?.textContent)
+        .toBe('名额补全状态暂未核验，目标仍保留为待补全')
+      const rows = [...host.querySelectorAll('.admin-manual-rating-range-row')]
+      expect(rows.find(row => row.textContent?.includes('待评级补全范围'))?.textContent)
+        .toBe('2026-09 待评级补全范围1、3 山头')
+      expect(rows.find(row => row.textContent?.includes('完全缺失评级山头'))?.textContent)
+        .toBe('2026-09 完全缺失评级山头无')
+    }, { backfillDataAvailable: false,
+      pendingBackfillRanges: [{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }],
+      currentCompleteMissingRanges: [], currentNoTargetRanges: [{ minSid: 2, maxSid: 2 }],
+    })
+  })
+
+  it('shows quota-inclusive pending ranges without joining no-target mountains into them', async () => {
+    await inspectCompletedJob({ ...runningJob, status: 'completed' }, host => {
+      const pending = [...host.querySelectorAll('.admin-manual-rating-range-row')]
+        .find(row => row.textContent?.includes('待评级补全范围'))
+      expect(pending?.textContent).toBe('2026-09 待评级补全范围1、3 山头')
+    }, {
+      pendingBackfillRanges: [{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }],
+      currentCompleteMissingRanges: [], noTargetRanges: [{ minSid: 2, maxSid: 2 }],
+    })
+  })
+
   it('formats compact mountain ranges without inventing a partial state', () => {
     expect(formatManualRatingRanges([{ minSid: 129, maxSid: 149 }, { minSid: 210, maxSid: 210 }]))
       .toBe('129–149、210 山头')
@@ -166,6 +235,32 @@ describe('AdminManualRatingBackfillPanel', () => {
     expect(source).toContain('停止后未执行')
     expect(source).toContain('登录失败')
     expect(markup).not.toContain('部分缺失')
+  })
+
+  it('shows unique guild completion separately from overlapping account attempts', async () => {
+    await inspectCompletedJob({
+      ...runningJob, status: 'completed_with_failures',
+      targetUnionTotal: 8, targetUnionCompleted: 8, attemptTotal: 20, attemptCompleted: 18,
+      backfillCounts: { complete: 2, rating_missing: 1, quota_missing: 2, both_missing: 1, unknown: 1 },
+    }, (host) => {
+      const guilds = host.querySelector('[aria-label="妖盟补全结果"]')
+      expect(guilds?.textContent || '').toContain('评级和名额均齐2')
+      expect(guilds?.textContent).toContain('只缺成员评级1')
+      expect(guilds?.textContent).toContain('只缺名额2')
+      expect(guilds?.textContent).toContain('两项均缺1')
+      expect(guilds?.textContent).toContain('待核查1')
+      expect(guilds?.textContent).not.toContain('18')
+      const attempts = host.querySelector('[aria-label="账号尝试统计"]')
+      expect(attempts?.textContent).toContain('已处理账号尝试18 / 20')
+    })
+  })
+
+  it('keeps historical jobs visible without inventing a zero quota deficit', async () => {
+    await inspectCompletedJob({ ...runningJob, status: 'completed' }, (host) => {
+      expect(host.querySelector('[aria-label="妖盟补全结果"]')).toBeNull()
+      expect(host.textContent).toContain('未记录名额补全统计')
+      expect(host.textContent).toContain('评级成功1')
+    })
   })
 
   it('loads coverage on range changes, starts a job, and polls until a terminal state', () => {

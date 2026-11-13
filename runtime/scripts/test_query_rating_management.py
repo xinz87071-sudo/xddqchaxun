@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from query_rating_management import _valid_rate, query_rating_management
+from rating_quota_collection import quota_observation, save_quota_observations
 
 
 MONTHLY_SCHEMA = """
@@ -58,6 +59,35 @@ create table member_rating_observations (
 
 
 class QueryRatingManagementTests(unittest.TestCase):
+    def test_combined_coverage_uses_persisted_exact_caps_and_keeps_five_reasons_distinct(self):
+        self.add_run(10, '12345', '2026-10-05T10:00:00+08:00', ['p1', 'p2'])
+        self.add_monthly(10, 'p1', 4, '2026-10-05T10:00:00+08:00', union_id='12345', source='game')
+        outputs = pathlib.Path(self.temp_dir.name) / 'outputs'
+        targets = [{'unionId': '12345', 'sourceRegionIds': [10], 'homeServerId': 310001}]
+
+        def read():
+            before = self.db_path.read_bytes()
+            result = query_rating_management(self.db_path, '2026-10', targets, evidence_root=outputs)
+            self.assertTrue(result['dataAvailable'])
+            self.assertEqual(self.db_path.read_bytes(), before)
+            return result['rows'][0]
+
+        self.assertEqual(read()['backfillReason'], 'both_missing')
+        grades = [{'rate': rate, 'current': int(rate == 4), 'limit': limit}
+                  for rate, limit in zip((4, 3, 2, 1), (0, 3, 5, 5))]
+        row = quota_observation(10, '12345', 310001, 2, grades, '2026-10-05T10:00:00+08:00', 'union_list_exact')
+        save_quota_observations(outputs, [row])
+        self.assertEqual(read()['backfillReason'], 'rating_missing')
+        self.add_monthly(10, 'p2', 0, '2026-10-05T10:00:00+08:00', union_id='12345', source='game')
+        complete = read()
+        self.assertEqual(complete['backfillReason'], 'complete')
+        self.assertEqual(complete['quotaLimits'], [0, 3, 5, 5])
+        save_quota_observations(outputs, [quota_observation(10, '12345', 310001, 2, [],
+            '2026-10-06T10:00:00+08:00', 'union_list_exact', retain_invalid=True)])
+        self.assertEqual(read()['backfillReason'], 'quota_missing')
+        targets[0]['homeServerId'] = None
+        self.assertEqual(read()['backfillReason'], 'unknown')
+
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = pathlib.Path(self.temp_dir.name) / "fixture.sqlite3"

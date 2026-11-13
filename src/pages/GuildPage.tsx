@@ -21,14 +21,17 @@ import type {
 } from '../api/types'
 import type { ExportScope } from '../localData/exportScope'
 import type { LocalExportOption, ManualGuildRating } from '../localData/types'
+import type { GuildSupremeLinesData } from '../../shared/supremeLines'
 import { MemberTable } from '../components/MemberTable'
 import { JoinedMembersTable } from '../components/JoinedMembersTable'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
 import { GuildCompareDialog } from '../components/GuildCompareDialog'
+import { GuildSupremeLines } from '../components/GuildSupremeLines'
 import type { GuildCompareCandidate } from '../components/guildComparisonData'
 import { useAuth } from '../auth/AuthContext'
 import {
+  fetchGuildSupremeLines,
   fetchLocalDepartedMembers,
   fetchLocalGuild,
   fetchLocalGuildMembers,
@@ -83,6 +86,12 @@ export function GuildPage() {
   const [joined, setJoined] = useState<JoinedMember[]>([])
   const [changes, setChanges] = useState<MemberChanges | null>(null)
   const [history, setHistory] = useState<PowerHistoryRow[]>([])
+  const [supremeLinesState, setSupremeLinesState] = useState<{
+    key: string
+    data: GuildSupremeLinesData | null
+    error: string | null
+    loading: boolean
+  } | null>(null)
   const [days, setDays] = useState(30)
   const [tab, setTab] = useState<Tab>('active')
   const [error, setError] = useState<string | null>(null)
@@ -101,6 +110,12 @@ export function GuildPage() {
   const [manualRatingSaving, setManualRatingSaving] = useState(false)
   const [ratingDialogOpen, setRatingDialogOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  const guildRouteKey = isLocalCrossGuild
+    ? `cross:${localCrossRegionId}:${unionId}`
+    : isLocalGuild ? 'local' : `remote:${guildId}`
+  const guildRequestKey = `${guildRouteKey}:user:${user?.id ?? 'anonymous'}:${user?.role ?? 'none'}:reload:${reloadKey}`
+  const supremeLinesKey = guildRequestKey
+  const [guildLoadedKey, setGuildLoadedKey] = useState<string | null>(null)
   const [comparison, setComparison] = useState<GuildComparisonState | null>(null)
   const [comparisonLoading, setComparisonLoading] = useState(false)
   const [comparisonError, setComparisonError] = useState<string | null>(null)
@@ -133,6 +148,7 @@ export function GuildPage() {
   }, [localCrossRegionId, unionId])
 
   useEffect(() => {
+    setGuildLoadedKey(null)
     if (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId)) {
       setError('无效妖盟 id')
       setLoading(false)
@@ -176,6 +192,7 @@ export function GuildPage() {
            setExportOptions(data.access?.exportOptions || [])
            setRatingConfigured(data.meta.ratingConfigured === true)
            setManualRatingAssignments(data.manualRatingManagement?.assignments || {})
+          setGuildLoadedKey(guildRequestKey)
           return
         }
         if (isLocalGuild) {
@@ -187,6 +204,7 @@ export function GuildPage() {
             setDeparted([])
             setChanges({ days: 30, joined: 0, left: 0 })
             setPremiumAccess(false)
+            setGuildLoadedKey(guildRequestKey)
             return
           }
           const [g, m, d, c] = await Promise.all([
@@ -200,6 +218,7 @@ export function GuildPage() {
           setMembers(m)
           setDeparted(d)
           setChanges(c)
+          setGuildLoadedKey(guildRequestKey)
           return
         }
         const [g, m, d, c] = await Promise.all([
@@ -213,6 +232,7 @@ export function GuildPage() {
         setMembers(m)
         setDeparted(d)
         setChanges(c)
+        setGuildLoadedKey(guildRequestKey)
       } catch (e: unknown) {
         if (!dead) {
           const status = (e as { status?: number; response?: { status?: number } })?.status
@@ -231,7 +251,7 @@ export function GuildPage() {
     return () => {
       dead = true
     }
-  }, [guildId, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, reloadKey, unionId, user?.role])
+  }, [guildId, guildRequestKey, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, reloadKey, unionId, user?.role])
 
   useEffect(() => {
     if (!premiumAccess) {
@@ -257,6 +277,30 @@ export function GuildPage() {
       dead = true
     }
   }, [guildId, days, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, premiumAccess, unionId])
+
+  useEffect(() => {
+    if (!premiumAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey
+      || (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId))) {
+      setSupremeLinesState(null)
+      return
+    }
+    let dead = false
+    setSupremeLinesState({ key: supremeLinesKey, data: null, error: null, loading: true })
+    void fetchGuildSupremeLines(isLocalCrossGuild
+      ? { regionId: localCrossRegionId, unionId }
+      : {})
+      .then((data) => {
+        if (dead) return
+        setSupremeLinesState({ key: supremeLinesKey, data, error: null, loading: false })
+      })
+      .catch(() => {
+        if (dead) return
+        setSupremeLinesState({ key: supremeLinesKey, data: null, error: '至尊线加载失败，请稍后重试。', loading: false })
+      })
+    return () => {
+      dead = true
+    }
+  }, [guildLoadedKey, isLocalCrossGuild, isLocalOutputsGuild, localCrossRegionId, premiumAccess, reloadKey, supremeLinesKey, unionId])
 
   useEffect(() => {
     if (!comparison || comparison.historyDays === days) return
@@ -548,10 +592,10 @@ export function GuildPage() {
               {!premiumAccess ? (
                 <span>会员可见</span>
               ) : <>
-                <span>至尊 <b>{grades.S?.current ?? guild.grade_s_num}{ratingHasQuota ? `/${grades.S?.max ?? guild.grade_s_max}` : ''}</b></span>
-                <span>巅峰 <b>{grades.A?.current ?? guild.grade_a_num}{ratingHasQuota ? `/${grades.A?.max ?? guild.grade_a_max}` : ''}</b></span>
-                <span>精锐 <b>{grades.B?.current ?? guild.grade_b_num}{ratingHasQuota ? `/${grades.B?.max ?? guild.grade_b_max}` : ''}</b></span>
-                <span>逍遥 <b>{grades.C?.current ?? guild.grade_c_num}{ratingHasQuota ? `/${grades.C?.max ?? guild.grade_c_max}` : ''}</b></span>
+                <span className="guild-grade-list__item"><span className="badge badge-s">至尊</span><b>{grades.S?.current ?? guild.grade_s_num}{ratingHasQuota ? `/${grades.S?.max ?? guild.grade_s_max}` : ''}</b></span>
+                <span className="guild-grade-list__item"><span className="badge badge-a">巅峰</span><b>{grades.A?.current ?? guild.grade_a_num}{ratingHasQuota ? `/${grades.A?.max ?? guild.grade_a_max}` : ''}</b></span>
+                <span className="guild-grade-list__item"><span className="badge badge-b">精锐</span><b>{grades.B?.current ?? guild.grade_b_num}{ratingHasQuota ? `/${grades.B?.max ?? guild.grade_b_max}` : ''}</b></span>
+                <span className="guild-grade-list__item"><span className="badge badge-c">逍遥</span><b>{grades.C?.current ?? guild.grade_c_num}{ratingHasQuota ? `/${grades.C?.max ?? guild.grade_c_max}` : ''}</b></span>
               </>}
             </div>
           </div>
@@ -568,6 +612,13 @@ export function GuildPage() {
         </section>
       )}
       {premiumAccess && <>
+      {isLocalOutputsGuild && (
+        <GuildSupremeLines
+          data={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.data : null}
+          loading={supremeLinesState?.key !== supremeLinesKey || supremeLinesState.loading}
+          error={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.error : null}
+        />
+      )}
       {guild.leaders?.length > 0 && (
         <section className="section guild-section">
           <h2>车头</h2>

@@ -333,7 +333,7 @@ export function AdminPage() {
         status: 'running',
         createdAt: new Date().toISOString(),
         finishedAt: null,
-        message: onlyPendingMonth ? '正在启动本月未成功评级更新' : '正在启动全部成员评级更新',
+        message: onlyPendingMonth ? '正在启动本月待评级补全更新' : '正在启动全部成员评级及名额更新',
         total: 0,
         success: 0,
         failed: 0,
@@ -695,7 +695,7 @@ export function AdminPage() {
               disabled={Boolean(activeRatingJobId)}
               onClick={() => void onRatingUpdate('only-pending-month')}
             >
-              {activeRatingJobId && activeRatingMode === 'only-pending-month' ? '更新中…' : '更新本月未成功'}
+              {activeRatingJobId && activeRatingMode === 'only-pending-month' ? '更新中…' : '更新本月待补全'}
             </button>
             <button
               className="btn"

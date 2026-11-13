@@ -676,6 +676,90 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
             home_region_id=home_region_id,
         )
 
+    async def test_quota_only_backfill_completes_only_with_persisted_full_caps_and_preserves_ratings(self):
+        for variant in ('complete', 'partial', 'missing', 'write-failed'):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                db_path = root / 'history.sqlite3'
+                now = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds')
+                month = now[:7]
+                with closing(sqlite3.connect(db_path)) as db:
+                    init_db(db)
+                    db.execute(
+                        '''insert into member_union_status
+                           (region_id, union_id, player_id, server_id, last_power, rate, first_seen_at, last_seen_at)
+                           values (10, '101', '1001', 9001, '1', '4', ?, ?)''', (now, now),
+                    )
+                    db.execute("insert into member_union_collection_runs values (10, '101', ?, 1)", (now,))
+                    db.execute("insert into member_monthly_ratings values (?, 10, '101', '1001', 4, ?, 'game')",
+                               (month, now))
+                    db.commit()
+                original_db = db_path.read_bytes()
+
+                account = self.make_account(root, 'fixture', 10001, 1, 1, home_region_id=10)
+                targets = [target(1, 10, '101', 9001)]
+                snapshot = {'jobId': f'fixture-{variant}', 'requestedMinSid': 1, 'requestedMaxSid': 1, 'targets': targets}
+                items = build_work_items([account], targets, {'minSid': 1, 'maxSid': 1})
+                job = build_initial_job(snapshot['jobId'], snapshot, [account], items, now=now)
+                outputs = root / 'outputs'
+                grades = [{'rate': rate, 'current': int(rate == 4), 'limit': limit}
+                          for rate, limit in zip((4, 3, 2, 1), (0, 3, 5, 5))]
+                if variant == 'write-failed':
+                    # Reads see no evidence yet, but the atomic writer cannot
+                    # create the evidence directory because a file is in its way.
+                    outputs.mkdir()
+                    (outputs / 'full_union_pool').write_text('fixture obstruction', encoding='utf-8')
+                requested = []
+
+                async def fake_connect(args, send_ping=False):
+                    ws = FakeManualRatingWs('fixture', args.login_player_id, lambda: None)
+                    return ws, args.login_player_id, args.ws_url, {'ret': 0}, []
+
+                async def fake_request(ws, login_player_id, union_id, server_id, timeout, raw_frames):
+                    requested.append((union_id, server_id))
+                    return {
+                        'ret': 0,
+                        # Quota-only processing must not write this changed rate.
+                        'memberList': [{'playerData': {'playerId': '1001'}, 'rate': 2}],
+                        'otherUnionData': {
+                            'baseData': {'unionId': 101, 'serverId': 9001, 'memberNum': 1},
+                            'gradeList': grades if variant in ('complete', 'write-failed') else
+                                         grades[:3] if variant == 'partial' else [],
+                        },
+                    }
+
+                with patch('collect_manual_rating_backfill._now_iso', return_value=now):
+                    result = await run_manual_rating_backfill(
+                        job=job, snapshot=snapshot, accounts=[account], work_items=items,
+                        db_path=db_path, job_path=root / 'job.json', attempts_path=root / 'attempts.jsonl',
+                        state_path=root / 'state.json', quota_output_root=outputs,
+                        max_account_concurrency=1, request_timeout=1.0,
+                        connect_and_login=fake_connect, request_union_detail=fake_request,
+                    )
+
+                complete = variant == 'complete'
+                self.assertEqual(requested, [(101, 9001)])
+                self.assertEqual(result['status'], 'completed' if complete else 'completed_with_failures')
+                self.assertEqual(result['targetUnionSuccess'], int(complete))
+                self.assertEqual(result['backfillCounts'], {
+                    'complete': int(complete), 'rating_missing': 0, 'quota_missing': int(not complete),
+                    'both_missing': 0, 'unknown': 0,
+                })
+                self.assertEqual(result['persistedMemberRatingCount'], 0)
+                self.assertEqual(db_path.read_bytes(), original_db)
+                sidecars = list((outputs / 'full_union_pool').glob('*_rating_quota.json'))
+                self.assertEqual(len(sidecars), int(variant != 'write-failed'))
+                if complete:
+                    [row] = json.loads(sidecars[0].read_text(encoding='utf-8'))['results']
+                    self.assertEqual(row['grade_list'], grades)
+                elif variant in ('partial', 'missing'):
+                    [row] = json.loads(sidecars[0].read_text(encoding='utf-8'))['results']
+                    self.assertEqual(row['grade_list'], [])
+                    self.assertEqual(row['quota_error'], 'incomplete_or_invalid_grade_list')
+                    [attempt] = [json.loads(line) for line in (root / 'attempts.jsonl').read_text(encoding='utf-8').splitlines()]
+                    self.assertEqual(attempt['status'], 'failed')
+                    self.assertEqual(attempt['errorCategory'], 'quota_missing')
+
     async def test_cross_protocol_is_primary_and_external_no_rate_never_uses_group_fallback(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

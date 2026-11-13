@@ -279,8 +279,14 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       unions: referenceUnions,
     })
     await putJson(path.join(outputs, 'full_union_pool', 'full_union_data_latest.json'), {
+      status: 'partial',
       completedAt: observedAt,
-      results: [],
+      results: [{
+        status: 'success', union_id: fixtureUnions.partial.unionId,
+        source_region_id: fixtureUnions.partial.regionId, server_id: fixtureUnions.partial.serverId,
+        member_count: 2, queried_at: observedAt, query_method: 'union_list_exact',
+        grade_list: [4, 3, 2, 1].map((rate, index) => ({ rate, current: Number(index === 0), limit: [0, 3, 5, 5][index] })),
+      }],
     })
     await putJson(path.join(directory, 'runtime', 'secrets', 'cross_accounts.local.json'), [{
       id: fixtureAccountId,
@@ -382,6 +388,7 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       totalMembers: 2,
       ratedMembers: 1,
       missingMembers: 1,
+      quotaStatus: 'complete', quotaLimits: [0, 3, 5, 5], backfillReason: 'rating_missing',
     })
     const statusOnlyUnion = firstRange!.unions.find((union) => union.name === fixtureUnions.statusOnly.name)
     expect(statusOnlyUnion).toMatchObject({
@@ -389,6 +396,7 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       totalMembers: 1,
       ratedMembers: 0,
       missingMembers: 1,
+      quotaStatus: 'missing', backfillReason: 'both_missing',
     })
     const unknownUnion = unknownRange!.unions.find((union) => union.name === fixtureUnions.unknown.name)
     expect(unknownUnion).toMatchObject({
@@ -396,6 +404,7 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       totalMembers: 0,
       ratedMembers: 0,
       missingMembers: 0,
+      quotaStatus: 'missing', backfillReason: 'unknown',
     })
     const oldOnlyUnion = secondRange!.unions.find((union) => union.name === fixtureUnions.previousMonthOnly.name)
     expect(oldOnlyUnion).toMatchObject({
@@ -404,15 +413,15 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
       ratedMembers: 0,
       missingMembers: 1,
     })
-    // The first cross has two known one-member deficits but at least one rating overall;
-    // its aggregate deficit is two, so it is complete for planning while raw counts remain.
+    // Combined completeness is strict: member deficits and missing caps both
+    // remain pending; the old member-only tolerance does not complete this cross.
     expect(firstRange).toMatchObject({
-      state: 'complete',
+      state: 'partial',
       totalMembers: 3,
       ratedMembers: 1,
       missingMembers: 2,
       missingUnions: 2,
-      suggestedAccountCount: 0,
+      suggestedAccountCount: 1,
     })
     expect(secondRange).toMatchObject({
       state: 'missing',
@@ -424,15 +433,18 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
     })
     expect(unknownRange!.state).toBe('unknown')
     expect(unknownRange!.suggestedAccountCount).toBeNull()
-    expect(coverage.summary.completeRegions).toBe(1)
-    expect(coverage.summary.missingRegions).toBe(1)
-    expect(coverage.summary.estimatedAccounts).toBe(1)
+    expect(coverage.summary.completeRegions).toBe(0)
+    // The unknown-roster cross also has a confirmed cap gap, while its
+    // account estimate remains unknown rather than adding a made-up account.
+    expect(coverage.summary.missingRegions).toBe(3)
+    expect(coverage.summary.estimatedAccounts).toBe(2)
     expect(coverage.summary.missingMembers).toBe(3)
 
     const manualResponse = await running.request('/local-admin/manual-rating/coverage?minSid=1&maxSid=1')
     expect(manualResponse.status).toBe(200)
     expect(await manualResponse.json()).toMatchObject({
       ratingMonth, uncheckedRanges: [], currentCompleteMissingRanges: [],
+      pendingBackfillRanges: [{ minSid: 1, maxSid: 1 }],
     })
 
     const anonymousDaily = await fetch(`${running.base}/local-admin/daily-update-status`)

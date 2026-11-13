@@ -689,6 +689,17 @@ async def run(args: argparse.Namespace) -> int:
         for idx, item in enumerate(ranked, 1):
             item["union_rank"] = idx
         top_unions = ranked[: args.top_n]
+        if getattr(args, 'quota_only', False):
+            # Reuse the already requested ranking. No member or attribute
+            # requests, and no replacement of the normal member snapshot.
+            output_dir = resolve_output_dir(args.output_dir)
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / 'rating_quota_capture.json').write_text(json.dumps({
+                'createdAt': beijing_timestamp(), 'crossServers': cross_servers.get('serverList') or [],
+                'loginServerId': login_server_id, 'loginPlayerId': login_player_id,
+                'unionListRet': union_list_rsp.get('ret'), 'topUnions': ranked,
+            }, ensure_ascii=False), encoding='utf-8')
+            return 0
         console_print(f"[4/6] 妖盟榜 OK：ret={union_list_rsp.get('ret')} unionCount={len(ranked)} myRank={union_list_rsp.get('myRank')}")
         for u in top_unions:
             console_print(f"      #{u['union_rank']} {u['union_name']} {u['server_text'] or u['serverId']} {u['union_fight_text']} unionId={u['unionId']}")
@@ -849,6 +860,7 @@ def main() -> int:
     ap.add_argument("--login-diagnostics-file", default="", help="仅保存脱敏的分阶段登录证据")
     ap.add_argument("--rating-region-id", type=int, default=0, help="可选；由跨区账号 wrapper 显式传入以记录评级合区 epoch")
     ap.add_argument("--rating-db-path", default="", help="可选；评级合区 epoch SQLite 路径")
+    ap.add_argument("--quota-only", action="store_true", help="只保留本次已有妖盟榜的名额，不读取成员")
     ap.add_argument("--expected-server-start", type=int, default=0, help="可选；账号预期服段起始区服")
     ap.add_argument("--expected-server-end", type=int, default=0, help="可选；账号预期服段结束区服")
     args = ap.parse_args()

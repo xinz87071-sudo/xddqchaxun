@@ -3,6 +3,8 @@ export type RatingCoverageState = 'complete' | 'partial' | 'missing' | 'unknown'
 
 /** Admin planning tolerance per cross-region; it does not supply ratings. */
 export const RATING_COVERAGE_MISSING_TOLERANCE = 3
+export type RatingQuotaStatus = 'complete' | 'missing' | 'unknown'
+export type RatingBackfillReason = 'complete' | 'rating_missing' | 'quota_missing' | 'both_missing' | 'unknown'
 
 export interface RatingManagementUnion {
   unionId: string
@@ -12,6 +14,10 @@ export interface RatingManagementUnion {
   missingMembers: number
   rosterKnown: boolean
   lastRatedAt: string | null
+  quotaStatus?: RatingQuotaStatus
+  quotaLimits?: number[] | null
+  quotaObservedAt?: string | null
+  backfillReason?: RatingBackfillReason
 }
 
 export interface RatingManagementRegion {

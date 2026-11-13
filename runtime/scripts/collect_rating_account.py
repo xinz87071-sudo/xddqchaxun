@@ -202,6 +202,7 @@ def collect_rating(account_id: str, job_id: str = "") -> dict[str, Any]:
             "--job-id",
             job_id,
             "--use-existing-login",
+            "--rating-update",
         ])
         if collected.returncode != 0:
             raise RuntimeError(child_failure(job_id, "本跨服评级采集失败"))
@@ -211,7 +212,7 @@ def collect_rating(account_id: str, job_id: str = "") -> dict[str, Any]:
             job_id,
             account_id,
             status="success",
-            message="评级账号登录材料与本跨服评级已更新",
+            message="评级账号登录材料已刷新，目标妖盟成员评级及名额已齐",
             current=current_step,
             started_at=started_at,
             region_id=region_id,

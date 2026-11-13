@@ -6,6 +6,10 @@ import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
 import { buildPlannerScope } from './alliancePlannerScope.ts'
 import { createPlannerJobs } from './alliancePlannerJobs.ts'
 import { createPlannerRunner } from './alliancePlannerRunner.ts'
+import { parseSupremeGuildQuery, selectLegacySupremeScope, selectSupremeScope, unavailableSupremeLines, type SupremeScope } from './supremeLinesService.ts'
+import { createSupremeSegmentLinesRunner, createSupremeSegmentLinesService } from './supremeSegmentLinesService.ts'
+import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
+import { createSupremeTierTracker } from './supremeTierState.ts'
 import { readPlannerModelBundle } from './alliancePlannerModels.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 import { readCrossProjectionVersion } from './crossProjectionVersion.ts'
@@ -419,6 +423,13 @@ let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
 let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
 const jsonFileCache = new Map<string, { version: string; value: unknown }>()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
+const supremeLinesService = createSupremeSegmentLinesService({
+  version: () => getLocalRankingDataVersion(LOCAL_HISTORY_DB),
+  calculate: createSupremeSegmentLinesRunner({ pythonCommand: PYTHON_COMMAND,
+    scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'supreme_segment_model.py'), dbPath: LOCAL_HISTORY_DB,
+    mountainsPath: LOCAL_MOUNTAIN_CATALOG_FILE, cacheDir:path.join(RUNTIME_ROOT,'cache','supreme_segment_model') }),
+})
+const supremeTierTracker = createSupremeTierTracker({ file: path.join(RUNTIME_ROOT,'data','supreme_inferred_tier_state.json') })
 let crossProjectionCache: CrossProjectionCache | null = null
 
 function getCrossProjectionCache() {
@@ -1471,6 +1482,22 @@ async function loadCurrentRegionCatalog(): Promise<CurrentRegionCatalog> {
   return (await getCrossProjectionCache().read()).snapshot.catalog
 }
 
+function loadSupremeRegionCatalog() {
+  return loadSupremeInferredCatalog({regions:LOCAL_REGIONS_FILE,mountains:LOCAL_MOUNTAIN_CATALOG_FILE,
+    reference:LOCAL_REFERENCE_INDEX_FILE,state:LOCAL_REGION_MERGE_STATE_FILE})
+}
+
+async function readInferredSupremeLines(catalog: CurrentRegionCatalog, scope: SupremeScope | null) {
+  const now = new Date()
+  if (!scope) return unavailableSupremeLines(now,null,'未取得可用的自推跨服范围。')
+  try {
+    const topology = await supremeTierTracker.update(catalog.regions,now)
+    return await supremeLinesService.read(topology,scope,now)
+  } catch {
+    return unavailableSupremeLines(now,scope,'暂未取得可核验的合区状态或预测。')
+  }
+}
+
 async function loadCurrentRegionMemberEvidence() {
   return (await getCrossProjectionCache().read()).snapshot.members
 }
@@ -1611,7 +1638,7 @@ async function loadManualRatingBackfillPlanningContext() {
 }
 
 /** Current-month cumulative game ratings, projected onto actual current ranges. */
-async function loadAdminRatingManagement() {
+async function loadAdminRatingManagement(range?: { minSid: number; maxSid: number }) {
   const [context, projection] = await Promise.all([
     loadManualRatingBackfillPlanningContext(),
     getCrossProjectionCache().read(),
@@ -1634,7 +1661,8 @@ async function loadAdminRatingManagement() {
     size: region.size,
     sortOrder: region.sortOrder,
   }))
-  const targets: AdminRatingManagementTargetInput[] = context.targets.map((target) => {
+  const targets: AdminRatingManagementTargetInput[] = context.targets.filter((target) =>
+    !range || (target.targetSid >= range.minSid && target.targetSid <= range.maxSid)).map((target) => {
     const current = resolveGuild(target.targetRegionId, target.targetUnionId, target.targetServerId)
     return {
       unionId: target.targetUnionId,
@@ -1645,6 +1673,7 @@ async function loadAdminRatingManagement() {
         ...(current ? [current.id, ...current.sourceRegionIds] : []),
       ])],
       homeSid: target.targetSid,
+      homeServerId: current ? target.targetServerId : null,
     }
   })
   const coverage = await queryAdminRatingManagementCoverage({
@@ -1653,6 +1682,7 @@ async function loadAdminRatingManagement() {
     dbPath: LOCAL_HISTORY_DB,
     ratingMonth,
     targets,
+    evidenceRoot: LOCAL_OUTPUTS_ROOT,
   })
   return buildAdminRatingManagement({
     ratingMonth,
@@ -4623,6 +4653,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           if (
             pathname.startsWith('/local-data/guild/')
             && pathname !== '/local-data/guild/trends'
+            && !(req.method === 'GET' && pathname === '/local-data/guild/supreme-lines')
             && !canReadLegacyLocalGuild(cookieUser)
           ) {
             return sendJson(res, 403, {
@@ -4721,6 +4752,30 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看至尊预测' })
             const data = await loadLocalGuildData()
             return sendJson(res, 200, data.supreme)
+          }
+
+          if (req.method === 'GET' && pathname === '/local-data/guild/supreme-lines') {
+            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看至尊预测' })
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
+            const target = parseSupremeGuildQuery(url.searchParams)
+            if (!target) return sendJson(res, 400, { error: 'invalid_guild', message: '跨服和妖盟标识必须同时有效' })
+            if (target.kind === 'cross') {
+              const [catalog, identity] = await Promise.all([
+                loadSupremeRegionCatalog(), resolveOwnedCrossGuildIdentity(target.regionId, target.unionId),
+              ])
+              if (!identity || siteAuth.excludedAllianceIds().has(target.unionId)) {
+                return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
+              }
+              const currentRegion = currentRegionForGuild(catalog, identity.canonicalRegionId, target.unionId,
+                cleanInteger(identity.union.serverId))
+              return sendJson(res, 200, await readInferredSupremeLines(catalog,selectSupremeScope(currentRegion)))
+            }
+            if (!canReadLegacyLocalGuild(cookieUser)) {
+              return sendJson(res, 403, { error: 'admin_required', message: '固定本地妖盟数据仅管理员可访问' })
+            }
+            const [catalog, { meta }] = await Promise.all([loadSupremeRegionCatalog(), loadLocalGuildData()])
+            const scope = selectLegacySupremeScope(catalog.regions, String(meta.unionId ?? ''), cleanInteger(meta.serverId))
+            return sendJson(res, 200, await readInferredSupremeLines(catalog,scope))
           }
 
           const localMemberHistoryMatch = pathname.match(/^\/local-data\/guild\/member\/([^/]+)\/history$/)
@@ -6501,6 +6556,10 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               accounts: context.safeAccounts,
             })
             const ratingMonth = currentManualRatingMonth()
+            const combined = await loadAdminRatingManagement(requested)
+            const incompleteIds = combined.dataAvailable ? new Set(combined.regions.flatMap(region =>
+              region.unions.filter(union => union.backfillReason != null && union.backfillReason !== 'complete')
+                .map(union => union.unionId))) : null
             let currentState: ReturnType<typeof buildManualRatingCurrentStateSummary>
             try {
               const version = await readAdminQueryVersion({ dbPath: LOCAL_HISTORY_DB, context: [ratingMonth] })
@@ -6540,6 +6599,10 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             return sendJson(res, 200, projectManualRatingCoverage(coverage, context.catalog.maxSid, {
               unconfiguredAccountCount: context.safeAccounts.filter((account) => !account.manualRatingScope).length,
               currentState,
+              backfillDataAvailable: combined.dataAvailable,
+              pendingBackfillSids: context.targets
+                .filter(target => (incompleteIds === null || incompleteIds.has(target.targetUnionId)) && target.targetSid >= requested.minSid && target.targetSid <= requested.maxSid)
+                .map(target => target.targetSid),
             }))
           }
 

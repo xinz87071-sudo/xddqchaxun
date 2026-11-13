@@ -104,6 +104,45 @@ const usableAccount = (
 })
 
 describe('admin rating management projection', () => {
+  it('retains confirmed cap gaps when the member roster is unknown without inventing an account estimate', () => {
+    const output = build({
+      regions: [region('unknown-roster', 1, 310001, 310004, 1, 4)],
+      targets: [target('u', 'unknown-roster', [1])],
+      coverage: [{ ...unknown('u'), quotaStatus: 'missing', quotaLimits: null, quotaObservedAt: null }],
+    })
+    expect(output.regions[0]).toMatchObject({ state: 'unknown', missingUnions: 1,
+      unknownUnions: 1, totalMembers: 0, suggestedAccountCount: null })
+    expect(output.summary).toMatchObject({ missingRegions: 1, unknownRegions: 1, estimatedAccounts: 0 })
+  })
+
+  it('keeps quota gaps and unknown caps out of complete summaries and account estimates', () => {
+    const cases = [
+      { quotaStatus: 'missing' as const, missing: 0, reason: 'quota_missing', state: 'partial' },
+      { quotaStatus: 'complete' as const, missing: 1, reason: 'rating_missing', state: 'partial' },
+      { quotaStatus: 'missing' as const, missing: 1, reason: 'both_missing', state: 'partial' },
+      { quotaStatus: 'unknown' as const, missing: 0, reason: 'unknown', state: 'unknown' },
+      { quotaStatus: 'complete' as const, missing: 0, reason: 'complete', state: 'complete' },
+    ]
+    for (const testCase of cases) {
+      const output = build({
+        regions: [region('caps', 1, 310001, 310004, 1, 4)],
+        targets: [target('u', 'caps', [1])],
+        coverage: [{ ...known('u', 10, 10 - testCase.missing), quotaStatus: testCase.quotaStatus,
+          quotaLimits: testCase.quotaStatus === 'complete' ? [0, 3, 5, 5] : null,
+          quotaObservedAt: testCase.quotaStatus === 'complete' ? '2026-10-05T12:00:00+08:00' : null }],
+        accounts: [usableAccount('candidate', 1, 310001, 310004)],
+      })
+      expect(output.regions[0].unions[0].backfillReason).toBe(testCase.reason)
+      expect(output.regions[0].state, testCase.reason).toBe(testCase.state)
+      expect(output.summary.completeRegions).toBe(Number(testCase.state === 'complete'))
+      expect(output.summary.missingRegions).toBe(Number(testCase.state === 'partial'))
+      expect(output.summary.unknownRegions).toBe(Number(testCase.state === 'unknown'))
+      expect(output.summary.estimatedAccounts).toBe(Number(testCase.state === 'partial'))
+      expect(output.regions[0].missingUnions).toBe(Number(testCase.state === 'partial'))
+      expect(output.regions[0].unknownUnions).toBe(Number(testCase.state === 'unknown'))
+    }
+  })
+
   it('estimates one account per missing physical cross, not one per union', () => {
     const output = build({
       regions: [

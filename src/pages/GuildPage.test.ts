@@ -17,6 +17,17 @@ describe('GuildPage manual guild ratings', () => {
     expect(source).not.toContain('当前使用：')
     expect(source).not.toContain('超额')
   })
+
+  it('uses the existing colored rating badges in the overview summary', () => {
+    const start = source.indexOf('<div className="guild-overview__rating">')
+    const summary = source.slice(start, source.indexOf('</section>', start))
+    for (const [tone, label] of [['s', '至尊'], ['a', '巅峰'], ['b', '精锐'], ['c', '逍遥']]) {
+      expect(summary).toContain(`<span className="badge badge-${tone}">${label}</span>`)
+    }
+    expect(summary.match(/className="guild-grade-list__item"/g)).toHaveLength(4)
+    expect(summary).toContain('ratingHasQuota')
+    expect(summary).toContain('会员可见')
+  })
 })
 
 describe('GuildPage shared guild comparison', () => {
@@ -68,5 +79,24 @@ describe('guild activity overview entry', () => {
 describe('guild alliance planner entry', () => {
   it('does not offer the planner entry for a guild without any displayed rating', () => {
     expect(source).toContain("{user?.role === 'admin' && canViewGuildTrend && premiumAccess && guild.has_rating === true && (")
+  })
+})
+
+describe('guild supreme lines route', () => {
+  it('loads and renders supreme lines only for premium local and cross guild details', () => {
+    expect(source).toContain('fetchGuildSupremeLines')
+    expect(source).toContain('if (!premiumAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey')
+    expect(source).toContain('{premiumAccess && <>')
+    expect(source).toContain('{isLocalOutputsGuild && (')
+    expect(source).toContain('<GuildSupremeLines')
+  })
+
+  it('keys data by route, user and reload and clears values after a failed request', () => {
+    expect(source).toContain('cross:${localCrossRegionId}:${unionId}')
+    expect(source).toContain('remote:${guildId}')
+    expect(source).toContain('setGuildLoadedKey(guildRequestKey)')
+    expect(source).toContain(':user:${user?.id ?? \'anonymous\'}:${user?.role ?? \'none\'}:reload:${reloadKey}')
+    expect(source).toContain('supremeLinesState?.key === supremeLinesKey')
+    expect(source).toContain("data: null, error: '至尊线加载失败，请稍后重试。'")
   })
 })

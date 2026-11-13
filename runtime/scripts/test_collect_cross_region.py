@@ -73,6 +73,32 @@ def write_collectable_history_snapshot(path: pathlib.Path, start: int, end: int,
 
 
 class CollectCrossRegionTests(unittest.TestCase):
+    def test_single_rating_account_keeps_quota_only_pending_until_caps_are_verified(self):
+        for final_reason in ('complete', 'quota_missing', 'unknown'):
+            with self.subTest(final_reason=final_reason), tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                login = root / 'fixture.json'
+                login.write_text(json.dumps({'results': [{'parsed': {'ret': 0, 'token': 'fixture'}}]}),
+                                 encoding='utf-8')
+                account = {'id': 'fixture', 'regionId': 408, 'loginMaterialPath': str(login),
+                           'lastCollectedAt': '2026-11-01T00:00:00+08:00'}
+                saved = []
+                with (
+                    patch('collect_cross_region.ACCOUNTS_FILE', root / 'accounts.json'),
+                    patch('collect_cross_region.OUTPUT_DIR', root / 'outputs'),
+                    patch('collect_cross_region.load_accounts', return_value=[account]),
+                    patch('collect_cross_region.save_account', side_effect=lambda item: saved.append(dict(item))),
+                    patch('collect_cross_region.write_job'),
+                    patch('collect_cross_region.rating_snapshot_coverage', side_effect=[
+                        {'101': (310001, 'quota_missing')}, {'101': (310001, final_reason)}]),
+                    patch('collect_cross_region.run_cross_top_and_publish',
+                          return_value=subprocess.CompletedProcess([], 0, stdout=b'', stderr=b'')) as run,
+                ):
+                    result = collect_existing_login_material('fixture', 'fixture-job', rating_update=True)
+                self.assertEqual(result['status'], 'success' if final_reason == 'complete' else 'failed')
+                self.assertEqual(run.call_args.kwargs['quota_only_targets'], {'101': 310001})
+                self.assertEqual(saved[-1]['lastCollectedAt'], account['lastCollectedAt'])
+
     def test_publish_uses_actual_merge_scope_instead_of_legacy_32_server_window(self):
         for server_ids in (
             [3120501], list(range(3120501, 3120505)), list(range(3120497, 3120505)),

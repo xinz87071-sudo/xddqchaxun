@@ -65,9 +65,9 @@ export function AdminManualRatingBackfillPanel() {
     names: [] as string[],
   }), [coverage?.catalogMaxSid])
   const pendingRatingRanges = useMemo(() => mergeManualRatingRanges(
-    coverage?.currentCompleteMissingRanges || [],
-    coverage?.currentNoTargetRanges || [],
-  ), [coverage?.currentCompleteMissingRanges, coverage?.currentNoTargetRanges])
+    coverage?.pendingBackfillRanges ?? coverage?.currentCompleteMissingRanges ?? [],
+    [],
+  ), [coverage?.pendingBackfillRanges, coverage?.currentCompleteMissingRanges])
 
   useEffect(() => {
     let active = true
@@ -146,7 +146,7 @@ export function AdminManualRatingBackfillPanel() {
       <div className="toolbar admin-manual-rating-panel__header">
         <div>
           <h2>手动补采游戏评级</h2>
-          <p className="hint">按账号已保存的责任山头范围补采；范围允许重叠，不影响现有评级更新任务。</p>
+          <p className="hint">按账号已保存的责任山头范围补采；成员评级和四档名额均齐，才算补全。</p>
         </div>
         <button
           type="button"
@@ -184,13 +184,16 @@ export function AdminManualRatingBackfillPanel() {
         <ManualRatingMetric label="未配置范围账号数" value={formatNumber(coverage?.unconfiguredAccountCount ?? 0)} />
       </div>
       <p className="hint admin-manual-rating-count-note">目标妖盟数按唯一妖盟统计；账号尝试数按责任范围重叠的账号分别统计。</p>
+      {coverage?.backfillDataAvailable === false && (
+        <p className="hint" role="status">名额补全状态暂未核验，目标仍保留为待补全</p>
+      )}
       {coverage && coverage.targetUnionTotal === 0 && !loadingCoverage && (
         <p className="error" role="alert">山头 {coverage.requestedMinSid}–{coverage.requestedMaxSid}：当前网站目录未找到可采集的妖盟目标，任务不会启动。</p>
       )}
 
       <div className="admin-manual-rating-ranges">
         <ManualRatingRangeRow label="无人负责范围" ranges={coverage?.unassignedRanges || []} />
-        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 未完成评级范围`} ranges={pendingRatingRanges} />
+        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} ${coverage?.pendingBackfillRanges ? '待评级补全范围' : '未完成评级范围'}`} ranges={pendingRatingRanges} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 完全缺失评级山头`} ranges={coverage?.currentCompleteMissingRanges || []} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 无目标山头`} ranges={coverage?.currentNoTargetRanges || []} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 尚未核查山头`} ranges={coverage?.uncheckedRanges || []} />
@@ -202,16 +205,27 @@ export function AdminManualRatingBackfillPanel() {
             <strong>{statusLabel(job.status)}</strong>
             <span>{job.updatedAt ? `${formatDate(job.updatedAt, true)} 更新` : ''}</span>
           </div>
-          <div className="admin-manual-rating-metrics">
+          {job.backfillCounts ? (
+            <div className="admin-manual-rating-metrics" role="group" aria-label="妖盟补全结果">
+              <ManualRatingMetric label="评级和名额均齐" value={formatNumber(job.backfillCounts.complete)} />
+              <ManualRatingMetric label="只缺成员评级" value={formatNumber(job.backfillCounts.rating_missing)} />
+              <ManualRatingMetric label="只缺名额" value={formatNumber(job.backfillCounts.quota_missing)} />
+              <ManualRatingMetric label="两项均缺" value={formatNumber(job.backfillCounts.both_missing)} />
+              <ManualRatingMetric label="待核查" value={formatNumber(job.backfillCounts.unknown)} />
+            </div>
+          ) : !isManualRatingJobActive(job.status) && (
+            <p className="hint">本轮未记录名额补全统计。</p>
+          )}
+          <div className="admin-manual-rating-metrics" role="group" aria-label="账号尝试统计">
             <ManualRatingMetric
-              label="计划目标"
-              value={formatNumber(job.attemptTotal)}
+              label="已处理账号尝试"
+              value={`${formatNumber(job.attemptCompleted)} / ${formatNumber(job.attemptTotal)}`}
             />
             <ManualRatingMetric
               label="实际请求数"
               value={formatNumber(job.requestSentCount)}
             />
-            <ManualRatingMetric label="评级成功" value={formatNumber(job.targetUnionSuccess)} />
+            {!job.backfillCounts && <ManualRatingMetric label="评级成功" value={formatNumber(job.targetUnionSuccess)} />}
             <ManualRatingMetric label="有成员但无评级" value={formatNumber(job.successWithoutRateCount)} />
             <ManualRatingMetric label="服务端拒绝" value={formatNumber(job.serverRejectedCount)} />
             <ManualRatingMetric label="疑似限流" value={formatNumber(job.suspectedRateLimitCount)} />
@@ -220,12 +234,13 @@ export function AdminManualRatingBackfillPanel() {
             <ManualRatingMetric label="已入库评级" value={formatNumber(job.persistedMemberRatingCount)} />
           </div>
           <progress
+            aria-label="已处理妖盟"
             max={Math.max(1, job.targetUnionTotal)}
             value={Math.min(job.targetUnionCompleted, Math.max(1, job.targetUnionTotal))}
           />
           {job.message && <p className="hint">{job.message}</p>}
           <div className="admin-manual-rating-ranges">
-            <ManualRatingRangeRow label="本轮完全缺失" ranges={job.completeMissingMountainRanges} />
+            <ManualRatingRangeRow label={job.backfillCounts ? '本轮无已补齐妖盟的山头' : '本轮完全缺失'} ranges={job.completeMissingMountainRanges} />
             <ManualRatingRangeRow label="本轮无目标" ranges={job.noTargetMountainRanges} />
           </div>
 

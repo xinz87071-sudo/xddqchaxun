@@ -2,7 +2,6 @@ import { useCallback, useEffect, useReducer, useState, type CSSProperties } from
 import { ArrowUpRight, RefreshCw, Search } from 'lucide-react'
 import { fetchAdminRatingManagement } from '../localData/client'
 import {
-  RATING_COVERAGE_MISSING_TOLERANCE,
   type AdminRatingManagement,
   type RatingManagementUnion,
 } from '../localData/ratingManagement'
@@ -13,8 +12,9 @@ import {
   isDistributionRegionHidden,
   memberRatingRatio,
   reduceAdminRatingDistributionState,
-  stateExplanation,
-  stateLabel,
+  distributionStateFor,
+  regionStatusExplanation,
+  regionStatusLabel,
   type AdminRatingManagementRegionView,
 } from './AdminRatingManagementPanel.model'
 import './AdminRatingManagementPanel.css'
@@ -70,7 +70,7 @@ export function AdminRatingManagementView({
 }: AdminRatingManagementViewProps) {
   const allRegions = data.dataAvailable ? data.regions : []
   const selectedRegionIsHidden = selectedRegionKey
-    ? allRegions.some((region) => region.key === selectedRegionKey && isDistributionRegionHidden(region.state, { hideComplete, hidePartial }))
+    ? allRegions.some((region) => region.key === selectedRegionKey && isDistributionRegionHidden(distributionStateFor(region), { hideComplete, hidePartial }))
     : false
   const effectiveSelectedRegionKey = selectedRegionIsHidden ? null : selectedRegionKey
   const view = buildAdminRatingManagementView(data, {
@@ -94,7 +94,7 @@ export function AdminRatingManagementView({
           <h2 id="arm-title">{view.ratingMonth || '当前月份'}评级覆盖</h2>
           {view.generatedAt && <p className="arm-updated">统计更新于 {formatDate(view.generatedAt, true)}</p>}
           <p className="arm-updated">同服转盟且能核对到当月有效评级的成员计入已评级。合区升档后，原评级不再计入，需重新采集。</p>
-          <p className="arm-updated">跨区名单完整且已有评级，合计缺 {RATING_COVERAGE_MISSING_TOLERANCE} 人及以下按已齐处理，实际缺评级人数仍保留。</p>
+          <p className="arm-updated">评级补全须同时具备当月有效成员评级与四档名额上限；只缺名额也会列入待补。</p>
         </div>
         <div className="arm-header-actions">
           {onOpenAccounts && (
@@ -125,6 +125,8 @@ export function AdminRatingManagementView({
 
       <div className="arm-metrics" aria-live="polite">
         <MetricCard label="实际缺评级人数" value={view.missingMemberCount == null ? '—' : formatNumber(view.missingMemberCount)} tone="red" />
+        <MetricCard label="缺名额妖盟" value={view.missingQuotaGuildCount == null ? '—' : formatNumber(view.missingQuotaGuildCount)} tone="amber" />
+        <MetricCard label="名额待核查" value={view.unknownQuotaGuildCount == null ? '—' : formatNumber(view.unknownQuotaGuildCount)} tone="slate" />
         <MetricCard label="缺失跨区" value={view.missingRegionCount == null ? '—' : formatNumber(view.missingRegionCount)} tone="amber" />
         <MetricCard label="建议准备账号" value={view.estimatedAccountCount == null ? '—' : `约 ${formatNumber(view.estimatedAccountCount)} 个`} tone="blue" />
         <MetricCard label="待配置范围" value={view.unassignedRegionCount == null ? '—' : formatNumber(view.unassignedRegionCount)} tone="slate" />
@@ -180,11 +182,11 @@ export function AdminRatingManagementView({
                 const fillStyle = ratio == null ? undefined : ({ '--arm-fill': `${Math.round(ratio * 100)}%` } as CSSProperties)
                 return (
                   <button
-                    className={`arm-region-tile is-${region.state.replace('_', '-')}${selected ? ' is-selected' : ''}`}
+                    className={`arm-region-tile is-${distributionStateFor(region).replace('_', '-')}${selected ? ' is-selected' : ''}`}
                     type="button"
                     key={region.key}
-                      title={`${region.name} · ${stateLabel(region.state)} · ${stateExplanation(region.state, region.missingMembers)}`}
-                      aria-label={`${region.name}，${stateLabel(region.state)}，${stateExplanation(region.state, region.missingMembers)}`}
+                      title={`${region.name} · ${regionStatusLabel(region)} · ${regionStatusExplanation(region)}`}
+                      aria-label={`${region.name}，${regionStatusLabel(region)}，${regionStatusExplanation(region)}`}
                     aria-pressed={selected}
                     aria-controls="arm-region-list"
                     style={fillStyle}
@@ -192,7 +194,7 @@ export function AdminRatingManagementView({
                   >
                     <span className="arm-region-tile__name">{region.name}</span>
                     <span className="arm-region-tile__bar" aria-hidden="true" />
-                    <span className="arm-region-tile__status">{stateLabel(region.state)}</span>
+                    <span className="arm-region-tile__status">{regionStatusLabel(region)}</span>
                   </button>
                 )
               }) : (
@@ -313,7 +315,7 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
   useEffect(() => {
     if (!data || !selectedRegionKey) return
     const selectedRegion = data.regions.find((region) => region.key === selectedRegionKey)
-    if (selectedRegion && isDistributionRegionHidden(selectedRegion.state, { hideComplete, hidePartial })) {
+    if (selectedRegion && isDistributionRegionHidden(distributionStateFor(selectedRegion), { hideComplete, hidePartial })) {
       dispatchDistribution({ type: 'clear-selection' })
     }
   }, [data, hideComplete, hidePartial, selectedRegionKey])
@@ -420,24 +422,25 @@ function RegionRow({
   onToggleExpanded: () => void
 }) {
   const incompleteUnions = region.needsAttention ? region.unions.filter(isIncompleteUnion) : []
-  const hasUnknownUnions = incompleteUnions.some((union) => !union.rosterKnown)
-  const hasMissingUnions = incompleteUnions.some((union) => union.rosterKnown && union.missingMembers > 0)
+  const hasUnknownUnions = incompleteUnions.some((union) => !union.rosterKnown || union.quotaStatus === 'unknown')
+  const hasMissingUnions = incompleteUnions.some((union) => union.quotaStatus === 'missing' || (union.rosterKnown && union.missingMembers > 0))
   const unionListLabel = hasUnknownUnions && hasMissingUnions
     ? '查看缺失 / 待核查妖盟'
     : hasUnknownUnions || region.state === 'unknown'
       ? '查看待核查妖盟'
       : '查看缺失妖盟'
   const ratio = region.ratedRatio == null ? null : Math.round(region.ratedRatio * 100)
+  const progressState = region.state === 'unknown' && ratio != null ? ratio === 100 ? 'complete' : 'partial' : region.state
 
   return (
-    <article className={`arm-region-row is-${region.state.replace('_', '-')}`}>
+    <article className={`arm-region-row is-${distributionStateFor(region).replace('_', '-')}`}>
       <div className="arm-region-row__top">
         <div className="arm-region-row__identity">
           <h4>{region.name}</h4>
           <p className="arm-range-names">{region.mountainNameRange}</p>
           <p className="arm-range-detail">{region.mountainSidRange}<span aria-hidden="true"> · </span>{region.serverRangeLabel}</p>
         </div>
-        <span className={`arm-state-badge is-${region.state.replace('_', '-')}`}>{region.statusLabel}</span>
+        <span className={`arm-state-badge is-${distributionStateFor(region).replace('_', '-')}`}>{region.statusLabel}</span>
       </div>
 
       <div className="arm-region-row__progress" aria-label={`${region.name}评级进度`}>
@@ -446,12 +449,12 @@ function RegionRow({
             <span className="arm-progress-fill" />
           </div>
         ) : (
-          <div className={`arm-progress-track is-${region.state.replace('_', '-')}`} role="img" aria-label={`${region.ratedMembers} / ${region.totalMembers} 人已评级`}>
+          <div className={`arm-progress-track is-${progressState.replace('_', '-')}`} role="img" aria-label={`${region.ratedMembers} / ${region.totalMembers} 人已评级`}>
             <span className="arm-progress-fill" style={{ width: `${region.state === 'missing' ? 100 : ratio}%` }} />
           </div>
         )}
         <div className="arm-progress-copy">
-          {region.state === 'unknown' ? (
+          {region.state === 'unknown' && ratio == null ? (
             <span>成员清单或当月评级待核查</span>
           ) : region.state === 'no_targets' ? (
             <span>暂无目标妖盟</span>
@@ -460,6 +463,9 @@ function RegionRow({
           )}
           {region.needsAttention && region.missingMembers > 0 && (
             <strong>{region.state === 'unknown' ? '已确认 ' : ''}{formatNumber(region.missingMembers)} 人 / {formatNumber(region.missingUnions)} 盟未齐</strong>
+          )}
+          {region.needsAttention && region.missingMembers === 0 && region.missingUnions > 0 && (
+            <strong>{formatNumber(region.missingUnions)} 盟缺名额</strong>
           )}
         </div>
       </div>
@@ -502,6 +508,7 @@ function RegionRow({
 
 function isIncompleteUnion(union: RatingManagementUnion) {
   return !union.rosterKnown || union.missingMembers > 0
+    || (union.backfillReason != null && union.backfillReason !== 'complete')
 }
 
 function UnionRow({ union }: { union: RatingManagementUnion }) {
@@ -509,9 +516,12 @@ function UnionRow({ union }: { union: RatingManagementUnion }) {
     <li className="arm-union-row">
       <span>{union.name || '未命名妖盟'}</span>
       <strong>
-        {union.rosterKnown
-          ? `缺评级 ${formatNumber(union.missingMembers)} 人`
-          : '待核查'}
+        {[
+          !union.rosterKnown ? '成员评级待核查' : union.missingMembers > 0 ? `缺评级 ${formatNumber(union.missingMembers)} 人` : null,
+          union.quotaStatus === 'missing' ? '缺妖盟名额上限'
+            : union.quotaStatus === 'unknown' ? '名额待核查'
+            : union.quotaStatus === 'complete' && union.quotaLimits ? `名额上限 ${union.quotaLimits.join(' / ')}` : null,
+        ].filter(Boolean).join(' · ')}
       </strong>
     </li>
   )

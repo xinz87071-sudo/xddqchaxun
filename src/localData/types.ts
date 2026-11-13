@@ -910,6 +910,9 @@ export interface ManualRatingCoverage {
   unassignedRanges: ManualRatingMissingRange[]
   noTargetRanges: ManualRatingMissingRange[]
   currentCompleteMissingRanges: ManualRatingMissingRange[]
+  pendingBackfillRanges?: ManualRatingMissingRange[]
+  /** False keeps current targets pending until combined rating and quota coverage can be checked. */
+  backfillDataAvailable?: boolean
   currentNoTargetRanges: ManualRatingMissingRange[]
   uncheckedRanges: ManualRatingMissingRange[]
   lastCheckedAt: string | null
@@ -975,6 +978,14 @@ export interface ManualRatingBackfillJob {
   targetUnionCompleted: number
   targetUnionSuccess: number
   targetUnionFailed: number
+  /** Distinct guilds, not account attempts. Absent for jobs without a verified summary. */
+  backfillCounts?: {
+    complete: number
+    rating_missing: number
+    quota_missing: number
+    both_missing: number
+    unknown: number
+  }
   attemptTotal: number
   attemptCompleted: number
   requestSentCount: number

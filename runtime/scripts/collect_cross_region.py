@@ -21,6 +21,8 @@ from typing import Any
 
 import history_db
 from runtime_paths import runtime_root
+from rating_quota_collection import quota_only_targets, rank_quota_observations, save_quota_observations, snapshot_backfill
+from datetime import datetime, timedelta, timezone
 from server_identity import player_server_id as resolve_player_server_id
 from cross_server_scope import validate_cross_server_scope
 from login_diagnostics import (
@@ -315,6 +317,20 @@ def staging_output_dir(region_id: int, job_id: str, output_root: pathlib.Path | 
     return (output_root or OUTPUT_DIR) / 'cross_regions' / '.staging' / f'{safe_job_id}-{region_id}'
 
 
+def rating_snapshot_coverage(account, *, db_path=None, output_root=None, month=None):
+    region_id = to_int(account.get('regionId'))
+    if not region_id:
+        return None
+    root = output_root or OUTPUT_DIR
+    snapshot_file = cross_region_output_dir(region_id, root) / LATEST_MEMBER_ATTRS_JSON
+    try:
+        validate_cross_servers_for_region(snapshot_file, account)
+        return snapshot_backfill(read_json(snapshot_file, {}), region_id, db_path or HISTORY_DB_PATH, root,
+                                 month or datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m'))
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return None
+
+
 def copy_file_atomic(src: pathlib.Path, dest: pathlib.Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     temp = dest.with_name(f'.{dest.name}.{uuid.uuid4().hex}.tmp')
@@ -376,6 +392,7 @@ def run_cross_top_and_publish(
     *,
     command_runner: Any = None,
     output_root: pathlib.Path | None = None,
+    quota_only_targets: dict[str, int] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     runner = command_runner or run_command
     region_id = int(account.get('regionId') or 0)
@@ -396,6 +413,10 @@ def run_cross_top_and_publish(
         expected_server_range=expected_range,
     )
     command.extend(['--login-diagnostics-file', str(diagnostic_file)])
+    if quota_only_targets is not None:
+        if not quota_only_targets:
+            raise ValueError('没有待补名额妖盟')
+        command.append('--quota-only')
     try:
         proc = runner(command)
     finally:
@@ -404,8 +425,14 @@ def run_cross_top_and_publish(
             account.update(merge_account_evidence(account, evidence))
     if proc.returncode != 0:
         return proc
-    publish_staged_cross_region_output(stage_dir, final_dir, account)
-    import_published_snapshots_to_history(stage_dir, final_dir, account)
+    if quota_only_targets is None:
+        published = publish_staged_cross_region_output(stage_dir, final_dir, account)
+        import_published_snapshots_to_history(stage_dir, final_dir, account)
+    else:
+        published = stage_dir / 'rating_quota_capture.json'
+        validate_cross_servers_for_region(published, account)
+    observed = rank_quota_observations(read_json(published, {}), region_id, quota_only_targets)
+    save_quota_observations(output_root or OUTPUT_DIR, observed)
     return proc
 
 
@@ -526,7 +553,7 @@ def is_expired_error(message: str) -> bool:
 
 @task_lease(lambda b: account_keys(b["account_id"], accounts_file=ACCOUNTS_FILE),
             on_busy=lambda b: busy_job(b, jobs_dir=JOBS_DIR))
-def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[str, Any]:
+def collect_existing_login_material(account_id: str, job_id: str = '', *, rating_update: bool = False) -> dict[str, Any]:
     account, region_id = find_account(account_id)
     job_id = job_id or str(uuid.uuid4())
     login_path = pathlib.Path(str(account.get('loginMaterialPath') or '').strip())
@@ -553,17 +580,22 @@ def collect_existing_login_material(account_id: str, job_id: str = '') -> dict[s
         if not login_path.exists():
             raise RuntimeError(f'登录 JSON 文件不存在：{login_path}')
         token = load_login_token(login_path)
-        cross_top = run_cross_top_and_publish(account, str(login_path), job_id)
+        quota_targets = quota_only_targets(rating_snapshot_coverage(account)) if rating_update else None
+        cross_top = run_cross_top_and_publish(account, str(login_path), job_id,
+                                             **({'quota_only_targets': quota_targets} if quota_targets else {}))
         if cross_top.returncode != 0:
             raise RuntimeError(process_failure_text(cross_top.stdout, cross_top.stderr) or '跨区 Top 采集失败')
 
-        updated = apply_job_result(account, ok=True, login_path=str(login_path), token=token)
+        coverage = rating_snapshot_coverage(account) if rating_update else None
+        pending = rating_update and (not coverage or any(reason != 'complete' for _, reason in coverage.values()))
+        updated = apply_job_result(account, ok=True, login_path=str(login_path), token=token, collected=not quota_targets)
         save_account(updated)
         job['loginDiagnostics'] = updated['loginDiagnostics']
         job.update({
-            'status': 'success',
+            'status': 'failed' if pending else 'success',
             'finishedAt': now_iso(),
-            'message': '已用登录 JSON 完成跨区 Top 采集',
+            'message': '待评级补全：成员评级或妖盟名额尚未齐' if pending else
+                       '成员评级及妖盟名额已齐' if rating_update else '已用登录 JSON 完成跨区 Top 采集',
             'progress': {
                 'phase': 'cross-top-existing-login',
                 'current': 2,
@@ -759,6 +791,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--account-id', required=True)
     parser.add_argument('--job-id', default='')
     parser.add_argument('--use-existing-login', action='store_true')
+    parser.add_argument('--rating-update', action='store_true')
     parser.add_argument('--capture-login-only', action='store_true')
     return parser.parse_args()
 
@@ -768,7 +801,7 @@ def main() -> int:
     if args.capture_login_only:
         job = capture_login_material_only(args.account_id, args.job_id)
     elif args.use_existing_login:
-        job = collect_existing_login_material(args.account_id, args.job_id)
+        job = collect_existing_login_material(args.account_id, args.job_id, rating_update=args.rating_update)
     else:
         job = collect(args.account_id, args.job_id)
     print(safe_job_status(job))

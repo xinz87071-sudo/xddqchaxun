@@ -35,6 +35,7 @@ export interface AdminRatingManagementTargetInput {
   regionKey?: string | null
   sourceRegionIds: number[]
   homeSid?: number | null
+  homeServerId?: number | null
 }
 
 export interface RatingManagementUnionCoverage {
@@ -44,6 +45,9 @@ export interface RatingManagementUnionCoverage {
   ratedMembers: number
   missingMembers: number
   lastRatedAt: string | null
+  quotaStatus?: RatingManagementUnion['quotaStatus']
+  quotaLimits?: number[] | null
+  quotaObservedAt?: string | null
 }
 
 export interface AdminRatingManagementAccountInput {
@@ -78,6 +82,7 @@ export interface QueryAdminRatingManagementCoverageOptions {
   ratingMonth: string
   targets: AdminRatingManagementTargetInput[]
   timeoutMs?: number
+  evidenceRoot?: string
 }
 
 export interface QueryAdminRatingManagementCoverageResult {
@@ -156,6 +161,16 @@ function normalizeCoverage(value: unknown, expectedUnionId: string): RatingManag
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const row = value as Record<string, unknown>
   if (row.unionId !== expectedUnionId || typeof row.rosterKnown !== 'boolean') return null
+  const limits = Array.isArray(row.quotaLimits) && row.quotaLimits.length === 4
+    && row.quotaLimits.every(value => Number.isSafeInteger(value) && value >= 0 && value <= 200)
+    ? row.quotaLimits as number[] : null
+  const observedAt = cleanText(row.quotaObservedAt, 64)
+  const quotaStatus = row.quotaStatus === 'complete' && limits && Number.isFinite(Date.parse(observedAt))
+    ? 'complete' as const : row.quotaStatus === 'missing' ? 'missing' as const : 'unknown' as const
+  const quota = row.quotaStatus === undefined ? {} : {
+    quotaStatus, quotaLimits: quotaStatus === 'complete' ? limits : null,
+    quotaObservedAt: quotaStatus === 'complete' ? observedAt : null,
+  }
   if (!row.rosterKnown) {
     return {
       unionId: expectedUnionId,
@@ -164,6 +179,7 @@ function normalizeCoverage(value: unknown, expectedUnionId: string): RatingManag
       ratedMembers: 0,
       missingMembers: 0,
       lastRatedAt: null,
+      ...quota,
     }
   }
   const totalMembers = integer(row.totalMembers)
@@ -178,7 +194,7 @@ function normalizeCoverage(value: unknown, expectedUnionId: string): RatingManag
   const lastRatedAt = typeof row.lastRatedAt === 'string' && row.lastRatedAt.length <= 64
     ? row.lastRatedAt
     : null
-  return { unionId: expectedUnionId, rosterKnown: true, totalMembers, ratedMembers, missingMembers, lastRatedAt }
+  return { unionId: expectedUnionId, rosterKnown: true, totalMembers, ratedMembers, missingMembers, lastRatedAt, ...quota }
 }
 
 interface NormalizedTarget {
@@ -294,6 +310,11 @@ function stateFor(unions: readonly RatingManagementUnion[], unknownUnions: numbe
   const ratedMembers = unions.reduce((total, union) => total + union.ratedMembers, 0)
   const missingMembers = unions.reduce((total, union) => total + union.missingMembers, 0)
   if (totalMembers <= 0 || ratedMembers + missingMembers !== totalMembers) return 'unknown'
+  if (unions.some(union => union.backfillReason != null)) {
+    if (unions.some(union => !union.backfillReason || union.backfillReason === 'unknown')) return 'unknown'
+    if (ratedMembers === 0) return 'missing'
+    return unions.every(union => union.backfillReason === 'complete') ? 'complete' : 'partial'
+  }
   if (ratedMembers === 0) return 'missing'
   return missingMembers <= RATING_COVERAGE_MISSING_TOLERANCE ? 'complete' : 'partial'
 }
@@ -481,9 +502,8 @@ export function buildAdminRatingManagement(input: BuildAdminRatingManagementInpu
     for (const candidateId of candidateIds) candidatesForSummary.add(candidateId)
     if (state === 'complete') completeRegions += 1
     if (state === 'unknown') unknownRegions += 1
-    // Tolerated regions are operationally complete. For unknown coverage,
-    // still count a verified deficit rather than treating it as tolerated.
-    if (isMissing || (hasUnknown && bucket.missingMembers > 0)) missingRegions += 1
+    // Combined coverage includes verified cap gaps, even with no member deficit.
+    if (isMissing || (hasUnknown && bucket.missingUnions > 0)) missingRegions += 1
     if (suggestedAccountCount != null) estimatedAccounts += suggestedAccountCount
     if (isMissing && suggestedAccountCount != null && candidateIds.size === 0) unassignedRegions += 1
     totalMembers += bucket.totalMembers
@@ -518,8 +538,8 @@ export function buildAdminRatingManagement(input: BuildAdminRatingManagementInpu
       size: null,
       state: 'unknown',
       totalUnions: unmappedUnions.length,
-      missingUnions: unmappedUnions.filter((row) => row.rosterKnown && row.missingMembers > 0).length,
-      unknownUnions: unmappedUnions.filter((row) => !row.rosterKnown).length,
+      missingUnions: unmappedUnions.filter((row) => (row.rosterKnown && row.missingMembers > 0) || row.quotaStatus === 'missing').length,
+      unknownUnions: unmappedUnions.filter((row) => !row.rosterKnown || row.quotaStatus === 'unknown').length,
       totalMembers: sumKnown(unmappedUnions, 'totalMembers'),
       ratedMembers: sumKnown(unmappedUnions, 'ratedMembers'),
       missingMembers: sumKnown(unmappedUnions, 'missingMembers'),
@@ -565,18 +585,29 @@ function unionFromCoverage(target: NormalizedTarget, coverage: RatingManagementU
     missingMembers: coverage?.rosterKnown ? coverage.missingMembers : 0,
     rosterKnown: coverage?.rosterKnown === true,
     lastRatedAt: coverage?.rosterKnown ? coverage.lastRatedAt : null,
+    ...(coverage?.quotaStatus ? {
+      quotaStatus: coverage.quotaStatus,
+      quotaLimits: coverage.quotaLimits,
+      quotaObservedAt: coverage.quotaObservedAt,
+      backfillReason: !coverage.rosterKnown || coverage.quotaStatus === 'unknown' ? 'unknown'
+        : coverage.missingMembers > 0
+          ? coverage.quotaStatus === 'missing' ? 'both_missing' : 'rating_missing'
+          : coverage.quotaStatus === 'missing' ? 'quota_missing' : 'complete',
+    } : {}),
   }
 }
 
 function addUnion(bucket: MutableRegion, row: RatingManagementUnion) {
   if (!row.rosterKnown) {
     bucket.unknownUnions += 1
+    if (row.quotaStatus === 'missing') bucket.missingUnions += 1
     return
   }
   bucket.totalMembers += row.totalMembers
   bucket.ratedMembers += row.ratedMembers
   bucket.missingMembers += row.missingMembers
-  if (row.missingMembers > 0) bucket.missingUnions += 1
+  if (row.quotaStatus === 'unknown') bucket.unknownUnions += 1
+  if (row.missingMembers > 0 || row.quotaStatus === 'missing') bucket.missingUnions += 1
 }
 
 function sumKnown(unions: readonly RatingManagementUnion[], key: 'totalMembers' | 'ratedMembers' | 'missingMembers') {
@@ -598,7 +629,7 @@ function unavailable(message: string): QueryAdminRatingManagementCoverageResult 
 export async function queryAdminRatingManagementCoverage(
   options: QueryAdminRatingManagementCoverageOptions,
 ): Promise<QueryAdminRatingManagementCoverageResult> {
-  const { pythonCommand, scriptPath, dbPath, ratingMonth, targets } = options
+  const { pythonCommand, scriptPath, dbPath, ratingMonth, targets, evidenceRoot } = options
   if (
     !cleanText(pythonCommand, 1024)
     || !cleanText(scriptPath, 4096)
@@ -608,12 +639,12 @@ export async function queryAdminRatingManagementCoverage(
     || targets.length > MAX_TARGETS
   ) return unavailable('rating_coverage_invalid_request')
 
-  const requestTargets: Array<{ unionId: string; sourceRegionIds: number[] }> = []
+  const requestTargets: Array<{ unionId: string; sourceRegionIds: number[]; homeServerId?: number | null }> = []
   for (const target of targets) {
     const unionId = cleanText(target?.unionId, 32)
     const sourceRegionIds = normalizeSourceIds(target?.sourceRegionIds)
     if (!unionId || sourceRegionIds == null) return unavailable('rating_coverage_invalid_request')
-    requestTargets.push({ unionId, sourceRegionIds })
+    requestTargets.push({ unionId, sourceRegionIds, ...(evidenceRoot ? { homeServerId: positiveInteger(target.homeServerId) } : {}) })
   }
   const input = JSON.stringify({ targets: requestTargets })
   if (Buffer.byteLength(input, 'utf8') > MAX_STDIN_BYTES) return unavailable('rating_coverage_input_too_large')
@@ -622,7 +653,8 @@ export async function queryAdminRatingManagementCoverage(
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(pythonCommand, [scriptPath, '--db-path', dbPath, '--rating-month', ratingMonth], {
+      child = spawn(pythonCommand, [scriptPath, '--db-path', dbPath, '--rating-month', ratingMonth,
+        ...(evidenceRoot ? ['--evidence-root', evidenceRoot] : [])], {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'ignore'],
       })

@@ -89,6 +89,36 @@ function fixture(overrides: Partial<AdminRatingManagement> = {}): AdminRatingMan
 }
 
 describe('AdminRatingManagementPanel view model', () => {
+  it('preserves known member progress when only the cap evidence needs checking', () => {
+    const data = fixture({ regions: [makeRegion({ key: 'cap-unknown', name: '名额待核查跨区', state: 'unknown',
+      totalMembers: 10, ratedMembers: 10, missingMembers: 0, unknownUnions: 1, missingUnions: 0,
+      unions: [{ unionId: 'fixture-unknown', name: '待核查名额盟', rosterKnown: true,
+        totalMembers: 10, ratedMembers: 10, missingMembers: 0, lastRatedAt: '2026-10-07T01:00:00Z',
+        quotaStatus: 'unknown', quotaLimits: null, quotaObservedAt: null, backfillReason: 'unknown' }],
+    })] })
+    expect(buildAdminRatingManagementView(data).regions[0].ratedRatio).toBe(1)
+    const html = renderToStaticMarkup(<AdminRatingManagementView data={data} />)
+    expect(html).toContain('已评级 10 / 10 人')
+    expect(html).not.toContain('成员清单或当月评级待核查')
+  })
+
+  it('shows quota-only gaps as pending even when member coverage was complete', () => {
+    const data = fixture({ regions: [makeRegion({ key: 'caps', name: '名额跨区', state: 'complete',
+      missingMembers: 0, unions: [{ unionId: 'fixture-caps', name: '缺额盟', rosterKnown: true,
+        totalMembers: 10, ratedMembers: 10, missingMembers: 0, lastRatedAt: '2026-10-07T01:00:00Z',
+        quotaStatus: 'missing', quotaLimits: null, quotaObservedAt: null, backfillReason: 'quota_missing' }],
+    })] })
+    const view = buildAdminRatingManagementView(data, { hideComplete: true })
+    expect(view.missingQuotaGuildCount).toBe(1)
+    expect(view.regions.map(region => region.key)).toEqual(['caps'])
+    expect(view.distributionRegions.map(region => region.key)).toEqual(['caps'])
+    expect(view.regions[0].statusLabel).toBe('待补全')
+    const html = renderToStaticMarkup(<AdminRatingManagementView data={data} />)
+    expect(html).toContain('缺名额妖盟')
+    expect(html).toContain('待补全')
+    expect(html).not.toContain('及以下按已齐处理')
+  })
+
   it('defaults to partial, missing and unknown regions without treating no-targets as missing or complete', () => {
     const view = buildAdminRatingManagementView(fixture())
 

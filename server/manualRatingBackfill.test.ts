@@ -16,6 +16,7 @@ import {
   normalizeManualRatingScope,
   parseManualRatingQueryRange,
   projectManualRatingBackfillJob,
+  projectManualRatingCoverage,
   resolveAccountHomeMountain,
   selectManualRatingAccounts,
   updateManualBackfillState,
@@ -25,6 +26,38 @@ import {
 } from './manualRatingBackfill.ts'
 
 describe('manual rating backfill domain model', () => {
+  it('publishes combined pending ranges separately from completely missing member ratings', () => {
+    const coverage = buildManualRatingCoverage({ minSid: 1, maxSid: 4, accounts: [], targets: [
+      { targetSid: 1, targetRegionId: 10, targetUnionId: 'a', targetServerId: 310001, unionName: '甲盟' },
+      { targetSid: 3, targetRegionId: 10, targetUnionId: 'b', targetServerId: 310003, unionName: '乙盟' },
+    ] })
+    const result = projectManualRatingCoverage(coverage, 4, { pendingBackfillSids: [3, 1, 3] })
+    expect(result.pendingBackfillRanges).toEqual([{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }])
+    expect(result.currentCompleteMissingRanges).toEqual([])
+    expect(result.noTargetRanges).toEqual([{ minSid: 2, maxSid: 2 }, { minSid: 4, maxSid: 4 }])
+    expect(projectManualRatingCoverage(coverage, 4, { pendingBackfillSids: [] }).pendingBackfillRanges).toEqual([])
+    expect(projectManualRatingCoverage(coverage, 4).pendingBackfillRanges).toBeUndefined()
+  })
+
+  it('keeps only real target mountains pending when combined coverage is unavailable', () => {
+    const coverage = buildManualRatingCoverage({ minSid: 1, maxSid: 4, accounts: [], targets: [
+      { targetSid: 1, targetRegionId: 10, targetUnionId: 'a', targetServerId: 310001, unionName: '甲盟' },
+      { targetSid: 3, targetRegionId: 10, targetUnionId: 'b', targetServerId: 310003, unionName: '乙盟' },
+      { targetSid: 5, targetRegionId: 10, targetUnionId: 'c', targetServerId: 310005, unionName: '范围外' },
+    ] })
+    const result = projectManualRatingCoverage(coverage, 5, { backfillDataAvailable: false,
+      currentState: { currentCompleteMissingRanges: [], currentNoTargetRanges: [], uncheckedRanges: [],
+        lastCheckedAt: '2026-11-13T00:00:00Z', ratingMonth: '2026-11' } })
+    expect(result.backfillDataAvailable).toBe(false)
+    expect(result.pendingBackfillRanges).toEqual([{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }])
+    expect(result.currentCompleteMissingRanges).toEqual([])
+    expect(result.uncheckedRanges).toEqual([])
+    expect(result.lastCheckedAt).toBe('2026-11-13T00:00:00Z')
+    expect(projectManualRatingCoverage(coverage, 5, { backfillDataAvailable: true,
+      pendingBackfillSids: [] })).toMatchObject({ backfillDataAvailable: true, pendingBackfillRanges: [] })
+    expect(projectManualRatingCoverage(coverage, 5).backfillDataAvailable).toBeUndefined()
+  })
+
   it('strictly parses administrator query ranges against the live catalog bound', () => {
     expect(parseManualRatingQueryRange('1', '32', 32)).toEqual({ minSid: 1, maxSid: 32 })
     expect(() => parseManualRatingQueryRange(null, '32', 32)).toThrow()
@@ -375,6 +408,42 @@ describe('manual rating backfill domain model', () => {
       targetUnionTotal: 0,
       attemptTotal: 0,
     })
+  })
+
+  it('projects unique guild backfill buckets without exposing extra fields', () => {
+    const job = projectManualRatingBackfillJob({
+      type: 'manual-rating-backfill',
+      jobId: 'job-quota',
+      status: 'completed_with_failures',
+      requestedMinSid: 740,
+      requestedMaxSid: 800,
+      targetUnionTotal: 8,
+      attemptTotal: 20,
+      backfillCounts: { complete: 2, rating_missing: 1, quota_missing: 2, both_missing: 1, unknown: 1, token: 'private' },
+    })
+    expect(job?.backfillCounts).toEqual({ complete: 2, rating_missing: 1, quota_missing: 2, both_missing: 1, unknown: 1 })
+    expect(job?.attemptTotal).toBe(20)
+  })
+
+  it.each([
+    undefined,
+    { complete: 0, rating_missing: 0, quota_missing: 0, both_missing: 0 },
+    { complete: 0, rating_missing: 0, quota_missing: '1', both_missing: 0, unknown: 0 },
+    { complete: 0, rating_missing: 0, quota_missing: -1, both_missing: 0, unknown: 0 },
+    { complete: 0, rating_missing: 0, quota_missing: 0, both_missing: 0, unknown: 0 },
+    { complete: 0, rating_missing: 0, quota_missing: 2, both_missing: 1, unknown: 1 },
+  ])('omits an absent, malformed or inconsistent quota summary (%j)', (backfillCounts) => {
+    const job = projectManualRatingBackfillJob({
+      type: 'manual-rating-backfill',
+      jobId: 'job-quota',
+      status: 'completed_with_failures',
+      requestedMinSid: 740,
+      requestedMaxSid: 800,
+      targetUnionTotal: 3,
+      backfillCounts,
+    })
+    expect(job).not.toBeNull()
+    expect(job).not.toHaveProperty('backfillCounts')
   })
 
   it('marks an unfinished job failed while preserving public progress only', () => {

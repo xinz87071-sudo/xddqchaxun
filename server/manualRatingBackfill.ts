@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { sanitizeLoginDiagnostics } from '../src/localData/loginDiagnostics.js'
 import type { PhysicalServer } from '../src/localData/physicalServerIndex.ts'
-import type { StoredCrossAccount } from '../src/localData/types.ts'
+import type { ManualRatingBackfillJob as ManualRatingBackfillJobDto, StoredCrossAccount } from '../src/localData/types.ts'
 
 /** A persisted, inclusive responsibility range for one cross-server account. */
 export interface ManualRatingScope {
@@ -156,6 +156,8 @@ export interface ManualRatingCoverageProjection {
   unassignedRanges: ManualRatingRange[]
   noTargetRanges: ManualRatingRange[]
   currentCompleteMissingRanges: ManualRatingRange[]
+  pendingBackfillRanges?: ManualRatingRange[]
+  backfillDataAvailable?: boolean
   currentNoTargetRanges: ManualRatingRange[]
   uncheckedRanges: ManualRatingRange[]
   lastCheckedAt: string | null
@@ -1047,11 +1049,16 @@ export function projectManualRatingCoverage(
   extras: {
     unconfiguredAccountCount?: number
     currentState?: ManualRatingCurrentStateSummary
+    pendingBackfillSids?: readonly number[]
+    backfillDataAvailable?: boolean
   } = {},
 ): ManualRatingCoverageProjection {
   if (!Number.isSafeInteger(catalogMaxSid) || catalogMaxSid < coverage.maxSid) {
     throw new RangeError('当前最大山头号无效')
   }
+  const pendingBackfillSids = extras.backfillDataAvailable === false
+    ? coverage.targets.map(target => target.targetSid)
+    : extras.pendingBackfillSids
   return {
     schemaVersion: 1,
     requestedMinSid: coverage.requestedMinSid,
@@ -1076,6 +1083,8 @@ export function projectManualRatingCoverage(
     unassignedRanges: coverage.unassignedRanges.map((range) => ({ ...range })),
     noTargetRanges: coverage.noTargetRanges.map((range) => ({ ...range })),
     currentCompleteMissingRanges: (extras.currentState?.currentCompleteMissingRanges || []).map((range) => ({ ...range })),
+    ...(pendingBackfillSids ? { pendingBackfillRanges: rangesFromSids(pendingBackfillSids) } : {}),
+    ...(typeof extras.backfillDataAvailable === 'boolean' ? { backfillDataAvailable: extras.backfillDataAvailable } : {}),
     currentNoTargetRanges: (extras.currentState?.currentNoTargetRanges || []).map((range) => ({ ...range })),
     uncheckedRanges: (extras.currentState?.uncheckedRanges || [{
       minSid: coverage.requestedMinSid,
@@ -1103,6 +1112,22 @@ function publicTimestamp(value: unknown): string | null {
 
 function nonNegativeInteger(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+function publicBackfillCounts(
+  value: unknown,
+  targetUnionTotal: number,
+): ManualRatingBackfillJobDto['backfillCounts'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  const counts = [row.complete, row.rating_missing, row.quota_missing, row.both_missing, row.unknown]
+  if (!counts.every((count): count is number => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) {
+    return undefined
+  }
+  const total = counts.reduce((sum, count) => sum + count, 0)
+  if (total === 0 || total > targetUnionTotal) return undefined
+  const [complete, rating_missing, quota_missing, both_missing, unknown] = counts
+  return { complete, rating_missing, quota_missing, both_missing, unknown }
 }
 
 function publicRangeList(value: unknown): ManualRatingRange[] {
@@ -1245,6 +1270,7 @@ export function projectManualRatingBackfillJob(value: unknown, attempts: readonl
     ? phaseText
     : 'planning'
   const targetUnionTotal = nonNegativeInteger(row.targetUnionTotal)
+  const backfillCounts = publicBackfillCounts(row.backfillCounts, targetUnionTotal)
   const emptyCompleted = targetUnionTotal === 0
     && (status === 'completed' || status === 'completed_with_failures')
   return {
@@ -1269,6 +1295,7 @@ export function projectManualRatingBackfillJob(value: unknown, attempts: readonl
     targetUnionCompleted: nonNegativeInteger(row.targetUnionCompleted),
     targetUnionSuccess: nonNegativeInteger(row.targetUnionSuccess),
     targetUnionFailed: nonNegativeInteger(row.targetUnionFailed),
+    ...(backfillCounts ? { backfillCounts } : {}),
     attemptTotal: nonNegativeInteger(row.attemptTotal),
     attemptCompleted: nonNegativeInteger(row.attemptCompleted),
     requestSentCount: nonNegativeInteger(row.requestSentCount),

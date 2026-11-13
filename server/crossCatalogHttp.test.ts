@@ -10,6 +10,7 @@ import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import { applyLocalSearchChunk, readLocalSearchProgress } from '../src/localData/searchProgress.ts'
 import type { LocalSearchResponse } from '../src/localData/types.ts'
+import type { GuildSupremeLinesData } from '../shared/supremeLines.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
 
 // Every database, output and login identity below is a generated fixture.
@@ -278,6 +279,10 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     const anonymous = await fetch(`${running.base}/local-data/cross/regions?all=1`)
     expect(anonymous.status).toBe(401)
     await anonymous.arrayBuffer()
+    const supremeEndpoint = `/local-data/guild/supreme-lines?regionId=${existing.id}&unionId=${existingGuild.unionId}`
+    const anonymousSupreme = await fetch(`${running.base}${supremeEndpoint}`)
+    expect(anonymousSupreme.status).toBe(401)
+    await anonymousSupreme.arrayBuffer()
     // A cached base projection must not freeze mutable admin policy. All
     // SQL below changes only the isolated fixture auth database.
     const policy = new DatabaseSync(path.join(directory, 'auth.sqlite3'))
@@ -302,6 +307,9 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
       const blocked = await running.request('/local-data/cross/regions?all=1')
       expect(blocked.status).toBe(403)
       await blocked.arrayBuffer()
+      const blockedSupreme = await running.request(supremeEndpoint)
+      expect(blockedSupreme.status).toBe(403)
+      expect(await blockedSupreme.json()).toMatchObject({ error: 'membership_required' })
       const restrictedDetail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
       expect(restrictedDetail.access.premium).toBe(false)
       expect(restrictedDetail.joined).toEqual([])
@@ -318,6 +326,13 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     const ordinaryDetail = await json<Detail>(`/local-data/cross/${existing.id}/union/${existingGuild.unionId}`)
     expect(ordinaryDetail.guild).toMatchObject({ region_id: existing.id, region_name: existing.name })
     expect(ordinaryDetail.members).toHaveLength(5)
+    const supreme = await json<GuildSupremeLinesData>(supremeEndpoint)
+    expect(supreme.scope).toMatchObject({ id: existing.id, mergeSize: 32 })
+    expect(supreme.today).toMatchObject({ targetDate: supreme.asOfDay, power: null })
+    expect(supreme.nextMonth).toMatchObject({ targetDate: expect.stringMatching(/^\d{4}-\d{2}-01$/), power: null })
+    const invalidSupreme = await running.request(`${supremeEndpoint}&asOf=2026-11-04`)
+    expect(invalidSupreme.status).toBe(400)
+    await invalidSupreme.arrayBuffer()
     const groupA = cards.find((card) => card.alliances.some((guild) => guild.unionId === guilds[0].unionId))!
     const groupB = cards.find((card) => card.alliances.some((guild) => guild.unionId === guilds[2].unionId))!
     expect(groupA).toMatchObject({ size: 4, bandLabel: '4合区', label: '归隐山17服-归隐山20服' })
@@ -473,6 +488,10 @@ w.close()
         .run(guilds[0].unionId, guilds[0].name, observedAt)
       const me = await json<{ user: { role: string } }>('/api/user/me')
       expect(me.user.role).toBe('member')
+      expect((await json<GuildSupremeLinesData>(supremeEndpoint)).scope?.id).toBe(existing.id)
+      const fixedLegacySupreme = await running.request('/local-data/guild/supreme-lines')
+      expect(fixedLegacySupreme.status).toBe(403)
+      expect(await fixedLegacySupreme.json()).toMatchObject({ error: 'admin_required' })
       const ownAlias = await running.request(`/local-data/cross/2252/union/${guilds[0].unionId}/export?scope=self`)
       expect(ownAlias.status).toBe(200)
       await ownAlias.arrayBuffer()

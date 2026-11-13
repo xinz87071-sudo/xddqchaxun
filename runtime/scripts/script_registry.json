@@ -10,6 +10,7 @@
     "collect_guixu_admin.py",
     "collect_jiuyou_admin_groups.py",
     "collect_jiuyou_all_groups.py",
+    "collect_latest_power_admin.py",
     "collect_manual_rating_account.py",
     "collect_manual_rating_backfill.py",
     "collect_rating_account.py",
@@ -17,10 +18,13 @@
     "export_cross_members.py",
     "export_jiuyou_match_table.py",
     "history_db.py",
+    "local_alliance_planner.py",
     "login_and_collect_cross_region.py",
     "login_gateway.py",
+    "planner_local_data.py",
     "private_accounts_workbook.py",
-    "query_rating_management.py"
+    "query_rating_management.py",
+    "supreme_segment_model.py"
   ],
   "migrationExceptions": {},
   "scripts": {
@@ -30,6 +34,72 @@
     },
     "account_task_lock.py": {
       "role": "web-entry",
+      "dependencies": []
+    },
+    "alliance_planner/tests/_fixtures.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
+    "alliance_planner/xddq_planner/__init__.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
+    "alliance_planner/xddq_planner/cloud_only.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/validation.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/growth.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/model.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/model.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
+    "alliance_planner/xddq_planner/objective.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
+    "alliance_planner/xddq_planner/planner.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/__init__.py",
+        "alliance_planner/xddq_planner/growth.py",
+        "alliance_planner/xddq_planner/model.py",
+        "alliance_planner/xddq_planner/quota.py",
+        "alliance_planner/xddq_planner/special.py",
+        "alliance_planner/xddq_planner/validation.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/quota.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/validation.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/search.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/__init__.py",
+        "alliance_planner/xddq_planner/growth.py",
+        "alliance_planner/xddq_planner/model.py",
+        "alliance_planner/xddq_planner/objective.py",
+        "alliance_planner/xddq_planner/planner.py",
+        "alliance_planner/xddq_planner/special.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/special.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/growth.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/validation.py": {
+      "role": "library-or-research",
       "dependencies": []
     },
     "auto_captcha/__init__.py": {
@@ -132,6 +202,7 @@
         "direct_cross_top_unions_ws.py",
         "history_db.py",
         "login_diagnostics.py",
+        "rating_quota_collection.py",
         "runtime_paths.py",
         "server_identity.py"
       ]
@@ -212,6 +283,16 @@
         "login_diagnostics.py"
       ]
     },
+    "collect_latest_power_admin.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "account_task_lock.py",
+        "direct_cross_top_unions_ws.py",
+        "direct_union_detail_ws.py",
+        "game_ws_session.py",
+        "jiuyou_existing_login_json.py"
+      ]
+    },
     "collect_manual_rating_account.py": {
       "role": "web-entry",
       "dependencies": [
@@ -228,7 +309,9 @@
         "collect_full_union_pool.py",
         "direct_cross_top_unions_ws.py",
         "history_db.py",
-        "login_diagnostics.py"
+        "login_diagnostics.py",
+        "query_rating_management.py",
+        "rating_quota_collection.py"
       ]
     },
     "collect_rating_account.py": {
@@ -266,6 +349,7 @@
         "collect_cross_region.py",
         "history_db.py",
         "login_diagnostics.py",
+        "rating_quota_collection.py",
         "refresh_login_material_from_credentials.py"
       ]
     },
@@ -427,6 +511,13 @@
         "jiuyou_proxy_runner.py"
       ]
     },
+    "local_alliance_planner.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "planner_local_data.py",
+        "planner_local_policies.py"
+      ]
+    },
     "login_and_collect_cross_region.py": {
       "role": "web-entry",
       "dependencies": [
@@ -483,6 +574,23 @@
         "network_profiles.py"
       ]
     },
+    "planner_local_data.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "history_db.py",
+        "rating_merge_epochs.py"
+      ]
+    },
+    "planner_local_policies.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "planner_test_support.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "history_db.py"
+      ]
+    },
     "private_accounts_workbook.py": {
       "role": "web-entry",
       "dependencies": [
@@ -501,10 +609,28 @@
     "query_rating_management.py": {
       "role": "web-entry",
       "dependencies": [
-        "rating_merge_epochs.py"
+        "rating_merge_epochs.py",
+        "rating_quota_collection.py"
       ]
     },
+    "query_supreme_lines.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
     "rating_merge_epochs.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "rating_quota_collection.py": {
+      "role": "web-support",
+      "dependencies": [
+        "account_task_lock.py",
+        "query_rating_management.py",
+        "rating_merge_epochs.py",
+        "rating_quota_values.py"
+      ]
+    },
+    "rating_quota_values.py": {
       "role": "web-support",
       "dependencies": []
     },
@@ -555,6 +681,17 @@
     "session_recovery_budget.py": {
       "role": "web-support",
       "dependencies": []
+    },
+    "supreme_segment_audit.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
+    "supreme_segment_model.py": {
+      "role": "web-entry",
+      "dependencies": [
+        "query_supreme_lines.py",
+        "supreme_segment_audit.py"
+      ]
     },
     "tencent_captcha.py": {
       "role": "library-or-research",

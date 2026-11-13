@@ -20,6 +20,7 @@ from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 import history_db
+from rating_quota_collection import quota_only_targets
 import collect_cross_region as cross_collector
 from login_diagnostics import (
     LoginStageError, MESSAGES, is_explicit_session_expiry, material_ready, sanitize_diagnostics,
@@ -503,6 +504,7 @@ def run_existing_login_once(
     *,
     started_at: str,
     stage_label: str,
+    quota_targets: dict[str, int] | None = None,
 ) -> tuple[bool, str]:
     try:
         proc = run_cross_top_and_publish(
@@ -511,6 +513,7 @@ def run_existing_login_once(
             f'daily-{account_region_id(account)}-{stage_label}-{started_at}',
             command_runner=run_command,
             output_root=OUTPUT_DIR,
+            **({'quota_only_targets': quota_targets} if quota_targets else {}),
         )
     except Exception as exc:
         return False, sanitize_message(exc)
@@ -567,6 +570,7 @@ def run_one_account(
     *,
     dry_run: bool = False,
     rating_only: bool = False,
+    quota_targets: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     started_at = now_iso()
     region_id = account_region_id(account)
@@ -622,7 +626,22 @@ def run_one_account(
             started_at=started_at,
         )
 
-    ok, message = run_existing_login_once(account, login_path, started_at=started_at, stage_label='existing')
+    def completed(current, path, refreshed=False):
+        save_account_threadsafe(apply_job_result(current, ok=True, login_path=path, collected=not quota_targets))
+        if rating_only:
+            coverage = cross_collector.rating_snapshot_coverage(
+                current, db_path=history_db.DEFAULT_DB_PATH, output_root=OUTPUT_DIR)
+            pending = sum(reason != 'complete' for _, reason in (coverage or {}).values())
+            if coverage is None or pending:
+                return make_result_row(current, status='failed', started_at=started_at,
+                    message=f'待评级补全：{pending} 个妖盟缺成员评级或名额上限' if coverage else '待评级补全：无法核验当前妖盟覆盖')
+            return make_result_row(current, status='success', started_at=started_at,
+                message='成员评级及妖盟名额已齐')
+        return make_result_row(current, status='success', started_at=started_at,
+            message='已刷新登录 JSON 后完成跨服 Top 更新' if refreshed else '跨服 Top 更新完成')
+
+    quota_args = {'quota_targets': quota_targets} if quota_targets else {}
+    ok, message = run_existing_login_once(account, login_path, started_at=started_at, stage_label='existing', **quota_args)
     if not ok:
         expired = is_token_expired_message(message)
         if expired:
@@ -639,15 +658,10 @@ def run_one_account(
                     refreshed_login_path,
                     started_at=started_at,
                     stage_label='refreshed',
+                    **quota_args,
                 )
                 if ok:
-                    save_account_threadsafe(apply_job_result(refreshed_account, ok=True, login_path=refreshed_login_path))
-                    return make_result_row(
-                        refreshed_account,
-                        status='success',
-                        message='已刷新登录 JSON 后完成成员评级更新' if rating_only else '已刷新登录 JSON 后完成跨服 Top 更新',
-                        started_at=started_at,
-                    )
+                    return completed(refreshed_account, refreshed_login_path, refreshed=True)
                 save_account_threadsafe(
                     apply_job_result(
                         refreshed_account,
@@ -687,13 +701,7 @@ def run_one_account(
         )
         return make_result_row(account, status='failed', message=message, started_at=started_at)
 
-    save_account_threadsafe(apply_job_result(account, ok=True, login_path=login_path))
-    return make_result_row(
-        account,
-        status='success',
-        message='成员评级更新完成' if rating_only else '跨服 Top 更新完成',
-        started_at=started_at,
-    )
+    return completed(account, login_path)
 
 
 def normalized_concurrency(value: int | None, total: int) -> int:
@@ -724,8 +732,30 @@ def run_daily_update(
         if rating_only
         else merge_accounts_with_private_credentials(stored_accounts)
     )
-    if only_pending_month:
-        merged_accounts = filter_accounts_pending_month(merged_accounts)
+    quota_plans = {}
+    if only_pending_month or rating_only:
+        pending = filter_accounts_pending_month(merged_accounts) if only_pending_month else list(merged_accounts)
+        if rating_only:
+            month = '%04d-%02d' % (local_month_of(now_iso()) or (datetime.now(LOCAL_TZ).year, datetime.now(LOCAL_TZ).month))
+            coverage_by_region = {}
+            planned = {str(account.get('id') or '') for account in pending}
+            for account in merged_accounts:
+                region = account_region_id(account)
+                if not region:
+                    continue
+                if region not in coverage_by_region:
+                    coverage_by_region[region] = cross_collector.rating_snapshot_coverage(
+                        account, db_path=history_db.DEFAULT_DB_PATH, output_root=OUTPUT_DIR, month=month)
+                coverage = coverage_by_region[region]
+                account_id = str(account.get('id') or '')
+                if account_id not in planned and (not coverage or any(
+                    reason != 'complete' for _, reason in coverage.values()
+                )):
+                    pending.append(account)
+                    planned.add(account_id)
+                if account_id in planned:
+                    quota_plans[account_id] = quota_only_targets(coverage)
+        merged_accounts = pending
     elif only_pending_today:
         merged_accounts = filter_accounts_pending_today(merged_accounts)
     accounts = select_accounts(
@@ -735,7 +765,7 @@ def run_daily_update(
     )
     if rating_only:
         mode = 'only-pending-month' if only_pending_month else 'all-rating'
-        target_label = '本月未成功评级账号' if only_pending_month else '全部评级账号'
+        target_label = '本月待评级补全账号' if only_pending_month else '全部评级账号'
     else:
         mode = 'only-pending-today' if only_pending_today else 'all-existing'
         target_label = '今日未成功跨服' if only_pending_today else '已有跨服'
@@ -769,6 +799,8 @@ def run_daily_update(
                 account,
                 dry_run=dry_run,
                 rating_only=rating_only,
+                **({'quota_targets': quota_plans[str(account.get('id') or '')]}
+                   if quota_plans.get(str(account.get('id') or '')) else {}),
             ): index
             for index, account in enumerate(accounts)
         }

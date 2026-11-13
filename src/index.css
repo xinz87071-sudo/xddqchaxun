@@ -4060,6 +4060,13 @@ table.data tr.clickable {
   font-variant-numeric: tabular-nums;
 }
 
+.guild-grade-list__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
 .guild-grade-list b {
   color: var(--fg);
   font-family: var(--mono);

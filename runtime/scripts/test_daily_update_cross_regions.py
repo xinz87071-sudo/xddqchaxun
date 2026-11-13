@@ -6,8 +6,11 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from history_db import init_db
 from daily_update_cross_regions import (
     filter_accounts_pending_month,
     is_token_expired_message,
@@ -28,6 +31,124 @@ def write_cross_snapshot(path: pathlib.Path, start: int, end: int, marker: str) 
 
 
 class DailyUpdateCrossRegionsTests(unittest.TestCase):
+    def test_pending_month_does_not_skip_unverifiable_quota_coverage(self):
+        now = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds')
+        account = {'id': 'fixture-unknown', 'regionId': 408, 'ratingAccount': True,
+                   'lastCollectedAt': now}
+        for coverage in (None, {}, {'101': (320001, 'unknown')}):
+            with tempfile.TemporaryDirectory() as temp, self.subTest(coverage=coverage):
+                db_path = pathlib.Path(temp) / 'history.sqlite3'
+                sqlite3.connect(db_path).close()
+                with (
+                    patch('daily_update_cross_regions.history_db.DEFAULT_DB_PATH', db_path),
+                    patch('daily_update_cross_regions.OUTPUT_DIR', pathlib.Path(temp) / 'outputs'),
+                    patch('daily_update_cross_regions.load_accounts', return_value=[account]),
+                    patch('daily_update_cross_regions.now_iso', return_value=now),
+                    patch('daily_update_cross_regions.write_job'),
+                    patch('daily_update_cross_regions.cross_collector.rating_snapshot_coverage', return_value=coverage),
+                    patch('daily_update_cross_regions.run_one_account', return_value={
+                        'accountId': account['id'], 'regionId': 408, 'status': 'failed',
+                        'message': '待评级补全：无法核验当前妖盟覆盖',
+                    }) as runner,
+                ):
+                    job = run_daily_update(job_id='fixture-unknown', rating_only=True, only_pending_month=True)
+                    self.assertEqual(job['total'], 1)
+                    self.assertEqual(job['failed'], 1)
+                    runner.assert_called_once()
+                    self.assertNotIn('quota_targets', runner.call_args.kwargs)
+
+    def test_pending_rating_update_repairs_only_missing_quotas_without_importing_members(self):
+        self._rating_update_quota_only_fixture(only_pending_month=True)
+
+    def test_all_rating_update_repairs_only_missing_quotas_without_importing_members(self):
+        self._rating_update_quota_only_fixture(only_pending_month=False)
+
+    def _rating_update_quota_only_fixture(self, only_pending_month):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            outputs = root / 'outputs'
+            db_path = root / 'history.sqlite3'
+            now = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds')
+            month = now[:7]
+            account = {
+                'id': 'fixture-rating-408', 'regionId': 408, 'ratingAccount': True,
+                'loginMaterialPath': str(root / 'fixture-login.json'),
+                'serverStart': 320001, 'serverEnd': 320002, 'serverId': 320001,
+                'lastCollectedAt': now,
+            }
+            pathlib.Path(account['loginMaterialPath']).write_text('{}', encoding='utf-8')
+            with closing(sqlite3.connect(db_path)) as db:
+                init_db(db)
+                for uid, player, server in [('101', '1001', 320001), ('102', '1002', 320002)]:
+                    db.execute(
+                        '''insert into member_union_status
+                           (region_id, union_id, player_id, server_id, last_power, rate, first_seen_at, last_seen_at)
+                           values (408, ?, ?, ?, '1', '4', ?, ?)''', (uid, player, server, now, now),
+                    )
+                    db.execute('insert into member_union_collection_runs values (408, ?, ?, 1)', (uid, now))
+                    db.execute('insert into member_monthly_ratings values (?, 408, ?, ?, 4, ?, ?)',
+                               (month, uid, player, now, 'game'))
+                db.commit()
+
+            def grades(limits):
+                return [{'rate': rate, 'current': int(rate == 4), 'limit': limit}
+                        for rate, limit in zip((4, 3, 2, 1), limits)]
+
+            def rank(uid, server, grade_list):
+                return {'unionId': uid, 'serverId': server, 'amount': 1, 'gradeList': grade_list,
+                        'baseData': {'unionId': uid, 'serverId': server}}
+
+            snapshot = outputs / 'cross_regions' / '408' / 'cross_top3_union_member_attrs_latest.json'
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text(json.dumps({
+                'createdAt': now, 'crossServers': [320001, 320002], 'unionListRet': 0,
+                'topUnions': [rank(101, 320001, []), rank(102, 320002, grades((2, 3, 5, 5)))],
+            }), encoding='utf-8')
+            original = snapshot.read_bytes()
+            evidence_root = outputs / 'full_union_pool'
+            evidence_root.mkdir()
+            existing = evidence_root / 'full_union_data_latest.json'
+            existing.write_text(json.dumps({'status': 'partial', 'results': [{
+                'status': 'success', 'union_id': '102', 'server_id': 320002, 'source_region_id': 408,
+                'member_count': 1, 'grade_list': grades((2, 3, 5, 5)), 'queried_at': now,
+                'query_method': 'union_list_exact',
+            }]}), encoding='utf-8')
+            original_evidence = existing.read_bytes()
+            original_db = db_path.read_bytes()
+
+            def fake_run(command):
+                self.assertIn('--quota-only', command)
+                stage = pathlib.Path(command[command.index('--output-dir') + 1])
+                (stage / 'rating_quota_capture.json').write_text(json.dumps({
+                    'createdAt': now, 'crossServers': [320001, 320002], 'unionListRet': 0,
+                    'topUnions': [rank(101, 320001, grades((0, 3, 5, 5))), rank(102, 320002, grades((9, 9, 9, 9)))],
+                }), encoding='utf-8')
+                return subprocess.CompletedProcess(command, 0, stdout=b'', stderr=b'')
+
+            with (
+                patch('daily_update_cross_regions.history_db.DEFAULT_DB_PATH', db_path),
+                patch('daily_update_cross_regions.OUTPUT_DIR', outputs),
+                patch('daily_update_cross_regions.cross_collector.ACCOUNTS_FILE', root / 'accounts.json'),
+                patch('daily_update_cross_regions.cross_collector.HISTORY_DB_PATH', db_path),
+                patch('daily_update_cross_regions.load_accounts', return_value=[account]),
+                patch('daily_update_cross_regions.now_iso', return_value=now),
+                patch('daily_update_cross_regions.write_job'),
+                patch('daily_update_cross_regions.save_account'),
+                patch('daily_update_cross_regions.run_command', side_effect=fake_run) as runner,
+            ):
+                job = run_daily_update(job_id='fixture-quota-only', rating_only=True,
+                                       only_pending_month=only_pending_month)
+
+            self.assertEqual((job['total'], job['success']), (1, 1))
+            runner.assert_called_once()
+            self.assertEqual(snapshot.read_bytes(), original)
+            self.assertEqual(existing.read_bytes(), original_evidence)
+            self.assertEqual(db_path.read_bytes(), original_db)
+            [sidecar] = evidence_root.glob('*_rating_quota.json')
+            saved = json.loads(sidecar.read_text(encoding='utf-8'))['results']
+            self.assertEqual([(row['union_id'], row['grade_list']) for row in saved],
+                             [('101', grades((0, 3, 5, 5)))])
+
     def test_ws_no_response_and_unknown_rejections_are_not_expiry(self):
         self.assertFalse(is_token_expired_message('WS 登录未收到响应；seen=[]'))
         self.assertFalse(is_token_expired_message('WS 登录 ret=10001 token=fixture'))
@@ -81,6 +202,8 @@ class DailyUpdateCrossRegionsTests(unittest.TestCase):
                 patch('daily_update_cross_regions.load_accounts', return_value=accounts),
                 patch('daily_update_cross_regions.write_job'),
                 patch('daily_update_cross_regions.now_iso', return_value='2026-08-15T04:00:00Z'),
+                patch('daily_update_cross_regions.cross_collector.rating_snapshot_coverage',
+                      return_value={'101': (320001, 'complete')}),
             ):
                 job = run_daily_update(
                     job_id='job-rating-month',

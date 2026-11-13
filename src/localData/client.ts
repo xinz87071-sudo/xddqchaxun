@@ -40,6 +40,7 @@ import type {
   SafeCrossAccount,
 } from './types'
 import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
+import type { GuildSupremeLinesData } from '../../shared/supremeLines'
 import type { MemberSearchFilters } from './memberSearchFilters'
 import type { PlayerServer, PlayerServerBatchResult } from './playerServers'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
@@ -173,6 +174,25 @@ export async function fetchOwnGuildTrends(options: Pick<GuildTrendOptions, 'mont
 
 export async function fetchLocalSupremePrediction() {
   return fetchJson<LocalGuildData['supreme']>('/local-data/guild/supreme-prediction')
+}
+
+export async function fetchGuildSupremeLines(
+  options: { regionId?: number; unionId?: number | string } = {},
+) {
+  const hasRegionId = options.regionId != null
+  const hasUnionId = options.unionId != null
+  if (hasRegionId !== hasUnionId) {
+    throw new Error('跨服至尊线查询必须同时提供 regionId 和 unionId')
+  }
+  const params = new URLSearchParams()
+  if (hasRegionId && hasUnionId) {
+    params.set('regionId', String(options.regionId))
+    params.set('unionId', String(options.unionId))
+  }
+  const query = params.toString()
+  return fetchJson<GuildSupremeLinesData>(
+    `/local-data/guild/supreme-lines${query ? `?${query}` : ''}`,
+  )
 }
 
 export async function fetchLocalMemberHistory(memberId: number | string) {

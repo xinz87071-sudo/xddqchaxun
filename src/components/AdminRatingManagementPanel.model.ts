@@ -26,6 +26,8 @@ export interface AdminRatingManagementViewModel {
   generatedAt: string
   missingMemberCount: number | null
   missingRegionCount: number | null
+  missingQuotaGuildCount: number | null
+  unknownQuotaGuildCount: number | null
   estimatedAccountCount: number | null
   unassignedRegionCount: number | null
   distributionRegions: RatingManagementRegion[]
@@ -65,7 +67,7 @@ export function filterAdminRatingDistributionRegions(
   regions: readonly RatingManagementRegion[],
   options: Pick<AdminRatingManagementViewOptions, 'hideComplete' | 'hidePartial'> = {},
 ) {
-  return regions.filter((region) => !isDistributionRegionHidden(region.state, options))
+  return regions.filter((region) => !isDistributionRegionHidden(distributionStateFor(region), options))
 }
 
 /**
@@ -92,13 +94,38 @@ export function reduceAdminRatingDistributionState(
   const selectedRegion = current.selectedRegionKey
     ? action.regions.find((region) => region.key === current.selectedRegionKey)
     : null
-  return selectedRegion && isDistributionRegionHidden(selectedRegion.state, next)
+  return selectedRegion && isDistributionRegionHidden(distributionStateFor(selectedRegion), next)
     ? { ...next, selectedRegionKey: null }
     : next
 }
 
 function isNeedsAttention(state: RatingCoverageState) {
   return state === 'partial' || state === 'missing' || state === 'unknown'
+}
+
+function regionNeedsAttention(region: RatingManagementRegion) {
+  return isNeedsAttention(region.state)
+    || region.unions.some(union => union.backfillReason != null && union.backfillReason !== 'complete')
+}
+
+export function distributionStateFor(region: RatingManagementRegion): RatingCoverageState {
+  return region.state === 'complete' && regionNeedsAttention(region) ? 'partial' : region.state
+}
+
+export function regionStatusLabel(region: RatingManagementRegion) {
+  return (region.state === 'complete' && regionNeedsAttention(region))
+    || (region.state === 'partial' && region.unions.some(union => union.backfillReason != null))
+    ? '待补全' : stateLabel(region.state)
+}
+
+export function regionStatusExplanation(region: RatingManagementRegion) {
+  if (region.unions.some(union => union.backfillReason != null)) {
+    if (!regionNeedsAttention(region)) return '成员评级与四档名额上限已齐'
+    if (region.state === 'unknown') return '部分妖盟的成员评级或名额尚无法核验'
+    return '仍需补齐成员评级或四档名额上限'
+  }
+  return region.state === 'complete' && regionNeedsAttention(region)
+    ? '有妖盟仍需补评级或核查名额' : stateExplanation(region.state, region.missingMembers)
 }
 
 export function stateLabel(state: RatingCoverageState) {
@@ -150,6 +177,9 @@ function serverRangeLabel(region: RatingManagementRegion) {
 }
 
 export function memberRatingRatio(region: RatingManagementRegion): number | null {
+  if (region.unions.some(union => union.quotaStatus != null) && region.unions.every(union => union.rosterKnown)) {
+    return region.totalMembers > 0 ? Math.max(0, Math.min(1, region.ratedMembers / region.totalMembers)) : null
+  }
   if (region.state === 'unknown' || region.state === 'no_targets') return null
   if (region.state === 'complete') return 1
   if (region.state === 'missing') return 0
@@ -172,7 +202,7 @@ export function buildAdminRatingManagementView(
     ? data.regions.filter((region) => region.key === selectedKey)
     : options.showAll
       ? data.regions
-      : data.regions.filter((region) => isNeedsAttention(region.state))
+      : data.regions.filter(regionNeedsAttention)
   const query = options.query?.trim().toLocaleLowerCase() || ''
   const numericQuery = /^\d+$/.test(query) && Number.isSafeInteger(Number(query))
     ? Number(query)
@@ -203,6 +233,8 @@ export function buildAdminRatingManagementView(
     })
     : relevantRegions
   const limit = Math.max(1, Math.trunc(options.limit ?? 30))
+  const unions = data.regions.flatMap(region => region.unions)
+  const quotaChecked = available && unions.some(union => union.quotaStatus != null)
 
   return {
     available,
@@ -210,17 +242,19 @@ export function buildAdminRatingManagementView(
     generatedAt: data.generatedAt,
     missingMemberCount: available ? data.summary.missingMembers : null,
     missingRegionCount: available ? data.summary.missingRegions : null,
+    missingQuotaGuildCount: quotaChecked ? unions.filter(union => union.quotaStatus === 'missing').length : null,
+    unknownQuotaGuildCount: quotaChecked ? unions.filter(union => !union.quotaStatus || union.quotaStatus === 'unknown').length : null,
     estimatedAccountCount: available ? data.summary.estimatedAccounts : null,
     unassignedRegionCount: available ? data.summary.unassignedRegions : null,
     distributionRegions: available ? filterAdminRatingDistributionRegions(data.regions, options) : [],
     regions: available ? matchingRegions.slice(0, limit).map((region) => ({
       ...region,
-      statusLabel: stateLabel(region.state),
-      statusExplanation: stateExplanation(region.state, region.missingMembers),
+      statusLabel: regionStatusLabel(region),
+      statusExplanation: regionStatusExplanation(region),
       ...mountainRangeLabels(region),
       serverRangeLabel: serverRangeLabel(region),
       ratedRatio: memberRatingRatio(region),
-      needsAttention: isNeedsAttention(region.state),
+      needsAttention: regionNeedsAttention(region),
     })) : [],
     totalFilteredRegionCount: available ? matchingRegions.length : 0,
     hasMore: available && matchingRegions.length > limit,

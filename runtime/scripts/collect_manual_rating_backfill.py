@@ -10,6 +10,7 @@ helpers in this file are intentionally deterministic and offline-testable.
 from __future__ import annotations
 
 from account_task_lock import AccountBusy, account_keys, task_lease, storage_transaction
+from rating_quota_collection import detail_quota_observation, save_quota_observations
 
 import argparse
 import asyncio
@@ -60,6 +61,7 @@ ATTEMPT_FIELDS = (
     'message',
     'attemptSequence',
     'jobId',
+    'quotaOnly',
 )
 
 
@@ -747,6 +749,7 @@ async def collect_account_targets(
     request_union_detail_in_group: RequestUnionDetail | None = None,
     request_sleep: float = 0,
     sleep: Sleep = asyncio.sleep,
+    quota_only_keys: frozenset[tuple[int, str]] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Collect one account's frozen targets over one serial WSS session."""
 
@@ -913,6 +916,7 @@ async def collect_account_targets(
 
     try:
         for index, item in enumerate(items):
+            quota_only = (item.target['targetRegionId'], item.target['targetUnionId']) in quota_only_keys
             started_at = _now_iso()
             item_request_count = 0
             request_id = CROSS_REQUEST_ID
@@ -936,7 +940,7 @@ async def collect_account_targets(
                     response = await send_request(cross_request, item, pace=False)
                     classification = classify_rating_response(response)
                 if (
-                    classification.get('status') == 'success_without_rate'
+                    not quota_only and classification.get('status') == 'success_without_rate'
                     and account.home_region_id is not None
                     and item.target.get('targetRegionId') == account.home_region_id
                 ):
@@ -975,18 +979,33 @@ async def collect_account_targets(
                         message='账号会话在前一目标异常后停止，未继续发送请求',
                     ))
                 break
-            results.append(_attempt_payload(
+            finished_at = _now_iso()
+            attempt = _attempt_payload(
                 job_id=job_id,
                 item=item,
                 started_at=started_at,
-                finished_at=_now_iso(),
+                finished_at=finished_at,
                 classification=classification,
                 request_id=request_id,
                 response_id=response_id,
                 query_method=query_method,
                 request_sent=True,
                 request_count=item_request_count,
-            ))
+            )
+            attempt['_quota'] = detail_quota_observation(
+                response, item.target['targetRegionId'], item.target['targetUnionId'],
+                item.target['targetServerId'], finished_at,
+            )
+            if quota_only:
+                # The existing detail response can include a member list. It
+                # must not be normalized into new rating writes for this mode.
+                attempt.update(members=[], validRateCount=0, quotaOnly=True)
+                if attempt['_quota'] is not None and not attempt['_quota'].get('quota_error'):
+                    attempt.update(status='success', errorCategory='', message='取得妖盟名额上限')
+                elif attempt.get('status') == 'success':
+                    attempt.update(status='failed', errorCategory='quota_missing',
+                                   message='待评级补全：未取得完整妖盟名额上限')
+            results.append(attempt)
             ret = classification.get('ret')
             if ret == 1654 or (ret == 30 and item_request_count >= 2):
                 remaining = items[index + 1:]
@@ -1423,6 +1442,16 @@ def _attempt_statistics(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     }
 
 
+def combined_target_coverage(db_path, month, targets, output_root):
+    from query_rating_management import query_rating_management
+    result = query_rating_management(db_path, month, [
+        {'unionId': target['targetUnionId'], 'sourceRegionIds': [target['targetRegionId']],
+         'homeServerId': target['targetServerId']}
+        for target in targets
+    ], evidence_root=output_root)
+    return {row['unionId']: row for row in result['rows']}
+
+
 async def run_manual_rating_backfill(
     *,
     job: Mapping[str, Any],
@@ -1443,6 +1472,7 @@ async def run_manual_rating_backfill(
     request_union_detail_in_group: RequestUnionDetail | None = None,
     topology_recorder: TopologyRecorder | None = None,
     persist_ratings: PersistRatings | None = None,
+    quota_output_root: pathlib.Path | str | None = None,
     sleep: Sleep = asyncio.sleep,
 ) -> dict[str, Any]:
     """Execute account workers and serialize every database write by sequence."""
@@ -1497,6 +1527,13 @@ async def run_manual_rating_backfill(
     if _range(requested) is None:
         raise ValueError('snapshot requested range is invalid')
 
+    coverage_targets = _targets_in_range(snapshot.get('targets') or [], requested)
+    quota_only_keys = frozenset()
+    if quota_output_root is not None:
+        before = combined_target_coverage(db_path, _rating_month(_now_iso()), coverage_targets, quota_output_root)
+        quota_only_keys = frozenset((t['targetRegionId'], t['targetUnionId']) for t in coverage_targets
+                                    if before.get(t['targetUnionId'], {}).get('backfillReason') == 'quota_missing')
+
     mutable_job.update({
         'status': 'running',
         'phase': 'collecting',
@@ -1540,6 +1577,7 @@ async def run_manual_rating_backfill(
                     request_union_detail_cross=request_union_detail_cross,
                     request_union_detail_in_group=request_union_detail_in_group,
                     sleep=sleep,
+                    quota_only_keys=quota_only_keys,
                 )
             except asyncio.CancelledError:
                 raise
@@ -1590,9 +1628,16 @@ async def run_manual_rating_backfill(
     processed: list[dict[str, Any]] = []
     valid_member_count = 0
     persisted_member_count = 0
+    quota_rows = []
     for row in collected:
+        quota = row.pop('_quota', None)
+        if quota is not None:
+            quota_rows.append(quota)
         valid_member_count += max(0, int(row.get('validRateCount') or 0))
-        if row.get('status') == 'success' and row.get('members'):
+        if (row.get('targetRegionId'), row.get('targetUnionId')) in quota_only_keys:
+            if row.get('status') == 'success' and quota is not None:
+                row['quotaOnly'] = True
+        elif row.get('status') == 'success' and row.get('members'):
             try:
                 persist_result = persist_ratings(
                     row['members'],
@@ -1657,7 +1702,7 @@ async def run_manual_rating_backfill(
     target_total = len(_targets_in_range(snapshot.get('targets') or [], requested))
     success_total = len(successful_keys)
     attempt_had_failure = any(
-        row.get('status') != 'success' or row.get('persisted') is not True
+        row.get('status') != 'success' or (row.get('persisted') is not True and row.get('quotaOnly') is not True)
         for row in processed
     )
     final_status = (
@@ -1665,6 +1710,12 @@ async def run_manual_rating_backfill(
         if target_total == success_total and not attempt_had_failure
         else 'completed_with_failures'
     )
+    quota_write_failed = False
+    if quota_output_root is not None:
+        try:
+            save_quota_observations(quota_output_root, quota_rows)
+        except (OSError, ValueError, KeyError, TypeError):
+            quota_write_failed = True
     finished_at = _now_iso()
     rating_month = _rating_month(finished_at)
     monthly_coverage: dict[str, Any]
@@ -1679,11 +1730,29 @@ async def run_manual_rating_backfill(
             requested,
         )
         monthly_coverage['ratingMonth'] = rating_month
-        monthly_mountains = monthly_coverage['mountains']
+        if quota_output_root is not None:
+            target_ids = {target['targetUnionId'] for target in coverage_targets}
+            by_id = combined_target_coverage(db_path, rating_month, coverage_targets, quota_output_root)
+            by_reason = {reason: 0 for reason in ('complete', 'rating_missing', 'quota_missing', 'both_missing', 'unknown')}
+            for uid in target_ids:
+                by_reason[by_id.get(uid, {}).get('backfillReason', 'unknown')] += 1
+            mutable_job['backfillCounts'] = by_reason
+            success_total = by_reason['complete']
+            final_status = 'completed' if target_total == success_total and not attempt_had_failure and not quota_write_failed else 'completed_with_failures'
+            complete_keys = {(t['targetRegionId'], t['targetUnionId']) for t in coverage_targets
+                             if by_id.get(t['targetUnionId'], {}).get('backfillReason') == 'complete'}
+            missing = calculate_complete_missing_ranges(coverage_targets, complete_keys, requested)
+            monthly_mountains = missing['mountains'] if by_reason['unknown'] == 0 else None
+        else:
+            monthly_mountains = monthly_coverage['mountains']
         # The independent state file is cumulative month evidence; keep the
         # fields below as this run's request/attempt diagnostics.
         monthly_coverage = {key: value for key, value in monthly_coverage.items() if key != 'mountains'}
     except Exception:
+        if quota_output_root is not None:
+            success_total = 0
+            final_status = 'completed_with_failures'
+            mutable_job['backfillCounts'] = {'complete': 0, 'rating_missing': 0, 'quota_missing': 0, 'both_missing': 0, 'unknown': target_total}
         monthly_coverage = {
             'status': 'unknown',
             'ratingMonth': rating_month,
@@ -1706,6 +1775,7 @@ async def run_manual_rating_backfill(
         'noTargetMountainRanges': missing['noTargetMountainRanges'],
         'unassignedMountainRanges': _unassigned_ranges(accounts, requested),
         'monthlyCoverage': monthly_coverage,
+        **({'message': '名额写入未完成，请重试'} if quota_write_failed else {}),
     })
     atomic_write_json(job_path, mutable_job)
     if monthly_mountains is not None:
@@ -1809,6 +1879,7 @@ async def run_from_args(args: argparse.Namespace) -> dict[str, Any]:
         request_timeout=args.request_timeout,
         request_sleep=args.request_sleep,
         accounts_file=args.accounts_file,
+        quota_output_root=args.output_root.parent,
     )
 
 

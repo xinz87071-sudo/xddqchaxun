@@ -21,6 +21,7 @@ import sys
 from typing import Any
 
 from rating_merge_epochs import get_rating_cutoff, rating_validity_sql
+from rating_quota_collection import completion_reason, quota_coverage
 
 
 MAX_STDIN_BYTES = 2 * 1024 * 1024
@@ -93,10 +94,11 @@ def _normalize_targets(value: Any) -> tuple[list[dict[str, Any]], set[str]] | No
             if parsed is None:
                 return None
             source_ids.add(parsed)
+        home = _positive_int(raw.get("homeServerId"))
         previous = normalized.get(union_id)
         if previous is None:
-            normalized[union_id] = {"unionId": union_id, "sourceRegionIds": sorted(source_ids)}
-        elif previous["sourceRegionIds"] != sorted(source_ids):
+            normalized[union_id] = {"unionId": union_id, "sourceRegionIds": sorted(source_ids), "homeServerId": home}
+        elif previous["sourceRegionIds"] != sorted(source_ids) or previous["homeServerId"] != home:
             # The caller contract requires unique current union ids. If an
             # accidental duplicate disagrees about aliases, do not choose one.
             conflicted.add(union_id)
@@ -392,6 +394,8 @@ def query_rating_management(
     db_path: pathlib.Path | str,
     rating_month: str,
     targets: Any,
+    *,
+    evidence_root: pathlib.Path | str | None = None,
 ) -> dict[str, Any]:
     bounds = _month_bounds(str(rating_month))
     if bounds is None:
@@ -477,6 +481,15 @@ def query_rating_management(
                 "missingMembers": max(0, len(roster) - rated),
                 "lastRatedAt": max(accepted_times, key=lambda item: _timestamp_key(item) or datetime.min.replace(tzinfo=timezone.utc)) if accepted_times else None,
             })
+        if evidence_root is not None:
+            quotas = quota_coverage(db, evidence_root, str(rating_month), [
+                target for target in rows if target['unionId'] not in conflicted
+            ])
+            for item in aggregate:
+                quota = quotas.get(item['unionId'], {'state': 'unknown', 'limits': None, 'observedAt': None})
+                rating_complete = item['missingMembers'] == 0 if item['rosterKnown'] else None
+                item.update(quotaStatus=quota['state'], quotaLimits=quota['limits'], quotaObservedAt=quota['observedAt'],
+                            backfillReason=completion_reason(rating_complete, quota['state']))
         return {"dataAvailable": True, "message": None, "rows": aggregate}
     except sqlite3.Error:
         return {"dataAvailable": False, "message": "rating_query_failed", "rows": []}
@@ -492,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read-only monthly rating management aggregate")
     parser.add_argument("--db-path", required=True)
     parser.add_argument("--rating-month", required=True)
+    parser.add_argument("--evidence-root")
     args = parser.parse_args(argv)
     try:
         raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
@@ -506,6 +520,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.db_path,
                     args.rating_month,
                     payload.get("targets"),
+                    evidence_root=args.evidence_root,
                 )
     except (UnicodeDecodeError, json.JSONDecodeError):
         result = {"dataAvailable": False, "message": "invalid_targets", "rows": []}
