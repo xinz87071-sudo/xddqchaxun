@@ -24,3 +24,10 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+
+.guild-supreme-lines__fallback-note {
+  margin: 0.6rem 0 0;
+  color: var(--fg-secondary);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}

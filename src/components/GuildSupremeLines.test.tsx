@@ -40,6 +40,56 @@ describe('GuildSupremeLines', () => {
     expect(html).not.toContain('应由组件隐藏')
     expect(html).not.toContain('目标日期')
     expect(html).not.toContain('至尊线参考')
+    expect(html).not.toContain('昨日至尊线')
+    expect(html).not.toContain('暂显示')
+    expect(html).not.toContain('等待今日更新')
+    expect(html).not.toContain('2026-11-10')
+  })
+
+  it('labels a daily fallback with the preserved result day instead of the requested day', () => {
+    const data: GuildSupremeLinesData = {
+      ...fixture,
+      asOfDay: '2026-11-12',
+      today: { ...fixture.today, targetDate: '2026-11-12' },
+      dailyFallback: { requestedDay: '2026-11-13' },
+    }
+    const html = renderToStaticMarkup(<GuildSupremeLines data={data} />)
+
+    expect(html).toContain('昨日至尊线')
+    expect(html).toContain('暂显示 2026-11-12 结果，等待今日更新')
+    expect(html).toContain('12月1日预测')
+    expect(html).toContain('90071.99京')
+    expect(html).toContain('123456.78京')
+    expect(html).not.toContain('今日至尊线')
+    expect(html).not.toContain('2026-11-13')
+    expect(html).not.toContain('应由组件隐藏')
+  })
+
+  it('keeps the original November first target when October month-end data is shown on November first', () => {
+    const data: GuildSupremeLinesData = {
+      ...fixture,
+      asOfDay: '2026-10-31',
+      today: { ...fixture.today, targetDate: '2026-10-31' },
+      nextMonth: { ...fixture.nextMonth, targetDate: '2026-11-01' },
+      dailyFallback: { requestedDay: '2026-11-01' },
+    }
+    const html = renderToStaticMarkup(<GuildSupremeLines data={data} />)
+
+    expect(html).toContain('昨日至尊线')
+    expect(html).toContain('暂显示 2026-10-31 结果，等待今日更新')
+    expect(html).toContain('11月1日预测')
+    expect(html).not.toContain('12月1日预测')
+    expect(html).not.toContain('今日至尊线')
+  })
+
+  it.each(['today', 'nextMonth'] as const)('still hides fallback results when %s has an invalid estimate', (which) => {
+    const data: GuildSupremeLinesData = {
+      ...fixture,
+      dailyFallback: { requestedDay: '2026-11-11' },
+      [which]: { ...fixture[which], power: '0' },
+    }
+
+    expect(renderToStaticMarkup(<GuildSupremeLines data={data} />)).toBe('')
   })
 
   it('falls back to a short next-month label when the target date is invalid', () => {

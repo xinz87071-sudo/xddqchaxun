@@ -90,6 +90,22 @@ function rollback(db: DatabaseSync): void {
   try { db.exec('ROLLBACK') } catch { /* No transaction may have started. */ }
 }
 
+function readPublished(file: string, day: string, scope: SupremeDailyScope, now: Date): GuildSupremeLinesData | null {
+  if (!validDay(day) || !validScope(scope) || !existsSync(file)) return null
+  let db: DatabaseSync | undefined
+  try {
+    db = new DatabaseSync(file, { readOnly: true })
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000')
+    const row = db.prepare(`SELECT r.generated_at, v.payload_json FROM runs r JOIN results v ON r.day=v.day
+      WHERE r.day=? AND r.status='complete' AND v.scope_id=? AND v.sequence_key=?
+        AND v.bid=? AND v.eid=? AND v.merge_size=?`).get(day, scope.id, scope.sequenceKey, scope.bid, scope.eid, scope.mergeSize)
+    if (!row || typeof row.generated_at !== 'string' || typeof row.payload_json !== 'string') return null
+    const generatedAt = new Date(row.generated_at)
+    if (!currentDay(day, generatedAt) || generatedAt.getTime() > now.getTime()) return null
+    return sanitizePayload(JSON.parse(row.payload_json), scope, generatedAt)
+  } catch { return null } finally { db?.close() }
+}
+
 /** Dedicated prediction database. No business-history connection or on-read initialization. */
 export function createSupremeDailyStore(options: { file: string }) {
   const file = path.resolve(options.file)
@@ -151,19 +167,15 @@ export function createSupremeDailyStore(options: { file: string }) {
     },
 
     read(day: string, scope: SupremeDailyScope, now: Date): GuildSupremeLinesData | null {
-      if (!currentDay(day, now) || !validScope(scope) || !existsSync(file)) return null
-      let db: DatabaseSync | undefined
-      try {
-        db = new DatabaseSync(file, { readOnly: true })
-        db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000')
-        const row = db.prepare(`SELECT r.generated_at, v.payload_json FROM runs r JOIN results v ON r.day=v.day
-          WHERE r.day=? AND r.status='complete' AND v.scope_id=? AND v.sequence_key=?
-            AND v.bid=? AND v.eid=? AND v.merge_size=?`).get(day, scope.id, scope.sequenceKey, scope.bid, scope.eid, scope.mergeSize)
-        if (!row || typeof row.generated_at !== 'string' || typeof row.payload_json !== 'string') return null
-        const generatedAt = new Date(row.generated_at)
-        if (!currentDay(day, generatedAt) || generatedAt.getTime() > now.getTime()) return null
-        return sanitizePayload(JSON.parse(row.payload_json), scope, generatedAt)
-      } catch { return null } finally { db?.close() }
+      return currentDay(day, now) ? readPublished(file, day, scope, now) : null
+    },
+
+    /** Explicit yesterday-only fallback; retain the original publication and target dates. */
+    readPreviousDay(scope: SupremeDailyScope, now: Date): GuildSupremeLinesData | null {
+      if (!(now instanceof Date) || !Number.isFinite(now.getTime())) return null
+      const yesterday = new Date(now.getTime() + SHANGHAI_OFFSET_MS - 24 * 60 * 60_000)
+      if (!Number.isFinite(yesterday.getTime())) return null
+      return readPublished(file, yesterday.toISOString().slice(0, 10), scope, now)
     },
   }
 }

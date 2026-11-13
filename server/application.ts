@@ -429,7 +429,10 @@ const supremeDailyMode = process.env.XDDQ_SUPREME_LINES_MODE === 'daily'
 const supremeDailyStore = createSupremeDailyStore({
   file: process.env.XDDQ_SUPREME_DAILY_DB || path.join(RUNTIME_ROOT, 'data', 'supreme_daily.sqlite3'),
 })
-const supremeDailyLinesService = createSupremeDailyLinesService({ read: supremeDailyStore.read })
+const supremeDailyLinesService = createSupremeDailyLinesService({
+  read: supremeDailyStore.read,
+  readPreviousDay: supremeDailyStore.readPreviousDay,
+})
 const supremeLinesService = createSupremeSegmentLinesService({
   version: () => getLocalRankingDataVersion(LOCAL_HISTORY_DB),
   calculate: createSupremeSegmentLinesRunner({ pythonCommand: PYTHON_COMMAND,

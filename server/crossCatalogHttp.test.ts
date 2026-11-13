@@ -15,7 +15,7 @@ import type { GuildSupremeLinesData } from '../shared/supremeLines.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
 import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
 import { createSupremeDailyStore } from './supremeDailyStore.ts'
-import { selectSupremeScope } from './supremeLinesService.ts'
+import { selectSupremeScope, unavailableSupremeLines } from './supremeLinesService.ts'
 
 // Every database, output and login identity below is a generated fixture.
 // The child cannot read the checkout's runtime or start external collectors.
@@ -360,8 +360,24 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
       nextMonth: { ...supreme.nextMonth, status: 'estimated', power: '1350000000000', message: 'fixture daily fixed' },
     }
     const dailyStore = createSupremeDailyStore({ file: dailyFile })
+    const yesterdayAt = new Date(generatedAt.getTime() - 86400_000)
+    const yesterdayBase = unavailableSupremeLines(yesterdayAt, dailyScope, 'fixture yesterday')
+    const yesterdaySupreme: GuildSupremeLinesData = {
+      ...fixedSupreme, asOfDay: yesterdayBase.asOfDay, latestPowerAt: yesterdayAt.toISOString(),
+      today: { ...fixedSupreme.today, targetDate: yesterdayBase.today.targetDate, power: '1122334455667' },
+      nextMonth: { ...fixedSupreme.nextMonth, targetDate: yesterdayBase.nextMonth.targetDate },
+    }
+    const previousClaim = dailyStore.claim(yesterdayBase.asOfDay, yesterdayAt)
+    if (previousClaim.status !== 'claimed') throw new Error('fixture yesterday claim failed')
+    expect(dailyStore.publish(yesterdayBase.asOfDay, previousClaim.token, yesterdayAt,
+      [{ scope: dailyScope, payload: yesterdaySupreme }])).toBe(true)
+    const yesterdayBytes = await readFile(dailyFile)
+    const fallback = { ...yesterdaySupreme, dailyFallback: { requestedDay: supreme.asOfDay } }
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fallback)
+    expect(await readFile(dailyFile)).toEqual(yesterdayBytes)
     const claim = dailyStore.claim(supreme.asOfDay, generatedAt)
     if (claim.status !== 'claimed') throw new Error('fixture daily claim failed')
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fallback)
     expect(dailyStore.publish(supreme.asOfDay, claim.token, generatedAt,
       [{ scope: dailyScope, payload: fixedSupreme }])).toBe(true)
     const frozenBytes = await readFile(dailyFile)

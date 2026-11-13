@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -27,7 +27,25 @@ describe('Supreme daily store', () => {
   it('reads a missing database without creating its file or parent', () => {
     const store = createSupremeDailyStore({ file })
     expect(store.read(day, scope(), now)).toBeNull()
+    expect(store.readPreviousDay(scope(), now)).toBeNull()
     expect(existsSync(path.dirname(file))).toBe(false)
+  })
+
+  it('reads only yesterday through the explicit fallback without rewriting saved dates or bytes', () => {
+    const store = createSupremeDailyStore({ file })
+    const claim = store.claim(day, now)
+    if (claim.status !== 'claimed') throw new Error('claim failed')
+    expect(store.publish(day, claim.token, now, [{ scope: scope(), payload: payload() }])).toBe(true)
+    const bytes = readFileSync(file)
+    const nextDay = new Date('2026-11-13T16:00:00Z')
+    expect(store.readPreviousDay(scope(), nextDay)).toEqual(payload())
+    expect(store.read(day, scope(), nextDay)).toBeNull()
+    expect(store.readPreviousDay(scope(), now)).toBeNull()
+    expect(store.readPreviousDay(scope(), new Date('2026-11-14T16:00:00Z'))).toBeNull()
+    expect(store.readPreviousDay({ ...scope(), sequenceKey: 'changed' }, nextDay)).toBeNull()
+    expect(store.readPreviousDay({ ...scope(), bid: 10033, eid: 10064 }, nextDay)).toBeNull()
+    expect(store.readPreviousDay(scope(), new Date(NaN))).toBeNull()
+    expect(readFileSync(file)).toEqual(bytes)
   })
 
   it('publishes one complete daily batch and preserves its first successful result', () => {

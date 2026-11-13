@@ -9,6 +9,7 @@ export type SupremeLineValue = {
 export type GuildSupremeLinesData = {
   scope: { id: number; name: string; mergeSize: number | null } | null
   asOfDay: string
+  dailyFallback?: { requestedDay: string }
   latestPowerAt: string | null
   anchorAt: string | null
   anchorKind: 'monthly' | 'merge' | null

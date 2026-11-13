@@ -42,9 +42,14 @@ export function GuildSupremeLines({
   return (
     <section className="section guild-section guild-supreme-lines" aria-label="至尊线">
       <div className="guild-supreme-lines__grid">
-        <Line label="今日至尊线" line={data.today} />
+        <Line label={data.dailyFallback ? '昨日至尊线' : '今日至尊线'} line={data.today} />
         <Line label={getNextMonthLabel(data.nextMonth.targetDate)} line={data.nextMonth} />
       </div>
+      {data.dailyFallback ? (
+        <p className="guild-supreme-lines__fallback-note">
+          暂显示 {data.asOfDay} 结果，等待今日更新
+        </p>
+      ) : null}
     </section>
   )
 }
