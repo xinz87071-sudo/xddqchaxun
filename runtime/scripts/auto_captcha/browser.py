@@ -119,12 +119,13 @@ _PROOF_TEXT_FIELDS = ('errMsg', 'errmsg', 'errorMessage', 'message', 'trerror')
 class _CallbackState:
     """Keep only a validated, minimized proof; never retain the raw SDK object."""
 
-    __slots__ = ('called', 'result', 'failure')
+    __slots__ = ('called', 'result', 'failure', 'signal_source')
 
     def __init__(self) -> None:
         self.called = False
         self.result: dict[str, Any] | None = None
         self.failure: str | None = None
+        self.signal_source: str | None = None
 
 
 class _CallbackProofReady(Exception):
@@ -315,7 +316,7 @@ class StandaloneBrowserSolver:
     @staticmethod
     def _check_callback_state(state: _CallbackState) -> None:
         if state.failure is not None:
-            raise CaptchaFailure(state.failure)
+            raise CaptchaFailure(state.failure, signal_source=state.signal_source)
         if state.result is not None:
             raise _CallbackProofReady(state.result)
 
@@ -405,7 +406,7 @@ class StandaloneBrowserSolver:
                 self._check_callback_state(state)
             raise CaptchaFailure('browser_error') from None
         if _has_frequency(page_text):
-            raise CaptchaFailure('sdk_frequency')
+            raise CaptchaFailure('sdk_frequency', signal_source='page_text')
 
     def _check_frequency(self, page: Any, frame: Any,
                          state: _CallbackState | None = None) -> None:
@@ -420,8 +421,10 @@ class StandaloneBrowserSolver:
             if state is not None:
                 self._check_callback_state(state)
             raise CaptchaFailure('browser_error') from None
-        if _has_frequency(page_text) or _has_frequency(frame_text):
-            raise CaptchaFailure('sdk_frequency')
+        if _has_frequency(page_text):
+            raise CaptchaFailure('sdk_frequency', signal_source='page_text')
+        if _has_frequency(frame_text):
+            raise CaptchaFailure('sdk_frequency', signal_source='frame_text')
 
     def _wait_for_challenge_ready(self, page: Any, frame: Any, deadline: float,
                                   state: _CallbackState) -> None:
@@ -568,6 +571,7 @@ class StandaloneBrowserSolver:
             raise CaptchaFailure('unsupported_layout') from None
         press_attempted = False
         error: str | None = None
+        error_source: str | None = None
         try:
             self._check_callback_state(state)
             self._check_abort(deadline)
@@ -594,6 +598,7 @@ class StandaloneBrowserSolver:
             pass
         except CaptchaFailure as exc:
             error = exc.reason
+            error_source = exc.signal_source
         except Exception:
             error = 'browser_error'
         finally:
@@ -612,7 +617,7 @@ class StandaloneBrowserSolver:
                 if error is None:
                     error = 'browser_error'
         if error is not None:
-            raise CaptchaFailure(error)
+            raise CaptchaFailure(error, signal_source=error_source)
 
     def _callback(self, page: Any, state: _CallbackState,
                   attempt_id: str) -> Callable[..., bool]:
@@ -622,14 +627,17 @@ class StandaloneBrowserSolver:
                 source_page = source.get('page') if isinstance(source, Mapping) else None
                 if source_page is not page or frame is not page.main_frame:
                     state.failure = 'sdk_rejected'
+                    state.signal_source = None
                     return False
                 if state.called:
                     state.failure = 'sdk_rejected'
+                    state.signal_source = None
                     return False
                 state.called = True
                 reason = _proof_reason(proof)
                 if reason is not None:
                     state.failure = reason
+                    state.signal_source = 'sdk_callback' if reason == 'sdk_frequency' else None
                     return False
                 # Retain only the fields required by the shared proof contract.
                 # The SDK object and any unknown fields are dropped immediately.
@@ -643,6 +651,7 @@ class StandaloneBrowserSolver:
                 return True
             except Exception:
                 state.failure = 'sdk_rejected'
+                state.signal_source = None
                 return False
         return accept
 
@@ -654,6 +663,7 @@ class StandaloneBrowserSolver:
         page = None
         result: dict | None = None
         failure: str | None = None
+        failure_source: str | None = None
         cleanup_failed = False
         try:
             self._check_abort(deadline)
@@ -743,14 +753,14 @@ class StandaloneBrowserSolver:
                 context, frame, start, end, deadline, page, state)
             self._check_callback_state(state)
             if state.failure is not None:
-                raise CaptchaFailure(state.failure)
+                raise CaptchaFailure(state.failure, signal_source=state.signal_source)
             self._emit('dragged')
 
             while result is None:
                 self._check_callback_state(state)
                 self._check_abort(deadline)
                 if state.failure is not None:
-                    raise CaptchaFailure(state.failure)
+                    raise CaptchaFailure(state.failure, signal_source=state.signal_source)
                 if state.result is not None:
                     # The SDK callback is the end of this driver.  Do not re-plan,
                     # drag again, or call channel/login APIs afterwards.
@@ -766,6 +776,7 @@ class StandaloneBrowserSolver:
                 self._check_callback_state(state)
         except CaptchaFailure as exc:
             failure = exc.reason
+            failure_source = exc.signal_source
         except _CallbackProofReady as ready:
             result = ready.proof
         except Exception:
@@ -783,7 +794,7 @@ class StandaloneBrowserSolver:
                         except Exception:
                             cleanup_failed = True
         if failure is not None:
-            raise CaptchaFailure(failure) from None
+            raise CaptchaFailure(failure, signal_source=failure_source) from None
         if cleanup_failed or result is None:
             raise CaptchaFailure('browser_error') from None
         try:

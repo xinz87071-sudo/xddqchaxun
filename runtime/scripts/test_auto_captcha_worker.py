@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import auto_captcha_worker as worker
+from auto_captcha.common import CaptchaFailure
 
 
 class FakeSolver:
@@ -101,6 +102,81 @@ class AutoCaptchaWorkerTests(unittest.TestCase):
         FakeSolver.error.reason = 'not-a-fixed-reason'
         self.assertEqual(worker.solve_payload(payload(), solver_factory=FakeSolver),
                          {'version': 1, 'ok': False, 'reason': 'browser_error'})
+
+    def test_frequency_failure_emits_only_allowlisted_signal_source(self):
+        for source in ('page_text', 'frame_text', 'sdk_callback'):
+            with self.subTest(source=source):
+                failure = RuntimeError('raw-page raw-callback ticket-secret rand-secret')
+                failure.reason = 'sdk_frequency'
+                failure.signal_source = source
+                FakeSolver.error = failure
+                result = worker.solve_payload(payload(), solver_factory=FakeSolver)
+                expected = {'version': 1, 'ok': False, 'reason': 'sdk_frequency',
+                            'signalSource': source}
+                self.assertEqual(result, expected)
+                output = io.BytesIO()
+                worker.write_envelope(output, result)
+                self.assertEqual(json.loads(output.getvalue()), expected)
+                for secret in ('raw-page', 'raw-callback', 'ticket-secret', 'rand-secret'):
+                    self.assertNotIn(secret, output.getvalue().decode())
+
+    def test_solver_failure_drops_untrusted_or_inapplicable_signal_metadata(self):
+        for reason, source in (
+            ('sdk_frequency', 'https://secret.example/?ticket=secret'),
+            ('sdk_frequency', {'page_text': 'raw-page'}),
+            ('sdk_frequency', ['page_text']),
+            ('sdk_frequency', None),
+            ('sdk_rejected', 'sdk_callback'),
+            ('not-a-fixed-reason', 'page_text'),
+        ):
+            with self.subTest(reason=reason, source=source):
+                failure = RuntimeError('raw-page raw-callback ticket-secret rand-secret')
+                failure.reason = reason
+                failure.signal_source = source
+                FakeSolver.error = failure
+                result = worker.solve_payload(payload(), solver_factory=FakeSolver)
+                self.assertEqual(result, {
+                    'version': 1, 'ok': False,
+                    'reason': 'browser_error' if reason == 'not-a-fixed-reason' else reason})
+
+    def test_failure_contract_keeps_only_frequency_source_enum(self):
+        for source in ('page_text', 'frame_text', 'sdk_callback'):
+            with self.subTest(source=source):
+                failure = CaptchaFailure('sdk_frequency', signal_source=source)
+                self.assertEqual(failure.signal_source, source)
+                self.assertEqual(str(failure), 'auto_captcha:sdk_frequency')
+        for reason, source in (
+            ('sdk_frequency', 'raw-page'), ('sdk_frequency', ['page_text']),
+            ('sdk_frequency', {'raw': 'callback'}), ('sdk_frequency', None),
+            ('sdk_rejected', 'sdk_callback'), ('timeout', 'frame_text'),
+            ('unknown', 'page_text'),
+        ):
+            with self.subTest(reason=reason, source=source):
+                failure = CaptchaFailure(reason, signal_source=source)
+                self.assertIsNone(getattr(failure, 'signal_source', None))
+                self.assertNotIn('raw', str(failure))
+
+    def test_writer_rejects_invalid_signal_source_combinations(self):
+        for envelope in (
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'signalSource': None},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'signalSource': True},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'signalSource': ['page_text']},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'signalSource': {'raw': 'callback'}},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency', 'signalSource': 'raw-page ticket-secret'},
+            {'version': 1, 'ok': False, 'reason': 'sdk_rejected', 'signalSource': 'sdk_callback'},
+            {'version': 1, 'ok': True, 'proof': FakeSolver.result, 'signalSource': 'sdk_callback'},
+        ):
+            with self.subTest(envelope=envelope):
+                output = io.BytesIO()
+                worker.write_envelope(output, envelope)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {'version': 1, 'ok': False, 'reason': 'browser_error'})
+
+    def test_writer_preserves_legacy_failure_without_source(self):
+        envelope = {'version': 1, 'ok': False, 'reason': 'sdk_frequency'}
+        output = io.BytesIO()
+        worker.write_envelope(output, envelope)
+        self.assertEqual(json.loads(output.getvalue()), envelope)
 
     def test_proof_contract_is_checked_and_extra_sdk_fields_are_dropped(self):
         FakeSolver.result = dict(FakeSolver.result, account='leak', extra='ignored')

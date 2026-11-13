@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from auto_captcha.common import CaptchaFailure, REASONS
+from auto_captcha.common import CaptchaFailure, REASONS, SIGNAL_SOURCES
 
 APPID = "190330050"
 MAX_INPUT_BYTES = 16 * 1024
@@ -254,10 +254,17 @@ def _parse_output(raw: Any, challenge: dict[str, Any]) -> dict[str, Any]:
         raise CaptchaFailure("browser_error")
     if (type(decoded.get("version")) is not int or decoded.get("version") != 1):
         raise CaptchaFailure("browser_error")
-    if set(decoded) == {"version", "ok", "reason"} and decoded.get("ok") is False:
+    if (set(decoded) in ({"version", "ok", "reason"},
+                        {"version", "ok", "reason", "signalSource"})
+            and decoded.get("ok") is False):
         reason = decoded.get("reason")
         if type(reason) is str and reason in REASONS:
-            raise CaptchaFailure(reason)
+            source = decoded.get("signalSource")
+            if "signalSource" in decoded and (
+                    reason != "sdk_frequency" or type(source) is not str
+                    or source not in SIGNAL_SOURCES):
+                raise CaptchaFailure("browser_error")
+            raise CaptchaFailure(reason, signal_source=source)
         raise CaptchaFailure("browser_error")
     if set(decoded) != {"version", "ok", "proof"} or decoded.get("ok") is not True:
         raise CaptchaFailure("browser_error")

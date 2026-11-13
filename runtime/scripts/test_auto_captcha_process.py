@@ -242,12 +242,62 @@ class AutoCaptchaProcessTests(unittest.TestCase):
         with self.assertRaises(CaptchaFailure) as caught:
             process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
         self.assertEqual(caught.exception.reason, 'sdk_frequency')
+        self.assertIsNone(getattr(caught.exception, 'signal_source', None))
 
         self.proc.stdout = b'{"version":1,"ok":false,"reason":"TICKET_SECRET from SDK"}'
         with self.assertRaises(CaptchaFailure) as caught:
             process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
         self.assertEqual(caught.exception.reason, 'browser_error')
         self.assertNotIn('TICKET_SECRET', str(caught.exception))
+
+    def test_worker_frequency_source_survives_parent_cleanup_without_retry(self):
+        for source in ('page_text', 'frame_text', 'sdk_callback'):
+            with self.subTest(source=source):
+                self.mock_popen.reset_mock()
+                self.mock_tree_cleanup.reset_mock()
+                self.proc.stdout = json.dumps({
+                    'version': 1, 'ok': False, 'reason': 'sdk_frequency',
+                    'signalSource': source}).encode()
+                stages = []
+                with self.assertRaises(CaptchaFailure) as caught:
+                    process_module.solve_challenge_in_worker(
+                        self.challenge, timeout_seconds=5, on_stage=stages.append)
+                self.assertEqual(caught.exception.reason, 'sdk_frequency')
+                self.assertEqual(getattr(caught.exception, 'signal_source', None), source)
+                self.assertEqual(str(caught.exception), 'auto_captcha:sdk_frequency')
+                self.assertEqual(stages, ['starting'])
+                self.mock_popen.assert_called_once()
+                self.mock_tree_cleanup.assert_called_once_with(self.proc)
+
+    def test_parent_rejects_invalid_or_inapplicable_signal_metadata(self):
+        for reason, source in (
+            ('sdk_frequency', None), ('sdk_frequency', True),
+            ('sdk_frequency', ['page_text']), ('sdk_frequency', {'raw': 'callback'}),
+            ('sdk_frequency', 'https://secret.example/?ticket=TICKET_SECRET'),
+            ('sdk_rejected', 'sdk_callback'), ('timeout', 'frame_text'),
+        ):
+            with self.subTest(reason=reason, source=source):
+                self.proc.stdout = json.dumps({
+                    'version': 1, 'ok': False, 'reason': reason,
+                    'signalSource': source}).encode()
+                with self.assertRaises(CaptchaFailure) as caught:
+                    process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
+                self.assertEqual(caught.exception.reason, 'browser_error')
+                self.assertIsNone(getattr(caught.exception, 'signal_source', None))
+                self.assertEqual(str(caught.exception), 'auto_captcha:browser_error')
+
+    def test_parent_rejects_source_on_success_and_extra_failure_material(self):
+        for value in (
+            {'version': 1, 'ok': True, 'proof': self.proof, 'signalSource': 'sdk_callback'},
+            {'version': 1, 'ok': False, 'reason': 'sdk_frequency',
+             'signalSource': 'page_text', 'pageText': 'raw-page TICKET_SECRET'},
+        ):
+            with self.subTest(value=value):
+                self.proc.stdout = json.dumps(value).encode()
+                with self.assertRaises(CaptchaFailure) as caught:
+                    process_module.solve_challenge_in_worker(self.challenge, timeout_seconds=5)
+                self.assertEqual(caught.exception.reason, 'browser_error')
+                self.assertEqual(str(caught.exception), 'auto_captcha:browser_error')
 
     def test_timeout_terminates_only_this_worker_once(self):
         self.proc.timeout_once = True

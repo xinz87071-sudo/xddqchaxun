@@ -40,6 +40,7 @@ SUBSTAGES = frozenset({
     'auto_captcha_repeated', 'auto_risk_control', 'auto_network_profile_unsupported',
     'auto_invalid_configuration',
 })
+CAPTCHA_SIGNAL_SOURCES = frozenset({'page_text', 'frame_text', 'sdk_callback'})
 MESSAGES = {
     'risk_control': '服务端明确返回防刷/风控限制',
     'captcha_required': '服务端要求验证码',
@@ -77,6 +78,12 @@ def safe_time(value: Any) -> str | None:
         return None
 
 
+def safe_signal_source(phase: str, substage: Any, value: Any) -> str | None:
+    """Fixed provenance only; never retain provider text or proof data."""
+    return value if (phase == 'captcha' and substage == 'auto_sdk_frequency'
+                     and isinstance(value, str) and value in CAPTCHA_SIGNAL_SOURCES) else None
+
+
 def sanitize_diagnostics(value: Any) -> dict[str, Any]:
     result: dict[str, Any] = {'version': 1, 'stages': {}}
     if not isinstance(value, Mapping) or type(value.get('version')) is not int or value['version'] != 1:
@@ -103,6 +110,9 @@ def sanitize_diagnostics(value: Any) -> dict[str, Any]:
         substage = item.get('substage')
         if isinstance(substage, str) and substage in SUBSTAGES:
             entry['substage'] = substage
+        signal_source = safe_signal_source(phase, entry.get('substage'), item.get('signalSource'))
+        if signal_source:
+            entry['signalSource'] = signal_source
         result['stages'][phase] = entry
     failure = value.get('lastFailure')
     if isinstance(failure, Mapping):
@@ -117,7 +127,8 @@ def stage(value: Any, phase: str) -> dict[str, Any]:
 
 
 def mark_stage(value: Any, phase: str, status: str, *, code: Any = None, at: str | None = None,
-               http_status: int | None = None, substage: str | None = None) -> dict[str, Any]:
+               http_status: int | None = None, substage: str | None = None,
+               signal_source: str | None = None) -> dict[str, Any]:
     if phase not in PHASES or status not in STATUSES:
         raise ValueError('Invalid login diagnostic stage/status')
     result = sanitize_diagnostics(value)
@@ -133,6 +144,9 @@ def mark_stage(value: Any, phase: str, status: str, *, code: Any = None, at: str
         entry['httpStatus'] = http_status
     if isinstance(substage, str) and substage in SUBSTAGES:
         entry['substage'] = substage
+    source = safe_signal_source(phase, entry.get('substage'), signal_source)
+    if source:
+        entry['signalSource'] = source
     result['stages'][phase] = entry
     if status in FAILURES:
         result['lastFailure'] = {'phase': phase, **entry}
@@ -154,12 +168,14 @@ def material_ready(value: Any = None, *, at: str | None = None) -> dict[str, Any
 
 class LoginStageError(RuntimeError):
     def __init__(self, phase: str, status: str, code: Any = None, message: str = '',
-                 *, http_status: int | None = None, substage: str | None = None) -> None:
+                 *, http_status: int | None = None, substage: str | None = None,
+                 signal_source: str | None = None) -> None:
         if phase not in PHASES or status not in FAILURES:
             raise ValueError('Invalid login failure')
         self.phase = phase
         self.status = status
         self.substage = substage if isinstance(substage, str) and substage in SUBSTAGES else None
+        self.signal_source = safe_signal_source(phase, self.substage, signal_source)
         self.numeric_code = safe_code(code)
         self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
         # message is a caller-owned fixed description, never a server payload.
@@ -176,6 +192,9 @@ def failure_details(error: Any, default_phase: str = 'business') -> dict[str, An
                'httpStatus': error.http_status}
         if error.substage:
             out['substage'] = error.substage
+        source = safe_signal_source(error.phase, error.substage, getattr(error, 'signal_source', None))
+        if source:
+            out['signalSource'] = source
         return out
     text = str(error)
     lower = text.lower()
@@ -231,16 +250,18 @@ def validate_wss_login_response(response: Any) -> dict[str, Any]:
 def mark_failure(value: Any, error: Any, default_phase: str = 'business') -> dict[str, Any]:
     details = failure_details(error, default_phase)
     return mark_stage(value, details['phase'], details['status'], code=details['code'],
-                      http_status=details.get('httpStatus'), substage=details.get('substage'))
+                      http_status=details.get('httpStatus'), substage=details.get('substage'),
+                      signal_source=details.get('signalSource'))
 
 
 def record_runtime_stage(args: Any, phase: str, status: str, *, code: Any = None,
-                         http_status: int | None = None, substage: str | None = None) -> dict[str, Any]:
+                         http_status: int | None = None, substage: str | None = None,
+                         signal_source: str | None = None) -> dict[str, Any]:
     """Use a dedicated diagnostic file, not untrusted game text on stdout."""
     if getattr(args, '_quiet_login_diagnostics', False):
         return {}
     result = mark_stage(getattr(args, '_login_diagnostics', None), phase, status,
-                        code=code, http_status=http_status, substage=substage)
+                        code=code, http_status=http_status, substage=substage, signal_source=signal_source)
     args._login_diagnostics = result
     raw_path = str(getattr(args, 'login_diagnostics_file', '') or '').strip()
     if raw_path:

@@ -24,12 +24,15 @@ export const LOGIN_CAPTCHA_SUBSTAGES = [
   'auto_network_profile_unsupported', 'auto_invalid_configuration',
 ] as const
 export type LoginCaptchaSubstage = typeof LOGIN_CAPTCHA_SUBSTAGES[number]
+export const LOGIN_CAPTCHA_SIGNAL_SOURCES = ['page_text', 'frame_text', 'sdk_callback'] as const
+export type LoginCaptchaSignalSource = typeof LOGIN_CAPTCHA_SIGNAL_SOURCES[number]
 export interface LoginStageEvidence {
   status: LoginStageStatus
   at: string
   code?: number
   httpStatus?: number
   substage?: LoginCaptchaSubstage
+  signalSource?: LoginCaptchaSignalSource
 }
 export interface LoginDiagnostics {
   version: 1
@@ -68,12 +71,15 @@ const substageLabels: Record<LoginCaptchaSubstage, string> = {
   auto_cancelled: '自动验证码已取消', auto_dependency_missing: '自动验证码依赖缺失',
   auto_model_low_confidence: '自动识别置信度不足', auto_model_invalid: '自动识别模型输出无效',
   auto_challenge_changed: '验证码题目发生变化', auto_unsupported_layout: '验证码布局不受支持',
-  auto_sdk_rejected: 'SDK 验证被拒绝', auto_sdk_frequency: '服务端验证码频率限制',
+  auto_sdk_rejected: 'SDK 验证被拒绝', auto_sdk_frequency: '检测到频率相关提示',
   auto_timeout: '自动验证码超时', auto_browser_error: '自动验证码浏览器错误',
   auto_gate_blocked: '验证码执行锁不可用或等待超时，验证码步骤未执行', auto_invalid_proof: '验证码证明无效',
   auto_identity_mismatch: '渠道身份不匹配', auto_captcha_repeated: '验证码再次出现',
   auto_risk_control: '服务端明确触发风控', auto_network_profile_unsupported: '验证码网络配置不受支持',
   auto_invalid_configuration: '自动验证码配置无效',
+}
+const signalSourceLabels: Record<LoginCaptchaSignalSource, string> = {
+  page_text: '页面文字', frame_text: '验证码框文字', sdk_callback: 'SDK回调',
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -99,6 +105,11 @@ export function sanitizeLoginDiagnostics(value: unknown): LoginDiagnostics | und
     if (typeof entry.substage === 'string' && LOGIN_CAPTCHA_SUBSTAGES.includes(entry.substage as LoginCaptchaSubstage)) {
       safe.substage = entry.substage as LoginCaptchaSubstage
     }
+    if (phase === 'captcha' && safe.substage === 'auto_sdk_frequency'
+      && typeof entry.signalSource === 'string'
+      && LOGIN_CAPTCHA_SIGNAL_SOURCES.includes(entry.signalSource as LoginCaptchaSignalSource)) {
+      safe.signalSource = entry.signalSource as LoginCaptchaSignalSource
+    }
     result.stages[phase] = safe
   }
   const failure = record(raw.lastFailure)
@@ -115,8 +126,10 @@ export function loginDiagnosticLines(value: unknown) {
   return LOGIN_PHASES.flatMap((phase) => {
     const entry = diagnostics?.stages[phase]
     if (!entry) return []
-    const text = entry.substage
-      ? `${statusLabels[entry.status]}（${substageLabels[entry.substage]}）` : statusLabels[entry.status]
+    const text = phase === 'captcha' && entry.substage === 'auto_sdk_frequency'
+      ? `自动验证码未完成（检测到频率相关提示；来源：${entry.signalSource ? signalSourceLabels[entry.signalSource] : '未记录'}）`
+      : entry.substage
+        ? `${statusLabels[entry.status]}（${substageLabels[entry.substage]}）` : statusLabels[entry.status]
     return [{ phase, label: phaseLabels[phase], text, ...entry }]
   })
 }

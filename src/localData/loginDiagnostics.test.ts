@@ -64,7 +64,7 @@ describe('credential-free login evidence', () => {
     ['auto_challenge_changed', '验证码题目发生变化'],
     ['auto_unsupported_layout', '验证码布局不受支持'],
     ['auto_sdk_rejected', 'SDK 验证被拒绝'],
-    ['auto_sdk_frequency', '服务端验证码频率限制'],
+    ['auto_sdk_frequency', '检测到频率相关提示；来源：未记录'],
     ['auto_timeout', '自动验证码超时'],
     ['auto_browser_error', '自动验证码浏览器错误'],
     ['auto_gate_blocked', '验证码执行锁不可用或等待超时，验证码步骤未执行'],
@@ -97,6 +97,41 @@ describe('credential-free login evidence', () => {
       expect(diagnostics?.stages.captcha).not.toHaveProperty('substage')
       expect(JSON.stringify(diagnostics)).not.toMatch(/PRIVATE_(?:TOKEN|LABEL|TICKET)/)
     }
+  })
+  it.each([
+    ['page_text', '页面文字'],
+    ['frame_text', '验证码框文字'],
+    ['sdk_callback', 'SDK回调'],
+  ])('describes frequency evidence from %s without claiming confirmed risk control', (signalSource, label) => {
+    const lines = loginDiagnosticLines({ version: 1, stages: {
+      captcha: { status: 'risk_control', at, substage: 'auto_sdk_frequency', signalSource },
+    }, lastFailure: { phase: 'captcha' } })
+    expect(lines).toEqual([
+      expect.objectContaining({
+        phase: 'captcha', status: 'risk_control', signalSource,
+        text: `自动验证码未完成（检测到频率相关提示；来源：${label}）`,
+      }),
+    ])
+    expect(lines[0].text).not.toMatch(/明确|服务端|防刷/)
+  })
+  it('does not infer the source of a historical frequency record', () => {
+    const lines = loginDiagnosticLines({ version: 1, stages: {
+      captcha: { status: 'risk_control', at, substage: 'auto_sdk_frequency' },
+    }, lastFailure: { phase: 'captcha', signalSource: 'sdk_callback' } })
+    expect(lines[0].text).toBe('自动验证码未完成（检测到频率相关提示；来源：未记录）')
+    expect(lines[0]).not.toHaveProperty('signalSource')
+  })
+  it('keeps explicit channel risk evidence distinct from CAPTCHA frequency hints', () => {
+    const lines = loginDiagnosticLines({ version: 1, stages: {
+      channel: { status: 'risk_control', at, code: 110403 },
+      captcha: { status: 'risk_control', at, substage: 'auto_sdk_frequency', signalSource: 'page_text' },
+    }, lastFailure: { phase: 'channel' } })
+    expect(lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'channel', code: 110403, text: '明确防刷/风控限制' }),
+      expect.objectContaining({
+        phase: 'captcha', text: '自动验证码未完成（检测到频率相关提示；来源：页面文字）',
+      }),
+    ]))
   })
   it('does not expose arbitrary payloads, tokens, URLs or error text', () => {
     const diagnostics = {

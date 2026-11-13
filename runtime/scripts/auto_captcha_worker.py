@@ -10,7 +10,7 @@ from numbers import Real
 from urllib.parse import urlsplit
 from typing import Any, Callable
 
-from auto_captcha.common import REASONS
+from auto_captcha.common import REASONS, SIGNAL_SOURCES
 
 APPID = "190330050"
 MAX_INPUT_BYTES = 16 * 1024
@@ -289,7 +289,15 @@ def solve_payload(payload: bytes, *, solver_factory: Callable[..., Any] | None =
             reason = None
         if type(reason) is not str or reason not in REASONS:
             reason = "browser_error"
-        return {"version": 1, "ok": False, "reason": reason}
+        response = {"version": 1, "ok": False, "reason": reason}
+        try:
+            signal_source = getattr(exc, "signal_source", None)
+        except BaseException:
+            signal_source = None
+        if (reason == "sdk_frequency" and type(signal_source) is str
+                and signal_source in SIGNAL_SOURCES):
+            response["signalSource"] = signal_source
+        return response
 
 
 def write_envelope(stream: Any, envelope: dict[str, Any]) -> None:
@@ -299,9 +307,16 @@ def write_envelope(stream: Any, envelope: dict[str, Any]) -> None:
             raise ValueError("invalid envelope")
         if (type(envelope.get("version")) is not int or envelope.get("version") != 1):
             raise ValueError("invalid envelope version")
-        if set(envelope) == {"version", "ok", "reason"}:
-            if envelope.get("ok") is not False or envelope.get("reason") not in REASONS:
+        if set(envelope) in ({"version", "ok", "reason"},
+                             {"version", "ok", "reason", "signalSource"}):
+            if (envelope.get("ok") is not False or type(envelope.get("reason")) is not str
+                    or envelope.get("reason") not in REASONS):
                 raise ValueError("invalid failure envelope")
+            if "signalSource" in envelope:
+                source = envelope["signalSource"]
+                if (envelope["reason"] != "sdk_frequency" or type(source) is not str
+                        or source not in SIGNAL_SOURCES):
+                    raise ValueError("invalid failure signal source")
         elif set(envelope) == {"version", "ok", "proof"}:
             proof = envelope.get("proof")
             if (envelope.get("ok") is not True or type(proof) is not dict

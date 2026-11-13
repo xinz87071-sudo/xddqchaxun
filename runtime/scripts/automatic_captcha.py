@@ -197,13 +197,14 @@ def validate_proof(value, *, attempt_id, appid):
     return {"ticket":value["ticket"],"randstr":value["randstr"]}
 
 
-def failure(reason):
+def failure(reason, *, signal_source=None):
     """Project fixed engine reasons into the website's existing diagnostics."""
     from login_diagnostics import LoginStageError
     reason=reason if reason in REASONS else "invalid_configuration"
     risk=reason in {"risk_control","sdk_frequency"}
     return LoginStageError("captcha","risk_control" if risk else "failed",
-                           message=("验证码服务明确限制本次请求" if risk else
+                           message=("自动验证码检测到频率相关提示，已停止；原因待核实，不代表账号被限制" if reason=="sdk_frequency" else
+                                    "验证码服务明确限制本次请求" if risk else
                                     "验证码执行锁不可用或等待超时，验证步骤未执行" if reason=="gate_blocked" else
                                     "自动验证码未完成，已停止"),
-                           substage="auto_"+reason)
+                           substage="auto_"+reason, signal_source=signal_source)

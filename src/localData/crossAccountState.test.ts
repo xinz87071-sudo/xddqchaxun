@@ -18,6 +18,20 @@ describe('classifyCrossAccountLoginState', () => {
     })).toBe('risk')
   })
 
+  it('uses a neutral risk category label without changing CAPTCHA or channel classification', () => {
+    expect(crossAccountLoginStateLabel('risk')).toBe('验证码或限制提示 · 查看发生阶段')
+    const at = '2026-10-15T01:00:00Z'
+    for (const phase of ['captcha', 'channel']) {
+      expect(classifyCrossAccountLoginState({
+        tokenStatus: 'error', hasLoginMaterial: false,
+        loginDiagnostics: { version: 1, stages: {
+          [phase]: { status: 'risk_control', at, ...(phase === 'captcha'
+            ? { substage: 'auto_sdk_frequency', signalSource: 'page_text' } : { code: 110403 }) },
+        }, lastFailure: { phase } },
+      })).toBe('risk')
+    }
+  })
+
   it('keeps ordinary failed captures separate from risk control', () => {
     expect(classifyCrossAccountLoginState({
       tokenStatus: 'expired',

@@ -120,6 +120,9 @@ class FakeCDP:
         index = len(self.calls)
         if self.page.scenario.get('fail_cdp_at') == index:
             raise RuntimeError('untrusted fake CDP detail')
+        if self.page.scenario.get('callback_at_cdp') == index:
+            self.page.binding({'page': self.page, 'frame': self.page.main_frame},
+                              self.page.scenario.get('proof', VALID_PROOF))
         if (params.get('type') == 'mouseReleased'
                 and self.page.scenario.get('callback_on_release', True)):
             proof = self.page.scenario.get('proof', VALID_PROOF)
@@ -207,6 +210,8 @@ class FakePage:
 
     def close(self):
         self.closed = True
+        if self.scenario.get('page_close_error'):
+            raise RuntimeError('raw-cleanup ticket-secret')
 
 
 class FakeContext:
@@ -396,9 +401,63 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
         with self.assertRaises(CaptchaFailure) as raised:
             self.call_solver()
         self.assertEqual(raised.exception.reason, 'sdk_frequency')
+        self.assertEqual(getattr(raised.exception, 'signal_source', None), 'frame_text')
         self.assertEqual(self.model_calls['plan'], 0)
         browser = self.manager.playwright.chromium.browser
         self.assertIsNone(browser.context.page.cdp)
+
+    def test_frequency_sources_stop_without_actions_and_survive_cleanup(self):
+        cases = (
+            ('page_text', {'page_text': '操作频繁 raw-page ticket-secret'}),
+            ('frame_text', {'frame_text': '操作频繁 raw-frame rand-secret'}),
+            ('sdk_callback', {'callback_on_goto': True,
+                              'proof': {'ret': 1, 'message': 'too frequent raw-callback',
+                                        'ticket': 'ticket-secret', 'randstr': 'rand-secret'}}),
+        )
+        for source, scenario in cases:
+            with self.subTest(source=source):
+                self.setUp()
+                self.scenario.update(scenario, page_close_error=True)
+                with self.assertRaises(CaptchaFailure) as raised:
+                    self.call_solver()
+                self.assertEqual(raised.exception.reason, 'sdk_frequency')
+                self.assertEqual(getattr(raised.exception, 'signal_source', None), source)
+                self.assertEqual(str(raised.exception), 'auto_captcha:sdk_frequency')
+                self.assertEqual(self.model_calls, {'plan': 0, 'fingerprint': 0, 'assert': 0})
+                browser = self.manager.playwright.chromium.browser
+                page = browser.context.page
+                self.assertIsNone(page.cdp)
+                self.assertEqual(page.screenshot_count, 0)
+                self.assertEqual(page.waits, [])
+                self.assertEqual(self.stages, [])
+                self.assertTrue(page.closed and browser.context.closed and browser.closed)
+                self.assertTrue(self.manager.exited)
+
+    def test_callback_frequency_during_gesture_preserves_source_and_only_releases(self):
+        self.scenario.update(callback_at_cdp=2, callback_on_release=False,
+                             proof={'ret': 1, 'message': 'too frequent raw-callback',
+                                    'ticket': 'ticket-secret', 'randstr': 'rand-secret'})
+        with self.assertRaises(CaptchaFailure) as raised:
+            self.call_solver()
+        self.assertEqual(raised.exception.reason, 'sdk_frequency')
+        self.assertEqual(getattr(raised.exception, 'signal_source', None), 'sdk_callback')
+        self.assertEqual(str(raised.exception), 'auto_captcha:sdk_frequency')
+        browser = self.manager.playwright.chromium.browser
+        page = browser.context.page
+        self.assertEqual([call[1]['type'] for call in page.cdp.calls], [
+            'mouseMoved', 'mousePressed', 'mouseReleased'])
+        self.assertTrue(page.cdp.detached)
+        self.assertEqual(self.stages, ['opened', 'planned'])
+        self.assertTrue(page.closed and browser.context.closed and browser.closed)
+
+    def test_duplicate_callback_overrides_frequency_without_stale_metadata(self):
+        self.scenario.update(duplicate_callback=True,
+                             proof={'ret': 1, 'message': 'too frequent raw-callback'})
+        with self.assertRaises(CaptchaFailure) as raised:
+            self.call_solver()
+        self.assertEqual(raised.exception.reason, 'sdk_rejected')
+        self.assertIsNone(getattr(raised.exception, 'signal_source', None))
+        self.assertEqual(str(raised.exception), 'auto_captcha:sdk_rejected')
 
     def test_timeout_without_callback_produces_no_proof(self):
         self.scenario['callback_on_release'] = False
@@ -502,6 +561,7 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
         with self.assertRaises(CaptchaFailure) as raised:
             self.call_solver()
         self.assertEqual(raised.exception.reason, 'sdk_frequency')
+        self.assertEqual(getattr(raised.exception, 'signal_source', None), 'page_text')
         self.assertEqual(self.model_calls['plan'], 0)
 
     def test_invalid_frame_source_rejected_before_capture(self):

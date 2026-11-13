@@ -34,7 +34,7 @@ export function crossAccountLoginStateLabel(state: CrossAccountLoginState) {
     case 'available': return '材料已获取 · WSS 待验证'
     case 'verified': return '最近 WSS 认证通过 · 非实时在线'
     case 'unknown': return '连接/响应异常 · 登录状态未知'
-    case 'risk': return '验证码/防刷限制 · 查看发生阶段'
+    case 'risk': return '验证码或限制提示 · 查看发生阶段'
     case 'failed': return '最近任务/登录阶段未完成'
     default: return '待获取登录 JSON'
   }
