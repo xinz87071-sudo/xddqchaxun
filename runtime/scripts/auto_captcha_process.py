@@ -128,6 +128,8 @@ def _worker_environment() -> dict[str, str]:
         upper = key.upper()
         if upper in _WORKER_ENV_ALLOWLIST or upper.startswith("LC_"):
             clean[key] = value
+    if os.environ.get("XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED") == "1":
+        clean["XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED"] = "1"
     clean["PYTHONDONTWRITEBYTECODE"] = "1"
     clean["PYTHONNOUSERSITE"] = "1"
     return clean

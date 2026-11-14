@@ -64,6 +64,7 @@ def main() -> int:
         'test_automatic_captcha', 'test_channel_automatic_captcha',
         'test_auto_captcha_process', 'test_auto_captcha_worker',
         'auto_captcha.test_auto_captcha_browser', 'auto_captcha.test_auto_captcha_model',
+        'auto_captcha.test_auto_captcha_observation',
         'test_login_and_collect_cross_region',
         'test_captcha_gate_scope', 'test_captcha_image_reason',
         'test_game_server_discovery', 'test_game_session',

@@ -1,6 +1,6 @@
 # 网站统一自动验证码
 
-更新：2026-11-13（Asia/Shanghai）
+更新：2026-11-14（Asia/Shanghai）
 
 本次规则变更：页面、验证码框及 SDK 描述性文字不再作为提前停止依据；渠道描述文字也不覆盖明确成功码或精确的验证码挑战码。SDK 返回码、有效票据、账号绑定、HTTP 失败、超时和取消检查保留。历史失败记录及其诊断字段不清空，也不能凭历史 `auto_sdk_frequency` 认定账号受限。
 
@@ -94,6 +94,13 @@ python -m venv 'D:\桌面\xddqchaxun\.venv-auto-captcha'
 本轮环境已经存在，不要为复验再次覆盖它。check_automatic_captcha.py 检查包、模型 hash，并启动仅本地 Playwright driver 来确认确切 Chromium 文件存在；它不打开 Chromium、不读取账号、不登录。ready=true 不是实网验收。
 
 服务器需在服务器自己的系统/路径准备依赖，Windows 环境不能直接复制到 Linux。无显示服务器默认 headless；系统动态库、平台 wheel 和服务用户的浏览器缓存仍要在目标环境验证。
+
+## 一次性位移观测（默认关闭）
+
+- 仅网站显式“刷新 JSON”的 worker 具有领取权限（`XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED=1`）；后台采集不领取。权限本身不会开启观测，还必须由运维在固定目录 `runtime/outputs/automatic_captcha/observe-next.json` 放置短期 marker：`{"version":1,"expiresAtUnix":<Unix 秒数>}`，有效期最多一小时。marker 被原子领取后删除，最多观察一个验证码 worker；普通刷新若不需要验证码，不会消费它。
+- 仅在原本的一次自动手势中读取拖前、抬起前和抬起后矩形；若已收到成功回调，不再追加抬起后 DOM 读取。不开新题、不增加拖动或重试，不改变模型、手势和真实验证结果检查。
+- 固定输出 `runtime/outputs/automatic_captcha/observe-last.json` 采用私有权限（Linux `0600`）和原子替换；只保存有限数值坐标/置信度、命中布尔、固定结果类别、数字拒绝码和回调/proof 是否存在的布尔。不会保存账号、票据、题图、URL、页面文字或原始 SDK 对象；观测故障不覆盖真实结果。
+- 无 marker 时不创建观测目录、不写输出，也不增加观测 DOM 读取。上线后需由用户只点一次普通“刷新 JSON”，不是人工验证入口；部署和离线测试不等于自动验证码已通过，须结合该次脱敏观测及同一任务的阶段结果再定位。
 
 ## 运行约束
 

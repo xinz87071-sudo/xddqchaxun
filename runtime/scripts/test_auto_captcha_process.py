@@ -184,6 +184,14 @@ class AutoCaptchaProcessTests(unittest.TestCase):
         self.assertEqual(child_env.get("PYTHONDONTWRITEBYTECODE"), "1")
         self.assertEqual(child_env.get("PYTHONNOUSERSITE"), "1")
         self.assertEqual(dict(os.environ), original)
+    def test_only_fixed_observation_permission_is_forwarded_to_worker(self):
+        key = 'XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED'
+        for value, expected in [('1', '1'), ('0', None), ('private-value', None), ('', None)]:
+            with self.subTest(value=value), mock.patch.dict(os.environ, {key: value}):
+                child = process_module._worker_environment()
+                self.assertEqual(child.get(key), expected)
+                self.assertNotIn('XDDQ_AUTO_CAPTCHA_OBSERVE_PATH', child)
+
     def test_worker_python_override_is_one_argv_token_not_shell_text(self):
         process_module.solve_challenge_in_worker(
             self.challenge, worker_python=r'C:\isolated python\python.exe', timeout_seconds=5)

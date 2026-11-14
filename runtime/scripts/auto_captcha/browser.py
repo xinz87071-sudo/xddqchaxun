@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
 import time
 from collections.abc import Callable, Mapping
@@ -107,6 +108,26 @@ _INNER_GEOMETRY_JS = r'''() => {
     watermark: rect(watermark),
     background_fingerprint: (hash >>> 0).toString(16),
     candidates: [...root.querySelectorAll('.tc-fg-item')]
+      .map(el => ({is_handle:el === handle, rect:rect(el)}))
+  };
+}'''
+
+# Opt-in observation reads rectangles/booleans only. Never inspect SDK internals,
+# document text, URLs, image bytes, account data or callback proof fields.
+_OBSERVATION_JS = r'''point => {
+  const root = document.querySelector('#tcOperation');
+  const handle = root && root.querySelector('.tc-slider-normal');
+  const background = root && root.querySelector('#slideBg');
+  if (!root || !handle || !background) return {available:false};
+  const rect = el => {
+    const r = el.getBoundingClientRect();
+    return {x:r.x, y:r.y, width:r.width, height:r.height};
+  };
+  const hit = document.elementFromPoint(point[0], point[1]);
+  return {
+    handle:rect(handle), background:rect(background),
+    hit_handle:!!hit && (hit === handle || handle.contains(hit)),
+    candidates:[...root.querySelectorAll('.tc-fg-item')].slice(0,16)
       .map(el => ({is_handle:el === handle, rect:rect(el)}))
   };
 }'''
@@ -339,6 +360,35 @@ class StandaloneBrowserSolver:
         from .model import (assert_capture_matches, capture_fingerprint,
                             plan_capture)
         return plan_capture, capture_fingerprint, assert_capture_matches
+
+    @staticmethod
+    def _claim_observation():
+        # A local, expiring marker is the only opt-in. No request field or
+        # worker environment capability alone can turn observation on. Only an
+        # explicit website JSON refresh is allowed to consume that marker.
+        if os.environ.get('XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED') != '1':
+            return None
+        from .observation import claim_observation
+        return claim_observation()
+
+    @staticmethod
+    def _observe_call(observation, method: str, *args, **kwargs) -> None:
+        if observation is not None:
+            try:
+                getattr(observation, method)(*args, **kwargs)
+            except Exception:
+                # Diagnostic failure must never replace a real solver result.
+                pass
+
+    def _observe_frame(self, observation, stage: str, frame: Any,
+                       point: tuple[float, float]) -> None:
+        if observation is None:
+            return
+        try:
+            payload = frame.evaluate(_OBSERVATION_JS, list(point))
+        except Exception:
+            payload = {'available': False}
+        self._observe_call(observation, 'snapshot', stage, payload)
 
     @staticmethod
     def _monotonic() -> float:
@@ -592,8 +642,13 @@ class StandaloneBrowserSolver:
     def _dispatch_one_gesture(self, context: Any, frame: Any,
                               start: tuple[float, float], end: tuple[float, float],
                               deadline: float, page: Any,
-                              state: _CallbackState, verify: _VerifyState) -> None:
+                              state: _CallbackState, verify: _VerifyState,
+                              observe: Callable[[str], None] | None = None) -> None:
         self._ensure_frame_current(page, frame, state)
+        if observe is not None:
+            observe('before_drag')
+        self._check_callback_state(state)
+        self._check_abort(deadline)
         try:
             # A cross-origin iframe is not guaranteed to have a separate CDP
             # target. Input is dispatched once through the page target using
@@ -626,6 +681,10 @@ class StandaloneBrowserSolver:
             })
             self._check_callback_state(state)
             self._check_abort(deadline)
+            if observe is not None:
+                observe('before_release')
+            self._check_callback_state(state)
+            self._check_abort(deadline)
         except _CallbackProofReady:
             # The finally block below still releases a possibly pressed pointer.
             pass
@@ -644,6 +703,9 @@ class StandaloneBrowserSolver:
                         'type': 'mouseReleased', 'x': end[0], 'y': end[1],
                         'button': 'left', 'buttons': 0, 'clickCount': 1,
                     })
+                    if (observe is not None and state.result is None
+                            and state.failure is None and verify.code is None):
+                        observe('after_release')
                 except Exception:
                     if error is None:
                         error = 'browser_error'
@@ -760,6 +822,13 @@ class StandaloneBrowserSolver:
         failure_source: str | None = None
         failure_verify_code: int | None = None
         cleanup_failed = False
+        state: _CallbackState | None = None
+        verify: _VerifyState | None = None
+        observation = None
+        try:
+            observation = self._claim_observation()
+        except Exception:
+            pass
         try:
             self._check_abort(deadline)
             launch_options: dict[str, Any] = {'headless': self._headless,
@@ -821,6 +890,9 @@ class StandaloneBrowserSolver:
             self._check_callback_state(state)
             self._check_abort(deadline)
             start, end = self._plan_points(plan, geometry)
+            self._observe_call(observation, 'record_plan', start, end, geometry,
+                               gap_score=getattr(plan, 'gap_score', None),
+                               piece_score=getattr(plan, 'piece_score', None))
             self._emit('planned')
 
             # Re-capture immediately before dispatch.  The plan is bound both to
@@ -845,8 +917,18 @@ class StandaloneBrowserSolver:
             self._check_abort(deadline)
             self._check_callback_state(state)
 
+            observe = None
+            if observation is not None:
+                origin = geometry['outer']['frame']
+                child_start = (start[0] - origin['x'], start[1] - origin['y'])
+                child_end = (end[0] - origin['x'], end[1] - origin['y'])
+
+                def observe(stage):
+                    point = child_start if stage == 'before_drag' else child_end
+                    self._observe_frame(observation, stage, frame, point)
+
             self._dispatch_one_gesture(
-                context, frame, start, end, deadline, page, state, verify)
+                context, frame, start, end, deadline, page, state, verify, observe)
             self._check_callback_state(state)
             if state.failure is not None:
                 raise CaptchaFailure(state.failure, signal_source=state.signal_source)
@@ -893,16 +975,24 @@ class StandaloneBrowserSolver:
                             close()
                         except Exception:
                             cleanup_failed = True
-        if failure is not None:
-            raise CaptchaFailure(failure, signal_source=failure_source,
-                                 verify_code=failure_verify_code) from None
-        if cleanup_failed or result is None:
-            raise CaptchaFailure('browser_error') from None
         try:
-            self._emit('sdk_passed')
-        except Exception:
-            raise CaptchaFailure('browser_error') from None
-        return result
+            if failure is not None:
+                raise CaptchaFailure(failure, signal_source=failure_source,
+                                     verify_code=failure_verify_code) from None
+            if cleanup_failed or result is None:
+                failure = 'browser_error'
+                raise CaptchaFailure('browser_error') from None
+            try:
+                self._emit('sdk_passed')
+            except Exception:
+                failure = 'browser_error'
+                raise CaptchaFailure('browser_error') from None
+            return result
+        finally:
+            self._observe_call(observation, 'finish', failure or 'success',
+                               verify_code=verify.code if verify is not None else None,
+                               callback_called=bool(state is not None and state.called),
+                               proof_present=bool(state is not None and state.result is not None))
 
     def __call__(self, challenge: dict) -> dict:
         if (type(challenge) is not dict

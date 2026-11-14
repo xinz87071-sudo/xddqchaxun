@@ -3712,6 +3712,9 @@ function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
         ...process.env,
         PYTHONIOENCODING: 'utf-8',
         XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
+        // Only explicit refresh jobs may consume a separately armed one-shot
+        // marker; background collection workers do not receive this permission.
+        XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED: '1',
       },
     })
   } catch {

@@ -6,8 +6,10 @@ open a socket, load the Tencent SDK, or read account material.
 from __future__ import annotations
 
 import json
+import os
 import struct
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -91,7 +93,20 @@ class FakeFrame:
     def locator(self, selector):
         return FakeLocator(self.page, selector, frame=self)
 
-    def evaluate(self, script):
+    def evaluate(self, script, arg=None):
+        if script == getattr(browser_module, '_OBSERVATION_JS', None):
+            self.page.checkpoint('observation_geometry')
+            if self.page.scenario.get('observation_read_error'):
+                raise RuntimeError('private observation failure')
+            inner = geometry()['inner']
+            moved = self.page.cdp is not None and any(
+                item[1].get('type') == 'mouseMoved' and item[1].get('buttons') == 1
+                for item in self.page.cdp.calls)
+            if moved:
+                inner['handle']['x'] += 80
+                inner['candidates'][0]['rect']['x'] += 80
+            return {'handle': inner['handle'], 'background': inner['background'],
+                    'candidates': inner['candidates'], 'hit_handle': True}
         if script == browser_module._INNER_GEOMETRY_JS:
             self.page.checkpoint('inner_geometry')
             if (self.page.scenario.get('not_ready_at_inner_count')
@@ -1380,6 +1395,138 @@ class StandaloneBrowserSolverTests(unittest.TestCase):
         bad = geometry()
         with self.assertRaises(ValueError):
             browser_module._validate_geometry(bad, png_header(1265, 900))
+
+    def test_opt_in_observation_measures_motion_without_changing_proof_or_gesture(self):
+        observed = {'snapshots': {}, 'finish': None}
+        observer = SimpleNamespace(
+            record_plan=lambda start, end, captured, **kw: observed.update(
+                start=start, end=end),
+            snapshot=lambda stage, payload: observed['snapshots'].update({stage: payload}),
+            finish=lambda outcome, **kw: observed.update(finish={'outcome': outcome, **kw}))
+        with mock.patch.object(self.solver, '_claim_observation', return_value=observer, create=True):
+            result = self.call_solver()
+        self.assertEqual(result['ticket'], 'ticket-fixture')
+        self.assertEqual(observed.get('start'), (120, 410))
+        self.assertEqual(observed.get('end'), (200, 410))
+        self.assertEqual(observed['snapshots']['before_drag']['handle']['x'], 20)
+        self.assertEqual(observed['snapshots']['before_release']['handle']['x'], 100)
+        self.assertEqual(observed['finish'], {
+            'outcome': 'success', 'verify_code': None,
+            'callback_called': True, 'proof_present': True})
+        page = self.manager.playwright.chromium.browser.context.page
+        self.assertEqual([item[1]['type'] for item in page.cdp.calls],
+                         ['mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])
+        # A completed callback is not followed by more DOM reads.
+        self.assertNotIn('after_release', observed['snapshots'])
+
+    def test_observation_is_disabled_without_extra_dom_reads(self):
+        with mock.patch.object(self.solver, '_claim_observation', return_value=None, create=True):
+            self.call_solver()
+        page = self.manager.playwright.chromium.browser.context.page
+        self.assertEqual(page.operation_counts.get('observation_geometry', 0), 0)
+
+    def test_observation_read_failure_does_not_change_success(self):
+        self.scenario['observation_read_error'] = True
+        snapshots = {}
+        observer = SimpleNamespace(record_plan=lambda *_a, **_kw: None,
+            snapshot=lambda stage, payload: snapshots.update({stage: payload}),
+            finish=lambda *_a, **_kw: None)
+        with mock.patch.object(self.solver, '_claim_observation', return_value=observer, create=True):
+            result = self.call_solver()
+        self.assertEqual(result['ticket'], 'ticket-fixture')
+        self.assertEqual(snapshots, {'before_drag': {'available': False},
+                                     'before_release': {'available': False}})
+
+    def test_observation_failure_does_not_override_authoritative_rejection(self):
+        def broken(*_args, **_kwargs):
+            raise OSError('private observer detail')
+        observer = SimpleNamespace(record_plan=broken, snapshot=broken, finish=broken)
+        self.scenario.update(callback_on_release=False,
+            verify_requests=[{'json': {'errorCode': '12'}}],
+            verify_events=[('cdp', 4, 'request', 0),
+                           ('cdp', 4, 'requestfinished', 0)])
+        with mock.patch.object(self.solver, '_claim_observation', return_value=observer, create=True):
+            with self.assertRaises(CaptchaFailure) as caught:
+                self.call_solver()
+        self.assertEqual(caught.exception.reason, 'sdk_rejected')
+        self.assertEqual(caught.exception.verify_code, 12)
+        self.assertNotIn('private', str(caught.exception))
+
+    def test_observation_records_rejection_code_without_any_proof_fields(self):
+        observed = {'snapshots': {}}
+        observer = SimpleNamespace(record_plan=lambda *_a, **_kw: None,
+            snapshot=lambda stage, payload: observed['snapshots'].update({stage: payload}),
+            finish=lambda outcome, **kw: observed.update(finish={'outcome': outcome, **kw}))
+        self.scenario.update(callback_on_release=False,
+            verify_requests=[{'json': {'errorCode': '12'}}],
+            verify_events=[('cdp', 4, 'request', 0),
+                           ('cdp', 4, 'requestfinished', 0)])
+        with mock.patch.object(self.solver, '_claim_observation', return_value=observer, create=True):
+            with self.assertRaises(CaptchaFailure):
+                self.call_solver()
+        self.assertEqual(observed.get('finish'), {'outcome': 'sdk_rejected',
+            'verify_code': 12, 'callback_called': False, 'proof_present': False})
+        self.assertNotIn('after_release', observed['snapshots'])
+        self.assertNotIn('ticket-fixture', json.dumps(observed))
+
+    def test_known_rejection_skips_post_release_observation_that_would_timeout(self):
+        clock = SimpleNamespace(now=0.0)
+        observed = {'snapshots': {}}
+        observer = SimpleNamespace(record_plan=lambda *_a, **_kw: None,
+            snapshot=lambda stage, payload: observed['snapshots'].update({stage: payload}),
+            finish=lambda outcome, **kw: observed.update(finish={'outcome': outcome, **kw}))
+        self.scenario.update(clock=clock, callback_on_release=False,
+            verify_requests=[{'json': {'errorCode': '12'}}],
+            verify_events=[('cdp', 4, 'request', 0),
+                           ('cdp', 4, 'requestfinished', 0)],
+            advance_clock_at_operation=('observation_geometry', 3),
+            raise_at_operation=('observation_geometry', 3))
+        with mock.patch.object(self.solver, '_claim_observation', return_value=observer), \
+             mock.patch.object(browser_module.time, 'monotonic', side_effect=lambda: clock.now):
+            with self.assertRaises(CaptchaFailure) as caught:
+                self.call_solver()
+        self.assertEqual(caught.exception.reason, 'sdk_rejected')
+        self.assertEqual(caught.exception.verify_code, 12)
+        self.assertEqual(observed['finish'], {'outcome': 'sdk_rejected',
+            'verify_code': 12, 'callback_called': False, 'proof_present': False})
+        self.assertEqual(set(observed['snapshots']), {'before_drag', 'before_release'})
+        page = self.manager.playwright.chromium.browser.context.page
+        self.assertEqual(page.operation_counts.get('observation_geometry'), 2)
+        self.assertEqual([item[1]['type'] for item in page.cdp.calls],
+                         ['mouseMoved', 'mousePressed', 'mouseMoved', 'mouseReleased'])
+
+    def test_callback_delivered_during_observation_prevents_input(self):
+        self.scenario['callback_at_operation'] = ('observation_geometry', 1)
+        observer = SimpleNamespace(record_plan=lambda *_a, **_kw: None,
+            snapshot=lambda *_a, **_kw: None, finish=lambda *_a, **_kw: None)
+        with mock.patch.object(self.solver, '_claim_observation', return_value=observer, create=True):
+            result = self.call_solver()
+        self.assertEqual(result['ticket'], 'ticket-fixture')
+        page = self.manager.playwright.chromium.browser.context.page
+        self.assertIsNone(page.cdp)
+
+    def test_observation_claim_error_cannot_prevent_a_valid_success(self):
+        with mock.patch.object(self.solver, '_claim_observation',
+                               side_effect=OSError('private claim detail'), create=True):
+            result = self.call_solver()
+        self.assertEqual(result['ticket'], 'ticket-fixture')
+
+    def test_unrelated_worker_does_not_consume_the_interactive_observation(self):
+        from .observation import claim_observation
+        with tempfile.TemporaryDirectory(prefix='observation-permission-') as folder:
+            root = Path(folder)
+            directory = root / 'outputs' / 'automatic_captcha'
+            directory.mkdir(parents=True)
+            marker = directory / 'observe-next.json'
+            marker.write_text('{"version":1,"expiresAtUnix":200}', encoding='utf-8')
+            claim = lambda: claim_observation(runtime_root=root, now=100)
+            with mock.patch('auto_captcha.observation.claim_observation', side_effect=claim):
+                with mock.patch.dict(os.environ, {'XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED': '0'}):
+                    self.assertIsNone(self.solver._claim_observation())
+                    self.assertTrue(marker.exists())
+                with mock.patch.dict(os.environ, {'XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED': '1'}):
+                    self.assertIsNotNone(self.solver._claim_observation())
+                    self.assertFalse(marker.exists())
 
 
 if __name__ == '__main__':

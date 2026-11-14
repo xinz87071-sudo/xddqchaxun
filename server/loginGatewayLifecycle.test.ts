@@ -49,6 +49,7 @@ async function fixture(options: { spawnThrows?: boolean } = {}) {
   directories.push(directory)
   const jobPath = path.join(directory, 'job-1.json')
   const child = new FixtureChild()
+  const launches: { env: NodeJS.ProcessEnv }[] = []
   const active = new Map<string, string>()
   const filesystem = { ...fs }
   const write = async (file: string, value: unknown) => {
@@ -64,7 +65,11 @@ async function fixture(options: { spawnThrows?: boolean } = {}) {
     LOCAL_COLLECTION_JOBS_ROOT: directory, LOCAL_SCRIPTS_ROOT: directory,
     LOCAL_PRIVATE_WORKBOOK_FILE: path.join(directory, 'never-opened.secrets.csv'), PYTHON_COMMAND: 'never-spawned-python',
     process: { env: {} },
-    spawn: () => { if (options.spawnThrows) throw new Error('password=spawn-secret'); return child },
+    spawn: (_command: string, _args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
+      launches.push(spawnOptions)
+      if (options.spawnThrows) throw new Error('password=spawn-secret')
+      return child
+    },
     writeJson: write, writeJsonAtomic: write,
     readCollectionJob: async () => { const value = await read(); return value?.type === 'login-gateway' ? sanitizeLoginGatewayJob(value) : value },
     sanitizeLoginGatewayJob,
@@ -72,7 +77,7 @@ async function fixture(options: { spawnThrows?: boolean } = {}) {
   const start = new Function(...Object.keys(dependencies), `${executable}\nreturn startRefreshLoginMaterialJob;`)(
     ...Object.values(dependencies),
   ) as (accountId: string, serverId?: number) => string
-  return { start, child, active, filesystem, jobPath, read, write: (value: unknown) => write(jobPath, value) }
+  return { start, child, active, filesystem, jobPath, read, launches, write: (value: unknown) => write(jobPath, value) }
 }
 
 const running = {
@@ -82,6 +87,13 @@ const running = {
 }
 
 describe('refresh-login child termination', () => {
+  it('permits the explicit refresh worker to consume a separately armed observation', async () => {
+    const test = await fixture()
+    test.start('account-1')
+    expect(test.launches[0].env.XDDQ_AUTO_CAPTCHA_OBSERVE_ALLOWED).toBe('1')
+    expect(Object.keys(test.launches[0].env)).not.toContain('XDDQ_AUTO_CAPTCHA_OBSERVE_PATH')
+  })
+
   it.each([0, 3])('turns an unfinished job into a safe failure after exit %i', async exitCode => {
     const test = await fixture()
     await test.write(running)
