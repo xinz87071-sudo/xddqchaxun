@@ -5,10 +5,36 @@ import json
 import pathlib
 import sys
 import tempfile
-import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import collect_latest_power_admin as tool
+from login_diagnostics import LoginStageError
+
+
+class CollectorDeadline:
+    """Drive the collector's clock and overall wait without changing asyncio timers."""
+
+    limit = 10
+
+    def __init__(self, expire_when):
+        self.elapsed = 0
+        self.expire_when = expire_when
+        self.waits = []
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    def get_running_loop(self):
+        return self
+
+    def time(self):
+        return self.elapsed
+
+    async def wait(self, tasks, *, timeout, return_when):
+        self.waits.append((timeout, return_when))
+        await asyncio.wait_for(self.expire_when.wait(), 2)
+        self.elapsed = self.limit
+        return set(), set(tasks)
 
 
 class PowerTests(unittest.IsolatedAsyncioTestCase):
@@ -52,6 +78,86 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         async def connect(*args, **kwargs): return socket
         with patch.object(tool.base.websockets, 'connect', side_effect=connect):
             with self.assertRaisesRegex(Exception, 'ret=30'): await tool.connect(candidate)
+        self.assertTrue(socket.closed)
+
+    async def test_unparseable_frame_before_valid_login_does_not_lose_exact_power_csv(self):
+        base = tool.base
+        target = {'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}
+        candidate = {'keys': ['player:fixture'], 'login': {
+            'wsAddress': 'wss://fixture.invalid', 'playerId': 1, 'token': 'fixture',
+        }}
+        exact_power = '900719925474099312345'
+        rank_entry = base.enc_msg(1, base.enc_int(1, int(target['unionId']))) + base.enc_str(4, exact_power)
+        replies = [
+            b'\x00',  # Too short to be a complete packet; not a login reply.
+            base.build_packet(base.R_PLAYER_LOGIN, 1, base.enc_int(1, 0)),
+            base.build_packet(tool.cross.R_UNION_LIST, 1, base.enc_int(1, 0) + base.enc_msg(2, rank_entry)),
+        ]
+        sockets = []
+        async def connect(*args, **kwargs):
+            socket = AsyncMock(recv=AsyncMock(side_effect=replies), send=AsyncMock(), close=AsyncMock())
+            sockets.append(socket)
+            return socket
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(tool, 'load_accounts', return_value=[candidate]), \
+                 patch.object(base.websockets, 'connect', new=AsyncMock(side_effect=connect)) as websocket_connect:
+                rows = await tool.collect([target], pathlib.Path(root), lambda rows: None, concurrency=1)
+        self.assertTrue(rows[0]['ok'], rows[0]['error'])
+        self.assertEqual(rows[0]['method'], 'official_rank')
+        csv_rows = list(csv.DictReader(io.StringIO(tool.csv_text(rows))))
+        self.assertEqual([(row['妖盟编号'], row['精确战力']) for row in csv_rows], [(target['unionId'], exact_power)])
+        websocket_connect.assert_awaited_once()
+        ws = sockets[0]
+        self.assertEqual([next(base.split_packets(call.args[0]))[0] for call in ws.send.await_args_list],
+                         [base.S_PLAYER_LOGIN, tool.cross.S_UNION_LIST])
+        ws.close.assert_awaited_once()
+
+    async def test_unparseable_frame_does_not_mask_explicit_login_rejection(self):
+        base = tool.base
+        candidate = {'login': {'wsAddress': 'wss://fixture.invalid', 'playerId': 1, 'token': 'fixture'}}
+        with patch.object(base.websockets, 'connect', new_callable=AsyncMock) as connect:
+            ws = connect.return_value
+            ws.recv = AsyncMock(side_effect=[b'\x00', base.build_packet(base.R_PLAYER_LOGIN, 1, base.enc_int(1, 30))])
+            ws.send = AsyncMock()
+            ws.close = AsyncMock()
+            with self.assertRaises(LoginStageError) as failed:
+                await tool.connect(candidate)
+        self.assertEqual((failed.exception.phase, failed.exception.status, failed.exception.numeric_code),
+                         ('wss_login', 'expired', 30))
+        ws.send.assert_awaited_once()
+        self.assertEqual(next(base.split_packets(ws.send.await_args.args[0]))[0], base.S_PLAYER_LOGIN)
+        ws.close.assert_awaited_once()
+
+    async def test_unparseable_frame_without_login_ack_is_invalid_response(self):
+        base = tool.base
+        candidate = {'login': {'wsAddress': 'wss://fixture.invalid', 'playerId': 1, 'token': 'fixture'}}
+        with patch.object(base.websockets, 'connect', new_callable=AsyncMock) as connect:
+            ws = connect.return_value
+            ws.recv = AsyncMock(side_effect=[b'\x00', asyncio.TimeoutError])
+            ws.send = AsyncMock()
+            ws.close = AsyncMock()
+            with self.assertRaises(LoginStageError) as failed:
+                await tool.connect(candidate)
+        self.assertEqual((failed.exception.phase, failed.exception.status, failed.exception.numeric_code),
+                         ('wss_login', 'invalid_response', None))
+        self.assertEqual(ws.recv.await_count, 2)
+        ws.send.assert_awaited_once()
+        ws.close.assert_awaited_once()
+
+    async def test_bounded_login_receiver_timeout_reports_no_response_and_closes_socket(self):
+        class Socket:
+            closed = False
+            async def send(self, frame): pass
+            async def recv(self): raise asyncio.TimeoutError
+            async def close(self): self.closed = True
+        socket = Socket()
+        candidate = {'login': {'wsAddress': 'wss://fixture.invalid', 'playerId': 1, 'token': 'fixture'}}
+        async def connect(*args, **kwargs): return socket
+        with patch.object(tool.base.websockets, 'connect', side_effect=connect):
+            with self.assertRaises(LoginStageError) as failed:
+                await tool.connect(candidate)
+        self.assertEqual((failed.exception.phase, failed.exception.status), ('wss_login', 'no_response'))
+        self.assertEqual(tool.failure_code(failed.exception, 'login_failed'), 'login_failed')
         self.assertTrue(socket.closed)
 
     async def test_protocol_roundtrip_official_and_complete_fallback_with_seven_digit_server(self):
@@ -314,43 +420,62 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_retries_share_one_deadline_and_release_connections(self):
         targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
         candidate = {'keys': ['player:retry-deadline'], 'login': {'playerId': 1}}
-        sockets, checkpoints = [], []
+        sockets, checkpoints, query_times = [], [], []
+        reached_second_query = asyncio.Event()
+        deadline = CollectorDeadline(reached_second_query)
         class Connection:
             closed = False
             async def close(self): self.closed = True
         async def connect(account):
             ws = Connection(); sockets.append(ws); return ws
         async def query(ws, player, target):
-            await asyncio.sleep(.04)
-            raise tool.CollectionFailure('query_timeout')
+            query_times.append(deadline.time())
+            if len(query_times) == 1:
+                deadline.elapsed = 6
+                raise tool.CollectionFailure('query_timeout')
+            deadline.elapsed = 9
+            reached_second_query.set()
+            await asyncio.Event().wait()
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            with patch.object(tool, 'TOTAL_TIMEOUT', .07), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query) as queried:
-                started = time.monotonic()
-                rows = await tool.collect(targets, root, lambda rows: checkpoints.append([dict(row) for row in rows]))
-            self.assertLess(time.monotonic() - started, 1)
-            self.assertGreaterEqual(queried.call_count, 1)
-            self.assertLessEqual(queried.call_count, 2)
+            with patch.object(tool, 'TOTAL_TIMEOUT', deadline.limit), patch.object(tool, 'asyncio', deadline), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=connect), patch.object(tool, 'query', side_effect=query):
+                rows = await asyncio.wait_for(tool.collect(targets, root, lambda rows: checkpoints.append([dict(row) for row in rows])), 2)
+            self.assertEqual(deadline.waits, [(10, asyncio.FIRST_COMPLETED)])
+            self.assertEqual(query_times, [0, 6])
             self.assertEqual(rows[0]['error'], 'timeout')
             self.assertEqual(checkpoints[-1], rows)
+            self.assertEqual(len(sockets), 2)
             self.assertTrue(all(ws.closed for ws in sockets))
             lease = tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire(); lease.release()
 
     async def test_deadline_during_socket_cleanup_finishes_close_before_releasing_lease(self):
         targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
         candidate = {'keys': ['player:retry-slow-close'], 'login': {'playerId': 1}}
+        close_started = asyncio.Event()
+        close_wait_resumed = asyncio.Event()
+        deadline = CollectorDeadline(close_started)
+        def shield(task):
+            if close_started.is_set():
+                # Only let close() complete after the worker was cancelled at
+                # the deadline and entered its shielded cleanup wait again.
+                close_wait_resumed.set()
+            return asyncio.shield(task)
+        deadline.shield = shield
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             class Connection:
                 closed = False
                 async def close(socket):
-                    await asyncio.sleep(.05)
+                    close_started.set()
+                    await close_wait_resumed.wait()
                     with self.assertRaises(tool.AccountBusy):
                         tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire()
                     socket.closed = True
             ws = Connection()
-            with patch.object(tool, 'TOTAL_TIMEOUT', .02), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=ws) as connect, patch.object(tool, 'query', side_effect=tool.CollectionFailure('query_failed')):
-                rows = await tool.collect(targets, root, lambda rows: None)
+            with patch.object(tool, 'TOTAL_TIMEOUT', deadline.limit), patch.object(tool, 'asyncio', deadline), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=ws) as connect, patch.object(tool, 'query', side_effect=tool.CollectionFailure('query_failed')):
+                rows = await asyncio.wait_for(tool.collect(targets, root, lambda rows: None), 2)
+            self.assertEqual(deadline.waits, [(10, asyncio.FIRST_COMPLETED)])
+            self.assertTrue(close_wait_resumed.is_set())
             self.assertTrue(ws.closed)
             self.assertEqual(connect.call_count, 1)
             self.assertEqual(rows[0]['error'], 'timeout')
@@ -395,7 +520,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
             targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(2)]
             (root / 'input.json').write_text(json.dumps({'targets': targets, 'concurrency': 1}), encoding='utf8')
             candidate = {'keys': ['player:retry-progress'], 'login': {'playerId': 1}}
-            attempts, observed, observed_rows = {}, [], []
+            attempts, observed, observed_rows, activity = {}, [], [], []
             class Connection:
                 async def close(self): pass
             async def query(ws, player, target):
@@ -404,9 +529,12 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
                     if attempts[identity] > 1:
                         observed_rows.append(json.loads((root / 'results.json').read_text(encoding='utf8')))
                         observed.append(json.loads((root / 'progress.json').read_text(encoding='utf8')))
+                        activity_file = root / 'activity.json'
+                        if activity_file.is_file():
+                            activity.append(json.loads(activity_file.read_text(encoding='utf8')))
                     raise tool.CollectionFailure('query_failed')
                 return '1', 'official_rank'
-            with patch.object(sys, 'argv', ['collector', '--job-dir', directory, '--runtime-root', directory]), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=Connection()), patch.object(tool, 'query', side_effect=query):
+            with patch.object(sys, 'argv', ['collector', '--job-dir', directory, '--runtime-root', directory]), patch.object(tool, 'ACTIVITY_MIN_WRITE_INTERVAL', 0), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=Connection()), patch.object(tool, 'query', side_effect=query):
                 tool.main()
             self.assertEqual(observed, [{'completed': 1, 'succeeded': 1, 'failed': 0}] * 3)
             for checkpoint in observed_rows:
@@ -417,10 +545,153 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(rows), 2)
             self.assertFalse(any(row.get('retryPending') for row in rows))
             self.assertEqual(len(list(csv.reader(io.StringIO((root / 'result.csv').read_text(encoding='utf-8-sig'))))), 3)
+            self.assertEqual([(row['stage'], row['round'], row['retryPending']) for row in activity],
+                             [('querying', 2, 1), ('querying', 3, 1), ('querying', 4, 1)])
+            final = json.loads((root / 'activity.json').read_text(encoding='utf8'))
+            self.assertEqual((final['stage'], final['round'], final['retryPending']), ('finishing', 4, 0))
+            self.assertEqual(final['failures'], {'connect': 0, 'loginTimeout': 0, 'loginRejected': 0, 'other': 0})
+
+    async def test_activity_coalesces_replacement_socket_transitions_and_surfaces_stable_phase(self):
+        targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(8)]
+        candidate = {'keys': ['player:activity-phase-fixture'], 'login': {'playerId': 1}}
+        stable_query = asyncio.Event()
+        visible_query = asyncio.Event()
+        observed = []
+        loop = asyncio.get_running_loop()
+        def activity(row):
+            if row['round'] == 1:
+                observed.append((row['stage'], loop.time()))
+                if stable_query.is_set() and row['stage'] == 'querying':
+                    visible_query.set()
+        class Connection:
+            async def close(self): pass
+        async def query(ws, player, target):
+            if target is not targets[-1]:
+                raise tool.CollectionFailure('query_failed')
+            if stable_query.is_set():
+                return '1', 'official_rank'
+            stable_query.set()
+            # No immediate callbacks are needed; the latest phase is still
+            # published well before the next normal heartbeat.
+            await asyncio.wait_for(visible_query.wait(), 2)
+            return '1', 'official_rank'
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(tool, 'ACTIVITY_MIN_WRITE_INTERVAL', .15), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', return_value=Connection()), patch.object(tool, 'query', side_effect=query):
+                rows = await tool.collect(targets, pathlib.Path(directory), lambda rows: None, activity=activity)
+        self.assertTrue(rows[-1]['ok'])
+        self.assertEqual(observed[0][0], 'connecting')
+        self.assertEqual(observed[-1][0], 'querying')
+        # call_at may fire one event-loop clock tick early on Windows.
+        self.assertTrue(all(end - start >= .12 for (_, start), (_, end) in zip(observed, observed[1:])))
+        self.assertTrue(visible_query.is_set())
+
+    def test_activity_counts_only_structured_connection_attempt_failures_and_keeps_progress_contract(self):
+        targets = [{'unionId': str(3110010001 + i), 'unionName': str(i), 'serverId': 311001} for i in range(3)]
+        cases = [
+            LoginStageError('wss_connect', 'rejected', message='wss://private.invalid', http_status=401),
+            LoginStageError('wss_login', 'no_response'),
+            LoginStageError('wss_login', 'rejected', 14321),
+            LoginStageError('wss_login', 'expired', 30),
+            LoginStageError('wss_login', 'rejected', 0),
+            LoginStageError('wss_login', 'expired'),
+            LoginStageError('wss_login', 'invalid_response'),
+            RuntimeError('wss_login rejected ret=14321 private-material-marker'),
+        ]
+        candidates = [{'keys': [f'player:fixture-{i}'], 'login': {'playerId': i}} for i in range(len(cases))]
+        observed = []
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / 'input.json').write_text(json.dumps({'targets': targets, 'concurrency': 1}), encoding='utf8')
+            activity_file = root / 'activity.json'
+            def load(root):
+                if activity_file.is_file():
+                    observed.append(json.loads(activity_file.read_text(encoding='utf8')))
+                return candidates
+            async def connect(candidate):
+                if candidate is candidates[0] and activity_file.is_file():
+                    observed.append(json.loads(activity_file.read_text(encoding='utf8')))
+                raise cases[candidate['login']['playerId']]
+            with patch.object(sys, 'argv', ['collector', '--job-dir', directory, '--runtime-root', directory]), patch.object(tool, 'load_accounts', side_effect=load), patch.object(tool, 'connect', side_effect=connect):
+                tool.main()
+            self.assertEqual([(row['stage'], row['round'], row['retryPending']) for row in observed],
+                             [('loading_accounts', 0, 0), ('connecting', 1, 0), ('connecting', 2, 3),
+                              ('connecting', 3, 3), ('connecting', 4, 3)])
+            self.assertEqual(observed[2]['failures'], {'connect': 1, 'loginTimeout': 1, 'loginRejected': 2, 'other': 4})
+            content = activity_file.read_text(encoding='utf8')
+            self.assertNotRegex(content, r'private|ret=')
+            final = json.loads(content)
+            updated_at = final.pop('updatedAt')
+            self.assertRegex(updated_at, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$')
+            self.assertEqual(final, {
+                'stage': 'finishing', 'round': 4, 'roundTotal': 4, 'retryPending': 0,
+                'failures': {'connect': 4, 'loginTimeout': 4, 'loginRejected': 8, 'other': 16},
+            })
+            self.assertEqual(json.loads((root / 'progress.json').read_text(encoding='utf8')),
+                             {'completed': 3, 'succeeded': 0, 'failed': 3})
+            rows = json.loads((root / 'results.json').read_text(encoding='utf8'))
+            self.assertEqual([row['error'] for row in rows], ['login_failed'] * 3)
+            self.assertFalse(any('retryPending' in row for row in rows))
+            self.assertEqual(list(root.glob('.activity.json.*.tmp')), [])
+
+    async def test_heartbeat_during_connection_does_not_checkpoint_results_and_stops_on_cancel(self):
+        targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
+        candidate = {'keys': ['player:heartbeat-fixture'], 'login': {'playerId': 1}}
+        waiting_for_connect = asyncio.Event()
+        heartbeat_seen = asyncio.Event()
+        observed, checkpoints = [], []
+        def activity(row):
+            observed.append(row)
+            if waiting_for_connect.is_set() and row['stage'] == 'connecting':
+                heartbeat_seen.set()
+        async def connect(account):
+            waiting_for_connect.set()
+            await asyncio.Event().wait()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            with patch.object(tool, 'ACTIVITY_HEARTBEAT_INTERVAL', .02), patch.object(tool, 'load_accounts', return_value=[candidate]), patch.object(tool, 'connect', side_effect=connect):
+                task = asyncio.create_task(tool.collect(targets, root, checkpoints.append, activity=activity))
+                try:
+                    await asyncio.wait_for(heartbeat_seen.wait(), 2)
+                    connecting = [row for row in observed if row['stage'] == 'connecting']
+                    self.assertGreaterEqual(len(connecting), 2)
+                    self.assertGreater(connecting[-1]['updatedAt'], connecting[0]['updatedAt'])
+                    self.assertFalse(checkpoints)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertEqual(observed[-1]['stage'], 'finishing')
+                    self.assertEqual(observed[-1]['failures'], {'connect': 0, 'loginTimeout': 0, 'loginRejected': 0, 'other': 0})
+                    self.assertEqual(checkpoints[-1][0]['error'], 'stopped')
+                    writes = len(observed)
+                    await asyncio.sleep(.05)
+                    self.assertEqual(len(observed), writes)
+                finally:
+                    if not task.done(): task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            lease = tool.AccountLease(candidate['keys'], root=root / 'locks' / 'account-task-locks').acquire()
+            lease.release()
+
+    def test_activity_write_failure_does_not_hide_ordinary_results_or_csv(self):
+        targets = [{'unionId': '3110010001', 'unionName': '甲', 'serverId': 311001}]
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / 'input.json').write_text(json.dumps({'targets': targets}), encoding='utf8')
+            write = tool.atomic_write
+            attempted = []
+            def atomic_write(file, text):
+                if file.name == 'activity.json':
+                    attempted.append(json.loads(text)['stage'])
+                    raise OSError('activity write failed')
+                write(file, text)
+            with patch.object(sys, 'argv', ['collector', '--job-dir', directory, '--runtime-root', directory]), patch.object(tool, 'load_accounts', return_value=[]), patch.object(tool, 'atomic_write', side_effect=atomic_write):
+                tool.main()
+            self.assertEqual(attempted, ['loading_accounts', 'finishing'])
+            self.assertEqual(json.loads((root / 'results.json').read_text(encoding='utf8'))[0]['error'], 'no_usable_json')
+            self.assertTrue((root / 'result.csv').is_file())
 
     def test_main_passes_snapshot_concurrency_to_collection_and_saves_five_columns(self):
         selected = []
-        async def collect(targets, root, progress, *, concurrency=8):
+        async def collect(targets, root, progress, *, concurrency=8, activity=None):
             selected.append(concurrency)
             rows = [tool.failure(target, 'no_usable_json') for target in targets]
             progress(rows)

@@ -1,4 +1,13 @@
 export interface LatestPowerTarget { unionId: string; unionName: string; serverId: number }
+export interface LatestPowerActivity {
+  stage: 'loading_accounts' | 'connecting' | 'querying' | 'finishing'
+  updatedAt: string
+  round: number
+  roundTotal: number
+  retryPending: number
+  /** Counts account-connection attempts, not alliance targets. */
+  failures: { connect: number; loginTimeout: number; loginRejected: number; other: number }
+}
 export interface LatestPowerJob {
   id: string
   status: 'running' | 'success' | 'partial' | 'error'
@@ -13,6 +22,9 @@ export interface LatestPowerJob {
   failed: number
   /** Terminal targets without a finished worker result; kept in the CSV. */
   unfinished?: number
+  activity?: LatestPowerActivity
+  /** Terminal targets categorized as login_failed, not a count of login attempts. */
+  loginFailedTargets?: number
   csvReady: boolean
   error?: string
 }

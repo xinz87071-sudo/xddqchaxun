@@ -8,6 +8,15 @@ import type { LatestPowerJob } from '../../shared/latestPower'
 
 const job: LatestPowerJob = { id: 'fixture', status: 'partial', createdAt: '2026-11-06T00:00:00Z', updatedAt: '2026-11-06T00:00:00Z',
   minSid: 1, maxSid: 16, concurrency: 8, total: 10, completed: 10, succeeded: 8, failed: 2, csvReady: true }
+const runningJob: LatestPowerJob = { ...job, status: 'running', total: 253, completed: 0, succeeded: 0, failed: 0, csvReady: false }
+const activity = { stage: 'connecting', updatedAt: '2026-11-20T05:20:31Z', round: 2, roundTotal: 4,
+  retryPending: 253, failures: { connect: 2, loginTimeout: 3, loginRejected: 4, other: 5 } } as const
+function renderJobCard(fixture: LatestPowerJob) {
+  const view = document.createElement('div')
+  view.innerHTML = renderToStaticMarkup(<LatestPowerJobCard job={fixture} onDownload={() => {}} />)
+  return view
+}
+
 afterEach(() => { vi.unstubAllGlobals() })
 describe('latest power management UI', () => {
   it('removes the requested explanations and keeps a default concurrency control with start initially disabled', () => {
@@ -38,6 +47,58 @@ describe('latest power management UI', () => {
     expect(html).toContain('未完成 2276')
     expect(html).not.toContain('未完成的妖盟已记录为失败')
     expect(html).not.toContain('disabled=""')
+  })
+  it('shows retry activity without counting pending targets or attempts as completed targets', () => {
+    const view = renderJobCard({ ...runningJob, activity })
+    expect(view.querySelector('[role="status"]')?.textContent).toContain('已处理 0/253 · 成功 0 · 失败 0')
+    expect(view.querySelector('progress')?.value).toBe(0)
+    expect(view.querySelector('progress')?.max).toBe(253)
+    expect(view.querySelector('button')?.disabled).toBe(true)
+    expect(view.textContent).toContain('当前阶段：连接与登录')
+    expect(view.textContent).toContain('轮次：2/4')
+    expect(view.textContent).toContain('待重试：253 个目标')
+    expect(view.textContent).toContain('采集进程最近上报：')
+    expect(view.querySelector('time')?.dateTime).toBe('2026-11-20T05:20:31Z')
+    expect(view.querySelector('time')?.textContent).toContain(':31')
+    expect(view.textContent).toContain('失败尝试（按次数）')
+    expect(view.textContent).toContain('连接失败 2 次')
+    expect(view.textContent).toContain('登录响应超时 3 次')
+    expect(view.textContent).toContain('登录被拒绝 4 次')
+    expect(view.textContent).toContain('其他失败 5 次')
+  })
+  it.each([
+    ['loading_accounts', '读取采集账号'],
+    ['querying', '查询战力'],
+    ['finishing', '汇总结果'],
+  ] as const)('shows the %s stage without inventing a round or failed attempt when not reported', (stage, title) => {
+    const view = renderJobCard({ ...runningJob, activity: { ...activity, stage, round: 0, retryPending: 0,
+      failures: { connect: 0, loginTimeout: 0, loginRejected: 0, other: 0 } } })
+    expect(view.textContent).toContain(`当前阶段：${title}`)
+    expect(view.textContent).not.toContain('轮次')
+    expect(view.textContent).not.toContain('失败尝试')
+  })
+  it('reports missing running activity without guessing a current stage', () => {
+    const view = renderJobCard(runningJob)
+    expect(view.textContent).toContain('暂无阶段和重试进度信息')
+    expect(view.textContent).not.toContain('当前阶段')
+    expect(view.textContent).not.toContain('待重试')
+  })
+  it('retains observed failures for a terminal job without showing stale running activity', () => {
+    const view = renderJobCard({ ...job, activity, loginFailedTargets: 2 })
+    expect(view.textContent).toContain('登录响应超时 3 次')
+    expect(view.textContent).toContain('归类为登录失败的目标：2 个')
+    expect(view.textContent).not.toContain('当前阶段')
+    expect(view.textContent).not.toContain('轮次')
+    expect(view.textContent).not.toContain('待重试')
+    expect(view.querySelector('progress')).toBeNull()
+    expect(view.querySelector('button')?.disabled).toBe(false)
+  })
+  it('shows a legacy login-failed target count without implying an attempt count or specific reason', () => {
+    const view = renderJobCard({ ...job, loginFailedTargets: 2 })
+    expect(view.textContent).toContain('归类为登录失败的目标：2 个')
+    expect(view.textContent).not.toContain('失败尝试')
+    expect(view.textContent).not.toContain('登录被拒绝')
+    expect(view.textContent).not.toContain('登录响应超时')
   })
   it('loads context and preview without POST; a double click starts only once', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

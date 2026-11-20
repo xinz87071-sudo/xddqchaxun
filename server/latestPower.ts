@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
-import { LATEST_POWER_ERRORS, latestPowerConcurrency, latestPowerCsv, type LatestPowerJob, type LatestPowerResult, type LatestPowerTarget } from '../shared/latestPower.ts'
+import { LATEST_POWER_ERRORS, latestPowerConcurrency, latestPowerCsv, type LatestPowerActivity, type LatestPowerJob, type LatestPowerResult, type LatestPowerTarget } from '../shared/latestPower.ts'
 
 interface Range { minSid: number; maxSid: number }
 interface Region { minSid: number | null; maxSid: number | null; alliances: Array<{ unionId: string; name: string; serverId?: number }> }
@@ -18,6 +18,24 @@ interface Options {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_TARGETS = 30_000
 const MAX_BYTES = 32 * 1024 * 1024
+const MAX_ACTIVITY_BYTES = 4096
+const MAX_LEGACY_SUMMARY_BYTES = 256 * 1024
+const integerIn = (value: unknown, maximum: number): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= maximum
+function cleanActivity(value: unknown, total: number): LatestPowerActivity | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const { stage, updatedAt, round, roundTotal, retryPending, failures } = value as Record<string, unknown>
+  if (stage !== 'loading_accounts' && stage !== 'connecting' && stage !== 'querying' && stage !== 'finishing') return
+  if (typeof updatedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(updatedAt)
+    || !Number.isFinite(Date.parse(updatedAt)) || !integerIn(roundTotal, 16) || roundTotal === 0
+    || !integerIn(round, roundTotal) || !integerIn(retryPending, total)
+    || !failures || typeof failures !== 'object' || Array.isArray(failures)) return
+  const { connect, loginTimeout, loginRejected, other } = failures as Record<string, unknown>
+  if (!integerIn(connect, 1_000_000) || !integerIn(loginTimeout, 1_000_000)
+    || !integerIn(loginRejected, 1_000_000) || !integerIn(other, 1_000_000)) return
+  return { stage, updatedAt: new Date(updatedAt).toISOString(), round, roundTotal, retryPending,
+    failures: { connect, loginTimeout, loginRejected, other } }
+}
 const inside = (root: string, candidate: string) => {
   const relative = path.relative(root, candidate)
   return relative !== '' && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)
@@ -50,6 +68,7 @@ export function createLatestPowerService(options: Options) {
   const runner = options.runner ?? spawn
   const known = new Map<string, LatestPowerJob>()
   const snapshots = new Map<string, Input>()
+  const legacyLoginCounts = new Map<string, Promise<number | undefined>>()
   let initialized: Promise<void> | undefined
   let starting = false
   let closed = false
@@ -68,7 +87,21 @@ export function createLatestPowerService(options: Options) {
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maximum) throw new Error('任务文件无效')
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     try {
-      if ((await handle.stat()).size > maximum) throw new Error('任务文件过大')
+      const size = (await handle.stat()).size
+      if (size > maximum) throw new Error('任务文件过大')
+      // Metadata and historical summaries have a strict I/O budget even if
+      // an unexpected writer appends to an open artifact rather than replacing it.
+      if (maximum <= MAX_LEGACY_SUMMARY_BYTES) {
+        const buffer = Buffer.alloc(size + 1)
+        let offset = 0
+        while (offset < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
+          if (!bytesRead) break
+          offset += bytesRead
+        }
+        if (offset !== size) throw new Error('任务文件在读取时发生变化')
+        return JSON.parse(buffer.toString('utf8', 0, offset))
+      }
       return JSON.parse(await handle.readFile('utf8'))
     } finally { await handle.close() }
   }
@@ -100,8 +133,8 @@ export function createLatestPowerService(options: Options) {
     })
     return { ...range, targets, concurrency: latestPowerConcurrency(input.concurrency) }
   }
-  async function readResultMap(id: string) {
-    const raw = await read(id, 'results.json').catch(() => [])
+  async function readResultMap(id: string, maximum = MAX_BYTES) {
+    const raw = await read(id, 'results.json', maximum).catch(() => [])
     const resultMap = new Map<string, Record<string, unknown> | null>()
     if (Array.isArray(raw)) for (const row of raw.slice(0, MAX_TARGETS)) {
       if (row && typeof row === 'object' && typeof row.unionId === 'string') {
@@ -116,20 +149,38 @@ export function createLatestPowerService(options: Options) {
       && (row.method === 'official_rank' || row.method === 'member_detail_sum')
   }
   function countsFrom(input: Input, resultMap: Awaited<ReturnType<typeof readResultMap>>) {
-    let succeeded = 0, failed = 0
+    let succeeded = 0, failed = 0, loginFailedTargets = 0
     for (const target of input.targets) {
       const row = resultMap.get(target.unionId)
       if (isSuccessfulResult(row)) succeeded++
-      else if (row?.ok === false && row.retryPending !== true) failed++
+      else if (row?.ok === false && row.retryPending !== true) {
+        failed++
+        if (row.error === 'login_failed') loginFailedTargets++
+      }
     }
     const completed = succeeded + failed
-    return { completed, succeeded, failed, unfinished: input.targets.length - completed }
+    return { completed, succeeded, failed, unfinished: input.targets.length - completed, loginFailedTargets }
+  }
+  async function readActivity(id: string, total: number) {
+    return cleanActivity(await read(id, 'activity.json', MAX_ACTIVITY_BYTES).catch(() => null), total)
+  }
+  function legacyLoginCount(job: LatestPowerJob, input: Input) {
+    let summary = legacyLoginCounts.get(job.id)
+    if (!summary) {
+      summary = readResultMap(job.id, MAX_LEGACY_SUMMARY_BYTES).then(resultMap => {
+        const counts = countsFrom(input, resultMap)
+        return counts.succeeded === job.succeeded && counts.failed === job.failed ? counts.loginFailedTargets : undefined
+      })
+      legacyLoginCounts.set(job.id, summary)
+    }
+    return summary
   }
   async function finalize(id: string, reason: string) {
     const job = known.get(id)!
     const input = snapshots.get(id)!
     const resultMap = await readResultMap(id)
     const counts = countsFrom(input, resultMap)
+    const activity = await readActivity(id, input.targets.length)
     const now = new Date().toISOString()
     const results: LatestPowerResult[] = input.targets.map(target => {
       const row = resultMap.get(target.unionId)
@@ -143,6 +194,7 @@ export function createLatestPowerService(options: Options) {
     const { succeeded } = counts
     const next: LatestPowerJob = { ...job, updatedAt: now, ...counts,
       status: succeeded === input.targets.length ? 'success' : succeeded ? 'partial' : 'error', csvReady: false,
+      ...(activity ? { activity: { ...activity, retryPending: 0 } } : {}),
       ...(reason ? { error: reason } : {}) }
     await write(id, 'verified-results.json', JSON.stringify(results))
     await write(id, 'result.csv', latestPowerCsv(results))
@@ -161,6 +213,7 @@ export function createLatestPowerService(options: Options) {
           if (job.id !== entry.name || !['running', 'success', 'partial', 'error'].includes(job.status)) continue
           const total = input.targets.length
           const count = (value: number) => Number.isSafeInteger(value) ? Math.max(0, Math.min(total, value)) : 0
+          const activity = job.status === 'running' ? undefined : cleanActivity(job.activity, total)
           known.set(job.id, { id: job.id, status: job.status, createdAt: Number.isFinite(Date.parse(job.createdAt)) ? new Date(job.createdAt).toISOString() : new Date().toISOString(),
             updatedAt: Number.isFinite(Date.parse(job.updatedAt)) ? new Date(job.updatedAt).toISOString() : new Date().toISOString(),
             minSid: input.minSid, maxSid: input.maxSid, concurrency: input.concurrency!, total, completed: count(job.completed), succeeded: count(job.succeeded), failed: count(job.failed),
@@ -168,6 +221,8 @@ export function createLatestPowerService(options: Options) {
             ...(Number.isSafeInteger(job.unfinished) && job.unfinished! >= 0
               && job.completed + job.unfinished! === total && job.succeeded + job.failed === job.completed
               ? { unfinished: job.unfinished } : {}),
+            ...(activity ? { activity: { ...activity, retryPending: 0 } } : {}),
+            ...(integerIn(job.loginFailedTargets, count(job.failed)) ? { loginFailedTargets: job.loginFailedTargets } : {}),
             ...(LATEST_POWER_ERRORS.has(job.error ?? '') ? { error: job.error } : {}) })
           snapshots.set(job.id, input)
           if (job.status === 'running') await finalize(job.id, 'interrupted')
@@ -185,25 +240,43 @@ export function createLatestPowerService(options: Options) {
       if (job.unfinished === undefined && (job.error === 'interrupted' || job.error === 'timeout' || job.error === 'worker_failed')) {
         // Older metadata counted filled CSV rows as completed. Derive real
         // progress from the worker artifact without rewriting historical files.
-        job = { ...job, ...countsFrom(snapshots.get(id)!, await readResultMap(id)) }
+        const { completed, succeeded, failed, unfinished } = countsFrom(snapshots.get(id)!, await readResultMap(id))
+        job = { ...job, completed, succeeded, failed, unfinished }
         known.set(id, job)
+      }
+      if (job.loginFailedTargets === undefined && job.failed > 0) {
+        const loginFailedTargets = await legacyLoginCount(job, snapshots.get(id)!)
+        if (loginFailedTargets !== undefined) {
+          job = { ...job, loginFailedTargets }
+          known.set(id, job)
+        }
       }
       const stat = await fs.lstat(path.join(root, id, 'verified-results.json')).catch(() => null)
       return { ...job, csvReady: job.csvReady && !!stat?.isFile() && !stat.isSymbolicLink() && stat.size <= MAX_BYTES }
     }
-    const progress = await read(id, 'progress.json', 16 * 1024).catch(() => null) as { completed?: number; succeeded?: number; failed?: number } | null
-    if (progress && [progress.completed, progress.succeeded, progress.failed].every(n => Number.isSafeInteger(n) && n! >= 0 && n! <= job.total)
-      && progress.succeeded! + progress.failed! === progress.completed) {
-      return { ...job, completed: progress.completed!, succeeded: progress.succeeded!, failed: progress.failed! }
+    const [progress, activity] = await Promise.all([
+      read(id, 'progress.json', 16 * 1024).catch(() => null) as Promise<{ completed?: number; succeeded?: number; failed?: number } | null>,
+      readActivity(id, job.total),
+    ])
+    if (progress && integerIn(progress.completed, job.total) && integerIn(progress.succeeded, job.total)
+      && integerIn(progress.failed, job.total) && progress.succeeded + progress.failed === progress.completed) {
+      job = { ...job, completed: progress.completed, succeeded: progress.succeeded, failed: progress.failed }
     }
-    return { ...job }
+    // The two small snapshots can come from adjacent checkpoints.
+    return { ...job, ...(activity ? { activity: { ...activity, retryPending: Math.min(activity.retryPending, job.total - job.completed) } } : {}) }
   }
   return {
     getJob,
     async listJobs() {
       await initialize()
       const jobs = [...known.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20)
-      return (await Promise.all(jobs.map(job => getJob(job.id)))).filter((row): row is LatestPowerJob => row !== null)
+      const visible: LatestPowerJob[] = []
+      // Avoid loading multiple historical result artifacts into memory at once.
+      for (const job of jobs) {
+        const current = await getJob(job.id)
+        if (current) visible.push(current)
+      }
+      return visible
     },
     async start(value: Input): Promise<LatestPowerJob> {
       if (closed) throw new Error('采集器已关闭')

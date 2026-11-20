@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from account_task_lock import AccountLease, AccountBusy, account_keys
 from jiuyou_existing_login_json import resolve_existing_login_material_data
 from game_ws_session import open_authenticated_websocket
+from login_diagnostics import LoginStageError
 import direct_union_detail_ws as base
 import direct_cross_top_unions_ws as cross
 
@@ -31,6 +32,8 @@ DEFAULT_CONCURRENCY = 8
 MAX_RETRIES = 3
 REQUEST_TIMEOUT = 15
 TOTAL_TIMEOUT = 20 * 60
+ACTIVITY_HEARTBEAT_INTERVAL = 5
+ACTIVITY_MIN_WRITE_INTERVAL = .5
 MAX_JSON_BYTES = 32 * 1024 * 1024
 SAFE_ERRORS = {'no_usable_json', 'account_busy', 'login_failed', 'query_failed',
                'query_timeout', 'anti_abuse', 'incomplete_detail', 'timeout', 'stopped'}
@@ -118,10 +121,11 @@ def load_accounts(root):
     return found
 
 
-async def receive(ws, wanted, timeout=REQUEST_TIMEOUT):
+async def receive(ws, wanted, timeout=REQUEST_TIMEOUT, *, tolerate_malformed=False):
     # Do not retain raw frames (which can contain login secrets). Bound both the
     # transport frame and the number of unrelated frames per response.
     deadline = time.monotonic() + timeout
+    saw_malformed = False
     for _ in range(256):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -132,9 +136,18 @@ async def receive(ws, wanted, timeout=REQUEST_TIMEOUT):
             break
         if not isinstance(frame, bytes):
             continue
-        for message_id, _player, payload, _full in base.split_packets(frame):
-            if message_id == wanted:
-                return payload
+        try:
+            for message_id, _player, payload, _full in base.split_packets(frame):
+                if message_id == wanted:
+                    return payload
+        except base.ProtoError:
+            if not tolerate_malformed:
+                raise
+            # Match the daily login reader: a frame that cannot be parsed is
+            # not the login reply. Continue within the same time/frame budget.
+            saw_malformed = True
+    if saw_malformed:
+        raise base.ProtoError('未收到可解析的登录回包')
     raise CollectionFailure('query_timeout')
 
 
@@ -158,11 +171,33 @@ def failure_code(error, fallback):
     return fallback
 
 
+def connection_failure_bucket(error):
+    if isinstance(error, LoginStageError):
+        if error.phase == 'wss_connect':
+            return 'connect'
+        if error.phase == 'wss_login':
+            if error.status == 'no_response':
+                return 'loginTimeout'
+            if error.status in {'rejected', 'expired'} and type(error.numeric_code) is int and error.numeric_code != 0:
+                return 'loginRejected'
+    return 'other'
+
+
 async def connect(candidate):
     login = candidate['login']
     async def bounded_receive(ws, wanted, timeout, _frames):
-        payload = await receive(ws, next(iter(wanted)), timeout)
-        return next(iter(wanted)), payload, []
+        message_id = next(iter(wanted))
+        try:
+            payload = await receive(ws, message_id, timeout, tolerate_malformed=True)
+        except base.ProtoError:
+            raise LoginStageError('wss_login', 'invalid_response') from None
+        except CollectionFailure as exc:
+            if exc.code == 'query_timeout':
+                # The shared login handshake expects TimeoutError to mean no
+                # login reply. Keep the normal business receiver unchanged.
+                raise TimeoutError from None
+            raise
+        return message_id, payload, []
     # Delegate authentication to the site's strict, audited handshake; override
     # only the receiver to avoid accumulating raw protocol frames for this job.
     names = ('websockets', 'build_packet', 'S_PLAYER_LOGIN', 'payload_login',
@@ -224,11 +259,10 @@ def validate_concurrency(value):
     return value
 
 
-async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
+async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY, activity=None):
     concurrency = validate_concurrency(concurrency)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + TOTAL_TIMEOUT
-    account_pool = load_accounts(root)
     accounts, pending = deque(), deque()
     results = {}
     stop = asyncio.Event()
@@ -236,6 +270,55 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
     last_report = 0.0
     completed = 0
     retry_pending = False
+    retry_pending_count = 0
+    round_number = 0
+    activity_stage = 'loading_accounts'
+    connection_failures = dict.fromkeys(('connect', 'loginTimeout', 'loginRejected', 'other'), 0)
+    connecting_workers = querying_workers = 0
+    next_activity_write = 0.0
+    activity_timer = None
+
+    def cancel_activity_timer():
+        nonlocal activity_timer
+        if activity_timer is not None:
+            activity_timer.cancel()
+            activity_timer = None
+
+    def emit_activity():
+        nonlocal next_activity_write
+        if activity is None:
+            return
+        cancel_activity_timer()
+        next_activity_write = loop.time() + ACTIVITY_MIN_WRITE_INTERVAL
+        try:
+            activity({'stage': activity_stage, 'updatedAt': now(), 'round': round_number,
+                      'roundTotal': MAX_RETRIES + 1, 'retryPending': retry_pending_count,
+                      'failures': dict(connection_failures)})
+        except OSError:
+            # Diagnostics are best effort; disk/reader contention here must
+            # not affect results or change the collection's error handling.
+            pass
+
+    def set_activity_stage(stage, *, force=False):
+        nonlocal activity_stage, activity_timer
+        if activity is None or (stage == activity_stage and not force):
+            return
+        activity_stage = stage
+        if force or loop.time() >= next_activity_write:
+            emit_activity()
+        elif activity_timer is None:
+            # Fast replacement sockets can alternate connect/query many
+            # times. Publish only the latest phase, without blocking on I/O
+            # at every transition.
+            activity_timer = loop.call_at(next_activity_write, emit_activity)
+
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(ACTIVITY_HEARTBEAT_INTERVAL)
+            emit_activity()
+
+    emit_activity()
+    account_pool = load_accounts(root)
 
     def stopped():
         nonlocal stop_reason
@@ -254,29 +337,44 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
             last_report = current
 
     def record(row, *, will_retry=False):
-        nonlocal completed
+        nonlocal completed, retry_pending_count
         previous = results.get(row['unionId'])
+        was_pending = bool(previous and previous.get('retryPending'))
+        retry_pending_count += int(will_retry) - int(was_pending)
         if will_retry:
             row['retryPending'] = True
-        elif previous is None or previous.get('retryPending'):
+        elif previous is None or was_pending:
             completed += 1
         results[row['unionId']] = row
         report()
 
     async def worker():
-        nonlocal stop_reason
+        nonlocal stop_reason, connecting_workers, querying_workers
         while accounts and pending and not stopped():
             candidate = accounts.popleft()
             lease, ws = None, None
-            reusable = False
+            reusable = querying = False
             try:
                 lock_root = os.environ.get('XDDQ_ACCOUNT_LOCK_ROOT') or pathlib.Path(root) / 'locks' / 'account-task-locks'
                 lease = AccountLease(candidate['keys'], root=lock_root).acquire()
                 # The shared handshake already bounds connect and receive. Await
                 # it in this task so cancellation cannot orphan a returned socket
                 # between an outer wait_for task and the owning worker.
-                ws = await connect(candidate)
+                connecting_workers += 1
+                try:
+                    if not querying_workers:
+                        set_activity_stage('connecting')
+                    ws = await connect(candidate)
+                except Exception as exc:
+                    connection_failures[connection_failure_bucket(exc)] += 1
+                    raise
+                finally:
+                    connecting_workers -= 1
                 reusable = True
+                if pending and not stop.is_set():
+                    querying_workers += 1
+                    querying = True
+                    set_activity_stage('querying')
                 while pending and not stopped():
                     target = pending.popleft()
                     try:
@@ -304,6 +402,10 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
                 if code == 'anti_abuse':
                     stop.set()
             finally:
+                if querying:
+                    querying_workers -= 1
+                    if not querying_workers and connecting_workers and not stop.is_set():
+                        set_activity_stage('connecting')
                 if ws is not None:
                     await close_socket(ws)
                 if lease is not None:
@@ -315,7 +417,7 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
                     accounts.append(candidate)
 
     async def run_rounds():
-        nonlocal retry_pending
+        nonlocal retry_pending, round_number
         if not account_pool:
             return  # No existing JSON: never spin or fall back to SDK refresh.
         for attempt in range(MAX_RETRIES + 1):
@@ -325,6 +427,8 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
             retry_pending = attempt < MAX_RETRIES
             accounts.extend(account_pool)
             pending.extend(remaining)
+            round_number = attempt + 1
+            set_activity_stage('connecting', force=True)
             await asyncio.gather(*(worker() for _ in range(min(concurrency, len(account_pool), len(remaining)))))
             if stopped(): break
             # Busy/rejected accounts may leave targets unqueried. Preserve their
@@ -336,6 +440,7 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
 
     combined = asyncio.create_task(run_rounds())
     watcher = asyncio.create_task(stop.wait())
+    ticker = asyncio.create_task(heartbeat()) if activity is not None else None
     try:
         done, _pending = await asyncio.wait([combined, watcher], timeout=max(0, deadline - loop.time()), return_when=asyncio.FIRST_COMPLETED)
         if not done:
@@ -348,13 +453,19 @@ async def collect(targets, root, progress, *, concurrency=DEFAULT_CONCURRENCY):
     finally:
         if not combined.done(): combined.cancel()
         watcher.cancel()
-        await asyncio.gather(combined, watcher, return_exceptions=True)
+        cancel_activity_timer()
+        cleanup = [combined, watcher]
+        if ticker is not None:
+            ticker.cancel()
+            cleanup.append(ticker)
+        await asyncio.gather(*cleanup, return_exceptions=True)
         for target in targets:
             row = results.get(target['unionId'])
             if row is None:
                 record(failure(target, stop_reason))
             elif row.get('retryPending'):
                 record(failure(target, stop_reason if stop.is_set() else row['error']))
+        set_activity_stage('finishing', force=True)
         report(force=True)
     return [results[target['unionId']] for target in targets]
 
@@ -425,7 +536,10 @@ def main():
         succeeded = sum(row['ok'] for row in completed)
         atomic_write(directory / 'progress.json', json.dumps({'completed': len(completed), 'succeeded': succeeded, 'failed': len(completed) - succeeded}))
 
-    results = asyncio.run(collect(targets, root, progress, concurrency=concurrency))
+    def activity(snapshot):
+        atomic_write(directory / 'activity.json', json.dumps(snapshot))
+
+    results = asyncio.run(collect(targets, root, progress, concurrency=concurrency, activity=activity))
     atomic_write(directory / 'result.csv', '\ufeff' + csv_text(results))
 
 

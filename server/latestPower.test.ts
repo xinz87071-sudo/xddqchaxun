@@ -43,6 +43,86 @@ describe('latest power range and job isolation', () => {
     expect(JSON.parse(await readFile(path.join(f.directory(), 'input.json'), 'utf8'))).toEqual({ ...input, concurrency: 8 })
     await f.service.close()
   })
+  it('reports bounded worker activity without counting pending retries as completed', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    try {
+      const updatedAt = new Date().toISOString()
+      const activity = { stage: 'connecting', updatedAt, round: 2, roundTotal: 4, retryPending: 2,
+        failures: { connect: 1, loginTimeout: 8, loginRejected: 0, other: 0 } }
+      await writeFile(path.join(f.directory(), 'progress.json'), JSON.stringify({ completed: 0, succeeded: 0, failed: 0 }))
+      const activityPath = path.join(f.directory(), 'activity.json')
+      await writeFile(activityPath, JSON.stringify({ ...activity, account: 'private-path', failures: { ...activity.failures, raw: 'private-token' } }))
+      const running = await f.service.getJob(job.id)
+      expect(running).toMatchObject({ status: 'running', completed: 0, failed: 0 })
+      expect(running?.activity).toEqual(activity)
+      await writeFile(activityPath, JSON.stringify({ ...activity, retryPending: 3, stage: 'private-path' }))
+      expect((await f.service.getJob(job.id))?.activity).toBeUndefined()
+      await writeFile(activityPath, JSON.stringify({ ...activity, failures: { ...activity.failures, connect: -1 } }))
+      expect((await f.service.getJob(job.id))?.activity).toBeUndefined()
+      await writeFile(activityPath, JSON.stringify({ ...activity, padded: 'x'.repeat(4096) }))
+      expect((await f.service.getJob(job.id))?.activity).toBeUndefined()
+      await writeFile(activityPath, JSON.stringify(activity))
+      await writeFile(path.join(f.directory(), 'results.json'), JSON.stringify(targets.map(target => ({
+        ...target, power: null, ok: false, error: 'login_failed', collectedAt: updatedAt,
+      }))))
+      f.child.emit('close', 0)
+      await expect.poll(async () => await f.service.getJob(job.id)).toMatchObject({
+        status: 'error', csvReady: true, completed: 2, failed: 2, loginFailedTargets: 2,
+        activity: { ...activity, retryPending: 0 },
+      })
+      const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
+      expect(await restored.getJob(job.id)).toMatchObject({
+        loginFailedTargets: 2, activity: { ...activity, retryPending: 0 },
+      })
+      await restored.close()
+    } finally { await f.service.close() }
+  })
+  it('summarizes small legacy terminal job artifacts without rewriting their metadata', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    const metadataPath = path.join(f.directory(), 'job.json')
+    const resultsPath = path.join(f.directory(), 'results.json')
+    const raw = JSON.stringify([{ ...targets[0], ok: false, error: 'login_failed' }, { ...targets[1], ok: false, error: 'query_failed' }])
+    await writeFile(resultsPath, raw)
+    f.child.emit('close', 0)
+    await expect.poll(async () => (await f.service.getJob(job.id))?.status).toBe('error')
+    await f.service.close()
+    const saved = JSON.parse(await readFile(metadataPath, 'utf8'))
+    delete saved.loginFailedTargets
+    const legacy = JSON.stringify(saved)
+    await writeFile(metadataPath, legacy)
+    const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
+    try {
+      expect((await restored.listJobs())[0]).toMatchObject({ completed: 2, failed: 2, loginFailedTargets: 1 })
+      expect(await readFile(metadataPath, 'utf8')).toBe(legacy)
+      expect(await readFile(resultsPath, 'utf8')).toBe(raw)
+    } finally { await restored.close() }
+  })
+  it('keeps legacy interrupted count recovery while omitting diagnostics from oversized old artifacts', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    const metadataPath = path.join(f.directory(), 'job.json')
+    await writeFile(path.join(f.directory(), 'results.json'), JSON.stringify([
+      { ...targets[0], ok: false, error: 'login_failed', padded: 'x'.repeat(256 * 1024) },
+    ]))
+    f.child.emit('close', 1)
+    await expect.poll(async () => (await f.service.getJob(job.id))?.status).toBe('error')
+    await f.service.close()
+    const saved = JSON.parse(await readFile(metadataPath, 'utf8'))
+    delete saved.unfinished
+    delete saved.loginFailedTargets
+    await writeFile(metadataPath, JSON.stringify(saved))
+    const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
+    try {
+      const recovered = await restored.getJob(job.id)
+      expect(recovered).toMatchObject({ completed: 1, failed: 1, unfinished: 1 })
+      expect(recovered?.loginFailedTargets).toBeUndefined()
+    } finally { await restored.close() }
+  })
   it('validates worker result identity and produces a CSV with every row, without leaking worker errors', async () => {
     const f = await fixture()
     const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })

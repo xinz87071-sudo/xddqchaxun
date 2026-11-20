@@ -10,14 +10,37 @@ import { formatDate } from '../utils/format'
 const STATUS = { running: '采集中', success: '全部成功', partial: '部分成功', error: '未成功' }
 const REASONS: Record<string, string> = { timeout: '任务超时，已取得的结果保留', interrupted: '任务被中断，已取得的结果保留',
   worker_failed: '采集进程未完整结束，未完成目标的战力留空' }
+const ACTIVITY_STAGE = { loading_accounts: '读取采集账号', connecting: '连接与登录', querying: '查询战力', finishing: '汇总结果' }
+const FAILURE_LABELS = [
+  ['connect', '连接失败'],
+  ['loginTimeout', '登录响应超时'],
+  ['loginRejected', '登录被拒绝'],
+  ['other', '其他失败'],
+] as const
+
 export function LatestPowerJobCard({ job, downloading = false, onDownload }: { job: LatestPowerJob; downloading?: boolean; onDownload: () => void }) {
+  const running = job.status === 'running'
+  const { activity } = job
+  const failures = activity ? FAILURE_LABELS.flatMap(([key, label]) => {
+    const count = activity.failures[key]
+    return count > 0 ? [`${label} ${count} 次`] : []
+  }) : []
+
   return <div className="card guixu-job-card">
     <div className="toolbar"><strong>{STATUS[job.status]}</strong>
-      <button className="btn btn-primary" disabled={!job.csvReady || job.status === 'running' || downloading} onClick={onDownload}>
+      <button className="btn btn-primary" disabled={!job.csvReady || running || downloading} onClick={onDownload}>
         <Download size={15} />{downloading ? '下载中…' : '下载战力 CSV'}</button></div>
     <p role="status">已处理 {job.completed}/{job.total} · 成功 {job.succeeded} · 失败 {job.failed}
       {(job.unfinished ?? 0) > 0 && ` · 未完成 ${job.unfinished}`}</p>
-    {job.status === 'running' && <progress aria-label="最新战力采集进度" max={job.total || 1} value={job.completed} />}
+    {running && <progress aria-label="最新战力采集进度" max={job.total || 1} value={job.completed} />}
+    {running && (activity
+      ? <p className="muted">当前阶段：{ACTIVITY_STAGE[activity.stage]}
+        {activity.round > 0 && ` · 轮次：${activity.round}/${activity.roundTotal}`}
+        {' · '}待重试：{activity.retryPending} 个目标 · 采集进程最近上报：
+        <time dateTime={activity.updatedAt}>{new Date(activity.updatedAt).toLocaleString('zh-CN', { hour12: false })}</time></p>
+      : <p className="muted">暂无阶段和重试进度信息</p>)}
+    {failures.length > 0 && <p className="muted">失败尝试（按次数）：{failures.join(' · ')}</p>}
+    {(job.loginFailedTargets ?? 0) > 0 && <p className="muted">归类为登录失败的目标：{job.loginFailedTargets} 个</p>}
     <p className="muted">山头 {job.minSid}—{job.maxSid} · 并发上限 {job.concurrency} · {formatDate(job.createdAt, true)}</p>
     {job.error && <p className="muted">{REASONS[job.error] || '查询未完整成功，失败目标的战力留空'}</p>}
     {(job.failed > 0 || (job.unfinished ?? 0) > 0) && <p className="muted">失败和未完成的目标保留在 CSV 中，战力留空。</p>}
