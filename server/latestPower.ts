@@ -100,31 +100,49 @@ export function createLatestPowerService(options: Options) {
     })
     return { ...range, targets, concurrency: latestPowerConcurrency(input.concurrency) }
   }
-  async function finalize(id: string, reason: string) {
-    const job = known.get(id)!
-    const input = snapshots.get(id)!
+  async function readResultMap(id: string) {
     const raw = await read(id, 'results.json').catch(() => [])
-    const resultMap = new Map<string, Record<string, unknown>>()
+    const resultMap = new Map<string, Record<string, unknown> | null>()
     if (Array.isArray(raw)) for (const row of raw.slice(0, MAX_TARGETS)) {
       if (row && typeof row === 'object' && typeof row.unionId === 'string') {
         // Duplicate identities are not a trustworthy successful result.
-        resultMap.set(row.unionId, resultMap.has(row.unionId) ? {} : row)
+        resultMap.set(row.unionId, resultMap.has(row.unionId) ? null : row)
       }
     }
+    return resultMap
+  }
+  function isSuccessfulResult(row: Record<string, unknown> | null | undefined) {
+    return row?.ok === true && typeof row.power === 'string' && /^\d{1,128}$/.test(row.power)
+      && (row.method === 'official_rank' || row.method === 'member_detail_sum')
+  }
+  function countsFrom(input: Input, resultMap: Awaited<ReturnType<typeof readResultMap>>) {
+    let succeeded = 0, failed = 0
+    for (const target of input.targets) {
+      const row = resultMap.get(target.unionId)
+      if (isSuccessfulResult(row)) succeeded++
+      else if (row?.ok === false && row.retryPending !== true) failed++
+    }
+    const completed = succeeded + failed
+    return { completed, succeeded, failed, unfinished: input.targets.length - completed }
+  }
+  async function finalize(id: string, reason: string) {
+    const job = known.get(id)!
+    const input = snapshots.get(id)!
+    const resultMap = await readResultMap(id)
+    const counts = countsFrom(input, resultMap)
     const now = new Date().toISOString()
     const results: LatestPowerResult[] = input.targets.map(target => {
       const row = resultMap.get(target.unionId)
-      const ok = row?.ok === true && typeof row.power === 'string' && /^\d{1,128}$/.test(row.power)
-        && (row.method === 'official_rank' || row.method === 'member_detail_sum')
+      const ok = isSuccessfulResult(row)
       return { ...target, ok, power: ok ? row!.power as string : null,
         method: ok ? row!.method as LatestPowerResult['method'] : '',
         error: ok ? '' : LATEST_POWER_ERRORS.has(row?.error as string) ? row!.error as string : reason || 'worker_failed',
         collectedAt: typeof row?.collectedAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(row.collectedAt)
           && row.collectedAt.length <= 40 && Number.isFinite(Date.parse(row.collectedAt)) ? row.collectedAt : now }
     })
-    const succeeded = results.filter(row => row.ok).length
-    const next: LatestPowerJob = { ...job, updatedAt: now, completed: input.targets.length, succeeded,
-      failed: input.targets.length - succeeded, status: succeeded === input.targets.length ? 'success' : succeeded ? 'partial' : 'error', csvReady: false,
+    const { succeeded } = counts
+    const next: LatestPowerJob = { ...job, updatedAt: now, ...counts,
+      status: succeeded === input.targets.length ? 'success' : succeeded ? 'partial' : 'error', csvReady: false,
       ...(reason ? { error: reason } : {}) }
     await write(id, 'verified-results.json', JSON.stringify(results))
     await write(id, 'result.csv', latestPowerCsv(results))
@@ -146,7 +164,11 @@ export function createLatestPowerService(options: Options) {
           known.set(job.id, { id: job.id, status: job.status, createdAt: Number.isFinite(Date.parse(job.createdAt)) ? new Date(job.createdAt).toISOString() : new Date().toISOString(),
             updatedAt: Number.isFinite(Date.parse(job.updatedAt)) ? new Date(job.updatedAt).toISOString() : new Date().toISOString(),
             minSid: input.minSid, maxSid: input.maxSid, concurrency: input.concurrency!, total, completed: count(job.completed), succeeded: count(job.succeeded), failed: count(job.failed),
-            csvReady: job.csvReady === true && job.status !== 'running', ...(LATEST_POWER_ERRORS.has(job.error ?? '') ? { error: job.error } : {}) })
+            csvReady: job.csvReady === true && job.status !== 'running',
+            ...(Number.isSafeInteger(job.unfinished) && job.unfinished! >= 0
+              && job.completed + job.unfinished! === total && job.succeeded + job.failed === job.completed
+              ? { unfinished: job.unfinished } : {}),
+            ...(LATEST_POWER_ERRORS.has(job.error ?? '') ? { error: job.error } : {}) })
           snapshots.set(job.id, input)
           if (job.status === 'running') await finalize(job.id, 'interrupted')
         } catch { /* Ignore malformed/untrusted artifacts, never expose their text. */ }
@@ -156,10 +178,16 @@ export function createLatestPowerService(options: Options) {
   }
   async function getJob(id: string): Promise<LatestPowerJob | null> {
     await initialize()
-    const job = known.get(id)
+    let job = known.get(id)
     if (!job) return null
     try { await directory(id) } catch { return null }
     if (job.status !== 'running') {
+      if (job.unfinished === undefined && (job.error === 'interrupted' || job.error === 'timeout' || job.error === 'worker_failed')) {
+        // Older metadata counted filled CSV rows as completed. Derive real
+        // progress from the worker artifact without rewriting historical files.
+        job = { ...job, ...countsFrom(snapshots.get(id)!, await readResultMap(id)) }
+        known.set(id, job)
+      }
       const stat = await fs.lstat(path.join(root, id, 'verified-results.json')).catch(() => null)
       return { ...job, csvReady: job.csvReady && !!stat?.isFile() && !stat.isSymbolicLink() && stat.size <= MAX_BYTES }
     }

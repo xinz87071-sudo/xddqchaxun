@@ -115,10 +115,26 @@ describe('latest power range and job isolation', () => {
     await f.service.close()
     await writeFile(path.join(f.directory(), 'job.json'), JSON.stringify(job))
     const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs'), runner: () => { throw new Error('must not spawn') } })
-    expect((await restored.getJob(job.id))?.completed).toBe(targets.length)
+    expect(await restored.getJob(job.id)).toMatchObject({
+      completed: 0, succeeded: 0, failed: 0, unfinished: 2, error: 'interrupted', csvReady: true,
+    })
+    expect((await restored.readCsv(job.id)).buffer.toString().trim().split(/\r?\n/)).toHaveLength(3)
     expect((await restored.readCsv(job.id)).buffer.toString()).not.toContain('interrupted')
-    expect((await restored.getJob(job.id))?.error).toBe('interrupted')
     await restored.close()
+  })
+  it('derives actual progress for a historical interrupt without rewriting its files', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    await f.service.close()
+    const metadata = path.join(f.directory(), 'job.json')
+    const legacy = JSON.stringify({ ...job, status: 'error', completed: 2, failed: 2, csvReady: true, error: 'interrupted' })
+    await writeFile(metadata, legacy)
+    const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs') })
+    try {
+      expect(await restored.getJob(job.id)).toMatchObject({ completed: 0, succeeded: 0, failed: 0, unfinished: 2, csvReady: true })
+      expect(await readFile(metadata, 'utf8')).toBe(legacy)
+    } finally { await restored.close() }
   })
   it('rejects tampered verified results instead of exporting arbitrary artifact fields', async () => {
     const f = await fixture()
@@ -149,7 +165,9 @@ describe('latest power range and job isolation', () => {
     await writeFile(path.join(f.directory(), 'job.json'), JSON.stringify(job))
     const restored = createLatestPowerService({ runtimeRoot: f.root, outputsRoot: path.join(f.root, 'outputs'), runner: () => { throw new Error('must not spawn') } })
     try {
-      expect(await restored.getJob(job.id)).toMatchObject({ status: 'partial', completed: 2, succeeded: 1, failed: 1, error: 'interrupted', csvReady: true })
+      expect(await restored.getJob(job.id)).toMatchObject({
+        status: 'partial', completed: 1, succeeded: 1, failed: 0, unfinished: 1, error: 'interrupted', csvReady: true,
+      })
       const verified = JSON.parse(await readFile(path.join(f.directory(), 'verified-results.json'), 'utf8'))
       expect(verified).toHaveLength(2)
       expect(verified[0]).toMatchObject({ unionId: '3110010001', ok: true, power: '123' })
@@ -159,6 +177,19 @@ describe('latest power range and job isolation', () => {
       expect(csv.trim().split(/\r?\n/)).toHaveLength(3)
       expect(csv).not.toContain('retryPending')
     } finally { await restored.close() }
+  })
+  it('keeps completed worker failures distinct from targets it never finished', async () => {
+    const f = await fixture()
+    const targets = selectLatestPowerTargets(rows, mountains, { minSid: 16, maxSid: 17 })
+    const job = await f.service.start({ minSid: 16, maxSid: 17, targets })
+    await writeFile(path.join(f.directory(), 'results.json'), JSON.stringify([
+      { ...targets[0], power: null, ok: false, method: '', error: 'login_failed', collectedAt: '2026-11-06T00:00:00Z' },
+    ]))
+    f.child.emit('close', 1)
+    await expect.poll(async () => await f.service.getJob(job.id)).toMatchObject({
+      status: 'error', completed: 1, succeeded: 0, failed: 1, unfinished: 1, csvReady: true,
+    })
+    await f.service.close()
   })
   it('does not leave a phantom running task if writing its input snapshot fails', async () => {
     const f = await fixture()

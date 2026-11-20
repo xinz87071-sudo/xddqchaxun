@@ -93,6 +93,7 @@ import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
 import { createLatestPowerService, selectLatestPowerTargets } from './latestPower.ts'
+import { createJsonArtifactCache } from './jsonArtifactCache.ts'
 import { latestPowerConcurrency } from '../shared/latestPower.ts'
 import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
@@ -423,7 +424,7 @@ const registrationDiscoveryRate = new Map<string, number[]>()
 interface OverviewSharedPoolSnapshot { version: string; accounts: StoredCrossAccount[]; credentials: Record<string, string>[] }
 let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
 let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
-const jsonFileCache = new Map<string, { version: string; value: unknown }>()
+const jsonFileCache = createJsonArtifactCache()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
 const supremeDailyMode = process.env.XDDQ_SUPREME_LINES_MODE === 'daily'
 const supremeDailyStore = createSupremeDailyStore({
@@ -504,23 +505,8 @@ async function fileVersion(file: string) {
   }
 }
 
-async function readJson<T>(file: string, fallback: T): Promise<T> {
-  try {
-    const version = await fileVersion(file)
-    if (version === 'missing') {
-      jsonFileCache.delete(file)
-      return fallback
-    }
-    const cached = jsonFileCache.get(file)
-    if (cached?.version === version) return cached.value as T
-    const text = await fs.readFile(file, 'utf8')
-    const value = JSON.parse(text) as T
-    jsonFileCache.set(file, { version, value })
-    return value
-  } catch {
-    jsonFileCache.delete(file)
-    return fallback
-  }
+function readJson<T>(file: string, fallback: T): Promise<T> {
+  return jsonFileCache.read(file, fallback)
 }
 
 async function readGzipJson<T>(file: string, fallback: T): Promise<T> {

@@ -11,6 +11,8 @@ export interface LatestPowerJob {
   completed: number
   succeeded: number
   failed: number
+  /** Terminal targets without a finished worker result; kept in the CSV. */
+  unfinished?: number
   csvReady: boolean
   error?: string
 }

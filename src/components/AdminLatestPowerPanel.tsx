@@ -8,18 +8,19 @@ import { downloadLatestPower, fetchLatestPowerJob, fetchLatestPowerPreview, fetc
 import { formatDate } from '../utils/format'
 
 const STATUS = { running: '采集中', success: '全部成功', partial: '部分成功', error: '未成功' }
-const REASONS: Record<string, string> = { timeout: '任务超时，未完成的妖盟已记录为失败', interrupted: '任务被中断，未完成的妖盟已记录为失败',
+const REASONS: Record<string, string> = { timeout: '任务超时，已取得的结果保留', interrupted: '任务被中断，已取得的结果保留',
   worker_failed: '采集进程未完整结束，未完成目标的战力留空' }
 export function LatestPowerJobCard({ job, downloading = false, onDownload }: { job: LatestPowerJob; downloading?: boolean; onDownload: () => void }) {
   return <div className="card guixu-job-card">
     <div className="toolbar"><strong>{STATUS[job.status]}</strong>
       <button className="btn btn-primary" disabled={!job.csvReady || job.status === 'running' || downloading} onClick={onDownload}>
         <Download size={15} />{downloading ? '下载中…' : '下载战力 CSV'}</button></div>
-    <p role="status">已处理 {job.completed}/{job.total} · 成功 {job.succeeded} · 失败 {job.failed}</p>
+    <p role="status">已处理 {job.completed}/{job.total} · 成功 {job.succeeded} · 失败 {job.failed}
+      {(job.unfinished ?? 0) > 0 && ` · 未完成 ${job.unfinished}`}</p>
     {job.status === 'running' && <progress aria-label="最新战力采集进度" max={job.total || 1} value={job.completed} />}
     <p className="muted">山头 {job.minSid}—{job.maxSid} · 并发上限 {job.concurrency} · {formatDate(job.createdAt, true)}</p>
     {job.error && <p className="muted">{REASONS[job.error] || '查询未完整成功，失败目标的战力留空'}</p>}
-    {job.failed > 0 && <p className="muted">失败目标保留在 CSV 中，战力留空。</p>}
+    {(job.failed > 0 || (job.unfinished ?? 0) > 0) && <p className="muted">失败和未完成的目标保留在 CSV 中，战力留空。</p>}
   </div>
 }
 

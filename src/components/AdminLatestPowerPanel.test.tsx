@@ -30,6 +30,15 @@ describe('latest power management UI', () => {
     expect(html).not.toContain('disabled=""')
     expect(renderToStaticMarkup(<LatestPowerJobCard job={{ ...job, status: 'running', csvReady: false }} onDownload={() => {}} />)).toContain('disabled=""')
   })
+  it('shows an interrupted batch separately from completed failures and still permits CSV download', () => {
+    const interrupted: LatestPowerJob = { ...job, status: 'error', error: 'interrupted', total: 2276,
+      completed: 0, succeeded: 0, failed: 0, unfinished: 2276 }
+    const html = renderToStaticMarkup(<LatestPowerJobCard job={interrupted} onDownload={() => {}} />)
+    expect(html).toMatch(/已处理 .*?0.*?2276/)
+    expect(html).toContain('未完成 2276')
+    expect(html).not.toContain('未完成的妖盟已记录为失败')
+    expect(html).not.toContain('disabled=""')
+  })
   it('loads context and preview without POST; a double click starts only once', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const requests: Array<{ url: string; method: string; body?: unknown }> = []
