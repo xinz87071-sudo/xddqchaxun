@@ -1,5 +1,5 @@
 import { GitCompareArrows } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   CartesianGrid,
   ResponsiveContainer,
@@ -12,8 +12,7 @@ import {
 import type { Member } from '../api/types'
 import { formatNumber, formatPower, rateLabel } from '../utils/format'
 import {
-  buildBonusDistributionSeries,
-  buildPowerDistributionSeries,
+  buildGuildDistributionSeries,
   formatDistributionPercent,
   type GuildDistributionPoint,
 } from './guildComparisonData'
@@ -43,6 +42,13 @@ const PRIMARY_COLOR = '#43b992'
 const COMPARISON_COLOR = '#e1a11a'
 const PRIMARY_BORDER = '#176a56'
 const COMPARISON_BORDER = '#8a5a00'
+const MEMBER_RANK_LIMITS = [
+  { value: null, label: '全部' },
+  { value: 5, label: '前五' },
+  { value: 10, label: '前十' },
+  { value: 20, label: '前二十' },
+  { value: 30, label: '前三十' },
+] as const
 
 interface CompactScatterPointProps {
   cx?: number
@@ -124,28 +130,40 @@ export function GuildComparisonCharts({
   error,
   onAction,
 }: GuildComparisonChartsProps) {
-  const primaryPower = useMemo(
-    () => buildPowerDistributionSeries(primary.name, primary.members),
-    [primary.members, primary.name],
+  const [memberRankLimit, setMemberRankLimit] = useState<number | null>(null)
+  const primaryDistribution = useMemo(
+    () => buildGuildDistributionSeries(primary.name, primary.members, memberRankLimit),
+    [memberRankLimit, primary.members, primary.name],
   )
-  const comparisonPower = useMemo(
-    () => comparison ? buildPowerDistributionSeries(comparison.name, comparison.members) : [],
-    [comparison],
+  const comparisonDistribution = useMemo(
+    () => comparison
+      ? buildGuildDistributionSeries(comparison.name, comparison.members, memberRankLimit)
+      : null,
+    [comparison, memberRankLimit],
   )
-  const primaryBonus = useMemo(
-    () => buildBonusDistributionSeries(primary.name, primary.members),
-    [primary.members, primary.name],
-  )
-  const comparisonBonus = useMemo(
-    () => comparison ? buildBonusDistributionSeries(comparison.name, comparison.members) : [],
-    [comparison],
-  )
+  const primaryPower = primaryDistribution.power
+  const comparisonPower = comparisonDistribution?.power ?? []
+  const primaryBonus = primaryDistribution.bonus
+  const comparisonBonus = comparisonDistribution?.bonus ?? []
 
   return (
     <section className="section guild-section guild-distribution-section" aria-labelledby="guild-distribution-title">
       <div className="toolbar guild-section__header guild-distribution-header">
-        <div>
+        <div className="guild-distribution-heading">
           <h2 id="guild-distribution-title">成员分布</h2>
+          <div className="tabs guild-member-rank-filter" role="group" aria-label="按战力排名筛选成员">
+            {MEMBER_RANK_LIMITS.map(({ value, label }) => (
+              <button
+                key={label}
+                type="button"
+                className={memberRankLimit === value ? 'tab active' : 'tab'}
+                aria-pressed={memberRankLimit === value}
+                onClick={() => setMemberRankLimit(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           {comparison ? <p>对比中：{comparison.name}</p> : null}
         </div>
         <div className="spacer" />
@@ -225,7 +243,7 @@ export function GuildComparisonCharts({
       <article className="guild-distribution-card">
         <h3>成员增减伤分布</h3>
         <div className="guild-distribution-chart" aria-label="成员增减伤分布散点图">
-          {primaryBonus.length ? (
+          {primaryBonus.length || comparisonBonus.length ? (
             <ResponsiveContainer width="100%" height="100%">
               <ScatterChart margin={{ top: 14, right: 18, bottom: 8, left: 16 }} accessibilityLayer={false}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" />

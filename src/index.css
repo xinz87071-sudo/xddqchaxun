@@ -4312,8 +4312,22 @@ table.data tr.clickable {
   margin: 0;
 }
 
-.guild-distribution-header p {
-  margin: 0.18rem 0 0;
+.guild-distribution-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+  min-width: 0;
+}
+
+.guild-distribution-heading h2,
+.guild-member-rank-filter .tab {
+  white-space: nowrap;
+}
+
+.guild-distribution-heading p {
+  flex-basis: 100%;
+  margin: 0;
   color: var(--fg-tertiary);
   font-size: 0.78rem;
 }

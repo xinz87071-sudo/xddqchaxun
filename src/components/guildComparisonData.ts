@@ -72,6 +72,14 @@ export function buildPowerDistributionSeries(
     .map((member, index) => pointOf(guildName, member, index + 1))
 }
 
+export function selectTopMembersByPower(members: Member[], limit: number | null): Member[] {
+  if (limit == null) return members
+  return [...members]
+    .filter((member) => Number(member.latest_power) > 0)
+    .sort((left, right) => -comparePower(left.latest_power, right.latest_power))
+    .slice(0, Math.max(0, Math.floor(limit)))
+}
+
 export function buildBonusDistributionSeries(
   guildName: string,
   members: Member[],
@@ -86,6 +94,18 @@ export function buildBonusDistributionSeries(
         y: point.damageReduction,
       }
     })
+}
+
+export function buildGuildDistributionSeries(
+  guildName: string,
+  members: Member[],
+  rankLimit: number | null,
+): { power: GuildDistributionPoint[]; bonus: GuildDistributionPoint[] } {
+  const selectedMembers = selectTopMembersByPower(members, rankLimit)
+  return {
+    power: buildPowerDistributionSeries(guildName, selectedMembers),
+    bonus: buildBonusDistributionSeries(guildName, selectedMembers),
+  }
 }
 
 export function buildGuildCompareCandidates(

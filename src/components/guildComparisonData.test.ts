@@ -4,10 +4,12 @@ import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import {
   ALL_COMPARE_ALLIANCES,
   buildBonusDistributionSeries,
+  buildGuildDistributionSeries,
   buildGuildCompareCandidates,
   buildPowerDistributionSeries,
   filterGuildCompareCandidates,
   NO_COMPARE_ALLIANCE,
+  selectTopMembersByPower,
 } from './guildComparisonData'
 
 function member(
@@ -88,6 +90,40 @@ const regions: OwnedCrossRegion[] = [
 ]
 
 describe('guild comparison data', () => {
+  it('selects the highest-power members without mutating their source order', () => {
+    const members = [
+      member('1', '一号', '100'),
+      member('2', '二号', '900'),
+      member('3', '三号', '300'),
+      member('4', '零战力', '0'),
+    ]
+
+    expect(selectTopMembersByPower(members, 2).map(({ id }) => id)).toEqual(['2', '3'])
+    expect(members.map(({ id }) => id)).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('uses the same top-ranked members for both distribution charts', () => {
+    const series = buildGuildDistributionSeries('测试盟', [
+      member('1', '一号', '100', 100, 200),
+      member('2', '二号', '900', 900, 1000),
+      member('3', '三号', '300', 300, 400),
+    ], 2)
+
+    expect(series.power.map(({ id }) => id)).toEqual(['2', '3'])
+    expect(series.bonus.map(({ id }) => id)).toEqual(['2', '3'])
+  })
+
+  it('keeps all members when no rank limit is selected', () => {
+    const series = buildGuildDistributionSeries('测试盟', [
+      member('1', '一号', '100', 100, 200),
+      member('2', '二号', '900', 900, 1000),
+      member('3', '无增减伤', '300'),
+    ], null)
+
+    expect(series.power.map(({ id }) => id)).toEqual(['2', '3', '1'])
+    expect(series.bonus.map(({ id }) => id)).toEqual(['1', '2'])
+  })
+
   it('sorts power points from strongest to weakest and assigns ranks', () => {
     const points = buildPowerDistributionSeries('测试盟', [
       member('1', '一号', '100'),
