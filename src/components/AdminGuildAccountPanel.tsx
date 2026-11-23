@@ -43,6 +43,7 @@ import {
   filterCrossAccounts,
   formatAccountHomeMountain,
   formatManualRatingScope,
+  formatRatingCoverageRanges,
   getPlayerSubmittedAt,
   sortCrossAccountsByHomeMountain,
   type AccountPoolStatusFilter,
@@ -115,13 +116,6 @@ export function CrossAccountJiuyouGroupCaptureControl({
       )}
     </>
   )
-}
-
-function formatJobRanges(ranges: Array<{ minSid: number; maxSid: number }> | undefined) {
-  if (!ranges?.length) return '无'
-  return ranges.map((range) => (
-    range.minSid === range.maxSid ? String(range.minSid) : `${range.minSid}–${range.maxSid}`
-  )).join('、')
 }
 
 function buildAccountMountainCatalog(
@@ -308,17 +302,22 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
         setActiveAccountJobPhase('')
         await load(query, status)
         if (job.status === 'success') {
-          const label = action === 'manual-rating'
-            ? [
-                `采集范围：山头 ${job.requestedMinSid || '—'}–${job.requestedMaxSid || '—'}`,
-                `成功妖盟 ${job.targetUnionSuccess || 0}`,
-                `失败妖盟 ${job.targetUnionFailed || 0}`,
-                `已入库评级 ${job.persistedMemberRatingCount || 0}`,
-                `完全缺失山头 ${formatJobRanges(job.completeMissingMountainRanges)}`,
-              ].join('；')
-            : action === 'mumu-login'
-            ? '当前 MuMu 登录 JSON 已获取'
-            : '账号数据采集已完成'
+          let label = '账号数据采集已完成'
+          if (action === 'manual-rating') {
+            const coverageRanges = formatRatingCoverageRanges(
+              job.completeMissingMountainRanges,
+              job.noTargetMountainRanges,
+            )
+            label = [
+              `采集范围：山头 ${job.requestedMinSid || '—'}–${job.requestedMaxSid || '—'}`,
+              `评级与名额完整妖盟 ${job.targetUnionSuccess || 0}`,
+              `评级与名额未完整妖盟 ${job.targetUnionFailed || 0}`,
+              `已入库评级 ${job.persistedMemberRatingCount || 0}`,
+              `未完整覆盖山头 ${coverageRanges}`,
+            ].join('；')
+          } else if (action === 'mumu-login') {
+            label = '当前 MuMu 登录 JSON 已获取'
+          }
           setMessage(label)
         } else {
           setError(job.message || '账号采集失败，请查看失败原因后重试')

@@ -1,8 +1,11 @@
+import builtins
+from io import BytesIO
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from rating_quota_collection import (
     completion_reason, quota_observation, quota_coverage, save_quota_observations,
@@ -49,6 +52,32 @@ class RatingQuotaCollectionTests(unittest.TestCase):
         rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
         self.assertEqual(rows['12345']['state'], 'missing')
 
+    def test_inventory_preserves_quota_from_earlier_snapshot_over_old_budget(self):
+        pool = self.root / 'full_union_pool'
+        pool.mkdir()
+        names = [
+            f'full_union_data_20261104_{time}.json'
+            for time in ('010000', '020000', '030000', '040000', '050000')
+        ]
+        payloads = {}
+        for index, name in enumerate(names):
+            doc = json.dumps({'status': 'partial', 'results': [self.row()] if index == 0 else []}).encode()
+            (pool / name).write_bytes(doc)
+            padded_size = 26 * 1024 * 1024
+            payloads[name] = (doc, padded_size)
+        original_open = builtins.open
+
+        def padded_open(path, mode='r', *args, **kwargs):
+            if Path(path).name in payloads and mode == 'rb':
+                doc, size = payloads[Path(path).name]
+                return BytesIO(doc.ljust(size, b' '))
+            return original_open(path, mode, *args, **kwargs)
+
+        with patch('builtins.open', side_effect=padded_open):
+            rows = quota_coverage(self.db, self.root, '2026-11', [self.target],
+                                  as_of='2026-11-13T12:00:00+08:00')
+        self.assertEqual(rows['12345']['state'], 'complete')
+
     def test_latest_exact_invalid_response_blocks_old_valid_quota(self):
         for source in ('detail', 'ranking'):
             with self.subTest(source=source):
@@ -79,9 +108,13 @@ class RatingQuotaCollectionTests(unittest.TestCase):
         rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
         self.assertEqual(rows['12345']['state'], 'missing')
         save_quota_observations(self.root, [self.row(when='2026-11-06T00:00:00+08:00')])
+        (self.root / 'full_union_pool' / 'full_union_data_20261107_010000.json').write_text(
+            json.dumps({'status': 'complete', 'results': [
+                self.row(when='2026-11-07T01:00:00+08:00'),
+            ]}), encoding='utf-8')
         file = self.root / 'full_union_pool' / 'full_union_data_20261107_invalid.json'
         file.write_text(json.dumps({'status':'partial','results':[
-            {**self.row(when='2026-11-07T00:00:00+08:00'), 'grade_list': self.grades[:2]}
+            {**self.row(when='2026-11-07T02:00:00+08:00'), 'grade_list': self.grades[:2]}
         ]}), encoding='utf-8')
         rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
         self.assertEqual(rows['12345']['state'], 'missing')

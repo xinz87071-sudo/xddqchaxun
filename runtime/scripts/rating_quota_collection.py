@@ -15,6 +15,12 @@ from rating_quota_values import collected_grade_values, reject_constant, strict_
 from rating_merge_epochs import get_rating_cutoff
 
 
+# Daily collection produces several ordinary snapshots (including partial
+# runs), not a single cumulative file. Keep the per-file and file count
+# limits, with enough total headroom for a full month of these snapshots.
+MAX_QUOTA_INVENTORY_BYTES = 256 * 1024**2
+
+
 def quota_observation(region_id, union_id, home, member_count, grades, observed_at, method,
                       *, retain_invalid=False):
     if (type(region_id) is not int or region_id <= 0 or type(home) is not int or home <= 0
@@ -188,7 +194,7 @@ def quota_coverage(conn, outputs, month, targets, *, as_of=None):
             with (gzip.open if path.suffix == '.gz' else open)(path, 'rb') as handle:
                 raw = handle.read(32 * 1024**2 + 1)
             total += len(raw)
-            if len(raw) > 32 * 1024**2 or total > 128 * 1024**2:
+            if len(raw) > 32 * 1024**2 or total > MAX_QUOTA_INVENTORY_BYTES:
                 raise ValueError('quota_inventory_over_limit')
             doc = json.loads(raw, object_pairs_hook=strict_pairs, parse_constant=reject_constant)
             if not isinstance(doc, dict) or doc.get('status') not in ('complete', 'partial') or not isinstance(doc.get('results'), list):

@@ -16,7 +16,7 @@ import {
   buildManualRatingAccountDiagnostics,
   formatManualRatingRanges,
   isManualRatingJobActive,
-  mergeManualRatingRanges,
+  mergeManualRatingRangesAcrossNoTargetGaps,
 } from './manualRatingBackfillViewModel'
 
 const FALLBACK_CATALOG_MAX_SID = 1035
@@ -64,10 +64,18 @@ export function AdminManualRatingBackfillPanel() {
     maxSid: coverage?.catalogMaxSid || FALLBACK_CATALOG_MAX_SID,
     names: [] as string[],
   }), [coverage?.catalogMaxSid])
-  const pendingRatingRanges = useMemo(() => mergeManualRatingRanges(
+  const pendingRatingRanges = useMemo(() => mergeManualRatingRangesAcrossNoTargetGaps(
     coverage?.pendingBackfillRanges ?? coverage?.currentCompleteMissingRanges ?? [],
-    [],
-  ), [coverage?.pendingBackfillRanges, coverage?.currentCompleteMissingRanges])
+    coverage?.currentNoTargetRanges ?? [],
+  ), [coverage?.pendingBackfillRanges, coverage?.currentCompleteMissingRanges, coverage?.currentNoTargetRanges])
+  const currentIncompleteRatingRanges = useMemo(() => mergeManualRatingRangesAcrossNoTargetGaps(
+    coverage?.currentCompleteMissingRanges ?? [],
+    coverage?.currentNoTargetRanges ?? [],
+  ), [coverage?.currentCompleteMissingRanges, coverage?.currentNoTargetRanges])
+  const jobIncompleteMountainRanges = useMemo(() => mergeManualRatingRangesAcrossNoTargetGaps(
+    job?.completeMissingMountainRanges ?? [],
+    job?.noTargetMountainRanges ?? [],
+  ), [job?.completeMissingMountainRanges, job?.noTargetMountainRanges])
 
   useEffect(() => {
     let active = true
@@ -194,8 +202,7 @@ export function AdminManualRatingBackfillPanel() {
       <div className="admin-manual-rating-ranges">
         <ManualRatingRangeRow label="无人负责范围" ranges={coverage?.unassignedRanges || []} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} ${coverage?.pendingBackfillRanges ? '待评级补全范围' : '未完成评级范围'}`} ranges={pendingRatingRanges} />
-        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 完全缺失评级山头`} ranges={coverage?.currentCompleteMissingRanges || []} />
-        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 无目标山头`} ranges={coverage?.currentNoTargetRanges || []} />
+        <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 未完整覆盖评级山头`} ranges={currentIncompleteRatingRanges} />
         <ManualRatingRangeRow label={`${coverage?.ratingMonth || '本月'} 尚未核查山头`} ranges={coverage?.uncheckedRanges || []} />
       </div>
 
@@ -240,8 +247,7 @@ export function AdminManualRatingBackfillPanel() {
           />
           {job.message && <p className="hint">{job.message}</p>}
           <div className="admin-manual-rating-ranges">
-            <ManualRatingRangeRow label={job.backfillCounts ? '本轮无已补齐妖盟的山头' : '本轮完全缺失'} ranges={job.completeMissingMountainRanges} />
-            <ManualRatingRangeRow label="本轮无目标" ranges={job.noTargetMountainRanges} />
+            <ManualRatingRangeRow label="本轮未完整覆盖山头" ranges={jobIncompleteMountainRanges} />
           </div>
 
           {!!diagnostics.length && (

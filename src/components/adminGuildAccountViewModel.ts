@@ -1,5 +1,6 @@
 import { classifyCrossAccountLoginState } from '../localData/crossAccountState'
-import type { ManualRatingScope, SafeCrossAccount } from '../localData/types'
+import type { ManualRatingMissingRange, ManualRatingScope, SafeCrossAccount } from '../localData/types'
+import { mergeManualRatingRangesAcrossNoTargetGaps } from './manualRatingBackfillViewModel'
 import type { MountainRangeValue } from './mountainRange'
 
 export type AccountPoolStatusFilter = 'all' | 'available' | 'verified' | 'unavailable' | 'risk' | 'rating' | 'player-submitted'
@@ -45,6 +46,20 @@ export function formatAccountHomeMountain(account: Pick<SafeCrossAccount, 'homeM
 export function formatManualRatingScope(scope: ManualRatingScope | null | undefined) {
   if (!scope) return '未配置'
   return `${formatMountainSid(scope.minSid)}–${formatMountainSid(scope.maxSid)} 山头`
+}
+
+function formatMountainRanges(ranges: readonly ManualRatingMissingRange[]) {
+  if (!ranges.length) return '无'
+  return ranges.map((range) => (
+    range.minSid === range.maxSid ? String(range.minSid) : `${range.minSid}–${range.maxSid}`
+  )).join('、')
+}
+
+export function formatRatingCoverageRanges(
+  incompleteRanges: readonly ManualRatingMissingRange[] = [],
+  noTargetRanges: readonly ManualRatingMissingRange[] = [],
+) {
+  return formatMountainRanges(mergeManualRatingRangesAcrossNoTargetGaps(incompleteRanges, noTargetRanges))
 }
 
 function positiveIntegerSortValue(value: number | null | undefined): number {

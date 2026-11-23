@@ -15,7 +15,7 @@ export function formatManualRatingRanges(ranges: readonly ManualRatingMissingRan
 }
 
 /** Merge display ranges so a no-target gap does not visually split one pending span. */
-export function mergeManualRatingRanges(...groups: readonly ManualRatingMissingRange[][]) {
+export function mergeManualRatingRanges(...groups: readonly (readonly ManualRatingMissingRange[])[]) {
   const values = groups.flat()
     .filter((range) => Number.isSafeInteger(range.minSid) && Number.isSafeInteger(range.maxSid) && range.minSid <= range.maxSid)
     .sort((left, right) => left.minSid - right.minSid || left.maxSid - right.maxSid)
@@ -24,6 +24,31 @@ export function mergeManualRatingRanges(...groups: readonly ManualRatingMissingR
     const last = merged.at(-1)
     if (last && range.minSid <= last.maxSid + 1) last.maxSid = Math.max(last.maxSid, range.maxSid)
     else merged.push({ ...range })
+  }
+  return merged
+}
+
+export function mergeManualRatingRangesAcrossNoTargetGaps(
+  incompleteRanges: readonly ManualRatingMissingRange[],
+  noTargetRanges: readonly ManualRatingMissingRange[],
+) {
+  const incomplete = mergeManualRatingRanges(incompleteRanges)
+  const gaps = mergeManualRatingRanges(noTargetRanges)
+  const merged: ManualRatingMissingRange[] = []
+  let gapIndex = 0
+  for (const range of incomplete) {
+    const last = merged.at(-1)
+    if (last) {
+      const gapStart = last.maxSid + 1
+      const gapEnd = range.minSid - 1
+      while (gapIndex < gaps.length && gaps[gapIndex].maxSid < gapStart) gapIndex += 1
+      const gap = gaps[gapIndex]
+      if (gap && gap.minSid <= gapStart && gap.maxSid >= gapEnd) {
+        last.maxSid = range.maxSid
+        continue
+      }
+    }
+    merged.push(range)
   }
   return merged
 }

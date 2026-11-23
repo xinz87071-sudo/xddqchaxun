@@ -161,23 +161,52 @@ describe('AdminManualRatingBackfillPanel', () => {
         .toBe('名额补全状态暂未核验，目标仍保留为待补全')
       const rows = [...host.querySelectorAll('.admin-manual-rating-range-row')]
       expect(rows.find(row => row.textContent?.includes('待评级补全范围'))?.textContent)
-        .toBe('2026-09 待评级补全范围1、3 山头')
-      expect(rows.find(row => row.textContent?.includes('完全缺失评级山头'))?.textContent)
-        .toBe('2026-09 完全缺失评级山头无')
+        .toBe('2026-09 待评级补全范围1–3 山头')
+      expect(rows.find(row => row.textContent?.includes('未完整覆盖评级山头'))?.textContent)
+        .toBe('2026-09 未完整覆盖评级山头无')
+      expect(host.textContent).not.toContain('无目标山头')
     }, { backfillDataAvailable: false,
       pendingBackfillRanges: [{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }],
       currentCompleteMissingRanges: [], currentNoTargetRanges: [{ minSid: 2, maxSid: 2 }],
     })
   })
 
-  it('shows quota-inclusive pending ranges without joining no-target mountains into them', async () => {
+  it('joins no-target gaps into displayed pending coverage and does not list them separately', async () => {
     await inspectCompletedJob({ ...runningJob, status: 'completed' }, host => {
       const pending = [...host.querySelectorAll('.admin-manual-rating-range-row')]
         .find(row => row.textContent?.includes('待评级补全范围'))
-      expect(pending?.textContent).toBe('2026-09 待评级补全范围1、3 山头')
+      expect(pending?.textContent).toBe('2026-09 待评级补全范围1–3 山头')
+      expect(host.textContent).not.toContain('无目标山头')
     }, {
       pendingBackfillRanges: [{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }],
-      currentCompleteMissingRanges: [], noTargetRanges: [{ minSid: 2, maxSid: 2 }],
+      currentCompleteMissingRanges: [{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }],
+      currentNoTargetRanges: [{ minSid: 2, maxSid: 2 }],
+    })
+  })
+
+  it('joins no-target gaps into the current incomplete range without a separate row', async () => {
+    await inspectCompletedJob({ ...runningJob, status: 'completed' }, host => {
+      const incomplete = [...host.querySelectorAll('.admin-manual-rating-range-row')]
+        .find(row => row.textContent?.includes('未完整覆盖评级山头'))
+      expect(incomplete?.textContent).toBe('2026-09 未完整覆盖评级山头1–3 山头')
+      expect(host.textContent).not.toContain('无目标山头')
+    }, {
+      currentCompleteMissingRanges: [{ minSid: 1, maxSid: 1 }, { minSid: 3, maxSid: 3 }],
+      currentNoTargetRanges: [{ minSid: 2, maxSid: 2 }],
+    })
+  })
+
+  it('joins no-target gaps into the current job range without a separate row', async () => {
+    await inspectCompletedJob({
+      ...runningJob,
+      status: 'completed_with_failures',
+      completeMissingMountainRanges: [{ minSid: 700, maxSid: 701 }, { minSid: 703, maxSid: 703 }],
+      noTargetMountainRanges: [{ minSid: 702, maxSid: 702 }],
+    }, host => {
+      const incomplete = [...host.querySelectorAll('.admin-manual-rating-range-row')]
+        .find(row => row.textContent?.includes('本轮未完整覆盖山头'))
+      expect(incomplete?.textContent).toBe('本轮未完整覆盖山头700–703 山头')
+      expect(host.textContent).not.toContain('本轮无目标')
     })
   })
 

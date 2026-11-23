@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   filterCrossAccounts,
   formatAccountHomeMountain,
+  formatRatingCoverageRanges,
   formatManualRatingScope,
   getPlayerSubmittedAt,
   isPlayerSubmittedAccount,
@@ -81,6 +82,17 @@ describe('AdminGuildAccountPanel', () => {
     expect(formatManualRatingScope(accounts[1].manualRatingScope)).toBe('未配置')
   })
 
+  it('merges no-target mountains into pending coverage without splitting the range', () => {
+    expect(formatRatingCoverageRanges(
+      [{ minSid: 1, maxSid: 5 }, { minSid: 7, maxSid: 8 }],
+      [{ minSid: 6, maxSid: 6 }],
+    )).toBe('1–8')
+    expect(formatRatingCoverageRanges(
+      [{ minSid: 1, maxSid: 2 }, { minSid: 7, maxSid: 8 }],
+      [{ minSid: 3, maxSid: 4 }, { minSid: 9, maxSid: 9 }],
+    )).toBe('1–2、7–8')
+  })
+
   it('filters player-submitted accounts and sorts the newest submission first', () => {
     expect(filterCrossAccounts(accounts, {
       query: '',
@@ -154,6 +166,11 @@ describe('AdminGuildAccountPanel', () => {
     expect(source).toContain('刷新 JSON 并采集范围')
     expect(source).toContain('请先填写有效的山头范围')
     expect(source).toContain('completeMissingMountainRanges')
+    expect(source).toContain('noTargetMountainRanges')
+    expect(source).toContain('评级与名额完整妖盟')
+    expect(source).toContain('评级与名额未完整妖盟')
+    expect(source).toContain('未完整覆盖山头')
+    expect(source).not.toContain('无目标山头')
     expect(source).toContain('persistedMemberRatingCount')
   })
 
