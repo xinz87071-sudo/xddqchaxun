@@ -507,6 +507,8 @@ try:
         'zeroReviveCount': target['F3'].value,
         'nullSeasonExp': target['N3'].value,
         'bodyFightValues': target['O3'].value,
+        'guixuLevelHeader': target['P2'].value,
+        'guixuLevel': target['P3'].value,
     }
     print(json.dumps(report, ensure_ascii=False))
 finally:
@@ -524,6 +526,8 @@ finally:
       zeroReviveCount: 0,
       nullSeasonExp: null,
       bodyFightValues: '0, 900719925474099312345',
+      guixuLevelHeader: '归墟等级',
+      guixuLevel: 1,
     })
 
     const partialStart = await fixture.adminRequest('/local-admin/guixu/collections', {

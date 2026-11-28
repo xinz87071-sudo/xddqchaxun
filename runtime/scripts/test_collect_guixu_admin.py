@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from openpyxl import load_workbook
+
 import collect_guixu_admin as collector
 import direct_guixu_ws as guixu
 
@@ -31,6 +33,7 @@ class FakeClient:
     ) -> None:
         self.login = login
         self.group = guixu.GroupSnapshot(GROUP_ID, not nonparticipant)
+        self.level_model = 1
         self.enter_names = [f"测试盟{i:02d}" for i in range(16)]
         self.discovered_alliances: list[dict] = []
         self.reject_first_optional = reject_first_optional
@@ -58,7 +61,7 @@ class FakeClient:
             "playerId": 8_100_000_000 + index,
             "nickName": f"成员{index:02d}",
             "fightValue": 0 if index == 1 else 100_000_000_000 + index,
-            "exp": 0,
+            "exp": {0: 718_843, 1: 889_629_522, 2: None}.get(index, 0),
             "exploit": 0,
             "position": 0,
             "isCommander": 0,
@@ -194,6 +197,19 @@ class CollectGuixuAdminTests(unittest.TestCase):
             self.assertEqual(capture_data["schemaVersion"], 1)
             self.assertEqual(capture_data["groupId"], str(GROUP_ID))
             self.assertEqual(len(capture_data["alliances"]), 16)
+            self.assertEqual(capture_data["levelModel"], 1)
+            self.assertEqual(
+                [team["members"][0]["guixuLevel"] for team in capture_data["alliances"][:4]],
+                [85, 1201, None, 1],
+            )
+            # The optional seasonExp (zero in this fixture) is not used to infer level.
+            workbook = load_workbook(job_dir / "result.xlsx", read_only=True)
+            try:
+                sheets = {sheet["B3"].value: sheet for sheet in workbook.worksheets[1:]}
+                self.assertEqual(sheets["成员01"]["P3"].value, 1201)
+                self.assertIsNone(sheets["成员02"]["P3"].value)
+            finally:
+                workbook.close()
             serialized = json.dumps({"job": job_data, "capture": capture_data}, ensure_ascii=False).lower()
             for secret_text in ("never-write-this-token", "wss://", "secrets", "loginmaterialpath", "rawpayload", "frames"):
                 self.assertNotIn(secret_text, serialized)

@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 import direct_guixu_ws as guixu
 import guixu_workbook
+from guixu_levels import infer_guixu_level
 from runtime_paths import runtime_root as configured_runtime_root
 
 
@@ -106,13 +107,14 @@ def _capture_template(source: str, job_id: str) -> dict[str, Any]:
         "completedAt": None,
         "groupId": None,
         "joined": None,
+        "levelModel": None,
         "discovery": {"enterAllianceCount": 0, "mapAllianceCount": 0},
         "alliances": [],
         "optionalFailedCount": 0,
     }
 
 
-def _capture_member(member: dict[str, Any]) -> dict[str, Any]:
+def _capture_member(member: dict[str, Any], level_model: int | None) -> dict[str, Any]:
     # Explicit schema whitelist: never copy arbitrary decoded player fields,
     # login paths, WSS values, headers, request bytes, or raw payloads.
     result = {
@@ -120,6 +122,7 @@ def _capture_member(member: dict[str, Any]) -> dict[str, Any]:
         "nickName": str(member["nickName"]),
         "fightValue": str(member["fightValue"]),
         "exp": member.get("exp"),
+        "guixuLevel": infer_guixu_level(member.get("exp"), level_model),
         "exploit": member.get("exploit"),
         "position": member.get("position"),
         "isCommander": member.get("isCommander"),
@@ -241,6 +244,7 @@ async def collect_job(
     )
     client: Any = None
     alliances: list[dict[str, Any]] = []
+    level_model: int | None = None
     caught_error: BaseException | None = None
     terminal_status = "error"
     terminal_message = "采集失败；敏感细节已隐藏"
@@ -301,6 +305,9 @@ async def collect_job(
             }
             job["allianceCount"] = len(getattr(client, "discovered_alliances", []) or [])
             raise
+        reported_model = getattr(client, "level_model", None)
+        level_model = reported_model if type(reported_model) is int or reported_model is None else -1
+        capture["levelModel"] = level_model
         capture["discovery"] = {
             "enterAllianceCount": len(getattr(client, "enter_names", []) or []),
             "mapAllianceCount": len(discovered),
@@ -326,7 +333,7 @@ async def collect_job(
             }
             alliances.append(record)
             capture["alliances"][index - 1]["members"] = [
-                _capture_member(member) for member in member_rows
+                _capture_member(member, level_model) for member in member_rows
             ]
             job["collectedAllianceCount"] = len(alliances)
             job["memberCount"] = _member_count(alliances)
@@ -381,13 +388,16 @@ async def collect_job(
             {
                 "unionId": str(alliance["unionId"]),
                 "name": str(alliance["name"]),
-                "members": [_capture_member(member) for member in alliance["members"]],
+                "members": [_capture_member(member, level_model) for member in alliance["members"]],
             }
             for alliance in alliances
         ]
         capture["optionalFailedCount"] = job["optionalFailedCount"]
         stage("export", 0, 1, "正在生成本次分组工作簿")
-        final_summaries = builder(workbook_path, alliances)
+        if _accepts_keyword(builder, "level_model"):
+            final_summaries = builder(workbook_path, alliances, level_model=level_model)
+        else:
+            final_summaries = builder(workbook_path, alliances)
         if not workbook_path.is_file():
             raise RuntimeError("workbook artifact was not written")
         job["allianceSummaries"] = final_summaries
@@ -495,7 +505,7 @@ async def collect_job(
                 {
                     "unionId": str(alliance["unionId"]),
                     "name": str(alliance["name"]),
-                    "members": [_capture_member(member) for member in alliance["members"]],
+                    "members": [_capture_member(member, level_model) for member in alliance["members"]],
                 }
                 for alliance in alliances
             ]

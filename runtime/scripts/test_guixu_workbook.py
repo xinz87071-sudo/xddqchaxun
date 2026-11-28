@@ -70,6 +70,8 @@ class GuixuWorkbookTests(unittest.TestCase):
                 self.assertIsNone(ranked_sheet.cell(3, 5).value)
                 self.assertIsNone(ranked_sheet.cell(3, 14).value)
                 self.assertEqual(ranked_sheet.cell(3, 15).value, "900719925474099312345")
+                self.assertEqual(ranked_sheet.cell(2, 16).value, "归墟等级")
+                self.assertIsNone(ranked_sheet.cell(3, 16).value)
 
                 zero_sheet = next(ws for ws in workbook.worksheets[1:] if ws.cell(3, 2).value == "成员1")
                 self.assertEqual(zero_sheet.cell(3, 3).value, 0)
@@ -78,8 +80,39 @@ class GuixuWorkbookTests(unittest.TestCase):
                 self.assertEqual(zero_sheet.cell(3, 6).value, 0)
                 self.assertEqual(zero_sheet.cell(3, 7).value, 0)
                 self.assertEqual(zero_sheet.cell(3, 5).data_type, "n")
+                self.assertEqual(zero_sheet.cell(3, 16).value, 1)
+                self.assertEqual(zero_sheet.cell(3, 16).data_type, "n")
             finally:
                 workbook.close()
+
+    def test_level_column_uses_member_exp_and_respects_model_specific_bounds(self) -> None:
+        alliances = build_fixture_alliances()
+        alliances[2]["members"][0].update(exp="718842", seasonExp=735801, guixuLevel=999)
+        alliances[3]["members"][0].update(exp=718843)
+        alliances[4]["members"][0].update(exp=889629522)
+        alliances[5]["members"][0].update(exp=1896330800)
+        alliances[6]["members"][0].update(exp=1897622726)
+        alliances[7]["members"][0].update(seasonExp=718843, guixuLevel=85)
+        with tempfile.TemporaryDirectory() as tmp:
+            for kwargs, expected in (
+                ({}, [84, 85, None, None, None, None]),
+                ({"level_model": 1}, [84, 85, 1201, 2000, None, None]),
+            ):
+                with self.subTest(kwargs=kwargs):
+                    out = pathlib.Path(tmp) / "levels.xlsx"
+                    guixu_workbook.build_workbook(out, alliances, **kwargs)
+                    workbook = load_workbook(out, read_only=True, data_only=True)
+                    try:
+                        members = [
+                            next(sheet.iter_rows(min_row=3, max_row=3, min_col=1, max_col=16, values_only=True))
+                            for sheet in workbook.worksheets[1:]
+                        ]
+                        by_name = {row[1]: row for row in members}
+                        self.assertEqual([by_name[f"成员{i}"][15] for i in range(2, 8)], expected)
+                        self.assertEqual(by_name["成员2"][3], 718842)
+                        self.assertEqual(by_name["成员2"][13], 735801)
+                    finally:
+                        workbook.close()
 
     def test_duplicate_alliance_names_get_uid_sheet_suffix_and_invalid_names_are_sanitized(self) -> None:
         alliances = build_fixture_alliances()

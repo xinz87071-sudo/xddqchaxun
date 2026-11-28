@@ -20,8 +20,10 @@ def _login_frame(player_id: int, ret: int = 0) -> bytes:
     return guixu.base.build_packet(1, player_id, guixu.base.enc_int(1, ret))
 
 
-def _name_list_frame(player_id: int, entries: list[tuple[str, int]]) -> bytes:
+def _name_list_frame(player_id: int, entries: list[tuple[str, int]], model: int | None = None) -> bytes:
     payload = guixu.base.enc_int(1, 0)
+    if model is not None:
+        payload += guixu.base.enc_int(17, model)
     for name, server_id in entries:
         payload += guixu.base.enc_msg(8, guixu.base.enc_str(1, name) + guixu.base.enc_int(2, server_id))
     return guixu.base.build_packet(17501, player_id, payload)
@@ -242,7 +244,7 @@ class DirectGuixuTests(unittest.TestCase):
             if msg_id == guixu.base.S_PLAYER_PING:
                 ws.frames.append(guixu.base.build_packet(guixu.base.R_PLAYER_PING, player_id, b""))
             elif msg_id == 217501:
-                ws.frames.append(_name_list_frame(player_id, names))
+                ws.frames.append(_name_list_frame(player_id, names, model=2))
             elif msg_id == 217503:
                 ws.frames.append(_map_list_frame(player_id, alliances))
 
@@ -259,6 +261,7 @@ class DirectGuixuTests(unittest.TestCase):
             asyncio.run(client.connect())
             found = asyncio.run(client.discover())
         self.assertEqual([item["unionId"] for item in found], [uid for uid, _name in alliances])
+        self.assertEqual(client.level_model, 2)
         self.assertEqual(len(ws.sent), 4)
         for request_packet in ws.sent[2:]:
             msg_id, _pid, body, _full = next(iter(guixu.base.split_packets(request_packet)))

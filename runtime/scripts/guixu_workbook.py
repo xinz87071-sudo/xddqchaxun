@@ -10,14 +10,16 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from guixu_levels import infer_guixu_level
+
 
 EXPECTED_ALLIANCE_COUNT = 16
 SUMMARY_HEADERS = ["排名", "妖盟名", "unionId", "成员数", "总战力(Σ成员战力)", "平均战力"]
 # Keep every established member column in the same position; new optional
-# WarSeason fields are appended so existing Excel workflows remain compatible.
+# fields are appended so existing Excel workflows remain compatible.
 MEMBER_HEADERS = [
     "playerId", "昵称", "战力", "经验", "复活丹数量", "复活次数", "免费复活", "圣兽等级",
-    "功勋", "职位", "指挥官", "区服", "地区", "季经验", "分身战力",
+    "功勋", "职位", "指挥官", "区服", "地区", "季经验", "分身战力", "归墟等级",
 ]
 
 
@@ -163,7 +165,7 @@ def summarize_alliances(alliances: list[dict[str, Any]]) -> list[dict[str, Any]]
     return rows
 
 
-def _member_sheet_row(member: dict[str, Any]) -> list[Any]:
+def _member_sheet_row(member: dict[str, Any], level_model: int | None) -> list[Any]:
     powers = member.get("bodyFightValues") or []
     return [
         str(member["playerId"]),
@@ -181,10 +183,13 @@ def _member_sheet_row(member: dict[str, Any]) -> list[Any]:
         member.get("region"),
         _excel_exact_integer(member["seasonExp"]) if member.get("seasonExp") is not None else None,
         ", ".join(powers) if powers else None,
+        infer_guixu_level(member["exp"], model=level_model),
     ]
 
 
-def build_workbook(path: str | Path, alliances: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_workbook(
+    path: str | Path, alliances: list[dict[str, Any]], *, level_model: int | None = None
+) -> list[dict[str, Any]]:
     """Create a summary plus one detail worksheet per alliance; return exact summaries."""
     normalized = normalize_alliances(alliances)
     summaries = summarize_alliances(normalized)
@@ -246,7 +251,7 @@ def build_workbook(path: str | Path, alliances: list[dict[str, Any]]) -> list[di
             key=lambda member: (-member["fightValue"], member["playerId"]),
         )
         for member in ordered_members:
-            sheet.append(_member_sheet_row(member))
+            sheet.append(_member_sheet_row(member, level_model))
         # openpyxl promotes strings beginning with '=' to formula cells by
         # default. Mark all game/user-controlled text cells as explicit text.
         for row in sheet.iter_rows():
@@ -254,7 +259,7 @@ def build_workbook(path: str | Path, alliances: list[dict[str, Any]]) -> list[di
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
         sheet.freeze_panes = "A3"
-        for idx, width in enumerate([16, 20, 16, 16, 14, 12, 12, 12, 14, 10, 10, 12, 16, 16, 42], 1):
+        for idx, width in enumerate([16, 20, 16, 16, 14, 12, 12, 12, 14, 10, 10, 12, 16, 16, 42, 12], 1):
             sheet.column_dimensions[get_column_letter(idx)].width = width
 
     destination = Path(path)

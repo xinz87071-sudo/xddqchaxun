@@ -456,6 +456,7 @@ class WarSeasonClient:
         self.expected_group_id: Optional[int] = None
         self.enter_names: list[str] = []
         self.discovered_alliances: list[dict[str, Any]] = []
+        self.level_model: Optional[int] = None
         self._last_request_time = 0.0
         self._diagnostics_owner = diagnostics_owner if diagnostics_owner is not None else self
         self._diagnostics_owner._login_diagnostics = diagnostics.sanitize_diagnostics(
@@ -760,7 +761,15 @@ class WarSeasonClient:
         self.enter_names = extract_enter_names(enter)
         map_response = await self.request(self.MAP_REQ, self.MAP_RESP, self.group_field())
         self.discovered_alliances = extract_map_alliances(map_response)
-        return validate_discovered_alliances(self.enter_names, self.discovered_alliances)
+        alliances = validate_discovered_alliances(self.enter_names, self.discovered_alliances)
+        # This field is already in the existing enter response. Distinguish
+        # absence from malformed data so only absence uses the shared curve.
+        model = enter.get("f17")
+        self.level_model = (
+            model if type(model) is int and 0 <= model <= 2**31 - 1
+            else -1 if "f17" in enter else None
+        )
+        return alliances
 
     async def fetch_members(self, union_id: int) -> list[dict[str, Any]]:
         if self.expected_group_id is None:
