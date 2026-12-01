@@ -21,7 +21,7 @@ const STORAGE_KEY = 'wendingtai:admin-sidebar-collapsed-v1'
 const items = [
   { id: 'admin-overview', label: '运营概览', detail: '访问与更新状态', icon: CircleGauge },
   { id: 'admin-users', label: '账号管理', detail: '查询与账号状态', icon: UsersRound },
-  { id: 'admin-memberships', label: '会员管理', detail: '妖盟会员续费', icon: Crown },
+  { id: 'admin-memberships', label: '会员管理', detail: '妖盟与个人续费', icon: Crown },
   { id: 'admin-alliance-tags', label: '联盟标签', detail: '联盟归属维护', icon: Tags },
   { id: 'admin-alliances', label: '妖盟管理', detail: '采集清单维护', icon: Waypoints },
   { id: 'admin-guild-overviews', label: '妖盟概览', detail: '功能开通与配置', icon: PanelsTopLeft },

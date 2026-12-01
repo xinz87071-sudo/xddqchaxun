@@ -58,6 +58,7 @@ import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
 import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
 import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordResetRoutes.ts'
+import { createAdminPersonalMembershipRouteHandler } from './adminPersonalMembershipRoutes.ts'
 import { submitRegistrationDiscovery } from './registrationDiscoverySubmission.ts'
 import { createManagedAllianceRefresh } from './managedAllianceRefresh.ts'
 import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
@@ -626,6 +627,13 @@ const adminUserPasswordResetRouteHandler = createAdminUserPasswordResetRouteHand
   sendJson,
   sendAuthError,
   audit: (req, admin, details) => auditRequest(req, 'admin_user_password_reset', true, { ...details }, admin),
+})
+
+const adminPersonalMembershipRouteHandler = createAdminPersonalMembershipRouteHandler({
+  siteAuth,
+  sendJson,
+  sendAuthError,
+  audit: (req, admin, details) => auditRequest(req, 'admin_personal_membership_renewed', true, { ...details }, admin),
 })
 
 function auditRequest(
@@ -7172,6 +7180,7 @@ function apiMiddleware(): HttpMiddleware {
               return sendJson(res, 200, siteAuth.listAdminUsers(localUser, {
                 search: requestUrl.searchParams.get('search'),
                 role: requestUrl.searchParams.get('role'),
+                baseRole: requestUrl.searchParams.get('baseRole'),
                 status: requestUrl.searchParams.get('status'),
                 page: requestUrl.searchParams.get('page'),
                 pageSize: requestUrl.searchParams.get('pageSize'),
@@ -7182,6 +7191,11 @@ function apiMiddleware(): HttpMiddleware {
           }
 
           if (await adminUserPasswordResetRouteHandler({ req, res, pathname, localUser })) return
+
+          if (/^\/api\/admin\/users\/\d+\/personal-membership$/.test(pathname)) {
+            const input = req.method === 'POST' && localUser?.role === 'admin' ? parseJsonBody(body) : undefined
+            if (adminPersonalMembershipRouteHandler({ req, res, pathname, localUser, body: input })) return
+          }
 
           const adminUserStatusMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/status$/)
           if (adminUserStatusMatch && req.method === 'POST') {

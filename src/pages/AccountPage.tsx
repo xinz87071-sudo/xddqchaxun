@@ -54,6 +54,7 @@ export function AccountPage() {
   const guildPath = user.region_id && user.union_id
     ? `/guild/cross/${user.region_id}/${user.union_id}`
     : null
+  const personalMembership = user.personal_membership
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -146,6 +147,13 @@ export function AccountPage() {
             <dt>妖盟</dt><dd>{guildPath ? <Link to={guildPath}>{user.alliance_name}</Link> : user.alliance_name}</dd>
             <dt>会员状态</dt><dd>{user.flagship_active ? '有效' : '未开通'}</dd>
             <dt>到期时间</dt><dd>{user.flagship_expires_at ? formatDate(user.flagship_expires_at, true) : '—'}</dd>
+            {personalMembership && (
+              <>
+                <dt>个人会员状态</dt><dd>{personalMembership.active ? '有效' : '已到期'}</dd>
+                <dt>个人会员到期</dt><dd>{formatDate(personalMembership.expires_at, true)}</dd>
+                <dt>个人会员绑定妖盟</dt><dd>{personalMembership.alliance_name || '—'}</dd>
+              </>
+            )}
           </dl>
         </article>
       </div>

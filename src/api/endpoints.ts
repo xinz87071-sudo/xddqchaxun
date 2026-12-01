@@ -2,6 +2,7 @@ import { isAxiosError } from 'axios'
 import { api } from './client'
 import type {
   AlliancesStats,
+  AdminPersonalMembershipDetails,
   AdminSiteStats,
   AdminUserListResponse,
   AdminUserStatusFilter,
@@ -26,6 +27,7 @@ import type {
   RegistrationAlliance,
   RegistrationDiscoveryJob,
   RegistrationRegion,
+  RenewAdminPersonalMembershipInput,
   SearchResponse,
   SupremePrediction,
 } from './types'
@@ -38,11 +40,22 @@ export async function fetchAdminSiteStats() {
 export async function fetchAdminUsers(input: {
   search?: string
   role?: 'all' | 'admin' | 'member' | 'user'
+  baseRole?: 'all' | 'admin' | 'user'
   status?: AdminUserStatusFilter
   page?: number
   pageSize?: number
 } = {}) {
   const { data } = await api.get<AdminUserListResponse>('/admin/users', { params: input })
+  return data
+}
+
+export async function fetchAdminPersonalMembership(userId: number) {
+  const { data } = await api.get<AdminPersonalMembershipDetails>(`/admin/users/${userId}/personal-membership`)
+  return data
+}
+
+export async function renewAdminPersonalMembership(userId: number, input: RenewAdminPersonalMembershipInput) {
+  const { data } = await api.post<AdminPersonalMembershipDetails>(`/admin/users/${userId}/personal-membership`, input)
   return data
 }
 

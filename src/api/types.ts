@@ -27,6 +27,30 @@ export interface MeUser {
   parent_alliance: string
   flagship_active: boolean
   flagship_expires_at: string | null
+  personal_membership?: {
+    active: boolean
+    expires_at: string
+    region_id: number
+    union_id: string
+    alliance_name: string
+    region_name: string
+  } | null
+}
+
+export type PersonalMembershipGuildKey = { regionId: number; unionId: string }
+export type PersonalMembershipGuild = PersonalMembershipGuildKey & { allianceName: string; regionName: string }
+
+export interface AdminPersonalMembershipDetails {
+  userId: number
+  candidates: Array<PersonalMembershipGuild & { current: boolean; lastSeenAt: string; departedAt: string | null }>
+  defaultGuild: PersonalMembershipGuildKey | null
+  membership: (PersonalMembershipGuild & { active: boolean; expiresAt: string }) | null
+}
+
+export type RenewAdminPersonalMembershipInput = {
+  kind: 'week' | 'month' | 'custom-days'
+  days?: number
+  guild?: PersonalMembershipGuildKey
 }
 
 export interface MiniBindingStatus {

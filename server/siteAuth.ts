@@ -60,7 +60,42 @@ export interface SiteUser {
   parent_alliance: string
   flagship_active: boolean
   flagship_expires_at: string | null
+  personal_membership?: {
+    active: boolean
+    expires_at: string
+    region_id: number
+    region_name: string
+    union_id: string
+    alliance_name: string
+  } | null
 }
+
+interface PersonalMembershipGuildTarget {
+  regionId: number
+  unionId: string
+}
+
+interface PersonalMembershipGuildCandidate extends PersonalMembershipGuildTarget {
+  allianceName: string
+  regionName: string
+  current: boolean
+  lastSeenAt: string
+  departedAt: string | null
+}
+
+interface PersonalMembershipDetails {
+  userId: number
+  candidates: PersonalMembershipGuildCandidate[]
+  defaultGuild: PersonalMembershipGuildTarget | null
+  membership: null | (PersonalMembershipGuildTarget & {
+    active: boolean
+    expiresAt: string
+    allianceName: string
+    regionName: string
+  })
+}
+
+type PersonalMembershipDuration = { kind: 'week' | 'month' | 'custom-days'; days?: number }
 
 export interface AdminSiteStats {
   date: string
@@ -247,6 +282,18 @@ interface UserRow {
 
 interface MembershipRow {
   expires_at: string
+}
+
+type GuildScopeRow = Pick<UserRow, 'region_id' | 'region_name' | 'union_id' | 'alliance_name' | 'alliance_id'>
+
+interface PersonalMembershipRow extends GuildScopeRow, MembershipRow {}
+
+interface PersonalMembershipGuildRow {
+  region_id: number
+  union_id: string
+  union_name: string | null
+  last_seen_at: string
+  departed_at: string | null
 }
 
 interface CurrentAllianceMemberRow {
@@ -630,6 +677,17 @@ export class SiteAuthService {
         updated_by integer references site_users(id),
         primary key (region_id, union_id)
       );
+      create table if not exists site_personal_memberships (
+        user_id integer primary key references site_users(id) on delete cascade,
+        region_id integer not null,
+        region_name text not null default '',
+        union_id text not null,
+        alliance_id integer not null default 0,
+        alliance_name text not null,
+        expires_at text not null,
+        updated_at text not null,
+        updated_by integer not null references site_users(id)
+      );
       create table if not exists site_alliance_tags (
         region_id integer not null,
         union_id text not null,
@@ -781,7 +839,14 @@ export class SiteAuthService {
     `).get(row.region_id, row.union_id, nowIso()) as MembershipRow | undefined
   }
 
-  private currentAllianceTag(row: UserRow) {
+  private personalMembership(userId: number): PersonalMembershipRow | undefined {
+    return this.authDb.prepare(`
+      select region_id, region_name, union_id, alliance_id, alliance_name, expires_at
+      from site_personal_memberships where user_id = ?
+    `).get(userId) as PersonalMembershipRow | undefined
+  }
+
+  private currentAllianceTag(row: GuildScopeRow) {
     if (!row.region_id || !row.union_id) return undefined
     return this.authDb.prepare(`
       select tag_name, tag_color from site_alliance_tags
@@ -789,7 +854,7 @@ export class SiteAuthService {
     `).get(row.region_id, row.union_id) as { tag_name: string; tag_color: string } | undefined
   }
 
-  private currentAllianceMember(row: UserRow): CurrentAllianceMemberRow | undefined {
+  private currentAllianceMember(row: GuildScopeRow & Pick<UserRow, 'game_role_id'>): CurrentAllianceMemberRow | undefined {
     if (!this.historyDb || !row.region_id || !row.union_id || !row.game_role_id) return undefined
     try {
       return this.historyDb.prepare(`
@@ -816,7 +881,7 @@ export class SiteAuthService {
     return currentName
   }
 
-  private latestAlliancePower(row: UserRow) {
+  private latestAlliancePower(row: GuildScopeRow) {
     if (!this.historyDb || !row.region_id || !row.union_id) return '0'
     try {
       const result = this.historyDb.prepare(`
@@ -833,26 +898,45 @@ export class SiteAuthService {
   private publicUser(row: UserRow, persistCurrentRoleName = true): SiteUser {
     const membership = this.currentMembership(row)
     const currentMember = row.base_role === 'admin' ? undefined : this.currentAllianceMember(row)
-    const allianceTag = this.currentAllianceTag(row)
-    const active = row.base_role === 'admin' || Boolean(membership && currentMember)
+    const personal = row.base_role === 'admin' || row.disabled ? undefined : this.personalMembership(row.id)
+    const activePersonal = personal && personal.expires_at > this.clock().toISOString() ? personal : undefined
+    const guild = activePersonal ?? row
+    const allianceTag = this.currentAllianceTag(guild)
+    const sameGuild = guild.region_id === row.region_id && guild.union_id === row.union_id
+    const displayMember = activePersonal && !sameGuild
+      ? this.currentAllianceMember({ ...guild, game_role_id: row.game_role_id }) ?? currentMember
+      : currentMember
+    const active = row.base_role === 'admin' || Boolean(activePersonal || (membership && currentMember))
+    const expiries = [
+      activePersonal?.expires_at,
+      (!activePersonal || (sameGuild && currentMember)) ? membership?.expires_at : undefined,
+    ].filter((value): value is string => value !== undefined)
     const role: SiteRole = row.base_role === 'admin' ? 'admin' : active ? 'member' : 'user'
     return {
       id: row.id,
       username: row.username,
       role,
       role_name: persistCurrentRoleName
-        ? this.syncCurrentRoleName(row, currentMember)
-        : cleanText(currentMember?.player_name) || row.game_role_name,
+        ? this.syncCurrentRoleName(row, displayMember)
+        : cleanText(displayMember?.player_name) || row.game_role_name,
       role_id: row.game_role_id,
-      alliance_id: row.alliance_id,
-      alliance_name: row.alliance_name,
-      region_id: row.region_id,
-      region_name: row.region_name,
-      union_id: row.union_id,
-      total_power: this.latestAlliancePower(row),
+      alliance_id: guild.alliance_id,
+      alliance_name: guild.alliance_name,
+      region_id: guild.region_id,
+      region_name: guild.region_name,
+      union_id: guild.union_id,
+      total_power: this.latestAlliancePower(guild),
       parent_alliance: allianceTag?.tag_name || '',
       flagship_active: active,
-      flagship_expires_at: membership?.expires_at ?? null,
+      flagship_expires_at: expiries.sort().at(-1) ?? null,
+      ...(personal ? { personal_membership: {
+        active: Boolean(activePersonal),
+        expires_at: personal.expires_at,
+        region_id: personal.region_id,
+        region_name: personal.region_name,
+        union_id: personal.union_id,
+        alliance_name: personal.alliance_name,
+      }} : {}),
     }
   }
 
@@ -925,11 +1009,11 @@ export class SiteAuthService {
       roleId: syncedRow.game_role_id,
       gameRoleId: syncedRow.game_role_id,
       gameRoleName: publicUser.role_name,
-      allianceId: syncedRow.alliance_id,
-      allianceName: syncedRow.alliance_name,
-      regionId: syncedRow.region_id,
-      regionName: syncedRow.region_name,
-      unionId: syncedRow.union_id,
+      allianceId: publicUser.alliance_id,
+      allianceName: publicUser.alliance_name,
+      regionId: publicUser.region_id,
+      regionName: publicUser.region_name,
+      unionId: publicUser.union_id,
       disabled: Boolean(syncedRow.disabled),
       createdAt: syncedRow.created_at,
       updatedAt: syncedRow.updated_at,
@@ -2207,7 +2291,10 @@ export class SiteAuthService {
       select * from site_users where base_role = 'user' and disabled = 0
     `).all() as unknown as UserRow[]
     const memberUsers = userRows.reduce(
-      (count, row) => count + (this.currentMembership(row) && this.currentAllianceMember(row) ? 1 : 0),
+      (count, row) => count + (
+        (this.personalMembership(row.id)?.expires_at ?? '') > date.toISOString()
+        || Boolean(this.currentMembership(row) && this.currentAllianceMember(row)) ? 1 : 0
+      ),
       0,
     )
     return {
@@ -2428,6 +2515,152 @@ export class SiteAuthService {
       }
       this.authDb.exec('commit')
       return result
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+  }
+
+  private personalMembershipTarget(userIdValue: unknown) {
+    const user = this.userById(this.parseAdminUserId(userIdValue))
+    if (!user) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+    if (user.base_role === 'admin') {
+      throw new SiteAuthError('admin_account_protected', 403, '不能操作管理员账号')
+    }
+    if (user.disabled) throw new SiteAuthError('account_disabled', 409, '该账号已停用')
+    return user
+  }
+
+  private observedPersonalGuilds(user: UserRow): PersonalMembershipGuildCandidate[] {
+    if (!this.historyDb || !/^\d{6,20}$/.test(user.game_role_id)) return []
+    let rows: PersonalMembershipGuildRow[]
+    try {
+      rows = this.historyDb.prepare(`
+        select region_id, union_id, union_name, last_seen_at, departed_at
+        from member_union_status where player_id = ?
+        order by max(last_seen_at, coalesce(departed_at, last_seen_at)) desc,
+          (departed_at is not null) desc, (region_id = ?) desc, region_id, union_id
+      `).all(user.game_role_id, user.region_id) as unknown as PersonalMembershipGuildRow[]
+    } catch {
+      throw new SiteAuthError('member_data_unavailable', 503, '成员历史暂不可用，无法确认所属妖盟')
+    }
+    if (rows.length === 0) return []
+
+    const managed = this.authDb.prepare(`
+      select region_id, alliance_name, region_name from site_managed_alliances where union_id = ?
+    `)
+    const byUnion = new Map<string, PersonalMembershipGuildCandidate>()
+    for (const row of rows) {
+      if (!Number.isSafeInteger(row.region_id) || row.region_id <= 0
+        || !/^\d{6,20}$/.test(row.union_id) || !row.last_seen_at || byUnion.has(row.union_id)) continue
+      const catalog = managed.get(row.union_id) as Pick<GuildScopeRow, 'region_id' | 'alliance_name' | 'region_name'> | undefined
+      byUnion.set(row.union_id, {
+        regionId: row.region_id,
+        unionId: row.union_id,
+        regionName: row.region_id === catalog?.region_id ? catalog.region_name
+          : row.region_id === user.region_id ? user.region_name : '',
+        allianceName: cleanText(row.union_name) || catalog?.alliance_name
+          || (row.union_id === user.union_id ? user.alliance_name : '') || `妖盟 ${row.union_id}`,
+        current: row.departed_at === null,
+        lastSeenAt: row.last_seen_at,
+        departedAt: row.departed_at,
+      })
+    }
+    return [...byUnion.values()].sort((a, b) => Number(b.current) - Number(a.current))
+  }
+
+  private personalMembershipDetailsForUser(user: UserRow, now: string): PersonalMembershipDetails {
+    const observed = this.observedPersonalGuilds(user)
+    const current = observed.filter((candidate) => candidate.current)
+    const excluded = this.excludedAllianceIds()
+    const candidates = observed.filter((candidate) => !excluded.has(candidate.unionId))
+    const occurrence = (candidate?: PersonalMembershipGuildCandidate) => {
+      if (!candidate) return ''
+      return candidate.departedAt && candidate.departedAt > candidate.lastSeenAt
+        ? candidate.departedAt : candidate.lastSeenAt
+    }
+    const defaultCandidate = current.length === 1 ? current[0]
+      : current.length === 0 && occurrence(candidates[0]) !== occurrence(candidates[1]) ? candidates[0] : undefined
+    const defaultGuild = defaultCandidate && !excluded.has(defaultCandidate.unionId)
+      ? { regionId: defaultCandidate.regionId, unionId: defaultCandidate.unionId }
+      : null
+    const membership = this.personalMembership(user.id)
+    return {
+      userId: user.id,
+      candidates,
+      defaultGuild,
+      membership: membership ? {
+        active: membership.expires_at > now,
+        expiresAt: membership.expires_at,
+        regionId: membership.region_id,
+        unionId: membership.union_id,
+        allianceName: membership.alliance_name,
+        regionName: membership.region_name,
+      } : null,
+    }
+  }
+
+  personalMembershipDetails(admin: SiteUser, userId: number): PersonalMembershipDetails {
+    this.assertAdmin(admin)
+    return this.personalMembershipDetailsForUser(this.personalMembershipTarget(userId), this.clock().toISOString())
+  }
+
+  renewPersonalMembership(
+    admin: SiteUser,
+    userId: number,
+    duration: PersonalMembershipDuration,
+    target?: PersonalMembershipGuildTarget,
+  ): PersonalMembershipDetails {
+    this.assertAdmin(admin)
+    const days = duration?.kind === 'week' ? 7 : duration?.days
+    if (duration?.kind !== 'month' && (
+      !['week', 'custom-days'].includes(duration?.kind) || typeof days !== 'number'
+      || !Number.isInteger(days) || days < 1 || days > 3650
+    )) {
+      throw new SiteAuthError('invalid_membership_duration', 400, '请选择一周、一个月或 1–3650 天')
+    }
+
+    this.authDb.exec('begin immediate')
+    try {
+      this.assertAdmin(admin)
+      const user = this.personalMembershipTarget(userId)
+      const now = this.clock().toISOString()
+      const details = this.personalMembershipDetailsForUser(user, now)
+      const choice = target ?? details.defaultGuild
+      if (!choice) {
+        throw new SiteAuthError('personal_membership_guild_required', 422, '无法自动确定所属妖盟，请确认后再续费')
+      }
+      const guild = details.candidates.find((candidate) => (
+        candidate.regionId === choice.regionId && candidate.unionId === choice.unionId
+      ))
+      if (!guild) {
+        throw new SiteAuthError('personal_membership_guild_mismatch', 422, '只能绑定该角色可用的所属妖盟')
+      }
+      const base = new Date(details.membership?.active ? details.membership.expiresAt : now)
+      if (duration.kind === 'month') {
+        const day = base.getUTCDate()
+        base.setUTCMonth(base.getUTCMonth() + 1, 1)
+        const lastDay = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate()
+        base.setUTCDate(Math.min(day, lastDay))
+      } else {
+        base.setUTCDate(base.getUTCDate() + (days ?? 0))
+      }
+      const expiresAt = base.toISOString()
+      this.authDb.prepare(`
+        insert into site_personal_memberships (
+          user_id, region_id, region_name, union_id, alliance_id, alliance_name, expires_at, updated_at, updated_by
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        on conflict(user_id) do update set
+          region_id=excluded.region_id, region_name=excluded.region_name, union_id=excluded.union_id,
+          alliance_id=excluded.alliance_id, alliance_name=excluded.alliance_name,
+          expires_at=excluded.expires_at, updated_at=excluded.updated_at, updated_by=excluded.updated_by
+      `).run(user.id, guild.regionId, guild.regionName, guild.unionId, guild.unionId === user.union_id ? user.alliance_id : 0,
+        guild.allianceName, expiresAt, now, admin.id)
+      this.authDb.exec('commit')
+      return { ...details, membership: {
+        active: true, expiresAt, regionId: guild.regionId, unionId: guild.unionId,
+        allianceName: guild.allianceName, regionName: guild.regionName,
+      }}
     } catch (error) {
       this.authDb.exec('rollback')
       throw error

@@ -4,8 +4,30 @@ import { Minus } from 'lucide-react'
 import type { AllianceMembershipRow } from '../api/types'
 import { PowerText } from './PowerText'
 import { formatDate } from '../utils/format'
+import { AdminPersonalMembershipPanel } from './AdminPersonalMembershipPanel'
 
 export function AdminMembershipPanel() {
+  const [mode, setMode] = useState<'alliance' | 'personal'>('alliance')
+  const [personalOpened, setPersonalOpened] = useState(false)
+
+  return (
+    <div>
+      <div className="tabs" role="group" aria-label="会员管理类型">
+        <button className={`tab${mode === 'alliance' ? ' active' : ''}`} type="button"
+          aria-pressed={mode === 'alliance'} onClick={() => setMode('alliance')}>妖盟会员</button>
+        <button className={`tab${mode === 'personal' ? ' active' : ''}`} type="button"
+          aria-pressed={mode === 'personal'} onClick={() => {
+            setPersonalOpened(true)
+            setMode('personal')
+          }}>个人会员</button>
+      </div>
+      <div hidden={mode !== 'alliance'}><AdminAllianceMembershipPanel /></div>
+      {personalOpened && <div hidden={mode !== 'personal'}><AdminPersonalMembershipPanel /></div>}
+    </div>
+  )
+}
+
+function AdminAllianceMembershipPanel() {
   const [query, setQuery] = useState('')
   const [rows, setRows] = useState<AllianceMembershipRow[]>([])
   const [selected, setSelected] = useState<AllianceMembershipRow | null>(null)

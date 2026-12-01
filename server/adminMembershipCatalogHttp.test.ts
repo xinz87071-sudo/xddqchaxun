@@ -28,7 +28,7 @@ async function stop(child: ChildProcess) {
   try { await exited } finally { clearTimeout(timer) }
 }
 
-it('refreshes membership guild names from successful collection without changing membership identity or expiry', async () => {
+it('keeps guild renewals independent of a personal membership granted through the real website session', async () => {
   // Real HTTP, authentication and database; all files and credentials are synthetic.
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-membership-catalog-'))
   let child: ChildProcess | undefined
@@ -37,6 +37,16 @@ it('refreshes membership guild names from successful collection without changing
     const outputs = path.join(runtime, 'outputs')
     const password = `Fixture-${randomBytes(16).toString('hex')}`
     const authPath = path.join(directory, 'auth.sqlite3')
+    const historyPath = path.join(directory, 'history.sqlite3')
+    const history = new DatabaseSync(historyPath)
+    try {
+      history.exec(`create table member_union_status (
+        region_id integer, union_id text, player_id text, player_name text, union_name text, server_id integer,
+        last_seen_at text, departed_at text
+      )`)
+      history.prepare('insert into member_union_status values (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(regionId, unionId, '300000001', '历史成员', '采集新妖盟名', 310054, '2026-11-30 01:00:00', '2026-11-30 02:00:00')
+    } finally { history.close() }
     const referenceRows = [
       { union_id: unionId, alliance_name: '旧妖盟名', total_power: '100' },
       { union_id: '3100555082', alliance_name: '失败保留名', total_power: '200' },
@@ -72,7 +82,7 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
         XDDQ_OUTPUTS_ROOT: outputs, XDDQ_SCRIPTS_ROOT: path.join(directory, 'no-collectors'),
         XDDQ_REGIONS_FILE: path.join(directory, 'regions.json'),
         XDDQ_MOUNTAIN_CATALOG_FILE: path.join(directory, 'mountains.json'),
-        XDDQ_HISTORY_DB: path.join(directory, 'history.sqlite3'),
+        XDDQ_HISTORY_DB: historyPath,
         WENDINGTAI_AUTH_DB: authPath, WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-admin-seed.json'),
         WENDINGTAI_ADMIN_USERNAME: 'fixtureadmin', WENDINGTAI_ADMIN_PASSWORD: password,
         WENDINGTAI_REQUIRE_ORIGIN: 'true', WENDINGTAI_AUDIT_ROOT: path.join(directory, 'logs'),
@@ -137,6 +147,53 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       expect((await renewed.json() as { expiresAt: string }).expiresAt).toBe('2099-01-02T00:00:00.000Z')
       expect(db.prepare('select region_id,union_id,alliance_name from site_alliance_memberships').all())
         .toEqual([expect.objectContaining({ region_id: regionId, union_id: unionId, alliance_name: '再次更名' })])
+
+      const insert = db.prepare(`insert into site_users (
+        username, password_hash, base_role, game_role_id, game_role_name,
+        alliance_id, alliance_name, region_id, region_name, union_id, created_at, updated_at
+      ) select ?, password_hash, 'user', ?, ?, 8, '旧妖盟名', ?, '测试山头', ?, ?, ?
+        from site_users where username = 'fixtureadmin'`)
+      const selectedId = Number(insert.run('fixtureFormerMember', '300000001', '历史成员', regionId, unionId, observedAt, observedAt).lastInsertRowid)
+      insert.run('fixtureBystander', '300000002', '其他用户', regionId, unionId, observedAt, observedAt)
+      const account = async (username: string) => {
+        const response = await fetch(`${base}/api/user/login`, {
+          method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        })
+        expect(response.status).toBe(200)
+        const accountCookie = response.headers.get('set-cookie')?.split(';')[0] || ''
+        await response.arrayBuffer()
+        return (route: string, init: RequestInit = {}) => fetch(`${base}${route}`, {
+          ...init, headers: { Cookie: accountCookie, Origin: base, 'Content-Type': 'application/json' },
+        })
+      }
+      const memberRequest = await account('fixtureFormerMember')
+      const otherRequest = await account('fixtureBystander')
+      const route = `/api/admin/users/${selectedId}/personal-membership`
+      const readMe = async (r: typeof memberRequest) => {
+        const response = await r('/api/user/me')
+        expect(response.status).toBe(200)
+        return (await response.json() as { user: unknown }).user
+      }
+      expect(await readMe(memberRequest)).toMatchObject({ role: 'user' })
+      const denied = await memberRequest(route, { method: 'POST', body: JSON.stringify({ kind: 'week' }) })
+      expect(denied.status).toBe(403)
+      await denied.arrayBuffer()
+      const options = await request(route)
+      expect(options.status).toBe(200)
+      expect(options.headers.get('cache-control')).toBe('no-store')
+      expect(await options.json()).toMatchObject({
+        defaultGuild: { regionId, unionId }, candidates: [{ regionId, unionId, current: false }],
+      })
+      const granted = await request(route, { method: 'POST', body: JSON.stringify({ kind: 'week' }) })
+      expect(granted.status).toBe(200)
+      expect(await granted.json()).toMatchObject({ membership: { active: true, regionId, unionId } })
+      expect(await readMe(memberRequest)).toMatchObject({
+        role: 'member', region_id: regionId, union_id: unionId, personal_membership: { active: true },
+      })
+      expect(await readMe(otherRequest)).toMatchObject({ role: 'user' })
+      expect(db.prepare('select expires_at from site_alliance_memberships where region_id=? and union_id=?')
+        .get(regionId, unionId)).toMatchObject({ expires_at: '2099-01-02T00:00:00.000Z' })
     } finally { db.close() }
     const anonymous = await fetch(`${base}/api/admin/memberships`)
     expect(anonymous.status).toBe(403)
