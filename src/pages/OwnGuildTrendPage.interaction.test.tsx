@@ -25,23 +25,24 @@ const fixture: OwnGuildTrendResponse = {
   month: '2026-11', months: ['2026-11'], availableDates: dates, bonusAvailableDates: dates,
   startDate: dates[0], endDate: dates[1], guildName: '测试盟', memberCount,
   power: {
-    sampleCount: 32, improvedCount: 15, totalDelta: '-1600', overallDeltaPercent: -0.5,
+    sampleCount: 32, improvedCount: 15, totalDelta: '12000', overallDeltaPercent: 3.8,
     highest: { name: '成员1', powerDelta: '1500', powerDeltaPercent: 15 },
-    lowest: { name: '成员32', powerDelta: '-1600', powerDeltaPercent: -16 },
+    lowest: { name: '成员16', powerDelta: '0', powerDeltaPercent: 0 },
     rows: Array.from({ length: memberCount }, (_, i) => ({
       name: `成员${i + 1}`, minPower: '10000', maxPower: String(13200 - 100 * i),
-      powerDelta: i === 32 ? null : String((15 - i) * 100), powerDeltaPercent: i === 32 ? null : 15 - i,
+      powerDelta: i === 32 ? null : String(Math.max(0, 15 - i) * 100),
+      powerDeltaPercent: i === 32 ? null : Math.max(0, 15 - i),
       minLevel: 50, maxLevel: 51, levelDelta: 1,
     })),
   },
   bonus: {
-    sampleCount: 32, improvedCount: 15, damageBuffDeltaTotal: -16, damageReductionDeltaTotal: 0,
-    highest: { name: '成员1', bonusDelta: 15 }, lowest: { name: '成员32', bonusDelta: -16 },
+    sampleCount: 32, improvedCount: 15, damageBuffDeltaTotal: 120, damageReductionDeltaTotal: 0,
+    highest: { name: '成员1', bonusDelta: 15 }, lowest: { name: '成员16', bonusDelta: 0 },
     rows: Array.from({ length: memberCount }, (_, i) => ({
       name: `成员${i + 1}`, currentDamageBuff: 5000, currentDamageReduction: 6000,
       currentStrongSpirit: 100, currentWeakSpirit: 100, currentStrongHeal: 100, currentWeakHeal: 100,
-      damageBuffDelta: i === 32 ? null : 15 - i, damageReductionDelta: i === 32 ? null : 0,
-      bonusDelta: i === 32 ? null : 15 - i,
+      damageBuffDelta: i === 32 ? null : Math.max(0, 15 - i), damageReductionDelta: i === 32 ? null : 0,
+      bonusDelta: i === 32 ? null : Math.max(0, 15 - i),
     })),
   },
 }
@@ -75,7 +76,7 @@ async function click(button: HTMLButtonElement | null | undefined) {
   await act(async () => button!.click())
 }
 
-describe('guild trend ranking filter and signed change', () => {
+describe('guild trend ranking filter and nonnegative improvement', () => {
   it('shows all five power options and applies limits after sorting without changing the summary', async () => {
     await act(async () => root.render(<OwnGuildTrendPage />))
     expect(tableRows()).toHaveLength(33)
@@ -93,29 +94,33 @@ describe('guild trend ranking filter and signed change', () => {
     await click(buttons()[1])
     await click(container.querySelector('button[aria-label="按战力提升排序，当前默认"]'))
     expect(tableRows()).toHaveLength(5)
-    expect(firstName()).toBe('成员32')
-    expect(tableRows()[0].cells[4].textContent).toContain('-16%')
-    expect(tableRows()[0].cells[4].classList).toContain('guild-trend-negative')
+    expect(firstName()).toBe('成员16')
+    expect(tableRows()[0].cells[4].textContent).toBe('0% (0)')
+    expect(tableRows()[0].cells[4].classList).not.toContain('guild-trend-negative')
     expect(summary()).toBe(unfiltered)
     await click(buttons()[0])
     expect(tableRows()).toHaveLength(33)
     expect(fetchGuildTrends).not.toHaveBeenCalled()
   })
 
-  it('takes the first five bonus rows after ascending sort and preserves signed values', async () => {
+  it('takes the first five bonus rows after ascending sort and distinguishes zero from missing', async () => {
     search.params.set('view', 'bonus')
     await act(async () => root.render(<OwnGuildTrendPage />))
     expect(container.querySelector('#guild-trend-bonus-title')).not.toBeNull()
     expect(tableRows()).toHaveLength(33)
+    expect(tableRows()[0].cells[4].textContent).toBe('+1.5%')
+    expect(tableRows()[0].cells[5].textContent).toBe('0%')
+    expect(tableRows()[0].cells[6].textContent).toBe('+1.5%')
+    expect(tableRows().at(-1)?.cells[5].textContent).toBe('—')
     const unfiltered = summary()
     fetchGuildTrends.mockClear()
     await click(buttons()[1])
     await click(container.querySelector('button[aria-label="按增减和提升排序，当前默认"]'))
     expect(tableRows()).toHaveLength(5)
-    expect(firstName()).toBe('成员32')
-    expect(tableRows()[0].cells[4].textContent).toBe('-1.6%')
-    expect(tableRows()[0].cells[6].textContent).toBe('-1.6%')
-    expect(tableRows()[0].cells[6].classList).toContain('guild-trend-negative')
+    expect(firstName()).toBe('成员16')
+    expect(tableRows()[0].cells[4].textContent).toBe('0%')
+    expect(tableRows()[0].cells[6].textContent).toBe('0%')
+    expect(tableRows()[0].cells[6].classList).not.toContain('guild-trend-negative')
     expect(summary()).toBe(unfiltered)
     expect(fetchGuildTrends).not.toHaveBeenCalled()
   })

@@ -2873,7 +2873,7 @@ def query_union_monthly_trends(
     end_date: str = '',
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
-    """Summarize one active guild's member movement inside one inclusive date range."""
+    """Summarize one active guild's nonnegative member improvements inside an inclusive date range."""
     normalized_month = to_text(month).strip()
     if normalized_month and not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', normalized_month):
         raise ValueError('month must use YYYY-MM')
@@ -3039,7 +3039,7 @@ def query_union_monthly_trends(
         power_delta_percent = None
         if len(power_values) >= 2:
             start_power, end_power = power_values[0], power_values[-1]
-            power_delta = end_power - start_power
+            power_delta = max(0, end_power - start_power)
             power_delta_percent = round(power_delta * 100 / start_power, 1)
             overall_power_base += start_power
             overall_power_delta += power_delta
@@ -3058,8 +3058,8 @@ def query_union_monthly_trends(
         buff_values = [value for value in buff_values if value is not None]
         reduction_values = [optional_int(row['damage_reduction']) for row in member_rows]
         reduction_values = [value for value in reduction_values if value is not None]
-        buff_delta = buff_values[-1] - buff_values[0] if len(buff_values) >= 2 else None
-        reduction_delta = reduction_values[-1] - reduction_values[0] if len(reduction_values) >= 2 else None
+        buff_delta = max(0, buff_values[-1] - buff_values[0]) if len(buff_values) >= 2 else None
+        reduction_delta = max(0, reduction_values[-1] - reduction_values[0]) if len(reduction_values) >= 2 else None
         bonus_rows.append({
             'name': display_name,
             **{
@@ -3074,8 +3074,7 @@ def query_union_monthly_trends(
     power_samples = [row for row in power_rows if row['powerDelta'] is not None]
     power_improved = [row for row in power_samples if int(to_text(row['powerDelta'])) > 0]
     overall_power_delta_percent = (
-        (-1 if overall_power_delta < 0 else 1)
-        * ((abs(overall_power_delta) * 1000 + overall_power_base // 2) // overall_power_base) / 10
+        ((overall_power_delta * 1000 + overall_power_base // 2) // overall_power_base) / 10
         if overall_power_base > 0 else None
     )
     bonus_samples = [row for row in bonus_rows if row['bonusDelta'] is not None]

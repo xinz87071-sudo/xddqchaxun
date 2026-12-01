@@ -529,7 +529,7 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(selected_range['power']['rows'][1]['name'], '乙')
             self.assertIsNone(selected_range['power']['rows'][1]['minPower'])
 
-    def test_query_union_monthly_trends_preserves_signed_endpoint_changes(self):
+    def test_query_union_monthly_trends_counts_only_nonnegative_endpoint_improvements(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'
             with closing(sqlite3.connect(db_path)) as conn:
@@ -550,8 +550,8 @@ class HistoryDbTests(unittest.TestCase):
                     ('p1', '净降', '09', '1600', 103, '80', '190'),
                     ('p1', '净降', '10', 'not-recorded', 104, None, None),
                     ('p1', '净降', '11', '9900', 110, '999', '999'),
-                    ('p2', '净升', '06', '1000', 100, '600', '400'),
-                    ('p2', '净升', '10', '1100', 101, '605', '402'),
+                    ('p2', '净升', '06', '1000', 100, '4822', '6112'),
+                    ('p2', '净升', '10', '1100', 101, '5154', '5978'),
                     ('p3', '单样本', '08', '5000', 100, None, None),
                     # The importer uses 0 when a battle power is not present.
                     ('p3', '单样本', '10', '0', 100, None, None),
@@ -574,7 +574,7 @@ class HistoryDbTests(unittest.TestCase):
         by_name = {row['name']: row for row in power['rows']}
         self.assertEqual(by_name['净降'], {
             'name': '净降', 'minPower': '1600', 'maxPower': '2400',
-            'powerDelta': '-400', 'powerDeltaPercent': -20.0,
+            'powerDelta': '0', 'powerDeltaPercent': 0.0,
             'minLevel': 100, 'maxLevel': 107, 'levelDelta': 7,
         })
         self.assertIsNone(by_name['单样本']['powerDelta'])
@@ -583,14 +583,22 @@ class HistoryDbTests(unittest.TestCase):
         self.assertEqual(by_name['单样本']['maxPower'], '5000')
         self.assertEqual(power['sampleCount'], 2)
         self.assertEqual(power['improvedCount'], 1)
-        self.assertEqual(power['totalDelta'], '-300')
-        self.assertEqual(power['overallDeltaPercent'], -10.0)
+        self.assertEqual(power['totalDelta'], '100')
+        self.assertEqual(power['overallDeltaPercent'], 3.3)
         self.assertEqual(power['highest'], {'name': '净升', 'powerDelta': '100', 'powerDeltaPercent': 10.0})
-        self.assertEqual(power['lowest'], {'name': '净降', 'powerDelta': '-400', 'powerDeltaPercent': -20.0})
+        self.assertEqual(power['lowest'], {'name': '净降', 'powerDelta': '0', 'powerDeltaPercent': 0.0})
         bonus = result['bonus']
-        self.assertEqual(bonus['damageBuffDeltaTotal'], -15)
-        self.assertEqual(bonus['damageReductionDeltaTotal'], -8)
-        self.assertEqual(bonus['lowest'], {'name': '净降', 'bonusDelta': -30})
+        self.assertEqual(bonus['sampleCount'], 2)
+        self.assertEqual(bonus['improvedCount'], 1)
+        self.assertEqual(bonus['damageBuffDeltaTotal'], 332)
+        self.assertEqual(bonus['damageReductionDeltaTotal'], 0)
+        self.assertEqual(bonus['highest'], {'name': '净升', 'bonusDelta': 332})
+        self.assertEqual(bonus['lowest'], {'name': '净降', 'bonusDelta': 0})
+        self.assertEqual(
+            [(row['name'], row['damageBuffDelta'], row['damageReductionDelta'], row['bonusDelta'])
+             for row in bonus['rows']],
+            [('净升', 332, 0, 332), ('净降', 0, 0, 0), ('单样本', None, None, None)],
+        )
 
     def test_query_union_monthly_trends_exposes_bonus_dates_only_when_both_bonus_fields_exist(self):
         with tempfile.TemporaryDirectory() as tmp:
