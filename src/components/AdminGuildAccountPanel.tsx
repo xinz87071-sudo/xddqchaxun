@@ -3,8 +3,11 @@ import { Database, Layers3, MapPinned, MonitorDown, RefreshCw, Trash2 } from 'lu
 import {
   addManagedAlliance,
   fetchManagedAllianceDiscovery,
+  fetchManagedAllianceRefresh,
   fetchManagedAlliances,
   setManagedAllianceStatus,
+  startManagedAllianceRefresh,
+  type ManagedAllianceRefreshJob,
 } from '../api/endpoints'
 import type { ManagedAllianceAdminRow } from '../api/types'
 import {
@@ -50,6 +53,97 @@ import {
 } from './adminGuildAccountViewModel'
 
 type AllianceStatusFilter = 'all' | 'active' | 'excluded'
+type AllianceRefreshState = {
+  status: 'starting' | 'running' | 'success' | 'partial' | 'failed'
+  jobId?: string
+  message: string
+}
+
+function isAllianceRefreshBusy(state: AllianceRefreshState | undefined) {
+  return state?.status === 'starting' || state?.status === 'running'
+}
+
+function completedAllianceRefresh(job: ManagedAllianceRefreshJob): AllianceRefreshState {
+  const members = job.refresh?.membersUpdated ?? 0
+  const power = job.refresh?.unionPowerUpdated === true
+  const ratings = job.refresh?.monthlyRatingsUpdated === true
+  const ratedMembers = job.refresh?.ratedMembers ?? 0
+  const quotas = job.refresh?.ratingQuotasUpdated === true
+  const ratingText = ratings
+    ? `本月成员评级已更新 ${ratedMembers} 人`
+    : ratedMembers > 0 ? `本月成员评级仅更新 ${ratedMembers} 人` : '本月成员评级未更新'
+  const detail = [
+    members > 0 ? `已更新 ${members} 人的今日战力` : '今日成员战力未更新',
+    power ? '妖盟今日总战力已更新' : '妖盟今日总战力未更新',
+    ratingText,
+    quotas ? '四档人数及名额上限已更新' : '四档人数及名额上限未更新',
+  ].join('；')
+  if (job.status === 'success' && members > 0 && power && ratings && quotas) return { status: 'success', message: detail }
+  const status = members > 0 || power || ratings || ratedMembers > 0 || quotas ? 'partial' : 'failed'
+  const reason = job.message ? `。${job.message}` : ''
+  return { status, message: `${status === 'partial' ? '部分完成' : '更新失败'}：${detail}${reason}` }
+}
+
+function useAllianceRefreshJobs() {
+  const [states, setStates] = useState<Partial<Record<string, AllianceRefreshState>>>({})
+  const statesRef = useRef(states)
+  const mounted = useRef(true)
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  useEffect(() => {
+    mounted.current = true
+    const pending = timers.current
+    return () => {
+      mounted.current = false
+      pending.forEach(clearTimeout)
+      pending.clear()
+    }
+  }, [])
+
+  const update = useCallback((unionId: string, state: AllianceRefreshState) => {
+    if (!mounted.current) return
+    statesRef.current = { ...statesRef.current, [unionId]: state }
+    setStates(statesRef.current)
+  }, [])
+
+  const poll = useCallback(async function pollJob(unionId: string, jobId: string) {
+    const isCurrent = () => mounted.current && statesRef.current[unionId]?.jobId === jobId
+    if (!isCurrent()) return
+    timers.current.delete(unionId)
+    try {
+      const job = await fetchManagedAllianceRefresh(jobId)
+      if (!isCurrent()) return
+      if (job.id !== jobId || job.unionId !== unionId) throw new Error('任务编号或目标妖盟不匹配')
+      if (job.status === 'success' || job.status === 'failed') {
+        update(unionId, completedAllianceRefresh(job))
+        return
+      }
+      update(unionId, { status: 'running', jobId, message: job.message || '正在更新成员与今日战力…' })
+    } catch (reason) {
+      if (!isCurrent()) return
+      const detail = reason instanceof Error ? `：${reason.message}` : ''
+      update(unionId, { status: 'running', jobId, message: `进度暂时无法读取，将继续查询原任务${detail}` })
+    }
+    timers.current.set(unionId, setTimeout(() => { void pollJob(unionId, jobId) }, 2000))
+  }, [update])
+
+  const start = useCallback(async (row: ManagedAllianceAdminRow) => {
+    if (row.status !== 'active' || isAllianceRefreshBusy(statesRef.current[row.unionId])) return
+    update(row.unionId, { status: 'starting', message: '正在提交更新任务…' })
+    try {
+      const result = await startManagedAllianceRefresh(row.unionId, row.regionId)
+      if (!mounted.current) return
+      if (!result.jobId) throw new Error('服务端未返回更新任务编号')
+      update(row.unionId, { status: 'running', jobId: result.jobId, message: '正在更新成员与今日战力…' })
+      void poll(row.unionId, result.jobId)
+    } catch (reason) {
+      update(row.unionId, { status: 'failed',
+        message: reason instanceof Error ? reason.message : '启动妖盟更新失败' })
+    }
+  }, [poll, update])
+
+  return { states, start }
+}
+
 type AccountImportMode = 'catalog' | 'manual'
 type AccountJobAction = 'mumu-login' | 'collect-data' | 'manual-rating'
 type JiuyouGroupAccountResult = JiuyouGroupAccountData & {
@@ -244,6 +338,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
 
   const jsonRefresh = useAccountJsonRefreshJobs(() => load(query, status))
   const jiuyouGroupJobs = useAccountJiuyouGroupJobs(() => load(query, status))
+  const allianceRefresh = useAllianceRefreshJobs()
 
   useEffect(() => { void load('', 'all') }, [load])
 
@@ -718,25 +813,44 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           </form>
 
           <div className="admin-managed-list">
-            {rows.map((row) => (
-              <div className={`admin-managed-row ${row.status === 'excluded' ? 'is-excluded' : ''}`} key={`${row.regionId}:${row.unionId}`}>
-                <span>
-                  <strong>{row.allianceName || `妖盟 #${row.unionId}`}</strong>
-                  <small>{row.regionName} · #{row.unionId}</small>
-                </span>
-                <span className="admin-managed-actions">
-                  <em>{row.status === 'active' ? '采集中' : '已停用'}</em>
-                  <button
-                    type="button"
-                    className={row.status === 'active' ? 'btn btn-danger btn-sm' : 'btn btn-ghost btn-sm'}
-                    disabled={busyKey === `alliance:${row.unionId}`}
-                    onClick={() => void changeAllianceStatus(row)}
-                  >
-                    {row.status === 'active' ? '停用' : '恢复'}
-                  </button>
-                </span>
-              </div>
-            ))}
+            {rows.map((row) => {
+              const isActive = row.status === 'active'
+              const refresh = allianceRefresh.states[row.unionId]
+              const isBusy = isAllianceRefreshBusy(refresh)
+              const hasRefreshWarning = refresh?.status === 'failed' || refresh?.status === 'partial'
+              return (
+                <div className={`admin-managed-row ${isActive ? '' : 'is-excluded'}`} key={`${row.regionId}:${row.unionId}`}>
+                  <span>
+                    <strong>{row.allianceName || `妖盟 #${row.unionId}`}</strong>
+                    <small>{row.regionName} · #{row.unionId}</small>
+                    {refresh && (
+                      <small className={hasRefreshWarning ? 'admin-alliance-refresh-warning' : undefined}
+                        role={hasRefreshWarning ? 'alert' : 'status'}>{refresh.message}</small>
+                    )}
+                  </span>
+                  <span className="admin-managed-actions">
+                    <em>{isActive ? '采集中' : '已停用'}</em>
+                    {isActive && (
+                      <button type="button" className="btn btn-ghost btn-sm admin-alliance-refresh-button"
+                        disabled={isBusy || busyKey === `alliance:${row.unionId}`}
+                        aria-busy={isBusy}
+                        onClick={() => void allianceRefresh.start(row)}>
+                        <RefreshCw size={14} aria-hidden="true" />
+                        {isBusy ? '更新中…' : '更新成员与战力'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={isActive ? 'btn btn-danger btn-sm' : 'btn btn-ghost btn-sm'}
+                      disabled={busyKey === `alliance:${row.unionId}`}
+                      onClick={() => void changeAllianceStatus(row)}
+                    >
+                      {isActive ? '停用' : '恢复'}
+                    </button>
+                  </span>
+                </div>
+              )
+            })}
             {!rows.length && !loading && <div className="empty">没有匹配的妖盟</div>}
           </div>
           {summary.matched > rows.length && (

@@ -11,13 +11,15 @@ import json
 import os
 import pathlib
 import shutil
+import sqlite3
 import time
 from datetime import timedelta
-from contextlib import closing
+from contextlib import closing, nullcontext
 from typing import Any
 
 import collect_full_union_pool as pool
 import collection_control
+from rating_quota_collection import detail_quota_observation, persist_quota_observations, quota_coverage
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -166,6 +168,7 @@ class HistoryWriter:
         *,
         recorded_at: str,
         update_membership: bool,
+        exact_evidence: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return persist_completed_union(
             members,
@@ -173,6 +176,7 @@ class HistoryWriter:
             db_path=self.db_path,
             update_membership=update_membership,
             connection=self.connection,
+            exact_evidence=exact_evidence,
         )
 
     def close(self) -> None:
@@ -562,6 +566,8 @@ async def query_union_members(
     session: pool.Session,
     source: dict[str, Any],
     timeout: float,
+    *,
+    exact_evidence: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     union_id = pool.to_int(source.get("union_id"))
     server_id = pool.to_int(source.get("server_id")) or pool.server_id_from_union_id(union_id)
@@ -588,15 +594,37 @@ async def query_union_members(
     record_business_response(session, decoded)
     if pool.to_int(decoded.get("ret"), -1) != 0:
         return [], f"union detail ret={decoded.get('ret')}"
+    raw_members = decoded.get("memberList") or []
+    if exact_evidence is not None:
+        detail = decoded.get("otherUnionData") or {}
+        base_data = detail.get("baseData") or {}
+        if (type(decoded.get("ret")) is not int
+                or str(base_data.get("unionId")) != str(union_id)
+                or type(base_data.get("serverId")) is not int
+                or base_data.get("serverId") != server_id):
+            return [], "union detail identity mismatch"
+        expected_members = base_data.get("memberNum", detail.get("amount"))
+        if type(expected_members) is not int or expected_members <= 0 or expected_members != len(raw_members):
+            return [], "union detail roster incomplete"
     detail_name = str(decoded.get("allianceName") or "").strip() \
-        or pool.base.union_name_from_members(decoded.get("memberList") or [])
+        or pool.base.union_name_from_members(raw_members)
     if detail_name and not str(source.get("alliance_name") or "").strip():
         source = {**source, "alliance_name": detail_name}
     members = [
         member
-        for raw in decoded.get("memberList") or []
+        for raw in raw_members
         if (member := normalize_member(source, raw)) is not None
     ]
+    if exact_evidence is not None:
+        if (len(members) != len(raw_members) or len({member["player_id"] for member in members}) != len(members)
+                or any(pool.to_int(member["player_id"]) <= 0 or member["server_id"] <= 0 for member in members)):
+            return [], "union detail roster incomplete or duplicate"
+        observed_at = now_iso()
+        region_id = pool.to_int(source.get("region_id"))
+        exact_evidence.update(
+            observedAt=observed_at,
+            quota=detail_quota_observation(decoded, region_id, str(union_id), server_id, observed_at),
+        )
     annotate_query_account(members, session)
     return members, "" if members else "union detail returned no members"
 
@@ -655,6 +683,9 @@ class CollectionProgress:
         self.attr_failed = 0
         self.persisted_unions = 0
         self.persisted_members = 0
+        self.exact_evidence = {
+            "persistedTodayPowerCount": 0, "persistedRatingCount": 0, "ratingQuotasUpdated": False,
+        }
         self.database = {
             "ok": True,
             "recordedAt": "",
@@ -742,6 +773,7 @@ class CollectionProgress:
             "participatingAccounts": [dict(item) for item in self.accounts],
             "persistedUnionCount": self.persisted_unions,
             "persistedMemberCount": self.persisted_members,
+            **(self.exact_evidence if self.mode == "exact-union" else {}),
         }
 
     def database_summary(self) -> dict[str, Any]:
@@ -804,6 +836,10 @@ class CollectionProgress:
             persisted_members = pool.to_int(result.get("persistedMemberCount"))
             self.persisted_unions += persisted_unions
             self.persisted_members += persisted_members
+            if self.mode == "exact-union":
+                self.exact_evidence["persistedTodayPowerCount"] += pool.to_int(result.get("persistedTodayPowerCount"))
+                self.exact_evidence["persistedRatingCount"] += pool.to_int(result.get("persistedRatingCount"))
+                self.exact_evidence["ratingQuotasUpdated"] |= result.get("ratingQuotasUpdated") is True
             account = self._account(session)
             if account:
                 account["persistedUnionCount"] += persisted_unions
@@ -843,9 +879,15 @@ def persist_completed_union(
     db_path: pathlib.Path,
     update_membership: bool = True,
     connection: Any | None = None,
+    exact_evidence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     completed_unions = completed_union_keys(members)
     successful_unions = completed_unions if update_membership else []
+    if exact_evidence is not None:
+        if (len(completed_unions) != 1
+                or len({member_key(row) for row in members}) != len(members)
+                or exact_evidence.get("observedAt") != recorded_at):
+            raise ValueError("invalid exact member evidence")
     result = history_db.import_full_member_rows(
         members,
         recorded_at=recorded_at,
@@ -853,13 +895,50 @@ def persist_completed_union(
         db_path=db_path,
         prefer_latest_union_names=False,
         connection=connection,
-        observe_member_merge=update_membership,
+        observe_member_merge=update_membership and exact_evidence is None,
+        count_exact_evidence=exact_evidence is not None,
     )
     return {
         **result,
-        "persistedUnionCount": len(completed_unions),
-        "persistedMemberCount": pool.to_int(result.get("dailyRows")),
+        **({"ratingQuotasUpdated": persist_exact_quota(
+            exact_evidence.get("quota"), completed_unions[0], db_path, connection=connection,
+        )} if exact_evidence is not None else {}),
+        "persistedUnionCount": (
+            pool.to_int(result.get("membershipUnions")) if exact_evidence is not None else len(completed_unions)
+        ),
+        "persistedMemberCount": pool.to_int(result.get(
+            "persistedRosterCount" if exact_evidence is not None else "dailyRows"
+        )),
     }
+
+
+def persist_exact_quota(
+    quota: dict[str, Any] | None,
+    target: dict[str, Any],
+    db_path: pathlib.Path,
+    *,
+    connection: Any | None = None,
+) -> bool:
+    if (not quota or quota.get("quota_error") or quota.get("union_id") != target["union_id"]
+            or quota.get("source_region_id") != target["region_id"]):
+        return False
+    try:
+        db_context = closing(history_db.connect_db(db_path)) if connection is None else nullcontext(connection)
+        with db_context as conn:
+            changed = persist_quota_observations(db_path, [quota], connection=conn)
+            conn.commit()
+            if not changed:
+                return False
+            uid, server, region = quota["union_id"], quota["server_id"], quota["source_region_id"]
+            selected = quota_coverage(conn, None, quota["queried_at"][:7], [{
+                "unionId": uid, "homeServerId": server, "sourceRegionIds": [region],
+            }])[uid]
+            return selected["state"] == "complete" and selected["observedAt"] == quota["queried_at"]
+    except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+        if connection is not None:
+            connection.rollback()
+        print(f"[history] exact union quota unavailable: {type(error).__name__}", flush=True)
+        return False
 
 
 async def collect_union_members(
@@ -868,14 +947,17 @@ async def collect_union_members(
     timeout: float,
     coordinator: pool.RefreshCoordinator,
     collection_day: str,
+    *,
+    exact_evidence: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, pool.Session]:
     assert_collection_day(collection_day)
     members: list[dict[str, Any]] = []
     error = ""
     for attempt in range(2):
         try:
-            members, error = await query_union_members(current, source, timeout)
-            if members or error.startswith("union detail ret="):
+            members, error = await query_union_members(current, source, timeout, **(
+                {"exact_evidence": exact_evidence} if exact_evidence is not None else {}))
+            if members or error.startswith(("union detail ret=", "union detail identity", "union detail roster")):
                 break
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -1146,12 +1228,14 @@ async def persist_members(
     db_write_lock: asyncio.Lock,
     update_membership: bool,
     history_writer: HistoryWriter | None = None,
+    exact_evidence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     async with db_write_lock:
         return await asyncio.to_thread(
             (history_writer.persist if history_writer is not None else persist_completed_union),
             members,
             recorded_at=recorded_at,
+            **({"exact_evidence": exact_evidence} if exact_evidence is not None else {}),
             **({"update_membership": update_membership} if history_writer is not None else {
                 "db_path": db_path,
                 "update_membership": update_membership,
@@ -1171,6 +1255,8 @@ def group_members_by_union(members: list[dict[str, Any]]) -> list[list[dict[str,
 
 
 def collection_mode(args: argparse.Namespace) -> str:
+    if getattr(args, "exact_union_id", None):
+        return "exact-union"
     if getattr(args, "rating_probe", False):
         return "rating-probe"
     if getattr(args, "only_pending_levels", False):
@@ -1201,8 +1287,10 @@ async def collect_and_persist_union_shard(
 ) -> None:
     current = sessions[worker_index]
     for source in shard:
+        exact_evidence = {} if progress.mode == "exact-union" else None
         members, error, current = await collect_union_members(
             current, source, union_timeout, coordinator, collection_day,
+            **({"exact_evidence": exact_evidence} if exact_evidence is not None else {}),
         )
         sessions[worker_index] = current
         if not members:
@@ -1231,11 +1319,12 @@ async def collect_and_persist_union_shard(
         assert_collection_day(collection_day)
         result = await persist_members(
             members,
-            recorded_at=now_iso(),
+            recorded_at=exact_evidence["observedAt"] if exact_evidence is not None else now_iso(),
             db_path=db_path,
             db_write_lock=db_write_lock,
             history_writer=history_writer,
             update_membership=True,
+            **({"exact_evidence": exact_evidence} if exact_evidence is not None else {}),
         )
         await progress.persisted(current, result)
         members_out.extend(members)
@@ -1304,13 +1393,15 @@ async def collect_and_persist_pending_attribute_queue(
 
 async def run(args: argparse.Namespace) -> int:
     started_at = now_iso()
+    exact_union_id = getattr(args, "exact_union_id", None)
     enabled_modes = sum(bool(value) for value in (
+        exact_union_id,
         getattr(args, "rating_probe", False),
         getattr(args, "only_pending_today", False),
         getattr(args, "only_pending_levels", False),
     ))
     if enabled_modes > 1:
-        raise ValueError("rating probe and pending modes are mutually exclusive")
+        raise ValueError("exact union, rating probe and pending modes are mutually exclusive")
     if args.rating_probe:
         probe_pool_size = rating_probe_pool_size(args.limit_unions)
         args.pool_size = probe_pool_size
@@ -1324,6 +1415,7 @@ async def run(args: argparse.Namespace) -> int:
         pathlib.Path(args.index_json),
         args.limit_unions,
         pathlib.Path(args.management_db) if args.management_db else None,
+        exact_union_id=exact_union_id,
     )
     if not all_sources:
         raise RuntimeError("no unions to collect")
@@ -1430,7 +1522,7 @@ async def run(args: argparse.Namespace) -> int:
     # cross/top-N collector. Confirm each logged-in account's own actual scope
     # before member writes; target unions may belong to a different region.
     topology_results = []
-    for session in sessions:
+    for session in sessions if not exact_union_id else ():
         topology_results.append(await pool.record_session_rating_topology(
             session, db_path=pathlib.Path(args.db_path), timeout=args.union_timeout,
             source_path='full-member-pool#201651',
@@ -1590,6 +1682,7 @@ async def run(args: argparse.Namespace) -> int:
         "participatingAccounts": [dict(account) for account in progress.accounts],
         "persistedUnionCount": progress.persisted_unions,
         "persistedMemberCount": progress.persisted_members,
+        **(progress.exact_evidence if exact_union_id else {}),
         "unionTotal": len(sources),
         "knownUnionTotal": len(all_sources),
         "unionSuccess": progress.union_success,
@@ -1643,11 +1736,11 @@ async def run(args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--index-json", default=str(pool.DEFAULT_INDEX))
+    parser.add_argument("--index-json")
     parser.add_argument("--accounts-json", default=str(pool.DEFAULT_ACCOUNTS))
     parser.add_argument("--account-id", default="", help="只使用指定账号；不切换账号，用于受控验收")
     parser.add_argument("--pool-config", default=str(pool.DEFAULT_POOL_CONFIG))
-    parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument("--output-dir")
     parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
     parser.add_argument("--management-db", default=str(pool.DEFAULT_MANAGEMENT_DB))
     parser.add_argument("--pool-size", type=int, default=24)
@@ -1664,6 +1757,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--report-every-members", type=int, default=1000)
     parser.add_argument("--limit-unions", type=int, default=0)
     mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--exact-union-id", help="仅更新隔离索引中与此编号精确匹配的一个妖盟",
+    )
     mode_group.add_argument(
         "--rating-probe",
         action="store_true",
@@ -1683,7 +1779,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--auto-refresh", action="store_true", default=True)
     parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
-    return parser.parse_args()
+    args = parser.parse_args()
+    pool.validate_exact_union_paths(parser, args, DEFAULT_OUTPUT_DIR)
+    return args
 
 
 def main() -> int:

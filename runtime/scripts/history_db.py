@@ -37,6 +37,7 @@ from rating_merge_epochs import (
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = ROOT / 'data' / 'xddq_history.sqlite3'
 DEFAULT_CROSS_ROOT = ROOT / 'outputs' / 'cross_regions'
+EXACT_UNION_SOURCE_MARKER = '#exact-union='
 MEMBER_DAILY_ATTR_COLUMNS = (
     'damage_buff',
     'damage_reduction',
@@ -664,6 +665,7 @@ def _import_full_member_rows(
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
     prefer_latest_union_names: bool = True,
     observe_member_merge: bool = False,
+    count_exact_evidence: bool = False,
 ) -> dict[str, Any]:
     """Upsert daily power/realm and latest-only member attributes."""
     normalized_at = normalize_recorded_at(recorded_at)
@@ -671,9 +673,29 @@ def _import_full_member_rows(
     daily_rows = 0
     latest_attr_rows = 0
     attr_failures = 0
+    persisted_today_power = 0
+    persisted_ratings = 0
     normalized_members: list[dict[str, Any]] = []
     merge_observations: list[dict[str, Any]] = []
     with closing(connect_db(db_path)) as conn:
+        if count_exact_evidence:
+            successful_unions = list(successful_unions)
+            conn.execute('BEGIN IMMEDIATE')
+            if successful_unions:
+                target = successful_unions[0]
+                previous = conn.execute(
+                    '''select max(recorded_at) from member_union_collection_runs
+                       where region_id=? and union_id=?''',
+                    (target['region_id'], target['union_id']),
+                ).fetchone()[0]
+                if previous is not None and previous >= normalized_at:
+                    conn.commit()
+                    return {
+                        'ok': False, 'recordedAt': normalized_at, 'recordedDay': recorded_day,
+                        'dailyRows': 0, 'latestAttributeRows': 0, 'attributeFailures': 0,
+                        'persistedTodayPowerCount': 0, 'persistedRatingCount': 0, 'persistedRosterCount': 0,
+                        'membershipUnions': 0, 'joinedEvents': 0, 'departedEvents': 0,
+                    }
         if observe_member_merge:
             from member_merge_observations import observe_collected_member_merges
             members = list(members)
@@ -740,6 +762,17 @@ def _import_full_member_rows(
                 (region_id, union_id),
                 to_text(member.get('union_name')),
             )
+            fight_power = to_text(member.get('fight_power') or member.get('fightValue') or '0', '0')
+            has_current_power = not count_exact_evidence or (
+                re.fullmatch(r'[0-9]{1,128}', fight_power) is not None and int(fight_power) > 0
+            )
+            if not has_current_power:
+                previous_power = conn.execute(
+                    '''select last_power from member_union_status
+                       where region_id=? and union_id=? and player_id=?''',
+                    (region_id, union_id, player_id),
+                ).fetchone()
+                fight_power = to_text(previous_power[0] if previous_power else None, '0')
             normalized_members.append({
                 'region_id': region_id,
                 'union_id': union_id,
@@ -747,13 +780,13 @@ def _import_full_member_rows(
                 'server_id': to_int(member.get('server_id') or member.get('serverId')),
                 'player_name': to_text(member.get('player_name') or member.get('name')),
                 'union_name': union_name,
-                'fight_power': to_text(member.get('fight_power') or member.get('fightValue') or '0', '0'),
+                'fight_power': fight_power,
                 'realm_id': to_int(member.get('realm_id') or member.get('realmsId'), 0),
                 'position': to_text(member.get('position')),
                 'rate': None if member.get('rate') in (None, '') else to_text(member.get('rate')),
             })
-            conn.execute(
-                '''
+            daily_write = conn.execute(
+                f'''
                 insert into member_daily_history (
                   player_id, recorded_day, recorded_at, region_id, union_id,
                   server_id, player_name, union_name, fight_power, realm_id,
@@ -761,11 +794,11 @@ def _import_full_member_rows(
                   strong_heal, weak_heal, strong_spirit, weak_spirit,
                   parry, reduce_parry, breaking_armor, reduce_breaking_armor,
                   universe_level, universe_puzzle_level, divine_spinal_level
-                ) values (
+                ) select
                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                   ?, ?, ?, ?, ?
-                )
+                where ?
                 on conflict(player_id, recorded_day) do update set
                   recorded_at=excluded.recorded_at,
                   region_id=excluded.region_id,
@@ -832,7 +865,7 @@ def _import_full_member_rows(
                     when excluded.divine_spinal_level is null then member_daily_history.divine_spinal_level
                     else excluded.divine_spinal_level
                   end
-                where excluded.recorded_at >= member_daily_history.recorded_at
+                where excluded.recorded_at {'>' if count_exact_evidence else '>='} member_daily_history.recorded_at
                 ''',
                 (
                     player_id,
@@ -843,7 +876,7 @@ def _import_full_member_rows(
                     to_int(member.get('server_id') or member.get('serverId')),
                     to_text(member.get('player_name') or member.get('name')),
                     union_name,
-                    to_text(member.get('fight_power') or member.get('fightValue') or '0', '0'),
+                    fight_power,
                     to_int(member.get('realm_id') or member.get('realmsId'), 0),
                     to_text(member.get('position')),
                     None if member.get('rate') in (None, '') else to_text(member.get('rate')),
@@ -852,15 +885,24 @@ def _import_full_member_rows(
                     *daily_latest_values,
                     *daily_combat_values,
                     *level_values,
+                    has_current_power,
                 ),
             )
-            daily_rows += 1
+            daily_rows += max(0, daily_write.rowcount) if count_exact_evidence else 1
+            if count_exact_evidence and daily_write.rowcount:
+                persisted_today_power += 1
 
             # A successful current-month game response may revise a previously
             # saved grade. Missing fields still never erase a successful grade.
             raw_rate = member.get('rate')
             monthly_rate = normalize_game_rate(raw_rate)
             if monthly_rate is not None and 0 <= monthly_rate <= 4:
+                check_key = (normalized_at[:7], region_id, union_id, player_id)
+                check_sql = '''
+                    select last_success_at, last_rate, source from member_monthly_rating_checks
+                    where rating_month=? and region_id=? and union_id=? and player_id=?
+                '''
+                prior_check = conn.execute(check_sql, check_key).fetchone() if count_exact_evidence else None
                 store_monthly_rating(
                     conn,
                     rating_month=normalized_at[:7], region_id=region_id,
@@ -869,6 +911,12 @@ def _import_full_member_rows(
                     server_id=_rating_server_id(member.get('server_id') or member.get('serverId')),
                     refresh_current=True,
                 )
+                if count_exact_evidence:
+                    accepted_check = conn.execute(check_sql, check_key).fetchone()
+                    if (accepted_check is not None
+                            and tuple(accepted_check) == (normalized_at, monthly_rate, 'full-member')
+                            and (prior_check is None or prior_check[0] != normalized_at)):
+                        persisted_ratings += 1
 
             has_level_data = any(value is not None for value in level_values)
             if attrs_ok or has_level_data:
@@ -957,6 +1005,9 @@ def _import_full_member_rows(
         'latestAttributeRows': latest_attr_rows,
         'attributeFailures': attr_failures,
         **({'memberMergeObservations': merge_observations} if observe_member_merge else {}),
+        **({'persistedTodayPowerCount': persisted_today_power, 'persistedRatingCount': persisted_ratings,
+            'persistedRosterCount': len(normalized_members) if membership_result['membershipUnions'] else 0}
+           if count_exact_evidence else {}),
         **membership_result,
     }
 
@@ -970,6 +1021,7 @@ def import_full_member_rows(
     prefer_latest_union_names: bool = True,
     connection: sqlite3.Connection | None = None,
     observe_member_merge: bool = False,
+    count_exact_evidence: bool = False,
 ) -> dict[str, Any]:
     if connection is None:
         return _import_full_member_rows(
@@ -979,6 +1031,7 @@ def import_full_member_rows(
             db_path=db_path,
             prefer_latest_union_names=prefer_latest_union_names,
             observe_member_merge=observe_member_merge,
+            count_exact_evidence=count_exact_evidence,
         )
 
     original_connect_db = connect_db
@@ -992,6 +1045,7 @@ def import_full_member_rows(
             db_path=db_path,
             prefer_latest_union_names=prefer_latest_union_names,
             observe_member_merge=observe_member_merge,
+            count_exact_evidence=count_exact_evidence,
         )
     finally:
         globals()["connect_db"] = original_connect_db
@@ -2366,10 +2420,77 @@ def import_all_snapshots(
     }
 
 
+def _import_exact_union_power(
+    results: list[Any],
+    exact_union_id: str,
+    source_path: str,
+    db_path: pathlib.Path | str,
+) -> dict[str, Any]:
+    if not isinstance(exact_union_id, str) or not re.fullmatch(r'[1-9][0-9]{0,31}', exact_union_id):
+        raise ValueError('invalid exact union id')
+    matches = [
+        row for row in results
+        if isinstance(row, dict) and to_text(row.get('union_id')) == exact_union_id
+    ]
+    if len(matches) != 1 or matches[0].get('status') != 'success' or matches[0].get('stale') is True:
+        raise ValueError('expected one fresh successful exact union observation')
+    row = matches[0]
+    region, server = (to_text(row.get(key)) for key in ('source_region_id', 'server_id'))
+    power = to_text(row.get('total_power_raw') or row.get('total_power'))
+    if not all(re.fullmatch(r'[1-9][0-9]{0,15}', value) for value in (region, server)):
+        raise ValueError('missing or invalid exact union region/server')
+    if not re.fullmatch(r'[0-9]{1,128}', power) or not int(power):
+        raise ValueError('missing or invalid exact union power')
+    try:
+        observed_at = dt.datetime.fromisoformat(to_text(row.get('queried_at')).replace('Z', '+00:00'))
+        if observed_at.tzinfo is None:
+            raise ValueError('missing time zone')
+        recorded_at = normalize_recorded_at(observed_at.isoformat())
+    except (ValueError, OverflowError) as error:
+        raise ValueError('missing or invalid exact union observation time') from error
+    region_id, server_id = int(region), int(server)
+
+    with closing(connect_db(db_path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        previous = conn.execute(
+            '''select union_rank, union_name, leader_name, recorded_at
+               from union_power_history where region_id = ? and union_id = ?
+               order by recorded_at desc limit 1''',
+            (region_id, exact_union_id),
+        ).fetchone()
+        skipped = previous is not None and previous['recorded_at'] >= recorded_at
+        if not skipped:
+            conn.execute(
+                '''insert into union_power_history (
+                     region_id, union_id, server_id, union_name, union_rank, total_power,
+                     member_count, leader_name, recorded_at, source_path
+                   ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (
+                    region_id, exact_union_id, server_id,
+                    to_text(row.get('alliance_name')) or (previous['union_name'] if previous else ''),
+                    previous['union_rank'] if previous else None, power,
+                    to_int(row.get('member_count'), 0),
+                    to_text(row.get('leader_name')) or (previous['leader_name'] if previous else ''),
+                    recorded_at, f'{source_path}{EXACT_UNION_SOURCE_MARKER}{exact_union_id}',
+                ),
+            )
+        conn.commit()
+    return {
+        'ok': not skipped,
+        'recordedAt': recorded_at,
+        'importedRegions': int(not skipped),
+        'skippedRegions': int(skipped),
+        'unionRows': int(not skipped),
+        'quotaRows': 0,
+        'sourcePath': source_path,
+    }
+
+
 def import_full_union_pool_file(
     artifact_path: pathlib.Path | str,
     *,
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
+    exact_union_id: str | None = None,
 ) -> dict[str, Any]:
     """Import current all-union summaries without replacing member history."""
     from rating_quota_collection import persist_quota_observations
@@ -2379,11 +2500,13 @@ def import_full_union_pool_file(
     results = artifact.get('results') if isinstance(artifact, dict) else None
     if not isinstance(results, list):
         raise ValueError(f'全妖盟结果缺少 results：{path}')
+    source_path = source_path_text(path)
+    if exact_union_id is not None:
+        return _import_exact_union_power(results, exact_union_id, source_path, db_path)
     recorded_at = normalize_recorded_at(
         artifact.get('completedAt') or artifact.get('startedAt')
     )
     recorded_day = recorded_at[:10]
-    source_path = source_path_text(path)
     by_region: dict[int, list[dict[str, Any]]] = {}
     for result in results:
         if (
@@ -3227,11 +3350,22 @@ def iter_search_latest_local_data(
 
     max_rows = max(1, min(to_int(limit, 50) or 50, 50))
     pattern = f"%{escape_like(keyword)}%"
-    latest_union_runs_sql = '''
+    exact_union_source_test = f"source_path like '%{EXACT_UNION_SOURCE_MARKER}' || union_id"
+    latest_union_runs_sql = f'''
         with latest_runs as (
           select region_id, max(recorded_at) as recorded_at
           from union_power_history
+          where not ({exact_union_source_test})
           group by region_id
+        ), latest_alliances as (
+          select history.*, row_number() over (
+            partition by history.region_id, history.union_id order by history.recorded_at desc
+          ) as observation_rank
+          from union_power_history as history
+          left join latest_runs on latest_runs.region_id = history.region_id
+          where latest_runs.recorded_at = history.recorded_at
+             or (({exact_union_source_test}) and
+                 (latest_runs.recorded_at is null or history.recorded_at > latest_runs.recorded_at))
         )
     '''
     # Search must not run schema migrations or write the history database.
@@ -3264,14 +3398,13 @@ def iter_search_latest_local_data(
                 select history.region_id, history.union_id, history.server_id, history.union_name,
                        history.union_rank, history.total_power, history.member_count,
                        history.leader_name, history.recorded_at
-                from union_power_history as history
-                inner join latest_runs
-                  on latest_runs.region_id = history.region_id
-                 and latest_runs.recorded_at = history.recorded_at
-                where history.union_name like ? escape '\\'
+                from latest_alliances as history
+                where history.observation_rank = 1 and (
+                   history.union_name like ? escape '\\'
                    or history.union_id like ? escape '\\'
                    or coalesce(history.leader_name, '') like ? escape '\\'
                    or cast(history.server_id as text) like ? escape '\\'
+                )
                 order by decimal_valid(history.total_power) desc,
                          cast(history.total_power as text) collate decimal_order desc,
                          history.union_name collate nocase asc, history.union_id asc

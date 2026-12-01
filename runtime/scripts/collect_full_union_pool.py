@@ -450,11 +450,26 @@ def load_union_rows(
     index_path: pathlib.Path,
     limit: int = 0,
     management_db: pathlib.Path | None = DEFAULT_MANAGEMENT_DB,
+    *,
+    exact_union_id: str | None = None,
 ) -> list[dict[str, Any]]:
     artifact = read_json(index_path)
     unions = artifact.get("unions") if isinstance(artifact, dict) else None
     if not isinstance(unions, list):
         raise RuntimeError("union index does not contain a unions array")
+    if exact_union_id is not None:
+        if not re.fullmatch(r"[1-9][0-9]{7,19}", exact_union_id):
+            raise RuntimeError("invalid exact union ID")
+        if len(unions) != 1 or not isinstance(unions[0], dict):
+            raise RuntimeError("exact union index must contain exactly one target")
+        row = unions[0]
+        if str(row.get("union_id")) != exact_union_id:
+            raise RuntimeError("exact union index target does not match the requested ID")
+        if any(type(row.get(key)) is not int or row[key] <= 0 for key in ("region_id", "server_id")):
+            raise RuntimeError("exact union index target must contain a valid region and server")
+        if exact_union_id in load_excluded_union_ids(management_db):
+            raise RuntimeError("exact union target is excluded")
+        return [dict(row, union_id=exact_union_id)]
     if not unions:
         fallback_path = (
             index_path.parent.parent
@@ -536,6 +551,26 @@ def load_union_rows(
         rows.append(dict(item, union_id=str(union_id)))
     rows.sort(key=lambda item: to_int(item.get("union_id")))
     return rows[:limit] if limit > 0 else rows
+
+
+def validate_exact_union_paths(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    default_output_dir: pathlib.Path,
+) -> None:
+    if args.exact_union_id is None:
+        args.index_json = args.index_json or str(DEFAULT_INDEX)
+        args.output_dir = args.output_dir or str(default_output_dir)
+        return
+    if not re.fullmatch(r"[1-9][0-9]{7,19}", args.exact_union_id):
+        parser.error("--exact-union-id must be a positive numeric union ID")
+    if not args.index_json or not args.output_dir:
+        parser.error("--exact-union-id requires an explicit --index-json and --output-dir")
+    if (
+        pathlib.Path(args.index_json).resolve() == DEFAULT_INDEX.resolve()
+        or pathlib.Path(args.output_dir).resolve() == default_output_dir.resolve()
+    ):
+        parser.error("--exact-union-id requires isolated collection paths")
 
 
 def load_resume_success(path: pathlib.Path | None) -> dict[str, dict[str, Any]]:
@@ -1634,6 +1669,9 @@ async def _query_union_once(session: Session, source: dict[str, Any], timeout: f
     if msg_id != cross.R_UNION_LIST or response is None:
         raise RuntimeError(f"union response missing; seen={seen}")
     decoded = cross.decode_rsp_union_list(response)
+    exact_refresh = source.get("_exact_refresh") is True
+    if exact_refresh and decoded.get("ret") != 0:
+        return await query_union_detail_summary(session, source, timeout)
     unions = decoded.get("unionList") or []
     exact = next(
         (
@@ -1646,6 +1684,11 @@ async def _query_union_once(session: Session, source: dict[str, Any], timeout: f
     if exact is None:
         return await query_union_detail_summary(session, source, timeout)
     normalized = cross.normalize_union_rank(exact, 1, {})
+    if exact_refresh and (
+        to_int(normalized.get("serverId")) != to_int(source.get("server_id"))
+        or not re.fullmatch(r"[1-9][0-9]{0,127}", str(normalized.get("union_fight_raw") or ""))
+    ):
+        return await query_union_detail_summary(session, source, timeout)
     return {
         "status": "success",
         "union_id": str(union_id),
@@ -1712,7 +1755,21 @@ async def query_union_detail_summary(
         for member in members
     ]
     total_power = sum(value for value in fight_values if value is not None)
-    if not members:
+    invalid_exact = False
+    if source.get("_exact_refresh") is True:
+        detail = decoded.get("otherUnionData") or {}
+        identity = detail.get("baseData") or {}
+        player_ids = [to_int((member.get("playerData") or {}).get("playerId")) for member in members]
+        invalid_exact = (
+            type(decoded.get("ret")) is not int
+            or str(identity.get("unionId")) != str(union_id)
+            or identity.get("serverId") != server_id
+            or identity.get("memberNum", detail.get("amount")) != len(members)
+            or not all(player_ids)
+            or len(set(player_ids)) != len(members)
+            or any(value is None or value <= 0 for value in fight_values)
+        )
+    if not members or invalid_exact:
         return {
             "status": "unavailable",
             "union_id": str(union_id),
@@ -1725,7 +1782,7 @@ async def query_union_detail_summary(
             "query_account_id": session.candidate.account_id,
             "query_method": "union_detail_sum",
             "queried_at": now_iso(),
-            "error": "union detail returned no members",
+            "error": "union detail identity or power incomplete" if invalid_exact else "union detail returned no members",
         }
     return {
         "status": "success",
@@ -1928,7 +1985,8 @@ def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
 
 async def run(args: argparse.Namespace) -> int:
     started_at = now_iso()
-    mode = "only-pending-today" if args.only_pending_today else "all-existing"
+    exact_union_id = getattr(args, "exact_union_id", None)
+    mode = "exact-union" if exact_union_id else "only-pending-today" if args.only_pending_today else "all-existing"
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = pathlib.Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1939,13 +1997,14 @@ async def run(args: argparse.Namespace) -> int:
         pathlib.Path(args.index_json),
         args.limit,
         pathlib.Path(args.management_db) if args.management_db else None,
+        exact_union_id=exact_union_id,
     )
     active_union_ids = {str(row.get("union_id")) for row in all_rows}
-    resume_path = pathlib.Path(args.resume_json) if args.resume_json else None
+    resume_path = pathlib.Path(args.resume_json) if args.resume_json and not exact_union_id else None
     prior_success = load_resume_success(resume_path)
     preserved_success = (
         load_resume_success(latest_path)
-        if args.preserve_previous and latest_path.is_file()
+        if not exact_union_id and args.preserve_previous and latest_path.is_file()
         else {}
     )
     prior_success = {
@@ -2077,7 +2136,7 @@ async def run(args: argparse.Namespace) -> int:
     # session before union work starts. A failed observation is diagnostic only:
     # it must not turn an otherwise valid union collection into a task failure.
     topology_results: list[dict[str, Any]] = []
-    for session in sessions:
+    for session in sessions if not exact_union_id else ():
         topology_results.append(
             await record_session_rating_topology(
                 session,
@@ -2111,7 +2170,8 @@ async def run(args: argparse.Namespace) -> int:
         flush=True,
     )
 
-    write_pool_config(pool_config_path, sessions)
+    if not exact_union_id:
+        write_pool_config(pool_config_path, sessions)
 
     full_assignments = assign_rows(all_rows, sessions)
     pending_ids = {str(row.get("union_id")) for row in rows}
@@ -2163,6 +2223,9 @@ async def run(args: argparse.Namespace) -> int:
     progress = Progress(
         len(rows), args.report_every, checkpoint_path, started_at, args.job_id, mode
     )
+    if exact_union_id:
+        for row in rows:
+            row["_exact_refresh"] = True
     await asyncio.gather(
         *(
             worker(
@@ -2245,11 +2308,14 @@ async def run(args: argparse.Namespace) -> int:
     )
     write_json(checkpoint_path, final)
     history_result: dict[str, Any] | None = None
-    if not args.no_history:
+    if not args.no_history and (not exact_union_id or final_success == 1):
         history_result = history_db.import_full_union_pool_file(
             json_path,
             db_path=pathlib.Path(args.history_db),
+            **({"exact_union_id": exact_union_id} if exact_union_id else {}),
         )
+        if exact_union_id:
+            write_json(output_dir / "full_union_history.json", history_result)
         print(
             f"[history] regions={history_result.get('importedRegions', 0)} "
             f"unions={history_result.get('unionRows', 0)}",
@@ -2293,11 +2359,11 @@ async def run(args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--index-json", default=str(DEFAULT_INDEX))
+    parser.add_argument("--index-json")
     parser.add_argument("--accounts-json", default=str(DEFAULT_ACCOUNTS))
     parser.add_argument("--account-id", default="", help="只使用指定账号；不切换账号，用于受控验收")
     parser.add_argument("--pool-config", default=str(DEFAULT_POOL_CONFIG))
-    parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument("--output-dir")
     parser.add_argument("--pool-size", type=int, default=12)
     parser.add_argument("--validation-concurrency", type=int, default=12)
     parser.add_argument("--report-every", type=int, default=200)
@@ -2313,7 +2379,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false")
     parser.add_argument("--job-id", default="")
     parser.add_argument("--stop-file", default="", help="由任务管理器创建的本任务停止标记")
-    parser.add_argument(
+    exact_mode_group = parser.add_mutually_exclusive_group()
+    exact_mode_group.add_argument(
+        "--exact-union-id", help="仅更新隔离索引中与此编号精确匹配的一个妖盟",
+    )
+    exact_mode_group.add_argument(
         "--only-pending-today",
         action="store_true",
         help="只更新本地日期今天尚未实时成功的妖盟",
@@ -2325,7 +2395,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--no-preserve-previous", dest="preserve_previous", action="store_false"
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    validate_exact_union_paths(parser, args, DEFAULT_OUTPUT_DIR)
+    if args.exact_union_id and args.resume_json:
+        parser.error("--exact-union-id does not accept --resume-json")
+    return args
 
 
 def main() -> int:

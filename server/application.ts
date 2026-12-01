@@ -59,6 +59,7 @@ import { createMiniRouteHandler } from './miniRoutes.ts'
 import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
 import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordResetRoutes.ts'
 import { submitRegistrationDiscovery } from './registrationDiscoverySubmission.ts'
+import { createManagedAllianceRefresh } from './managedAllianceRefresh.ts'
 import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
 import {
@@ -414,6 +415,18 @@ const activeManualRatingJobIds = new Set<string>()
 let manualRatingScopeWritePending = false
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
+const managedAllianceRefresh = createManagedAllianceRefresh({
+  root: path.join(LOCAL_OUTPUTS_ROOT, 'managed_alliance_refresh'),
+  unionScript: LOCAL_FULL_UNION_SCRIPT,
+  memberScript: LOCAL_FULL_MEMBER_SCRIPT,
+  managementDb: LOCAL_SITE_AUTH_DB,
+  historyDb: LOCAL_HISTORY_DB,
+  run: (args, allowed) => withoutManualGameLogin(() => runPythonCommand(args, allowed)),
+  isExcluded: unionId => siteAuth.excludedAllianceIds().has(unionId),
+  isBusy: async () => Boolean(activeFullUnionUpdateJobId || activeFullMemberUpdateJobId
+    || activeRatingUpdateJobId || activeManualRatingJobIds.size
+    || activeRegistrationDiscoveries.size) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
+})
 const guildOverviewService = createGuildOverviewService({
   runtimeRoot: RUNTIME_ROOT,
   secretsRoot: LOCAL_SECRETS_ROOT,
@@ -460,7 +473,8 @@ function getCrossProjectionCache() {
     projectionDb: path.join(RUNTIME_ROOT, 'cache', 'cross_projection.sqlite3'),
   }, {
     isCollecting: async () => Boolean(activeFullUnionUpdateJobId || activeFullMemberUpdateJobId
-      || activeRatingUpdateJobId || activeRegistrationDiscoveries.size || activeCollectionAccounts.size) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
+      || activeRatingUpdateJobId || activeRegistrationDiscoveries.size || activeCollectionAccounts.size
+      || managedAllianceRefresh.isActive()) || await isCollectionLockHeld(COLLECTION_LOCK_FILE),
   })
 }
 
@@ -3837,7 +3851,7 @@ async function configureRatingAccountForRegion(
 
 function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
 
-  if (activeRatingUpdateJobId) {
+  if (activeRatingUpdateJobId || managedAllianceRefresh.isActive()) {
     throw new Error('已有成员评级更新任务正在执行')
   }
   const jobId = randomUUID()
@@ -3889,7 +3903,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
 
 function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 
-  if (activeFullUnionUpdateJobId) {
+  if (activeFullUnionUpdateJobId || managedAllianceRefresh.isActive()) {
     throw new Error('已有全妖盟战力更新正在执行')
   }
   const jobId = randomUUID()
@@ -3932,7 +3946,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 
 function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
 
-  if (activeFullMemberUpdateJobId) {
+  if (activeFullMemberUpdateJobId || managedAllianceRefresh.isActive()) {
     throw new Error('已有全妖盟成员更新正在执行')
   }
   const jobId = randomUUID()
@@ -7391,6 +7405,60 @@ function apiMiddleware(): HttpMiddleware {
             const job = await readRegistrationDiscoveryJob(managedAllianceDiscoveryMatch[1])
             if (!job) return sendJson(res, 404, { error: 'discovery_not_found', message: '未找到该添加任务' })
             return sendJson(res, 200, job)
+          }
+
+          const managedAllianceRefreshJobMatch = pathname.match(
+            /^\/api\/admin\/managed-alliances\/refresh\/([0-9a-f-]{36})$/i,
+          )
+          if (managedAllianceRefreshJobMatch && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const job = await managedAllianceRefresh.read(managedAllianceRefreshJobMatch[1])
+            if (!job) return sendJson(res, 404, { error: 'refresh_not_found', message: '未找到该更新任务' })
+            return sendJson(res, 200, job)
+          }
+
+          const managedAllianceRefreshMatch = pathname.match(
+            /^\/api\/admin\/managed-alliances\/([1-9]\d{7,19})\/refresh$/,
+          )
+          if (managedAllianceRefreshMatch && req.method === 'POST') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const unionId = managedAllianceRefreshMatch[1]
+            const { regionId } = parseJsonBody(body)
+            if (typeof regionId !== 'number' || !Number.isSafeInteger(regionId) || regionId <= 0) {
+              return sendJson(res, 400, { error: 'invalid_region', message: '请选择该妖盟所在的跨服' })
+            }
+            if (siteAuth.excludedAllianceIds().has(unionId)) {
+              return sendJson(res, 409, { error: 'alliance_refresh_excluded', message: '该妖盟已停用，请先恢复' })
+            }
+            const [known, regions, mountains] = await Promise.all([
+              loadRegistrationAlliances(true), loadRoutingRegions(), loadMountainReference(),
+            ])
+            const alliance = known.find(row => row.unionId === unionId)
+            if (!alliance) return sendJson(res, 404, { error: 'alliance_not_found', message: '未找到该妖盟' })
+            const target = resolveRegistrationTarget(regions, unionId,
+              regions.find(row => row.id === alliance.regionId) ?? null, buildPhysicalServerIndex(mountains))
+            if (alliance.regionId !== regionId || target?.region.id !== regionId) {
+              return sendJson(res, 409, { error: 'alliance_identity_changed', message: '无法确认妖盟所在跨服，请刷新清单后重试' })
+            }
+            try {
+              const jobId = await managedAllianceRefresh.start({
+                ...alliance, serverId: target.serverId, sourceKind: target.region.source_kind,
+              })
+              return sendJson(res, 202, { ok: true, status: 'refreshing', jobId })
+            } catch (error) {
+              const code = error instanceof Error ? error.message : ''
+              if (code === 'alliance_refresh_busy') {
+                return sendJson(res, 409, { error: code, message: '已有妖盟采集任务在运行，请等它结束再更新' })
+              }
+              if (code === 'alliance_refresh_excluded') {
+                return sendJson(res, 409, { error: code, message: '该妖盟已停用，请先恢复' })
+              }
+              return sendJson(res, 503, { error: 'alliance_refresh_unavailable', message: '暂时无法启动妖盟更新' })
+            }
           }
 
           const managedAllianceStatusMatch = pathname.match(

@@ -6975,6 +6975,8 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
 .admin-managed-row small { margin-top: 0.26rem; color: var(--fg-tertiary); }
 .admin-managed-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; text-align: right; }
 .admin-managed-actions em { color: var(--fg-secondary); font-size: 0.8rem; font-style: normal; white-space: nowrap; }
+.admin-managed-actions .admin-alliance-refresh-button { min-inline-size: 8.5rem; white-space: nowrap; }
+.admin-managed-row .admin-alliance-refresh-warning { color: var(--danger); }
 .admin-account-list .admin-managed-actions { flex-wrap: wrap; }
 .admin-account-status {
   display: inline-flex;

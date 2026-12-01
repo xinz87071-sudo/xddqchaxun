@@ -1760,6 +1760,87 @@ class HistoryDbTests(unittest.TestCase):
             import_full_union_pool_file(latest, db_path=db_path)
             self.assertEqual(cli(*query)['quotaGrades'], updated_grades)
 
+    def test_exact_union_import_updates_only_the_target_and_keeps_sibling_search_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path = root / 'history.sqlite3'
+            snapshot = root / 'cross_top3_union_member_attrs_20260801_120000.json'
+            write_snapshot(snapshot, created_at='2026-08-01 12:00:00')
+            import_snapshot_file(snapshot, region_id=408, db_path=db_path)
+            from rating_quota_collection import persist_quota_observations
+            target = {
+                'status': 'success', 'source_region_id': 408, 'union_id': '4081',
+                'server_id': 311190, 'alliance_name': '无极', 'member_count': 65,
+                'total_power_raw': '666000000000000001', 'queried_at': '2026-08-01T04:05:00Z',
+                'query_method': 'union_list_exact',
+                'grade_list': [{'rate': rate, 'current': 1, 'limit': 3} for rate in (4, 3, 2, 1)],
+            }
+            persist_quota_observations(db_path, [dict(target, queried_at='2026-08-01T04:00:00Z')])
+            with closing(sqlite3.connect(db_path)) as conn:
+                baseline = {table: conn.execute(f'select * from {table}').fetchall() for table in (
+                    'collection_runs', 'member_union_status', 'union_rating_quota_observations',
+                )}
+                sibling = conn.execute("select * from union_power_history where union_id='4082'").fetchall()
+            artifact = root / 'one_union.json'
+            artifact.write_text(json.dumps({
+                'completedAt': '2026-08-01T12:06:00+08:00',
+                'results': [target, dict(target, union_id='4082', total_power_raw='1')],
+            }), encoding='utf-8')
+
+            imported = import_full_union_pool_file(artifact, db_path=db_path, exact_union_id='4081')
+
+            self.assertEqual(imported['unionRows'], 1)
+            self.assertEqual(imported['quotaRows'], 0)
+            self.assertEqual(imported['recordedAt'], '2026-08-01 12:05:00')
+            self.assertEqual(query_union_power_history(408, '4081', db_path=db_path)[-1]['total_power'],
+                             '666000000000000001')
+            for name, union_id, power in (
+                ('无极', '4081', '666000000000000001'), ('不周', '4082', '219100000000000000'),
+            ):
+                matches = history_db.search_latest_local_data(name, scope='alliances', db_path=db_path)['alliances']
+                self.assertEqual([(row['union_id'], row['total_power']) for row in matches], [(union_id, power)])
+            with closing(sqlite3.connect(db_path)) as conn:
+                for table, rows in baseline.items():
+                    self.assertEqual(conn.execute(f'select * from {table}').fetchall(), rows)
+                self.assertEqual(conn.execute("select * from union_power_history where union_id='4082'").fetchall(),
+                                 sibling)
+                self.assertEqual(conn.execute(
+                    "select count(*) from union_power_history where union_id='4081'").fetchone()[0], 2)
+
+            replay = import_full_union_pool_file(artifact, db_path=db_path, exact_union_id='4081')
+            self.assertEqual(replay['unionRows'], 0)
+            self.assertEqual(replay['skippedRegions'], 1)
+
+    def test_exact_union_import_requires_unambiguous_fresh_evidence_and_skips_older_observations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path = root / 'history.sqlite3'
+            snapshot = root / 'cross_top3_union_member_attrs_20260801_120000.json'
+            write_snapshot(snapshot, created_at='2026-08-01 12:00:00')
+            import_snapshot_file(snapshot, region_id=408, db_path=db_path)
+            target = {
+                'status': 'success', 'source_region_id': 408, 'union_id': '4081',
+                'server_id': 311190, 'total_power_raw': '42', 'queried_at': '2026-08-01T11:00:00+08:00',
+            }
+            artifact = root / 'one_union.json'
+
+            def do_import(rows):
+                artifact.write_text(json.dumps({'completedAt': '2026-08-01T13:00:00+08:00',
+                                                'results': rows}), encoding='utf-8')
+                return import_full_union_pool_file(artifact, db_path=db_path, exact_union_id='4081')
+
+            self.assertEqual(do_import([target])['unionRows'], 0)
+            for rows in (
+                [dict(target, stale=True)], [dict(target, status='failed')],
+                [dict(target, union_id='4082')], [target, dict(target, source_region_id=409)],
+                [dict(target, queried_at='')], [dict(target, queried_at='2026-13-01T12:00:00')],
+                [dict(target, server_id=0)], [dict(target, total_power_raw='invalid')],
+            ):
+                with self.subTest(rows=rows), self.assertRaises(ValueError):
+                    do_import(rows)
+            self.assertEqual(query_union_power_history(408, '4081', db_path=db_path)[-1]['total_power'],
+                             '245730000000000000')
+
     def test_import_snapshot_persists_union_and_member_history_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

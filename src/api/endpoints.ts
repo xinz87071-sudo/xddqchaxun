@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import { api } from './client'
 import type {
   AlliancesStats,
@@ -147,6 +148,39 @@ export async function addManagedAlliance(unionId: string) {
 export async function fetchManagedAllianceDiscovery(jobId: string) {
   const { data } = await api.get<RegistrationDiscoveryJob>(
     `/admin/managed-alliances/discovery/${encodeURIComponent(jobId)}`,
+  )
+  return data
+}
+
+export type ManagedAllianceRefreshJob = Omit<RegistrationDiscoveryJob, 'phase'> & {
+  phase: string
+  refresh?: {
+    unionPowerUpdated: boolean
+    membersUpdated: number
+    monthlyRatingsUpdated: boolean
+    ratedMembers: number
+    ratingQuotasUpdated: boolean
+  }
+}
+
+export async function startManagedAllianceRefresh(unionId: string, regionId: number) {
+  try {
+    const { data } = await api.post<{ ok: true; status: 'refreshing'; jobId: string }>(
+      `/admin/managed-alliances/${encodeURIComponent(unionId)}/refresh`,
+      { regionId },
+    )
+    return data
+  } catch (reason) {
+    if (isAxiosError<{ message?: unknown }>(reason) && typeof reason.response?.data?.message === 'string') {
+      throw new Error(reason.response.data.message, { cause: reason })
+    }
+    throw reason
+  }
+}
+
+export async function fetchManagedAllianceRefresh(jobId: string) {
+  const { data } = await api.get<ManagedAllianceRefreshJob>(
+    `/admin/managed-alliances/refresh/${encodeURIComponent(jobId)}`,
   )
   return data
 }
