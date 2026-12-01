@@ -208,19 +208,15 @@ export function OwnGuildTrendPage() {
   const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
   const [powerLimit, setPowerLimit] = useState<MemberLimit>(null)
   const [bonusLimit, setBonusLimit] = useState<MemberLimit>(null)
-  const requestedStartDate = searchParams.get('startDate')
-  const requestedEndDate = searchParams.get('endDate')
-  const requestedStart = requestedStartDate || ''
-  const requestedEnd = requestedEndDate || ''
-  const availableDates = view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])
-  const { startDate, endDate } = resolveTrendDateRange(
-    availableDates,
-    requestedStart,
-    requestedEnd,
-    trend?.startDate || '',
-    trend?.endDate || '',
+  const requestedRange = resolveTrendDateRange(
+    searchParams.get('startDate'),
+    searchParams.get('endDate'),
   )
-  const hasSelectedRange = Boolean(startDate && endDate)
+  const requestedStart = requestedRange?.startDate
+  const requestedEnd = requestedRange?.endDate
+  const startDate = requestedStart ?? trend?.startDate ?? ''
+  const endDate = requestedEnd ?? trend?.endDate ?? ''
+  const availableDates = view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])
 
   const updateParams = useCallback((next: { startDate?: string; endDate?: string; view?: TrendView }) => {
     setSearchParams((current) => {
@@ -246,25 +242,14 @@ export function OwnGuildTrendPage() {
     setLoading(true)
     setError(null)
     fetchGuildTrends({
-      startDate: hasSelectedRange ? startDate : undefined,
-      endDate: hasSelectedRange ? endDate : undefined,
+      startDate: requestedStart,
+      endDate: requestedEnd,
       regionId: adminTargetRequested ? requestedRegionId : undefined,
       unionId: adminTargetRequested ? requestedUnionId : undefined,
     })
       .then((next) => {
         if (cancelled) return
         setTrend(next)
-        const nextAvailableDates = view === 'bonus' ? (next.bonusAvailableDates || []) : (next.availableDates || [])
-        const nextRange = resolveTrendDateRange(
-          nextAvailableDates,
-          requestedStart,
-          requestedEnd,
-          next.startDate,
-          next.endDate,
-        )
-        if (nextRange.startDate !== requestedStart || nextRange.endDate !== requestedEnd) {
-          updateParams(nextRange)
-        }
       })
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : '趋势数据加载失败')
@@ -275,7 +260,7 @@ export function OwnGuildTrendPage() {
     return () => {
       cancelled = true
     }
-  }, [adminTargetRequested, endDate, hasSelectedRange, requestedEnd, requestedRegionId, requestedStart, requestedUnionId, startDate, updateParams, view])
+  }, [adminTargetRequested, requestedEnd, requestedRegionId, requestedStart, requestedUnionId])
 
   const powerRows = trend?.power.rows || []
   const bonusRows = trend?.bonus.rows || []

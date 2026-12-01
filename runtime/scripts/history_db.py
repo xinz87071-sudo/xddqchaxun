@@ -2891,6 +2891,7 @@ def query_union_monthly_trends(
     normalized_end_date = to_text(end_date).strip()
     if bool(normalized_start_date) != bool(normalized_end_date):
         raise ValueError('start_date and end_date must be provided together')
+    use_latest_collected_day = False
     if normalized_start_date:
         range_start = parse_date(normalized_start_date, 'start_date')
         range_end = parse_date(normalized_end_date, 'end_date')
@@ -2898,9 +2899,13 @@ def query_union_monthly_trends(
         range_start = dt.date.fromisoformat(f'{normalized_month}-01')
         range_end = (range_start.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
     else:
-        range_start = None
-        range_end = None
-    if range_start and range_end and range_start > range_end:
+        range_end = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+        range_start = range_end.replace(day=1)
+        if range_end.day == 1:
+            range_start = (range_start - dt.timedelta(days=1)).replace(day=1)
+        else:
+            use_latest_collected_day = True
+    if range_start > range_end:
         raise ValueError('start_date cannot be after end_date')
 
     normalized_region_id = int(region_id)
@@ -2935,14 +2940,13 @@ def query_union_monthly_trends(
             for row in active_rows
         }
         if not active_members:
-            default_day = dt.date.today()
             return {
-                'month': default_day.strftime('%Y-%m'),
+                'month': range_start.strftime('%Y-%m'),
                 'months': [],
                 'availableDates': [],
                 'bonusAvailableDates': [],
-                'startDate': default_day.replace(day=1).isoformat(),
-                'endDate': default_day.isoformat(),
+                'startDate': range_start.isoformat(),
+                'endDate': range_end.isoformat(),
                 'guildName': '',
                 'memberCount': 0,
                 'power': {'sampleCount': 0, 'improvedCount': 0, 'totalDelta': '0', 'highest': None, 'lowest': None, 'rows': []},
@@ -2980,18 +2984,13 @@ def query_union_monthly_trends(
             [normalized_region_id, normalized_union_id, *active_members],
         ).fetchall()
         bonus_available_dates = [to_text(row['recorded_day']) for row in bonus_available_date_rows]
-        if range_start is None or range_end is None:
-            current_month = dt.date.today().strftime('%Y-%m')
-            current_month_dates = [day for day in available_dates if day.startswith(current_month)]
-            default_dates = current_month_dates if len(current_month_dates) >= 2 else available_dates
-            if default_dates:
-                range_start = dt.date.fromisoformat(default_dates[0])
-                range_end = dt.date.fromisoformat(default_dates[-1])
-            else:
-                range_end = dt.date.today()
-                range_start = range_end.replace(day=1)
         selected_start_date = range_start.isoformat()
         selected_end_date = range_end.isoformat()
+        if use_latest_collected_day:
+            selected_end_date = next(
+                (day for day in reversed(available_dates) if selected_start_date <= day <= selected_end_date),
+                selected_end_date,
+            )
         selected_month = selected_start_date[:7]
         month_rows = conn.execute(
             f'''

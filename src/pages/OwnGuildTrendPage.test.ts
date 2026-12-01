@@ -15,7 +15,6 @@ describe('OwnGuildTrendPage controls', () => {
     expect(source).toContain('AvailableTrendDatePicker')
     expect(source).toContain('availableDates')
     expect(source).toContain("view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])")
-    expect(source).toContain("view === 'bonus' ? (next.bonusAvailableDates || []) : (next.availableDates || [])")
     expect(source).toContain('resolveTrendDateRange')
     expect(source).toContain('startDate')
     expect(source).toContain('endDate')

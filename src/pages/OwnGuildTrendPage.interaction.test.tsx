@@ -70,11 +70,43 @@ const tableRows = () => [...container.querySelectorAll<HTMLTableRowElement>('tbo
 const firstName = () => tableRows()[0]?.cells[1]?.textContent
 const summary = () => container.querySelector('.guild-trend-summary')?.textContent
 const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('[aria-label="按当前排序筛选成员"] button')]
+const displayedDates = () => ['开始日期', '结束日期'].map((label) =>
+  container.querySelector(`button[aria-label="${label}"] span`)?.textContent,
+)
 
 async function click(button: HTMLButtonElement | null | undefined) {
   expect(button).toBeTruthy()
   await act(async () => button!.click())
 }
+
+describe('guild trend default date range', () => {
+  it.each(['', 'bonus'])('keeps the server default for view=%s without snapping to collection days', async (view) => {
+    search.params = new URLSearchParams(view ? { view } : {})
+    fetchGuildTrends.mockResolvedValue({
+      ...fixture,
+      startDate: '2026-11-01',
+      endDate: '2026-12-01',
+      availableDates: ['2026-11-04', '2026-11-28'],
+      bonusAvailableDates: ['2026-11-28'],
+    })
+    await act(async () => root.render(<OwnGuildTrendPage />))
+
+    expect(displayedDates()).toEqual(['2026-11-01', '2026-12-01'])
+    expect(fetchGuildTrends).toHaveBeenCalledTimes(1)
+    expect(fetchGuildTrends).toHaveBeenCalledWith({ startDate: undefined, endDate: undefined })
+    expect(search.setParams).not.toHaveBeenCalled()
+  })
+
+  it('sends explicitly selected dates on the first request even if one endpoint has no record', async () => {
+    search.params = new URLSearchParams({ view: 'bonus', startDate: '2026-11-04', endDate: '2026-11-28' })
+    await act(async () => root.render(<OwnGuildTrendPage />))
+
+    expect(displayedDates()).toEqual(['2026-11-04', '2026-11-28'])
+    expect(fetchGuildTrends).toHaveBeenCalledTimes(1)
+    expect(fetchGuildTrends).toHaveBeenCalledWith({ startDate: '2026-11-04', endDate: '2026-11-28' })
+    expect(search.setParams).not.toHaveBeenCalled()
+  })
+})
 
 describe('guild trend ranking filter and nonnegative improvement', () => {
   it('shows all five power options and applies limits after sorting without changing the summary', async () => {

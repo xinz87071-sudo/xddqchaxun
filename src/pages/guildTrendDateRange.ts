@@ -3,27 +3,20 @@ export interface TrendDateRange {
   endDate: string
 }
 
-function isUsableRange(availableDates: readonly string[], startDate: string, endDate: string) {
-  return startDate < endDate && availableDates.includes(startDate) && availableDates.includes(endDate)
+function isIsoDay(value: string | null): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '0100-01-01') return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 export function resolveTrendDateRange(
-  availableDates: readonly string[],
-  requestedStartDate: string,
-  requestedEndDate: string,
-  defaultStartDate: string,
-  defaultEndDate: string,
-): TrendDateRange {
-  if (isUsableRange(availableDates, requestedStartDate, requestedEndDate)) {
+  requestedStartDate: string | null,
+  requestedEndDate: string | null,
+): TrendDateRange | null {
+  if (isIsoDay(requestedStartDate) && isIsoDay(requestedEndDate) && requestedStartDate <= requestedEndDate) {
     return { startDate: requestedStartDate, endDate: requestedEndDate }
   }
-  if (isUsableRange(availableDates, defaultStartDate, defaultEndDate)) {
-    return { startDate: defaultStartDate, endDate: defaultEndDate }
-  }
-  if (availableDates.length >= 2) {
-    return { startDate: availableDates[0], endDate: availableDates.at(-1)! }
-  }
-  return { startDate: '', endDate: '' }
+  return null
 }
 
 export function getTrendStartDateOptions(availableDates: readonly string[], endDate: string) {

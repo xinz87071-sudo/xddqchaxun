@@ -368,11 +368,13 @@ class HistoryDbTests(unittest.TestCase):
                 self.assertEqual(conn.execute("select rate from member_union_status where player_id = 'p1'").fetchone()[0], '1')
                 self.assertEqual(conn.execute('select count(*) from member_rating_observations').fetchone()[0], 0)
 
-    def test_query_union_monthly_trends_defaults_to_the_current_month_through_today(self):
-        class FixedDate(history_db.dt.date):
+    def test_query_union_monthly_trends_defaults_to_calendar_month_in_shanghai(self):
+        from datetime import datetime, timezone
+
+        class FixedClock(datetime):
             @classmethod
-            def today(cls):
-                return cls(2026, 8, 28)
+            def now(cls, tz=None):
+                return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'
@@ -385,13 +387,40 @@ class HistoryDbTests(unittest.TestCase):
                      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     (408, '4081', 'p1', 1, '甲', '测试盟', '100', 100, '1', '4', '2026-08-01 00:00:00', '2026-08-28 00:00:00', None),
                 )
+                conn.executemany(
+                    '''insert into member_daily_history (
+                         player_id, recorded_day, recorded_at, region_id, union_id, player_name, fight_power
+                       ) values ('p1', ?, ?, 408, '4081', '甲', ?)''',
+                    [(day, f'{day} 01:00:00', power) for day, power in [
+                        ('2026-11-04', '100'), ('2026-11-28', '200'),
+                        ('2026-12-03', '300'), ('2026-12-06', '400'), ('2026-12-15', '500'),
+                    ]],
+                )
                 conn.commit()
 
-            with patch.object(history_db.dt, 'date', FixedDate):
-                result = query_union_monthly_trends(408, '4081', db_path=db_path)
+            cases = [
+                # UTC November 30 is already December 1 in Shanghai; no snapshot exists on either endpoint.
+                ('2026-11-30T16:00', '2026-11-01', '2026-12-01', '100'),
+                ('2026-12-01T16:00', '2026-12-01', '2026-12-02', '0'),
+                ('2026-12-03T05:00', '2026-12-01', '2026-12-03', '0'),
+                ('2026-12-10T05:00', '2026-12-01', '2026-12-06', '100'),
+                ('2026-12-31T16:00', '2026-12-01', '2027-01-01', '200'),
+            ]
+            with patch.object(history_db.dt, 'datetime', FixedClock):
+                for utc_time, start, end, delta in cases:
+                    with self.subTest(utc_time=utc_time):
+                        instant = datetime.fromisoformat(utc_time).replace(tzinfo=timezone.utc)
+                        result = query_union_monthly_trends(408, '4081', db_path=db_path)
+                        self.assertEqual((result['startDate'], result['endDate']), (start, end))
+                        self.assertEqual(result['power']['totalDelta'], delta)
 
-        self.assertEqual(result['startDate'], '2026-08-01')
-        self.assertEqual(result['endDate'], '2026-08-28')
+                # Default month-boundary behavior is also shown when there are no active members.
+                empty = query_union_monthly_trends(408, '4299', db_path=db_path)
+                self.assertEqual((empty['startDate'], empty['endDate']), ('2026-12-01', '2027-01-01'))
+                explicit = query_union_monthly_trends(
+                    408, '4081', start_date='2026-11-04', end_date='2026-11-28', db_path=db_path,
+                )
+                self.assertEqual((explicit['startDate'], explicit['endDate']), ('2026-11-04', '2026-11-28'))
 
     def test_monthly_trends_cli_accepts_a_date_range_and_bound_guild_arguments(self):
         with patch.object(
