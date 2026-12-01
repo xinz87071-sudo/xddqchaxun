@@ -2,6 +2,7 @@ import gzip
 import json
 import pathlib
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1641,6 +1642,57 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(rows[-1]['total_power'], '300000000000000000')
             member_rows = query_member_power_history(408, 4081, 1001, db_path=db_path)
             self.assertEqual(len(member_rows), 1)
+
+    def test_quota_backfill_and_daily_union_import_feed_the_detail_query(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path = root / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+            artifact = root / 'outputs' / 'full_union_pool' / 'full_union_data_20261101_rating_quota.json'
+            artifact.parent.mkdir(parents=True)
+            grades = [
+                {'rate': 4, 'current': 8, 'limit': 0},
+                {'rate': 3, 'current': 3, 'limit': 3},
+                {'rate': 2, 'current': 5, 'limit': 5},
+                {'rate': 1, 'current': 7, 'limit': 5},
+            ]
+            observation = {
+                'status': 'success', 'source_region_id': 408, 'union_id': '3111900001',
+                'server_id': 311190, 'member_count': 65, 'grade_list': grades,
+                'query_method': 'union_detail_sum', 'queried_at': '2026-11-01T00:10:00+08:00',
+            }
+            artifact.write_text(json.dumps({'status': 'partial', 'results': [observation]}), encoding='utf-8')
+
+            def cli(*args):
+                process = subprocess.run(
+                    [sys.executable, history_db.__file__, '--db-path', str(db_path), *args],
+                    capture_output=True, text=True, encoding='utf-8',
+                )
+                self.assertEqual(process.returncode, 0, process.stderr)
+                return json.loads(process.stdout)
+
+            backfill = ('backfill-rating-quotas', '--outputs-root', str(artifact.parent.parent),
+                        '--rating-month', '2026-11')
+            query = ('query-union-rating-state', '--region-ids', '408', '--union-id', '3111900001',
+                     '--rating-month', '2026-11', '--quota-source-region-ids', '408',
+                     '--quota-home-server-id', '311190')
+            self.assertEqual(cli(*backfill)['observations'], 1)
+            self.assertIsNone(cli(*query)['quotaGrades'])
+            self.assertEqual(cli(*backfill, '--apply')['stored'], 1)
+            self.assertEqual(cli(*backfill, '--apply')['stored'], 0)
+            self.assertEqual(cli(*query)['quotaGrades'], grades)
+            self.assertIsNone(cli(*query[:-1], '311191')['quotaGrades'])
+
+            updated_grades = [dict(grades[0], limit=4), *grades[1:]]
+            latest = artifact.with_name('full_union_data_latest.json')
+            latest.write_text(json.dumps({
+                'status': 'complete', 'completedAt': '2026-11-02T00:30:00+08:00',
+                'results': [dict(observation, queried_at='2026-11-02T00:20:00+08:00',
+                                 query_method='union_list_exact', grade_list=updated_grades)],
+            }), encoding='utf-8')
+            import_full_union_pool_file(latest, db_path=db_path)
+            self.assertEqual(cli(*query)['quotaGrades'], updated_grades)
 
     def test_import_snapshot_persists_union_and_member_history_once(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,7 +10,7 @@ helpers in this file are intentionally deterministic and offline-testable.
 from __future__ import annotations
 
 from account_task_lock import AccountBusy, account_keys, task_lease, storage_transaction
-from rating_quota_collection import detail_quota_observation, save_quota_observations
+from rating_quota_collection import detail_quota_observation, persist_quota_observations, save_quota_observations
 
 import argparse
 import asyncio
@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import sys
 import tempfile
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -1711,11 +1712,17 @@ async def run_manual_rating_backfill(
         else 'completed_with_failures'
     )
     quota_write_failed = False
+    quota_database_write_failed = False
     if quota_output_root is not None:
         try:
             save_quota_observations(quota_output_root, quota_rows)
         except (OSError, ValueError, KeyError, TypeError):
             quota_write_failed = True
+        else:
+            try:
+                persist_quota_observations(db_path, quota_rows)
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                quota_database_write_failed = True
     finished_at = _now_iso()
     rating_month = _rating_month(finished_at)
     monthly_coverage: dict[str, Any]
@@ -1738,7 +1745,13 @@ async def run_manual_rating_backfill(
                 by_reason[by_id.get(uid, {}).get('backfillReason', 'unknown')] += 1
             mutable_job['backfillCounts'] = by_reason
             success_total = by_reason['complete']
-            final_status = 'completed' if target_total == success_total and not attempt_had_failure and not quota_write_failed else 'completed_with_failures'
+            final_status = (
+                'completed'
+                if target_total == success_total and not (
+                    attempt_had_failure or quota_write_failed or quota_database_write_failed
+                )
+                else 'completed_with_failures'
+            )
             complete_keys = {(t['targetRegionId'], t['targetUnionId']) for t in coverage_targets
                              if by_id.get(t['targetUnionId'], {}).get('backfillReason') == 'complete'}
             missing = calculate_complete_missing_ranges(coverage_targets, complete_keys, requested)
@@ -1776,6 +1789,8 @@ async def run_manual_rating_backfill(
         'unassignedMountainRanges': _unassigned_ranges(accounts, requested),
         'monthlyCoverage': monthly_coverage,
         **({'message': '名额写入未完成，请重试'} if quota_write_failed else {}),
+        **({'quotaDatabaseWriteFailed': True, 'message': '名额已归档，数据库写入失败，可从归档回填'}
+           if quota_database_write_failed else {}),
     })
     atomic_write_json(job_path, mutable_job)
     if monthly_mountains is not None:

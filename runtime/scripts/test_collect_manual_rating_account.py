@@ -115,6 +115,47 @@ class CollectManualRatingAccountTests(unittest.TestCase):
         self.assertEqual(result['message'], 'HTTP 403')
         self.assertEqual(result['progress']['phase'], 'refresh-login')
 
+    def test_exposes_quota_database_failure_from_completed_backfill(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            output_root = root / 'manual'
+            snapshot = root / 'target_snapshot.json'
+            snapshot.write_text(json.dumps({
+                'jobId': 'job-db-failure',
+                'requestedMinSid': 50,
+                'requestedMaxSid': 80,
+            }), encoding='utf-8')
+            reason = '名额已归档，数据库写入失败，可从归档回填'
+
+            def fake_run(command):
+                if 'collect_manual_rating_backfill.py' in command[1]:
+                    job_dir = output_root / 'job-db-failure'
+                    job_dir.mkdir(parents=True)
+                    (job_dir / 'job.json').write_text(json.dumps({
+                        'status': 'completed_with_failures',
+                        'quotaDatabaseWriteFailed': True,
+                        'message': reason,
+                        'persistedMemberRatingCount': 10,
+                    }), encoding='utf-8')
+                return subprocess.CompletedProcess(command, 0, stdout=b'', stderr=b'')
+
+            with patch.object(collector, 'run_child', side_effect=fake_run):
+                result = collector.collect_manual_rating_account(
+                    account_id='account-one',
+                    job_id='job-db-failure',
+                    target_snapshot=snapshot,
+                    accounts_file=root / 'accounts.json',
+                    db_path=root / 'history.sqlite3',
+                    output_root=output_root,
+                    state_file=root / 'state.json',
+                    jobs_dir=root / 'jobs',
+                    max_account_concurrency=1,
+                    request_timeout=15,
+                )
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['message'], reason)
+            self.assertEqual(result['persistedMemberRatingCount'], 10)
+
 
 if __name__ == '__main__':
     unittest.main()

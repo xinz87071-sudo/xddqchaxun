@@ -21,6 +21,12 @@ from rating_merge_epochs import get_rating_cutoff
 MAX_QUOTA_INVENTORY_BYTES = 256 * 1024**2
 
 
+def _grade_rows(values):
+    limits, current = values
+    return [dict(rate=rate, current=count, limit=cap)
+            for rate, count, cap in zip((4, 3, 2, 1), current, limits)]
+
+
 def quota_observation(region_id, union_id, home, member_count, grades, observed_at, method,
                       *, retain_invalid=False):
     if (type(region_id) is not int or region_id <= 0 or type(home) is not int or home <= 0
@@ -44,9 +50,7 @@ def quota_observation(region_id, union_id, home, member_count, grades, observed_
         row.update(grade_list=[], member_count=member_count if type(member_count) is int else None,
                    quota_error='incomplete_or_invalid_grade_list')
         return row
-    limits, current = values
-    row['grade_list'] = [dict(rate=rate, current=count, limit=cap)
-                         for rate, count, cap in zip((4, 3, 2, 1), current, limits)]
+    row['grade_list'] = _grade_rows(values)
     row['member_count'] = int(member_count)
     return row
 
@@ -165,59 +169,177 @@ def quota_only_targets(coverage):
     return None
 
 
-def quota_coverage(conn, outputs, month, targets, *, as_of=None):
-    """One bounded inventory pass for all targets; exact home and current-month cutoff."""
+def iter_quota_artifact_rows(outputs, month, *, accept_row=None):
+    """Yield exact-month observations from the bounded legacy artifact inventory."""
+    if not isinstance(month, str) or not re.fullmatch(r'[0-9]{4}-(?:0[1-9]|1[0-2])', month):
+        raise ValueError('quota_month_invalid')
+    root = Path(outputs) / 'full_union_pool'
+    if root.is_symlink():
+        raise ValueError('quota_artifact_path_invalid')
+    month_prefix = month.replace('-', '')
+    paths = sorted({*root.glob(f'full_union_data_{month_prefix}*.json'),
+                    *root.glob(f'full_union_data_{month_prefix}*.json.gz'),
+                    *root.glob('full_union_data_latest.json'), *root.glob('full_union_data_latest.json.gz')})
+    if len(paths) > 256:
+        raise ValueError('quota_inventory_over_limit')
+    total = 0
+    for path in paths:
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32 * 1024**2:
+            raise ValueError('quota_artifact_path_invalid')
+        with (gzip.open if path.suffix == '.gz' else open)(path, 'rb') as handle:
+            raw = handle.read(32 * 1024**2 + 1)
+        total += len(raw)
+        if len(raw) > 32 * 1024**2 or total > MAX_QUOTA_INVENTORY_BYTES:
+            raise ValueError('quota_inventory_over_limit')
+        doc = json.loads(raw, object_pairs_hook=strict_pairs, parse_constant=reject_constant)
+        if not isinstance(doc, dict) or doc.get('status') not in ('complete', 'partial') or not isinstance(doc.get('results'), list):
+            raise ValueError('quota_artifact_invalid')
+        for row in doc['results']:
+            if not isinstance(row, dict) or row.get('status') != 'success' or 'grade_list' not in row:
+                continue
+            if accept_row is not None and not accept_row(row):
+                continue
+            if timestamp(row.get('queried_at')).strftime('%Y-%m') == month:
+                yield row
+
+
+def _quota_identity_int(value):
+    if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,18}', value):
+        value = int(value)
+    return value if type(value) is int and 0 < value <= 2**63 - 1 else None
+
+
+def persist_quota_observations(db_path, rows, *, connection=None):
+    """Upsert game observations by actual timestamp. Caller owns its transaction."""
+    now = dt.datetime.now(dt.timezone.utc)
+    records = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get('status') != 'success' or 'grade_list' not in row:
+            continue
+        normalized = quota_observation(
+            _quota_identity_int(row.get('source_region_id')), str(row.get('union_id', '')).strip(),
+            _quota_identity_int(row.get('server_id')), row.get('member_count'), row['grade_list'],
+            row.get('queried_at'), row.get('query_method'), retain_invalid=True,
+        )
+        if normalized is None:
+            continue
+        at = timestamp(normalized['queried_at'])
+        if at > now:
+            continue
+        key = (at.strftime('%Y-%m'), normalized['union_id'], normalized['server_id'], normalized['source_region_id'])
+        stored_at = at.isoformat(timespec='microseconds')
+        grade_json = json.dumps(normalized['grade_list'], separators=(',', ':')) if normalized['grade_list'] else None
+        record = (stored_at, normalized['member_count'] if grade_json is not None else None, grade_json)
+        previous = records.get(key)
+        if previous is None or stored_at > previous[0]:
+            records[key] = record
+        elif stored_at == previous[0] and grade_json != previous[2]:
+            records[key] = (stored_at, None, None)
+
+    if not records:
+        return 0
+    owned = connection is None
+    conn = sqlite3.connect(db_path, timeout=10) if owned else connection
+    try:
+        if not conn.in_transaction:
+            conn.execute('BEGIN')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS union_rating_quota_observations (
+                rating_month TEXT NOT NULL,
+                union_id TEXT NOT NULL,
+                server_id INTEGER NOT NULL,
+                source_region_id INTEGER NOT NULL,
+                observed_at TEXT NOT NULL,
+                member_count INTEGER,
+                grade_list_json TEXT,
+                PRIMARY KEY (rating_month, union_id, server_id, source_region_id)
+            ) WITHOUT ROWID
+        ''')
+        result = conn.executemany('''
+            INSERT INTO union_rating_quota_observations
+              (rating_month, union_id, server_id, source_region_id, observed_at, member_count, grade_list_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (rating_month, union_id, server_id, source_region_id) DO UPDATE SET
+                observed_at = excluded.observed_at,
+                member_count = CASE WHEN excluded.observed_at > observed_at THEN excluded.member_count END,
+                grade_list_json = CASE WHEN excluded.observed_at > observed_at THEN excluded.grade_list_json END
+            WHERE excluded.observed_at > observed_at
+                OR (excluded.observed_at = observed_at AND grade_list_json IS NOT NULL
+                    AND excluded.grade_list_json IS NOT grade_list_json)
+        ''', ((*key, *record) for key, record in records.items()))
+        if owned:
+            conn.commit()
+        return result.rowcount
+    finally:
+        if owned:
+            conn.close()
+
+
+def _database_rows(conn, month, by_id):
+    if conn.execute('''
+        SELECT 1 FROM sqlite_master WHERE type='table' AND name='union_rating_quota_observations'
+    ''').fetchone() is None:
+        return
+    union_ids = tuple(by_id)
+    for start in range(0, len(union_ids), 300):
+        batch = union_ids[start:start + 300]
+        placeholders = ','.join('?' for _ in batch)
+        for uid, home, source, at, member_count, grade_json in conn.execute(f'''
+            SELECT union_id, server_id, source_region_id, observed_at, member_count, grade_list_json
+            FROM union_rating_quota_observations
+            WHERE rating_month = ? AND union_id IN ({placeholders})
+        ''', (month, *batch)):
+            grades = json.loads(grade_json, object_pairs_hook=strict_pairs, parse_constant=reject_constant) if grade_json is not None else None
+            yield dict(union_id=uid, server_id=home, source_region_id=source, queried_at=at, member_count=member_count,
+                       grade_list=grades, query_method='union_database_observation')
+
+
+def quota_coverage(conn, outputs, month, targets, *, as_of=None, include_grades=False):
+    """Read game quota evidence with exact identity, observation time, and merge cutoff."""
     def answer(state):
-        return {'state': state, 'limits': None, 'observedAt': None}
+        result = {'state': state, 'limits': None, 'observedAt': None}
+        if include_grades:
+            result['grades'] = None
+        return result
 
     by_id = {str(target['unionId']): target for target in targets}
     states = {uid: answer('missing' if type(t.get('homeServerId')) is int and t['homeServerId'] > 0
                           and t.get('sourceRegionIds') else 'unknown') for uid, t in by_id.items()}
     if not states:
         return states
-    root = Path(outputs) / 'full_union_pool'
     latest = {}
+
+    identities = {
+        uid: (str(t['homeServerId']), set(map(str, t['sourceRegionIds'])))
+        for uid, t in by_id.items() if states[uid]['state'] != 'unknown'
+    }
+
+    def exact_target(row):
+        identity = identities.get(str(row.get('union_id', '')).strip())
+        return (identity is not None and str(row.get('server_id')) == identity[0]
+                and str(row.get('source_region_id')) in identity[1])
+
+    def ingest(rows, now, trusted_methods):
+        for row in rows:
+            if not exact_target(row):
+                continue
+            uid = str(row.get('union_id', '')).strip()
+            at = timestamp(row.get('queried_at'))
+            if at.strftime('%Y-%m') != month or at > now:
+                continue
+            value = collected_grade_values(row) if row.get('query_method') in trusted_methods else None
+            previous = latest.get(uid)
+            if previous is None or at > previous[0]:
+                latest[uid] = (at, value)
+            elif at == previous[0] and previous[1] != value:
+                latest[uid] = (at, None)
+
     try:
         now = timestamp(as_of) if as_of is not None else dt.datetime.now(dt.timezone.utc)
-        if root.is_symlink():
-            raise ValueError('quota_artifact_path_invalid')
-        month_prefix = month.replace('-', '')
-        paths = sorted({*root.glob(f'full_union_data_{month_prefix}*.json'),
-                        *root.glob(f'full_union_data_{month_prefix}*.json.gz'),
-                        *root.glob('full_union_data_latest.json'), *root.glob('full_union_data_latest.json.gz')})
-        if len(paths) > 256:
-            raise ValueError('quota_inventory_over_limit')
-        total = 0
-        for path in paths:
-            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32 * 1024**2:
-                raise ValueError('quota_artifact_path_invalid')
-            with (gzip.open if path.suffix == '.gz' else open)(path, 'rb') as handle:
-                raw = handle.read(32 * 1024**2 + 1)
-            total += len(raw)
-            if len(raw) > 32 * 1024**2 or total > MAX_QUOTA_INVENTORY_BYTES:
-                raise ValueError('quota_inventory_over_limit')
-            doc = json.loads(raw, object_pairs_hook=strict_pairs, parse_constant=reject_constant)
-            if not isinstance(doc, dict) or doc.get('status') not in ('complete', 'partial') or not isinstance(doc.get('results'), list):
-                raise ValueError('quota_artifact_invalid')
-            for row in doc['results']:
-                if not isinstance(row, dict):
-                    continue
-                uid = str(row.get('union_id', '')).strip()
-                target = by_id.get(uid)
-                if (target is None or states[uid]['state'] == 'unknown'
-                        or row.get('status') != 'success' or 'grade_list' not in row
-                        or str(row.get('server_id')) != str(target['homeServerId'])
-                        or str(row.get('source_region_id')) not in set(map(str, target['sourceRegionIds']))):
-                    continue
-                at = timestamp(row.get('queried_at'))
-                if at.strftime('%Y-%m') != month or at > now:
-                    continue
-                value = collected_grade_values(row) if row.get('query_method') in ('union_list_exact', 'union_detail_sum') else None
-                previous = latest.get(uid)
-                if previous is None or at > previous[0]:
-                    latest[uid] = (at, value)
-                elif at == previous[0] and previous[1] != value:
-                    latest[uid] = (at, None)
+        ingest(_database_rows(conn, month, by_id), now, ('union_database_observation',))
+        if outputs is not None:
+            ingest(iter_quota_artifact_rows(outputs, month, accept_row=exact_target), now,
+                   ('union_list_exact', 'union_detail_sum'))
         cutoffs = {}
         for uid, (at, value) in latest.items():
             if value is None:
@@ -233,6 +355,8 @@ def quota_coverage(conn, outputs, month, targets, *, as_of=None):
                     valid = False
             if valid:
                 states[uid] = {'state': 'complete', 'limits': value[0], 'observedAt': at.isoformat()}
+                if include_grades:
+                    states[uid]['grades'] = _grade_rows(value)
         return states
     except (OSError, EOFError, ValueError, TypeError, OverflowError, sqlite3.Error):
         return {uid: answer('unknown') for uid in by_id}

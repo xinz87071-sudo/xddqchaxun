@@ -1359,12 +1359,26 @@ def query_union_rating_state(
     union_id: str,
     rating_month: str,
     server_ids: Iterable[int] = (),
+    quota_home_server_id: int | None = None,
+    quota_source_region_ids: Iterable[int] = (),
 ) -> dict[str, Any]:
     with closing(_connect_db_read_only(db_path)) as conn:
-        return _query_union_rating_state(
+        conn.execute('begin')
+        state = _query_union_rating_state(
             conn, region_ids=region_ids, union_id=union_id,
             rating_month=rating_month, server_ids=server_ids,
         )
+        if quota_home_server_id is not None:
+            from rating_quota_collection import quota_coverage
+
+            target = {
+                'unionId': union_id,
+                'homeServerId': quota_home_server_id,
+                'sourceRegionIds': list(quota_source_region_ids),
+            }
+            quota = quota_coverage(conn, None, rating_month, [target], include_grades=True)
+            state['quotaGrades'] = quota[union_id]['grades']
+        return state
 
 
 def query_monthly_rated_members(
@@ -2358,6 +2372,8 @@ def import_full_union_pool_file(
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
     """Import current all-union summaries without replacing member history."""
+    from rating_quota_collection import persist_quota_observations
+
     path = pathlib.Path(artifact_path)
     artifact = load_snapshot(path)
     results = artifact.get('results') if isinstance(artifact, dict) else None
@@ -2502,6 +2518,9 @@ def import_full_union_pool_file(
                     )
                 union_rows += 1
             imported_regions += 1
+        quota_rows = persist_quota_observations(
+            db_path, (row for rows in by_region.values() for row in rows), connection=conn,
+        )
         conn.commit()
     return {
         'ok': True,
@@ -2509,7 +2528,43 @@ def import_full_union_pool_file(
         'importedRegions': imported_regions,
         'skippedRegions': skipped_regions,
         'unionRows': union_rows,
+        'quotaRows': quota_rows,
         'sourcePath': source_path,
+    }
+
+
+def backfill_rating_quotas(
+    db_path: pathlib.Path | str,
+    outputs_root: pathlib.Path | str,
+    rating_month: str,
+    *,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Copy recorded quota evidence into SQLite without rerunning collection."""
+    from rating_quota_collection import iter_quota_artifact_rows, persist_quota_observations
+
+    month = _valid_rating_month(rating_month)
+    if not pathlib.Path(db_path).is_file():
+        raise FileNotFoundError('history database is unavailable')
+    observation_count = 0
+
+    def count_observations():
+        nonlocal observation_count
+        for observation in iter_quota_artifact_rows(outputs_root, month):
+            observation_count += 1
+            yield observation
+
+    if apply:
+        stored = persist_quota_observations(db_path, count_observations())
+    else:
+        observation_count = sum(1 for _ in iter_quota_artifact_rows(outputs_root, month))
+        stored = 0
+    return {
+        'ok': True,
+        'ratingMonth': month,
+        'observations': observation_count,
+        'stored': stored,
+        'applied': apply,
     }
 
 
@@ -3308,6 +3363,10 @@ def parse_args() -> argparse.Namespace:
 
     sub.add_parser('init')
     sub.add_parser('backfill-monthly-ratings')
+    quota_backfill = sub.add_parser('backfill-rating-quotas')
+    quota_backfill.add_argument('--outputs-root', required=True)
+    quota_backfill.add_argument('--rating-month', required=True)
+    quota_backfill.add_argument('--apply', action='store_true')
     refresh_ratings = sub.add_parser('refresh-current-month-ratings')
     refresh_ratings.add_argument('--rating-month', default='')
     refresh_ratings.add_argument('--apply', action='store_true')
@@ -3353,6 +3412,8 @@ def parse_args() -> argparse.Namespace:
     query_rating_state.add_argument('--union-id', required=True)
     query_rating_state.add_argument('--rating-month', required=True)
     query_rating_state.add_argument('--server-ids', default='')
+    query_rating_state.add_argument('--quota-home-server-id', type=int)
+    query_rating_state.add_argument('--quota-source-region-ids', default='')
 
     query_rating_keys = sub.add_parser('query-rating-keys')
     query_rating_keys.add_argument('--rating-month', required=True)
@@ -3404,6 +3465,9 @@ def main() -> int:
     if args.cmd == 'import-full-union-pool':
         print_json(import_full_union_pool_file(args.artifact, db_path=db_path))
         return 0
+    if args.cmd == 'backfill-rating-quotas':
+        print_json(backfill_rating_quotas(db_path, args.outputs_root, args.rating_month, apply=args.apply))
+        return 0
     if args.cmd == 'import-full-member-pool':
         print_json(import_full_member_pool_artifact(args.artifact, db_path=db_path))
         return 0
@@ -3444,6 +3508,8 @@ def main() -> int:
         print_json(query_union_rating_state(
             db_path, region_ids=integer_list(args.region_ids), union_id=args.union_id,
             rating_month=args.rating_month, server_ids=integer_list(args.server_ids),
+            quota_home_server_id=args.quota_home_server_id,
+            quota_source_region_ids=integer_list(args.quota_source_region_ids),
         ))
         return 0
     if args.cmd == 'backfill-monthly-ratings':

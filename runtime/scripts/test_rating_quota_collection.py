@@ -1,4 +1,5 @@
 import builtins
+from contextlib import closing
 from io import BytesIO
 import json
 import sqlite3
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import rating_quota_collection as quota_store
 from rating_quota_collection import (
     completion_reason, quota_observation, quota_coverage, save_quota_observations,
     detail_quota_observation, rank_quota_observations,
@@ -49,6 +51,17 @@ class RatingQuotaCollectionTests(unittest.TestCase):
     def test_wrong_home_old_month_and_future_do_not_complete_current_target(self):
         save_quota_observations(self.root, [self.row(home=320002),
             self.row(when='2026-10-30T11:00:00+08:00'), self.row(when='2026-11-20T11:00:00+08:00')])
+        rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
+        self.assertEqual(rows['12345']['state'], 'missing')
+        save_quota_observations(self.root, [self.row(when='2026-11-06T00:00:00+08:00')])
+        (self.root / 'full_union_pool' / 'full_union_data_20261107_010000.json').write_text(
+            json.dumps({'status': 'complete', 'results': [
+                self.row(when='2026-11-07T01:00:00+08:00'),
+            ]}), encoding='utf-8')
+        file = self.root / 'full_union_pool' / 'full_union_data_20261107_invalid.json'
+        file.write_text(json.dumps({'status':'partial','results':[
+            {**self.row(when='2026-11-07T02:00:00+08:00'), 'grade_list': self.grades[:2]}
+        ]}), encoding='utf-8')
         rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
         self.assertEqual(rows['12345']['state'], 'missing')
 
@@ -107,14 +120,84 @@ class RatingQuotaCollectionTests(unittest.TestCase):
         self.db.execute("insert into rating_merge_server_invalidations values (320001, '2026-11-05 00:00:00', 'merge')")
         rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
         self.assertEqual(rows['12345']['state'], 'missing')
-        save_quota_observations(self.root, [self.row(when='2026-11-06T00:00:00+08:00')])
-        (self.root / 'full_union_pool' / 'full_union_data_20261107_010000.json').write_text(
-            json.dumps({'status': 'complete', 'results': [
-                self.row(when='2026-11-07T01:00:00+08:00'),
-            ]}), encoding='utf-8')
-        file = self.root / 'full_union_pool' / 'full_union_data_20261107_invalid.json'
-        file.write_text(json.dumps({'status':'partial','results':[
-            {**self.row(when='2026-11-07T02:00:00+08:00'), 'grade_list': self.grades[:2]}
-        ]}), encoding='utf-8')
-        rows = quota_coverage(self.db, self.root, '2026-11', [self.target], as_of='2026-11-13T12:00:00+08:00')
-        self.assertEqual(rows['12345']['state'], 'missing')
+
+    def test_migrated_database_evidence_is_readable_without_snapshot_files(self):
+        path = self.root / 'history.sqlite3'
+        save_quota_observations(self.root, [self.row()])
+        changes = quota_store.persist_quota_observations(
+            path, quota_store.iter_quota_artifact_rows(self.root, '2026-11'),
+        )
+        self.assertEqual(changes, 1)
+        self.assertEqual(quota_store.persist_quota_observations(path, [self.row()]), 0)
+        with closing(sqlite3.connect(path)) as conn:
+            quotas = quota_coverage(conn, None, '2026-11', [self.target],
+                                    as_of='2026-11-13T12:00:00+08:00', include_grades=True)
+        self.assertEqual(quotas['12345'], {
+            'state': 'complete',
+            'limits': [0, 3, 5, 5],
+            'observedAt': self.at,
+            'grades': self.grades,
+        })
+
+    def test_database_and_artifact_evidence_use_observation_time_in_both_directions(self):
+        path = self.root / 'history.sqlite3'
+        earlier = self.row()
+        newer = self.row([*self.grades[:3], {'rate': 1, 'current': 16, 'limit': 7}],
+                         when='2026-11-07T12:00:00+08:00')
+        save_quota_observations(self.root, [earlier])
+        quota_store.persist_quota_observations(path, [newer])
+        self.assertEqual(quota_store.persist_quota_observations(path, [earlier]), 0)
+        with closing(sqlite3.connect(path)) as conn:
+            quotas = quota_coverage(conn, self.root, '2026-11', [self.target])
+            self.assertEqual(quotas['12345']['limits'], [0, 3, 5, 7])
+            latest_invalid = quota_observation(
+                159, '12345', 320001, 65, [], '2026-11-08T12:00:00+08:00',
+                'union_detail_sum', retain_invalid=True,
+            )
+            save_quota_observations(self.root, [latest_invalid])
+            quotas = quota_coverage(conn, self.root, '2026-11', [self.target])
+            self.assertEqual(quotas['12345']['state'], 'missing')
+            quota_store.persist_quota_observations(path, [latest_invalid])
+            quotas = quota_coverage(conn, None, '2026-11', [self.target], include_grades=True)
+            self.assertEqual(quotas['12345']['state'], 'missing')
+            self.assertIsNone(quotas['12345']['grades'])
+
+    def test_equal_observation_time_with_conflicting_grades_cannot_be_replayed_to_valid(self):
+        path = self.root / 'history.sqlite3'
+        observations = [
+            self.row(),
+            self.row([*self.grades[:3], {'rate': 1, 'current': 16, 'limit': 5}]),
+        ]
+        quota_store.persist_quota_observations(path, observations)
+        self.assertEqual(quota_store.persist_quota_observations(path, observations[::-1]), 0)
+        save_quota_observations(self.root, [observations[0]])
+        with closing(sqlite3.connect(path)) as conn:
+            quotas = quota_coverage(conn, self.root, '2026-11', [self.target])
+        self.assertEqual(quotas['12345']['state'], 'missing')
+
+    def test_database_lookup_excludes_unrelated_and_merge_invalidated_evidence(self):
+        path = self.root / 'history.sqlite3'
+        changes = quota_store.persist_quota_observations(path, [
+            self.row(),
+            self.row(home=320002, when='2026-11-09T12:00:00+08:00'),
+            self.row(when='2026-10-31T23:59:59+08:00'),
+            self.row(when='2099-12-01T00:00:00+08:00'),
+            quota_observation(160, '12345', 320001, 65, self.grades,
+                              '2026-11-10T12:00:00+08:00', 'union_list_exact'),
+        ])
+        self.assertEqual(changes, 4)
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute('create table rating_merge_server_invalidations (server_id integer, invalidated_at text, event_key text)')
+            conn.execute("insert into rating_merge_server_invalidations values (320001, '2026-11-05 00:00:00', 'merge')")
+            quotas = quota_coverage(conn, None, '2026-11', [self.target])
+            self.assertEqual(quotas['12345']['state'], 'missing')
+            quota_store.persist_quota_observations(
+                path, [self.row(when='2026-11-06T00:00:00+08:00')],
+                connection=conn,
+            )
+            quotas = quota_coverage(conn, None, '2026-11', [self.target])
+            self.assertEqual(quotas['12345']['observedAt'], '2026-11-06T00:00:00+08:00')
+            self.assertTrue(conn.in_transaction)
+            conn.rollback()
+            quotas = quota_coverage(conn, None, '2026-11', [self.target])
+            self.assertEqual(quotas['12345']['observedAt'], self.at)

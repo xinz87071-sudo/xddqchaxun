@@ -7,7 +7,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, nullcontext
 from unittest.mock import patch
 
 from history_db import init_db
@@ -677,7 +677,7 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_quota_only_backfill_completes_only_with_persisted_full_caps_and_preserves_ratings(self):
-        for variant in ('complete', 'partial', 'missing', 'write-failed'):
+        for variant in ('complete', 'partial', 'missing', 'write-failed', 'database-write-failed'):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temp:
                 root = pathlib.Path(temp)
                 db_path = root / 'history.sqlite3'
@@ -694,8 +694,6 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                     db.execute("insert into member_monthly_ratings values (?, 10, '101', '1001', 4, ?, 'game')",
                                (month, now))
                     db.commit()
-                original_db = db_path.read_bytes()
-
                 account = self.make_account(root, 'fixture', 10001, 1, 1, home_region_id=10)
                 targets = [target(1, 10, '101', 9001)]
                 snapshot = {'jobId': f'fixture-{variant}', 'requestedMinSid': 1, 'requestedMaxSid': 1, 'targets': targets}
@@ -723,12 +721,17 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                         'memberList': [{'playerData': {'playerId': '1001'}, 'rate': 2}],
                         'otherUnionData': {
                             'baseData': {'unionId': 101, 'serverId': 9001, 'memberNum': 1},
-                            'gradeList': grades if variant in ('complete', 'write-failed') else
+                            'gradeList': grades if variant in ('complete', 'write-failed', 'database-write-failed') else
                                          grades[:3] if variant == 'partial' else [],
                         },
                     }
 
-                with patch('collect_manual_rating_backfill._now_iso', return_value=now):
+                with (
+                    patch('collect_manual_rating_backfill._now_iso', return_value=now),
+                    patch('collect_manual_rating_backfill.persist_quota_observations',
+                          side_effect=sqlite3.OperationalError('fixture DB write failure'), create=True)
+                    if variant == 'database-write-failed' else nullcontext(),
+                ):
                     result = await run_manual_rating_backfill(
                         job=job, snapshot=snapshot, accounts=[account], work_items=items,
                         db_path=db_path, job_path=root / 'job.json', attempts_path=root / 'attempts.jsonl',
@@ -740,16 +743,30 @@ class ManualRatingBackfillAsyncTest(unittest.IsolatedAsyncioTestCase):
                 complete = variant == 'complete'
                 self.assertEqual(requested, [(101, 9001)])
                 self.assertEqual(result['status'], 'completed' if complete else 'completed_with_failures')
-                self.assertEqual(result['targetUnionSuccess'], int(complete))
+                sidecar_verified = variant in ('complete', 'database-write-failed')
+                self.assertEqual(result['targetUnionSuccess'], int(sidecar_verified))
                 self.assertEqual(result['backfillCounts'], {
-                    'complete': int(complete), 'rating_missing': 0, 'quota_missing': int(not complete),
+                    'complete': int(sidecar_verified), 'rating_missing': 0,
+                    'quota_missing': int(not sidecar_verified),
                     'both_missing': 0, 'unknown': 0,
                 })
                 self.assertEqual(result['persistedMemberRatingCount'], 0)
-                self.assertEqual(db_path.read_bytes(), original_db)
+                with closing(sqlite3.connect(db_path)) as db:
+                    self.assertEqual(db.execute('select rate from member_monthly_ratings').fetchall(), [(4,)])
+                    self.assertEqual(db.execute('select rate from member_union_status').fetchall(), [('4',)])
+                    self.assertEqual(db.execute('select count(*) from member_rating_observations').fetchone(), (0,))
+                    if variant in ('complete', 'partial', 'missing'):
+                        [saved] = db.execute(
+                            '''select rating_month, source_region_id, union_id, server_id, grade_list_json
+                               from union_rating_quota_observations'''
+                        ).fetchall()
+                        self.assertEqual(saved[:4], (month, 10, '101', 9001))
+                        self.assertEqual(json.loads(saved[4]) if saved[4] is not None else None,
+                                         grades if complete else None)
+                self.assertEqual(result.get('quotaDatabaseWriteFailed', False), variant == 'database-write-failed')
                 sidecars = list((outputs / 'full_union_pool').glob('*_rating_quota.json'))
                 self.assertEqual(len(sidecars), int(variant != 'write-failed'))
-                if complete:
+                if sidecar_verified:
                     [row] = json.loads(sidecars[0].read_text(encoding='utf-8'))['results']
                     self.assertEqual(row['grade_list'], grades)
                 elif variant in ('partial', 'missing'):

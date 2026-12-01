@@ -73,6 +73,46 @@ def write_collectable_history_snapshot(path: pathlib.Path, start: int, end: int,
 
 
 class CollectCrossRegionTests(unittest.TestCase):
+    def test_quota_only_capture_archives_caps_and_persists_them_to_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db_path = root / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as db:
+                collect_module.history_db.init_db(db)
+            account = {'regionId': 408, 'serverId': 310001}
+            grades = [{'rate': rate, 'current': current, 'limit': limit}
+                      for rate, current, limit in ((4, 2, 0), (3, 3, 3), (2, 4, 5), (1, 6, 5))]
+
+            def capture_fixture(command):
+                staged = pathlib.Path(command[command.index('--output-dir') + 1])
+                (staged / 'rating_quota_capture.json').write_text(json.dumps({
+                    'createdAt': '2026-12-01T00:01:45+08:00',
+                    'unionListRet': 0,
+                    'crossServers': [310001],
+                    'topUnions': [{
+                        'unionId': '101', 'serverId': 310001, 'amount': 30, 'gradeList': grades,
+                        'baseData': {'unionId': '101', 'serverId': 310001, 'memberNum': 30},
+                    }],
+                }), encoding='utf-8')
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch('collect_cross_region.HISTORY_DB_PATH', db_path):
+                result = collect_module.run_cross_top_and_publish(
+                    account, str(root / 'fixture.json'), 'quota-job', command_runner=capture_fixture,
+                    output_root=root / 'outputs', quota_only_targets={'101': 310001},
+                )
+            self.assertEqual(result.returncode, 0)
+            artifact = root / 'outputs' / 'full_union_pool' / 'full_union_data_20261201_rating_quota.json'
+            archived = json.loads(artifact.read_text(encoding='utf-8'))['results']
+            self.assertEqual(archived[0]['grade_list'], grades)
+            with closing(sqlite3.connect(db_path)) as db:
+                [saved] = db.execute(
+                    '''select rating_month, source_region_id, union_id, server_id, grade_list_json
+                       from union_rating_quota_observations'''
+                ).fetchall()
+            self.assertEqual(saved[:4], ('2026-12', 408, '101', 310001))
+            self.assertEqual(json.loads(saved[4]), grades)
+
     def test_single_rating_account_keeps_quota_only_pending_until_caps_are_verified(self):
         for final_reason in ('complete', 'quota_missing', 'unknown'):
             with self.subTest(final_reason=final_reason), tempfile.TemporaryDirectory() as temp:

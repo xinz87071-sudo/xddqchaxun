@@ -269,8 +269,10 @@ import type {
   FullUnionPoolArtifact,
   ReferenceUnionIndex,
   LocalCrossTopOutput,
+  LocalCrossTopUnion,
   LocalCrossSnapshot,
   LocalGuildData,
+  LocalGuildGrade,
   LocalMemberAttrsOutput,
   LocalSearchResponse,
   LocalSearchChunk,
@@ -346,7 +348,8 @@ const accountStorage = createAccountStorageLock({ pythonCommand: PYTHON_COMMAND,
 let adminQueryAbort = new AbortController()
 const dailyUpdateSnapshot = new AdminQuerySnapshot<AdminDailyUpdateStatus>()
 const monthlyRatingKeysSnapshot = new AdminQuerySnapshot<string[]>()
-const currentRatingVisibilitySnapshots = new Map<string, AdminQuerySnapshot<CurrentRatingVisibility>>()
+type GuildRatingVisibility = CurrentRatingVisibility & { quotaGrades?: LocalGuildGrade[] | null }
+const currentRatingVisibilitySnapshots = new Map<string, AdminQuerySnapshot<GuildRatingVisibility>>()
 const guixuService = createGuixuService({
   runtimeRoot: RUNTIME_ROOT,
   outputsRoot: LOCAL_OUTPUTS_ROOT,
@@ -1209,10 +1212,11 @@ async function loadOwnedCrossGuild(
     resolved.canonicalRegionId,
     ...resolved.candidateRegionIds,
   ].filter((value, index, values) => values.indexOf(value) === index)
-  const [routingRegions, currentMembersResult, accounts] = await Promise.all([
+  const [routingRegions, currentMembersResult, accounts, currentCatalog] = await Promise.all([
     loadRoutingRegions(),
     loadHistoryUnionMembersFromRegions(candidateRegionIds, unionId),
     loadStoredAccounts(),
+    loadCurrentRegionCatalog(),
   ])
   let effectiveRegionId = currentMembersResult.regionId || resolved.canonicalRegionId
   let legacyOutput: LocalCrossTopOutput | null = null
@@ -1272,13 +1276,29 @@ async function loadOwnedCrossGuild(
     ...(legacyOutput || {}),
     unions,
   }
+  const homeServerId = Number(union.serverId)
+  const currentRegion = currentRegionForGuild(currentCatalog, effectiveRegionId, unionId, homeServerId)
+  const quotaRegions = currentRegion
+    ? [resolved.canonicalRegionId, effectiveRegionId, currentRegion.id, ...currentRegion.sourceRegionIds]
+    : candidateRegionIds
   const ratingState = await loadCurrentRatingVisibility(candidateRegionIds, unionId, [
     union.serverId,
     ...(unions || []).flatMap((bundle) => (bundle.memberResults || []).map((row) => row.member?.serverId)),
-  ])
+  ], { homeServerId, sourceRegionIds: quotaRegions })
   if (ratingState.invalidatedAt) {
     output.unions = (output.unions || []).map((bundle) => gateLegacyRatingBundle(bundle, ratingState))
   }
+  // Grade limits are independently collected and persisted by rating month.
+  // Replace the old limits on either row selected by the detail normalizer.
+  const withCurrentQuota = (row: LocalCrossTopUnion) => String(row.unionId) === unionId
+    ? { ...row, gradeList: ratingState.quotaGrades ?? undefined }
+    : row
+  output.topUnions = output.topUnions?.map(withCurrentQuota)
+  output.unions = output.unions?.map((bundle) => (
+    bundle.union && String(bundle.union.unionId) === unionId
+      ? { ...bundle, union: withCurrentQuota(bundle.union) }
+      : bundle
+  ))
   const baseGuildData = buildLocalCrossGuildData({
     regionId: effectiveRegionId,
     region: effectiveRegion || fullSnapshot.region,
@@ -1311,11 +1331,7 @@ async function loadOwnedCrossGuild(
   const allianceTag = candidateRegionIds
     .map((candidateRegionId) => siteAuth.allianceTagMap().get(`${candidateRegionId}:${unionId}`))
     .find((tag) => tag != null)
-  const [serverCatalog, currentCatalog] = await Promise.all([
-    loadPlayerServerCatalog(),
-    loadCurrentRegionCatalog(),
-  ])
-  const currentRegion = currentRegionForGuild(currentCatalog, effectiveRegionId, unionId)
+  const serverCatalog = await loadPlayerServerCatalog()
   return {
     ...guildData,
     members: guildData.members.map(member => ({ ...member, server_label: playerServerLabel(member.server_id, serverCatalog) })),
@@ -1372,12 +1388,18 @@ async function loadCurrentRatingVisibility(
   regionIds: readonly number[],
   unionId: string,
   serverIds: readonly unknown[],
-): Promise<CurrentRatingVisibility> {
+  quotaIdentity?: { homeServerId: number; sourceRegionIds: readonly number[] },
+): Promise<GuildRatingVisibility> {
   const regions = [...new Set(regionIds.filter((value) => Number.isSafeInteger(value) && value > 0))].sort((a, b) => a - b)
   const servers = [...new Set(serverIds.map(Number).filter((value) => Number.isSafeInteger(value) && value > 0))].sort((a, b) => a - b)
+  const quotaRegions = [...new Set(quotaIdentity?.sourceRegionIds.filter((value) => Number.isSafeInteger(value) && value > 0))].sort((a, b) => a - b)
+  const quotaHomeServerId = quotaIdentity?.homeServerId ?? 0
+  const quotaArgs = Number.isSafeInteger(quotaHomeServerId) && quotaHomeServerId > 0 && quotaRegions.length
+    ? ['--quota-home-server-id', String(quotaHomeServerId), '--quota-source-region-ids', quotaRegions.join(',')]
+    : []
   if (!unionId || (!regions.length && !servers.length)) return { invalidatedAt: null, rates: {} }
   const ratingMonth = currentManualRatingMonth()
-  const identity = JSON.stringify([regions, unionId, servers])
+  const identity = JSON.stringify([regions, unionId, servers, quotaArgs])
   let snapshot = currentRatingVisibilitySnapshots.get(identity)
   if (!snapshot) {
     // Bound cached guild identities. Each entry runs once per real DB revision,
@@ -1386,7 +1408,7 @@ async function loadCurrentRatingVisibility(
       const oldest = currentRatingVisibilitySnapshots.keys().next().value
       if (oldest !== undefined) currentRatingVisibilitySnapshots.delete(oldest)
     }
-    snapshot = new AdminQuerySnapshot<CurrentRatingVisibility>()
+    snapshot = new AdminQuerySnapshot<GuildRatingVisibility>()
     currentRatingVisibilitySnapshots.set(identity, snapshot)
   }
   const version = await readAdminQueryVersion({ dbPath: LOCAL_HISTORY_DB, context: [ratingMonth, identity] })
@@ -1394,7 +1416,8 @@ async function loadCurrentRatingVisibility(
     LOCAL_HISTORY_DB_SCRIPT, '--db-path', LOCAL_HISTORY_DB, 'query-union-rating-state',
     '--region-ids', regions.join(','), '--union-id', unionId,
     '--rating-month', ratingMonth, '--server-ids', servers.join(','),
-  ]) as Promise<CurrentRatingVisibility>)
+    ...quotaArgs,
+  ]) as Promise<GuildRatingVisibility>)
 }
 
 async function loadOwnedCrossOutput(
@@ -5159,11 +5182,16 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                   is_own_alliance: ownGuild,
                   leaders: [],
                   has_rating: false,
+                  rating_has_quota: false,
                   grades: {},
                   grade_s_num: 0,
+                  grade_s_max: 0,
                   grade_a_num: 0,
+                  grade_a_max: 0,
                   grade_b_num: 0,
+                  grade_b_max: 0,
                   grade_c_num: 0,
+                  grade_c_max: 0,
                 },
                 members: [],
                 departed: [],

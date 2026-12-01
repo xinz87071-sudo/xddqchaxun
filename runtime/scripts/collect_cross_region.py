@@ -13,6 +13,7 @@ import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -21,7 +22,10 @@ from typing import Any
 
 import history_db
 from runtime_paths import runtime_root
-from rating_quota_collection import quota_only_targets, rank_quota_observations, save_quota_observations, snapshot_backfill
+from rating_quota_collection import (
+    persist_quota_observations, quota_only_targets, rank_quota_observations,
+    save_quota_observations, snapshot_backfill,
+)
 from datetime import datetime, timedelta, timezone
 from server_identity import player_server_id as resolve_player_server_id
 from cross_server_scope import validate_cross_server_scope
@@ -433,6 +437,10 @@ def run_cross_top_and_publish(
         validate_cross_servers_for_region(published, account)
     observed = rank_quota_observations(read_json(published, {}), region_id, quota_only_targets)
     save_quota_observations(output_root or OUTPUT_DIR, observed)
+    try:
+        persist_quota_observations(HISTORY_DB_PATH, observed)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError('名额已归档，数据库写入失败，可从归档回填') from exc
     return proc
 
 

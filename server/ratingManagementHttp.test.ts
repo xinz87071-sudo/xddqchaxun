@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from 'node:fs/promises'
@@ -126,39 +126,11 @@ async function start(directory: string, password: string, historyDbPath: string)
 
 function createHistoryFixture(database: string, month: string) {
   const prior = previousMonth(month)
+  // The detail route also reads attributes and roster events.
+  execFileSync(python, [path.join(root, 'runtime', 'scripts', 'history_db.py'),
+    '--db-path', database, 'init'], { windowsHide: true })
   const db = new DatabaseSync(database)
   try {
-    db.exec(`
-      create table member_union_status (
-        region_id integer not null, union_id text not null, player_id text not null,
-        server_id integer, player_name text, union_name text, last_power text,
-        first_seen_at text, last_seen_at text not null, departed_at text, rate integer
-      );
-      create table member_union_collection_runs (
-        region_id integer not null, union_id text not null, recorded_at text not null,
-        member_count integer not null
-      );
-      create table member_monthly_ratings (
-        rating_month text not null, region_id integer not null, union_id text not null,
-        player_id text not null, rate integer not null, first_success_at text not null,
-        source text
-      );
-      create table member_rating_observations (
-        job_id text not null, attempt_sequence integer not null, region_id integer not null,
-        union_id text not null, player_id text not null, rate integer not null,
-        recorded_at text not null
-      );
-      create table member_daily_history (
-        player_id text not null, recorded_day text not null, recorded_at text not null,
-        region_id integer not null, union_id text not null, server_id integer,
-        player_name text, union_name text, fight_power text, rate integer
-      );
-      create table union_power_history (
-        region_id integer not null, union_id text not null, union_name text,
-        total_power text, member_count integer, leader_name text, recorded_at text not null
-      );
-    `)
-
     const members = [
       { key: 'partial', playerId: 'fixture-player-a1', rate: null },
       { key: 'partial', playerId: 'fixture-player-a2', rate: 4 },
@@ -445,6 +417,38 @@ it('serves current rating coverage over HTTP using the real read-only SQLite que
     expect(await manualResponse.json()).toMatchObject({
       ratingMonth, uncheckedRanges: [], currentCompleteMissingRanges: [],
       pendingBackfillRanges: [{ minSid: 1, maxSid: 1 }],
+    })
+
+    const guildDetailRoute = `/local-data/cross/${fixtureUnions.partial.regionId}/union/${fixtureUnions.partial.unionId}`
+    const beforeQuotaWrite = await running.request(guildDetailRoute)
+    expect(beforeQuotaWrite.status).toBe(200)
+    expect(await beforeQuotaWrite.json()).toMatchObject({
+      guild: { has_rating: true, rating_has_quota: false },
+    })
+
+    const quotaArtifact = path.join(outputs, 'full_union_pool',
+      `full_union_data_${ratingMonth.replace('-', '')}01_rating_quota.json`)
+    const newLimits = [2, 4, 6, 0]
+    await putJson(quotaArtifact, {
+      status: 'partial',
+      results: [{
+        status: 'success', union_id: fixtureUnions.partial.unionId,
+        source_region_id: fixtureUnions.partial.regionId, server_id: fixtureUnions.partial.serverId,
+        member_count: 2, queried_at: new Date().toISOString(), query_method: 'union_detail_sum',
+        grade_list: [4, 3, 2, 1].map((rate, index) => ({ rate, current: 0, limit: newLimits[index] })),
+      }],
+    })
+    execFileSync(python, [path.join(root, 'runtime', 'scripts', 'history_db.py'),
+      '--db-path', database, 'backfill-rating-quotas', '--rating-month', ratingMonth,
+      '--outputs-root', outputs, '--apply'], { windowsHide: true })
+    const afterQuotaWrite = await running.request(guildDetailRoute)
+    expect(afterQuotaWrite.status).toBe(200)
+    expect(await afterQuotaWrite.json()).toMatchObject({
+      guild: {
+        has_rating: true, rating_has_quota: true,
+        grade_s_max: 2, grade_a_max: 4, grade_b_max: 6, grade_c_max: 0,
+        grade_s_num: 0, grade_a_num: 0, grade_b_num: 0, grade_c_num: 0,
+      },
     })
 
     const anonymousDaily = await fetch(`${running.base}/local-admin/daily-update-status`)

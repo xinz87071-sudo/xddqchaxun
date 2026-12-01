@@ -249,6 +249,8 @@ def collect_manual_rating_account(
         if manual_job.get('status') not in {'completed', 'completed_with_failures'}:
             message = str(manual_job.get('message') or '保存范围内的评级采集未正常完成')
             raise RuntimeError(message)
+        if manual_job.get('quotaDatabaseWriteFailed') is True:
+            raise RuntimeError(str(manual_job.get('message') or '名额已归档，数据库写入失败，可从归档回填'))
 
         success = non_negative_int(manual_job.get('targetUnionSuccess'))
         failed = non_negative_int(manual_job.get('targetUnionFailed'))
