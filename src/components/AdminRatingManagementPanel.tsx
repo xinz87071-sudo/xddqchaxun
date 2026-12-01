@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useReducer, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowUpRight, RefreshCw, Search } from 'lucide-react'
 import { fetchAdminRatingManagement } from '../localData/client'
 import {
@@ -6,6 +6,7 @@ import {
   type RatingManagementUnion,
 } from '../localData/ratingManagement'
 import { formatDate, formatNumber } from '../utils/format'
+import { AdminSupremeDailyRecalculation } from './AdminSupremeDailyRecalculation'
 import {
   buildAdminRatingManagementView,
   initialAdminRatingDistributionState,
@@ -35,6 +36,7 @@ export interface AdminRatingManagementViewProps extends AdminRatingManagementPan
   visibleLimit?: number
   refreshing?: boolean
   refreshError?: string | null
+  supremeRecalculation?: ReactNode
   onRefresh?: () => void
   onToggleAll?: () => void
   onSelectRegion?: (regionKey: string) => void
@@ -57,6 +59,7 @@ export function AdminRatingManagementView({
   visibleLimit = 30,
   refreshing = false,
   refreshError = null,
+  supremeRecalculation,
   onRefresh,
   onToggleAll,
   onSelectRegion,
@@ -97,6 +100,7 @@ export function AdminRatingManagementView({
           <p className="arm-updated">评级补全须同时具备当月有效成员评级与四档名额上限；只缺名额也会列入待补。</p>
         </div>
         <div className="arm-header-actions">
+          {supremeRecalculation}
           {onOpenAccounts && (
             <button className="arm-action arm-action--quiet" type="button" onClick={onOpenAccounts}>
               配置账号 <ArrowUpRight size={15} aria-hidden="true" />
@@ -362,9 +366,12 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
             <span className="arm-eyebrow">当月成员评级</span>
             <h2 id="arm-title">评级覆盖</h2>
           </div>
-          <button className="arm-action arm-action--refresh" type="button" disabled={refreshing} onClick={() => void load()}>
-            <RefreshCw size={15} aria-hidden="true" />刷新
-          </button>
+          <div className="arm-header-actions">
+            <AdminSupremeDailyRecalculation />
+            <button className="arm-action arm-action--refresh" type="button" disabled={refreshing} onClick={() => void load()}>
+              <RefreshCw size={15} aria-hidden="true" />刷新
+            </button>
+          </div>
         </div>
         <div className="arm-unavailable" role="alert">
           <strong>评级概览暂时无法读取</strong>
@@ -386,6 +393,7 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
       visibleLimit={visibleLimit}
       refreshing={refreshing}
       refreshError={refreshError}
+      supremeRecalculation={<AdminSupremeDailyRecalculation />}
       onRefresh={() => void load()}
       onToggleAll={toggleAll}
       onSelectRegion={selectRegion}

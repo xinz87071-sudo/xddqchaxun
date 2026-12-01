@@ -474,9 +474,10 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(result['months'], ['2026-08'])
             self.assertEqual(result['memberCount'], 2)
             self.assertEqual(result['power']['improvedCount'], 1)
-            self.assertEqual(result['power']['totalDelta'], '50')
-            self.assertEqual(result['power']['overallDeltaPercent'], 16.7)
+            self.assertEqual(result['power']['totalDelta'], '30')
+            self.assertEqual(result['power']['overallDeltaPercent'], 10.0)
             self.assertEqual(result['power']['highest']['name'], '甲')
+            self.assertEqual(result['power']['lowest']['name'], '乙')
             self.assertEqual(result['power']['rows'][0], {
                 'name': '乙',
                 'minPower': '200',
@@ -519,12 +520,77 @@ class HistoryDbTests(unittest.TestCase):
 
             self.assertEqual(selected_range['startDate'], '2026-08-10')
             self.assertEqual(selected_range['endDate'], '2026-08-20')
-            self.assertEqual(selected_range['power']['sampleCount'], 1)
+            self.assertEqual(selected_range['power']['sampleCount'], 0)
             self.assertEqual(selected_range['power']['rows'][0]['name'], '甲')
             self.assertEqual(selected_range['power']['rows'][0]['minPower'], '150')
             self.assertEqual(selected_range['power']['rows'][0]['maxPower'], '150')
+            self.assertIsNone(selected_range['power']['rows'][0]['powerDelta'])
+            self.assertIsNone(selected_range['power']['rows'][0]['powerDeltaPercent'])
             self.assertEqual(selected_range['power']['rows'][1]['name'], '乙')
             self.assertIsNone(selected_range['power']['rows'][1]['minPower'])
+
+    def test_query_union_monthly_trends_preserves_signed_endpoint_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.executemany(
+                    '''insert into member_union_status (
+                         region_id, union_id, player_id, player_name, union_name, last_power,
+                         first_seen_at, last_seen_at
+                       ) values (408, '4081', ?, ?, '测试盟', '1000', '2026-08-01', '2026-08-31')''',
+                    [('p1', '净降'), ('p2', '净升'), ('p3', '单样本')],
+                )
+                samples = [
+                    # These boundary entries are outside the selected date range.
+                    ('p1', '净降', '01', '9000', 98, '999', '999'),
+                    ('p1', '净降', '06', '', 100, None, None),
+                    ('p1', '净降', '07', '2,000', 101, '100', '200'),
+                    ('p1', '净降', '08', '2400', 107, '130', '210'),
+                    ('p1', '净降', '09', '1600', 103, '80', '190'),
+                    ('p1', '净降', '10', 'not-recorded', 104, None, None),
+                    ('p1', '净降', '11', '9900', 110, '999', '999'),
+                    ('p2', '净升', '06', '1000', 100, '600', '400'),
+                    ('p2', '净升', '10', '1100', 101, '605', '402'),
+                    ('p3', '单样本', '08', '5000', 100, None, None),
+                    # The importer uses 0 when a battle power is not present.
+                    ('p3', '单样本', '10', '0', 100, None, None),
+                ]
+                conn.executemany(
+                    '''insert into member_daily_history (
+                         player_id, player_name, recorded_day, recorded_at, region_id,
+                         union_id, fight_power, realm_id, damage_buff, damage_reduction
+                       ) values (?, ?, ?, ?, 408, '4081', ?, ?, ?, ?)''',
+                    [(pid, name, f'2026-08-{day}', f'2026-08-{day} 01:00:00', power, realm, buff, reduction)
+                     for pid, name, day, power, realm, buff, reduction in reversed(samples)],
+                )
+                conn.commit()
+
+            result = query_union_monthly_trends(
+                408, '4081', start_date='2026-08-06', end_date='2026-08-10', db_path=db_path,
+            )
+
+        power = result['power']
+        by_name = {row['name']: row for row in power['rows']}
+        self.assertEqual(by_name['净降'], {
+            'name': '净降', 'minPower': '1600', 'maxPower': '2400',
+            'powerDelta': '-400', 'powerDeltaPercent': -20.0,
+            'minLevel': 100, 'maxLevel': 107, 'levelDelta': 7,
+        })
+        self.assertIsNone(by_name['单样本']['powerDelta'])
+        self.assertIsNone(by_name['单样本']['powerDeltaPercent'])
+        self.assertEqual(by_name['单样本']['minPower'], '5000')
+        self.assertEqual(by_name['单样本']['maxPower'], '5000')
+        self.assertEqual(power['sampleCount'], 2)
+        self.assertEqual(power['improvedCount'], 1)
+        self.assertEqual(power['totalDelta'], '-300')
+        self.assertEqual(power['overallDeltaPercent'], -10.0)
+        self.assertEqual(power['highest'], {'name': '净升', 'powerDelta': '100', 'powerDeltaPercent': 10.0})
+        self.assertEqual(power['lowest'], {'name': '净降', 'powerDelta': '-400', 'powerDeltaPercent': -20.0})
+        bonus = result['bonus']
+        self.assertEqual(bonus['damageBuffDeltaTotal'], -15)
+        self.assertEqual(bonus['damageReductionDeltaTotal'], -8)
+        self.assertEqual(bonus['lowest'], {'name': '净降', 'bonusDelta': -30})
 
     def test_query_union_monthly_trends_exposes_bonus_dates_only_when_both_bonus_fields_exist(self):
         with tempfile.TemporaryDirectory() as tmp:

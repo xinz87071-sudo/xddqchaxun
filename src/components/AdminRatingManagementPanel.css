@@ -73,6 +73,23 @@
   justify-content: flex-end;
 }
 
+.arm-recalculation {
+  display: contents;
+}
+
+.arm-recalculation-status {
+  color: var(--arm-muted);
+  flex-basis: 100%;
+  font-size: 0.78rem;
+  margin: 0;
+  order: 1;
+  text-align: end;
+}
+
+.arm-recalculation-status.is-error {
+  color: var(--arm-red);
+}
+
 .arm-action,
 .arm-text-button,
 .arm-unions-toggle,
@@ -661,6 +678,10 @@
   .arm-header-actions {
     justify-content: flex-start;
     width: 100%;
+  }
+
+  .arm-recalculation-status {
+    text-align: start;
   }
 
   .arm-region-row {

@@ -3801,6 +3801,19 @@ table.data tr.clickable {
   margin-bottom: 0.85rem;
 }
 
+.guild-trend-section-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+}
+
+.guild-trend-section-heading .tab {
+  min-height: 2rem;
+  padding: 0.35rem 0.8rem;
+  letter-spacing: normal;
+}
+
 .guild-trend-section .section-heading h2 {
   margin: 0;
   font-size: 1.15rem;
@@ -3852,8 +3865,9 @@ table.data tr.clickable {
   color: var(--success);
 }
 
-.guild-trend-card--down .guild-trend-card__value {
-  color: var(--warning);
+.guild-trend-card--down .guild-trend-card__value,
+.guild-trend-negative {
+  color: var(--danger);
 }
 
 .guild-trend-card--buff .guild-trend-card__value,

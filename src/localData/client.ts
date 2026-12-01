@@ -41,6 +41,7 @@ import type {
 } from './types'
 import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
 import type { GuildSupremeLinesData } from '../../shared/supremeLines'
+import type { SupremeDailyRecalculationState } from '../../shared/supremeDailyRecalculation'
 import type { MemberSearchFilters } from './memberSearchFilters'
 import type { PlayerServer, PlayerServerBatchResult } from './playerServers'
 import type { OwnedCrossRegion } from './ownedCrossRegions'
@@ -474,6 +475,18 @@ export async function fetchAdminDailyUpdateStatus() {
 
 export async function fetchAdminRatingManagement() {
   return fetchJson<AdminRatingManagement>('/local-admin/rating-management')
+}
+
+const supremeDailyRecalculationUrl = '/local-admin/supreme-daily/recalculate'
+
+export async function fetchSupremeDailyRecalculation(signal?: AbortSignal) {
+  return fetchJson<SupremeDailyRecalculationState>(supremeDailyRecalculationUrl, { cache: 'no-store', signal })
+}
+
+export async function startSupremeDailyRecalculation(signal?: AbortSignal) {
+  return fetchJson<SupremeDailyRecalculationState>(supremeDailyRecalculationUrl, {
+    method: 'POST', body: JSON.stringify({}), signal,
+  })
 }
 
 export async function fetchPrivateCrossCredentials(secondaryPassword: string) {

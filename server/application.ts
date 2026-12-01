@@ -10,6 +10,7 @@ import { parseSupremeGuildQuery, selectLegacySupremeScope, selectSupremeScope, u
 import { createSupremeSegmentLinesRunner, createSupremeSegmentLinesService } from './supremeSegmentLinesService.ts'
 import { createSupremeDailyStore } from './supremeDailyStore.ts'
 import { createSupremeDailyLinesService } from './supremeDailyLinesService.ts'
+import { createSupremeDailyRecalculation } from './supremeDailyRecalculation.ts'
 import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
 import { createSupremeTierTracker } from './supremeTierState.ts'
 import { readPlannerModelBundle } from './alliancePlannerModels.ts'
@@ -432,6 +433,11 @@ const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_
 const supremeDailyMode = process.env.XDDQ_SUPREME_LINES_MODE === 'daily'
 const supremeDailyStore = createSupremeDailyStore({
   file: process.env.XDDQ_SUPREME_DAILY_DB || path.join(RUNTIME_ROOT, 'data', 'supreme_daily.sqlite3'),
+})
+const supremeDailyRecalculation = createSupremeDailyRecalculation({
+  enabled: supremeDailyMode,
+  projectRoot: PROJECT_ROOT,
+  store: supremeDailyStore,
 })
 const supremeDailyLinesService = createSupremeDailyLinesService({
   read: supremeDailyStore.read,
@@ -6593,6 +6599,22 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               })
             }
             return sendJson(res, 404, { ok: false, error: 'rating_update_job_not_found', message: '未找到成员评级更新任务' })
+          }
+
+          if (pathname === '/local-admin/supreme-daily/recalculate' && (req.method === 'GET' || req.method === 'POST')) {
+            if (req.method === 'POST' && !supremeDailyMode) {
+              return sendJson(res, 409, { error: 'supreme_daily_mode_disabled', message: '当前为按需预测模式，无需手动重算。' })
+            }
+            try {
+              return req.method === 'GET'
+                ? sendJson(res, 200, supremeDailyRecalculation.status())
+                : sendJson(res, 202, supremeDailyRecalculation.start())
+            } catch {
+              return sendJson(res, 503, {
+                error: 'supreme_daily_recalculation_unavailable',
+                message: '暂时无法访问至尊线重算，请稍后重试。',
+              })
+            }
           }
 
           if (pathname === '/local-admin/rating-management' && req.method === 'GET') {

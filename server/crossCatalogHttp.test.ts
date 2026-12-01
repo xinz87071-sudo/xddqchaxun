@@ -16,6 +16,7 @@ import { isMemberPublicId } from './memberPublicId.ts'
 import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
 import { createSupremeDailyStore } from './supremeDailyStore.ts'
 import { selectSupremeScope, unavailableSupremeLines } from './supremeLinesService.ts'
+import { supremeShanghaiDay } from './supremeDailyLinesService.ts'
 
 // Every database, output and login identity below is a generated fixture.
 // The child cannot read the checkout's runtime or start external collectors.
@@ -108,8 +109,9 @@ async function start(directory: string, password: string) {
     throw new Error(`fixture login status ${login.status}: ${message}`)
   }
   const cookie = login.headers.get('set-cookie')?.split(';')[0] || ''
-  const request = (route: string) => fetch(`${base}${route}`, {
-    headers: { Cookie: cookie }, signal: AbortSignal.timeout(20000),
+  const request = (route: string, method = 'GET') => fetch(`${base}${route}`, {
+    method, headers: { Cookie: cookie, ...(method === 'POST' ? { Origin: base } : {}) },
+    signal: AbortSignal.timeout(20000),
   })
   return { child, request, base }
 }
@@ -242,6 +244,23 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     await build({ entryPoints: [path.join(root, 'server', 'crossProjectionStoreWorker.ts')], bundle: true,
       platform: 'node', format: 'esm', target: 'node22',
       outfile: path.join(directory, 'crossProjectionStoreWorker.mjs'), logLevel: 'silent' })
+    const job = path.join(directory, 'supremeDailyJob.real.mjs')
+    const workerGate = path.join(directory, 'release-supreme-worker')
+    const launches = path.join(directory, 'supreme-worker-launches')
+    await build({ entryPoints: [path.join(root, 'server', 'supremeDailyJob.ts')], bundle: true,
+      platform: 'node', format: 'esm', target: 'node22', outfile: job, logLevel: 'silent' })
+    // Gate only worker startup; exercise the real CLI, Python model and store.
+    await writeFile(path.join(directory, 'supremeDailyJob.mjs'), `
+      import { appendFileSync, existsSync } from 'node:fs';
+      import { setTimeout } from 'node:timers/promises';
+      appendFileSync(${JSON.stringify(launches)}, 'started\\n');
+      const deadline=Date.now()+10000;
+      while(!existsSync(${JSON.stringify(workerGate)})) {
+        if(Date.now()>deadline) process.exit(1);
+        await setTimeout(20);
+      }
+      await import(${JSON.stringify(pathToFileURL(job).href)});
+    `, 'utf8')
     await writeFile(path.join(directory, 'bootstrap.mjs'), `
       import { createServer } from 'node:http';
       import { createWendingtaiApplication } from ${JSON.stringify(pathToFileURL(compiled).href)};
@@ -285,9 +304,15 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     expect(anonymous.status).toBe(401)
     await anonymous.arrayBuffer()
     const supremeEndpoint = `/local-data/guild/supreme-lines?regionId=${existing.id}&unionId=${existingGuild.unionId}`
+    const recalcEndpoint = '/local-admin/supreme-daily/recalculate'
     const anonymousSupreme = await fetch(`${running.base}${supremeEndpoint}`)
     expect(anonymousSupreme.status).toBe(401)
     await anonymousSupreme.arrayBuffer()
+    const anonymousRecalc = await fetch(`${running.base}${recalcEndpoint}`, {
+      method: 'POST', headers: { Origin: running.base },
+    })
+    expect(anonymousRecalc.status).toBe(401)
+    await anonymousRecalc.arrayBuffer()
     // A cached base projection must not freeze mutable admin policy. All
     // SQL below changes only the isolated fixture auth database.
     const policy = new DatabaseSync(path.join(directory, 'auth.sqlite3'))
@@ -315,6 +340,9 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
       const blockedSupreme = await running.request(supremeEndpoint)
       expect(blockedSupreme.status).toBe(403)
       expect(await blockedSupreme.json()).toMatchObject({ error: 'membership_required' })
+      const blockedRecalc = await running.request(recalcEndpoint, 'POST')
+      expect(blockedRecalc.status).toBe(403)
+      expect(await blockedRecalc.json()).toMatchObject({ error: 'admin_required' })
       const restrictedDetail = await json<Detail>(`/local-data/cross/900/union/${guilds[0].unionId}`)
       expect(restrictedDetail.access.premium).toBe(false)
       expect(restrictedDetail.joined).toEqual([])
@@ -341,6 +369,11 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     expect(existsSync(dailyFile)).toBe(false)
     expect(existsSync(tierFile)).toBe(false)
     expect(existsSync(modelCache)).toBe(false)
+    expect(await json(recalcEndpoint)).toEqual({
+      enabled: true, day: supreme.asOfDay, status: 'idle', startedAt: null, finishedAt: null,
+    })
+    expect(existsSync(dailyFile)).toBe(false)
+    expect(existsSync(launches)).toBe(false)
     // A background publication uses the same physical catalogue as the HTTP
     // reader. The request must consume this exact frozen DTO, even though this
     // fixture has no usable current-month model observations.
@@ -578,6 +611,56 @@ w.close()
     expect(await readFile(dailyFile)).toEqual(frozenBytes)
     expect(existsSync(tierFile)).toBe(false)
     expect(existsSync(modelCache)).toBe(false)
+    type TestRecalc = { enabled: boolean; day: string; status: string; startedAt: string; finishedAt: string | null }
+    const queueRecalculation = async () => {
+      const response = await running.request(recalcEndpoint, 'POST')
+      expect(response.status).toBe(202)
+      const state = await response.json() as TestRecalc
+      expect(state).toEqual({
+        enabled: true, day: supreme.asOfDay, status: 'running', startedAt: expect.any(String), finishedAt: null,
+      })
+      return state
+    }
+    const waitForStatus = async (status: string) => {
+      await expect.poll(async () => (await json<TestRecalc>(recalcEndpoint)).status, { timeout: 15_000 }).toBe(status)
+      expect((await json<TestRecalc>(recalcEndpoint)).finishedAt).toEqual(expect.any(String))
+    }
+
+    const first = await queueRecalculation()
+    expect(await queueRecalculation()).toEqual(first)
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fixedSupreme)
+    await writeFile(workerGate, '')
+    await waitForStatus('failed') // No usable grade 3/4 labels yet.
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toEqual(fixedSupreme)
+    expect(await readFile(launches, 'utf8')).toBe('started\n')
+
+    // Supply a newly collected, same-month pair of labels after the first run.
+    const now = new Date()
+    const localAt = new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ')
+    const month = supremeShanghaiDay(now).slice(0, 7)
+    const updatedHistory = new DatabaseSync(database)
+    try {
+      for (const [rate, power] of [[3, '1500000000000'], [4, '1700000000000']] as const) {
+        const player = `fixture-later-${rate}`
+        updatedHistory.prepare(`insert into member_daily_history
+          (player_id,recorded_day,recorded_at,region_id,union_id,server_id,player_name,union_name,fight_power)
+          values (?,?,?,?,?,?,?,?,?)`).run(player, localAt.slice(0, 10), localAt, existing.id,
+          existingGuild.unionId, existing.bid + rate, player, existingGuild.name, power)
+        updatedHistory.prepare(`insert into member_monthly_ratings
+          (rating_month,region_id,union_id,player_id,rate,first_success_at,source)
+          values (?,?,?,?,?,?,'game')`).run(month, existing.id, existingGuild.unionId, player, rate, localAt)
+      }
+    } finally { updatedHistory.close() }
+    const historyBeforeRecalc = await readFile(database)
+    await queueRecalculation()
+    await waitForStatus('complete')
+    expect(await json<GuildSupremeLinesData>(supremeEndpoint)).toMatchObject({
+      asOfDay: supreme.asOfDay, sampleCount: 2,
+      today: { power: '1600000000000' }, nextMonth: { power: '1600000000000' },
+    })
+    expect(dailyStore.readPreviousDay(dailyScope, new Date())).toEqual(yesterdaySupreme)
+    expect(await readFile(database)).toEqual(historyBeforeRecalc)
+    expect(await readFile(launches, 'utf8')).toBe('started\nstarted\n')
   } finally {
     if (child) await stop(child)
     await rm(directory, { recursive: true, force: true })

@@ -28,7 +28,114 @@ describe('Supreme daily store', () => {
     const store = createSupremeDailyStore({ file })
     expect(store.read(day, scope(), now)).toBeNull()
     expect(store.readPreviousDay(scope(), now)).toBeNull()
+    expect(store.recalculationStatus(day, now)).toEqual({ day, status: 'idle', startedAt: null, finishedAt: null })
     expect(existsSync(path.dirname(file))).toBe(false)
+  })
+
+  it('excludes overlapping manual and scheduled calculations in both directions', () => {
+    const a = createSupremeDailyStore({ file })
+    const b = createSupremeDailyStore({ file })
+    const scheduled = a.claim(day, now)
+    if (scheduled.status !== 'claimed') throw new Error('scheduled claim failed')
+    expect(b.claimRecalculation(day, now)).toEqual({ status: 'busy' })
+    expect(b.recalculationStatus(day, now)).toMatchObject({ status: 'running' })
+    a.fail(day, scheduled.token)
+    const manual = b.claimRecalculation(day, later(1))
+    if (manual.status !== 'claimed') throw new Error('manual claim failed')
+    expect(a.claim(day, later(2))).toEqual({ status: 'busy' })
+    expect(a.claimRecalculation(day, later(2))).toEqual({ status: 'busy' })
+    expect(a.recalculationStatus(day, later(2))).toEqual({
+      day, status: 'running', startedAt: later(1).toISOString(), finishedAt: null,
+    })
+    expect(b.publishRecalculation(day, manual.token, later(3), [{ scope: scope(), payload: payload() }])).toBe(true)
+    expect(a.read(day, scope(), later(3))).toEqual(payload())
+    expect(a.claim(day, later(4))).toEqual({ status: 'complete' })
+    expect(a.recalculationStatus(day, later(4))).toEqual({
+      day, status: 'complete', startedAt: later(1).toISOString(), finishedAt: later(3).toISOString(),
+    })
+  })
+
+  it('keeps the published batch visible through manual recalculation and failure, then replaces it as a whole', () => {
+    const store = createSupremeDailyStore({ file })
+    const original = store.claim(day, now)
+    if (original.status !== 'claimed') throw new Error('initial claim failed')
+    expect(store.publish(day, original.token, now, [
+      { scope: scope(), payload: payload() }, { scope: scope(2), payload: payload(scope(2)) },
+    ])).toBe(true)
+    const first = store.claimRecalculation(day, later(1))
+    if (first.status !== 'claimed') throw new Error('manual claim failed')
+    expect(store.read(day, scope(), later(2))).toEqual(payload())
+    expect(store.claim(day, later(2))).toEqual({ status: 'busy' })
+    store.failRecalculation(day, first.token, later(2))
+    expect(store.recalculationStatus(day, later(2))).toEqual({
+      day, status: 'failed', startedAt: later(1).toISOString(), finishedAt: later(2).toISOString(),
+    })
+    expect(store.read(day, scope(), later(2))).toEqual(payload())
+    expect(store.read(day, scope(2), later(2))).toEqual(payload(scope(2)))
+    const retry = store.claimRecalculation(day, later(3))
+    if (retry.status !== 'claimed') throw new Error('retry failed')
+    const updated = { ...payload(), today: { ...payload().today, power: '140' } }
+    expect(store.publishRecalculation(day, retry.token, later(4), [{ scope: scope(), payload: updated }])).toBe(true)
+    expect(store.read(day, scope(), later(4))).toEqual(updated)
+    expect(store.read(day, scope(2), later(4))).toBeNull()
+  })
+
+  it('rolls back manual replacement when a later row insert fails', () => {
+    const store = createSupremeDailyStore({ file })
+    const original = store.claim(day, now)
+    if (original.status !== 'claimed') throw new Error('initial claim failed')
+    expect(store.publish(day, original.token, now, [{ scope: scope(), payload: payload() }])).toBe(true)
+    const manual = store.claimRecalculation(day, later(1))
+    if (manual.status !== 'claimed') throw new Error('manual claim failed')
+    const db = new DatabaseSync(file)
+    try {
+      db.exec("create trigger fail_manual_second before insert on results when NEW.scope_id=2 begin select raise(ABORT, 'fixture failure'); end")
+      const updated = { ...payload(), today: { ...payload().today, power: '144' } }
+      expect(store.publishRecalculation(day, manual.token, later(2), [
+        { scope: scope(), payload: updated }, { scope: scope(2), payload: payload(scope(2)) },
+      ])).toBe(false)
+      expect(store.read(day, scope(), later(2))).toEqual(payload())
+      expect(store.read(day, scope(2), later(2))).toBeNull()
+    } finally { db.close() }
+  })
+
+  it('fences expired manual owners and rejects publication across Shanghai midnight', () => {
+    const store = createSupremeDailyStore({ file })
+    const first = store.claimRecalculation(day, now, 10)
+    if (first.status !== 'claimed') throw new Error('manual claim failed')
+    const rows = [{ scope: scope(), payload: payload() }]
+    expect(store.recalculationStatus(day, later(10))).toEqual({
+      day, status: 'failed', startedAt: now.toISOString(), finishedAt: later(10).toISOString(),
+    })
+    expect(store.publishRecalculation(day, first.token, later(10), rows)).toBe(false)
+    const retry = store.claimRecalculation(day, later(10), 10)
+    if (retry.status !== 'claimed') throw new Error('retry failed')
+    store.failRecalculation(day, first.token, later(11))
+    expect(store.recalculationStatus(day, later(11))).toMatchObject({ status: 'running' })
+    expect(store.publishRecalculation(day, first.token, later(11), rows)).toBe(false)
+    expect(store.publishRecalculation(day, retry.token, later(11), rows)).toBe(true)
+    const beforeMidnight = new Date('2026-11-13T15:59:59Z')
+    const midnight = new Date('2026-11-13T16:00:00Z')
+    const last = store.claimRecalculation(day, beforeMidnight)
+    if (last.status !== 'claimed') throw new Error('last claim failed')
+    expect(store.publishRecalculation(day, last.token, midnight, rows)).toBe(false)
+    expect(store.readPreviousDay(scope(), midnight)).toEqual(payload())
+    expect(() => store.claimRecalculation(day, midnight)).toThrow(RangeError)
+  })
+
+  it('does not rewrite any previous day during the first manual publication for a new day', () => {
+    const store = createSupremeDailyStore({ file })
+    const original = store.claim(day, now)
+    if (original.status !== 'claimed') throw new Error('original claim failed')
+    expect(store.publish(day, original.token, now, [{ scope: scope(), payload: payload() }])).toBe(true)
+    const nextDay = '2026-11-14'
+    const nextNow = new Date('2026-11-13T16:01:00Z')
+    const manual = store.claimRecalculation(nextDay, nextNow)
+    if (manual.status !== 'claimed') throw new Error('manual claim failed')
+    const next = { ...payload(), asOfDay: nextDay, today: { ...payload().today, targetDate: nextDay, power: '130' } }
+    expect(store.publishRecalculation(nextDay, manual.token, nextNow, [{ scope: scope(), payload: next }])).toBe(true)
+    expect(store.read(nextDay, scope(), nextNow)).toEqual(next)
+    expect(store.readPreviousDay(scope(), nextNow)).toEqual(payload())
   })
 
   it('reads only yesterday through the explicit fallback without rewriting saved dates or bytes', () => {

@@ -8,6 +8,13 @@ import { decodeSupremeLines, type SupremeScope } from './supremeLinesService.ts'
 export type SupremeDailyScope = SupremeScope & { sequenceKey: string }
 export interface SupremeDailyRow { scope: SupremeDailyScope; payload: GuildSupremeLinesData }
 export type SupremeDailyClaim = { status: 'claimed'; token: string } | { status: 'complete' | 'busy' }
+export type SupremeDailyRecalculationClaim = { status: 'claimed'; token: string } | { status: 'busy' }
+export interface SupremeDailyRecalculationStatus {
+  day: string
+  status: 'idle' | 'running' | 'complete' | 'failed'
+  startedAt: string | null
+  finishedAt: string | null
+}
 const DEFAULT_LEASE_MS = 2 * 60 * 60_000
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60_000
 const MERGE_SIZES = new Set([1, 4, 8, 16, 32])
@@ -22,6 +29,13 @@ function currentDay(day: string, now: Date): boolean {
   if (!validDay(day) || !(now instanceof Date) || !Number.isFinite(now.getTime())) return false
   const local = new Date(now.getTime() + SHANGHAI_OFFSET_MS)
   return Number.isFinite(local.getTime()) && local.toISOString().slice(0, 10) === day
+}
+
+function validateLease(day: string, now: Date, leaseMs: number): void {
+  if (!currentDay(day, now) || !Number.isSafeInteger(leaseMs) || leaseMs <= 0
+    || !Number.isSafeInteger(now.getTime() + leaseMs) || !Number.isFinite(new Date(now.getTime() + leaseMs).getTime())) {
+    throw new RangeError('Invalid current daily prediction lease')
+  }
 }
 
 function positive(value: unknown): value is number {
@@ -81,6 +95,14 @@ function openWriter(file: string): DatabaseSync {
         merge_size INTEGER NOT NULL,
         payload_json TEXT NOT NULL,
         PRIMARY KEY (day, scope_id)
+      );
+      CREATE TABLE IF NOT EXISTS manual_recalculations (
+        day TEXT PRIMARY KEY,
+        status TEXT NOT NULL CHECK (status IN ('running', 'complete', 'failed')),
+        token TEXT NOT NULL,
+        lease_until INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER
       );`)
     return db
   } catch (error) { db.close(); throw error }
@@ -88,6 +110,36 @@ function openWriter(file: string): DatabaseSync {
 
 function rollback(db: DatabaseSync): void {
   try { db.exec('ROLLBACK') } catch { /* No transaction may have started. */ }
+}
+
+function readScheduledLease(db: DatabaseSync, day: string) {
+  return db.prepare('SELECT status, token, lease_until FROM runs WHERE day=?').get(day)
+}
+
+function readRecalculationLease(db: DatabaseSync, day: string) {
+  return db.prepare('SELECT status, token, lease_until, started_at, finished_at FROM manual_recalculations WHERE day=?').get(day)
+}
+
+function activeLease(row: ReturnType<typeof readScheduledLease>, now: Date): boolean {
+  return row?.status === 'running' && Number(row.lease_until) > now.getTime()
+}
+
+function encodeBatch(day: string, now: Date, rows: readonly SupremeDailyRow[]) {
+  if (!currentDay(day, now) || !Array.isArray(rows) || !rows.length) return null
+  const ids = new Set<number>()
+  try {
+    return rows.map(row => {
+      if (!row || !validScope(row.scope) || ids.has(row.scope.id)) throw new Error('invalid daily scope')
+      ids.add(row.scope.id)
+      return { scope: row.scope, json: JSON.stringify(sanitizePayload(row.payload, row.scope, now)) }
+    })
+  } catch { return null }
+}
+
+function insertBatch(db: DatabaseSync, day: string, batch: NonNullable<ReturnType<typeof encodeBatch>>): void {
+  const insert = db.prepare(`INSERT INTO results(day,scope_id,sequence_key,bid,eid,merge_size,payload_json)
+    VALUES(?,?,?,?,?,?,?)`)
+  for (const { scope, json } of batch) insert.run(day, scope.id, scope.sequenceKey, scope.bid, scope.eid, scope.mergeSize, json)
 }
 
 function readPublished(file: string, day: string, scope: SupremeDailyScope, now: Date): GuildSupremeLinesData | null {
@@ -111,14 +163,14 @@ export function createSupremeDailyStore(options: { file: string }) {
   const file = path.resolve(options.file)
   return {
     claim(day: string, now: Date, leaseMs = DEFAULT_LEASE_MS): SupremeDailyClaim {
-      if (!currentDay(day, now) || !Number.isSafeInteger(leaseMs) || leaseMs <= 0
-        || !Number.isSafeInteger(now.getTime() + leaseMs)) throw new RangeError('Invalid current daily prediction lease')
+      validateLease(day, now, leaseMs)
       const db = openWriter(file)
       try {
         db.exec('BEGIN IMMEDIATE')
-        const prior = db.prepare('SELECT status, lease_until FROM runs WHERE day=?').get(day)
+        if (activeLease(readRecalculationLease(db, day), now)) { db.exec('COMMIT'); return { status: 'busy' } }
+        const prior = readScheduledLease(db, day)
         if (prior?.status === 'complete') { db.exec('COMMIT'); return { status: 'complete' } }
-        if (prior?.status === 'running' && Number(prior.lease_until) > now.getTime()) {
+        if (activeLease(prior, now)) {
           db.exec('COMMIT'); return { status: 'busy' }
         }
         const token = randomUUID()
@@ -132,26 +184,17 @@ export function createSupremeDailyStore(options: { file: string }) {
     },
 
     publish(day: string, token: string, now: Date, rows: readonly SupremeDailyRow[]): boolean {
-      if (!currentDay(day, now) || typeof token !== 'string' || !token || !Array.isArray(rows) || !rows.length || !existsSync(file)) return false
-      let sanitized: Array<{ scope: SupremeDailyScope; json: string }>
-      try {
-        const ids = new Set<number>()
-        sanitized = rows.map(row => {
-          if (!row || !validScope(row.scope) || ids.has(row.scope.id)) throw new Error('invalid daily scope')
-          ids.add(row.scope.id)
-          return { scope: row.scope, json: JSON.stringify(sanitizePayload(row.payload, row.scope, now)) }
-        })
-      } catch { return false }
+      if (typeof token !== 'string' || !token || !existsSync(file)) return false
+      const batch = encodeBatch(day, now, rows)
+      if (!batch) return false
       const db = openWriter(file)
       try {
         db.exec('BEGIN IMMEDIATE')
-        const owner = db.prepare('SELECT status,token,lease_until FROM runs WHERE day=?').get(day)
-        if (owner?.status !== 'running' || owner.token !== token || Number(owner.lease_until) <= now.getTime()) {
+        const owner = readScheduledLease(db, day)
+        if (owner?.token !== token || !activeLease(owner, now) || activeLease(readRecalculationLease(db, day), now)) {
           db.exec('ROLLBACK'); return false
         }
-        const insert = db.prepare(`INSERT INTO results(day,scope_id,sequence_key,bid,eid,merge_size,payload_json)
-          VALUES(?,?,?,?,?,?,?)`)
-        for (const { scope, json } of sanitized) insert.run(day, scope.id, scope.sequenceKey, scope.bid, scope.eid, scope.mergeSize, json)
+        insertBatch(db, day, batch)
         db.prepare("UPDATE runs SET status='complete', generated_at=? WHERE day=? AND token=? AND status='running'")
           .run(now.toISOString(), day, token)
         db.exec('COMMIT')
@@ -164,6 +207,82 @@ export function createSupremeDailyStore(options: { file: string }) {
       const db = openWriter(file)
       try { db.prepare("UPDATE runs SET lease_until=0 WHERE day=? AND token=? AND status='running'").run(day, token) }
       finally { db.close() }
+    },
+
+    claimRecalculation(day: string, now: Date, leaseMs = DEFAULT_LEASE_MS): SupremeDailyRecalculationClaim {
+      validateLease(day, now, leaseMs)
+      const db = openWriter(file)
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        if (activeLease(readScheduledLease(db, day), now) || activeLease(readRecalculationLease(db, day), now)) {
+          db.exec('COMMIT'); return { status: 'busy' }
+        }
+        const token = randomUUID()
+        db.prepare(`INSERT INTO manual_recalculations(day,status,token,lease_until,started_at,finished_at)
+          VALUES(?,'running',?,?,?,NULL) ON CONFLICT(day) DO UPDATE SET
+            status='running', token=excluded.token, lease_until=excluded.lease_until,
+            started_at=excluded.started_at, finished_at=NULL`).run(day, token, now.getTime() + leaseMs, now.getTime())
+        db.exec('COMMIT')
+        return { status: 'claimed', token }
+      } catch (error) { rollback(db); throw error } finally { db.close() }
+    },
+
+    recalculationStatus(day: string, now: Date): SupremeDailyRecalculationStatus {
+      const idle = { day, status: 'idle', startedAt: null, finishedAt: null } as const
+      if (!currentDay(day, now) || !existsSync(file)) return idle
+      let db: DatabaseSync | undefined
+      try {
+        db = new DatabaseSync(file, { readOnly: true })
+        db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000; BEGIN')
+        if (activeLease(readScheduledLease(db, day), now)) return { ...idle, status: 'running' }
+        // An existing publication DB may not have seen any writer since this feature was installed.
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='manual_recalculations'").get()) return idle
+        const prior = readRecalculationLease(db, day)
+        if (!prior) return idle
+        const startedAt = new Date(Number(prior.started_at)).toISOString()
+        if (prior.status === 'running') {
+          if (activeLease(prior, now)) return { day, status: 'running', startedAt, finishedAt: null }
+          return { day, status: 'failed', startedAt, finishedAt: new Date(Number(prior.lease_until)).toISOString() }
+        }
+        if (prior.status !== 'complete' && prior.status !== 'failed') return idle
+        return { day, status: prior.status, startedAt, finishedAt: new Date(Number(prior.finished_at)).toISOString() }
+      } catch { return idle } finally { db?.close() }
+    },
+
+    publishRecalculation(day: string, token: string, now: Date, rows: readonly SupremeDailyRow[]): boolean {
+      if (typeof token !== 'string' || !token || !existsSync(file)) return false
+      const batch = encodeBatch(day, now, rows)
+      if (!batch) return false
+      const db = openWriter(file)
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        const owner = readRecalculationLease(db, day)
+        if (owner?.token !== token || !activeLease(owner, now) || Number(owner.started_at) > now.getTime()
+          || activeLease(readScheduledLease(db, day), now)) {
+          db.exec('ROLLBACK'); return false
+        }
+        // The current publication remains readable until a complete replacement commits.
+        db.prepare(`INSERT INTO runs(day,status,token,lease_until,generated_at) VALUES(?,'complete',?,0,?)
+          ON CONFLICT(day) DO UPDATE SET status='complete', token=excluded.token, lease_until=0,
+            generated_at=excluded.generated_at`).run(day, token, now.toISOString())
+        db.prepare('DELETE FROM results WHERE day=?').run(day)
+        insertBatch(db, day, batch)
+        db.prepare("UPDATE manual_recalculations SET status='complete', finished_at=? WHERE day=? AND token=?")
+          .run(now.getTime(), day, token)
+        db.exec('COMMIT')
+        return true
+      } catch { rollback(db); return false } finally { db.close() }
+    },
+
+    failRecalculation(day: string, token: string, now: Date): void {
+      if (!validDay(day) || typeof token !== 'string' || !token || !(now instanceof Date)
+        || !Number.isFinite(now.getTime()) || !existsSync(file)) return
+      const db = openWriter(file)
+      try {
+        db.prepare(`UPDATE manual_recalculations SET status='failed', finished_at=?
+          WHERE day=? AND token=? AND status='running' AND started_at<=? AND lease_until>?`)
+          .run(now.getTime(), day, token, now.getTime(), now.getTime())
+      } finally { db.close() }
     },
 
     read(day: string, scope: SupremeDailyScope, now: Date): GuildSupremeLinesData | null {

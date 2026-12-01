@@ -43,6 +43,47 @@ function signedAttr(value: number | null | undefined) {
   return `${value > 0 ? '+' : ''}${formatAttrPercent(value)}`
 }
 
+const MEMBER_LIMIT_OPTIONS = [
+  { value: null, label: '全部' },
+  { value: 5, label: '前五' },
+  { value: 10, label: '前十' },
+  { value: 20, label: '前二十' },
+  { value: 30, label: '前三十' },
+] as const
+
+type MemberLimit = typeof MEMBER_LIMIT_OPTIONS[number]['value']
+
+function TrendSectionHeading({ id, title, limit, onLimitChange }: {
+  id: string
+  title: string
+  limit: MemberLimit
+  onLimitChange: (limit: MemberLimit) => void
+}) {
+  return (
+    <div className="section-heading guild-trend-section-heading">
+      <h2 id={id}>{title}</h2>
+      <div className="tabs guild-member-rank-filter" role="group" aria-label="按当前排序筛选成员">
+        {MEMBER_LIMIT_OPTIONS.map(({ value, label }) => (
+          <button
+            key={label}
+            type="button"
+            className={limit === value ? 'tab active' : 'tab'}
+            aria-pressed={limit === value}
+            onClick={() => onLimitChange(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function deltaClass(value: string | number | null, positive = 'guild-trend-positive') {
+  const sign = typeof value === 'string' ? (value.startsWith('-') ? -1 : value !== '0' ? 1 : 0) : value ?? 0
+  return sign < 0 ? 'guild-trend-negative' : sign > 0 ? positive : ''
+}
+
 function SummaryCard({ label, value, detail, tone = 'neutral' }: {
   label: string
   value: React.ReactNode
@@ -165,6 +206,8 @@ export function OwnGuildTrendPage() {
   const [powerSort, setPowerSort] = useState<TrendSort<PowerTrendSortKey>>(DEFAULT_TREND_SORT)
   const [powerDisplayMode, setPowerDisplayMode] = useState<PowerTrendDisplayMode>('percent')
   const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
+  const [powerLimit, setPowerLimit] = useState<MemberLimit>(null)
+  const [bonusLimit, setBonusLimit] = useState<MemberLimit>(null)
   const requestedStartDate = searchParams.get('startDate')
   const requestedEndDate = searchParams.get('endDate')
   const requestedStart = requestedStartDate || ''
@@ -238,6 +281,8 @@ export function OwnGuildTrendPage() {
   const bonusRows = trend?.bonus.rows || []
   const sortedPowerRows = sortPowerTrendRows(powerRows, powerSort)
   const sortedBonusRows = sortBonusTrendRows(bonusRows, bonusSort)
+  const visiblePowerRows = powerLimit === null ? sortedPowerRows : sortedPowerRows.slice(0, powerLimit)
+  const visibleBonusRows = bonusLimit === null ? sortedBonusRows : sortedBonusRows.slice(0, bonusLimit)
   const powerHasRangeHistory = Boolean(trend?.startDate && powerRows.length)
   const bonusHasSamples = Boolean(trend?.bonus.sampleCount)
   const activeRows = view === 'power' ? sortedPowerRows : sortedBonusRows
@@ -373,11 +418,7 @@ export function OwnGuildTrendPage() {
         <>
           {view === 'power' ? (
             <section className="guild-trend-section" aria-labelledby="guild-trend-power-title">
-              <div className="section-heading">
-                <div>
-                  <h2 id="guild-trend-power-title">战力提升</h2>
-                </div>
-              </div>
+              <TrendSectionHeading id="guild-trend-power-title" title="战力提升" limit={powerLimit} onLimitChange={setPowerLimit} />
               <div className="guild-trend-summary">
                 <SummaryCard
                   label="有提升成员"
@@ -386,7 +427,7 @@ export function OwnGuildTrendPage() {
                 />
                 <SummaryCard
                   label="总提升战力"
-                  tone="up"
+                  tone={trend.power.totalDelta.startsWith('-') ? 'down' : 'up'}
                   value={signedPower(trend.power.totalDelta)}
                   detail={`妖盟整体提升 ${formatPowerTrendPercent(trend.power.overallDeltaPercent) || '—'}`}
                 />
@@ -419,7 +460,7 @@ export function OwnGuildTrendPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {sortedPowerRows.map((row, index) => {
+                      {visiblePowerRows.map((row, index) => {
                         const powerDelta = formatPowerTrendDelta(row.powerDelta, row.powerDeltaPercent, powerDisplayMode)
                         return (
                           <tr key={`${row.name}-${index}`}>
@@ -427,7 +468,7 @@ export function OwnGuildTrendPage() {
                             <td><strong>{row.name || '未命名成员'}</strong></td>
                             <td className="num"><PowerText value={row.maxPower} /></td>
                             <td className="num muted"><PowerText value={row.minPower} /></td>
-                            <td className={`num ${row.powerDelta && row.powerDelta !== '0' ? 'guild-trend-positive' : ''}`}>
+                            <td className={`num ${deltaClass(row.powerDelta)}`}>
                               {powerDelta.primary}
                               {powerDelta.secondary && <small> {powerDelta.secondary}</small>}
                             </td>
@@ -446,11 +487,7 @@ export function OwnGuildTrendPage() {
             </section>
           ) : (
             <section className="guild-trend-section" aria-labelledby="guild-trend-bonus-title">
-              <div className="section-heading">
-                <div>
-                  <h2 id="guild-trend-bonus-title">增减提升</h2>
-                </div>
-              </div>
+              <TrendSectionHeading id="guild-trend-bonus-title" title="增减提升" limit={bonusLimit} onLimitChange={setBonusLimit} />
               <div className="guild-trend-summary">
                 <SummaryCard
                   label="有提升成员"
@@ -459,12 +496,12 @@ export function OwnGuildTrendPage() {
                 />
                 <SummaryCard
                   label="全盟增伤提升"
-                  tone="buff"
+                  tone={trend.bonus.damageBuffDeltaTotal < 0 ? 'down' : 'buff'}
                   value={signedAttr(trend.bonus.damageBuffDeltaTotal)}
                 />
                 <SummaryCard
                   label="全盟减伤提升"
-                  tone="reduction"
+                  tone={trend.bonus.damageReductionDeltaTotal < 0 ? 'down' : 'reduction'}
                   value={signedAttr(trend.bonus.damageReductionDeltaTotal)}
                 />
                 <SummaryCard
@@ -492,15 +529,15 @@ export function OwnGuildTrendPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {sortedBonusRows.map((row, index) => (
+                      {visibleBonusRows.map((row, index) => (
                         <tr key={`${row.name}-${index}`}>
                           <td className="num muted">{index + 1}</td>
                           <td><strong>{row.name || '未命名成员'}</strong></td>
                           <td className="num">{formatAttrPercent(row.currentDamageBuff)}</td>
                           <td className="num">{formatAttrPercent(row.currentDamageReduction)}</td>
-                          <td className={`num ${row.damageBuffDelta && row.damageBuffDelta > 0 ? 'guild-trend-buff' : ''}`}>{signedAttr(row.damageBuffDelta)}</td>
-                          <td className={`num ${row.damageReductionDelta && row.damageReductionDelta > 0 ? 'guild-trend-reduction' : ''}`}>{signedAttr(row.damageReductionDelta)}</td>
-                          <td className={`num ${row.bonusDelta && row.bonusDelta > 0 ? 'guild-trend-positive' : ''}`}>{signedAttr(row.bonusDelta)}</td>
+                          <td className={`num ${deltaClass(row.damageBuffDelta, 'guild-trend-buff')}`}>{signedAttr(row.damageBuffDelta)}</td>
+                          <td className={`num ${deltaClass(row.damageReductionDelta, 'guild-trend-reduction')}`}>{signedAttr(row.damageReductionDelta)}</td>
+                          <td className={`num ${deltaClass(row.bonusDelta)}`}>{signedAttr(row.bonusDelta)}</td>
                           <td className="num">{formatAttrPercent(row.currentStrongSpirit)}</td>
                           <td className="num">{formatAttrPercent(row.currentWeakSpirit)}</td>
                           <td className="num">{formatAttrPercent(row.currentStrongHeal)}</td>
