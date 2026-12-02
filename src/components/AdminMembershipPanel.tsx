@@ -5,6 +5,7 @@ import type { AllianceMembershipRow } from '../api/types'
 import { PowerText } from './PowerText'
 import { formatDate } from '../utils/format'
 import { AdminPersonalMembershipPanel } from './AdminPersonalMembershipPanel'
+import { AdminAllianceMembershipHistory } from './AdminAllianceMembershipHistory'
 
 export function AdminMembershipPanel() {
   const [mode, setMode] = useState<'alliance' | 'personal'>('alliance')
@@ -34,6 +35,7 @@ function AdminAllianceMembershipPanel() {
   const [days, setDays] = useState(30)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [historyRevision, setHistoryRevision] = useState(0)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const validDays = Number.isInteger(days) && days >= 1 && days <= 3650
@@ -84,6 +86,7 @@ function AdminAllianceMembershipPanel() {
       })
       const updated = { ...selected, active: Date.parse(result.expiresAt) > Date.now(), expiresAt: result.expiresAt }
       setSelected(updated)
+      setHistoryRevision(current => current + 1)
       setRows((current) => current.map((row) => (
         row.regionId === updated.regionId && row.unionId === updated.unionId ? updated : row
       )))
@@ -156,6 +159,11 @@ function AdminAllianceMembershipPanel() {
                 <button className="btn" type="button" disabled={busy || !validDays} onClick={() => void renew('custom-days')}>按天续费</button>
                 <button className="btn btn-ghost" type="button" disabled={busy || !validDays || !selected.expiresAt} onClick={() => void renew('reduce-days')}><Minus size={16} aria-hidden="true" />扣减天数</button>
               </div>
+              <AdminAllianceMembershipHistory
+                key={`${selected.regionId}:${selected.unionId}:${historyRevision}`}
+                regionId={selected.regionId}
+                unionId={selected.unionId}
+              />
             </>
           ) : <div className="empty">从左侧选择妖盟</div>}
         </aside>

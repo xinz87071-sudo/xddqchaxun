@@ -608,6 +608,7 @@ export class SiteAuthService {
         region_name text not null default '',
         union_id text not null default '',
         disabled integer not null default 0,
+        deleted_at text,
         created_at text not null,
         updated_at text not null,
         unique (game_role_id, game_role_name)
@@ -677,6 +678,22 @@ export class SiteAuthService {
         updated_by integer references site_users(id),
         primary key (region_id, union_id)
       );
+      create table if not exists site_alliance_membership_history (
+        id integer primary key,
+        region_id integer not null,
+        union_id text not null,
+        operation text not null check (operation in ('open', 'renew', 'reduce')),
+        unit text not null check (unit in ('day', 'week', 'month')),
+        duration integer not null check (duration > 0),
+        previous_expires_at text,
+        expires_at text not null,
+        occurred_at text not null,
+        operator text not null
+      );
+      create index if not exists idx_site_alliance_membership_history_guild
+        on site_alliance_membership_history(region_id, union_id, id desc);
+      create index if not exists idx_site_alliance_membership_history_union
+        on site_alliance_membership_history(union_id, id desc);
       create table if not exists site_personal_memberships (
         user_id integer primary key references site_users(id) on delete cascade,
         region_id integer not null,
@@ -782,6 +799,10 @@ export class SiteAuthService {
       create index if not exists idx_jiuyou_match_predictions_scope
         on jiuyou_match_predictions(event_month, week_index, zone, half, group_label, faction_label);
     `)
+    const userColumns = this.authDb.prepare('pragma table_info(site_users)').all() as Array<{ name: string }>
+    if (!userColumns.some((column) => column.name === 'deleted_at')) {
+      this.authDb.exec('alter table site_users add column deleted_at text')
+    }
     const miniIdentityColumns = this.authDb.prepare('pragma table_info(mini_identities)').all() as Array<{ name: string }>
     if (miniIdentityColumns.length && !miniIdentityColumns.some((column) => column.name === 'last_site_user_id')) {
       this.authDb.exec('alter table mini_identities add column last_site_user_id integer references site_users(id) on delete set null')
@@ -836,7 +857,7 @@ export class SiteAuthService {
     return this.authDb.prepare(`
       select expires_at from site_alliance_memberships
       where region_id = ? and union_id = ? and expires_at > ?
-    `).get(row.region_id, row.union_id, nowIso()) as MembershipRow | undefined
+    `).get(row.region_id, row.union_id, this.clock().toISOString()) as MembershipRow | undefined
   }
 
   private personalMembership(userId: number): PersonalMembershipRow | undefined {
@@ -941,7 +962,7 @@ export class SiteAuthService {
   }
 
   private userById(id: number) {
-    return this.authDb.prepare('select * from site_users where id = ?').get(id) as UserRow | undefined
+    return this.authDb.prepare('select * from site_users where id = ? and deleted_at is null').get(id) as UserRow | undefined
   }
 
   private assertAdmin(admin: SiteUser) {
@@ -1045,7 +1066,7 @@ export class SiteAuthService {
     const username = cleanText(usernameValue)
     const password = cleanText(passwordValue)
     const row = this.authDb.prepare(
-      'select * from site_users where username = ? collate nocase',
+      'select * from site_users where username = ? collate nocase and deleted_at is null',
     ).get(username) as UserRow | undefined
     if (!row || !passwordMatches(password, row.password_hash)) {
       throw new SiteAuthError('invalid_credentials', 401, '账号或密码错误')
@@ -2279,16 +2300,16 @@ export class SiteAuthService {
     `).get(range.day) as { page_views: number; clicks: number } | undefined
     const todayRegistrations = this.authDb.prepare(`
       select count(*) as count from site_users
-      where base_role = 'user' and created_at >= ? and created_at < ?
+      where base_role = 'user' and deleted_at is null and created_at >= ? and created_at < ?
     `).get(range.start, range.end) as { count: number }
     const totalUsers = this.authDb.prepare(`
-      select count(*) as count from site_users where base_role = 'user'
+      select count(*) as count from site_users where base_role = 'user' and deleted_at is null
     `).get() as { count: number }
     const activeSessions = this.authDb.prepare(`
       select count(distinct user_id) as count from site_sessions where expires_at > ?
     `).get(date.toISOString()) as { count: number }
     const userRows = this.authDb.prepare(`
-      select * from site_users where base_role = 'user' and disabled = 0
+      select * from site_users where base_role = 'user' and disabled = 0 and deleted_at is null
     `).all() as unknown as UserRow[]
     const memberUsers = userRows.reduce(
       (count, row) => count + (
@@ -2365,7 +2386,7 @@ export class SiteAuthService {
 
     const searchValue = search.toLocaleLowerCase()
     const rows = this.authDb.prepare(`
-      select * from site_users order by id asc
+      select * from site_users where deleted_at is null order by id asc
     `).all() as unknown as UserRow[]
     const projected = rows.map((row) => this.adminUserListItem(row))
     const summary: AdminUserListSummary = {
@@ -2404,6 +2425,51 @@ export class SiteAuthService {
       pageSize,
       totalPages: Math.ceil(filtered.length / pageSize),
       summary,
+    }
+  }
+
+  deleteAdminUser(admin: SiteUser, userIdValue: unknown) {
+    this.assertAdmin(admin)
+    const userId = this.parseAdminUserId(userIdValue)
+    this.authDb.exec('begin immediate')
+    try {
+      this.assertAdmin(admin)
+      const target = this.userById(userId)
+      if (!target) throw new SiteAuthError('user_not_found', 404, '账号不存在')
+      if (target.base_role === 'admin') {
+        throw new SiteAuthError('admin_account_protected', 403, '不能操作管理员账号')
+      }
+      const timestamp = nowIso()
+      const revoked = this.authDb.prepare('delete from site_sessions where user_id = ?').run(userId)
+      this.authDb.prepare('delete from mini_binding_codes where site_user_id = ?').run(userId)
+      this.authDb.prepare('delete from site_personal_memberships where user_id = ?').run(userId)
+      this.authDb.prepare(`
+        update mini_identities
+        set site_user_id = null, last_site_user_id = null, bound_at = null, unbound_at = ?,
+          rebind_available_at = null, session_token_hash = null, session_expires_at = null, updated_at = ?
+        where site_user_id = ?
+      `).run(timestamp, timestamp, userId)
+      // Do not clear a live binding/session for a different account.
+      this.authDb.prepare(`
+        update mini_identities
+        set last_site_user_id = null
+        where last_site_user_id = ?
+      `).run(userId)
+      // Keep only the internal identity for historical foreign keys, not a
+      // login or registration claim. Neither reserved value is registrable.
+      const retired = `!deleted:${userId}`
+      this.authDb.prepare(`
+        update site_users
+        set username = ?, password_hash = '', game_role_id = ?, game_role_name = '',
+          alliance_id = 0, alliance_name = '', region_id = 0, region_name = '', union_id = '',
+          disabled = 1, deleted_at = ?, updated_at = ?
+        where id = ?
+      `).run(retired, retired, timestamp, timestamp, userId)
+      this.authDb.exec('commit')
+      return { userId, revokedSessions: Number(revoked.changes) }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
     }
   }
 
@@ -3004,6 +3070,116 @@ export class SiteAuthService {
     return { removed: result.changed > 0 }
   }
 
+  listAllianceMembershipHistory(
+    admin: SiteUser, regionIdValue: unknown, unionIdValue: unknown, beforeIdValue?: unknown,
+  ) {
+    this.assertAdmin(admin)
+    const regionId = this.membershipHistoryPositiveInteger(regionIdValue)
+    const unionId = cleanText(unionIdValue)
+    if (regionId === null || !/^\d{6,20}$/.test(unionId)) {
+      throw new SiteAuthError('invalid_alliance_identity', 400, '妖盟编号无效')
+    }
+    return this.readAllianceMembershipHistory(regionId, unionId, this.membershipHistoryCursor(beforeIdValue))
+  }
+
+  listMyAllianceMembershipHistory(user: SiteUser, beforeIdValue?: unknown) {
+    const account = this.userById(user.id)
+    if (!account || account.disabled) {
+      throw new SiteAuthError('authentication_required', 401, '请先登录')
+    }
+    // The public account projection can reflect a personal membership tied to an old guild.
+    const current = this.observedPersonalGuilds(account).filter(guild => guild.current)
+    const guild = current[0]
+    if (current.length !== 1 || this.excludedAllianceIds().has(guild.unionId)) {
+      throw new SiteAuthError('current_alliance_not_found', 404, '暂无可确认的当前妖盟')
+    }
+    const beforeId = this.membershipHistoryCursor(beforeIdValue)
+    // The catalog identifies the guild by union ID; region IDs may change after a merge.
+    if (beforeId !== null && !this.authDb.prepare(`
+      select 1 from site_alliance_membership_history where union_id = ? and id = ?
+    `).get(guild.unionId, beforeId)) {
+      throw new SiteAuthError('invalid_history_cursor', 400, '当前妖盟已变动或分页位置无效，请重新查看')
+    }
+    const page = this.readAllianceMembershipHistory(null, guild.unionId, beforeId)
+    return {
+      allianceName: guild.allianceName,
+      rows: page.rows.map(({ id, operation, unit, duration, previousExpiresAt, expiresAt, occurredAt }) =>
+        ({ id, operation, unit, duration, previousExpiresAt, expiresAt, occurredAt })),
+      nextBeforeId: page.nextBeforeId,
+    }
+  }
+
+  private membershipHistoryPositiveInteger(value: unknown) {
+    const text = typeof value === 'number' ? String(value) : cleanText(value)
+    if (!/^\d+$/.test(text)) return null
+    const number = Number(text)
+    return Number.isSafeInteger(number) && number > 0 ? number : null
+  }
+
+  private membershipHistoryCursor(value: unknown) {
+    if (value == null) return null
+    const beforeId = this.membershipHistoryPositiveInteger(value)
+    if (beforeId === null) {
+      throw new SiteAuthError('invalid_history_cursor', 400, '续费记录分页位置无效')
+    }
+    return beforeId
+  }
+
+  private readAllianceMembershipHistory(regionId: number | null, unionId: string, beforeId: number | null) {
+    const pageSize = 20
+    const rows = this.authDb.prepare(`
+      select id, operation, unit, duration, previous_expires_at as previousExpiresAt,
+        expires_at as expiresAt, occurred_at as occurredAt, operator
+      from site_alliance_membership_history
+      where union_id = ? ${regionId === null ? '' : 'and region_id = ?'}
+        ${beforeId === null ? '' : 'and id < ?'}
+      order by id desc limit ?
+    `).all(unionId, ...(regionId === null ? [] : [regionId]),
+      ...(beforeId === null ? [] : [beforeId]), pageSize + 1) as Array<{
+      id: number
+      operation: 'open' | 'renew' | 'reduce'
+      unit: 'day' | 'week' | 'month'
+      duration: number
+      previousExpiresAt: string | null
+      expiresAt: string
+      occurredAt: string
+      operator: string
+    }>
+    return { rows: rows.slice(0, pageSize), nextBeforeId: rows.length > pageSize ? rows[pageSize - 1].id : null }
+  }
+
+  private changeAllianceMembership(
+    admin: SiteUser,
+    alliance: SiteAllianceIdentity,
+    change: (previousExpiresAt: string | null, occurredAt: string) => {
+      operation: 'open' | 'renew' | 'reduce'
+      unit: 'day' | 'week' | 'month'
+      duration: number
+      expiresAt: string
+    },
+  ) {
+    this.authDb.exec('begin immediate')
+    try {
+      const actor = this.assertAdmin(admin)
+      const current = this.authDb.prepare(`
+        select expires_at from site_alliance_memberships where region_id = ? and union_id = ?
+      `).get(alliance.regionId, alliance.unionId) as MembershipRow | undefined
+      const previousExpiresAt = current?.expires_at ?? null
+      const occurredAt = this.clock().toISOString()
+      const { operation, unit, duration, expiresAt } = change(previousExpiresAt, occurredAt)
+      this.authDb.prepare(`
+        insert into site_alliance_membership_history
+          (region_id, union_id, operation, unit, duration, previous_expires_at, expires_at, occurred_at, operator)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(alliance.regionId, alliance.unionId, operation, unit, duration, previousExpiresAt, expiresAt, occurredAt, actor.username)
+      this.authDb.exec('commit')
+      return { expiresAt }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+  }
+
   reduceMembership(
     admin: SiteUser,
     alliance: SiteAllianceIdentity,
@@ -3013,24 +3189,23 @@ export class SiteAuthService {
     if (!Number.isInteger(input.days) || input.days < 1 || input.days > 3650) {
       throw new SiteAuthError('invalid_membership_duration', 400, '扣减天数须为 1-3650 的整数')
     }
-    const current = this.authDb.prepare(`
-      select expires_at from site_alliance_memberships where region_id = ? and union_id = ?
-    `).get(alliance.regionId, alliance.unionId) as MembershipRow | undefined
-    if (!current || !Number.isFinite(Date.parse(current.expires_at))) {
-      throw new SiteAuthError('membership_not_found', 400, '该妖盟尚未开通会员，不能扣减时长')
-    }
-    if (input.expectedExpiresAt !== current.expires_at) {
-      throw new SiteAuthError('membership_changed', 409, '会员到期时间已变化，请重新查询后操作')
-    }
-    const expiresAt = new Date(Date.parse(current.expires_at) - input.days * 86400000).toISOString()
-    const result = this.authDb.prepare(`
-      update site_alliance_memberships set expires_at = ?, updated_at = ?, updated_by = ?
-      where region_id = ? and union_id = ? and expires_at = ?
-    `).run(expiresAt, nowIso(), admin.id, alliance.regionId, alliance.unionId, current.expires_at)
-    if (result.changes !== 1) {
-      throw new SiteAuthError('membership_changed', 409, '会员到期时间已变化，请重新查询后操作')
-    }
-    return { expiresAt }
+    return this.changeAllianceMembership(admin, alliance, (previousExpiresAt, occurredAt) => {
+      if (!previousExpiresAt || !Number.isFinite(Date.parse(previousExpiresAt))) {
+        throw new SiteAuthError('membership_not_found', 400, '该妖盟尚未开通会员，不能扣减时长')
+      }
+      if (input.expectedExpiresAt !== previousExpiresAt) {
+        throw new SiteAuthError('membership_changed', 409, '会员到期时间已变化，请重新查询后操作')
+      }
+      const expiresAt = new Date(Date.parse(previousExpiresAt) - input.days * 86400000).toISOString()
+      const result = this.authDb.prepare(`
+        update site_alliance_memberships set expires_at = ?, updated_at = ?, updated_by = ?
+        where region_id = ? and union_id = ? and expires_at = ?
+      `).run(expiresAt, occurredAt, admin.id, alliance.regionId, alliance.unionId, previousExpiresAt)
+      if (result.changes !== 1) {
+        throw new SiteAuthError('membership_changed', 409, '会员到期时间已变化，请重新查询后操作')
+      }
+      return { operation: 'reduce', unit: 'day', duration: input.days, expiresAt }
+    })
   }
 
   renewMembership(
@@ -3039,46 +3214,31 @@ export class SiteAuthService {
     duration: { kind: 'week' | 'month' | 'custom' | 'custom-days'; months?: number; days?: number },
   ) {
     if (admin.role !== 'admin') throw new SiteAuthError('admin_required', 403, '需要管理员权限')
-    const current = this.authDb.prepare(`
-      select expires_at from site_alliance_memberships where region_id = ? and union_id = ?
-    `).get(alliance.regionId, alliance.unionId) as MembershipRow | undefined
-    const currentDate = current ? new Date(current.expires_at) : new Date(0)
-    const base = currentDate.getTime() > Date.now() ? currentDate : new Date()
-    if (duration.kind === 'week') {
-      base.setUTCDate(base.getUTCDate() + 7)
-    } else if (duration.kind === 'custom-days') {
-      const days = Number(duration.days)
-      if (!Number.isInteger(days) || days < 1 || days > 3650) {
-        throw new SiteAuthError('invalid_membership_duration', 400, '自定义天数须为 1-3650 的整数')
-      }
-      base.setUTCDate(base.getUTCDate() + days)
-    } else {
-      const months = duration.kind === 'month' ? 1 : Number(duration.months)
-      if (!Number.isInteger(months) || months < 1 || months > 120) {
-        throw new SiteAuthError('invalid_membership_duration', 400, '自定义月数须为 1-120 的整数')
-      }
-      base.setUTCMonth(base.getUTCMonth() + months)
+    const unit = duration.kind === 'week' ? 'week' : duration.kind === 'custom-days' ? 'day' : 'month'
+    const count = duration.kind === 'custom-days' ? Number(duration.days) : duration.kind === 'custom' ? Number(duration.months) : 1
+    if (!Number.isInteger(count) || count < 1 || count > (unit === 'day' ? 3650 : 120)) {
+      throw new SiteAuthError('invalid_membership_duration', 400, unit === 'day'
+        ? '自定义天数须为 1-3650 的整数' : '自定义月数须为 1-120 的整数')
     }
-    const expiresAt = base.toISOString()
-    this.authDb.prepare(`
-      insert into site_alliance_memberships (
-        region_id, union_id, alliance_id, alliance_name, expires_at, updated_at, updated_by
-      ) values (?, ?, ?, ?, ?, ?, ?)
-      on conflict(region_id, union_id) do update set
-        alliance_id = excluded.alliance_id,
-        alliance_name = excluded.alliance_name,
-        expires_at = excluded.expires_at,
-        updated_at = excluded.updated_at,
-        updated_by = excluded.updated_by
-    `).run(
-      alliance.regionId,
-      alliance.unionId,
-      alliance.allianceId,
-      alliance.allianceName,
-      expiresAt,
-      nowIso(),
-      admin.id,
-    )
-    return { expiresAt }
+    return this.changeAllianceMembership(admin, alliance, (previousExpiresAt, occurredAt) => {
+      const current = previousExpiresAt ? Date.parse(previousExpiresAt) : NaN
+      const timestamp = Date.parse(occurredAt)
+      const base = new Date(current > timestamp ? current : timestamp)
+      if (unit === 'month') base.setUTCMonth(base.getUTCMonth() + count)
+      else base.setUTCDate(base.getUTCDate() + count * (unit === 'week' ? 7 : 1))
+      const expiresAt = base.toISOString()
+      this.authDb.prepare(`
+        insert into site_alliance_memberships (
+          region_id, union_id, alliance_id, alliance_name, expires_at, updated_at, updated_by
+        ) values (?, ?, ?, ?, ?, ?, ?)
+        on conflict(region_id, union_id) do update set
+          alliance_id = excluded.alliance_id,
+          alliance_name = excluded.alliance_name,
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at,
+          updated_by = excluded.updated_by
+      `).run(alliance.regionId, alliance.unionId, alliance.allianceId, alliance.allianceName, expiresAt, occurredAt, admin.id)
+      return { operation: previousExpiresAt === null ? 'open' : 'renew', unit, duration: count, expiresAt }
+    })
   }
 }

@@ -9,6 +9,7 @@ import {
 } from '../api/endpoints'
 import { useAuth } from '../auth/AuthContext'
 import type { MiniBindingStatus } from '../api/types'
+import { AccountAllianceMembershipHistory } from '../components/AccountAllianceMembershipHistory'
 import { formatDate } from '../utils/format'
 
 export function AccountPage() {
@@ -155,6 +156,7 @@ export function AccountPage() {
               </>
             )}
           </dl>
+          <AccountAllianceMembershipHistory key={user.id} />
         </article>
       </div>
       <article className="card account-panel account-mini-binding">

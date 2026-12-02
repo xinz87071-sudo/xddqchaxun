@@ -119,6 +119,28 @@ export interface AllianceMembershipRow extends RegistrationAlliance {
   active: boolean
 }
 
+export interface AllianceMembershipHistoryEntry {
+  id: number
+  operation: 'open' | 'renew' | 'reduce'
+  unit: 'day' | 'week' | 'month'
+  duration: number
+  previousExpiresAt: string | null
+  expiresAt: string
+  occurredAt: string
+  operator: string
+}
+
+export interface AllianceMembershipHistoryPage {
+  rows: AllianceMembershipHistoryEntry[]
+  nextBeforeId: number | null
+}
+
+export interface UserAllianceMembershipHistoryPage {
+  allianceName: string
+  rows: Array<Omit<AllianceMembershipHistoryEntry, 'operator'>>
+  nextBeforeId: number | null
+}
+
 export interface AllianceTag {
   name: string
   color: string

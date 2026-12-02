@@ -7,6 +7,7 @@ import type {
   AdminUserListResponse,
   AdminUserStatusFilter,
   AllianceTopRow,
+  AllianceMembershipHistoryPage,
   AllianceMembershipRow,
   AllianceTagAdminResponse,
   AllianceTagBatchRequest,
@@ -30,6 +31,7 @@ import type {
   RenewAdminPersonalMembershipInput,
   SearchResponse,
   SupremePrediction,
+  UserAllianceMembershipHistoryPage,
 } from './types'
 
 export async function fetchAdminSiteStats() {
@@ -72,6 +74,11 @@ export async function forceLogoutAdminUser(userId: number) {
   const { data } = await api.post<{ ok: boolean; userId: number; revokedSessions: number }>(
     `/admin/users/${userId}/revoke-sessions`,
   )
+  return data
+}
+
+export async function deleteAdminUser(userId: number) {
+  const { data } = await api.delete<{ userId: number; revokedSessions: number }>(`/admin/users/${userId}`)
   return data
 }
 
@@ -230,6 +237,13 @@ export async function fetchAllianceMemberships(query = '', regionId?: number) {
   return data.rows
 }
 
+export async function fetchAllianceMembershipHistory(regionId: number, unionId: string, beforeId: number | null) {
+  const { data } = await api.get<AllianceMembershipHistoryPage>('/admin/memberships/history', {
+    params: { regionId, unionId, beforeId },
+  })
+  return data
+}
+
 export async function renewAllianceMembership(input: {
   regionId: number
   unionId: string
@@ -308,6 +322,14 @@ export async function logout() {
 export async function fetchMe() {
   const { data } = await api.get<{ user: MeUser }>('/user/me')
   return data.user
+}
+
+export async function fetchUserAllianceMembershipHistory(beforeId: number | null, signal?: AbortSignal) {
+  const { data } = await api.get<UserAllianceMembershipHistoryPage>('/user/membership-history', {
+    params: beforeId === null ? undefined : { beforeId },
+    signal,
+  })
+  return data
 }
 
 export async function fetchMiniBindingStatus() {

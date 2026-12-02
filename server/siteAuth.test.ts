@@ -352,6 +352,60 @@ describe('site auth service', () => {
     expect(duration).toBeLessThanOrEqual(46 * 24 * 60 * 60 * 1000)
   })
 
+  it('records opening, renewal and deduction with original units and an immutable operator name', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const opened = service.renewMembership(admin, alliance, { kind: 'week' })
+    const renewed = service.renewMembership(admin, alliance, { kind: 'custom', months: 2 })
+    expect(() => service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: opened.expiresAt }))
+      .toThrow(/已变化/)
+    const reduced = service.reduceMembership(admin, alliance, { days: 3, expectedExpiresAt: renewed.expiresAt })
+    const db = new DatabaseSync(path.join(roots.at(-1)!, 'auth.sqlite3'))
+    try {
+      db.prepare("update site_users set username='renamed_admin' where id=?").run(admin.id)
+    } finally { db.close() }
+    const history = service.listAllianceMembershipHistory(admin, alliance.regionId, alliance.unionId)
+    expect(history).toEqual({
+      rows: [
+        expect.objectContaining({ operation: 'reduce', duration: 3, unit: 'day', previousExpiresAt: renewed.expiresAt, expiresAt: reduced.expiresAt, operator: 'admin_test', occurredAt: expect.any(String) }),
+        expect.objectContaining({ operation: 'renew', duration: 2, unit: 'month', previousExpiresAt: opened.expiresAt, expiresAt: renewed.expiresAt, operator: 'admin_test' }),
+        expect.objectContaining({ operation: 'open', duration: 1, unit: 'week', previousExpiresAt: null, expiresAt: opened.expiresAt, operator: 'admin_test' }),
+      ],
+      nextBeforeId: null,
+    })
+  })
+
+  it('rolls back the expiry when writing its history fails', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const opened = service.renewMembership(admin, alliance, { kind: 'week' })
+    const db = new DatabaseSync(path.join(roots.at(-1)!, 'auth.sqlite3'))
+    try {
+      db.exec(`create trigger reject_history before insert on site_alliance_membership_history
+        begin select raise(abort, 'fixture rejects history'); end`)
+    } finally { db.close() }
+
+    expect(() => service.renewMembership(admin, alliance, { kind: 'week' })).toThrow(/fixture rejects history/)
+    expect(() => service.reduceMembership(admin, alliance, { days: 1, expectedExpiresAt: opened.expiresAt }))
+      .toThrow(/fixture rejects history/)
+    expect(service.membershipMap().get(`${alliance.regionId}:${alliance.unionId}`)?.expires_at).toBe(opened.expiresAt)
+    expect(service.listAllianceMembershipHistory(admin, alliance.regionId, alliance.unionId).rows).toHaveLength(1)
+  })
+
+  it('paginates deterministically without duplicating entries when a renewal is added between reads', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    for (let i = 0; i < 21; i++) service.renewMembership(admin, alliance, { kind: 'week' })
+    const first = service.listAllianceMembershipHistory(admin, alliance.regionId, alliance.unionId)
+    expect(first.rows).toHaveLength(20)
+    expect(first.nextBeforeId).toBe(first.rows[19].id)
+    service.renewMembership(admin, alliance, { kind: 'week' })
+    const second = service.listAllianceMembershipHistory(admin, alliance.regionId, alliance.unionId, first.nextBeforeId!)
+    expect(second.rows).toEqual([expect.objectContaining({ operation: 'open' })])
+    expect(second.rows[0].id).toBeLessThan(first.rows[19].id)
+    expect(second.nextBeforeId).toBeNull()
+  })
+
   it('deducts exact days from stored expiry and revokes inherited membership after expiry', () => {
     const service = fixture()
     const registered = registerTestUser(service, 'reduce_member')

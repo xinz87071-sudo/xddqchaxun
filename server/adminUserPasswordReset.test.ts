@@ -12,7 +12,7 @@ const alliance = {
   allianceName: 'fixture盟',
   regionId: 901,
   regionName: 'fixture区',
-  unionId: 'fixture-union-901',
+  unionId: '3100000901',
 }
 
 function fixture() {
@@ -22,7 +22,8 @@ function fixture() {
   const historyDb = new DatabaseSync(historyDbPath)
   historyDb.exec(`
     create table member_union_status (
-      region_id integer, union_id text, player_id text, player_name text, departed_at text
+      region_id integer, union_id text, player_id text, player_name text, departed_at text,
+      union_name text default 'fixture盟', last_seen_at text default '2026-11-30T00:00:00Z'
     );
     create table union_power_history (
       region_id integer, union_id text, total_power text, recorded_at text
@@ -115,6 +116,51 @@ afterEach(() => {
     }
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+describe('administrator account deletion', () => {
+  it('releases the role for a new account without transferring the old login, personal membership, or history', () => {
+    const { service, db, admin, register } = fixture()
+    const old = register('former_owner')
+    const secondSession = service.login('former_owner', 'OriginalPass123')
+    const role = userRow(db, old.user.id)
+    const expiry = service.renewMembership(admin, alliance, { kind: 'week' }).expiresAt
+    service.renewPersonalMembership(admin, old.user.id, { kind: 'week' }, alliance)
+    const code = service.createMiniBindingCode(old.user)
+    const mini = service.issueMiniToken('fixture-delete-openid')
+    service.claimMiniBindingCodeForToken(code.code, mini.token)
+    db.prepare(`insert into jiuyou_discussion_topics
+      (event_month, week_index, zone, half, group_label, author_user_id, author_username, title, body, created_at)
+      values ('2026-11', 1, 1, 'upper', 'A', ?, ?, '主题', '内容', '2026-11-01T00:00:00Z')`)
+      .run(old.user.id, 'former_owner')
+
+    expectSiteAuthError(() => service.deleteAdminUser(old.user, old.user.id), 'admin_required', 403)
+    expectSiteAuthError(() => service.deleteAdminUser(admin, admin.id), 'admin_account_protected', 403)
+    expect(service.deleteAdminUser(admin, old.user.id)).toEqual({ userId: old.user.id, revokedSessions: 2 })
+    expect(service.authenticate(old.token)).toBeNull()
+    expect(service.authenticate(secondSession.token)).toBeNull()
+    expect(service.authenticateMiniToken(mini.token)).toBeNull()
+    expect(db.prepare('select 1 from mini_binding_codes where site_user_id = ?').get(old.user.id)).toBeUndefined()
+    expect(db.prepare('select site_user_id, last_site_user_id, bound_at from mini_identities').get())
+      .toMatchObject({ site_user_id: null, last_site_user_id: null, bound_at: null })
+    expectSiteAuthError(() => service.login('former_owner', 'OriginalPass123'), 'invalid_credentials', 401)
+    expect(service.listAdminUsers(admin, {}).rows.some(row => row.id === old.user.id)).toBe(false)
+    expect(service.adminSiteStats(admin).totalUsers).toBe(0)
+    expectSiteAuthError(() => service.enableUser(admin, old.user.id), 'user_not_found', 404)
+
+    const next = service.register({
+      username: 'new_owner', password: 'ReplacementPass123', gameRoleId: role.game_role_id,
+      gameRoleName: role.game_role_name, alliance,
+    })
+    expect(next.user.id).not.toBe(old.user.id)
+    expect(next.user.personal_membership).toBeUndefined()
+    expect(next.user.role).toBe('member')
+    expect(service.membershipMap().get(`${alliance.regionId}:${alliance.unionId}`)?.expires_at).toBe(expiry)
+    expect(db.prepare('select author_user_id, author_username from jiuyou_discussion_topics').get())
+      .toMatchObject({ author_user_id: old.user.id, author_username: 'former_owner' })
+    expectSiteAuthError(() => service.deleteAdminUser(admin, old.user.id), 'user_not_found', 404)
+    expect(service.authenticate(next.token)?.id).toBe(next.user.id)
+  })
 })
 
 describe('administrator user password reset', () => {

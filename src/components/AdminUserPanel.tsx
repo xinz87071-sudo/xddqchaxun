@@ -1,6 +1,6 @@
-import { Ban, CheckCircle2, KeyRound, LogOut, RefreshCw, Search, ShieldCheck, Unlink, UserRound } from 'lucide-react'
+import { Ban, CheckCircle2, KeyRound, LogOut, RefreshCw, Search, ShieldCheck, Trash2, Unlink, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { clearAdminMiniBindingCooldown, fetchAdminUsers, forceLogoutAdminUser, resetAdminUserPassword, setAdminUserDisabled } from '../api/endpoints'
+import { clearAdminMiniBindingCooldown, deleteAdminUser, fetchAdminUsers, forceLogoutAdminUser, resetAdminUserPassword, setAdminUserDisabled } from '../api/endpoints'
 import type { AdminUserListItem, AdminUserListResponse, AdminUserStatusFilter, UserRole } from '../api/types'
 import { formatDate, formatNumber } from '../utils/format'
 
@@ -32,8 +32,11 @@ export function AdminUserPanel() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const passwordResetInFlight = useRef(false)
+  const deletionInFlight = useRef(false)
+  const listRequest = useRef(0)
 
   const load = useCallback(async () => {
+    const request = ++listRequest.current
     setLoading(true)
     setError('')
     try {
@@ -44,6 +47,12 @@ export function AdminUserPanel() {
         page,
         pageSize: 20,
       })
+      if (request !== listRequest.current) return
+      const lastPage = Math.max(1, Math.ceil(next.total / next.pageSize))
+      if (page > lastPage) {
+        setPage(lastPage)
+        return
+      }
       setResult(next)
       setSelectedId((current) => (
         current != null && next.rows.some((row) => row.id === current)
@@ -51,13 +60,17 @@ export function AdminUserPanel() {
           : next.rows[0]?.id ?? null
       ))
     } catch (reason) {
-      setError(requestMessage(reason, '加载账号信息失败'))
+      if (request === listRequest.current) setError(requestMessage(reason, '加载账号信息失败'))
     } finally {
-      setLoading(false)
+      if (request === listRequest.current) setLoading(false)
     }
   }, [appliedQuery, page, role, status])
 
-  useEffect(() => { void load() }, [load])
+  const invalidateList = useCallback(() => { listRequest.current++ }, [])
+  useEffect(() => {
+    void load()
+    return invalidateList
+  }, [invalidateList, load])
 
   const selected = useMemo(
     () => result.rows.find((row) => row.id === selectedId) || null,
@@ -67,10 +80,11 @@ export function AdminUserPanel() {
 
   function submitSearch(event: FormEvent) {
     event.preventDefault()
+    if (busy) return
     const next = query.trim()
     setPage(1)
-    if (next === appliedQuery) void load()
-    else setAppliedQuery(next)
+    if (next !== appliedQuery) setAppliedQuery(next)
+    else if (page === 1) void load()
   }
 
   async function toggleDisabled(user: AdminUserListItem) {
@@ -138,6 +152,33 @@ export function AdminUserPanel() {
     }
   }
 
+  async function removeUser(user: AdminUserListItem) {
+    if (user.baseRole === 'admin' || busy || loading || deletionInFlight.current) return
+    if (!window.confirm(
+      `确定删除网站账号“${user.username}”（游戏角色 ID：${user.gameRoleId}）吗？\n\n`
+      + '删除后无法恢复。旧账号的登录、小程序绑定和个人会员将失效，角色可按原流程重新注册。'
+      + '游戏历史和妖盟会员不受影响。',
+    )) return
+    deletionInFlight.current = true
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      await deleteAdminUser(user.id)
+      setResult((current) => current.rows.some((row) => row.id === user.id)
+        ? { ...current, total: Math.max(0, current.total - 1), rows: current.rows.filter((row) => row.id !== user.id) }
+        : current)
+      setSelectedId((current) => current === user.id ? null : current)
+      setMessage(`账号 ${user.username} 已删除，角色 ${user.gameRoleId} 可重新注册。`)
+      await load()
+    } catch (reason) {
+      setError(requestMessage(reason, '删除账号失败'))
+    } finally {
+      deletionInFlight.current = false
+      setBusy(false)
+    }
+  }
+
   async function clearMiniCooldown(user: AdminUserListItem) {
     if (!window.confirm(`确定解除账号“${user.username}”的小程序换绑冷却吗？`)) return
     setBusy(true)
@@ -166,7 +207,7 @@ export function AdminUserPanel() {
           <h2 id="admin-user-panel-title">账号管理</h2>
           <p className="hint">共 {formatNumber(result.total)} 个匹配账号</p>
         </div>
-        <button className="btn btn-ghost btn-sm" type="button" onClick={() => void load()} disabled={loading}>
+        <button className="btn btn-ghost btn-sm" type="button" onClick={() => void load()} disabled={busy || loading}>
           <RefreshCw size={15} aria-hidden="true" />
           {loading ? '刷新中…' : '刷新'}
         </button>
@@ -178,6 +219,7 @@ export function AdminUserPanel() {
           <Search size={17} aria-hidden="true" />
           <input
             value={query}
+            disabled={busy}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="用户名、角色名、角色 ID、妖盟"
           />
@@ -187,6 +229,7 @@ export function AdminUserPanel() {
           <select
             aria-label="按权限筛选"
             value={role}
+            disabled={busy}
             onChange={(event) => { setRole(event.target.value as RoleFilter); setPage(1) }}
           >
             <option value="all">全部权限</option>
@@ -200,6 +243,7 @@ export function AdminUserPanel() {
           <select
             aria-label="按状态筛选"
             value={status}
+            disabled={busy}
             onChange={(event) => { setStatus(event.target.value as AdminUserStatusFilter); setPage(1) }}
           >
             <option value="all">全部状态</option>
@@ -207,7 +251,7 @@ export function AdminUserPanel() {
             <option value="disabled">已禁用</option>
           </select>
         </label>
-        <button className="btn" type="submit" disabled={loading}>查询</button>
+        <button className="btn" type="submit" disabled={busy || loading}>查询</button>
       </form>
 
       {message && <p className="hint" role="status">{message}</p>}
@@ -251,8 +295,8 @@ export function AdminUserPanel() {
           <div className="admin-user-pagination">
             <span>第 {result.page} / {totalPages} 页</span>
             <div>
-              <button className="btn btn-ghost btn-sm" type="button" disabled={loading || page <= 1} onClick={() => setPage((value) => value - 1)}>上一页</button>
-              <button className="btn btn-ghost btn-sm" type="button" disabled={loading || page >= totalPages} onClick={() => setPage((value) => value + 1)}>下一页</button>
+              <button className="btn btn-ghost btn-sm" type="button" disabled={busy || loading || page <= 1} onClick={() => setPage((value) => value - 1)}>上一页</button>
+              <button className="btn btn-ghost btn-sm" type="button" disabled={busy || loading || page >= totalPages} onClick={() => setPage((value) => value + 1)}>下一页</button>
             </div>
           </div>
         </div>
@@ -318,6 +362,14 @@ export function AdminUserPanel() {
                     onClick={() => void resetPassword(selected)}
                   >
                     <KeyRound size={16} aria-hidden="true" />重置密码
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger admin-user-actions__delete"
+                    disabled={busy || loading}
+                    onClick={() => void removeUser(selected)}
+                  >
+                    <Trash2 size={16} aria-hidden="true" />删除账号
                   </button>
                 </div>
               )}

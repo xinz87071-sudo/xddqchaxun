@@ -8,7 +8,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
-import type { AllianceMembershipRow } from '../src/api/types.ts'
+import type {
+  AllianceMembershipHistoryPage,
+  AllianceMembershipRow,
+  UserAllianceMembershipHistoryPage,
+} from '../src/api/types.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const regionId = 372
@@ -114,12 +118,20 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       ...init, headers: { Cookie: cookie, Origin: base, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(20000),
     })
+    const historyRoute = `/api/admin/memberships/history?regionId=${regionId}&unionId=${unionId}`
+    const readHistory = async (route = historyRoute) => {
+      const response = await request(route)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      return await response.json() as AllianceMembershipHistoryPage
+    }
     const db = new DatabaseSync(authPath)
     const expiry = '2099-01-01T00:00:00.000Z'
     try {
       db.prepare(`insert into site_alliance_memberships
         (region_id, union_id, alliance_id, alliance_name, expires_at, updated_at)
         values (?, ?, 8, '旧妖盟名', ?, ?)`).run(regionId, unionId, expiry, observedAt)
+      expect(await readHistory()).toEqual({ rows: [], nextBeforeId: null })
       const response = await request('/api/admin/memberships')
       expect(response.status).toBe(200)
       expect(response.headers.get('cache-control')).toBe('no-store')
@@ -147,6 +159,18 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       expect((await renewed.json() as { expiresAt: string }).expiresAt).toBe('2099-01-02T00:00:00.000Z')
       expect(db.prepare('select region_id,union_id,alliance_name from site_alliance_memberships').all())
         .toEqual([expect.objectContaining({ region_id: regionId, union_id: unionId, alliance_name: '再次更名' })])
+      const historyAfterRenewal = {
+        rows: [expect.objectContaining({
+          operation: 'renew', duration: 1, unit: 'day', previousExpiresAt: expiry,
+          expiresAt: '2099-01-02T00:00:00.000Z', operator: 'fixtureadmin',
+        })],
+        nextBeforeId: null,
+      }
+      expect(await readHistory()).toEqual(historyAfterRenewal)
+      expect(await readHistory(`/api/admin/memberships/history?regionId=${regionId}&unionId=3100555082`))
+        .toEqual({ rows: [], nextBeforeId: null })
+      expect(await readHistory(`/api/admin/memberships/history?regionId=${regionId + 1}&unionId=${unionId}`))
+        .toEqual({ rows: [], nextBeforeId: null })
 
       const insert = db.prepare(`insert into site_users (
         username, password_hash, base_role, game_role_id, game_role_name,
@@ -169,6 +193,9 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       }
       const memberRequest = await account('fixtureFormerMember')
       const otherRequest = await account('fixtureBystander')
+      const historyDenied = await memberRequest(historyRoute)
+      expect(historyDenied.status).toBe(403)
+      await historyDenied.arrayBuffer()
       const route = `/api/admin/users/${selectedId}/personal-membership`
       const readMe = async (r: typeof memberRequest) => {
         const response = await r('/api/user/me')
@@ -194,6 +221,108 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       expect(await readMe(otherRequest)).toMatchObject({ role: 'user' })
       expect(db.prepare('select expires_at from site_alliance_memberships where region_id=? and union_id=?')
         .get(regionId, unionId)).toMatchObject({ expires_at: '2099-01-02T00:00:00.000Z' })
+      expect(await readHistory()).toEqual(historyAfterRenewal)
+
+      const myHistoryRoute = '/api/user/membership-history'
+      const readMyHistory = async (route = myHistoryRoute) => {
+        const response = await memberRequest(route)
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        return await response.json() as UserAllianceMembershipHistoryPage
+      }
+      expect((await fetch(`${base}${myHistoryRoute}`)).status).toBe(401)
+      const unavailable = await memberRequest(myHistoryRoute)
+      expect(unavailable.status).toBe(404)
+      expect(await unavailable.json()).toMatchObject({ error: 'current_alliance_not_found' })
+
+      const firstEntry = (await readHistory()).rows[0]
+      const otherUnion = '3100555082'
+      const memberHistory = new DatabaseSync(historyPath)
+      try {
+        memberHistory.prepare(`update member_union_status set departed_at=null
+          where player_id=? and region_id=? and union_id=?`).run('300000001', regionId, unionId)
+        db.prepare('update site_alliance_memberships set expires_at=? where region_id=? and union_id=?')
+          .run('2000-01-01T00:00:00.000Z', regionId, unionId)
+        const { operator, ...userEntry } = firstEntry
+        expect(operator).toBe('fixtureadmin')
+        expect(await readMyHistory(`${myHistoryRoute}?regionId=${regionId}&unionId=${otherUnion}`))
+          .toEqual({ allianceName: '采集新妖盟名', rows: [userEntry], nextBeforeId: null })
+
+        const movedRegionId = regionId + 1
+        memberHistory.prepare(`update member_union_status set region_id=?
+          where player_id=? and region_id=? and union_id=?`)
+          .run(movedRegionId, '300000001', regionId, unionId)
+        expect(await readMyHistory()).toEqual({
+          allianceName: '采集新妖盟名', rows: [userEntry], nextBeforeId: null,
+        })
+        expect(await readMyHistory(`${myHistoryRoute}?beforeId=${userEntry.id}`))
+          .toMatchObject({ rows: [], nextBeforeId: null })
+
+        memberHistory.prepare(`insert into member_union_status values (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(regionId, otherUnion, '300000001', '历史成员', '新妖盟', 310055, '2026-12-01 02:00:00', null)
+        // Two simultaneously active guilds are not proof of either scope.
+        expect((await memberRequest(myHistoryRoute)).status).toBe(404)
+        memberHistory.prepare(`update member_union_status set departed_at=?
+          where player_id=? and region_id=? and union_id=?`)
+          .run('2026-12-01 01:30:00', '300000001', movedRegionId, unionId)
+        expect(await readMyHistory()).toEqual({ allianceName: '新妖盟', rows: [], nextBeforeId: null })
+
+        const newGuildRenewal = await request('/api/admin/memberships/renew', {
+          method: 'POST', body: JSON.stringify({ regionId, unionId: otherUnion, kind: 'custom-days', days: 3 }),
+        })
+        expect(newGuildRenewal.status).toBe(200)
+        await newGuildRenewal.arrayBuffer()
+        expect(await readMyHistory(`${myHistoryRoute}?unionId=${unionId}`)).toMatchObject({
+          allianceName: '新妖盟',
+          rows: [{ operation: 'open', duration: 3, unit: 'day' }],
+          nextBeforeId: null,
+        })
+        expect((await memberRequest(`${myHistoryRoute}?beforeId=${firstEntry.id}`)).status).toBe(400)
+        expect((await memberRequest(`${myHistoryRoute}?beforeId=0`)).status).toBe(400)
+
+        const insertHistory = db.prepare(`insert into site_alliance_membership_history
+          (region_id,union_id,operation,unit,duration,previous_expires_at,expires_at,occurred_at,operator)
+          values (?,?,'renew','day',1,?,?,?,'fixtureadmin')`)
+        for (let i = 0; i < 20; i++) {
+          insertHistory.run(regionId, otherUnion, expiry, '2099-01-02T00:00:00.000Z', observedAt)
+        }
+        const firstPage = await readMyHistory()
+        expect(firstPage.rows).toHaveLength(20)
+        expect(firstPage.nextBeforeId).toBe(firstPage.rows[19].id)
+        expect(firstPage.rows.every(row => !('operator' in row))).toBe(true)
+        expect(await readMyHistory(`${myHistoryRoute}?beforeId=${firstPage.nextBeforeId}`)).toMatchObject({
+          rows: [{ duration: 3 }], nextBeforeId: null,
+        })
+        memberHistory.prepare(`update member_union_status set departed_at=?
+          where player_id=? and region_id=? and union_id=?`)
+          .run('2026-12-01 03:00:00', '300000001', regionId, otherUnion)
+        expect((await memberRequest(myHistoryRoute)).status).toBe(404)
+      } finally {
+        memberHistory.close()
+      }
+
+      const deleteRoute = `/api/admin/users/${selectedId}`
+      const deniedDelete = await otherRequest(deleteRoute, { method: 'DELETE' })
+      expect(deniedDelete.status).toBe(403)
+      await deniedDelete.arrayBuffer()
+      const originDenied = await fetch(`${base}${deleteRoute}`, {
+        method: 'DELETE', headers: { Cookie: cookie, Origin: 'https://other.invalid' },
+      })
+      expect(originDenied.status).toBe(403)
+      await originDenied.arrayBuffer()
+      expect(await readMe(memberRequest)).toMatchObject({ role: 'member' })
+
+      const deleted = await request(deleteRoute, { method: 'DELETE' })
+      expect(deleted.status).toBe(200)
+      expect(await deleted.json()).toEqual({ ok: true, userId: selectedId, revokedSessions: 1 })
+      const revokedSession = await memberRequest('/api/user/me')
+      expect(revokedSession.status).toBe(401)
+      await revokedSession.arrayBuffer()
+      expect(await readMe(otherRequest)).toMatchObject({ role: 'user' })
+      const duplicateDelete = await request(deleteRoute, { method: 'DELETE' })
+      expect(duplicateDelete.status).toBe(404)
+      await duplicateDelete.arrayBuffer()
+      expect(await readHistory()).toEqual(historyAfterRenewal)
     } finally { db.close() }
     const anonymous = await fetch(`${base}/api/admin/memberships`)
     expect(anonymous.status).toBe(403)

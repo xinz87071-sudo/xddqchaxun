@@ -7164,6 +7164,18 @@ function apiMiddleware(): HttpMiddleware {
             return sendJson(res, 200, { user: localUser })
           }
 
+          if (pathname === '/api/user/membership-history' && req.method === 'GET') {
+            res.setHeader('Cache-Control', 'no-store')
+            if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
+            try {
+              return sendJson(res, 200, siteAuth.listMyAllianceMembershipHistory(
+                localUser, requestUrl.searchParams.get('beforeId'),
+              ))
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
           if (pathname === '/api/admin/site-stats' && req.method === 'GET') {
             if (localUser?.role !== 'admin') {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
@@ -7185,6 +7197,23 @@ function apiMiddleware(): HttpMiddleware {
                 page: requestUrl.searchParams.get('page'),
                 pageSize: requestUrl.searchParams.get('pageSize'),
               }))
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
+          const adminUserDeleteMatch = pathname.match(/^\/api\/admin\/users\/(\d+)$/)
+          if (adminUserDeleteMatch && req.method === 'DELETE') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              const result = siteAuth.deleteAdminUser(localUser, adminUserDeleteMatch[1])
+              auditRequest(req, 'admin_user_deleted', true, {
+                targetUserId: result.userId,
+                revokedSessions: result.revokedSessions,
+              }, localUser)
+              return sendJson(res, 200, { ok: true, ...result })
             } catch (error) {
               return sendAuthError(res, error)
             }
@@ -7523,6 +7552,22 @@ function apiMiddleware(): HttpMiddleware {
                 }
               })
             return sendJson(res, 200, { rows })
+          }
+
+          if (pathname === '/api/admin/memberships/history' && req.method === 'GET') {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            try {
+              const params = requestUrl.searchParams
+              const result = siteAuth.listAllianceMembershipHistory(
+                localUser, params.get('regionId'), params.get('unionId'), params.get('beforeId'),
+              )
+              res.setHeader('Cache-Control', 'no-store')
+              return sendJson(res, 200, result)
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
           }
 
           if (pathname === '/api/admin/memberships/reduce' && req.method === 'POST') {
