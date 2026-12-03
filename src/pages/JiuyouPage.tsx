@@ -238,8 +238,8 @@ function SidebarSelect({ label, value, options, placeholder, disabled, emphasis,
 function GuildNameLink({ name, guildPath }: { name: string; guildPath?: string }) {
   const label = name || '未命名妖盟'
   return guildPath
-    ? <Link to={guildPath} className="jiuyou-guild-link">{label}</Link>
-    : <span>{label}</span>
+    ? <Link to={guildPath} className="jiuyou-guild-link" title={label}>{label}</Link>
+    : <span title={label}>{label}</span>
 }
 
 function PageViewSwitch({ value, onChange }: {
@@ -1095,7 +1095,7 @@ function JiuyouGroupPanel({ capture, group, resultView, onResultChange }: {
                   </div>
                 </td>
                 <td className="num" data-label="妖力">{formatPower(alliance.power)}</td>
-                <td data-label="盟主">{alliance.leaderName || '—'}</td>
+                <td data-label="盟主" title={alliance.leaderName}>{alliance.leaderName || '—'}</td>
               </tr>
             ) : resultView === 'settled' ? (
               <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
@@ -1135,7 +1135,7 @@ function JiuyouGroupPanel({ capture, group, resultView, onResultChange }: {
                   </div>
                 </td>
                 <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
-                <td data-label="盟主">{alliance.leaderName || '—'}</td>
+                <td data-label="盟主" title={alliance.leaderName}>{alliance.leaderName || '—'}</td>
               </tr>
             ))}
           </tbody>
@@ -1193,7 +1193,6 @@ export function JiuyouPage() {
   )
   const readyScope = useRef<string | null>(null)
   const groupListRef = useRef<HTMLDivElement>(null)
-  const mobileJumpRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLElement>(null)
   const lastJump = useRef<{ top: number; label: string } | null>(null)
 
@@ -1335,8 +1334,7 @@ export function JiuyouPage() {
   const hasSelectedOverride = selectedGroupLabel && Object.hasOwn(groupViews, selectedGroupLabel)
 
   const activationLine = useCallback(
-    () => Math.max(64, document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0)
-      + (mobileJumpRef.current?.offsetHeight ?? 0) + 12,
+    () => Math.max(64, document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0) + 12,
     [],
   )
 
@@ -1578,17 +1576,6 @@ export function JiuyouPage() {
             </div>
           </header>
 
-          {pageView === 'weekly' && !loading && groups.length > 0 && (
-            <div className="jiuyou-mobile-group-jump" ref={mobileJumpRef}>
-              <SidebarSelect
-                label="跳到分组"
-                value={selectedGroupLabel}
-                options={groupOptions}
-                placeholder="暂无分组"
-                onChange={jumpToGroup}
-              />
-            </div>
-          )}
           <div className="jiuyou-group-content">
             {error && (
               <div className="jiuyou-state jiuyou-error" role="alert">

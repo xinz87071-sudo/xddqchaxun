@@ -103,18 +103,20 @@ describe('JiuyouPage', () => {
     expect(styles).toMatch(/\.jiuyou-public-table th,[\s\S]*?vertical-align:\s*middle;/)
   })
 
-  it('aligns mobile labels and values to the same two-column baseline', () => {
-    expect(styles).toMatch(/\.jiuyou-public-table td\s*\{[^}]*grid-template-columns:\s*subgrid;[^}]*text-align:\s*left;/s)
-    expect(styles).toMatch(/\.jiuyou-public-table table\.data td\.num\s*\{[^}]*text-align:\s*left;/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed tr,\s*\.jiuyou-public-table\.is-final-settlement tr,\s*\.jiuyou-public-table\.is-settled tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td,\s*\.jiuyou-public-table\.is-final-settlement td,\s*\.jiuyou-public-table\.is-settled td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:first-child::before,\s*\.jiuyou-public-table\.is-final-settlement td:first-child::before,\s*\.jiuyou-public-table\.is-settled td:first-child::before\s*\{[^}]*content:\s*'排名';/)
+  it('keeps the only group selector in the filter bar at narrow widths', () => {
+    expect(source).toMatch(/className="jiuyou-sidebar-group-jump">\s*<SidebarSelect\s*label="分组"/)
+    expect(source).not.toContain('跳到分组')
+    expect(styles).not.toMatch(/\.jiuyou-sidebar-group-jump[^{}]*\{[^}]*display:\s*none\b/)
   })
 
-  it('keeps mobile monthly rankings as a compact two-column scorecard', () => {
-    expect(styles).toMatch(/\.jiuyou-public-table\.jiuyou-monthly-table tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.jiuyou-monthly-table td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.jiuyou-monthly-table td:nth-child\(5\)\s*\{[^}]*grid-column:\s*1 \/ -1;/s)
+  it('keeps mobile public rankings in single-row tables with local overflow', () => {
+    const mobileStyles = styles.slice(styles.indexOf('@media (max-width: 620px)', styles.indexOf('.jiuyou-group-table')))
+    expect(mobileStyles).toMatch(/\.jiuyou-public-table\s*\{[^}]*overflow-x:\s*auto;/)
+    expect(mobileStyles).toMatch(/\.jiuyou-public-table table\.data td\s*\{[^}]*white-space:\s*nowrap;/)
+    expect(mobileStyles).toMatch(/\.jiuyou-public-table \.jiuyou-alliance-with-faction\s*\{[^}]*flex-wrap:\s*nowrap;/)
+    expect(mobileStyles).not.toMatch(/\.jiuyou-public-table[^{}]*\b(?:thead|tbody|tr|td)[^{}]*\{[^}]*display:\s*(?:none|grid);/)
+    expect(mobileStyles).not.toMatch(/\.jiuyou-public-table[^{}]*td[^{}]*::before/)
+    expect(styles).toMatch(/\.jiuyou-monthly-halves\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);/)
   })
 
   it('provides separate weekly, settled, and monthly ranking views', () => {
@@ -188,9 +190,13 @@ describe('JiuyouPage', () => {
         new RegExp(String.raw`\.jiuyou-public-table\.is-seed th:nth-child\(${column}\),\s*\.jiuyou-public-table\.is-final-settlement th:nth-child\(${column}\)`),
       )
     }
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-final-settlement table,[^{}]*\{[^}]*min-width:\s*0;/)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:nth-child\(-n \+ 2\),[^{}]*\.jiuyou-public-table\.is-final-settlement td:nth-child\(-n \+ 2\)\s*\{[^}]*border-bottom:/)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:nth-child\(n \+ 3\),[^{}]*\.jiuyou-public-table\.is-final-settlement td:nth-child\(n \+ 3\)\s*\{[^}]*padding-top:/)
+    const mobileStyles = styles.slice(styles.indexOf('@media (max-width: 620px)', styles.indexOf('.jiuyou-group-table')))
+    expect(mobileStyles).toMatch(/\.jiuyou-public-table\.is-seed table,\s*\.jiuyou-public-table\.is-final-settlement table\s*\{[^}]*min-width:/)
+    for (const column of [1, 2, 3, 4]) {
+      expect(mobileStyles).toMatch(
+        new RegExp(String.raw`\.jiuyou-public-table\.is-seed th:nth-child\(${column}\),\s*\.jiuyou-public-table\.is-final-settlement th:nth-child\(${column}\)`),
+      )
+    }
   })
 
   it('opens a selected Jiuyou final on settled rankings without locking its initial state', () => {

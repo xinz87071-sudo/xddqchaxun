@@ -63,6 +63,8 @@ it('renders the whole weekly half and syncs scroll and dropdown without reloadin
   await act(async () => root.render(<JiuyouPage />))
   expect(groupPanels().map((panel) => panel.querySelector('h2')?.textContent?.split(' · ').at(-1)?.trim()))
     .toEqual(['神威A', '神威B', '神威C', '精锐A', '精锐B'])
+  expect(container.textContent).not.toContain('跳到分组')
+  expect(container.querySelector('.jiuyou-page-main button[aria-haspopup="listbox"]')).toBeNull()
   const tables = groupPanels().map((panel) => panel.querySelector('table'))
   expect(tables.every(Boolean)).toBe(true)
 

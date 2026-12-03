@@ -7474,10 +7474,6 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   gap: 1rem;
 }
 
-.jiuyou-mobile-group-jump {
-  display: none;
-}
-
 .jiuyou-group-prediction {
   display: grid;
   justify-items: start;
@@ -7833,6 +7829,7 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 
 .jiuyou-monthly-halves {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
   margin-top: 1rem;
 }
@@ -9237,21 +9234,6 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-copy { display: block; }
   .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-toggle { margin-top: 0; }
   .jiuyou-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .jiuyou-filters > .jiuyou-sidebar-group-jump { display: none; }
-  .jiuyou-mobile-group-jump {
-    position: sticky;
-    top: var(--jiuyou-topbar-height, 4rem);
-    z-index: 10;
-    display: block;
-    align-self: start;
-    padding: 0.4rem 0;
-    background: var(--bg-s1);
-  }
-  .jiuyou-mobile-group-jump .jiuyou-filter-field {
-    grid-template-columns: max-content minmax(0, 1fr);
-    align-items: center;
-    gap: 0.65rem;
-  }
   .jiuyou-page-main { padding-top: 1.1rem; }
 }
 
@@ -9261,109 +9243,68 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-heading-actions { justify-content: space-between; }
   .jiuyou-group-actions { align-items: flex-start; flex-direction: column-reverse; }
   .jiuyou-filters { grid-template-columns: 1fr; }
-  .jiuyou-public-table { overflow: visible; }
-  .jiuyou-public-table table,
-  .jiuyou-public-table tbody,
-  .jiuyou-public-table tr,
-  .jiuyou-public-table td { display: block; width: 100%; }
-  .jiuyou-public-table table,
-  .jiuyou-public-table.is-seed table,
-  .jiuyou-public-table.is-final-settlement table,
-  .jiuyou-public-table.is-settled table,
-  .jiuyou-monthly-table table,
-  .jiuyou-monthly-table.is-elite table { min-width: 0; }
-  .jiuyou-public-table thead { display: none; }
-  .jiuyou-public-table tbody { display: grid; gap: 0.55rem; }
-  .jiuyou-public-table tr {
-    display: grid;
-    grid-template-columns: minmax(4.75rem, auto) minmax(0, 1fr);
-    gap: 0.35rem 0.75rem;
-    padding: 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-s2);
+  .jiuyou-page-main { padding-inline: 0.65rem; }
+  .jiuyou-group-panel { padding-inline: 0.6rem; }
+  .jiuyou-public-table {
+    max-width: 100%;
+    overflow-x: auto;
   }
-  .jiuyou-public-table td {
-    display: grid;
-    grid-template-columns: subgrid;
-    grid-column: 1 / -1;
-    align-items: baseline;
-    gap: 0.75rem;
-    padding: 0;
-    border: 0;
-    text-align: left;
-  }
-  .jiuyou-public-table table.data td.num {
-    text-align: left;
-  }
-  .jiuyou-public-table.is-seed tr,
-  .jiuyou-public-table.is-final-settlement tr,
-  .jiuyou-public-table.is-settled tr {
-    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-    gap: 0 0.75rem;
-  }
-  .jiuyou-public-table.is-seed td,
-  .jiuyou-public-table.is-final-settlement td,
-  .jiuyou-public-table.is-settled td {
-    grid-column: auto;
-    grid-template-columns: max-content minmax(0, 1fr);
-    align-items: center;
-    gap: 0.35rem;
-    min-width: 0;
-    padding: 0.28rem 0;
-  }
-  .jiuyou-public-table.is-seed td:first-child::before,
-  .jiuyou-public-table.is-final-settlement td:first-child::before,
-  .jiuyou-public-table.is-settled td:first-child::before {
-    content: '排名';
-  }
-  .jiuyou-public-table.is-seed td:nth-child(-n + 2),
-  .jiuyou-public-table.is-settled td:nth-child(-n + 2),
-  .jiuyou-public-table.is-final-settlement td:nth-child(-n + 2) {
-    padding-bottom: 0.55rem;
-    border-bottom: 1px solid var(--border);
-  }
-  .jiuyou-public-table.is-seed td:nth-child(n + 3),
-  .jiuyou-public-table.is-settled td:nth-child(n + 3),
-  .jiuyou-public-table.is-final-settlement td:nth-child(n + 3) {
-    padding-top: 0.55rem;
-  }
-  .jiuyou-public-table.is-seed td:nth-child(3),
-  .jiuyou-public-table.is-final-settlement td:nth-child(3) {
+  .jiuyou-public-table table.data th,
+  .jiuyou-public-table table.data td {
+    padding: 0.38rem 0.26rem;
+    font-size: 0.75rem;
     white-space: nowrap;
   }
-  .jiuyou-public-table.is-seed .jiuyou-alliance-with-faction,
-  .jiuyou-public-table.is-final-settlement .jiuyou-alliance-with-faction,
-  .jiuyou-public-table.is-settled .jiuyou-alliance-with-faction {
-    min-width: 0;
+  .jiuyou-public-table.is-seed table,
+  .jiuyou-public-table.is-final-settlement table { min-width: 17rem; }
+  .jiuyou-public-table.is-seed th:nth-child(1),
+  .jiuyou-public-table.is-final-settlement th:nth-child(1) { width: 3.6rem; }
+  .jiuyou-public-table.is-seed th:nth-child(2),
+  .jiuyou-public-table.is-final-settlement th:nth-child(2) { width: auto; }
+  .jiuyou-public-table.is-seed th:nth-child(3),
+  .jiuyou-public-table.is-final-settlement th:nth-child(3) { width: 4.75rem; }
+  .jiuyou-public-table.is-seed th:nth-child(4),
+  .jiuyou-public-table.is-final-settlement th:nth-child(4) { width: clamp(3rem, 15vw, 8rem); }
+  .jiuyou-public-table.is-settled table { min-width: 28rem; }
+  .jiuyou-public-table.is-settled th:nth-child(1),
+  .jiuyou-public-table.is-settled th:nth-child(4),
+  .jiuyou-public-table.is-settled th:nth-child(5) { width: 3.6rem; }
+  .jiuyou-public-table.is-settled th:nth-child(2) { width: auto; }
+  .jiuyou-public-table.is-settled th:nth-child(3) { width: 5.25rem; }
+  .jiuyou-public-table.is-settled th:nth-child(6) { width: 2.75rem; }
+  .jiuyou-monthly-table table,
+  .jiuyou-monthly-table.is-elite table { min-width: 24rem; }
+  .jiuyou-monthly-table th:nth-child(1) { width: 2.6rem; }
+  .jiuyou-monthly-table th:nth-child(2) { width: auto; }
+  .jiuyou-monthly-table th:nth-child(3) { width: 3.6rem; }
+  .jiuyou-monthly-table th:nth-child(4) { width: 5.25rem; }
+  .jiuyou-monthly-table th:nth-child(5) { width: 5.5rem; }
+  .jiuyou-public-table td:nth-child(2),
+  .jiuyou-public-table td[data-label="盟主"],
+  .jiuyou-public-table .jiuyou-alliance-with-faction > :first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .jiuyou-public-table.jiuyou-monthly-table tr {
-    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-    gap: 0 0.75rem;
+  .jiuyou-public-table .jiuyou-alliance-with-faction {
+    flex-wrap: nowrap;
+    gap: 0.2rem;
   }
-  .jiuyou-public-table.jiuyou-monthly-table td {
-    grid-column: auto;
-    grid-template-columns: max-content minmax(0, 1fr);
-    align-items: center;
-    gap: 0.35rem;
-    min-width: 0;
-    padding: 0.28rem 0;
+  .jiuyou-public-table .jiuyou-alliance-with-faction > :first-child { min-width: 0; }
+  .jiuyou-public-table .jiuyou-alliance-faction,
+  .jiuyou-public-table .jiuyou-final-champion {
+    flex: 0 0 auto;
+    min-height: 0;
+    padding: 0.06rem 0.22rem;
+    font-size: 0.65rem;
   }
-  .jiuyou-public-table.jiuyou-monthly-table td:nth-child(-n + 4) {
-    padding-bottom: 0.55rem;
-    border-bottom: 1px solid var(--border);
+  .jiuyou-public-table .jiuyou-alliance-faction {
+    display: block;
+    max-width: 53%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .jiuyou-public-table.jiuyou-monthly-table td:nth-child(n + 3) {
-    padding-top: 0.55rem;
-  }
-  .jiuyou-public-table.jiuyou-monthly-table td:nth-child(5) {
-    grid-column: 1 / -1;
-  }
-  .jiuyou-public-table td::before {
-    content: attr(data-label);
-    color: var(--fg-tertiary);
-    text-align: left;
-  }
+  .jiuyou-public-table .jiuyou-final-champion { gap: 0.15rem; margin-left: 0; }
+  .jiuyou-public-table .jiuyou-final-champion svg { width: 0.62rem; height: 0.62rem; }
   .jiuyou-capture-form,
   .jiuyou-classification-row,
   .jiuyou-admin-filters { grid-template-columns: 1fr; }
