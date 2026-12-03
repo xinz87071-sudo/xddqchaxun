@@ -39,7 +39,6 @@ describe('JiuyouPage', () => {
     expect(source).not.toContain('Array.from({ length: 12 })')
     expect(source).not.toContain('<select')
     expect(source).toContain('上半区')
-    expect(source).toContain('神威A')
     expect(source).not.toContain('发布于')
     expect(source).not.toContain('formatDate(capture.publishedAt')
     expect(source).toContain('guildPath')
@@ -107,12 +106,9 @@ describe('JiuyouPage', () => {
   it('aligns mobile labels and values to the same two-column baseline', () => {
     expect(styles).toMatch(/\.jiuyou-public-table td\s*\{[^}]*grid-template-columns:\s*subgrid;[^}]*text-align:\s*left;/s)
     expect(styles).toMatch(/\.jiuyou-public-table table\.data td\.num\s*\{[^}]*text-align:\s*left;/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:first-child::before\s*\{[^}]*content:\s*'排名';/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-settled tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-settled td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/s)
-    expect(styles).toMatch(/\.jiuyou-public-table\.is-settled td:first-child::before\s*\{[^}]*content:\s*'排名';/s)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed tr,\s*\.jiuyou-public-table\.is-final-settlement tr,\s*\.jiuyou-public-table\.is-settled tr\s*\{[^}]*grid-template-columns:\s*minmax\(0, 0\.9fr\) minmax\(0, 1\.1fr\);/)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td,\s*\.jiuyou-public-table\.is-final-settlement td,\s*\.jiuyou-public-table\.is-settled td\s*\{[^}]*grid-column:\s*auto;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\);/)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:first-child::before,\s*\.jiuyou-public-table\.is-final-settlement td:first-child::before,\s*\.jiuyou-public-table\.is-settled td:first-child::before\s*\{[^}]*content:\s*'排名';/)
   })
 
   it('keeps mobile monthly rankings as a compact two-column scorecard', () => {
@@ -126,10 +122,10 @@ describe('JiuyouPage', () => {
     expect(source).toContain('初始状态')
     expect(source).toContain('结算状态')
     expect(source).not.toContain('结束累计积分')
-    expect(source).toContain('selectedGroup.settled')
-    expect(source).toContain('settled={Boolean(selectedGroup.settled || selectedGroup.resultAvailable)}')
+    expect(source).toContain('Boolean(group.settled || group.resultAvailable)')
+    expect(source).toContain('settled={hasResult}')
     expect(source).toContain('disabled={!settled}')
-    expect(source).toContain('alliances.sort(compareJiuyouResultRows)')
+    expect(source).toContain('[...group.alliances].sort(compareJiuyouResultRows)')
     expect(source).toContain('晋级巅峰对决')
     expect(source).toContain('晋级神威')
     expect(source).toContain('qualificationZone')
@@ -146,7 +142,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('九幽决赛')
     expect(source).toContain('finalWeeks')
     expect(source).toContain("pageView === 'weekly' && !isFinalScope && (")
-    expect(source).toMatch(/pageView === 'weekly' && \(\s*<SidebarSelect\s*label="分组"/)
+    expect(source).toMatch(/pageView === 'weekly' && \(\s*<div className="jiuyou-sidebar-group-jump">\s*<SidebarSelect\s*label="分组"/)
     expect(source).toContain('monthlyHalves.map')
     expect(source).toContain("capture.half === 'final'")
   })
@@ -159,7 +155,7 @@ describe('JiuyouPage', () => {
   })
 
   it('renders a settled Jiuyou final as final rankings without weekly score fields', () => {
-    expect(source).toContain("const isFinalSettlement = capture?.half === 'final' && resultView === 'settled'")
+    expect(source).toContain("const isFinalSettlement = capture.half === 'final' && resultView === 'settled'")
     expect(source).toContain("is-final-settlement")
     expect(source).toContain('className="jiuyou-final-champion"')
     expect(source).toContain('九幽冠军')
@@ -184,9 +180,21 @@ describe('JiuyouPage', () => {
     expect(styles).toContain('.jiuyou-public-table.is-final-settlement')
   })
 
+  it('shares the initial four-column layout with final settlement without applying weekly settlement styles', () => {
+    expect(source).toContain("isFinalSettlement ? 'is-final-settlement' : `is-${resultView}`")
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed table,\s*\.jiuyou-public-table\.is-final-settlement table\s*\{\s*min-width:\s*680px;/)
+    for (const column of [1, 2, 3, 4]) {
+      expect(styles).toMatch(
+        new RegExp(String.raw`\.jiuyou-public-table\.is-seed th:nth-child\(${column}\),\s*\.jiuyou-public-table\.is-final-settlement th:nth-child\(${column}\)`),
+      )
+    }
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-final-settlement table,[^{}]*\{[^}]*min-width:\s*0;/)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:nth-child\(-n \+ 2\),[^{}]*\.jiuyou-public-table\.is-final-settlement td:nth-child\(-n \+ 2\)\s*\{[^}]*border-bottom:/)
+    expect(styles).toMatch(/\.jiuyou-public-table\.is-seed td:nth-child\(n \+ 3\),[^{}]*\.jiuyou-public-table\.is-final-settlement td:nth-child\(n \+ 3\)\s*\{[^}]*padding-top:/)
+  })
+
   it('opens a selected Jiuyou final on settled rankings without locking its initial state', () => {
-    expect(source).toContain("setResultView(nextFinal ? 'settled' : 'seed')")
-    expect(source).not.toContain("capture?.half === 'final' && selectedGroup?.settled && resultView !== 'settled'")
+    expect(source).toContain("views[group.label] ?? (capture.half === 'final' ? 'settled' : 'seed')")
   })
 
   it('persists the selected Jiuyou view and scope in a shareable URL', () => {
@@ -207,7 +215,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('createJiuyouDiscussionReply')
     expect(source).toContain('setJiuyouDiscussionTopicLiked')
     expect(source).toContain('deleteJiuyouDiscussionEntry')
-    expect(source).toContain('groupLabel: selectedGroup.label')
+    expect(source).toContain('groupLabel: group.label')
     expect(source).toContain('比赛讨论')
     expect(source).toContain('说说你对本场比赛的看法')
     expect(source).toContain('条回复')
@@ -233,7 +241,7 @@ describe('JiuyouPage', () => {
     expect(source).toContain('hasPredictableFactions')
     expect(source).toContain('discussionScope && hasPredictableFactions')
     expect(source).toContain('!faction.neutral')
-    expect(source).toContain('alliances={selectedGroup.alliances}')
+    expect(source).toContain('alliances={group.alliances}')
     expect(source).toContain('factionLabel === label')
     expect(source).toContain('jiuyou-prediction-members')
     expect(source).toContain('暂未划入妖盟')

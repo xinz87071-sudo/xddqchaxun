@@ -15,7 +15,7 @@ import {
   Vote,
   X,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   clearJiuyouPrediction,
   createJiuyouDiscussionReply,
@@ -41,10 +41,10 @@ import type {
 } from '../localData/types'
 import { Link, useSearchParams } from '../router'
 import { formatPower } from '../utils/format'
+import { findActiveJiuyouGroupIndex, sortJiuyouGroups } from './jiuyouGroupNavigation'
 
 const DEFAULT_ZONE = 1
 const DEFAULT_HALF: JiuyouHalf = 'upper'
-const DEFAULT_GROUP = '神威A'
 const SIDEBAR_STORAGE_KEY = 'wendingtai:jiuyou-sidebar-collapsed-v1'
 // The discussion implementation and its data routes remain available, but the
 // player-facing panel is temporarily hidden until the feature is needed again.
@@ -163,7 +163,7 @@ function SidebarSelect({ label, value, options, placeholder, disabled, emphasis,
   function selectOption(option: SidebarSelectOption) {
     onChange(option.value)
     setOpen(false)
-    triggerRef.current?.focus()
+    triggerRef.current?.focus({ preventScroll: true })
   }
 
   function moveOptionFocus(currentIndex: number, direction: number) {
@@ -1012,14 +1012,165 @@ function JiuyouPredictionPanel({
   )
 }
 
+function JiuyouGroupPanel({ capture, group, resultView, onResultChange }: {
+  capture: JiuyouPublicCapture
+  group: JiuyouPublicGroup
+  resultView: JiuyouResultView
+  onResultChange: (value: JiuyouResultView) => void
+}) {
+  const titleId = useId()
+  const [showPrediction, setShowPrediction] = useState(false)
+  const hasResult = Boolean(group.settled || group.resultAvailable)
+  const isFinalSettlement = capture.half === 'final' && resultView === 'settled'
+  const visibleAlliances = useMemo(() => resultView === 'settled'
+    ? [...group.alliances].sort(compareJiuyouResultRows)
+    : group.alliances, [group.alliances, resultView])
+  const hasPredictableFactions = (group.factions || []).filter((faction) => !faction.neutral).length >= 2
+  const discussionScope: JiuyouDiscussionScope | null = capture.half === 'final' ? null : {
+    eventMonth: capture.eventMonth,
+    weekIndex: capture.weekIndex,
+    zone: capture.zone,
+    half: capture.half,
+    groupLabel: group.label,
+  }
+  return (
+    <section className="jiuyou-group-panel" aria-labelledby={titleId} data-jiuyou-group={group.label}>
+      <header className="jiuyou-group-heading">
+        <div>
+          <p className="eyebrow">{capture.eventMonth} · {capture.half === 'final' ? '九幽决赛' : `第 ${capture.weekIndex} 周`}</p>
+          <h2 id={titleId}>
+            第 {capture.zone} 战区 · {halfLabel(capture.half)} · {group.label}
+          </h2>
+        </div>
+        <div className="jiuyou-group-actions">
+          <ResultViewSwitch
+            value={resultView}
+            settled={hasResult}
+            onChange={onResultChange}
+          />
+          <span className="jiuyou-tier-badge">{tierLabel(group.tier)}</span>
+        </div>
+      </header>
+      <div className={`table-wrap jiuyou-public-table ${isFinalSettlement ? 'is-final-settlement' : `is-${resultView}`}`}>
+        <table className="data">
+          <thead>
+            {isFinalSettlement ? (
+              <tr>
+                <th className="num">结束排名</th>
+                <th>妖盟</th>
+                <th className="num">妖力</th>
+                <th>盟主</th>
+              </tr>
+            ) : resultView === 'settled' ? (
+              <tr>
+                <th className="num">结束排名</th>
+                <th>妖盟</th>
+                <th className="num">战力</th>
+                <th className="num">本周加分</th>
+                <th className="num">累计积分</th>
+                <th className="num">总榜</th>
+              </tr>
+            ) : (
+              <tr>
+                <th className="num">初始排名</th>
+                <th>妖盟</th>
+                <th className="num">战力</th>
+                <th>盟主</th>
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {visibleAlliances.map((alliance) => isFinalSettlement ? (
+              <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
+                <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
+                <td data-label="妖盟">
+                  <div className="jiuyou-alliance-with-faction">
+                    <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                    {group.tier === 'divine' && alliance.finalRank === 1 && (
+                      <span className="jiuyou-final-champion">
+                        <Trophy size={14} aria-hidden="true" />
+                        九幽冠军
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td className="num" data-label="妖力">{formatPower(alliance.power)}</td>
+                <td data-label="盟主">{alliance.leaderName || '—'}</td>
+              </tr>
+            ) : resultView === 'settled' ? (
+              <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
+                <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
+                <td data-label="妖盟">
+                  <div className="jiuyou-alliance-with-faction">
+                    <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                    {alliance.factionLabel && (
+                      <span className={`jiuyou-alliance-faction${alliance.factionNeutral ? ' is-neutral' : ''}`}>
+                        {alliance.factionLabel}{alliance.factionNeutral ? ' · 中立' : ''}
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
+                <td className="num jiuyou-weekly-points" data-label="本周加分">
+                  {alliance.weeklyPoints == null ? '—' : `+${alliance.weeklyPoints}`}
+                </td>
+                <td className="num" data-label="累计积分">
+                  {alliance.score == null ? '—' : `${alliance.score} 分`}
+                </td>
+                <td className="num" data-label="总榜">
+                  {alliance.overallRank ?? '—'}
+                </td>
+              </tr>
+            ) : (
+              <tr key={`${alliance.guildPath || alliance.name}:${alliance.seedRank}`}>
+                <td className="num" data-label="初始排名">{alliance.seedRank || '—'}</td>
+                <td data-label="妖盟">
+                  <div className="jiuyou-alliance-with-faction">
+                    <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
+                    {alliance.factionLabel && (
+                      <span className={`jiuyou-alliance-faction${alliance.factionNeutral ? ' is-neutral' : ''}`}>
+                        {alliance.factionLabel}{alliance.factionNeutral ? ' · 中立' : ''}
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
+                <td data-label="盟主">{alliance.leaderName || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!visibleAlliances.length && <div className="empty">当前分组暂无妖盟数据</div>}
+      {discussionScope && hasPredictableFactions && (
+        <div className="jiuyou-group-prediction">
+          <button type="button" className="btn btn-sm" aria-expanded={showPrediction}
+            onClick={() => setShowPrediction((current) => !current)}>
+            {showPrediction ? '收起阵营预测' : '查看阵营预测'}
+          </button>
+          {showPrediction && <JiuyouPredictionPanel scope={discussionScope} factions={group.factions} alliances={group.alliances} />}
+        </div>
+      )}
+      {JIUYOU_DISCUSSION_ENABLED && discussionScope && <JiuyouDiscussionPanel scope={discussionScope} />}
+    </section>
+  )
+}
+
+function groupResultView(capture: JiuyouPublicCapture, group: JiuyouPublicGroup, views: Record<string, JiuyouResultView>) {
+  if (!group.settled && !group.resultAvailable) return 'seed'
+  return views[group.label] ?? (capture.half === 'final' ? 'settled' : 'seed')
+}
+
 export function JiuyouPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [zone, setZone] = useState(() => readPositiveInteger(searchParams.get('zone'), DEFAULT_ZONE))
-  const [half, setHalf] = useState<JiuyouHalf>(() => readHalf(searchParams.get('half')))
-  const [groupLabel, setGroupLabel] = useState(() => searchParams.get('group') || DEFAULT_GROUP)
+  const [half, setHalf] = useState<JiuyouHalf>(
+    () => searchParams.get('phase') === 'final' ? 'final' : readHalf(searchParams.get('half')),
+  )
+  const [groupLabel, setGroupLabel] = useState(() => searchParams.get('group') || '')
   const [eventMonth, setEventMonth] = useState(() => searchParams.get('month') || '')
   const [weekIndex, setWeekIndex] = useState(() => readPositiveInteger(searchParams.get('week'), 0))
-  const [finalPhase, setFinalPhase] = useState(() => searchParams.get('phase') === 'final')
+  const [finalPhase, setFinalPhase] = useState(() => searchParams.get('phase') === 'final' || searchParams.get('half') === 'final')
   const [monthlyTier, setMonthlyTier] = useState<JiuyouPublicGroup['tier']>(
     () => readMonthlyTier(searchParams.get('tier')),
   )
@@ -1032,12 +1183,19 @@ export function JiuyouPage() {
   })
   const [monthly, setMonthly] = useState<JiuyouMonthlyBoard>({ eventMonth: '', rows: [] })
   const [pageView, setPageView] = useState<JiuyouPageView>(() => readPageView(searchParams.get('view')))
-  const [resultView, setResultView] = useState<JiuyouResultView>(() => readResultView(searchParams.get('result')))
+  const [viewOverrides, setViewOverrides] = useState<{ scope: string; views: Record<string, JiuyouResultView> } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
-  const defaultedFinalScopeRef = useRef<string | null>(null)
+  const pendingLink = useRef<{ label: string | null; result: string | null } | null>(
+    { label: searchParams.get('group'), result: searchParams.get('result') },
+  )
+  const readyScope = useRef<string | null>(null)
+  const groupListRef = useRef<HTMLDivElement>(null)
+  const mobileJumpRef = useRef<HTMLDivElement>(null)
+  const pageRef = useRef<HTMLElement>(null)
+  const lastJump = useRef<{ top: number; label: string } | null>(null)
 
   const toggleSidebar = () => {
     setSidebarCollapsed((current) => {
@@ -1046,36 +1204,6 @@ export function JiuyouPage() {
       return next
     })
   }
-
-  useEffect(() => {
-    setSearchParams((current) => {
-      const params = new URLSearchParams(current)
-      if (eventMonth) params.set('month', eventMonth)
-      else params.delete('month')
-      params.set('zone', String(zone))
-      if (pageView === 'weekly') {
-        if (weekIndex > 0) params.set('week', String(weekIndex))
-        else params.delete('week')
-        if (finalPhase || half === 'final') params.delete('half')
-        else params.set('half', half)
-        if (finalPhase) params.set('phase', 'final')
-        else params.delete('phase')
-        params.set('group', groupLabel)
-        if (resultView === 'settled') params.set('result', resultView)
-        else params.delete('result')
-      } else {
-        params.delete('week')
-        params.delete('half')
-        params.delete('group')
-        params.delete('result')
-      }
-      if (pageView === 'monthly') params.set('view', pageView)
-      else params.delete('view')
-      if (monthlyTier === 'elite') params.set('tier', monthlyTier)
-      else params.delete('tier')
-      return params.toString() === current.toString() ? current : params
-    }, { replace: true })
-  }, [eventMonth, finalPhase, groupLabel, half, monthlyTier, pageView, resultView, setSearchParams, weekIndex, zone])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1191,45 +1319,127 @@ export function JiuyouPage() {
     setHalf(halfOptions[0].value)
   }, [finalPhase, half, halfOptions])
 
-  const groups = useMemo(() => capture?.groups || [], [capture])
-  const selectedGroup = useMemo(
-    () => groups.find((group) => group.label === groupLabel) || groups[0] || null,
-    [groupLabel, groups],
+  const requestedHalf = finalPhase ? 'final' : half
+  const visibleCapture = capture && capture.half === requestedHalf && capture.zone === zone
+    && (!eventMonth || capture.eventMonth === eventMonth) && (!weekIndex || capture.weekIndex === weekIndex)
+    ? capture : null
+  const scopeKey = visibleCapture
+    ? [visibleCapture.eventMonth, visibleCapture.weekIndex, visibleCapture.zone, visibleCapture.half].join(':')
+    : ''
+  const groups = useMemo(() => sortJiuyouGroups(visibleCapture?.groups ?? []), [visibleCapture])
+  const groupOptions = useMemo(() => groups.map(({ label }) => ({ value: label, label })), [groups])
+  const selectedGroup = groups.find((group) => group.label === groupLabel) ?? groups[0]
+  const selectedGroupLabel = selectedGroup?.label ?? ''
+  const groupViews = viewOverrides?.scope === scopeKey ? viewOverrides.views : {}
+  const selectedResult = visibleCapture && selectedGroup ? groupResultView(visibleCapture, selectedGroup, groupViews) : null
+  const hasSelectedOverride = selectedGroupLabel && Object.hasOwn(groupViews, selectedGroupLabel)
+
+  const activationLine = useCallback(
+    () => Math.max(64, document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0)
+      + (mobileJumpRef.current?.offsetHeight ?? 0) + 12,
+    [],
   )
 
-  useEffect(() => {
-    if (!groups.length) return
-    if (groups.some((group) => group.label === groupLabel)) return
-    setGroupLabel(groups[0].label)
-  }, [groupLabel, groups])
+  const jumpToGroup = useCallback((label: string) => {
+    const panel = [...(groupListRef.current?.children ?? [])]
+      .find((element) => (element as HTMLElement).dataset.jiuyouGroup === label)
+    if (!panel) return
+    const limit = document.documentElement.scrollHeight - window.innerHeight
+    const target = Math.max(0, window.scrollY + panel.getBoundingClientRect().top - activationLine())
+    const top = limit > 0 ? Math.min(target, limit) : target
+    lastJump.current = { top, label }
+    setGroupLabel(label)
+    window.scrollTo({ top, behavior: 'instant' })
+  }, [activationLine])
 
   useEffect(() => {
-    if (!selectedGroup?.settled && !selectedGroup?.resultAvailable && resultView === 'settled') setResultView('seed')
-  }, [resultView, selectedGroup?.settled, selectedGroup?.resultAvailable])
+    const topbar = document.querySelector('.topbar')
+    if (!topbar) return
+    const measure = () => pageRef.current?.style.setProperty('--jiuyou-topbar-height',
+      `${Math.max(64, topbar.getBoundingClientRect().height)}px`)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(topbar)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
-    const scope = capture?.half === 'final' && selectedGroup?.settled
-      ? [capture.eventMonth, capture.weekIndex, capture.zone, selectedGroup.label].join(':')
-      : null
-    if (!scope) {
-      defaultedFinalScopeRef.current = null
-      return
+    if (loading || pageView !== 'weekly' || !groups.length || readyScope.current === scopeKey) return
+    const link = pendingLink.current
+    const linkedGroup = groups.find((group) => group.label === link?.label)
+    const label = (linkedGroup ?? groups[0]).label
+    if (link?.result) setViewOverrides({ scope: scopeKey, views: { [label]: readResultView(link.result) } })
+    pendingLink.current = null
+    lastJump.current = null
+    if (linkedGroup || readyScope.current) jumpToGroup(label)
+    else setGroupLabel(label)
+    readyScope.current = scopeKey
+  }, [groups, jumpToGroup, loading, pageView, scopeKey])
+
+  useEffect(() => {
+    if (loading || pageView !== 'weekly' || !groups.length) return
+    let frame: number | null = null
+    const update = () => {
+      frame = null
+      const panels = groupListRef.current?.children
+      if (!panels?.length) return
+      const scrollY = window.scrollY
+      if (lastJump.current && Math.abs(lastJump.current.top - scrollY) <= 2) return
+      lastJump.current = null
+      const maxScroll = document.documentElement.scrollHeight - window.innerHeight
+      const atBottom = maxScroll > 0 && scrollY >= maxScroll - 2
+      const index = findActiveJiuyouGroupIndex(
+        Array.from(panels, (panel) => panel.getBoundingClientRect().top), activationLine() + 2, atBottom,
+      )
+      if (groups[index]) setGroupLabel(groups[index].label)
     }
-    if (defaultedFinalScopeRef.current === scope) return
-    defaultedFinalScopeRef.current = scope
-    setResultView('settled')
-  }, [capture?.eventMonth, capture?.half, capture?.weekIndex, capture?.zone, selectedGroup?.label, selectedGroup?.settled])
+    const scheduleUpdate = () => {
+      if (frame === null) frame = window.requestAnimationFrame(update)
+    }
+    window.addEventListener('scroll', scheduleUpdate, { passive: true })
+    window.addEventListener('resize', scheduleUpdate)
+    return () => {
+      window.removeEventListener('scroll', scheduleUpdate)
+      window.removeEventListener('resize', scheduleUpdate)
+      if (frame !== null) window.cancelAnimationFrame(frame)
+    }
+  }, [activationLine, groups, loading, pageView])
 
-  const selectedGroupLabel = selectedGroup?.label || groupLabel
-  const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
-  const hasPredictableFactions = (selectedGroup?.factions || []).filter((faction) => !faction.neutral).length >= 2
-  const visibleAlliances = useMemo(() => {
-    const alliances = [...(selectedGroup?.alliances || [])]
-    return resultView === 'settled'
-      ? alliances.sort(compareJiuyouResultRows)
-      : alliances
-  }, [resultView, selectedGroup])
-  const isFinalSettlement = capture?.half === 'final' && resultView === 'settled'
+  useEffect(() => {
+    setSearchParams((current) => {
+      const params = new URLSearchParams(current)
+      if (eventMonth) params.set('month', eventMonth)
+      else params.delete('month')
+      params.set('zone', String(zone))
+      if (pageView === 'weekly') {
+        if (weekIndex > 0) params.set('week', String(weekIndex))
+        else params.delete('week')
+        if (finalPhase || half === 'final') params.delete('half')
+        else params.set('half', half)
+        if (finalPhase) params.set('phase', 'final')
+        else params.delete('phase')
+        if (!loading && selectedGroupLabel) {
+          params.set('group', selectedGroupLabel)
+          if (selectedResult === 'settled' || (selectedResult === 'seed' && hasSelectedOverride && finalPhase)) {
+            params.set('result', selectedResult)
+          } else params.delete('result')
+        }
+      } else {
+        params.delete('week')
+        params.delete('half')
+        params.delete('phase')
+        params.delete('group')
+        params.delete('result')
+      }
+      if (pageView === 'monthly') params.set('view', pageView)
+      else params.delete('view')
+      if (monthlyTier === 'elite') params.set('tier', monthlyTier)
+      else params.delete('tier')
+      return params.toString() === current.toString() ? current : params
+    }, { replace: true })
+  }, [eventMonth, finalPhase, half, hasSelectedOverride, loading, monthlyTier, pageView, selectedGroupLabel, selectedResult, setSearchParams, weekIndex, zone])
+
   const monthlyRows = useMemo(
     () => monthly.rows.filter((row) => row.zone === zone && row.tier === monthlyTier),
     [monthly.rows, monthlyTier, zone],
@@ -1238,19 +1448,9 @@ export function JiuyouPage() {
     const order: Record<JiuyouHalf, number> = { upper: 0, lower: 1, final: 2 }
     return [...new Set(monthlyRows.map((row) => row.half))].sort((left, right) => order[left] - order[right])
   }, [monthlyRows])
-  const discussionScope = useMemo<JiuyouDiscussionScope | null>(() => {
-    if (!capture || !selectedGroup || capture.half === 'final') return null
-    return {
-      eventMonth: capture.eventMonth,
-      weekIndex: capture.weekIndex,
-      zone: capture.zone,
-      half: capture.half,
-      groupLabel: selectedGroup.label,
-    }
-  }, [capture, selectedGroup])
-
   return (
     <section
+      ref={pageRef}
       className={`jiuyou-page${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}
       aria-labelledby="jiuyou-title"
     >
@@ -1297,7 +1497,6 @@ export function JiuyouPage() {
                 setWeekIndex(nextWeek)
                 setFinalPhase(nextFinal)
                 setHalf(nextFinal ? 'final' : DEFAULT_HALF)
-                setResultView(nextFinal ? 'settled' : 'seed')
               }}
             />
             {pageView === 'weekly' && (
@@ -1313,7 +1512,6 @@ export function JiuyouPage() {
                   setWeekIndex(nextWeek)
                   setFinalPhase(nextFinal)
                   setHalf(nextFinal ? 'final' : DEFAULT_HALF)
-                  setResultView(nextFinal ? 'settled' : 'seed')
                 }}
               />
             )}
@@ -1334,13 +1532,16 @@ export function JiuyouPage() {
               />
             )}
             {pageView === 'weekly' && (
-              <SidebarSelect
-                label="分组"
-                value={selectedGroupLabel}
-                options={groupOptions}
-                placeholder="暂无分组"
-                onChange={setGroupLabel}
-              />
+              <div className="jiuyou-sidebar-group-jump">
+                <SidebarSelect
+                  label="分组"
+                  value={selectedGroupLabel}
+                  options={groupOptions}
+                  placeholder="暂无分组"
+                  disabled={loading}
+                  onChange={jumpToGroup}
+                />
+              </div>
             )}
             {pageView === 'monthly' && (
               <SidebarSelect
@@ -1377,6 +1578,17 @@ export function JiuyouPage() {
             </div>
           </header>
 
+          {pageView === 'weekly' && !loading && groups.length > 0 && (
+            <div className="jiuyou-mobile-group-jump" ref={mobileJumpRef}>
+              <SidebarSelect
+                label="跳到分组"
+                value={selectedGroupLabel}
+                options={groupOptions}
+                placeholder="暂无分组"
+                onChange={jumpToGroup}
+              />
+            </div>
+          )}
           <div className="jiuyou-group-content">
             {error && (
               <div className="jiuyou-state jiuyou-error" role="alert">
@@ -1420,9 +1632,9 @@ export function JiuyouPage() {
                   </div>
                 </section>
               )
-            ) : !capture ? (
+            ) : !visibleCapture ? (
               <div className="jiuyou-state">
-                <strong>暂无本周已发布的九幽分组</strong>
+                <strong>{finalPhase ? '当前战区暂无已发布的九幽决赛分组' : '暂无本周已发布的九幽分组'}</strong>
               </div>
             ) : !selectedGroup ? (
               <div className="jiuyou-state">
@@ -1430,125 +1642,20 @@ export function JiuyouPage() {
                 <span>请切换战区、半区或稍后再试。</span>
               </div>
             ) : (
-              <>
-              <section className="jiuyou-group-panel" aria-labelledby="jiuyou-group-title">
-                <header className="jiuyou-group-heading">
-                  <div>
-                    <p className="eyebrow">{capture.eventMonth} · {capture.half === 'final' ? '九幽决赛' : `第 ${capture.weekIndex} 周`}</p>
-                    <h2 id="jiuyou-group-title">
-                      第 {capture.zone} 战区 · {halfLabel(capture.half)} · {selectedGroup.label}
-                    </h2>
-                  </div>
-                  <div className="jiuyou-group-actions">
-                    <ResultViewSwitch
-                      value={resultView}
-                      settled={Boolean(selectedGroup.settled || selectedGroup.resultAvailable)}
-                      onChange={setResultView}
-                    />
-                    <span className="jiuyou-tier-badge">{tierLabel(selectedGroup.tier)}</span>
-                  </div>
-                </header>
-                <div className={`table-wrap jiuyou-public-table is-${resultView}${isFinalSettlement ? ' is-final-settlement' : ''}`}>
-                  <table className="data">
-                    <thead>
-                      {isFinalSettlement ? (
-                        <tr>
-                          <th className="num">结束排名</th>
-                          <th>妖盟</th>
-                          <th className="num">妖力</th>
-                          <th>盟主</th>
-                        </tr>
-                      ) : resultView === 'settled' ? (
-                        <tr>
-                          <th className="num">结束排名</th>
-                          <th>妖盟</th>
-                          <th className="num">战力</th>
-                          <th className="num">本周加分</th>
-                          <th className="num">累计积分</th>
-                          <th className="num">总榜</th>
-                        </tr>
-                      ) : (
-                        <tr>
-                          <th className="num">初始排名</th>
-                          <th>妖盟</th>
-                          <th className="num">战力</th>
-                          <th>盟主</th>
-                        </tr>
-                      )}
-                    </thead>
-                    <tbody>
-                      {visibleAlliances.map((alliance) => isFinalSettlement ? (
-                        <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
-                          <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
-                          <td data-label="妖盟">
-                            <div className="jiuyou-alliance-with-faction">
-                              <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
-                              {alliance.finalRank === 1 && (
-                                <span className="jiuyou-final-champion">
-                                  <Trophy size={14} aria-hidden="true" />
-                                  九幽冠军
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="num" data-label="妖力">{formatPower(alliance.power)}</td>
-                          <td data-label="盟主">{alliance.leaderName || '—'}</td>
-                        </tr>
-                      ) : resultView === 'settled' ? (
-                        <tr key={`${alliance.guildPath || alliance.name}:${alliance.finalRank}`}>
-                          <td className="num" data-label="结束排名">{alliance.finalRank ?? '—'}</td>
-                          <td data-label="妖盟">
-                            <div className="jiuyou-alliance-with-faction">
-                              <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
-                              {alliance.factionLabel && (
-                                <span className={`jiuyou-alliance-faction${alliance.factionNeutral ? ' is-neutral' : ''}`}>
-                                  {alliance.factionLabel}{alliance.factionNeutral ? ' · 中立' : ''}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
-                          <td className="num jiuyou-weekly-points" data-label="本周加分">
-                            {alliance.weeklyPoints == null ? '—' : `+${alliance.weeklyPoints}`}
-                          </td>
-                          <td className="num" data-label="累计积分">
-                            {alliance.score == null ? '—' : `${alliance.score} 分`}
-                          </td>
-                          <td className="num" data-label="总榜">
-                            {alliance.overallRank ?? '—'}
-                          </td>
-                        </tr>
-                      ) : (
-                        <tr key={`${alliance.guildPath || alliance.name}:${alliance.seedRank}`}>
-                          <td className="num" data-label="初始排名">{alliance.seedRank || '—'}</td>
-                          <td data-label="妖盟">
-                            <div className="jiuyou-alliance-with-faction">
-                              <GuildNameLink name={alliance.name} guildPath={alliance.guildPath} />
-                              {alliance.factionLabel && (
-                                <span className={`jiuyou-alliance-faction${alliance.factionNeutral ? ' is-neutral' : ''}`}>
-                                  {alliance.factionLabel}{alliance.factionNeutral ? ' · 中立' : ''}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="num" data-label="战力">{formatPower(alliance.power)}</td>
-                          <td data-label="盟主">{alliance.leaderName || '—'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!visibleAlliances.length && <div className="empty">当前分组暂无妖盟数据</div>}
-              </section>
-              {discussionScope && hasPredictableFactions && (
-                <JiuyouPredictionPanel
-                  scope={discussionScope}
-                  factions={selectedGroup.factions}
-                  alliances={selectedGroup.alliances}
-                />
-              )}
-              {JIUYOU_DISCUSSION_ENABLED && discussionScope && <JiuyouDiscussionPanel scope={discussionScope} />}
-              </>
+              <div className="jiuyou-group-list" ref={groupListRef}>
+                {groups.map((group) => (
+                  <JiuyouGroupPanel
+                    key={`${scopeKey}:${group.label}`}
+                    capture={visibleCapture}
+                    group={group}
+                    resultView={groupResultView(visibleCapture, group, groupViews)}
+                    onResultChange={(value) => setViewOverrides((current) => ({
+                      scope: scopeKey,
+                      views: { ...(current?.scope === scopeKey ? current.views : {}), [group.label]: value },
+                    }))}
+                  />
+                ))}
+              </div>
             )}
           </div>
       </div>

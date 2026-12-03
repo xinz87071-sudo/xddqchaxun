@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { JiuyouHalf, JiuyouPublicGroup, JiuyouPublicPageData } from '../localData/types'
+import { JiuyouPage } from './JiuyouPage'
+
+const mocks = vi.hoisted(() => ({
+  load: vi.fn(),
+  params: new URLSearchParams(),
+  setParams: vi.fn(),
+}))
+
+vi.mock('../localData/client', () => ({ fetchLocalJiuyouPage: mocks.load }))
+vi.mock('../router', () => ({ useSearchParams: () => [mocks.params, mocks.setParams] }))
+
+function roster(labels: string[], half: JiuyouHalf = 'upper'): JiuyouPublicPageData {
+  const groups = labels.map((label, index): JiuyouPublicGroup => ({
+    key: String(index),
+    label,
+    tier: /^(神威|巅峰)/.test(label) ? 'divine' : 'elite',
+    settled: label !== '神威B',
+    alliances: [{ name: `${label}妖盟`, seedRank: 2, finalRank: 1, leaderName: '盟主', power: '1234', score: 4, overallRank: 1 }],
+  }))
+  return {
+    capture: { eventMonth: '2026-11', weekIndex: 3, zone: 7, half, publishedAt: '', groups },
+    navigation: {
+      eventMonth: '2026-11', weekIndex: 3,
+      periods: [{ eventMonth: '2026-11', weeks: [3], finalWeeks: [3] }],
+      rows: [{ zone: 7, half, groups }],
+    },
+    monthly: { eventMonth: '2026-11', rows: [] },
+  }
+}
+
+let root: Root
+let container: HTMLDivElement
+const scrollTo = vi.fn<(options?: ScrollToOptions | number, y?: number) => void>()
+const groupPanels = () => [...container.querySelectorAll<HTMLElement>('.jiuyou-group-panel')]
+const currentGroup = () => [...container.querySelectorAll<HTMLButtonElement>('aside button[aria-haspopup="listbox"]')].at(-1)!
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  mocks.params = new URLSearchParams('month=2026-11&week=3&zone=7&half=upper')
+  mocks.load.mockReset()
+  mocks.setParams.mockReset()
+  scrollTo.mockClear()
+  vi.spyOn(window, 'scrollTo').mockImplementation(scrollTo)
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('renders the whole weekly half and syncs scroll and dropdown without reloading', async () => {
+  mocks.load.mockResolvedValue(roster(['精锐B', '神威C', '神威A', '精锐A', '神威B']))
+  await act(async () => root.render(<JiuyouPage />))
+  expect(groupPanels().map((panel) => panel.querySelector('h2')?.textContent?.split(' · ').at(-1)?.trim()))
+    .toEqual(['神威A', '神威B', '神威C', '精锐A', '精锐B'])
+  const tables = groupPanels().map((panel) => panel.querySelector('table'))
+  expect(tables.every(Boolean)).toBe(true)
+
+  let y = 540
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => y)
+  groupPanels().forEach((panel, index) => vi.spyOn(panel, 'getBoundingClientRect')
+    .mockImplementation(() => ({ top: 100 + index * 500 - y }) as DOMRect))
+  await act(async () => {
+    window.dispatchEvent(new Event('scroll'))
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  })
+  expect(currentGroup().textContent).toBe('神威B')
+  await act(async () => currentGroup().click())
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    .find((option) => option.textContent === '精锐A')!.click())
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: expect.any(Number) }))
+  expect((scrollTo.mock.lastCall?.[0] as ScrollToOptions)?.top).toBeGreaterThan(1400)
+  expect(currentGroup().textContent).toBe('精锐A')
+  expect(groupPanels()).toHaveLength(5)
+  expect(mocks.load).toHaveBeenCalledTimes(1)
+  y = 0
+})
+
+it('keeps a shared group link and each final panel’s ranking state independent', async () => {
+  mocks.params = new URLSearchParams('month=2026-11&week=3&zone=7&phase=final&group=群英对决C')
+  mocks.load.mockResolvedValue(roster(['群英对决D', '群英对决B', '巅峰对决', '群英对决C', '群英对决A'], 'final'))
+  await act(async () => root.render(<JiuyouPage />))
+  expect(groupPanels().map((panel) => panel.querySelector('h2')?.textContent?.split(' · ').at(-1)?.trim()))
+    .toEqual(['巅峰对决', '群英对决A', '群英对决B', '群英对决C', '群英对决D'])
+  expect(scrollTo).toHaveBeenCalled()
+  expect(currentGroup().textContent).toBe('群英对决C')
+  const [peak, first] = groupPanels()
+  expect(peak.textContent).toContain('九幽冠军')
+  expect(first.textContent).not.toContain('九幽冠军')
+  await act(async () => [...peak.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '初始状态')!.click())
+  expect(peak.querySelector('th')?.textContent).toBe('初始排名')
+  expect(first.querySelector('th')?.textContent).toBe('结束排名')
+})
+
+it('does not render a weekly fallback as the requested final', async () => {
+  mocks.params = new URLSearchParams('month=2026-11&week=3&zone=7&phase=final')
+  mocks.load.mockResolvedValue(roster(['神威A']))
+  await act(async () => root.render(<JiuyouPage />))
+  expect(groupPanels()).toHaveLength(0)
+  expect(container.textContent).toContain('当前战区暂无已发布的九幽决赛分组')
+})

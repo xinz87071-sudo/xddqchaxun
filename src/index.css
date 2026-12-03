@@ -7353,11 +7353,11 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
 
 .jiuyou-group-sidebar {
   position: sticky;
-  top: 4rem;
+  top: var(--jiuyou-topbar-height, 4rem);
   display: grid;
   align-content: start;
   width: 272px;
-  height: calc(100dvh - 4rem);
+  height: calc(100dvh - var(--jiuyou-topbar-height, 4rem));
   padding: 1rem 0.85rem;
   overflow: hidden auto;
   border-right: 1px solid var(--border);
@@ -7466,6 +7466,27 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   display: grid;
   min-width: 0;
   gap: 1rem;
+}
+
+.jiuyou-group-list {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+}
+
+.jiuyou-mobile-group-jump {
+  display: none;
+}
+
+.jiuyou-group-prediction {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+}
+
+.jiuyou-group-prediction > .jiuyou-prediction {
+  justify-self: stretch;
 }
 
 .jiuyou-page-heading,
@@ -7747,15 +7768,15 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   font-size: 0.78rem;
   font-variant-numeric: normal;
 }
-.jiuyou-public-table.is-seed table { min-width: 680px; }
-.jiuyou-public-table.is-seed th:nth-child(1) { width: 7rem; }
-.jiuyou-public-table.is-seed th:nth-child(2) { width: 36%; }
-.jiuyou-public-table.is-seed th:nth-child(3) { width: 13rem; }
-.jiuyou-public-table.is-seed th:nth-child(4) { width: auto; }
+.jiuyou-public-table.is-seed table,
 .jiuyou-public-table.is-final-settlement table { min-width: 680px; }
+.jiuyou-public-table.is-seed th:nth-child(1),
 .jiuyou-public-table.is-final-settlement th:nth-child(1) { width: 7rem; }
+.jiuyou-public-table.is-seed th:nth-child(2),
 .jiuyou-public-table.is-final-settlement th:nth-child(2) { width: 36%; }
+.jiuyou-public-table.is-seed th:nth-child(3),
 .jiuyou-public-table.is-final-settlement th:nth-child(3) { width: 13rem; }
+.jiuyou-public-table.is-seed th:nth-child(4),
 .jiuyou-public-table.is-final-settlement th:nth-child(4) { width: auto; }
 .jiuyou-public-table.is-settled table { min-width: 860px; }
 .jiuyou-public-table.is-settled th:nth-child(1) { width: 6.5rem; }
@@ -9216,6 +9237,21 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-copy { display: block; }
   .jiuyou-page.is-sidebar-collapsed .jiuyou-sidebar-toggle { margin-top: 0; }
   .jiuyou-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .jiuyou-filters > .jiuyou-sidebar-group-jump { display: none; }
+  .jiuyou-mobile-group-jump {
+    position: sticky;
+    top: var(--jiuyou-topbar-height, 4rem);
+    z-index: 10;
+    display: block;
+    align-self: start;
+    padding: 0.4rem 0;
+    background: var(--bg-s1);
+  }
+  .jiuyou-mobile-group-jump .jiuyou-filter-field {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 0.65rem;
+  }
   .jiuyou-page-main { padding-top: 1.1rem; }
 }
 
@@ -9232,6 +9268,8 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-public-table td { display: block; width: 100%; }
   .jiuyou-public-table table,
   .jiuyou-public-table.is-seed table,
+  .jiuyou-public-table.is-final-settlement table,
+  .jiuyou-public-table.is-settled table,
   .jiuyou-monthly-table table,
   .jiuyou-monthly-table.is-elite table { min-width: 0; }
   .jiuyou-public-table thead { display: none; }
@@ -9258,56 +9296,14 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   .jiuyou-public-table table.data td.num {
     text-align: left;
   }
-  .jiuyou-public-table.is-seed tr {
-    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-    gap: 0 0.75rem;
-  }
-  .jiuyou-public-table.is-seed td {
-    grid-column: auto;
-    grid-template-columns: max-content minmax(0, 1fr);
-    align-items: center;
-    gap: 0.35rem;
-    min-width: 0;
-    padding: 0.28rem 0;
-  }
-  .jiuyou-public-table.is-seed td:first-child::before {
-    content: '排名';
-  }
-  .jiuyou-public-table.is-seed td:nth-child(-n + 2) {
-    padding-bottom: 0.55rem;
-    border-bottom: 1px solid var(--border);
-  }
-  .jiuyou-public-table.is-seed td:nth-child(n + 3) {
-    padding-top: 0.55rem;
-  }
-  .jiuyou-public-table.is-seed td:nth-child(3) {
-    white-space: nowrap;
-  }
-  .jiuyou-public-table.is-seed .jiuyou-alliance-with-faction {
-    min-width: 0;
-  }
-  .jiuyou-public-table.is-final-settlement tr {
-    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-    gap: 0 0.75rem;
-  }
-  .jiuyou-public-table.is-final-settlement td {
-    grid-column: auto;
-    grid-template-columns: max-content minmax(0, 1fr);
-    align-items: center;
-    gap: 0.35rem;
-    min-width: 0;
-    padding: 0.28rem 0;
-  }
-  .jiuyou-public-table.is-final-settlement td:first-child::before {
-    content: '排名';
-  }
-  .jiuyou-public-table.is-final-settlement .jiuyou-alliance-with-faction {
-    min-width: 0;
-  }
+  .jiuyou-public-table.is-seed tr,
+  .jiuyou-public-table.is-final-settlement tr,
   .jiuyou-public-table.is-settled tr {
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
     gap: 0 0.75rem;
   }
+  .jiuyou-public-table.is-seed td,
+  .jiuyou-public-table.is-final-settlement td,
   .jiuyou-public-table.is-settled td {
     grid-column: auto;
     grid-template-columns: max-content minmax(0, 1fr);
@@ -9316,16 +9312,28 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
     min-width: 0;
     padding: 0.28rem 0;
   }
+  .jiuyou-public-table.is-seed td:first-child::before,
+  .jiuyou-public-table.is-final-settlement td:first-child::before,
   .jiuyou-public-table.is-settled td:first-child::before {
     content: '排名';
   }
-  .jiuyou-public-table.is-settled td:nth-child(-n + 2) {
+  .jiuyou-public-table.is-seed td:nth-child(-n + 2),
+  .jiuyou-public-table.is-settled td:nth-child(-n + 2),
+  .jiuyou-public-table.is-final-settlement td:nth-child(-n + 2) {
     padding-bottom: 0.55rem;
     border-bottom: 1px solid var(--border);
   }
-  .jiuyou-public-table.is-settled td:nth-child(n + 3) {
+  .jiuyou-public-table.is-seed td:nth-child(n + 3),
+  .jiuyou-public-table.is-settled td:nth-child(n + 3),
+  .jiuyou-public-table.is-final-settlement td:nth-child(n + 3) {
     padding-top: 0.55rem;
   }
+  .jiuyou-public-table.is-seed td:nth-child(3),
+  .jiuyou-public-table.is-final-settlement td:nth-child(3) {
+    white-space: nowrap;
+  }
+  .jiuyou-public-table.is-seed .jiuyou-alliance-with-faction,
+  .jiuyou-public-table.is-final-settlement .jiuyou-alliance-with-faction,
   .jiuyou-public-table.is-settled .jiuyou-alliance-with-faction {
     min-width: 0;
   }
