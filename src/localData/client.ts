@@ -150,6 +150,7 @@ export async function fetchLocalPowerHistory() {
 }
 
 export interface GuildTrendOptions {
+  view?: 'bonus'
   month?: string
   startDate?: string
   endDate?: string
@@ -159,6 +160,7 @@ export interface GuildTrendOptions {
 
 export async function fetchGuildTrends(options: GuildTrendOptions = {}) {
   const params = new URLSearchParams()
+  if (options.view === 'bonus') params.set('view', options.view)
   if (options.month) params.set('month', options.month)
   if (options.startDate) params.set('startDate', options.startDate)
   if (options.endDate) params.set('endDate', options.endDate)

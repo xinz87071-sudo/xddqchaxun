@@ -32,6 +32,7 @@ const items = [
   { id: 'admin-collection', label: '采集任务', detail: '全量与评级更新', icon: DatabaseZap },
   { id: 'admin-jiuyou', label: '九幽管理', detail: '分组采集与审核', icon: Swords },
   { id: 'admin-guixu', label: '归墟战场管理', detail: '采集与成员表格', icon: Swords },
+  { id: 'admin-announcements', label: '网站公告', detail: '发布与下架', icon: ClipboardList },
   { id: 'admin-release-notes', label: '更新日志', detail: '版本与变更记录', icon: ClipboardList },
 ] as const
 

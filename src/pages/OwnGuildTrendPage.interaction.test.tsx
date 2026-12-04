@@ -93,7 +93,7 @@ describe('guild trend default date range', () => {
 
     expect(displayedDates()).toEqual(['2026-11-01', '2026-12-01'])
     expect(fetchGuildTrends).toHaveBeenCalledTimes(1)
-    expect(fetchGuildTrends).toHaveBeenCalledWith({ startDate: undefined, endDate: undefined })
+    expect(fetchGuildTrends).toHaveBeenCalledWith({ ...(view === 'bonus' ? { view: 'bonus' } : {}), startDate: undefined, endDate: undefined })
     expect(search.setParams).not.toHaveBeenCalled()
   })
 
@@ -141,7 +141,7 @@ describe('guild trend ranking filter and nonnegative improvement', () => {
     expect(container.querySelector('#guild-trend-bonus-title')).not.toBeNull()
     expect(tableRows()).toHaveLength(33)
     expect(tableRows()[0].cells[4].textContent).toBe('+1.5%')
-    expect(tableRows()[0].cells[5].textContent).toBe('0%')
+    expect(tableRows()[0].cells[5].textContent).toBe('0')
     expect(tableRows()[0].cells[6].textContent).toBe('+1.5%')
     expect(tableRows().at(-1)?.cells[5].textContent).toBe('—')
     const unfiltered = summary()
@@ -150,8 +150,8 @@ describe('guild trend ranking filter and nonnegative improvement', () => {
     await click(container.querySelector('button[aria-label="按增减和提升排序，当前默认"]'))
     expect(tableRows()).toHaveLength(5)
     expect(firstName()).toBe('成员16')
-    expect(tableRows()[0].cells[4].textContent).toBe('0%')
-    expect(tableRows()[0].cells[6].textContent).toBe('0%')
+    expect(tableRows()[0].cells[4].textContent).toBe('0')
+    expect(tableRows()[0].cells[6].textContent).toBe('0')
     expect(tableRows()[0].cells[6].classList).not.toContain('guild-trend-negative')
     expect(summary()).toBe(unfiltered)
     expect(fetchGuildTrends).not.toHaveBeenCalled()

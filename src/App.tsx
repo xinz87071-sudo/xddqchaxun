@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from './router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { hasPremiumAccess, ownGuildPath } from './auth/access'
 import { Layout } from './components/Layout'
+import { SiteAnnouncements } from './components/SiteAnnouncements'
 import { HomePage } from './pages/HomePage'
 import { LoginPage } from './pages/LoginPage'
 import {
@@ -67,6 +68,7 @@ function OwnGuildRedirect() {
 export default function App() {
   return (
     <BrowserRouter>
+      <SiteAnnouncements />
       <AuthProvider>
         <Layout>
           <Suspense fallback={<div className="empty" aria-busy="true">页面加载中…</div>}>

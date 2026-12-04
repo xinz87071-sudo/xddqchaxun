@@ -131,6 +131,17 @@ describe('guild trend sorting', () => {
       .toEqual(['甲', '乙', '丙'])
   })
 
+  it('distinguishes adjacent high-precision combat values in either sort direction', () => {
+    const rows: OwnGuildTrendBonusRow[] = bonusRows.map((row, index) => ({
+      ...row,
+      attributes: { parry: { current: ['900719925474099312345.125', '900719925474099312345.124', null][index], delta: null } },
+    }))
+    expect(sortBonusTrendRows(rows, { key: 'parry.current', direction: 'asc' }).map(({ name }) => name))
+      .toEqual([rows[1].name, rows[0].name, rows[2].name])
+    expect(sortBonusTrendRows(rows, { key: 'parry.current', direction: 'desc' }).map(({ name }) => name))
+      .toEqual([rows[0].name, rows[1].name, rows[2].name])
+  })
+
   it('returns API order unchanged when sorting is reset', () => {
     expect(sortBonusTrendRows(bonusRows, { key: null, direction: null })).toEqual(bonusRows)
   })

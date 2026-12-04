@@ -55,6 +55,7 @@ import {
 import { createSecurityMiddleware } from './http/securityPlugin.ts'
 import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.ts'
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
+import { createSiteAnnouncementMiddleware } from './siteAnnouncementRoutes.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
 import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
 import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordResetRoutes.ts'
@@ -1175,7 +1176,7 @@ async function loadLegacyCrossUnionFromRegions(
 async function loadUnionMonthlyTrendFromRegions(
   regionIds: readonly number[],
   unionId: string,
-  options: { month: string; startDate: string; endDate: string },
+  options: { month: string; startDate: string; endDate: string; view: 'power' | 'bonus' },
 ) {
   let fallback: Record<string, unknown> = {}
   for (const candidateRegionId of [...new Set(regionIds)]) {
@@ -1194,6 +1195,8 @@ async function loadUnionMonthlyTrendFromRegions(
       options.startDate,
       '--end-date',
       options.endDate,
+      '--view',
+      options.view,
     ]) as Record<string, unknown>
     fallback = result
     const power = result.power as { rows?: unknown[]; sampleCount?: number } | undefined
@@ -4839,6 +4842,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
             const result = await loadUnionMonthlyTrendFromRegions(accessRegionIds, unionId, {
+              view: url.searchParams.get('view') === 'bonus' ? 'bonus' : 'power',
               month,
               startDate,
               endDate,
@@ -7916,8 +7920,14 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     localDataMiddleware(plannerHandler),
     apiMiddleware(),
   )
+  const announcements = createSiteAnnouncementMiddleware({
+    file: path.join(RUNTIME_ROOT, 'data', 'site_announcements.json'),
+    authenticate: requestSiteUser,
+    writeAtomic: writeJsonAtomic,
+    changed: (req, actor, action, id) => auditRequest(req, `site_announcement_${action}`, true, { announcementId: id }, actor),
+  })
   return {
-    handler: createMiddlewareRunner([assembly[0], gameLoginContextMiddleware(), ...assembly.slice(1)], sendJson),
+    handler: createMiddlewareRunner([assembly[0], announcements, gameLoginContextMiddleware(), ...assembly.slice(1)], sendJson),
     async close() {
       adminQueryAbort.abort()
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)

@@ -17,6 +17,8 @@ describe('guild trend API', () => {
     expect(applicationSource).toContain("url.searchParams.get('endDate')")
     expect(applicationSource).toContain("'--start-date'")
     expect(applicationSource).toContain("'--end-date'")
+    expect(applicationSource).toContain("'--view'")
+    expect(applicationSource).toContain("view: url.searchParams.get('view') === 'bonus' ? 'bonus' : 'power'")
     expect(applicationSource).toContain("'query-union-monthly-trends'")
     expect(applicationSource).not.toContain('/local-data/guild/trends/:regionId')
   })

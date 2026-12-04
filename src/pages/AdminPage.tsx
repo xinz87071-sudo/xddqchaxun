@@ -13,6 +13,7 @@ import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
 import { AdminGuixuPanel } from '../components/AdminGuixuPanel'
 import { AdminJiuyouSchedulePanel } from '../components/AdminJiuyouSchedulePanel'
 import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
+import { AdminSiteAnnouncementsPanel } from '../components/AdminSiteAnnouncementsPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
 import { AdminUserPanel } from '../components/AdminUserPanel'
 import { PoolValidationProgress } from '../components/PoolValidationProgress'
@@ -521,6 +522,7 @@ export function AdminPage() {
       )}
       {activeSection === 'admin-guixu' && <AdminGuixuPanel />}
       {activeSection === 'admin-latest-power' && <Suspense fallback={<p role="status">加载最新战力模块…</p>}><AdminLatestPowerPanel /></Suspense>}
+      {activeSection === 'admin-announcements' && <AdminSiteAnnouncementsPanel />}
       {activeSection === 'admin-release-notes' && (
         <AdminReleaseNotesPanel />
       )}

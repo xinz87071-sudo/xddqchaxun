@@ -22,8 +22,14 @@ export interface OwnGuildTrendPowerRow {
   levelDelta: number | null
 }
 
+export type GuildTrendAttribute =
+  | 'damage_buff' | 'damage_reduction'
+  | 'strong_spirit' | 'weak_spirit' | 'strong_heal' | 'weak_heal'
+  | 'parry' | 'reduce_parry' | 'breaking_armor' | 'reduce_breaking_armor'
+
 export interface OwnGuildTrendBonusRow {
   name: string
+  attributes?: Partial<Record<GuildTrendAttribute, { current: string | null; delta: string | null }>>
   currentDamageBuff: number | null
   currentDamageReduction: number | null
   currentStrongSpirit: number | null

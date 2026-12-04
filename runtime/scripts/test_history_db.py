@@ -402,8 +402,8 @@ class HistoryDbTests(unittest.TestCase):
                 # UTC November 30 is already December 1 in Shanghai; no snapshot exists on either endpoint.
                 ('2026-11-30T16:00', '2026-11-01', '2026-12-01', '100'),
                 ('2026-12-01T16:00', '2026-12-01', '2026-12-02', '0'),
-                ('2026-12-03T05:00', '2026-12-01', '2026-12-03', '0'),
-                ('2026-12-10T05:00', '2026-12-01', '2026-12-06', '100'),
+                ('2026-12-03T05:00', '2026-12-03', '2026-12-03', '0'),
+                ('2026-12-10T05:00', '2026-12-03', '2026-12-06', '100'),
                 ('2026-12-31T16:00', '2026-12-01', '2027-01-01', '200'),
             ]
             with patch.object(history_db.dt, 'datetime', FixedClock):
@@ -422,13 +422,64 @@ class HistoryDbTests(unittest.TestCase):
                 )
                 self.assertEqual((explicit['startDate'], explicit['endDate']), ('2026-11-04', '2026-11-28'))
 
+    def test_trend_default_skips_missing_days_without_crossing_the_month(self):
+        from datetime import datetime, timezone
+
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(db_path)) as conn:
+                init_db(conn)
+                conn.execute("""insert into member_union_status (
+                    region_id, union_id, player_id, server_id, player_name, union_name,
+                    last_power, first_seen_at, last_seen_at
+                ) values (408, '4081', 'p1', 1, 'Test', 'Test', '400', '2026-11-04', '2026-12-06')""")
+                conn.executemany("""insert into member_daily_history (
+                    player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                    player_name, union_name, fight_power, parry
+                ) values ('p1', ?, ?, 408, '4081', 1, 'Test', 'Test', ?, ?)""", [
+                    (day, day, power, parry) for day, power, parry in [
+                        ('2026-11-04', '100', '10'), ('2026-11-28', '200', '20'),
+                        ('2026-12-02', '0', 'NaN'), ('2026-12-03', '300', None),
+                        ('2026-12-04', '0', '30'), ('2026-12-06', '400', '40'),
+                        ('2026-12-15', '500', '50'), ('2027-01-01', '600', '60'),
+                    ]
+                ])
+                conn.commit()
+
+            cases = [
+                ('2026-12-01T10:00', 'power', '2026-11-01', '2026-12-01'),
+                ('2026-12-02T10:00', 'power', '2026-12-01', '2026-12-02'),
+                ('2026-12-05T10:00', 'power', '2026-12-03', '2026-12-03'),
+                ('2026-12-05T10:00', 'bonus', '2026-12-04', '2026-12-04'),
+                ('2026-12-10T10:00', 'power', '2026-12-03', '2026-12-06'),
+                ('2026-12-10T10:00', 'bonus', '2026-12-04', '2026-12-06'),
+                ('2027-01-03T10:00', 'power', '2027-01-01', '2027-01-01'),
+            ]
+            with patch.object(history_db.dt, 'datetime', FixedClock):
+                for utc_time, view, start, end in cases:
+                    with self.subTest(utc_time=utc_time, view=view):
+                        instant = datetime.fromisoformat(utc_time).replace(tzinfo=timezone.utc)
+                        result = query_union_monthly_trends(408, '4081', view=view, db_path=db_path)
+                        self.assertEqual((result['startDate'], result['endDate']), (start, end))
+                manual = query_union_monthly_trends(
+                    408, '4081', view='bonus', start_date='2026-11-01', end_date='2026-12-03', db_path=db_path,
+                )
+                self.assertEqual((manual['startDate'], manual['endDate']), ('2026-11-01', '2026-12-03'))
+                monthly = query_union_monthly_trends(408, '4081', month='2026-11', db_path=db_path)
+                self.assertEqual((monthly['startDate'], monthly['endDate']), ('2026-11-01', '2026-11-30'))
+
     def test_monthly_trends_cli_accepts_a_date_range_and_bound_guild_arguments(self):
         with patch.object(
             sys,
             'argv',
             [
                 'history_db.py', 'query-union-monthly-trends', '--region-id', '408', '--union-id', '4081',
-                '--start-date', '2026-08-01', '--end-date', '2026-08-28',
+                '--start-date', '2026-08-01', '--end-date', '2026-08-28', '--view', 'bonus',
             ],
         ):
             args = history_db.parse_args()
@@ -438,6 +489,7 @@ class HistoryDbTests(unittest.TestCase):
         self.assertEqual(args.union_id, '4081')
         self.assertEqual(args.start_date, '2026-08-01')
         self.assertEqual(args.end_date, '2026-08-28')
+        self.assertEqual(args.view, 'bonus')
 
     def test_full_member_import_cli_accepts_a_gzip_artifact(self):
         with patch.object(
@@ -629,7 +681,7 @@ class HistoryDbTests(unittest.TestCase):
             [('净升', 332, 0, 332), ('净降', 0, 0, 0), ('单样本', None, None, None)],
         )
 
-    def test_query_union_monthly_trends_exposes_bonus_dates_only_when_both_bonus_fields_exist(self):
+    def test_query_union_monthly_trends_exposes_bonus_dates_when_any_attribute_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'
             with closing(sqlite3.connect(db_path)) as conn:
@@ -658,7 +710,54 @@ class HistoryDbTests(unittest.TestCase):
             result = query_union_monthly_trends(408, '4081', month='2026-08', db_path=db_path)
 
         self.assertEqual(result['availableDates'], ['2026-08-01', '2026-08-15', '2026-08-31'])
-        self.assertEqual(result['bonusAvailableDates'], ['2026-08-15', '2026-08-31'])
+        self.assertEqual(result['bonusAvailableDates'], ['2026-08-01', '2026-08-15', '2026-08-31'])
+
+    def test_query_union_monthly_trends_calculates_each_attribute_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(path)) as conn:
+                init_db(conn)
+                conn.execute('''insert into member_union_status (
+                    region_id, union_id, player_id, server_id, player_name, union_name,
+                    last_power, first_seen_at, last_seen_at
+                ) values (408, '4081', 'p1', 1, '甲', '测试盟', '', '2026-08-01', '2026-08-30')''')
+                conn.execute('''insert into member_latest_attributes (
+                    player_id, server_id, region_id, union_id, player_name, union_name,
+                    parry, reduce_parry, strong_spirit, updated_at
+                ) values ('p1', 1, 408, '4081', '甲', '测试盟',
+                    '90071992547409931234567890123.125', '0', '11265', '2026-08-30')''')
+                conn.executemany('''insert into member_daily_history (
+                    player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                    player_name, union_name, fight_power, parry, reduce_parry, breaking_armor,
+                    reduce_breaking_armor, strong_spirit, weak_spirit, strong_heal, weak_heal,
+                    damage_buff, damage_reduction
+                ) values ('p1', ?, ?, 408, '4081', 1, '甲', '测试盟', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', [
+                    ('2026-08-01', '2026-08-01', '1', None, None, None, '1', None, None, None, None, None),
+                    ('2026-08-03', '2026-08-03', '90071992547409931234567890123.1', '10', None, '0', '11250', '0', '1', '-40', None, None),
+                    ('2026-08-05', '2026-08-05', 'invalid', None, '0', None, 'NaN', None, '9', '0', '105', '21'),
+                    ('2026-08-08', '2026-08-08', '90071992547409931234567890123.125', '0', None, '0', '11265', '0', '2', '-30', '100', '30'),
+                    ('2026-08-10', '2026-08-10', 'invalid', None, None, None, 'NaN', None, None, None, None, None),
+                ])
+                conn.commit()
+
+            result = query_union_monthly_trends(408, '4081', start_date='2026-08-03', end_date='2026-08-08', db_path=path)
+            single = query_union_monthly_trends(408, '4081', start_date='2026-08-03', end_date='2026-08-03', db_path=path)
+
+        self.assertEqual(result['bonusAvailableDates'], ['2026-08-01', '2026-08-03', '2026-08-05', '2026-08-08'])
+        self.assertEqual(result['availableDates'], ['2026-08-05', '2026-08-08'])
+        self.assertEqual(result['bonus']['rows'][0]['attributes'], {
+            'damage_buff': {'current': None, 'delta': '0'},
+            'damage_reduction': {'current': None, 'delta': '9'},
+            'strong_spirit': {'current': '11265', 'delta': '15'},
+            'weak_spirit': {'current': None, 'delta': '0'},
+            'strong_heal': {'current': None, 'delta': '1'},
+            'weak_heal': {'current': None, 'delta': '10'},
+            'parry': {'current': '90071992547409931234567890123.125', 'delta': '0.025'},
+            'reduce_parry': {'current': '0', 'delta': '0'},
+            'breaking_armor': {'current': None, 'delta': None},
+            'reduce_breaking_armor': {'current': None, 'delta': '0'},
+        })
+        self.assertEqual(single['bonus']['rows'][0]['attributes']['strong_spirit'], {'current': '11265', 'delta': None})
 
     def test_query_member_power_history_fills_daily_null_attrs_from_same_day_legacy_rows(self):
         with tempfile.TemporaryDirectory() as tmp:

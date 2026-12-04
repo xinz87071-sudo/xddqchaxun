@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
+from decimal import Decimal, localcontext
 import datetime as dt
 import hashlib
 import gzip
@@ -2871,6 +2872,7 @@ def query_union_monthly_trends(
     month: str = '',
     start_date: str = '',
     end_date: str = '',
+    view: str = 'power',
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
     """Summarize one active guild's nonnegative member improvements inside an inclusive date range."""
@@ -2891,7 +2893,7 @@ def query_union_monthly_trends(
     normalized_end_date = to_text(end_date).strip()
     if bool(normalized_start_date) != bool(normalized_end_date):
         raise ValueError('start_date and end_date must be provided together')
-    use_latest_collected_day = False
+    use_collected_range = False
     if normalized_start_date:
         range_start = parse_date(normalized_start_date, 'start_date')
         range_end = parse_date(normalized_end_date, 'end_date')
@@ -2904,19 +2906,49 @@ def query_union_monthly_trends(
         if range_end.day == 1:
             range_start = (range_start - dt.timedelta(days=1)).replace(day=1)
         else:
-            use_latest_collected_day = True
+            use_collected_range = True
     if range_start > range_end:
         raise ValueError('start_date cannot be after end_date')
+
+    attribute_columns = (*MEMBER_DAILY_ATTR_COLUMNS, *MEMBER_COMBAT_ATTR_COLUMNS)
+    attribute_projection = ', '.join(attribute_columns)
+    latest_projection = ', '.join(f'attrs.{column}' for column in attribute_columns)
+    has_attribute_text = ' or '.join(f"nullif(trim({column}), '') is not null" for column in attribute_columns)
+
+    def optional_int(value: Any) -> int | None:
+        text = to_text(value).strip().replace(',', '')
+        if not text:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            return None
+
+    def parse_attribute(value: Any) -> Decimal | None:
+        text = to_text(value).strip().replace(',', '')
+        if not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', text):
+            return None
+        return Decimal(text)
+
+    def attribute_text(value: Decimal) -> str:
+        return format(value, 'f') if value else '0'
+
+    def attribute_delta(first: Decimal, last: Decimal) -> str:
+        if last <= first:
+            return '0'
+        # Align decimal scales before subtraction so even very large point
+        # values retain every digit, without a fixed Decimal precision cap.
+        scale = min(first.as_tuple().exponent, last.as_tuple().exponent)
+        with localcontext() as context:
+            context.prec = max(first.adjusted(), last.adjusted()) - scale + 2
+            return attribute_text(last - first)
 
     normalized_region_id = int(region_id)
     normalized_union_id = to_text(union_id)
     with closing(connect_db(db_path)) as conn:
         active_rows = conn.execute(
-            '''
-            select status.player_id, status.player_name, status.union_name,
-                   attrs.damage_buff, attrs.damage_reduction,
-                   attrs.strong_spirit, attrs.weak_spirit,
-                   attrs.strong_heal, attrs.weak_heal
+            f'''
+            select status.player_id, status.player_name, status.union_name, {latest_projection}
             from member_union_status as status
             left join member_latest_attributes as attrs on attrs.player_id = status.player_id
             where status.region_id = ? and status.union_id = ? and status.departed_at is null
@@ -2939,6 +2971,7 @@ def query_union_monthly_trends(
             }
             for row in active_rows
         }
+        latest_rows_by_member = {to_text(row['player_id']): row for row in active_rows}
         if not active_members:
             return {
                 'month': range_start.strftime('%Y-%m'),
@@ -2972,30 +3005,51 @@ def query_union_monthly_trends(
         available_dates = [to_text(row['recorded_day']) for row in available_date_rows]
         bonus_available_date_rows = conn.execute(
             f'''
-            select distinct recorded_day
+            select recorded_day, {attribute_projection}
             from member_daily_history
             where region_id = ? and union_id = ?
               and player_id in ({placeholders})
               and recorded_day != ''
-              and nullif(trim(damage_buff), '') is not null
-              and nullif(trim(damage_reduction), '') is not null
+              and ({has_attribute_text})
             order by recorded_day asc
             ''',
             [normalized_region_id, normalized_union_id, *active_members],
-        ).fetchall()
-        bonus_available_dates = [to_text(row['recorded_day']) for row in bonus_available_date_rows]
+        )
+        bonus_days: set[str] = set()
+        for row in bonus_available_date_rows:
+            day = to_text(row['recorded_day'])
+            if day not in bonus_days and any(parse_attribute(row[column]) is not None for column in attribute_columns):
+                bonus_days.add(day)
+        bonus_available_dates = sorted(bonus_days)
         selected_start_date = range_start.isoformat()
         selected_end_date = range_end.isoformat()
-        if use_latest_collected_day:
-            selected_end_date = next(
-                (day for day in reversed(available_dates) if selected_start_date <= day <= selected_end_date),
-                selected_end_date,
-            )
+        if use_collected_range:
+            if view == 'bonus':
+                sampled_days = [day for day in bonus_available_dates if selected_start_date <= day <= selected_end_date]
+            else:
+                # Historical rows may contain only attributes or a zero placeholder for missing power.
+                power_candidates = conn.execute(
+                    f'''
+                    select recorded_day, fight_power
+                    from member_daily_history
+                    where region_id = ? and union_id = ?
+                      and player_id in ({placeholders})
+                      and recorded_day between ? and ?
+                      and nullif(trim(fight_power), '') is not null
+                    ''',
+                    [normalized_region_id, normalized_union_id, *active_members, selected_start_date, selected_end_date],
+                )
+                sampled_days = sorted({
+                    to_text(row['recorded_day']) for row in power_candidates
+                    if (optional_int(row['fight_power']) or 0) > 0
+                })
+            if sampled_days:
+                selected_start_date, selected_end_date = sampled_days[0], sampled_days[-1]
         selected_month = selected_start_date[:7]
         month_rows = conn.execute(
             f'''
             select player_id, player_name, recorded_day, recorded_at, fight_power, realm_id,
-                   damage_buff, damage_reduction
+                   {attribute_projection}
             from member_daily_history
             where region_id = ? and union_id = ?
               and player_id in ({placeholders})
@@ -3009,15 +3063,6 @@ def query_union_monthly_trends(
     rows_by_member: dict[str, list[sqlite3.Row]] = {player_id: [] for player_id in active_members}
     for row in month_rows:
         rows_by_member[to_text(row['player_id'])].append(row)
-
-    def optional_int(value: Any) -> int | None:
-        text = to_text(value).strip().replace(',', '')
-        if not text:
-            return None
-        try:
-            return int(text)
-        except ValueError:
-            return None
 
     power_rows: list[dict[str, Any]] = []
     bonus_rows: list[dict[str, Any]] = []
@@ -3059,7 +3104,17 @@ def query_union_monthly_trends(
         reduction_values = [value for value in reduction_values if value is not None]
         buff_delta = max(0, buff_values[-1] - buff_values[0]) if len(buff_values) >= 2 else None
         reduction_delta = max(0, reduction_values[-1] - reduction_values[0]) if len(reduction_values) >= 2 else None
+        attributes = {}
+        for column in attribute_columns:
+            current = parse_attribute(latest_rows_by_member[player_id][column])
+            # member_daily_history has one row per (player_id, recorded_day).
+            values = [value for row in member_rows if (value := parse_attribute(row[column])) is not None]
+            attributes[column] = {
+                'current': attribute_text(current) if current is not None else None,
+                'delta': attribute_delta(values[0], values[-1]) if len(values) >= 2 else None,
+            }
         bonus_rows.append({
+            'attributes': attributes,
             'name': display_name,
             **{
                 key: optional_int(value)
@@ -3573,6 +3628,7 @@ def parse_args() -> argparse.Namespace:
     query_trends.add_argument('--month', default='')
     query_trends.add_argument('--start-date', default='')
     query_trends.add_argument('--end-date', default='')
+    query_trends.add_argument('--view', choices=('power', 'bonus'), default='power')
 
     search = sub.add_parser('search')
     search.add_argument('--q', required=True)
@@ -3692,6 +3748,7 @@ def main() -> int:
             month=args.month,
             start_date=args.start_date,
             end_date=args.end_date,
+            view=args.view,
             db_path=db_path,
         ))
         return 0

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, ChartNoAxesCombined, ShieldPlus, Swords, TrendingUp } from 'lucide-react'
+import { ArrowLeft, ChartNoAxesCombined, SlidersHorizontal, Swords, TrendingUp } from 'lucide-react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { fetchGuildTrends } from '../localData/client'
 import type { OwnGuildTrendResponse } from '../localData/types'
 import { PowerText } from '../components/PowerText'
-import { formatAttrPercent, formatNumber, formatPower } from '../utils/format'
+import { formatNumber, formatPower } from '../utils/format'
 import {
   DEFAULT_TREND_SORT,
   powerDeltaSortKey,
@@ -25,6 +25,18 @@ import {
 import { AvailableTrendDatePicker } from './AvailableTrendDatePicker'
 import { formatPowerTrendDelta, formatPowerTrendPercent } from './powerTrendDisplay'
 
+import {
+  ATTRIBUTE_TREND_COLUMNS,
+  formatAttributeTrendValue,
+  isAttributeDelta,
+  readAttributeTrendValue,
+  type AttributeTrendColumnKey,
+} from './attributeTrendColumns'
+import { summarizeAttributeTrends } from './attributeTrendSummary'
+import './OwnGuildTrendPage.css'
+
+const DEFAULT_ATTRIBUTE_COLUMNS = ATTRIBUTE_TREND_COLUMNS.filter((column) => column.defaultVisible).map((column) => column.key)
+
 function readView(value: string | null): TrendView {
   return value === 'bonus' ? 'bonus' : 'power'
 }
@@ -36,11 +48,6 @@ function signedPower(value: string | null | undefined) {
   } catch {
     return formatPower(value)
   }
-}
-
-function signedAttr(value: number | null | undefined) {
-  if (value == null) return '—'
-  return `${value > 0 ? '+' : ''}${formatAttrPercent(value)}`
 }
 
 const MEMBER_LIMIT_OPTIONS = [
@@ -84,20 +91,30 @@ function deltaClass(value: string | number | null, positive = 'guild-trend-posit
   return sign < 0 ? 'guild-trend-negative' : sign > 0 ? positive : ''
 }
 
-function SummaryCard({ label, value, detail, tone = 'neutral' }: {
+function SummaryCard({ label, value, detail, hint, tone = 'neutral' }: {
   label: string
   value: React.ReactNode
   detail?: React.ReactNode
+  hint?: string
   tone?: 'neutral' | 'up' | 'down' | 'buff' | 'reduction'
 }) {
   return (
     <div className={`card guild-trend-card guild-trend-card--${tone}`}>
       <div className="card-body">
-        <div className="card-title">{label}</div>
+        <div className="card-title" title={hint}>{label}</div>
         <strong className="guild-trend-card__value">{value}</strong>
         {detail != null && <span className="guild-trend-card__detail">{detail}</span>}
       </div>
     </div>
+  )
+}
+
+function AttributeLeader({ label, highest }: { label: string; highest: { name: string; delta: string } | null }) {
+  return (
+    <span className="guild-trend-attribute-leader">
+      <span>{label} {formatAttributeTrendValue(highest?.delta ?? null, true, true)}</span>
+      {highest && <span className="guild-trend-attribute-leader__name" title={highest.name}>{` · ${highest.name}`}</span>}
+    </span>
   )
 }
 
@@ -208,12 +225,14 @@ export function OwnGuildTrendPage() {
   const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
   const [powerLimit, setPowerLimit] = useState<MemberLimit>(null)
   const [bonusLimit, setBonusLimit] = useState<MemberLimit>(null)
+  const [shownAttributes, setShownAttributes] = useState(() => new Set(DEFAULT_ATTRIBUTE_COLUMNS))
   const requestedRange = resolveTrendDateRange(
     searchParams.get('startDate'),
     searchParams.get('endDate'),
   )
   const requestedStart = requestedRange?.startDate
   const requestedEnd = requestedRange?.endDate
+  const defaultView = !requestedRange && view === 'bonus' ? 'bonus' : undefined
   const startDate = requestedStart ?? trend?.startDate ?? ''
   const endDate = requestedEnd ?? trend?.endDate ?? ''
   const availableDates = view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])
@@ -242,6 +261,7 @@ export function OwnGuildTrendPage() {
     setLoading(true)
     setError(null)
     fetchGuildTrends({
+      ...(defaultView ? { view: defaultView } : {}),
       startDate: requestedStart,
       endDate: requestedEnd,
       regionId: adminTargetRequested ? requestedRegionId : undefined,
@@ -260,18 +280,17 @@ export function OwnGuildTrendPage() {
     return () => {
       cancelled = true
     }
-  }, [adminTargetRequested, requestedEnd, requestedRegionId, requestedStart, requestedUnionId])
+  }, [adminTargetRequested, defaultView, requestedEnd, requestedRegionId, requestedStart, requestedUnionId])
 
   const powerRows = trend?.power.rows || []
   const bonusRows = trend?.bonus.rows || []
+  const attributeSummary = useMemo(() => summarizeAttributeTrends(trend?.bonus.rows ?? []), [trend])
   const sortedPowerRows = sortPowerTrendRows(powerRows, powerSort)
   const sortedBonusRows = sortBonusTrendRows(bonusRows, bonusSort)
   const visiblePowerRows = powerLimit === null ? sortedPowerRows : sortedPowerRows.slice(0, powerLimit)
   const visibleBonusRows = bonusLimit === null ? sortedBonusRows : sortedBonusRows.slice(0, bonusLimit)
   const powerHasRangeHistory = Boolean(trend?.startDate && powerRows.length)
-  const bonusHasSamples = Boolean(trend?.bonus.sampleCount)
-  const activeRows = view === 'power' ? sortedPowerRows : sortedBonusRows
-  const activeSampleCount = view === 'power' ? trend?.power.sampleCount || 0 : trend?.bonus.sampleCount || 0
+  const visibleAttributeColumns = ATTRIBUTE_TREND_COLUMNS.filter((column) => shownAttributes.has(column.key))
   const noDataMessage = useMemo(() => {
     if (!trend?.memberCount) return '当前账号绑定的妖盟没有可用的在盟成员记录。'
     if (!trend.startDate || !trend.endDate) return '尚未采集到可用于范围汇总的成员历史。'
@@ -293,16 +312,16 @@ export function OwnGuildTrendPage() {
     )
   }
 
-  function bonusHeader(key: BonusTrendSortKey, label: string) {
-    const direction = bonusSort.key === key ? bonusSort.direction : null
-    return (
-      <TrendSortHeader
-        label={label}
-        numeric
-        direction={direction}
-        onClick={() => setBonusSort((current) => toggleTrendSort(current, key))}
-      />
-    )
+  function toggleAttribute(key: AttributeTrendColumnKey) {
+    setShownAttributes((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+    if (shownAttributes.has(key)) {
+      setBonusSort((current) => current.key === key ? DEFAULT_TREND_SORT : current)
+    }
   }
 
   function powerDeltaHeader() {
@@ -370,6 +389,23 @@ export function OwnGuildTrendPage() {
               />
             </div>
           </div>
+          {view === 'bonus' && (
+            <details className="guild-trend-attribute-picker">
+              <summary className="guild-trend-calendar__trigger">
+                <SlidersHorizontal size={15} aria-hidden="true" />
+                <span>显示属性</span>
+                <span className="muted">{visibleAttributeColumns.length} 项</span>
+              </summary>
+              <div className="guild-trend-attribute-picker__options" role="group" aria-label="显示属性">
+                {ATTRIBUTE_TREND_COLUMNS.map(({ key, label }) => (
+                  <label key={key}>
+                    <input type="checkbox" aria-label={label} checked={shownAttributes.has(key)} onChange={() => toggleAttribute(key)} />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
         </div>
       </section>
 
@@ -390,7 +426,7 @@ export function OwnGuildTrendPage() {
           onClick={() => updateParams({ view: 'bonus' })}
         >
           <ChartNoAxesCombined size={17} aria-hidden="true" />
-          增减提升
+          属性提升
         </button>
       </nav>
 
@@ -472,27 +508,35 @@ export function OwnGuildTrendPage() {
             </section>
           ) : (
             <section className="guild-trend-section" aria-labelledby="guild-trend-bonus-title">
-              <TrendSectionHeading id="guild-trend-bonus-title" title="增减提升" limit={bonusLimit} onLimitChange={setBonusLimit} />
+              <TrendSectionHeading id="guild-trend-bonus-title" title="属性提升" limit={bonusLimit} onLimitChange={setBonusLimit} />
               <div className="guild-trend-summary">
                 <SummaryCard
-                  label="有提升成员"
+                  label="有提升"
                   tone="up"
-                  value={`${formatNumber(trend.bonus.improvedCount)} / ${formatNumber(trend.memberCount)}`}
+                  value={`${formatNumber(attributeSummary.improvedCount)} / ${formatNumber(trend.memberCount)} 人`}
+                  hint="增伤或减伤至少一项提升的在盟成员 / 全部在盟成员"
                 />
                 <SummaryCard
-                  label="全盟增伤提升"
-                  tone={trend.bonus.damageBuffDeltaTotal < 0 ? 'down' : 'buff'}
-                  value={signedAttr(trend.bonus.damageBuffDeltaTotal)}
+                  label="人均增伤提升"
+                  tone="buff"
+                  value={attributeSummary.buff.average}
+                  hint="按有有效增伤样本的在盟成员计算，0 计入，缺数据不计"
                 />
                 <SummaryCard
-                  label="全盟减伤提升"
-                  tone={trend.bonus.damageReductionDeltaTotal < 0 ? 'down' : 'reduction'}
-                  value={signedAttr(trend.bonus.damageReductionDeltaTotal)}
+                  label="人均减伤提升"
+                  tone="reduction"
+                  value={attributeSummary.reduction.average}
+                  hint="按有有效减伤样本的在盟成员计算，0 计入，缺数据不计"
                 />
                 <SummaryCard
-                  label="增减提升极值"
-                  tone="neutral"
-                  value={trend.bonus.highest?.name || '—'}
+                  label="个人最高"
+                  value={(
+                    <span className="guild-trend-attribute-leaders">
+                      <AttributeLeader label="增伤" highest={attributeSummary.buff.highest} />
+                      <AttributeLeader label="减伤" highest={attributeSummary.reduction.highest} />
+                    </span>
+                  )}
+                  hint="分别显示增伤、减伤提升最高的成员；没有正向提升则显示 —"
                 />
               </div>
               {bonusRows.length ? (
@@ -502,15 +546,15 @@ export function OwnGuildTrendPage() {
                       <tr>
                         <th className="num">#</th>
                         <th>成员</th>
-                        {bonusHeader('currentDamageBuff', '当前增伤')}
-                        {bonusHeader('currentDamageReduction', '当前减伤')}
-                        {bonusHeader('damageBuffDelta', '增伤提升')}
-                        {bonusHeader('damageReductionDelta', '减伤提升')}
-                        {bonusHeader('bonusDelta', '增减和提升')}
-                        {bonusHeader('currentStrongSpirit', '强灵')}
-                        {bonusHeader('currentWeakSpirit', '弱灵')}
-                        {bonusHeader('currentStrongHeal', '强疗')}
-                        {bonusHeader('currentWeakHeal', '弱疗')}
+                        {visibleAttributeColumns.map(({ key, label }) => (
+                          <TrendSortHeader
+                            key={key}
+                            label={label}
+                            numeric
+                            direction={bonusSort.key === key ? bonusSort.direction : null}
+                            onClick={() => setBonusSort((current) => toggleTrendSort(current, key))}
+                          />
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
@@ -518,28 +562,29 @@ export function OwnGuildTrendPage() {
                         <tr key={`${row.name}-${index}`}>
                           <td className="num muted">{index + 1}</td>
                           <td><strong>{row.name || '未命名成员'}</strong></td>
-                          <td className="num">{formatAttrPercent(row.currentDamageBuff)}</td>
-                          <td className="num">{formatAttrPercent(row.currentDamageReduction)}</td>
-                          <td className={`num ${deltaClass(row.damageBuffDelta, 'guild-trend-buff')}`}>{signedAttr(row.damageBuffDelta)}</td>
-                          <td className={`num ${deltaClass(row.damageReductionDelta, 'guild-trend-reduction')}`}>{signedAttr(row.damageReductionDelta)}</td>
-                          <td className={`num ${deltaClass(row.bonusDelta)}`}>{signedAttr(row.bonusDelta)}</td>
-                          <td className="num">{formatAttrPercent(row.currentStrongSpirit)}</td>
-                          <td className="num">{formatAttrPercent(row.currentWeakSpirit)}</td>
-                          <td className="num">{formatAttrPercent(row.currentStrongHeal)}</td>
-                          <td className="num">{formatAttrPercent(row.currentWeakHeal)}</td>
+                          {visibleAttributeColumns.map(({ key, percent, tone }) => {
+                            const value = readAttributeTrendValue(row, key)
+                            const delta = isAttributeDelta(key)
+                            const positive = delta && value != null && value !== '0'
+                            return (
+                              <td className={`num ${positive ? tone ?? 'guild-trend-positive' : ''}`} key={key}>
+                                {formatAttributeTrendValue(value, percent, delta)}
+                              </td>
+                            )
+                          })}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              ) : <TrendEmpty title="所选时间没有成员属性记录" detail="调整统计区间或完成成员属性采集后，这里会显示增伤和减伤的变化。" />}
-              {!bonusHasSamples && bonusRows.length > 0 && (
-                <p className="guild-trend-note"><ShieldPlus size={16} aria-hidden="true" /> 当前成员属性有记录，但本月每个字段尚不足两次有效采样，因此提升列显示为“—”。</p>
+              ) : <TrendEmpty title="所选时间没有成员属性记录" detail="调整统计区间或完成成员属性采集后，这里会显示成员属性的变化。" />}
+              {bonusRows.length > 0 && visibleAttributeColumns.some(({ key }) => isAttributeDelta(key)) && (
+                <p className="guild-trend-note">“—”表示该属性在所选区间不足两天有效采样；下降按 0 显示。</p>
               )}
             </section>
           )}
 
-          {activeRows.length > 0 && activeSampleCount === 0 && (
+          {view === 'power' && powerRows.length > 0 && trend.power.sampleCount === 0 && (
             <p className="guild-trend-note"><Swords size={16} aria-hidden="true" /> 本月已有成员记录，但尚不能形成完整的变化区间。</p>
           )}
         </>
