@@ -1,0 +1,7 @@
+.account-login .page-header { margin: 12rpx 0 26rpx; }
+.account-login__card { padding: 30rpx; border-radius: 24rpx; }
+.account-login__label { margin-bottom: 12rpx; color: var(--fg); font-size: 27rpx; font-weight: 650; }
+.account-login__input { box-sizing: border-box; width: 100%; height: 84rpx; padding: 0 22rpx; margin-bottom: 22rpx; border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg); font-size: 28rpx; }
+.account-login__submit { width: 100%; margin-top: 10rpx; }
+.account-login__switch { margin-top: 28rpx; color: var(--fg-secondary); text-align: center; font-size: 26rpx; }
+.account-login__link { color: var(--primary); font-weight: 650; }

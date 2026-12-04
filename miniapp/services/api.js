@@ -27,7 +27,11 @@ function request(path, options = {}) {
       success(response) {
         if (typeof options.isCanceled === 'function' && options.isCanceled()) return
         const body = response.data || {}
-        if (response.statusCode === 401) clearUnauthorizedSession()
+        const rejectedPassword = path === '/api/mini/auth/login-account'
+          && body.error === 'invalid_credentials'
+        if (response.statusCode === 401 && !rejectedPassword && accessToken === token()) {
+          clearUnauthorizedSession()
+        }
         if (response.statusCode >= 200 && response.statusCode < 300) {
           resolve(body)
           return

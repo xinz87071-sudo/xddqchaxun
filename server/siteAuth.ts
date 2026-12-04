@@ -18,6 +18,14 @@ export interface SiteAllianceIdentity {
   unionId: string
 }
 
+interface SiteRegistrationInput {
+  username: unknown
+  password: unknown
+  gameRoleId: unknown
+  gameRoleName: unknown
+  alliance: SiteAllianceIdentity
+}
+
 export interface SiteAllianceTag {
   regionId: number
   unionId: string
@@ -1062,7 +1070,7 @@ export class SiteAuthService {
     return token
   }
 
-  login(usernameValue: unknown, passwordValue: unknown) {
+  private verifySiteCredentials(usernameValue: unknown, passwordValue: unknown) {
     const username = cleanText(usernameValue)
     const password = cleanText(passwordValue)
     const row = this.authDb.prepare(
@@ -1072,6 +1080,11 @@ export class SiteAuthService {
       throw new SiteAuthError('invalid_credentials', 401, '账号或密码错误')
     }
     if (row.disabled) throw new SiteAuthError('account_disabled', 403, '账号已禁用')
+    return row
+  }
+
+  login(usernameValue: unknown, passwordValue: unknown) {
+    const row = this.verifySiteCredentials(usernameValue, passwordValue)
     const token = this.issueSession(row.id)
     return { token, user: this.publicUser(row) }
   }
@@ -1123,19 +1136,11 @@ export class SiteAuthService {
     return Boolean(row)
   }
 
-  register(input: {
-    username: unknown
-    password: unknown
-    gameRoleId: unknown
-    gameRoleName: unknown
-    alliance: SiteAllianceIdentity
-  }) {
+  private createRegisteredUser(input: SiteRegistrationInput) {
     const username = cleanText(input.username)
     const password = cleanText(input.password)
-    const gameRoleId = cleanText(input.gameRoleId)
-    const gameRoleName = cleanText(input.gameRoleName)
     validateCredentials(username, password)
-    this.verifyRegistrationMember({ gameRoleId, gameRoleName, alliance: input.alliance })
+    const { gameRoleId, gameRoleName } = this.verifyRegistrationMember(input)
 
     const timestamp = nowIso()
     try {
@@ -1160,8 +1165,7 @@ export class SiteAuthService {
       )
       const row = this.userById(Number(result.lastInsertRowid))
       if (!row) throw new Error('registered user missing')
-      const token = this.issueSession(row.id)
-      return { token, user: this.publicUser(row) }
+      return row
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (message.includes('site_users.username')) {
@@ -1172,6 +1176,12 @@ export class SiteAuthService {
       }
       throw error
     }
+  }
+
+  register(input: SiteRegistrationInput) {
+    const row = this.createRegisteredUser(input)
+    const token = this.issueSession(row.id)
+    return { token, user: this.publicUser(row) }
   }
 
   authenticate(tokenValue: unknown): SiteUser | null {
@@ -1711,6 +1721,92 @@ export class SiteAuthService {
     const updated = this.userById(userId)
     if (!updated) throw new SiteAuthError('user_not_found', 404, '账号不存在')
     return { user: this.adminUserListItem(updated), cleared }
+  }
+
+  private withMiniAccountSession(
+    tokenValue: unknown,
+    resolveUser: (current: MiniIdentityRow, now: Date) => UserRow,
+  ) {
+    const currentToken = cleanText(tokenValue)
+    if (!currentToken) {
+      throw new SiteAuthError('mini_auth_required', 401, '请先在小程序中登录')
+    }
+    const currentTokenHash = hashToken(currentToken)
+    this.authDb.exec('begin immediate')
+    try {
+      const now = this.miniNow()
+      const timestamp = now.toISOString()
+      const current = this.authDb.prepare(`
+        select * from mini_identities
+        where session_token_hash = ? and session_expires_at > ?
+        limit 1
+      `).get(currentTokenHash, timestamp) as MiniIdentityRow | undefined
+      if (!current) {
+        throw new SiteAuthError('mini_token_expired', 401, '小程序登录已失效，请重新登录')
+      }
+      if (this.miniReviewBindingForIdentity(current.id)) {
+        throw new SiteAuthError('mini_review_read_only', 403, '审核体验账号不能登录或注册网站账号')
+      }
+      if (current.rebind_available_at && new Date(current.rebind_available_at).getTime() > now.getTime()) {
+        throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
+      }
+
+      const user = resolveUser(current, now)
+      const token = randomBytes(32).toString('base64url')
+      const expiresAt = new Date(now.getTime() + this.sessionDays * 86_400_000).toISOString()
+      const updated = this.authDb.prepare(`
+        update mini_identities
+        set site_user_id = ?, last_site_user_id = ?, bound_at = ?,
+            unbound_at = null, rebind_available_at = null,
+            session_token_hash = ?, session_expires_at = ?, updated_at = ?
+        where id = ? and session_token_hash = ? and (site_user_id is null or site_user_id = ?)
+        returning *
+      `).get(
+        user.id, user.id, current.bound_at || timestamp, hashToken(token),
+        expiresAt, timestamp, current.id, currentTokenHash, user.id,
+      ) as MiniIdentityRow | undefined
+      if (!updated) {
+        throw new SiteAuthError('mini_registration_conflict', 409, '微信绑定状态已变化，请刷新后重试')
+      }
+      this.authDb.prepare('delete from mini_review_bindings where mini_identity_id = ?').run(current.id)
+      const identity = this.miniProjection(updated)
+      this.authDb.exec('commit')
+      return { token, expiresAt, identity }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
+  }
+
+  registerMiniAccount(tokenValue: unknown, input: SiteRegistrationInput) {
+    return this.withMiniAccountSession(tokenValue, (current) => {
+      if (current.site_user_id !== null) {
+        throw new SiteAuthError('mini_identity_bound', 409, '当前微信已绑定网站账号')
+      }
+      return this.createRegisteredUser(input)
+    })
+  }
+
+  loginMiniAccount(tokenValue: unknown, username: unknown, password: unknown) {
+    return this.withMiniAccountSession(tokenValue, (current, now) => {
+      const user = this.verifySiteCredentials(username, password)
+      if (current.site_user_id !== null && current.site_user_id !== user.id) {
+        throw new SiteAuthError('mini_identity_bound', 409, '当前微信已绑定其他网站账号')
+      }
+      if (this.authDb.prepare(`
+        select 1 from mini_identities where site_user_id = ? and id != ? limit 1
+      `).get(user.id, current.id)) {
+        throw new SiteAuthError('site_user_already_bound', 409, '该网站账号已绑定其他微信')
+      }
+      if (this.authDb.prepare(`
+        select 1 from mini_identities
+        where last_site_user_id = ? and site_user_id is null and rebind_available_at > ?
+        limit 1
+      `).get(user.id, now.toISOString())) {
+        throw new SiteAuthError('binding_cooldown', 409, '该网站账号仍在换绑冷却期')
+      }
+      return user
+    })
   }
 
   issueMiniToken(openidValue: unknown) {

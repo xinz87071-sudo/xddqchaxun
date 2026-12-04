@@ -21,6 +21,16 @@ function fixture() {
 }
 
 describe('mini cancelable JSON reads', () => {
+  it('keeps the current WeChat session when a website password is wrong', async () => {
+    const { api, calls, storage } = fixture()
+    storage.set('wendingtai_mini_identity', { bound: false })
+    const login = api.post('/api/mini/auth/login-account', { username: 'test', password: 'wrong' })
+    calls[0].options.success({ statusCode: 401, data: { error: 'invalid_credentials' } })
+    await expect(login).rejects.toMatchObject({ response: { status: 401, data: { error: 'invalid_credentials' } } })
+    expect(storage.get('wendingtai_mini_token')).toBe('fixture-token')
+    expect(storage.get('wendingtai_mini_identity')).toEqual({ bound: false })
+  })
+
   it('keeps Bearer auth and the normal successful JSON contract', async () => {
     const { api, calls } = fixture()
     const task = api.getCancelable('/api/mini/data/cross/regions?q=山')

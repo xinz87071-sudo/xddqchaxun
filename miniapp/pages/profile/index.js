@@ -99,6 +99,28 @@ Page({
     wx.navigateTo({ url: '/pages/binding/binding' })
   },
 
+  openLogin() {
+    wx.navigateTo({
+      url: '/pages/login/index',
+      fail(error) {
+        const detail = String(error?.errMsg || '')
+        console.warn('[miniapp] Failed to open website account login', detail)
+        const missingPage = /page.*(?:not found|not exist|not in app\.json)/i.test(detail)
+        wx.showModal({
+          title: '无法打开账号登录',
+          content: missingPage
+            ? '当前小程序版本没有账号登录页。请在开发者工具里重新编译，或更新小程序版本后再试。'
+            : '登录页未能打开，请返回「我的」后再试。',
+          showCancel: false,
+        })
+      },
+    })
+  },
+
+  openRegister() {
+    wx.navigateTo({ url: '/pages/register/index' })
+  },
+
   async unbindMini() {
     const confirmed = await new Promise((resolve) => {
       wx.showModal({

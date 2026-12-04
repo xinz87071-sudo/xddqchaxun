@@ -1,0 +1,129 @@
+<view class="page theme-{{theme}} registration-page">
+  <view class="registration-shell">
+    <view class="registration-heading">
+      <image class="registration-logo" src="/assets/wendingtai-avatar-128.webp" mode="aspectFit" />
+      <view>
+        <view class="registration-title">成员注册</view>
+        <view class="registration-subtitle">使用当前妖盟内的真实角色完成绑定</view>
+      </view>
+    </view>
+
+    <view class="registration-steps" aria-label="注册步骤 {{step}}/4">
+      <view class="registration-step registration-step--active"></view>
+      <view class="registration-step {{step >= 2 ? 'registration-step--active' : ''}}"></view>
+      <view class="registration-step {{step >= 3 ? 'registration-step--active' : ''}}"></view>
+      <view class="registration-step {{step >= 4 ? 'registration-step--active' : ''}}"></view>
+    </view>
+
+    <view wx:if="{{registered}}" class="surface registration-panel">
+      <view class="notice notice--success">注册成功，当前微信已绑定。</view>
+      <button class="button-primary registration-submit" bindtap="openProfile">返回「我的」</button>
+    </view>
+    <view wx:else class="surface registration-panel">
+      <input wx:if="{{step < 3}}" class="registration-field registration-search" value="{{query}}" bindinput="onQuery"
+        placeholder="{{step === 1 ? '搜索山头或跨服编号…' : '搜索妖盟名或 union_id…'}}" aria-label="搜索" />
+
+      <block wx:if="{{step === 1}}">
+        <scroll-view wx:if="{{filteredRegions.length}}" class="registration-list" style="height: {{filteredRegions.length > 8 ? 640 : filteredRegions.length * 80}}rpx" scroll-y aria-label="选择山头">
+          <button wx:for="{{filteredRegions}}" wx:key="id" class="registration-option" data-index="{{index}}" bindtap="selectRegion">
+            <text class="registration-option__name">{{item.name}}</text>
+            <text class="registration-note">{{item.allianceCount}} 个可注册妖盟</text>
+          </button>
+        </scroll-view>
+        <view wx:elif="{{loadingRegions}}" class="registration-empty">加载中…</view>
+        <view wx:elif="{{query && regions.length}}" class="registration-empty">没有匹配的山头</view>
+        <button wx:else class="button-secondary registration-submit" bindtap="loadRegions">重新加载山头</button>
+        <button class="registration-missing" bindtap="openDiscovery">
+          <text class="registration-plus">＋</text>
+          <view><view class="registration-option__name">未找到自己的山头？</view><view class="registration-note">输入妖盟 ID 自动定位并添加</view></view>
+        </button>
+      </block>
+
+      <block wx:if="{{step === 2}}">
+        <view class="registration-selection">
+          <text>{{region.name}}</text>
+          <button class="registration-link" bindtap="changeRegion">更换山头</button>
+        </view>
+        <scroll-view wx:if="{{filteredAlliances.length}}" class="registration-list" style="height: {{filteredAlliances.length > 7 ? 644 : filteredAlliances.length * 92}}rpx" scroll-y aria-label="选择妖盟">
+          <button wx:for="{{filteredAlliances}}" wx:key="unionId" class="registration-option registration-option--alliance" data-index="{{index}}" bindtap="selectAlliance">
+            <view class="registration-option__body"><view class="registration-option__name">{{item.allianceName}}</view><view class="registration-note">#{{item.unionId}}</view></view>
+            <text class="registration-note">选择</text>
+          </button>
+        </scroll-view>
+        <view wx:elif="{{loadingAlliances}}" class="registration-empty">加载中…</view>
+        <view wx:elif="{{query && alliances.length}}" class="registration-empty">没有匹配的妖盟</view>
+        <button wx:else class="button-secondary registration-submit" bindtap="loadAlliances">重新加载妖盟</button>
+        <button class="registration-missing" bindtap="openDiscovery">
+          <text class="registration-plus">＋</text>
+          <view><view class="registration-option__name">未找到自己的妖盟？</view><view class="registration-note">输入妖盟 ID 自动抓取并添加</view></view>
+        </button>
+      </block>
+
+      <block wx:if="{{step === 3}}">
+        <view class="registration-selection registration-selection--detail">
+          <view class="registration-option__body"><view class="registration-note">{{region.name}}</view><view class="registration-option__name">{{alliance.allianceName}}</view></view>
+          <button class="registration-link" bindtap="editAlliance">重新选择</button>
+        </view>
+        <view class="registration-fields">
+          <view class="registration-field-group">
+            <view class="registration-label">游戏角色 ID</view>
+            <input class="registration-field" type="number" maxlength="20" value="{{roleId}}" bindinput="onRoleId" aria-label="游戏角色 ID" />
+          </view>
+          <view class="registration-field-group">
+            <view class="registration-label">游戏角色名称</view>
+            <input class="registration-field" maxlength="40" value="{{roleName}}" bindinput="onRoleName" aria-label="游戏角色名称" />
+          </view>
+        </view>
+        <button class="button-primary registration-submit" loading="{{verifying}}" disabled="{{verifying}}" bindtap="verify">验证角色并继续</button>
+      </block>
+
+      <block wx:if="{{step === 4}}">
+        <view class="registration-selection registration-selection--detail">
+          <view class="registration-option__body"><view class="registration-note">{{region.name}} · {{alliance.allianceName}}</view><view class="registration-option__name">{{roleName}} · #{{roleId}}</view></view>
+          <button class="registration-link" bindtap="editRole" disabled="{{submitting}}">修改角色</button>
+        </view>
+        <view class="registration-fields">
+          <view class="registration-field-group registration-field-group--full">
+            <view class="registration-label">用户名</view>
+            <input class="registration-field" maxlength="24" value="{{username}}" bindinput="onUsername" disabled="{{submitting}}" aria-label="用户名" />
+          </view>
+          <view class="registration-field-group">
+            <view class="registration-label">密码</view>
+            <input class="registration-field" password maxlength="72" value="{{password}}" bindinput="onPassword" disabled="{{submitting}}" aria-label="密码" />
+          </view>
+          <view class="registration-field-group">
+            <view class="registration-label">确认密码</view>
+            <input class="registration-field" password maxlength="72" value="{{confirmation}}" bindinput="onConfirm" disabled="{{submitting}}" aria-label="确认密码" />
+          </view>
+        </view>
+        <view class="registration-help">用户名可使用 1–24 位汉字、字母、数字或下划线；密码至少 8 位并包含字母和数字。</view>
+        <view class="registration-note">新账号可登录网站，创建成功后自动绑定当前微信。</view>
+        <button class="button-primary registration-submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submit">创建账号并绑定微信</button>
+      </block>
+      <view wx:if="{{error}}" class="notice notice--error registration-error">{{error}}</view>
+    </view>
+
+    <view wx:if="{{!registered}}" class="registration-footer">
+      <text>已有账号？</text><button class="registration-link" bindtap="backToLogin" disabled="{{submitting}}">返回登录</button>
+    </view>
+  </view>
+
+  <view wx:if="{{discoveryOpen}}" class="registration-overlay">
+    <view class="surface registration-modal">
+      <view class="registration-modal__heading">
+        <text class="registration-option__name">添加未收录妖盟</text>
+        <button class="registration-modal__close" bindtap="closeDiscovery" disabled="{{discoveryBusy}}" aria-label="关闭">×</button>
+      </view>
+      <view class="registration-help">输入妖盟 ID 即可添加，通常需要 1–3 分钟。</view>
+      <view class="registration-label">妖盟 ID</view>
+      <input class="registration-field" type="number" maxlength="20" value="{{discoveryUnionId}}" bindinput="onDiscoveryInput"
+        disabled="{{discoveryBusy || !!discoveryJob}}" placeholder="例如 3114326072" aria-label="妖盟 ID" />
+      <view wx:if="{{discoveryJob}}" class="registration-help">{{discoveryJob.message}}</view>
+      <view wx:if="{{discoveryError}}" class="notice notice--error registration-error">{{discoveryError}}</view>
+      <button wx:if="{{discoveryJob.status === 'success'}}" class="button-primary registration-submit" bindtap="finishDiscovery">继续注册</button>
+      <button wx:elif="{{discoveryJob.status === 'failed'}}" class="button-secondary registration-submit" bindtap="resetDiscovery">重新添加</button>
+      <button wx:elif="{{discoveryJob}}" class="button-secondary registration-submit" bindtap="resumeDiscovery" loading="{{discoveryBusy}}" disabled="{{discoveryBusy}}">查看补录进度</button>
+      <button wx:else class="button-primary registration-submit" bindtap="submitDiscovery" loading="{{discoveryBusy}}" disabled="{{discoveryBusy}}">添加妖盟</button>
+    </view>
+  </view>
+</view>

@@ -1,0 +1,15 @@
+<view class="page theme-{{theme}} account-login">
+  <view class="page-header">
+    <view class="title">账号登录</view>
+    <view class="subtitle">登录成功后自动绑定当前微信，无需生成绑定码。</view>
+  </view>
+  <view class="surface account-login__card">
+    <view class="account-login__label">账号</view>
+    <input class="account-login__input" maxlength="24" value="{{username}}" bindinput="onUsername" disabled="{{submitting}}" placeholder="请输入账号" aria-label="账号" />
+    <view class="account-login__label">密码</view>
+    <input class="account-login__input" password maxlength="72" value="{{password}}" bindinput="onPassword" bindconfirm="submit" confirm-type="done" disabled="{{submitting}}" placeholder="请输入密码" aria-label="密码" />
+    <view wx:if="{{error}}" class="notice notice--error">{{error}}</view>
+    <button class="button-primary account-login__submit" bindtap="submit" loading="{{submitting}}" disabled="{{submitting}}">登录并绑定当前微信</button>
+  </view>
+  <view class="account-login__switch">没有账号？<text class="account-login__link" bindtap="openRegister">注册账号</text></view>
+</view>

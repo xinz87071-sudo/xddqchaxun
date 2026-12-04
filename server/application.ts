@@ -608,7 +608,11 @@ const miniRouteHandler = createMiniRouteHandler({
   sendAuthError,
   enforceRateLimit,
   loginRateLimit: REQUEST_RATE_LIMITS.miniLogin,
+  accountLoginRateLimit: REQUEST_RATE_LIMITS.login,
   bindingRateLimit: REQUEST_RATE_LIMITS.miniBinding,
+  registerRateLimit: REQUEST_RATE_LIMITS.register,
+  memberVerifyRateLimit: REQUEST_RATE_LIMITS.memberVerify,
+  findRegistrationAlliance,
 })
 
 const miniDiscoveryRouteHandler = createMiniDiscoveryRouteHandler({

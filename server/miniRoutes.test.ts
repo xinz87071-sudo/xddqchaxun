@@ -85,6 +85,66 @@ describe('mini route handler', () => {
     }))
   })
 
+  it('requires the current WeChat session before looking up a registration alliance', async () => {
+    const lookup = vi.fn()
+    const deps = dependencies()
+    const handle = createMiniRouteHandler({ ...deps, findRegistrationAlliance: lookup, registerRateLimit: deps.loginRateLimit })
+    const input = request('/api/mini/auth/register', 'POST')
+    await handle(input)
+    expect(deps.sendJson).toHaveBeenCalledWith(input.res, 401, expect.objectContaining({ error: 'mini_auth_required' }))
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('creates the shared account for the authenticated WeChat session and returns the rotated session', async () => {
+    const identity = { identityId: 1, bound: true }
+    const deps = dependencies()
+    const alliance = { regionId: 410, regionName: '测试区', unionId: '3112702255', allianceName: '测试盟', allianceId: 1575 }
+    const findRegistrationAlliance = vi.fn(async () => alliance)
+    const registerMiniAccount = vi.fn(() => ({ token: 'new-token', expiresAt: 'later', identity }))
+    const siteAuth = { ...deps.siteAuth, authenticateMiniToken: vi.fn(() => ({ ...identity, bound: false })), registerMiniAccount } as unknown as MiniRouteDependencies['siteAuth']
+    const handle = createMiniRouteHandler({ ...deps, siteAuth, findRegistrationAlliance, registerRateLimit: deps.loginRateLimit })
+    const input = request('/api/mini/auth/register', 'POST', { authorization: 'Bearer visitor-token' })
+    const fields = { username: 'fixture-user', password: 'FixturePass1', gameRoleId: '123456789', gameRoleName: '测试道友' }
+    input.body = Buffer.from(JSON.stringify({ ...fields, regionId: alliance.regionId, unionId: alliance.unionId }))
+    await handle(input)
+    expect(findRegistrationAlliance).toHaveBeenCalledWith(410, '3112702255')
+    expect(registerMiniAccount).toHaveBeenCalledWith('visitor-token', { ...fields, alliance })
+    expect(deps.sendJson).toHaveBeenCalledWith(input.res, 201, { ok: true, token: 'new-token', expiresAt: 'later', identity })
+    expect(input.res.setHeader).not.toHaveBeenCalledWith('Set-Cookie', expect.anything())
+  })
+
+  it('checks the role against the selected alliance with a WeChat session without creating an account', async () => {
+    const base = dependencies()
+    const identity = base.siteAuth.issueMiniToken('fixture-wechat').identity
+    const alliance = { regionId: 410, regionName: '测试山头', unionId: '3112702255', allianceName: '测试盟', allianceId: 1575 }
+    const findRegistrationAlliance = vi.fn(async () => alliance)
+    const verifyRegistrationMember = vi.fn(() => ({ gameRoleId: '123456789', gameRoleName: '测试道友' }))
+    const registerMiniAccount = vi.fn()
+    const deps = dependencies({
+      siteAuth: {
+        ...base.siteAuth, authenticateMiniToken: vi.fn(() => identity), verifyRegistrationMember, registerMiniAccount,
+      } as MiniRouteDependencies['siteAuth'],
+      findRegistrationAlliance,
+      memberVerifyRateLimit: { bucket: 'member-verify', limit: 30, windowMs: 600_000 },
+    })
+    const handle = createMiniRouteHandler(deps)
+    const pathname = '/api/mini/registration/member/verify'
+    const missing = request(pathname, 'POST')
+    await handle(missing)
+    expect(deps.sendJson).toHaveBeenCalledWith(missing.res, 401, expect.objectContaining({ error: 'mini_auth_required' }))
+    expect(findRegistrationAlliance).not.toHaveBeenCalled()
+
+    const input = request(pathname, 'POST', { authorization: 'Bearer fixture-guest' })
+    const fields = { gameRoleId: '123456789', gameRoleName: '测试道友' }
+    input.body = Buffer.from(JSON.stringify({ ...fields, regionId: alliance.regionId, unionId: alliance.unionId }))
+    await handle(input)
+    expect(deps.enforceRateLimit).toHaveBeenCalledWith(input.req, input.res, deps.memberVerifyRateLimit)
+    expect(findRegistrationAlliance).toHaveBeenCalledWith(410, '3112702255')
+    expect(verifyRegistrationMember).toHaveBeenCalledWith({ ...fields, alliance })
+    expect(registerMiniAccount).not.toHaveBeenCalled()
+    expect(deps.sendJson).toHaveBeenCalledWith(input.res, 200, { ok: true })
+  })
+
   it('rejects missing bearer tokens and protects website binding routes by site session', async () => {
     const deps = dependencies()
     const handle = createMiniRouteHandler(deps)

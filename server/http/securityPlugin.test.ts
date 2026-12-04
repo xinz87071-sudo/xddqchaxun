@@ -73,6 +73,40 @@ describe('security Connect plugin', () => {
     expect(next).not.toHaveBeenCalled()
   })
 
+  it.each([
+    '/api/mini/auth/register',
+    '/api/mini/registration/member/verify',
+    '/api/user/register',
+    '/api/registration/member/verify',
+  ])('applies browser Origin checks only to the website registration POST: %s', (url) => {
+    const sendJson = vi.fn()
+    const middleware = createSecurityMiddleware({
+      config: loadSecurityConfig({ NODE_ENV: 'production', WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1' }),
+      sendJson,
+      requestSiteUser: () => null,
+      auditRequest: vi.fn(),
+      securityMonitor: { record: vi.fn() },
+    })
+    const next = vi.fn()
+    middleware(
+      {
+        method: 'POST',
+        url,
+        headers: { host: '127.0.0.1', authorization: 'Bearer fixture-mini-token' },
+        socket: {},
+      } as IncomingMessage,
+      { once: vi.fn(), setHeader: vi.fn() } as unknown as ServerResponse,
+      next,
+    )
+    if (url.startsWith('/api/mini/')) {
+      expect(sendJson).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledWith()
+    } else {
+      expect(sendJson).toHaveBeenCalledWith(expect.anything(), 403, expect.objectContaining({ error: 'origin_required' }))
+      expect(next).not.toHaveBeenCalled()
+    }
+  })
+
   it('allows the mini self-unbind route with a bearer token without browser Origin', () => {
     const sendJson = vi.fn()
     const middleware = createSecurityMiddleware({

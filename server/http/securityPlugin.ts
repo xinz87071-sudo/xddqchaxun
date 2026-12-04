@@ -33,7 +33,12 @@ function isProtectedPath(pathname: string) {
 }
 
 function isMiniBearerPath(req: IncomingMessage, pathname: string) {
-  if ((pathname === '/api/mini/registration/discovery' && req.method === 'POST')
+  if ((req.method === 'POST' && (
+    pathname === '/api/mini/auth/register'
+    || pathname === '/api/mini/auth/login-account'
+    || pathname === '/api/mini/registration/member/verify'
+    || pathname === '/api/mini/registration/discovery'
+  ))
     || (/^\/api\/mini\/registration\/discovery\/[0-9a-f-]{36}$/i.test(pathname) && req.method === 'GET')) {
     return true // The route authenticates its own bearer; website routes remain Origin-protected.
   }

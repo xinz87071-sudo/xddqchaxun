@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { parseJsonBody } from './security.ts'
-import { SiteAuthError, type SiteAuthService, type SiteUser } from './siteAuth.ts'
+import { SiteAuthError, type SiteAllianceIdentity, type SiteAuthService, type SiteUser } from './siteAuth.ts'
 import type { RequestRateLimitPolicy } from './http/rateLimit.ts'
 
 export interface MiniRequest {
@@ -15,6 +15,9 @@ export interface MiniRouteDependencies {
   siteAuth: Pick<
     SiteAuthService,
     | 'issueMiniToken'
+    | 'loginMiniAccount'
+    | 'registerMiniAccount'
+    | 'verifyRegistrationMember'
     | 'authenticateMiniToken'
     | 'claimMiniBindingCodeForToken'
     | 'createMiniBindingCode'
@@ -27,7 +30,11 @@ export interface MiniRouteDependencies {
   sendAuthError: (res: ServerResponse, error: unknown) => void
   enforceRateLimit: (request: IncomingMessage, response: ServerResponse, policy: RequestRateLimitPolicy) => boolean
   loginRateLimit: RequestRateLimitPolicy
+  accountLoginRateLimit: RequestRateLimitPolicy
   bindingRateLimit: RequestRateLimitPolicy
+  registerRateLimit: RequestRateLimitPolicy
+  memberVerifyRateLimit: RequestRateLimitPolicy
+  findRegistrationAlliance: (regionId: number, unionId: string) => Promise<SiteAllianceIdentity | null>
 }
 
 function bearerToken(req: IncomingMessage) {
@@ -89,6 +96,48 @@ export function createMiniRouteHandler(deps: MiniRouteDependencies) {
           expiresAt: result.expiresAt,
           identity: result.identity,
         })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/auth/login-account' && request.req.method === 'POST') {
+        if (!deps.enforceRateLimit(request.req, request.res, deps.accountLoginRateLimit)) return true
+        const token = bearerToken(request.req)
+        if (!token) throw new SiteAuthError('mini_auth_required', 401, '请先在小程序中登录')
+        const input = parseJsonBody(request.body)
+        const result = deps.siteAuth.loginMiniAccount(token, input.username, input.password)
+        deps.sendJson(request.res, 200, { ok: true, ...result })
+        return true
+      }
+
+      const registering = request.pathname === '/api/mini/auth/register'
+      if (request.req.method === 'POST'
+        && (registering || request.pathname === '/api/mini/registration/member/verify')) {
+        const rateLimit = registering ? deps.registerRateLimit : deps.memberVerifyRateLimit
+        if (!deps.enforceRateLimit(request.req, request.res, rateLimit)) return true
+        const current = requireMiniIdentity(deps, request)
+        if (!current) return true
+        if (current.identity.reviewAccess) {
+          throw new SiteAuthError('mini_review_read_only', 403, '审核体验账号不能注册')
+        }
+        const input = parseJsonBody(request.body)
+        const regionId = typeof input.regionId === 'number' || typeof input.regionId === 'string'
+          ? Number(input.regionId) : NaN
+        const unionId = typeof input.unionId === 'string' ? input.unionId.trim() : ''
+        const alliance = Number.isSafeInteger(regionId) && regionId > 0 && unionId
+          ? await deps.findRegistrationAlliance(regionId, unionId) : null
+        if (!alliance) throw new SiteAuthError('alliance_not_found', 404, '未找到所选妖盟')
+        const member = { gameRoleId: input.gameRoleId, gameRoleName: input.gameRoleName, alliance }
+        if (!registering) {
+          deps.siteAuth.verifyRegistrationMember(member)
+          deps.sendJson(request.res, 200, { ok: true })
+          return true
+        }
+        const result = deps.siteAuth.registerMiniAccount(current.token, {
+          ...member,
+          username: input.username,
+          password: input.password,
+        })
+        deps.sendJson(request.res, 201, { ok: true, ...result })
         return true
       }
 

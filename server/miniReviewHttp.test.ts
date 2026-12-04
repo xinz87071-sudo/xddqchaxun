@@ -46,6 +46,9 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     auth = new SiteAuthService({ authDbPath, historyDbPath, adminSeedPath, miniIdentitySecret: 'fixture-only-review-secret' })
     const review = auth.createMiniReviewBindingCode(guild)
     const tokens = Array.from({ length: 3 }, (_, i) => auth!.issueMiniToken(`fixture-openid-${i}`).token)
+    const registrationGuest = auth.issueMiniToken('fixture-registration-openid')
+    const accountGuest = auth.issueMiniToken('fixture-existing-account-openid')
+    const otherGuest = auth.issueMiniToken('fixture-other-openid')
     for (const name of ['application', 'crossProjectionWorker', 'crossProjectionStoreWorker']) {
       await build({ entryPoints: [path.join(root, 'server', `${name}.ts`)], outfile: path.join(directory, `${name}.mjs`), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent' })
     }
@@ -66,6 +69,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
         XDDQ_HISTORY_DB: historyDbPath, WENDINGTAI_AUTH_DB: authDbPath,
         WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-admin.json'),
         WENDINGTAI_MINI_IDENTITY_SECRET: 'fixture-only-review-secret',
+        WENDINGTAI_REQUIRE_ORIGIN: 'true',
         WENDINGTAI_AUDIT_ROOT: path.join(directory, 'logs'),
       },
     })
@@ -149,6 +153,72 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(lostStream.headers.get('x-wendingtai-stream-status')).toBeNull()
     const retry = await request('/api/mini/binding/claim', tokens[2], 'POST', { code: review.code })
     expect(retry.status).toBe(410)
+
+    const miniRequest = (route: string, token?: string, body?: unknown) => fetch(`${base}${route}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(20_000),
+    })
+    const regions = await miniRequest('/api/registration/regions')
+    expect(regions.status).toBe(200)
+    expect(await regions.json()).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: guild.regionId })]) })
+    const alliances = await miniRequest(`/api/registration/regions/${guild.regionId}/alliances`)
+    expect(alliances.status).toBe(200)
+    expect(await alliances.json()).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ unionId: guild.unionId })]) })
+    const role = { regionId: guild.regionId, unionId: guild.unionId, gameRoleId: '31000112345', gameRoleName: 'fixture成员' }
+    const credentials = { username: 'mini_http_fixture', password: 'FixtureRegistration123' }
+    const checked = await miniRequest('/api/mini/registration/member/verify', registrationGuest.token, role)
+    expect(checked.status, await checked.clone().text()).toBe(200)
+    expect(await checked.json()).toEqual({ ok: true })
+    const registered = await miniRequest('/api/mini/auth/register', registrationGuest.token, { ...role, ...credentials })
+    expect(registered.status, await registered.clone().text()).toBe(201)
+    expect(registered.headers.get('set-cookie')).toBeNull()
+    const result = await registered.json() as { token: string; identity: { identityId: number; siteUser: { id: number } } }
+    expect(result.identity).toMatchObject({
+      identityId: registrationGuest.identity.identityId,
+      bound: true,
+      siteUser: { username: credentials.username, role_id: role.gameRoleId },
+    })
+    expect((await miniRequest('/api/mini/me', registrationGuest.token)).status).toBe(401)
+    const me = await miniRequest('/api/mini/me', result.token)
+    expect(me.status).toBe(200)
+    expect(await me.json()).toMatchObject({ identity: result.identity })
+    const websiteLogin = await fetch(`${base}/api/user/login`, {
+      method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify(credentials), signal: AbortSignal.timeout(20_000),
+    })
+    expect(websiteLogin.status, await websiteLogin.clone().text()).toBe(200)
+    expect(websiteLogin.headers.get('set-cookie')).toBeTruthy()
+    expect(await websiteLogin.json()).toMatchObject({ ok: true, user: result.identity.siteUser })
+
+    const accountPath = '/api/mini/auth/login-account'
+    const existingCredentials = { username: 'review_fixture_admin', password: 'FixtureAdmin12345' }
+    const wrongPassword = await miniRequest(accountPath, accountGuest.token, { ...existingCredentials, password: 'wrong-password' })
+    expect(wrongPassword.status).toBe(401)
+    expect(await wrongPassword.json()).toMatchObject({ error: 'invalid_credentials' })
+    expect(await (await miniRequest('/api/mini/me', accountGuest.token)).json()).toMatchObject({ identity: { bound: false } })
+
+    const existingAccount = await login.json() as { user: { id: number } }
+    const linked = await miniRequest(accountPath, accountGuest.token, existingCredentials)
+    expect(linked.status, await linked.clone().text()).toBe(200)
+    expect(linked.headers.get('set-cookie')).toBeNull()
+    const linkedSession = await linked.json() as { token: string; identity: unknown }
+    expect(linkedSession.identity).toMatchObject({
+      identityId: accountGuest.identity.identityId,
+      bound: true,
+      siteUser: { id: existingAccount.user.id, username: existingCredentials.username },
+    })
+    expect((await miniRequest('/api/mini/me', accountGuest.token)).status).toBe(401)
+    expect(await (await miniRequest('/api/mini/me', linkedSession.token)).json()).toMatchObject({ identity: linkedSession.identity })
+
+    const conflict = await miniRequest(accountPath, otherGuest.token, existingCredentials)
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toMatchObject({ error: 'site_user_already_bound' })
+    expect(await (await miniRequest('/api/mini/me', otherGuest.token)).json()).toMatchObject({ identity: { bound: false } })
   } finally {
     if (child && child.exitCode === null) {
       const exited = once(child, 'exit')

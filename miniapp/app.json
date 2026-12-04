@@ -8,6 +8,8 @@
     "pages/guild-detail/index",
     "pages/member-detail/index",
     "pages/profile/index",
+    "pages/login/index",
+    "pages/register/index",
     "pages/binding/binding",
     "pages/website/index"
   ],
