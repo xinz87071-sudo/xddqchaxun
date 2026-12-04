@@ -43,6 +43,24 @@ function readCards(host: HTMLElement) {
   ])
 }
 
+it('explains the historical peak comparison and the minimum data needed', async () => {
+  await withSummary([{ name: '甲', attributes: { damage_buff: sample('0'), damage_reduction: sample(null) } }], (host) => {
+    const note = host.querySelector('.guild-trend-note')?.textContent
+    expect(note).toMatch(/所选区间内最高值.*区间开始前的历史最高值/)
+    expect(note).toContain('两边各有至少一条有效记录')
+    expect(note).toContain('未创新高显示 0')
+    expect(note).toContain('任一边没有有效记录显示 —')
+
+    const averageHints = [...host.querySelectorAll('.guild-trend-summary .card-title')]
+      .filter((title) => title.textContent?.startsWith('人均'))
+      .map((title) => title.getAttribute('title'))
+    expect(averageHints).toEqual([
+      expect.stringContaining('在所选区间内和开始前均有有效增伤记录'),
+      expect.stringContaining('在所选区间内和开始前均有有效减伤记录'),
+    ])
+  })
+})
+
 it('averages each attribute over its valid samples and picks separate leaders from all rows', async () => {
   await withSummary([
     { name: '甲', bonusDelta: null, attributes: { damage_buff: sample('80'), damage_reduction: sample(null) } },

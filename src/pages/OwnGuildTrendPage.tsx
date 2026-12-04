@@ -520,13 +520,13 @@ export function OwnGuildTrendPage() {
                   label="人均增伤提升"
                   tone="buff"
                   value={attributeSummary.buff.average}
-                  hint="按有有效增伤样本的在盟成员计算，0 计入，缺数据不计"
+                  hint="按在所选区间内和开始前均有有效增伤记录的在盟成员计算，0 计入，缺数据不计"
                 />
                 <SummaryCard
                   label="人均减伤提升"
                   tone="reduction"
                   value={attributeSummary.reduction.average}
-                  hint="按有有效减伤样本的在盟成员计算，0 计入，缺数据不计"
+                  hint="按在所选区间内和开始前均有有效减伤记录的在盟成员计算，0 计入，缺数据不计"
                 />
                 <SummaryCard
                   label="个人最高"
@@ -579,7 +579,7 @@ export function OwnGuildTrendPage() {
                 </div>
               ) : <TrendEmpty title="所选时间没有成员属性记录" detail="调整统计区间或完成成员属性采集后，这里会显示成员属性的变化。" />}
               {bonusRows.length > 0 && visibleAttributeColumns.some(({ key }) => isAttributeDelta(key)) && (
-                <p className="guild-trend-note">“—”表示该属性在所选区间不足两天有效采样；下降按 0 显示。</p>
+                <p className="guild-trend-note">每项属性用所选区间内最高值减去区间开始前的历史最高值。两边各有至少一条有效记录即可计算；未创新高显示 0，任一边没有有效记录显示 —。</p>
               )}
             </section>
           )}

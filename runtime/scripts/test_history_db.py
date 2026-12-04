@@ -525,6 +525,8 @@ class HistoryDbTests(unittest.TestCase):
                        damage_buff, damage_reduction
                      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     [
+                        ('p1', '2026-07-20', '2026-07-20 01:00:00', 407, '4071', 1, '旧名', '旧盟', '999', 99, '1', '4', '100', '200'),
+                        ('p2', '2026-07-20', '2026-07-20 01:00:00', 407, '4071', 1, '乙', '旧盟', '999', 99, '1', '4', '250', None),
                         ('p1', '2026-08-01', '2026-08-01 01:00:00', 408, '4081', 1, '甲', '测试盟', '100', 100, '1', '4', '100', '200'),
                         ('p1', '2026-08-15', '2026-08-15 01:00:00', 408, '4081', 1, '甲', '测试盟', '150', 103, '1', '4', '120', '205'),
                         ('p1', '2026-08-31', '2026-08-31 01:00:00', 408, '4081', 1, '甲', '测试盟', '130', 101, '1', '4', '125', '210'),
@@ -610,7 +612,7 @@ class HistoryDbTests(unittest.TestCase):
             self.assertEqual(selected_range['power']['rows'][1]['name'], '乙')
             self.assertIsNone(selected_range['power']['rows'][1]['minPower'])
 
-    def test_query_union_monthly_trends_counts_only_nonnegative_endpoint_improvements(self):
+    def test_query_union_monthly_trends_preserves_power_endpoints_and_uses_attribute_peaks(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'
             with closing(sqlite3.connect(db_path)) as conn:
@@ -631,8 +633,12 @@ class HistoryDbTests(unittest.TestCase):
                     ('p1', '净降', '09', '1600', 103, '80', '190'),
                     ('p1', '净降', '10', 'not-recorded', 104, None, None),
                     ('p1', '净降', '11', '9900', 110, '999', '999'),
+                    ('p2', '净升', '02', '9000', 110, '4900', '6100'),
+                    ('p2', '净升', '05', '9000', 110, '4800', '6000'),
                     ('p2', '净升', '06', '1000', 100, '4822', '6112'),
+                    ('p2', '净升', '08', '1050', 101, '5200', '6000'),
                     ('p2', '净升', '10', '1100', 101, '5154', '5978'),
+                    ('p2', '净升', '11', '9999', 110, '9999', '9999'),
                     ('p3', '单样本', '08', '5000', 100, None, None),
                     # The importer uses 0 when a battle power is not present.
                     ('p3', '单样本', '10', '0', 100, None, None),
@@ -671,14 +677,14 @@ class HistoryDbTests(unittest.TestCase):
         bonus = result['bonus']
         self.assertEqual(bonus['sampleCount'], 2)
         self.assertEqual(bonus['improvedCount'], 1)
-        self.assertEqual(bonus['damageBuffDeltaTotal'], 332)
-        self.assertEqual(bonus['damageReductionDeltaTotal'], 0)
-        self.assertEqual(bonus['highest'], {'name': '净升', 'bonusDelta': 332})
+        self.assertEqual(bonus['damageBuffDeltaTotal'], 300)
+        self.assertEqual(bonus['damageReductionDeltaTotal'], 12)
+        self.assertEqual(bonus['highest'], {'name': '净升', 'bonusDelta': 312})
         self.assertEqual(bonus['lowest'], {'name': '净降', 'bonusDelta': 0})
         self.assertEqual(
             [(row['name'], row['damageBuffDelta'], row['damageReductionDelta'], row['bonusDelta'])
              for row in bonus['rows']],
-            [('净升', 332, 0, 332), ('净降', 0, 0, 0), ('单样本', None, None, None)],
+            [('净升', 300, 12, 312), ('净降', 0, 0, 0), ('单样本', None, None, None)],
         )
 
     def test_query_union_monthly_trends_exposes_bonus_dates_when_any_attribute_exists(self):
@@ -732,7 +738,7 @@ class HistoryDbTests(unittest.TestCase):
                     reduce_breaking_armor, strong_spirit, weak_spirit, strong_heal, weak_heal,
                     damage_buff, damage_reduction
                 ) values ('p1', ?, ?, 408, '4081', 1, '甲', '测试盟', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', [
-                    ('2026-08-01', '2026-08-01', '1', None, None, None, '1', None, None, None, None, None),
+                    ('2026-08-01', '2026-08-01', '90071992547409931234567890123.1', '0', None, '0', '11240', '0', '2', '-40', None, '20.5'),
                     ('2026-08-03', '2026-08-03', '90071992547409931234567890123.1', '10', None, '0', '11250', '0', '1', '-40', None, None),
                     ('2026-08-05', '2026-08-05', 'invalid', None, '0', None, 'NaN', None, '9', '0', '105', '21'),
                     ('2026-08-08', '2026-08-08', '90071992547409931234567890123.125', '0', None, '0', '11265', '0', '2', '-30', '100', '30'),
@@ -744,20 +750,22 @@ class HistoryDbTests(unittest.TestCase):
             single = query_union_monthly_trends(408, '4081', start_date='2026-08-03', end_date='2026-08-03', db_path=path)
 
         self.assertEqual(result['bonusAvailableDates'], ['2026-08-01', '2026-08-03', '2026-08-05', '2026-08-08'])
-        self.assertEqual(result['availableDates'], ['2026-08-05', '2026-08-08'])
+        self.assertEqual(result['availableDates'], ['2026-08-01', '2026-08-05', '2026-08-08'])
         self.assertEqual(result['bonus']['rows'][0]['attributes'], {
-            'damage_buff': {'current': None, 'delta': '0'},
-            'damage_reduction': {'current': None, 'delta': '9'},
-            'strong_spirit': {'current': '11265', 'delta': '15'},
+            'damage_buff': {'current': None, 'delta': None},
+            'damage_reduction': {'current': None, 'delta': '9.5'},
+            'strong_spirit': {'current': '11265', 'delta': '25'},
             'weak_spirit': {'current': None, 'delta': '0'},
-            'strong_heal': {'current': None, 'delta': '1'},
-            'weak_heal': {'current': None, 'delta': '10'},
+            'strong_heal': {'current': None, 'delta': '7'},
+            'weak_heal': {'current': None, 'delta': '40'},
             'parry': {'current': '90071992547409931234567890123.125', 'delta': '0.025'},
-            'reduce_parry': {'current': '0', 'delta': '0'},
+            'reduce_parry': {'current': '0', 'delta': '10'},
             'breaking_armor': {'current': None, 'delta': None},
             'reduce_breaking_armor': {'current': None, 'delta': '0'},
         })
-        self.assertEqual(single['bonus']['rows'][0]['attributes']['strong_spirit'], {'current': '11265', 'delta': None})
+        self.assertEqual(result['bonus']['rows'][0]['damageReductionDelta'], 9.5)
+        self.assertEqual(single['bonus']['rows'][0]['attributes']['strong_spirit'], {'current': '11265', 'delta': '10'})
+        self.assertIsNone(single['bonus']['rows'][0]['attributes']['damage_reduction']['delta'])
 
     def test_query_member_power_history_fills_daily_null_attrs_from_same_day_legacy_rows(self):
         with tempfile.TemporaryDirectory() as tmp:

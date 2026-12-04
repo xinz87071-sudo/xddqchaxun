@@ -2875,7 +2875,7 @@ def query_union_monthly_trends(
     view: str = 'power',
     db_path: pathlib.Path | str = DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
-    """Summarize one active guild's nonnegative member improvements inside an inclusive date range."""
+    """Summarize power changes and attribute records set inside an inclusive date range."""
     normalized_month = to_text(month).strip()
     if normalized_month and not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', normalized_month):
         raise ValueError('month must use YYYY-MM')
@@ -2933,15 +2933,30 @@ def query_union_monthly_trends(
     def attribute_text(value: Decimal) -> str:
         return format(value, 'f') if value else '0'
 
-    def attribute_delta(first: Decimal, last: Decimal) -> str:
-        if last <= first:
+    def attribute_delta(baseline: Decimal | None, peak: Decimal | None) -> str | None:
+        if baseline is None or peak is None:
+            return None
+        if peak <= baseline:
             return '0'
         # Align decimal scales before subtraction so even very large point
         # values retain every digit, without a fixed Decimal precision cap.
-        scale = min(first.as_tuple().exponent, last.as_tuple().exponent)
+        scale = min(baseline.as_tuple().exponent, peak.as_tuple().exponent)
         with localcontext() as context:
-            context.prec = max(first.adjusted(), last.adjusted()) - scale + 2
-            return attribute_text(last - first)
+            context.prec = max(baseline.adjusted(), peak.adjusted()) - scale + 2
+            return attribute_text(peak - baseline)
+
+    def record_attribute_peak(peaks: dict[str, Decimal], row: sqlite3.Row, columns: Iterable[str]) -> None:
+        for column in columns:
+            value = parse_attribute(row[column])
+            previous = peaks.get(column)
+            if value is not None and (previous is None or value > previous):
+                peaks[column] = value
+
+    def legacy_delta_number(value: str | None) -> int | float | None:
+        if value is None:
+            return None
+        decimal = Decimal(value)
+        return int(decimal) if decimal == decimal.to_integral_value() else float(decimal)
 
     normalized_region_id = int(region_id)
     normalized_union_id = to_text(union_id)
@@ -3059,6 +3074,30 @@ def query_union_monthly_trends(
             [normalized_region_id, normalized_union_id, *active_members, selected_start_date, selected_end_date],
         ).fetchall()
 
+        period_peaks: dict[str, dict[str, Decimal]] = {}
+        for row in month_rows:
+            record_attribute_peak(period_peaks.setdefault(to_text(row['player_id']), {}), row, attribute_columns)
+        # Use the stable player ID, not their current guild, for the historical record.
+        # Stream only rows for players with an attribute sample inside the selected range.
+        prior_peaks: dict[str, dict[str, Decimal]] = {
+            player_id: {} for player_id, peaks in period_peaks.items() if peaks
+        }
+        if prior_peaks:
+            prior_placeholders = ', '.join('?' for _ in prior_peaks)
+            prior_rows = conn.execute(
+                f'''
+                select player_id, {attribute_projection}
+                from member_daily_history
+                where player_id in ({prior_placeholders})
+                  and recorded_day != '' and recorded_day < ?
+                  and ({has_attribute_text})
+                ''',
+                [*prior_peaks, selected_start_date],
+            )
+            for row in prior_rows:
+                player_id = to_text(row['player_id'])
+                record_attribute_peak(prior_peaks[player_id], row, period_peaks[player_id])
+
     months = sorted({to_text(row['recorded_day'])[:7] for row in month_rows if to_text(row['recorded_day'])[:7]}, reverse=True)
     rows_by_member: dict[str, list[sqlite3.Row]] = {player_id: [] for player_id in active_members}
     for row in month_rows:
@@ -3098,21 +3137,17 @@ def query_union_monthly_trends(
             'levelDelta': max(level_values) - min(level_values) if level_values else None,
         })
 
-        buff_values = [optional_int(row['damage_buff']) for row in member_rows]
-        buff_values = [value for value in buff_values if value is not None]
-        reduction_values = [optional_int(row['damage_reduction']) for row in member_rows]
-        reduction_values = [value for value in reduction_values if value is not None]
-        buff_delta = max(0, buff_values[-1] - buff_values[0]) if len(buff_values) >= 2 else None
-        reduction_delta = max(0, reduction_values[-1] - reduction_values[0]) if len(reduction_values) >= 2 else None
         attributes = {}
+        baseline = prior_peaks.get(player_id, {})
+        peaks = period_peaks.get(player_id, {})
         for column in attribute_columns:
             current = parse_attribute(latest_rows_by_member[player_id][column])
-            # member_daily_history has one row per (player_id, recorded_day).
-            values = [value for row in member_rows if (value := parse_attribute(row[column])) is not None]
             attributes[column] = {
                 'current': attribute_text(current) if current is not None else None,
-                'delta': attribute_delta(values[0], values[-1]) if len(values) >= 2 else None,
+                'delta': attribute_delta(baseline.get(column), peaks.get(column)),
             }
+        buff_delta = legacy_delta_number(attributes['damage_buff']['delta'])
+        reduction_delta = legacy_delta_number(attributes['damage_reduction']['delta'])
         bonus_rows.append({
             'attributes': attributes,
             'name': display_name,
@@ -3132,7 +3167,7 @@ def query_union_monthly_trends(
         if overall_power_base > 0 else None
     )
     bonus_samples = [row for row in bonus_rows if row['bonusDelta'] is not None]
-    bonus_improved = [row for row in bonus_samples if int(row['bonusDelta']) > 0]
+    bonus_improved = [row for row in bonus_samples if row['bonusDelta'] > 0]
     power_rows.sort(key=lambda row: (optional_int(row['maxPower']) or -1, row['name']), reverse=True)
     bonus_rows.sort(key=lambda row: (row['bonusDelta'] is not None, row['bonusDelta'] or 0, row['name']), reverse=True)
 
@@ -3169,8 +3204,8 @@ def query_union_monthly_trends(
             'improvedCount': len(bonus_improved),
             'damageBuffDeltaTotal': sum(row['damageBuffDelta'] or 0 for row in bonus_samples),
             'damageReductionDeltaTotal': sum(row['damageReductionDelta'] or 0 for row in bonus_samples),
-            'highest': bonus_summary(max(bonus_samples, key=lambda row: int(row['bonusDelta']), default=None)),
-            'lowest': bonus_summary(min(bonus_samples, key=lambda row: int(row['bonusDelta']), default=None)),
+            'highest': bonus_summary(max(bonus_samples, key=lambda row: row['bonusDelta'], default=None)),
+            'lowest': bonus_summary(min(bonus_samples, key=lambda row: row['bonusDelta'], default=None)),
             'rows': bonus_rows,
         },
     }
