@@ -117,6 +117,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       [`/api/mini/data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
       [`/local-data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
       ['/local-admin/daily-update-status', 'GET'],
+      ['/api/mini/data/guild/trends', 'GET'],
       ['/api/mini/registration/discovery', 'POST'],
     ]) {
       const denied = await request(route, tokens[0], method, method === 'POST' ? {} : undefined)
@@ -194,6 +195,18 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(websiteLogin.status, await websiteLogin.clone().text()).toBe(200)
     expect(websiteLogin.headers.get('set-cookie')).toBeTruthy()
     expect(await websiteLogin.json()).toMatchObject({ ok: true, user: result.identity.siteUser })
+
+    const trendPath = '/api/mini/data/guild/trends?view=bonus'
+    const deniedTrend = await miniRequest(trendPath, result.token)
+    expect(deniedTrend.status).toBe(403)
+    expect(await deniedTrend.json()).toMatchObject({ error: 'membership_required' })
+    const trendAdmin = auth.login('review_fixture_admin', 'FixtureAdmin12345').user
+    auth.renewPersonalMembership(trendAdmin, result.identity.siteUser.id, { kind: 'week' }, {
+      regionId: guild.regionId, unionId: guild.unionId,
+    })
+    const allowedTrend = await miniRequest(trendPath, result.token)
+    expect(allowedTrend.status, await allowedTrend.clone().text()).toBe(200)
+    expect(await allowedTrend.json()).toMatchObject({ guildName: guild.allianceName, memberCount: 1 })
 
     const accountPath = '/api/mini/auth/login-account'
     const existingCredentials = { username: 'review_fixture_admin', password: 'FixtureAdmin12345' }
