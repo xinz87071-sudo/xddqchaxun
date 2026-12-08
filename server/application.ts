@@ -4795,16 +4795,21 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/guild/trends') {
-            if (!premiumAllowed) {
+            const miniTrendUser = pathname === '/api/mini/data/guild/trends'
+              && miniIdentity?.bound && !miniIdentity.reviewAccess ? miniBoundUser : null
+            const trendUser = miniTrendUser ?? authUser
+            if (!trendUser || !hasPremiumAccess(trendUser.role)) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可查看妖盟趋势' })
             }
+            const allowMiniMemberTarget = miniTrendUser?.role === 'member'
             const requestedRegionId = cleanText(url.searchParams.get('regionId'))
             const requestedUnionId = cleanText(url.searchParams.get('unionId'))
             const view = url.searchParams.get('view') === 'bonus' ? 'bonus' : 'power'
             const explicitTarget = url.searchParams.has('regionId') || url.searchParams.has('unionId')
+            const isMiniTrendRequest = pathname === '/api/mini/data/guild/trends'
             let requestedTargetRegionId: number
             let unionId: string
-            if (explicitTarget) {
+            if (explicitTarget && !isMiniTrendRequest) {
               requestedTargetRegionId = Number(requestedRegionId)
               unionId = requestedUnionId
               if (url.searchParams.getAll('regionId').length !== 1
@@ -4815,17 +4820,25 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 return sendJson(res, 400, { error: 'invalid_guild_target', message: '请同时提供有效的区服和妖盟' })
               }
             } else {
-              const target = resolveGuildTrendTarget(authUser, {})
+              const target = resolveGuildTrendTarget(trendUser, {
+                regionId: requestedRegionId,
+                unionId: requestedUnionId,
+              }, { allowMiniMemberTarget })
               if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
               requestedTargetRegionId = target.regionId
               unionId = target.unionId
             }
             const targetIdentity = await resolveOwnedCrossGuildIdentity(requestedTargetRegionId, unionId)
-            if (!targetIdentity || (authUser.role !== 'admin' && siteAuth.excludedAllianceIds().has(unionId))) {
+            if (!targetIdentity || (!isMiniTrendRequest && trendUser.role !== 'admin' && siteAuth.excludedAllianceIds().has(unionId))) {
               return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
             }
             const regionId = targetIdentity.canonicalRegionId
             const accessRegionIds = resolvedGuildRegionIds(requestedTargetRegionId, targetIdentity, regionId)
+            if (isMiniTrendRequest && !allowMiniMemberTarget && !accessRegionIds.some((candidateRegionId) => (
+              canReadGuildTrends(trendUser, candidateRegionId, unionId)
+            ))) {
+              return sendJson(res, 403, { error: 'own_guild_required', message: '仅可查看自己的妖盟趋势' })
+            }
             const month = cleanText(url.searchParams.get('month'))
             if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
               return sendJson(res, 400, { error: 'invalid_month', message: '月份格式应为 YYYY-MM' })

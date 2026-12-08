@@ -4,6 +4,7 @@ const EXACT_MINI_DATA_PATHS: Record<string, string> = {
   '/api/mini/data/cross/regions': '/local-data/cross/regions',
   '/api/mini/data/search': '/local-data/search',
   '/api/mini/data/jiuyou': '/local-data/jiuyou',
+  '/api/mini/data/guild/trends': '/local-data/guild/trends',
 }
 
 const MINI_CROSS_GUILD_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/union\/([^/]+)(\/export)?$/
@@ -62,7 +63,7 @@ export function isMiniReadOnlyLocalDataPath(pathname: string) {
 }
 
 export function isMiniAllowedLocalDataPath(pathname: string, method: string | undefined) {
-  if (method === 'GET') return isMiniReadOnlyLocalDataPath(pathname)
+  if (method === 'GET') return pathname === '/local-data/guild/trends' || isMiniReadOnlyLocalDataPath(pathname)
   return method === 'POST' && LOCAL_CROSS_RATING_ACCOUNT_PATH.test(pathname)
 }
 

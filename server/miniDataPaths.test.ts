@@ -15,6 +15,15 @@ const applicationSource = fs.readFileSync(
 )
 
 describe('mini database data paths', () => {
+  it('maps the guild trend read without granting review access or write methods', () => {
+    const pathname = '/local-data/guild/trends'
+    expect(miniDatabaseDataPath('/api/mini/data/guild/trends')).toBe(pathname)
+    expect(isMiniAllowedLocalDataPath(pathname, 'GET')).toBe(true)
+    expect(isMiniReviewAllowedLocalDataPath(pathname, 'GET')).toBe(false)
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      expect(isMiniAllowedLocalDataPath(pathname, method)).toBe(false)
+    }
+  })
   it('gives review identities reads without export, admin or business write privileges', () => {
     const guild = '/local-data/cross/408/union/3112702255'
     for (const pathname of ['/local-data/status', '/local-data/rankings', guild, `${guild.replace('/union', '')}/power-history`]) {
