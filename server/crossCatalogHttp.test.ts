@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import { applyLocalSearchChunk, readLocalSearchProgress } from '../src/localData/searchProgress.ts'
-import type { LocalSearchResponse } from '../src/localData/types.ts'
+import type { LocalSearchResponse, OwnGuildTrendResponse } from '../src/localData/types.ts'
 import type { GuildSupremeLinesData } from '../shared/supremeLines.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
 import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
@@ -182,6 +182,16 @@ it('serves standard groups consistently through cross cards, registration, detai
               guild.regionId, guild.unionId, server, `fixture角色${server}`, guild.name, '1000000')
         }
       }
+      const otherGuild = guilds[1]
+      const otherPlayerId = `${otherGuild.first}${otherGuild.unionId.slice(-4)}`
+      db.prepare(`update member_daily_history set strong_heal='1000',weak_heal='2000'
+        where player_id=? and recorded_day='2026-10-01'`).run(otherPlayerId)
+      db.prepare(`insert into member_daily_history
+        (player_id,recorded_day,recorded_at,region_id,union_id,server_id,player_name,union_name,
+         fight_power,strong_heal,weak_heal)
+        values (?,'2026-10-02','2026-10-02 00:00:00',?,?,?,?,?,'2000000','1350','2250')`)
+        .run(otherPlayerId, otherGuild.regionId, otherGuild.unionId, otherGuild.first,
+          `fixture角色${otherGuild.first}`, otherGuild.name)
       // A pre-transfer observation lives under another guild and source
       // region, before daily history began. The current opaque member URL
       // must still return it without changing membership or rating identity.
@@ -304,6 +314,13 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     expect(anonymous.status).toBe(401)
     await anonymous.arrayBuffer()
     const supremeEndpoint = `/local-data/guild/supreme-lines?regionId=${existing.id}&unionId=${existingGuild.unionId}`
+    const trendsEndpoint = '/local-data/guild/trends'
+    const trendRange = 'startDate=2026-10-02&endDate=2026-10-02'
+    const otherTrendTarget = `regionId=900&unionId=${guilds[1].unionId}`
+    const otherAttributeTrend = `${trendsEndpoint}?${otherTrendTarget}&view=bonus&${trendRange}`
+    const otherPowerTrend = `${trendsEndpoint}?${otherTrendTarget}&view=power&${trendRange}`
+    const adminTrend = await json<OwnGuildTrendResponse>(otherPowerTrend)
+    expect(adminTrend.power.rows).toEqual(expect.arrayContaining([expect.objectContaining({ maxPower: '2000000' })]))
     const recalcEndpoint = '/local-admin/supreme-daily/recalculate'
     const anonymousSupreme = await fetch(`${running.base}${supremeEndpoint}`)
     expect(anonymousSupreme.status).toBe(401)
@@ -340,6 +357,11 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
       const blockedSupreme = await running.request(supremeEndpoint)
       expect(blockedSupreme.status).toBe(403)
       expect(await blockedSupreme.json()).toMatchObject({ error: 'membership_required' })
+      for (const route of [otherAttributeTrend, otherPowerTrend]) {
+        const blockedTrend = await running.request(route)
+        expect(blockedTrend.status).toBe(403)
+        expect(await blockedTrend.json()).toMatchObject({ error: 'membership_required' })
+      }
       const blockedRecalc = await running.request(recalcEndpoint, 'POST')
       expect(blockedRecalc.status).toBe(403)
       expect(await blockedRecalc.json()).toMatchObject({ error: 'admin_required' })
@@ -563,9 +585,8 @@ w.close()
       if (scope === 'next') expect(texts).toContain(guilds[2].name)
       else expect(texts).not.toContain(guilds[2].name)
     }
-    // The generated admin identity becomes a generated premium member for
-    // this check.  A display/source alias may locate the SAME guild, but must
-    // never authorize another guild even in the same physical source/group.
+    // The generated admin identity becomes a premium member. Trend reads may
+    // select another visible guild; export and other permissions must not expand.
     const fixtureAuth = new DatabaseSync(path.join(directory, 'auth.sqlite3'))
     try {
       fixtureAuth.prepare(`update site_users set base_role='user',region_id=900,
@@ -577,6 +598,48 @@ w.close()
         .run(guilds[0].unionId, guilds[0].name, observedAt)
       const me = await json<{ user: { role: string } }>('/api/user/me')
       expect(me.user.role).toBe('member')
+      const ownTrend = await json<OwnGuildTrendResponse>(`${trendsEndpoint}?month=2026-10`)
+      expect(ownTrend.power.rows).toHaveLength(guilds[0].last - guilds[0].first + 1)
+      const ownAliasTrend = await json<OwnGuildTrendResponse>(
+        `${trendsEndpoint}?regionId=2252&unionId=${guilds[0].unionId}&view=bonus&month=2026-10`,
+      )
+      expect(ownAliasTrend.guildName).toBe(guilds[0].name)
+      const attrs = await json<OwnGuildTrendResponse>(otherAttributeTrend)
+      expect(attrs).toMatchObject({
+        guildName: guilds[1].name, availableDates: ['2026-10-01', '2026-10-02'],
+        bonusAvailableDates: ['2026-10-01', '2026-10-02'],
+        bonus: { rows: expect.arrayContaining([expect.objectContaining({
+          attributes: expect.objectContaining({
+            strong_heal: expect.objectContaining({ delta: '350' }),
+            weak_heal: expect.objectContaining({ delta: '250' }),
+          }),
+        })]) },
+      })
+      const memberTrend = await json<OwnGuildTrendResponse>(otherPowerTrend)
+      expect(memberTrend).toEqual(adminTrend)
+      expect(memberTrend.guildName).toBe(guilds[1].name)
+      expect(attrs.power.rows).toEqual(memberTrend.power.rows)
+      const partial = await running.request(`${trendsEndpoint}?regionId=900&view=bonus`)
+      expect(partial.status).toBe(400)
+      expect(await partial.json()).toMatchObject({ error: 'invalid_guild_target' })
+      const repeated = await running.request(`${otherPowerTrend}&regionId=900`)
+      expect(repeated.status).toBe(400)
+      expect(await repeated.json()).toMatchObject({ error: 'invalid_guild_target' })
+      const nonexistent = await running.request(`${trendsEndpoint}?regionId=900&unionId=99999999999&view=bonus`)
+      expect(nonexistent.status).toBe(404)
+      await nonexistent.arrayBuffer()
+      fixtureAuth.prepare(`insert into site_managed_alliances
+        (union_id,region_id,alliance_name,status,created_at,updated_at)
+        values (?,900,?,'excluded',?,?)`).run(guilds[1].unionId, guilds[1].name, observedAt, observedAt)
+      try {
+        for (const route of [otherAttributeTrend, otherPowerTrend]) {
+          const hidden = await running.request(route)
+          expect(hidden.status).toBe(404)
+          await hidden.arrayBuffer()
+        }
+      } finally {
+        fixtureAuth.prepare('delete from site_managed_alliances where union_id=?').run(guilds[1].unionId)
+      }
       expect((await json<GuildSupremeLinesData>(supremeEndpoint)).scope?.id).toBe(existing.id)
       const fixedLegacySupreme = await running.request('/local-data/guild/supreme-lines')
       expect(fixedLegacySupreme.status).toBe(403)

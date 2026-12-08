@@ -9,7 +9,11 @@ const { fetchTrends, params } = vi.hoisted(() => ({
   params: new URLSearchParams('view=bonus&startDate=2026-12-01&endDate=2026-12-04'),
 }))
 vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends }))
-vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: {} }) }))
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
+vi.mock('../api/attributeTrendPreferences', () => ({
+  fetchAttributeTrendPreferences: async () => ({ accountId: 1, columns: null }),
+  saveAttributeTrendPreferences: async () => undefined,
+}))
 vi.mock('../router', () => ({ useSearchParams: () => [params, vi.fn()], Link: 'a' }))
 
 const sample = (delta: string | null) => ({ current: '1000', delta })

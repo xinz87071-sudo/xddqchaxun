@@ -16,7 +16,8 @@ vi.mock('../localData/client', () => ({ fetchGuildTrends }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { role: 'member' } }) }))
 vi.mock('../router', () => ({
   useSearchParams: () => [search.params, search.setParams],
-  Link: ({ to, children }: { to: string; children: ReactNode }) => <a href={to}>{children}</a>,
+  Link: ({ to, children, className }: { to: string; children: ReactNode; className?: string }) =>
+    <a href={to} className={className}>{children}</a>,
 }))
 
 const dates = ['2026-11-01', '2026-11-28']
@@ -80,6 +81,60 @@ async function click(button: HTMLButtonElement | null | undefined) {
 }
 
 describe('guild trend default date range', () => {
+  it('shows both trend tabs for the same external guild and preserves its target and explicit dates', async () => {
+    search.params = new URLSearchParams({
+      regionId: '408', unionId: '3111907704', startDate: dates[0], endDate: dates[1],
+    })
+    await act(async () => root.render(<OwnGuildTrendPage />))
+
+    expect(fetchGuildTrends).toHaveBeenCalledExactlyOnceWith({
+      regionId: '408', unionId: '3111907704', startDate: dates[0], endDate: dates[1],
+    })
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('nav button')]
+    expect(tabs.map(button => button.textContent)).toEqual(['战力提升', '属性提升'])
+    expect(container.querySelector('#guild-trend-power-title')).not.toBeNull()
+    expect(firstName()).toBe('成员1')
+
+    await click(tabs[1])
+    const selectBonus = search.setParams.mock.calls[0][0]
+    search.params = selectBonus(search.params)
+    expect(Object.fromEntries(search.params)).toEqual({
+      view: 'bonus', regionId: '408', unionId: '3111907704', startDate: dates[0], endDate: dates[1],
+    })
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(container.querySelector('#guild-trend-bonus-title')).not.toBeNull()
+    expect(container.querySelector('a.back-link')?.getAttribute('href')).toBe('/guild/cross/408/3111907704')
+    expect(fetchGuildTrends).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads default dates for the selected view without dropping the external guild target', async () => {
+    const target = { regionId: '408', unionId: '3111907704' }
+    search.params = new URLSearchParams(target)
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    await click(container.querySelectorAll<HTMLButtonElement>('nav button')[1])
+    search.params = search.setParams.mock.calls[0][0](search.params)
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(fetchGuildTrends).toHaveBeenNthCalledWith(1, { ...target, startDate: undefined, endDate: undefined })
+    expect(fetchGuildTrends).toHaveBeenNthCalledWith(2, { ...target, view: 'bonus', startDate: undefined, endDate: undefined })
+  })
+
+  it('does not show the previous guild while a different target loads', async () => {
+    search.params = new URLSearchParams({ regionId: '408', unionId: '3111907704' })
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(container.querySelector('.page-sub')?.textContent).toContain('测试盟')
+
+    let finish!: (value: OwnGuildTrendResponse) => void
+    fetchGuildTrends.mockReturnValueOnce(new Promise<OwnGuildTrendResponse>(resolve => { finish = resolve }))
+    search.params = new URLSearchParams({ regionId: '411', unionId: '3111907705' })
+    await act(async () => root.render(<OwnGuildTrendPage />))
+
+    expect(container.querySelector('.page-sub')?.textContent).not.toContain('测试盟')
+    expect(tableRows()).toHaveLength(0)
+    expect(container.querySelector('a.back-link')?.getAttribute('href')).toBe('/guild/cross/411/3111907705')
+    await act(async () => finish({ ...fixture, guildName: '目标盟' }))
+    expect(container.querySelector('.page-sub')?.textContent).toContain('目标盟')
+  })
+
   it.each(['', 'bonus'])('keeps the server default for view=%s without snapping to collection days', async (view) => {
     search.params = new URLSearchParams(view ? { view } : {})
     fetchGuildTrends.mockResolvedValue({

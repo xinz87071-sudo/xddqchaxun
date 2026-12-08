@@ -73,6 +73,61 @@ function registerTestUser(service: SiteAuthService, username: string, gameRoleId
 }
 
 describe('site auth service', () => {
+  it('persists attribute trend columns by account across login and distinguishes defaults from an empty selection', () => {
+    const service = fixture()
+    const first = registerTestUser(service, 'trend_preferences_one')
+    const second = registerTestUser(service, 'trend_preferences_two', '31127467765', '二道友')
+    const columns = ['strong_heal.current', 'parry.delta']
+
+    expect(service.getAttributeTrendColumns(first.user.id)).toBeNull()
+    expect(service.setAttributeTrendColumns(first.user.id, columns)).toEqual(columns)
+    expect(service.setAttributeTrendColumns(second.user.id, [])).toEqual([])
+    service.logout(first.token)
+
+    const root = roots.at(-1)!
+    const reopenedService = new SiteAuthService({
+      authDbPath: path.join(root, 'auth.sqlite3'),
+      historyDbPath: path.join(root, 'history.sqlite3'),
+    })
+    services.push(reopenedService)
+    const relogged = reopenedService.login('trend_preferences_one', 'Password123')
+    expect(reopenedService.getAttributeTrendColumns(relogged.user.id)).toEqual(columns)
+    expect(reopenedService.getAttributeTrendColumns(second.user.id)).toEqual([])
+  })
+
+  it('clears attribute trend columns when a site account is retired and prevents stale writes', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const first = registerTestUser(service, 'trend_prefs_retired')
+    service.setAttributeTrendColumns(first.user.id, ['strong_heal.delta'])
+
+    service.deleteAdminUser(admin, first.user.id)
+
+    const replacement = registerTestUser(service, 'trend_prefs_retired')
+    expect(replacement.user.id).not.toBe(first.user.id)
+    expect(service.getAttributeTrendColumns(replacement.user.id)).toBeNull()
+    expect(() => service.setAttributeTrendColumns(first.user.id, ['parry.delta'])).toThrow(/请先登录/)
+    const db = new DatabaseSync(path.join(roots.at(-1)!, 'auth.sqlite3'), { readOnly: true })
+    try {
+      expect(db.prepare('select count(*) as count from site_user_attribute_trend_preferences').get()).toMatchObject({ count: 0 })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('validates attribute trend column preference payloads before updating settings', () => {
+    const service = fixture()
+    const { user } = registerTestUser(service, 'trend_prefs_validation')
+    const columns = ['healDelta', 'reduce_parry.delta']
+
+    expect(service.setAttributeTrendColumns(user.id, [...columns, 'healDelta'])).toEqual(columns)
+    expect(() => service.setAttributeTrendColumns(user.id, { columns })).toThrow(/列设置无效/)
+    expect(() => service.setAttributeTrendColumns(user.id, [1])).toThrow(/列设置无效/)
+    expect(() => service.setAttributeTrendColumns(user.id, ['with spaces'])).toThrow(/列设置无效/)
+    expect(() => service.setAttributeTrendColumns(user.id, Array(100).fill('healDelta'))).toThrow(/列设置无效/)
+    expect(service.getAttributeTrendColumns(user.id)).toEqual(columns)
+  })
+
   it('stores manual guild ratings in one batch without any quota validation', () => {
     const service = fixture()
     const admin = service.login('admin_test', 'Admin123456').user
@@ -350,6 +405,62 @@ describe('site auth service', () => {
     const duration = new Date(renewed.expiresAt).getTime() - before
     expect(duration).toBeGreaterThanOrEqual(44 * 24 * 60 * 60 * 1000)
     expect(duration).toBeLessThanOrEqual(46 * 24 * 60 * 60 * 1000)
+  })
+
+  it('previews active and all catalog guilds, and renews each confirmed guild exactly once', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const member = registerTestUser(service, 'bulk_member').user
+    const unopened = { ...secondAlliance, regionId: 412, unionId: '3112702257' }
+    const catalog = [alliance, secondAlliance, unopened, alliance]
+    const activeExpiry = service.renewMembership(admin, alliance, { kind: 'week' }).expiresAt
+    const secondExpiry = service.renewMembership(admin, secondAlliance, { kind: 'week' }).expiresAt
+    const expired = service.reduceMembership(admin, secondAlliance, { days: 8, expectedExpiresAt: secondExpiry }).expiresAt
+    const input = { scope: 'all', days: 3 } as const
+    expect(() => service.previewBulkMembershipRenewal(member, catalog, input)).toThrow(/管理员权限/)
+    expect(() => service.previewBulkMembershipRenewal(admin, catalog, { ...input, days: 0 })).toThrow(/天数/)
+    expect(service.previewBulkMembershipRenewal(admin, catalog, { ...input, scope: 'active' }))
+      .toMatchObject({ active: 1, expired: 0, unopened: 0, total: 1 })
+    const preview = service.previewBulkMembershipRenewal(admin, catalog, input)
+    expect(preview).toMatchObject({ ...input, active: 1, expired: 1, unopened: 1, total: 3 })
+    expect(service.listAllianceMembershipHistory(admin, unopened.regionId, unopened.unionId).rows).toEqual([])
+    const confirmed = { ...input, previewToken: preview.previewToken }
+    expect(service.bulkRenewMembership(admin, catalog, confirmed)).toEqual({ updated: 3 })
+    expect(() => service.bulkRenewMembership(admin, catalog, confirmed)).toThrow(/重新预览/)
+    const historyFor = (guild: typeof alliance) =>
+      service.listAllianceMembershipHistory(admin, guild.regionId, guild.unionId).rows
+    expect(historyFor(alliance)[0]).toMatchObject({
+      operation: 'renew', unit: 'day', duration: 3, previousExpiresAt: activeExpiry, operator: 'admin_test',
+      expiresAt: new Date(Date.parse(activeExpiry) + 3 * 86400000).toISOString(),
+    })
+    const reopened = historyFor(secondAlliance)[0]
+    expect(reopened).toMatchObject({ operation: 'renew', previousExpiresAt: expired })
+    expect(Date.parse(reopened.expiresAt) - Date.parse(reopened.occurredAt)).toBe(3 * 86400000)
+    expect(historyFor(unopened)[0]).toMatchObject({ operation: 'open', previousExpiresAt: null })
+  })
+
+  it('rejects stale previews even with unchanged counts and rolls back all changes if a history insert fails', () => {
+    const service = fixture()
+    const admin = service.login('admin_test', 'Admin123456').user
+    const catalog = [alliance, secondAlliance]
+    const input = { scope: 'all', days: 3 } as const
+    service.renewMembership(admin, alliance, { kind: 'week' })
+    const stale = service.previewBulkMembershipRenewal(admin, catalog, input)
+    const latest = service.renewMembership(admin, alliance, { kind: 'week' }).expiresAt
+    expect(() => service.bulkRenewMembership(admin, catalog, { ...input, previewToken: stale.previewToken }))
+      .toThrow(/重新预览/)
+    const preview = service.previewBulkMembershipRenewal(admin, catalog, input)
+    const db = new DatabaseSync(path.join(roots.at(-1)!, 'auth.sqlite3'))
+    try {
+      db.exec(`create trigger reject_bulk_history before insert on site_alliance_membership_history
+        when new.union_id = '${secondAlliance.unionId}'
+        begin select raise(abort, 'fixture rejects history'); end`)
+    } finally { db.close() }
+    expect(() => service.bulkRenewMembership(admin, catalog, { ...input, previewToken: preview.previewToken }))
+      .toThrow(/fixture rejects history/)
+    expect(service.membershipMap().get(`${alliance.regionId}:${alliance.unionId}`)?.expires_at).toBe(latest)
+    expect(service.membershipMap().has(`${secondAlliance.regionId}:${secondAlliance.unionId}`)).toBe(false)
+    expect(service.listAllianceMembershipHistory(admin, alliance.regionId, alliance.unionId).rows).toHaveLength(2)
   })
 
   it('records opening, renewal and deduction with original units and an immutable operator name', () => {

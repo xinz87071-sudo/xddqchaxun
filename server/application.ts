@@ -192,6 +192,7 @@ import {
   resolveRegistrationTarget,
 } from './registrationDiscovery.ts'
 import { hasPremiumAccess } from '../src/auth/access.ts'
+import { isAttributeTrendColumnKey } from '../src/pages/attributeTrendColumns.ts'
 import {
   buildCrossCoverage,
   buildLocalCrossGuildData,
@@ -4799,23 +4800,32 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             const requestedRegionId = cleanText(url.searchParams.get('regionId'))
             const requestedUnionId = cleanText(url.searchParams.get('unionId'))
-            const target = resolveGuildTrendTarget(authUser, {
-              regionId: requestedRegionId,
-              unionId: requestedUnionId,
-            })
-            if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
-            const { regionId: requestedTargetRegionId, unionId } = target
+            const view = url.searchParams.get('view') === 'bonus' ? 'bonus' : 'power'
+            const explicitTarget = url.searchParams.has('regionId') || url.searchParams.has('unionId')
+            let requestedTargetRegionId: number
+            let unionId: string
+            if (explicitTarget) {
+              requestedTargetRegionId = Number(requestedRegionId)
+              unionId = requestedUnionId
+              if (url.searchParams.getAll('regionId').length !== 1
+                || url.searchParams.getAll('unionId').length !== 1
+                || !/^[1-9]\d*$/.test(requestedRegionId)
+                || !Number.isSafeInteger(requestedTargetRegionId)
+                || !/^[1-9]\d{0,31}$/.test(unionId)) {
+                return sendJson(res, 400, { error: 'invalid_guild_target', message: '请同时提供有效的区服和妖盟' })
+              }
+            } else {
+              const target = resolveGuildTrendTarget(authUser, {})
+              if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
+              requestedTargetRegionId = target.regionId
+              unionId = target.unionId
+            }
             const targetIdentity = await resolveOwnedCrossGuildIdentity(requestedTargetRegionId, unionId)
-            if (!targetIdentity) {
+            if (!targetIdentity || (authUser.role !== 'admin' && siteAuth.excludedAllianceIds().has(unionId))) {
               return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
             }
             const regionId = targetIdentity.canonicalRegionId
             const accessRegionIds = resolvedGuildRegionIds(requestedTargetRegionId, targetIdentity, regionId)
-            if (!accessRegionIds.some((candidateRegionId) => (
-              canReadGuildTrends(authUser, candidateRegionId, unionId)
-            ))) {
-              return sendJson(res, 403, { error: 'own_guild_required', message: '仅可查看自己的妖盟趋势' })
-            }
             const month = cleanText(url.searchParams.get('month'))
             if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
               return sendJson(res, 400, { error: 'invalid_month', message: '月份格式应为 YYYY-MM' })
@@ -4842,7 +4852,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
             const result = await loadUnionMonthlyTrendFromRegions(accessRegionIds, unionId, {
-              view: url.searchParams.get('view') === 'bonus' ? 'bonus' : 'power',
+              view,
               month,
               startDate,
               endDate,
@@ -7172,6 +7182,30 @@ function apiMiddleware(): HttpMiddleware {
             return sendJson(res, 200, { user: localUser })
           }
 
+          if (pathname === '/api/user/preferences/attribute-trend') {
+            if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
+            const accountId = localUser.id
+            if (req.method === 'GET') {
+              return sendJson(res, 200, { accountId, columns: siteAuth.getAttributeTrendColumns(accountId) })
+            }
+            if (req.method !== 'PUT') {
+              res.setHeader('Allow', 'GET, PUT')
+              return sendJson(res, 405, { error: 'method_not_allowed' })
+            }
+            const input = parseJsonBody(body)
+            if (input.accountId !== accountId) {
+              return sendJson(res, 409, { error: 'account_changed', message: '登录账号已变化，请重新打开属性提升' })
+            }
+            if (!Array.isArray(input.columns) || !input.columns.every(isAttributeTrendColumnKey)) {
+              return sendJson(res, 400, { error: 'invalid_attribute_trend_columns', message: '属性提升列设置无效' })
+            }
+            try {
+              return sendJson(res, 200, { accountId, columns: siteAuth.setAttributeTrendColumns(accountId, input.columns) })
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
+          }
+
           if (pathname === '/api/user/membership-history' && req.method === 'GET') {
             res.setHeader('Cache-Control', 'no-store')
             if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
@@ -7560,6 +7594,22 @@ function apiMiddleware(): HttpMiddleware {
                 }
               })
             return sendJson(res, 200, { rows })
+          }
+
+          if (req.method === 'POST' && (pathname === '/api/admin/memberships/bulk-preview' || pathname === '/api/admin/memberships/bulk-renew')) {
+            if (localUser?.role !== 'admin') {
+              return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
+            }
+            const { scope, days, previewToken } = parseJsonBody(body)
+            try {
+              const catalog = await loadRegistrationAlliances()
+              const result = pathname.endsWith('/bulk-preview')
+                ? siteAuth.previewBulkMembershipRenewal(localUser, catalog, { scope, days })
+                : siteAuth.bulkRenewMembership(localUser, catalog, { scope, days, previewToken })
+              return sendJson(res, 200, result)
+            } catch (error) {
+              return sendAuthError(res, error)
+            }
           }
 
           if (pathname === '/api/admin/memberships/history' && req.method === 'GET') {

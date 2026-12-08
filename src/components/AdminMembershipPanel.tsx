@@ -6,6 +6,7 @@ import { PowerText } from './PowerText'
 import { formatDate } from '../utils/format'
 import { AdminPersonalMembershipPanel } from './AdminPersonalMembershipPanel'
 import { AdminAllianceMembershipHistory } from './AdminAllianceMembershipHistory'
+import { AdminAllianceMembershipBulkRenewal } from './AdminAllianceMembershipBulkRenewal'
 
 export function AdminMembershipPanel() {
   const [mode, setMode] = useState<'alliance' | 'personal'>('alliance')
@@ -34,7 +35,9 @@ function AdminAllianceMembershipPanel() {
   const [selected, setSelected] = useState<AllianceMembershipRow | null>(null)
   const [days, setDays] = useState(30)
   const [loading, setLoading] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [singleBusy, setBusy] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const busy = singleBusy || batchBusy
   const [historyRevision, setHistoryRevision] = useState(0)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -58,6 +61,7 @@ function AdminAllianceMembershipPanel() {
 
   async function search(event: FormEvent) {
     event.preventDefault()
+    if (busy || loading) return
     await load()
   }
 
@@ -107,10 +111,19 @@ function AdminAllianceMembershipPanel() {
           <p className="hint">会员资格按妖盟生效，盟内已验证账号自动继承。</p>
         </div>
         <form className="admin-membership-search" onSubmit={search}>
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="妖盟、山头或 union_id" />
+          <input value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)} placeholder="妖盟、山头或 union_id" />
           <button className="btn btn-ghost" type="submit" disabled={loading || busy}>{loading ? '查询中…' : '查询'}</button>
         </form>
       </div>
+      <AdminAllianceMembershipBulkRenewal
+        disabled={loading || singleBusy}
+        onPendingChange={setBatchBusy}
+        onApplied={async () => {
+          setMessage(null)
+          await load()
+          setHistoryRevision(current => current + 1)
+        }}
+      />
       {error && <p className="error">{error}</p>}
       {message && <p className="hint">{message}</p>}
       <div className="admin-membership-layout">

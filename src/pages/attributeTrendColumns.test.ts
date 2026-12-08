@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OwnGuildTrendBonusRow } from '../localData/types'
-import { compareAttributeTrendValues, formatAttributeTrendValue, readAttributeTrendValue } from './attributeTrendColumns'
+import { ATTRIBUTE_TREND_COLUMNS, compareAttributeTrendValues, formatAttributeTrendValue, isAttributeDelta, readAttributeTrendValue } from './attributeTrendColumns'
 import { sortBonusTrendRows } from './guildTrendSort'
 
 const sample = (delta: string | null) => ({ current: null, delta })
@@ -56,5 +56,31 @@ describe('combined damage improvement', () => {
     const missing = row({ name: '丙' })
     expect(readAttributeTrendValue(second, 'bonusDelta')).toBe('1974.002')
     expect(sortBonusTrendRows([first, missing, second], { key: 'bonusDelta', direction: 'desc' })).toEqual([second, first, missing])
+  })
+})
+
+describe('paired attribute improvement', () => {
+  it.each([
+    ['healDelta', '强弱疗和提升', 'strong_heal', 'weak_heal', '15.25', '10.25', '25.5', '+2.55%', true],
+    ['spiritDelta', '强弱灵和提升', 'strong_spirit', 'weak_spirit', '25', '0', '25', '+2.5%', true],
+    ['resistanceDelta', '抗破甲＋抗格挡提升', 'reduce_breaking_armor', 'reduce_parry', '0.025', '900719925474099312345.1', '900719925474099312345.125', '+900719925474099312345.125', false],
+    ['offenseDelta', '破甲＋格挡提升', 'breaking_armor', 'parry', '900719925474099312345.1', '0.2', '900719925474099312345.3', '+900719925474099312345.3', false],
+  ] as const)('formats %s using its two exact deltas and correct unit', (
+    key, label, left, right, leftDelta, rightDelta, total, display, percent,
+  ) => {
+    const column = ATTRIBUTE_TREND_COLUMNS.find((definition) => definition.key === key)
+    expect(column).toMatchObject({ label, percent, defaultVisible: false })
+    expect(isAttributeDelta(key)).toBe(true)
+    const member = row({ attributes: { [left]: sample(leftDelta), [right]: sample(rightDelta) } })
+    expect(readAttributeTrendValue(member, key)).toBe(total)
+    expect(formatAttributeTrendValue(readAttributeTrendValue(member, key), percent, true)).toBe(display)
+    expect(readAttributeTrendValue(row({ attributes: { [left]: sample(leftDelta), [right]: sample(null) } }), key)).toBeNull()
+  })
+
+  it('sorts the paired delta with full precision and places missing samples last', () => {
+    const first = row({ name: '甲', attributes: { strong_heal: sample('15.2491'), weak_heal: sample('10') } })
+    const second = row({ name: '乙', attributes: { strong_heal: sample('15.2492'), weak_heal: sample('10') } })
+    const missing = row({ name: '丙' })
+    expect(sortBonusTrendRows([first, missing, second], { key: 'healDelta', direction: 'desc' })).toEqual([second, first, missing])
   })
 })

@@ -43,6 +43,11 @@
   cursor: pointer;
 }
 
+.guild-trend-attribute-picker__status {
+  grid-column: 1 / -1;
+  padding: 0.25rem;
+}
+
 @media (max-width: 640px) {
   .guild-trend-attribute-picker__options {
     right: auto;

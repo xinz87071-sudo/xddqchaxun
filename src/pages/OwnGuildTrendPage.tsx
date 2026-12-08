@@ -33,9 +33,8 @@ import {
   type AttributeTrendColumnKey,
 } from './attributeTrendColumns'
 import { summarizeAttributeTrends } from './attributeTrendSummary'
+import { useAttributeTrendPreferences } from './useAttributeTrendPreferences'
 import './OwnGuildTrendPage.css'
-
-const DEFAULT_ATTRIBUTE_COLUMNS = ATTRIBUTE_TREND_COLUMNS.filter((column) => column.defaultVisible).map((column) => column.key)
 
 function readView(value: string | null): TrendView {
   return value === 'bonus' ? 'bonus' : 'power'
@@ -214,9 +213,12 @@ export function OwnGuildTrendPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedRegionId = searchParams.get('regionId') || ''
   const requestedUnionId = searchParams.get('unionId') || ''
-  const adminTargetRequested = user?.role === 'admin' && Boolean(requestedRegionId && requestedUnionId)
+  const targetRequested = Boolean(requestedRegionId && requestedUnionId)
+  const adminTargetRequested = user?.role === 'admin' && targetRequested
+  const targetKey = `${user?.id}:${user?.role}:${user?.region_id}:${user?.union_id}:${requestedRegionId}:${requestedUnionId}`
+  const [result, setResult] = useState<{ targetKey: string; trend: OwnGuildTrendResponse } | null>(null)
+  const trend = result?.targetKey === targetKey ? result.trend : null
   const view = readView(searchParams.get('view'))
-  const [trend, setTrend] = useState<OwnGuildTrendResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [openDatePicker, setOpenDatePicker] = useState<'start' | 'end' | null>(null)
@@ -225,14 +227,15 @@ export function OwnGuildTrendPage() {
   const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
   const [powerLimit, setPowerLimit] = useState<MemberLimit>(null)
   const [bonusLimit, setBonusLimit] = useState<MemberLimit>(null)
-  const [shownAttributes, setShownAttributes] = useState(() => new Set(DEFAULT_ATTRIBUTE_COLUMNS))
+  const { columns: shownAttributes, status: attributePreferenceStatus, toggle, retry } =
+    useAttributeTrendPreferences(user?.id, view === 'bonus')
   const requestedRange = resolveTrendDateRange(
     searchParams.get('startDate'),
     searchParams.get('endDate'),
   )
   const requestedStart = requestedRange?.startDate
   const requestedEnd = requestedRange?.endDate
-  const defaultView = !requestedRange && view === 'bonus' ? 'bonus' : undefined
+  const requestView = !requestedRange && view === 'bonus' ? 'bonus' : undefined
   const startDate = requestedStart ?? trend?.startDate ?? ''
   const endDate = requestedEnd ?? trend?.endDate ?? ''
   const availableDates = view === 'bonus' ? (trend?.bonusAvailableDates || []) : (trend?.availableDates || [])
@@ -261,15 +264,15 @@ export function OwnGuildTrendPage() {
     setLoading(true)
     setError(null)
     fetchGuildTrends({
-      ...(defaultView ? { view: defaultView } : {}),
+      ...(requestView ? { view: requestView } : {}),
       startDate: requestedStart,
       endDate: requestedEnd,
-      regionId: adminTargetRequested ? requestedRegionId : undefined,
-      unionId: adminTargetRequested ? requestedUnionId : undefined,
+      regionId: targetRequested ? requestedRegionId : undefined,
+      unionId: targetRequested ? requestedUnionId : undefined,
     })
       .then((next) => {
         if (cancelled) return
-        setTrend(next)
+        setResult({ targetKey, trend: next })
       })
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : '趋势数据加载失败')
@@ -280,7 +283,7 @@ export function OwnGuildTrendPage() {
     return () => {
       cancelled = true
     }
-  }, [adminTargetRequested, defaultView, requestedEnd, requestedRegionId, requestedStart, requestedUnionId])
+  }, [requestView, requestedEnd, requestedRegionId, requestedStart, requestedUnionId, targetKey, targetRequested])
 
   const powerRows = trend?.power.rows || []
   const bonusRows = trend?.bonus.rows || []
@@ -292,11 +295,11 @@ export function OwnGuildTrendPage() {
   const powerHasRangeHistory = Boolean(trend?.startDate && powerRows.length)
   const visibleAttributeColumns = ATTRIBUTE_TREND_COLUMNS.filter((column) => shownAttributes.has(column.key))
   const noDataMessage = useMemo(() => {
-    if (!trend?.memberCount) return '当前账号绑定的妖盟没有可用的在盟成员记录。'
+    if (!trend?.memberCount) return '该妖盟没有可用的在盟成员记录。'
     if (!trend.startDate || !trend.endDate) return '尚未采集到可用于范围汇总的成员历史。'
     return `“${trend.startDate} 至 ${trend.endDate}”没有可展示的成员历史。`
   }, [trend])
-  const backGuildPath = adminTargetRequested
+  const backGuildPath = targetRequested
     ? `/guild/cross/${encodeURIComponent(requestedRegionId)}/${encodeURIComponent(requestedUnionId)}`
     : '/guild/self'
 
@@ -313,15 +316,10 @@ export function OwnGuildTrendPage() {
   }
 
   function toggleAttribute(key: AttributeTrendColumnKey) {
-    setShownAttributes((current) => {
-      const next = new Set(current)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
     if (shownAttributes.has(key)) {
       setBonusSort((current) => current.key === key ? DEFAULT_TREND_SORT : current)
     }
+    toggle(key)
   }
 
   function powerDeltaHeader() {
@@ -347,14 +345,14 @@ export function OwnGuildTrendPage() {
     <main className="main-guild guild-trend-page">
       <Link to={backGuildPath} className="back-link guild-trend-back">
         <ArrowLeft size={16} aria-hidden="true" />
-        {adminTargetRequested ? '返回妖盟详情' : '返回我的妖盟'}
+        {targetRequested ? '返回妖盟详情' : '返回我的妖盟'}
       </Link>
 
       <section className="guild-trend-header">
         <div>
           <h1>妖盟趋势</h1>
           <p className="page-sub">
-            {trend?.guildName || '我的妖盟'}
+            {trend?.guildName || (targetRequested ? '跨区妖盟' : '我的妖盟')}
             {trend?.memberCount ? ` · 在盟 ${formatNumber(trend.memberCount)} 人` : ''}
             {adminTargetRequested ? ' · 管理员查看' : ''}
           </p>
@@ -399,10 +397,25 @@ export function OwnGuildTrendPage() {
               <div className="guild-trend-attribute-picker__options" role="group" aria-label="显示属性">
                 {ATTRIBUTE_TREND_COLUMNS.map(({ key, label }) => (
                   <label key={key}>
-                    <input type="checkbox" aria-label={label} checked={shownAttributes.has(key)} onChange={() => toggleAttribute(key)} />
+                    <input
+                      type="checkbox"
+                      aria-label={label}
+                      checked={shownAttributes.has(key)}
+                      disabled={attributePreferenceStatus === 'loading' || attributePreferenceStatus === 'load-error'}
+                      onChange={() => toggleAttribute(key)}
+                    />
                     <span>{label}</span>
                   </label>
                 ))}
+                {attributePreferenceStatus === 'loading' && (
+                  <small className="guild-trend-attribute-picker__status muted" role="status">正在读取设置…</small>
+                )}
+                {(attributePreferenceStatus === 'load-error' || attributePreferenceStatus === 'save-error') && (
+                  <div className="guild-trend-attribute-picker__status" role="status">
+                    {attributePreferenceStatus === 'load-error' ? '设置读取失败' : '设置保存失败'}
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={retry}>重试</button>
+                  </div>
+                )}
               </div>
             </details>
           )}

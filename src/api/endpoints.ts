@@ -7,6 +7,8 @@ import type {
   AdminUserListResponse,
   AdminUserStatusFilter,
   AllianceTopRow,
+  AllianceMembershipBulkRenewalInput,
+  AllianceMembershipBulkRenewalPreview,
   AllianceMembershipHistoryPage,
   AllianceMembershipRow,
   AllianceTagAdminResponse,
@@ -262,6 +264,16 @@ export async function reduceAllianceMembership(input: {
   expectedExpiresAt: string
 }) {
   const { data } = await api.post<{ ok: boolean; expiresAt: string }>('/admin/memberships/reduce', input)
+  return data
+}
+
+export async function previewAllianceMembershipBulkRenewal(input: AllianceMembershipBulkRenewalInput) {
+  const { data } = await api.post<AllianceMembershipBulkRenewalPreview>('/admin/memberships/bulk-preview', input)
+  return data
+}
+
+export async function renewAllianceMembershipsInBulk(input: AllianceMembershipBulkRenewalInput & { previewToken: string }) {
+  const { data } = await api.post<{ updated: number }>('/admin/memberships/bulk-renew', input)
   return data
 }
 

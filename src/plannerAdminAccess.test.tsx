@@ -12,7 +12,7 @@ vi.mock('./pages/RankingsPage', () => ({ RankingsPage: () => null }))
 vi.mock('./pages/LoginPage', () => ({ LoginPage: () => null }))
 vi.mock('./localData/client', async original => ({ ...await original<typeof import('./localData/client')>(),
   fetchOwnedCrossGuild: async () => ({ guild: state.guild, members: [], departed: [], joined: [], changes: { days: 30, joined: 0, left: 0 },
-    access: { premium: true, ownGuild: true, canConfigureRatingAccount: false, canOpenOverview: false, canExportMembers: false, exportOptions: [] }, meta: { ratingConfigured: false } }),
+    access: { premium: state.user?.role === 'member' || state.user?.role === 'admin', ownGuild: Boolean(state.guild?.is_own_alliance), canConfigureRatingAccount: false, canOpenOverview: false, canExportMembers: false, exportOptions: [] }, meta: { ratingConfigured: false } }),
   fetchLocalCrossPowerHistory: async () => [],
 }))
 import App from './App'
@@ -57,5 +57,22 @@ it.each(['member', 'admin'] as const)('limits the real rated-guild planner actio
   window.history.replaceState({}, '', '/guild/cross/101/test-a')
   await act(async () => { root.render(<BrowserRouter><Route path="/guild/cross/:regionId/:unionId"><GuildPage /></Route></BrowserRouter>); await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(container.textContent).toContain('测试盟')
+  expect(Boolean(container.querySelector('a[href^="/alliance-planner"]'))).toBe(role === 'admin')
+})
+
+it.each([
+  ['user', false, null],
+  ['user', true, null],
+  ['member', false, '/guild/trends?regionId=101&unionId=1234'],
+  ['member', true, '/guild/trends'],
+  ['admin', false, '/guild/trends?regionId=101&unionId=1234'],
+] as const)('renders the guild trend action for %s as appropriate (own guild=%s)', async (role, own, href) => {
+  state.user = user(role)
+  state.guild = { ...state.guild!, union_id: '1234', is_own_alliance: own }
+  window.history.replaceState({}, '', '/guild/cross/101/1234')
+  await act(async () => root.render(<BrowserRouter><Route path="/guild/cross/:regionId/:unionId"><GuildPage /></Route></BrowserRouter>))
+  expect(container.textContent).toContain('测试盟')
+  const trendLinks = [...container.querySelectorAll('a[href^="/guild/trends"]')]
+  expect(trendLinks.map(link => [link.getAttribute('href'), link.textContent?.trim()])).toEqual(href ? [[href, '妖盟趋势']] : [])
   expect(Boolean(container.querySelector('a[href^="/alliance-planner"]'))).toBe(role === 'admin')
 })

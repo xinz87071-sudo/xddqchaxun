@@ -9,6 +9,18 @@ export type SiteRole = 'admin' | 'member' | 'user'
 
 const MAX_ALLIANCE_TAG_BATCH = 5_000
 const MAX_MANUAL_GUILD_RATING_BATCH = 100
+const MAX_ATTRIBUTE_TREND_COLUMNS = 40
+const ATTRIBUTE_TREND_COLUMN_KEY = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?$/i
+
+function normalizeAttributeTrendColumns(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ATTRIBUTE_TREND_COLUMNS) return null
+  const columns = new Set<string>()
+  for (const key of value) {
+    if (typeof key !== 'string' || key.length > 48 || !ATTRIBUTE_TREND_COLUMN_KEY.test(key)) return null
+    columns.add(key)
+  }
+  return [...columns]
+}
 
 export interface SiteAllianceIdentity {
   allianceId: number
@@ -17,6 +29,9 @@ export interface SiteAllianceIdentity {
   regionName: string
   unionId: string
 }
+
+type BulkMembershipInput = { scope: unknown; days: unknown }
+const BULK_MEMBERSHIP_PREVIEW_TTL_MS = 5 * 60_000
 
 interface SiteRegistrationInput {
   username: unknown
@@ -578,6 +593,7 @@ export class SiteAuthService {
   private readonly sessionDays: number
   private readonly miniIdentitySecret: string
   private readonly clock: () => Date
+  private readonly bulkMembershipPreviews = new Map<number, { token: string; fingerprint: string; validUntil: number }>()
 
   constructor(config: SiteAuthConfig) {
     this.config = config
@@ -628,6 +644,10 @@ export class SiteAuthService {
         expires_at text not null
       );
       create index if not exists idx_site_sessions_user on site_sessions(user_id);
+      create table if not exists site_user_attribute_trend_preferences (
+        user_id integer primary key references site_users(id) on delete cascade,
+        columns_json text not null
+      );
       create table if not exists mini_identities (
         id integer primary key autoincrement,
         provider text not null default 'wechat',
@@ -971,6 +991,35 @@ export class SiteAuthService {
 
   private userById(id: number) {
     return this.authDb.prepare('select * from site_users where id = ? and deleted_at is null').get(id) as UserRow | undefined
+  }
+
+  getAttributeTrendColumns(userId: number): string[] | null {
+    const row = this.authDb.prepare(`
+      select preferences.columns_json
+      from site_users as users
+      left join site_user_attribute_trend_preferences as preferences on preferences.user_id = users.id
+      where users.id = ? and users.disabled = 0 and users.deleted_at is null
+    `).get(userId) as { columns_json: string | null } | undefined
+    if (!row) throw new SiteAuthError('authentication_required', 401, '请先登录')
+    if (row.columns_json === null) return null
+    try {
+      return normalizeAttributeTrendColumns(JSON.parse(row.columns_json))
+    } catch {
+      return null
+    }
+  }
+
+  setAttributeTrendColumns(userId: number, columns: unknown): string[] {
+    const normalized = normalizeAttributeTrendColumns(columns)
+    if (!normalized) throw new SiteAuthError('invalid_attribute_trend_columns', 400, '属性提升列设置无效')
+    const result = this.authDb.prepare(`
+      insert into site_user_attribute_trend_preferences (user_id, columns_json)
+      select id, ? from site_users
+      where id = ? and disabled = 0 and deleted_at is null
+      on conflict (user_id) do update set columns_json = excluded.columns_json
+    `).run(JSON.stringify(normalized), userId)
+    if (!result.changes) throw new SiteAuthError('authentication_required', 401, '请先登录')
+    return normalized
   }
 
   private assertAdmin(admin: SiteUser) {
@@ -2539,6 +2588,7 @@ export class SiteAuthService {
       const revoked = this.authDb.prepare('delete from site_sessions where user_id = ?').run(userId)
       this.authDb.prepare('delete from mini_binding_codes where site_user_id = ?').run(userId)
       this.authDb.prepare('delete from site_personal_memberships where user_id = ?').run(userId)
+      this.authDb.prepare('delete from site_user_attribute_trend_preferences where user_id = ?').run(userId)
       this.authDb.prepare(`
         update mini_identities
         set site_user_id = null, last_site_user_id = null, bound_at = null, unbound_at = ?,
@@ -3242,6 +3292,83 @@ export class SiteAuthService {
       operator: string
     }>
     return { rows: rows.slice(0, pageSize), nextBeforeId: rows.length > pageSize ? rows[pageSize - 1].id : null }
+  }
+
+  private bulkMembershipPlan(catalog: readonly SiteAllianceIdentity[], input: BulkMembershipInput, now: Date) {
+    const { scope, days } = input
+    if (scope !== 'active' && scope !== 'all') {
+      throw new SiteAuthError('invalid_membership_scope', 400, '请选择有效的妖盟范围')
+    }
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 3650) {
+      throw new SiteAuthError('invalid_membership_duration', 400, '增加天数须为 1-3650 的整数')
+    }
+    const memberships = this.membershipMap()
+    const eligible = new Map(catalog.map(alliance => [`${alliance.regionId}:${alliance.unionId}`, alliance]))
+    const targets = []
+    const counts = { active: 0, expired: 0, unopened: 0 }
+    for (const key of [...eligible.keys()].sort()) {
+      const previousExpiresAt = memberships.get(key)?.expires_at as string | undefined ?? null
+      const previousTime = previousExpiresAt === null ? NaN : Date.parse(previousExpiresAt)
+      const category = previousExpiresAt === null ? 'unopened' : previousTime > now.getTime() ? 'active' : 'expired'
+      if (scope === 'active' && category !== 'active') continue
+      counts[category]++
+      targets.push({ key, alliance: eligible.get(key)!, previousExpiresAt, previousTime, category })
+    }
+    const fingerprint = createHash('sha256').update(JSON.stringify([
+      scope, days, targets.map(({ key, previousExpiresAt, category }) => [key, previousExpiresAt, category]),
+    ])).digest('hex')
+    return { summary: { scope, days, total: targets.length, ...counts }, fingerprint, targets }
+  }
+
+  previewBulkMembershipRenewal(admin: SiteUser, catalog: readonly SiteAllianceIdentity[], input: BulkMembershipInput) {
+    const actor = this.assertAdmin(admin)
+    const now = this.clock()
+    for (const [id, saved] of this.bulkMembershipPreviews) {
+      if (saved.validUntil <= now.getTime()) this.bulkMembershipPreviews.delete(id)
+    }
+    const { summary, fingerprint } = this.bulkMembershipPlan(catalog, input, now)
+    const previewToken = randomBytes(32).toString('base64url')
+    this.bulkMembershipPreviews.set(actor.id, { token: previewToken, fingerprint, validUntil: now.getTime() + BULK_MEMBERSHIP_PREVIEW_TTL_MS })
+    return { ...summary, previewToken }
+  }
+
+  bulkRenewMembership(admin: SiteUser, catalog: readonly SiteAllianceIdentity[], input: BulkMembershipInput & { previewToken: unknown }) {
+    const actor = this.assertAdmin(admin)
+    const now = this.clock()
+    const stale = () => new SiteAuthError('membership_preview_stale', 409, '预览已失效或妖盟会员状态已变化，请重新预览后确认')
+    const preview = this.bulkMembershipPreviews.get(actor.id)
+    if (!preview || preview.token !== input.previewToken || preview.validUntil <= now.getTime()) throw stale()
+    this.bulkMembershipPreviews.delete(actor.id)
+    this.authDb.exec('begin immediate')
+    try {
+      const { summary, fingerprint, targets } = this.bulkMembershipPlan(catalog, input, now)
+      if (!targets.length || fingerprint !== preview.fingerprint) throw stale()
+      const occurredAt = now.toISOString()
+      const upsert = this.authDb.prepare(`
+        insert into site_alliance_memberships (region_id, union_id, alliance_id, alliance_name, expires_at, updated_at, updated_by)
+        values (?, ?, ?, ?, ?, ?, ?)
+        on conflict(region_id, union_id) do update set
+          alliance_id = excluded.alliance_id, alliance_name = excluded.alliance_name,
+          expires_at = excluded.expires_at, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+      `)
+      const history = this.authDb.prepare(`
+        insert into site_alliance_membership_history
+          (region_id, union_id, operation, unit, duration, previous_expires_at, expires_at, occurred_at, operator)
+        values (?, ?, ?, 'day', ?, ?, ?, ?, ?)
+      `)
+      for (const { alliance, previousExpiresAt, previousTime, category } of targets) {
+        const baseTime = category === 'active' ? previousTime : now.getTime()
+        const expiresAt = new Date(baseTime + summary.days * 86400000).toISOString()
+        upsert.run(alliance.regionId, alliance.unionId, alliance.allianceId, alliance.allianceName, expiresAt, occurredAt, actor.id)
+        history.run(alliance.regionId, alliance.unionId, category === 'unopened' ? 'open' : 'renew',
+          summary.days, previousExpiresAt, expiresAt, occurredAt, actor.username)
+      }
+      this.authDb.exec('commit')
+      return { updated: targets.length }
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
   }
 
   private changeAllianceMembership(

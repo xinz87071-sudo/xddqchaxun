@@ -58,12 +58,12 @@ describe('GuildPage shared guild comparison', () => {
 })
 
 describe('guild trend entry', () => {
-  it('shows administrators a direct trend link for every cross-guild detail', () => {
-    expect(source).toContain("const canViewGuildTrend = isLocalCrossGuild && (currentIsOwnGuild || user?.role === 'admin')")
-    expect(source).toContain('const guildTrendPath = user?.role === \'admin\'')
+  it('links to the full trend view for premium cross-guild details', () => {
+    expect(source).toContain('const canViewGuildTrend = isLocalCrossGuild && premiumAccess && hasPremiumAccess(user?.role)')
     expect(source).toContain('regionId=${encodeURIComponent(regionId)}')
     expect(source).toContain('unionId=${encodeURIComponent(unionId)}')
     expect(source).toContain('{canViewGuildTrend && (')
+    expect(source).not.toContain('/guild/trends?view=bonus&regionId=')
   })
 })
 
@@ -78,7 +78,7 @@ describe('guild activity overview entry', () => {
 
 describe('guild alliance planner entry', () => {
   it('does not offer the planner entry for a guild without any displayed rating', () => {
-    expect(source).toContain("{user?.role === 'admin' && canViewGuildTrend && premiumAccess && guild.has_rating === true && (")
+    expect(source).toContain("{user?.role === 'admin' && canViewGuildTrend && guild.has_rating === true && (")
   })
 })
 

@@ -1,7 +1,23 @@
-import type { GuildTrendAttribute, OwnGuildTrendBonusRow } from '../localData/types'
+import type { GuildTrendAttribute, OwnGuildTrendBonusRow } from '../localData/types.ts'
 
 type AttributeMetric = 'current' | 'delta'
-export type AttributeTrendColumnKey = `${GuildTrendAttribute}.${AttributeMetric}` | 'bonusDelta'
+const PAIRED_ATTRIBUTE_DELTAS = [
+  { key: 'healDelta', label: '强弱疗和提升', percent: true, attributes: ['strong_heal', 'weak_heal'] },
+  { key: 'spiritDelta', label: '强弱灵和提升', percent: true, attributes: ['strong_spirit', 'weak_spirit'] },
+  { key: 'resistanceDelta', label: '抗破甲＋抗格挡提升', percent: false, attributes: ['reduce_breaking_armor', 'reduce_parry'] },
+  { key: 'offenseDelta', label: '破甲＋格挡提升', percent: false, attributes: ['breaking_armor', 'parry'] },
+] as const satisfies readonly {
+  key: string
+  label: string
+  percent: boolean
+  attributes: readonly [GuildTrendAttribute, GuildTrendAttribute]
+}[]
+
+export type AttributeTrendColumnKey =
+  | `${GuildTrendAttribute}.${AttributeMetric}`
+  | 'bonusDelta'
+  | typeof PAIRED_ATTRIBUTE_DELTAS[number]['key']
+
 type LegacyValueKey = Exclude<keyof OwnGuildTrendBonusRow, 'name' | 'attributes'>
 interface AttributeTrendColumn {
   key: AttributeTrendColumnKey
@@ -28,6 +44,7 @@ export const ATTRIBUTE_TREND_COLUMNS: readonly AttributeTrendColumn[] = [
   ...([
     ['parry', '格挡'], ['reduce_parry', '抗格挡'], ['breaking_armor', '破甲'], ['reduce_breaking_armor', '抗破甲'],
   ] as const).flatMap(([key, label]) => [column(key, 'current', `当前${label}`, false), column(key, 'delta', `${label}提升`, false)]),
+  ...PAIRED_ATTRIBUTE_DELTAS.map(({ key, label, percent }) => ({ key, label, percent, defaultVisible: false })),
 ]
 
 function column(key: GuildTrendAttribute, metric: AttributeMetric, label: string, percent: boolean): AttributeTrendColumn {
@@ -35,9 +52,16 @@ function column(key: GuildTrendAttribute, metric: AttributeMetric, label: string
 }
 
 const columnsByKey = new Map(ATTRIBUTE_TREND_COLUMNS.map((item) => [item.key, item]))
+const pairedDeltasByKey = new Map<AttributeTrendColumnKey, readonly [GuildTrendAttribute, GuildTrendAttribute]>(
+  PAIRED_ATTRIBUTE_DELTAS.map(({ key, attributes }) => [key, attributes]),
+)
+
+export function isAttributeTrendColumnKey(value: unknown): value is AttributeTrendColumnKey {
+  return typeof value === 'string' && columnsByKey.has(value as AttributeTrendColumnKey)
+}
 
 export function isAttributeDelta(key: AttributeTrendColumnKey) {
-  return key === 'bonusDelta' || key.endsWith('.delta')
+  return key === 'bonusDelta' || key.endsWith('.delta') || pairedDeltasByKey.has(key)
 }
 
 export function readAttributeTrendValue(row: OwnGuildTrendBonusRow, key: AttributeTrendColumnKey): string | null {
@@ -49,6 +73,13 @@ export function readAttributeTrendValue(row: OwnGuildTrendBonusRow, key: Attribu
     // sample in the new fields must not be replaced by that legacy number.
     if (row.attributes?.damage_buff || row.attributes?.damage_reduction || row.bonusDelta == null) return null
     return String(Math.max(0, row.bonusDelta))
+  }
+  const pairedAttributes = pairedDeltasByKey.get(key)
+  if (pairedAttributes) {
+    const [left, right] = pairedAttributes
+    const leftDelta = readAttributeTrendValue(row, `${left}.delta`)
+    const rightDelta = readAttributeTrendValue(row, `${right}.delta`)
+    return leftDelta == null || rightDelta == null ? null : sumNonnegativeDecimals(leftDelta, rightDelta)
   }
   const legacy = columnsByKey.get(key)?.legacy
   const fallback = legacy ? row[legacy] : null

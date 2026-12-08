@@ -119,6 +119,19 @@ export interface AllianceMembershipRow extends RegistrationAlliance {
   active: boolean
 }
 
+export interface AllianceMembershipBulkRenewalInput {
+  scope: 'active' | 'all'
+  days: number
+}
+
+export interface AllianceMembershipBulkRenewalPreview extends AllianceMembershipBulkRenewalInput {
+  total: number
+  active: number
+  expired: number
+  unopened: number
+  previewToken: string
+}
+
 export interface AllianceMembershipHistoryEntry {
   id: number
   operation: 'open' | 'renew' | 'reduce'

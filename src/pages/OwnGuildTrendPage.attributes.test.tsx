@@ -4,16 +4,26 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { OwnGuildTrendPage } from './OwnGuildTrendPage'
 
-const { fetchTrends, params, setParams } = vi.hoisted(() => ({
+const { fetchTrends, readColumns, saveColumns, auth, params, setParams } = vi.hoisted(() => ({
   fetchTrends: vi.fn(),
+  readColumns: vi.fn(),
+  saveColumns: vi.fn(),
+  auth: { id: 1 },
   params: new URLSearchParams('view=bonus&startDate=2026-12-01&endDate=2026-12-04'),
   setParams: vi.fn(),
 }))
 vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends }))
-vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: {} }) }))
+vi.mock('../api/attributeTrendPreferences', () => ({
+  fetchAttributeTrendPreferences: readColumns,
+  saveAttributeTrendPreferences: saveColumns,
+}))
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: auth.id } }) }))
 vi.mock('../router', () => ({ useSearchParams: () => [params, setParams], Link: 'a' }))
 
 it('keeps the default columns and toggles exact-valued attribute columns without reloading', async () => {
+  auth.id = 1
+  readColumns.mockResolvedValue({ accountId: 1, columns: null })
+  saveColumns.mockResolvedValue(undefined)
   const dates = ['2026-12-01', '2026-12-04']
   fetchTrends.mockResolvedValue({
     guildName: '测试盟', memberCount: 1, startDate: dates[0], endDate: dates[1],
@@ -58,6 +68,49 @@ it('keeps the default columns and toggles exact-valued attribute columns without
     await act(async () => toggle('当前格挡').click())
     expect(host.querySelector(sortParry)?.closest('th')?.getAttribute('aria-sort')).toBe('none')
     expect(fetchTrends).toHaveBeenCalledTimes(fetchCount)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('saves even an empty selection in click order and reloads preferences independently for each account', async () => {
+  auth.id = 12
+  const saved = new Map<number, string[]>([[12, ['healDelta']], [18, ['offenseDelta']]])
+  readColumns.mockImplementation(async () => ({ accountId: auth.id, columns: saved.get(auth.id) }))
+  let finishFirstWrite!: () => void
+  saveColumns.mockReset().mockImplementation(async (id: number, columns: string[]) => {
+    saved.set(id, columns)
+  }).mockImplementationOnce(async (id: number, columns: string[]) => {
+    await new Promise<void>(resolve => { finishFirstWrite = resolve })
+    saved.set(id, columns)
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const checked = () => [...host.querySelectorAll('input:checked')].map(input => input.getAttribute('aria-label'))
+  const toggle = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  try {
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(checked()).toEqual(['强弱疗和提升'])
+    await act(async () => toggle('强弱灵和提升').click())
+    await act(async () => {
+      toggle('强弱疗和提升').click()
+      toggle('强弱灵和提升').click()
+    })
+    expect(checked()).toEqual([])
+    expect(saveColumns).toHaveBeenCalledTimes(1)
+    await act(async () => finishFirstWrite())
+    expect(saved.get(12)).toEqual([])
+    await act(async () => root.render(null))
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(checked()).toEqual([])
+
+    auth.id = 18
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(checked()).toEqual(['破甲＋格挡提升'])
   } finally {
     await act(async () => root.unmount())
     host.remove()

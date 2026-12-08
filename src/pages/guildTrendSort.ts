@@ -1,6 +1,11 @@
 import type { OwnGuildTrendBonusRow, OwnGuildTrendPowerRow } from '../localData/types'
 import { comparePower } from '../utils/format'
-import { compareAttributeTrendValues, readAttributeTrendValue, type AttributeTrendColumnKey } from './attributeTrendColumns'
+import {
+  compareAttributeTrendValues,
+  isAttributeTrendColumnKey,
+  readAttributeTrendValue,
+  type AttributeTrendColumnKey,
+} from './attributeTrendColumns'
 
 export type TrendView = 'power' | 'bonus'
 export type TrendSortDirection = 'asc' | 'desc' | null
@@ -119,13 +124,9 @@ export function sortBonusTrendRows(
   sort: TrendSort<BonusTrendSortKey>,
 ) {
   return sortRows(rows, sort, (left, right, key, direction) => {
-    if (isAttributeColumnKey(key)) {
+    if (isAttributeTrendColumnKey(key)) {
       return compareOptional(readAttributeTrendValue(left, key), readAttributeTrendValue(right, key), compareAttributeTrendValues, direction)
     }
     return compareOptional(left[key], right[key], (a, b) => a - b, direction)
   })
-}
-
-function isAttributeColumnKey(key: BonusTrendSortKey): key is AttributeTrendColumnKey {
-  return key === 'bonusDelta' || key.includes('.')
 }

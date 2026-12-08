@@ -178,7 +178,7 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       ) select ?, password_hash, 'user', ?, ?, 8, '旧妖盟名', ?, '测试山头', ?, ?, ?
         from site_users where username = 'fixtureadmin'`)
       const selectedId = Number(insert.run('fixtureFormerMember', '300000001', '历史成员', regionId, unionId, observedAt, observedAt).lastInsertRowid)
-      insert.run('fixtureBystander', '300000002', '其他用户', regionId, unionId, observedAt, observedAt)
+      const otherId = Number(insert.run('fixtureBystander', '300000002', '其他用户', regionId, unionId, observedAt, observedAt).lastInsertRowid)
       const account = async (username: string) => {
         const response = await fetch(`${base}/api/user/login`, {
           method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
@@ -193,6 +193,42 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       }
       const memberRequest = await account('fixtureFormerMember')
       const otherRequest = await account('fixtureBystander')
+
+      // Two real website sessions in the same guild must have independent column preferences.
+      const preferencesRoute = '/api/user/preferences/attribute-trend'
+      const preferenceWrite = (accountId: number, columns: string[]): RequestInit => ({
+        method: 'PUT', body: JSON.stringify({ accountId, columns }),
+      })
+      const assertPreferences = async (response: Response, accountId: number, columns: string[] | null) => {
+        expect(response.status, await response.clone().text()).toBe(200)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        expect(await response.json()).toEqual({ accountId, columns })
+      }
+      for (const init of [{}, preferenceWrite(selectedId, [])]) {
+        const unauthenticated = await fetch(`${base}${preferencesRoute}`, {
+          ...init, headers: { Origin: base, 'Content-Type': 'application/json' },
+        })
+        expect(unauthenticated.status).toBe(401)
+        expect(await unauthenticated.json()).toMatchObject({ error: 'authentication_required' })
+      }
+      const selectedColumns = ['healDelta', 'spiritDelta', 'resistanceDelta', 'offenseDelta', 'damage_buff.current']
+      await assertPreferences(await memberRequest(preferencesRoute), selectedId, null)
+      await assertPreferences(await memberRequest(preferencesRoute, preferenceWrite(selectedId, selectedColumns)), selectedId, selectedColumns)
+      await assertPreferences(await otherRequest(preferencesRoute), otherId, null)
+      const stale = await otherRequest(preferencesRoute, preferenceWrite(selectedId, ['bonusDelta']))
+      expect(stale.status).toBe(409)
+      expect(await stale.json()).toMatchObject({ error: 'account_changed' })
+      await assertPreferences(await otherRequest(preferencesRoute), otherId, null)
+      const invalid = await memberRequest(preferencesRoute, preferenceWrite(selectedId, ['not_a_column']))
+      expect(invalid.status).toBe(400)
+      expect(await invalid.json()).toMatchObject({ error: 'invalid_attribute_trend_columns' })
+      await assertPreferences(await otherRequest(preferencesRoute, preferenceWrite(otherId, [])), otherId, [])
+      const otherNewSession = await account('fixtureBystander')
+      await assertPreferences(await otherNewSession(preferencesRoute), otherId, [])
+      expect(db.prepare('select columns_json from site_user_attribute_trend_preferences where user_id = ?').get(otherId))
+        .toMatchObject({ columns_json: '[]' })
+      await assertPreferences(await memberRequest(preferencesRoute), selectedId, selectedColumns)
+
       const historyDenied = await memberRequest(historyRoute)
       expect(historyDenied.status).toBe(403)
       await historyDenied.arrayBuffer()
@@ -323,6 +359,36 @@ process.stdin.once('data', () => { const stopped = app.close(); server.closeAllC
       expect(duplicateDelete.status).toBe(404)
       await duplicateDelete.arrayBuffer()
       expect(await readHistory()).toEqual(historyAfterRenewal)
+
+      const bulkPreviewRoute = '/api/admin/memberships/bulk-preview'
+      const bulkRenewRoute = '/api/admin/memberships/bulk-renew'
+      const post = (data: object): RequestInit => ({ method: 'POST', body: JSON.stringify(data) })
+      const bulk = { scope: 'all', days: 3 }
+      for (const path of [bulkPreviewRoute, bulkRenewRoute]) {
+        const deniedBulk = await otherRequest(path, post(bulk))
+        expect(deniedBulk.status).toBe(403)
+        await deniedBulk.arrayBuffer()
+      }
+      const invalidBulk = await request(bulkPreviewRoute, post({ ...bulk, days: 1.5 }))
+      expect(invalidBulk.status).toBe(400)
+      await invalidBulk.arrayBuffer()
+      const previewResponse = await request(`${bulkPreviewRoute}?q=${encodeURIComponent('再次更名')}`, post(bulk))
+      expect(previewResponse.status).toBe(200)
+      const preview = await previewResponse.json() as { previewToken: string }
+      expect(preview).toMatchObject({ ...bulk, total: 3, active: 1, expired: 1, unopened: 1 })
+      expect(await readHistory()).toEqual(historyAfterRenewal)
+      const confirmBulk = post({ ...bulk, previewToken: preview.previewToken })
+      const [firstBulk, duplicateBulk] = await Promise.all([
+        request(bulkRenewRoute, confirmBulk), request(bulkRenewRoute, confirmBulk),
+      ])
+      expect([firstBulk.status, duplicateBulk.status].sort()).toEqual([200, 409])
+      const applied = firstBulk.ok ? firstBulk : duplicateBulk
+      const rejected = firstBulk.ok ? duplicateBulk : firstBulk
+      expect(await applied.json()).toEqual({ updated: 3 })
+      expect(await rejected.json()).toMatchObject({ error: 'membership_preview_stale' })
+      expect((await readHistory()).rows[0]).toMatchObject({ operation: 'renew', duration: 3, unit: 'day' })
+      expect((await readHistory(`/api/admin/memberships/history?regionId=${regionId}&unionId=3100405175`)).rows)
+        .toEqual([expect.objectContaining({ operation: 'open', duration: 3, unit: 'day' })])
     } finally { db.close() }
     const anonymous = await fetch(`${base}/api/admin/memberships`)
     expect(anonymous.status).toBe(403)
