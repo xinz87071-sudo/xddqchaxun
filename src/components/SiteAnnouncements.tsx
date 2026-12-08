@@ -68,7 +68,6 @@ export function SiteAnnouncements() {
       <div className="site-announcement-layout">
         <header>
           <h2 ref={heading} tabIndex={-1} id="site-announcement-heading">网站公告</h2>
-          {displayed.length > 1 && <small>共 {displayed.length} 条 · 从旧到新</small>}
         </header>
         <div className="site-announcement-scroll" tabIndex={0} role="region" aria-label="公告正文">
           <AnnouncementEntries announcements={displayed} />

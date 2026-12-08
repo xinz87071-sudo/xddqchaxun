@@ -54,6 +54,7 @@ describe('site announcements', () => {
     request.mockResolvedValue({ ok: true, json: async () => ({ announcements: [old, newer] }) })
     await visit()
     expect([...host.querySelectorAll('dialog[open] article h3')].map(el => el.textContent)).toEqual([old.title, newer.title])
+    expect(host.querySelector('dialog[open] header')?.textContent).toBe('网站公告')
     await act(async () => host.querySelector<HTMLButtonElement>('button')?.click())
     await leave()
     await visit()

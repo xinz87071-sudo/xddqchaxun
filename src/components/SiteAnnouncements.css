@@ -16,7 +16,7 @@
 .site-announcement-layout > header, .site-announcement-layout > footer { padding: 1rem 1.25rem; }
 .site-announcement-layout > header { border-bottom: 1px solid var(--border); }
 .site-announcement-layout > header h2 { margin: 0; }
-.site-announcement-layout > header small, .site-announcement-entry time { color: var(--fg-secondary); }
+.site-announcement-entry time { color: var(--fg-secondary); }
 .site-announcement-layout > footer { border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
 .site-announcement-scroll { overflow: auto; min-height: 0; overscroll-behavior: contain; padding: 0 1.25rem; }
 .site-announcement-entry { padding: 1rem 0; overflow-wrap: anywhere; }
