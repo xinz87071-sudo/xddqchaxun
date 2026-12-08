@@ -4794,15 +4794,19 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/guild/trends') {
-            if (!premiumAllowed) {
+            const miniTrendUser = pathname === '/api/mini/data/guild/trends'
+              && miniIdentity?.bound && !miniIdentity.reviewAccess ? miniBoundUser : null
+            const trendUser = miniTrendUser ?? authUser
+            if (!trendUser || !hasPremiumAccess(trendUser.role)) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可查看妖盟趋势' })
             }
+            const allowMiniMemberTarget = miniTrendUser?.role === 'member'
             const requestedRegionId = cleanText(url.searchParams.get('regionId'))
             const requestedUnionId = cleanText(url.searchParams.get('unionId'))
-            const target = resolveGuildTrendTarget(authUser, {
+            const target = resolveGuildTrendTarget(trendUser, {
               regionId: requestedRegionId,
               unionId: requestedUnionId,
-            })
+            }, { allowMiniMemberTarget })
             if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
             const { regionId: requestedTargetRegionId, unionId } = target
             const targetIdentity = await resolveOwnedCrossGuildIdentity(requestedTargetRegionId, unionId)
@@ -4811,8 +4815,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             const regionId = targetIdentity.canonicalRegionId
             const accessRegionIds = resolvedGuildRegionIds(requestedTargetRegionId, targetIdentity, regionId)
-            if (!accessRegionIds.some((candidateRegionId) => (
-              canReadGuildTrends(authUser, candidateRegionId, unionId)
+            if (!allowMiniMemberTarget && !accessRegionIds.some((candidateRegionId) => (
+              canReadGuildTrends(trendUser, candidateRegionId, unionId)
             ))) {
               return sendJson(res, 403, { error: 'own_guild_required', message: '仅可查看自己的妖盟趋势' })
             }

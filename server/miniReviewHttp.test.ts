@@ -29,10 +29,14 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     await mkdir(output, { recursive: true })
     const observedAt = new Date().toISOString()
     const guild = { regionId: 1, regionName: 'fixture山1-山20', unionId: '3100019999', allianceName: 'fixture榜一盟' }
+    const visitingGuild = { unionId: '3100018888', allianceName: 'fixture乙盟', memberName: 'fixture乙盟成员' }
     await writeFile(path.join(directory, 'regions.json'), JSON.stringify([{ id: 1, name: guild.regionName, bid: 310001, eid: 310020, size: 20 }]))
     await writeFile(path.join(directory, 'mountains.json'), JSON.stringify({ mountains: [{ sid: 1, name: 'fixture山', bid: 310001, eid: 310020 }] }))
     const artifact = path.join(output, 'full_union_data_latest.json')
-    await writeFile(artifact, JSON.stringify({ completedAt: observedAt, results: [{ status: 'success', union_id: guild.unionId, server_id: 310001, source_region_id: 1, alliance_name: guild.allianceName, total_power_raw: '999000000', member_count: 1, queried_at: observedAt }] }))
+    await writeFile(artifact, JSON.stringify({ completedAt: observedAt, results: [
+      { status: 'success', union_id: guild.unionId, server_id: 310001, source_region_id: 1, alliance_name: guild.allianceName, total_power_raw: '999000000', member_count: 1, queried_at: observedAt },
+      { status: 'success', union_id: visitingGuild.unionId, server_id: 310001, source_region_id: 1, alliance_name: visitingGuild.allianceName, total_power_raw: '500000000', member_count: 0, queried_at: observedAt },
+    ] }))
     const historyDbPath = path.join(directory, 'history.sqlite3')
     execFileSync(python, [path.join(root, 'runtime/scripts/history_db.py'), '--db-path', historyDbPath, 'import-full-union-pool', '--artifact', artifact], { windowsHide: true })
     const db = new DatabaseSync(historyDbPath)
@@ -118,6 +122,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       [`/local-data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
       ['/local-admin/daily-update-status', 'GET'],
       ['/api/mini/data/guild/trends', 'GET'],
+      [`/api/mini/data/guild/trends?regionId=1&unionId=${visitingGuild.unionId}`, 'GET'],
       ['/api/mini/registration/discovery', 'POST'],
     ]) {
       const denied = await request(route, tokens[0], method, method === 'POST' ? {} : undefined)
@@ -196,17 +201,42 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(websiteLogin.headers.get('set-cookie')).toBeTruthy()
     expect(await websiteLogin.json()).toMatchObject({ ok: true, user: result.identity.siteUser })
 
-    const trendPath = '/api/mini/data/guild/trends?view=bonus'
-    const deniedTrend = await miniRequest(trendPath, result.token)
-    expect(deniedTrend.status).toBe(403)
-    expect(await deniedTrend.json()).toMatchObject({ error: 'membership_required' })
-    const trendAdmin = auth.login('review_fixture_admin', 'FixtureAdmin12345').user
-    auth.renewPersonalMembership(trendAdmin, result.identity.siteUser.id, { kind: 'week' }, {
-      regionId: guild.regionId, unionId: guild.unionId,
+    const trendQuery = `?regionId=1&unionId=${visitingGuild.unionId}`
+    const miniTrendPath = `/api/mini/data/guild/trends${trendQuery}`
+    expect((await miniRequest(miniTrendPath, result.token)).status).toBe(403)
+    expect((await miniRequest(miniTrendPath, otherGuest.token)).status).toBe(403)
+
+    const trendDb = new DatabaseSync(historyDbPath)
+    try {
+      trendDb.prepare(`insert into member_union_status
+        (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
+        values (1,?,'31000167890',310001,?,?,'500000000',?,?)`)
+        .run(visitingGuild.unionId, visitingGuild.memberName, visitingGuild.allianceName, observedAt, observedAt)
+    } finally {
+      trendDb.close()
+    }
+    const fixtureAdmin = auth.login('review_fixture_admin', 'FixtureAdmin12345').user
+    auth.renewPersonalMembership(fixtureAdmin, result.identity.siteUser.id, { kind: 'week' })
+    const memberState = await miniRequest('/api/mini/me', result.token)
+    expect(await memberState.json()).toMatchObject({ identity: { siteUser: { role: 'member', union_id: guild.unionId } } })
+    const visitingTrend = await miniRequest(miniTrendPath, result.token)
+    expect(visitingTrend.status, await visitingTrend.clone().text()).toBe(200)
+    expect(await visitingTrend.json()).toMatchObject({
+      guildName: visitingGuild.allianceName, memberCount: 1,
+      power: { rows: [{ name: visitingGuild.memberName }] },
     })
-    const allowedTrend = await miniRequest(trendPath, result.token)
-    expect(allowedTrend.status, await allowedTrend.clone().text()).toBe(200)
-    expect(await allowedTrend.json()).toMatchObject({ guildName: guild.allianceName, memberCount: 1 })
+    const ownTrend = await miniRequest('/api/mini/data/guild/trends', result.token)
+    expect(ownTrend.status).toBe(200)
+    expect(await ownTrend.json()).toMatchObject({ guildName: guild.allianceName })
+    const missingTarget = await miniRequest('/api/mini/data/guild/trends?regionId=1', result.token)
+    expect(missingTarget.status).toBe(400)
+    expect(await missingTarget.json()).toMatchObject({ error: 'invalid_guild_target' })
+    const websiteTrend = await fetch(`${base}/local-data/guild/trends${trendQuery}`, {
+      headers: { Cookie: websiteLogin.headers.get('set-cookie')!.split(';')[0] },
+      signal: AbortSignal.timeout(20_000),
+    })
+    expect(websiteTrend.status).toBe(403)
+    expect(await websiteTrend.json()).toMatchObject({ error: 'admin_required' })
 
     const accountPath = '/api/mini/auth/login-account'
     const existingCredentials = { username: 'review_fixture_admin', password: 'FixtureAdmin12345' }

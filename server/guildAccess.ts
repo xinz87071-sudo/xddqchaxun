@@ -37,15 +37,17 @@ export type GuildTrendTarget =
   | { ok: true; regionId: number; unionId: string; selectedByAdmin: boolean }
   | { ok: false; status: 400 | 403; error: 'admin_required' | 'invalid_guild_target' | 'guild_target_required'; message: string }
 
-/** Resolve a target from session state, with a target override reserved for administrators. */
+/** Use the session guild by default. Only the mini trend read route may opt members into an explicit target. */
 export function resolveGuildTrendTarget(
   user: GuildAccessUser,
   requested: { regionId?: string; unionId?: string },
+  { allowMiniMemberTarget = false } = {},
 ): GuildTrendTarget {
   const requestedRegionId = String(requested.regionId || '').trim()
   const requestedUnionId = String(requested.unionId || '').trim()
   const hasRequestedGuild = Boolean(requestedRegionId || requestedUnionId)
-  if (user.role !== 'admin' && hasRequestedGuild) {
+  const canSelectTarget = user.role === 'admin' || (allowMiniMemberTarget && user.role === 'member')
+  if (!canSelectTarget && hasRequestedGuild) {
     return {
       ok: false,
       status: 403,
@@ -61,9 +63,14 @@ export function resolveGuildTrendTarget(
       message: '请同时提供区服和妖盟',
     }
   }
-  const selectedByAdmin = user.role === 'admin' && hasRequestedGuild
-  const regionId = selectedByAdmin ? Number(requestedRegionId) : Number(user.region_id)
-  const unionId = selectedByAdmin ? requestedUnionId : String(user.union_id || '').trim()
+  const selectedTarget = canSelectTarget && hasRequestedGuild
+  const regionId = selectedTarget ? Number(requestedRegionId) : Number(user.region_id)
+  const unionId = selectedTarget ? requestedUnionId : String(user.union_id || '').trim()
+  if (selectedTarget && allowMiniMemberTarget && (
+    !/^[1-9]\d*$/.test(requestedRegionId) || !Number.isSafeInteger(regionId) || !/^[A-Za-z0-9._~-]{1,128}$/.test(unionId)
+  )) {
+    return { ok: false, status: 400, error: 'invalid_guild_target', message: '区服或妖盟编号不正确' }
+  }
   if (!Number.isInteger(regionId) || regionId <= 0 || !unionId) {
     return {
       ok: false,
@@ -72,7 +79,7 @@ export function resolveGuildTrendTarget(
       message: '请从妖盟详情进入趋势页面',
     }
   }
-  return { ok: true, regionId, unionId, selectedByAdmin }
+  return { ok: true, regionId, unionId, selectedByAdmin: selectedTarget && user.role === 'admin' }
 }
 
 export function canExportGuildMembers(
