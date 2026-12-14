@@ -10,7 +10,7 @@ describe('manual guild rating API', () => {
   it('registers an administrator-only batch route using protected current member ids', () => {
     expect(source).toContain('manual-ratings\\/batch')
     expect(source).toContain('manualRatingBatchMatch')
-    expect(source).toContain("authUser.role !== 'admin'")
+    expect(source).toContain('if (!browserAdmin || !authUser)')
     expect(source).toContain('publicMemberId(regionId, unionId, member.id)')
     expect(source).toContain('siteAuth.setGuildManualRatings')
     expect(source).toContain("'admin_guild_manual_ratings_changed'")
@@ -18,6 +18,6 @@ describe('manual guild rating API', () => {
 
   it('exposes manual assignment mappings only in an administrator guild response', () => {
     expect(source).toContain('manualRatingManagement')
-    expect(source).toContain("authUser.role === 'admin'")
+    expect(source).toContain("const browserAdmin = Boolean(!miniIdentity && cookieUser?.role === 'admin')")
   })
 })

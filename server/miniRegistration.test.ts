@@ -44,6 +44,7 @@ function fixture() {
   cleanup.push(() => db.close())
   return {
     service, db,
+    advanceHours: (hours: number) => { now += hours * 3_600_000 },
     advanceDays: (days: number) => { now += days * 86_400_000 },
     userCount: () => db.prepare('select count(*) as count from site_users').get()?.count,
   }
@@ -153,8 +154,25 @@ describe('register a website account from a current WeChat session', () => {
     expect(service.authenticateMiniToken(before.token)).toMatchObject({ bound: false })
   })
 
-  it('retains existing bindings and respects the seven-day WeChat cooldown', () => {
-    const { service, userCount, advanceDays } = fixture()
+  it('caps a legacy seven-day cooldown on both sides at one hour from unbinding', () => {
+    const { service, db, advanceHours } = fixture()
+    const user = service.register(registration).user
+    service.claimMiniBindingCode(service.createMiniBindingCode(user).code, 'legacy-wechat')
+    service.unbindMiniIdentity(user)
+    db.prepare('update mini_identities set rebind_available_at = ? where last_site_user_id = ?')
+      .run('2026-12-08T00:00:00.000Z', user.id)
+    const replacement = service.issueMiniToken('replacement-wechat')
+    advanceHours(3599 / 3600)
+    expect(service.issueMiniToken('legacy-wechat').identity.rebindAvailableAt).toBe('2026-12-01T01:00:00.000Z')
+    expect(() => service.loginMiniAccount(replacement.token, registration.username, registration.password))
+      .toThrowError(expect.objectContaining({ code: 'binding_cooldown' }))
+    advanceHours(1 / 3600)
+    expect(service.issueMiniToken('legacy-wechat').identity.rebindAvailableAt).toBeNull()
+    expect(service.loginMiniAccount(replacement.token, registration.username, registration.password).identity.bound).toBe(true)
+  })
+
+  it('retains existing bindings and respects the one-hour WeChat cooldown', () => {
+    const { service, userCount, advanceHours } = fixture()
     const existing = service.register(registration).user
     const code = service.createMiniBindingCode(existing)
     service.claimMiniBindingCode(code.code, 'fixture-wechat')
@@ -168,7 +186,7 @@ describe('register a website account from a current WeChat session', () => {
     expect(() => service.registerMiniAccount(guest.token, another))
       .toThrowError(expect.objectContaining({ code: 'binding_cooldown' }))
     expect(userCount()).toBe(1)
-    advanceDays(8)
+    advanceHours(1)
     expect(service.registerMiniAccount(guest.token, another).identity.siteUsername).toBe(another.username)
   })
 

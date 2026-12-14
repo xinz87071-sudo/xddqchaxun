@@ -20,6 +20,7 @@ import type {
   MiniBindingCode,
   MiniBindingStatus,
   MeUser,
+  PersonalPointsStatus,
   Member,
   MemberChanges,
   MemberHistoryRow,
@@ -329,6 +330,11 @@ export async function logout() {
   } catch {
     /* ignore */
   }
+}
+
+export async function fetchPersonalPoints() {
+  const { data } = await api.get<{ points: PersonalPointsStatus | null }>('/user/points')
+  return data.points
 }
 
 export async function fetchMe() {

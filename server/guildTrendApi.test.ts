@@ -9,7 +9,7 @@ describe('guild trend API', () => {
     expect(applicationSource).toContain("resolvedLocalDataPath === '/local-data/guild/trends'")
     expect(applicationSource).toContain("const requestedRegionId = cleanText(url.searchParams.get('regionId'))")
     expect(applicationSource).toContain("const requestedUnionId = cleanText(url.searchParams.get('unionId'))")
-    expect(applicationSource).toContain('resolveGuildTrendTarget(trendUser, {')
+    expect(applicationSource).toContain('allowPointsTarget: pointAccess')
     expect(applicationSource).toContain('canReadGuildTrends(trendUser, candidateRegionId, unionId)')
     expect(applicationSource).toContain('const accessRegionIds = resolvedGuildRegionIds')
     expect(applicationSource).toContain("pathname !== '/local-data/guild/trends'")

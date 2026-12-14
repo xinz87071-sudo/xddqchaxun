@@ -51,12 +51,12 @@ function RequireAdmin({ children }: { children: ReactNode }) {
   return children
 }
 
-function RequireMember({ children }: { children: ReactNode }) {
+function RequireMember({ children, allowPoints = false }: { children: ReactNode; allowPoints?: boolean }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <div className="empty">加载中…</div>
   if (!user) return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />
-  if (!hasPremiumAccess(user.role)) return <Navigate to="/rankings" replace />
+  if (!hasPremiumAccess(user.role) && !(allowPoints && user.personalPointsAvailable)) return <Navigate to="/rankings" replace />
   return children
 }
 
@@ -77,15 +77,15 @@ export default function App() {
               <Route path="/login"><LoginPage /></Route>
               <Route path="/register"><RegisterPage /></Route>
               <Route path="/rankings"><RankingsPage /></Route>
-              <Route path="/search"><RequireMember><SearchPage /></RequireMember></Route>
+              <Route path="/search"><RequireMember allowPoints><SearchPage /></RequireMember></Route>
               <Route path="/alliance-planner"><RequireAdmin><AlliancePlannerPage /></RequireAdmin></Route>
-              <Route path="/player-compare"><RequireMember><PlayerComparePage /></RequireMember></Route>
-              <Route path="/cross-servers"><RequireMember><CrossServersPage /></RequireMember></Route>
-              <Route path="/cross-servers/:id"><RequireMember><CrossServersPage /></RequireMember></Route>
-              <Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>
+              <Route path="/player-compare"><RequireMember allowPoints><PlayerComparePage /></RequireMember></Route>
+              <Route path="/cross-servers"><RequireMember allowPoints><CrossServersPage /></RequireMember></Route>
+              <Route path="/cross-servers/:id"><RequireMember allowPoints><CrossServersPage /></RequireMember></Route>
+              <Route path="/jiuyou"><RequireMember allowPoints><JiuyouPage /></RequireMember></Route>
               <Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
               <Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>
-              <Route path="/guild/trends"><RequireMember><OwnGuildTrendPage /></RequireMember></Route>
+              <Route path="/guild/trends"><RequireMember allowPoints><OwnGuildTrendPage /></RequireMember></Route>
               <Route path="/guild/cross/:regionId/:unionId/overview"><RequireMember><GuildActivityOverviewPage /></RequireMember></Route>
               <Route path="/guild/cross/:regionId/:unionId"><RequireAuth><GuildPage /></RequireAuth></Route>
               <Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>

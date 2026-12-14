@@ -19,7 +19,7 @@ export function Layout({ children }: { children: ReactNode }) {
   useSiteActivity(`${location.pathname}${location.search}`)
   const mainClassName = getMainClassName(location.pathname)
   const premiumAllowed = hasPremiumAccess(user?.role)
-  const playerCompareAllowed = premiumAllowed
+  const playerCompareAllowed = premiumAllowed || user?.personalPointsAvailable === true
   const [membershipOpen, setMembershipOpen] = useState(false)
   const closeMembership = useCallback(() => setMembershipOpen(false), [])
   const guildPath = user?.region_id && user.union_id
@@ -63,7 +63,7 @@ export function Layout({ children }: { children: ReactNode }) {
           >
             排行榜
           </NavLink>
-          {premiumAllowed && (
+          {playerCompareAllowed && (
             <>
               <NavLink
                 to="/cross-servers"

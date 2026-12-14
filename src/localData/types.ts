@@ -121,6 +121,7 @@ export interface LocalGuildData {
   supreme: SupremePrediction | null
   access?: {
     premium: boolean
+    pointsRead?: boolean
     ownGuild: boolean
     canConfigureRatingAccount: boolean
     canExportMembers: boolean

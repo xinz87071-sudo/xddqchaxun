@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { PersonalPoints } from './personalPoints.ts'
 import { normalizeManualGuildRating, type ManualGuildRating } from './guildManualRatings.ts'
 import { JIUYOU_ZONE_COUNT } from '../shared/jiuyouMapping.ts'
 
@@ -587,6 +588,7 @@ function normalizeDiscussionId(value: unknown, code: string) {
 }
 
 export class SiteAuthService {
+  readonly personalPoints: PersonalPoints
   private readonly config: SiteAuthConfig
   private readonly authDb: DatabaseSync
   private readonly historyDb: DatabaseSync | null
@@ -609,6 +611,7 @@ export class SiteAuthService {
       || randomBytes(32).toString('hex')
     this.clock = config.now || (() => new Date())
     this.initSchema()
+    this.personalPoints = new PersonalPoints(this.authDb, () => this.clock().getTime())
     this.seedAdmin()
   }
 
@@ -1074,10 +1077,7 @@ export class SiteAuthService {
     `).get(nowIso(), row.id) as { count: number | null; last_created_at: string | null }
     const miniIdentity = this.miniIdentityForUser(syncedRow.id)
     const miniBound = Boolean(miniIdentity?.site_user_id === syncedRow.id && miniIdentity.bound_at)
-    const miniRebindAvailableAt = miniIdentity?.rebind_available_at
-      && new Date(miniIdentity.rebind_available_at).getTime() > this.miniNow().getTime()
-      ? miniIdentity.rebind_available_at
-      : null
+    const miniRebindAvailableAt = this.miniRebindAvailableAt(miniIdentity)
     return {
       id: syncedRow.id,
       username: syncedRow.username,
@@ -1251,6 +1251,14 @@ export class SiteAuthService {
     if (token) this.authDb.prepare('delete from site_sessions where token_hash = ?').run(hashToken(token))
   }
 
+  private miniRebindAvailableAt(row: MiniIdentityRow | undefined | null, now = this.miniNow()) {
+    if (!row?.rebind_available_at) return null
+    const stored = Date.parse(row.rebind_available_at)
+    const unbound = row.unbound_at ? Date.parse(row.unbound_at) : NaN
+    const deadline = Number.isFinite(unbound) ? Math.min(stored, unbound + 3_600_000) : stored
+    return deadline > now.getTime() ? new Date(deadline).toISOString() : null
+  }
+
   private miniNow() {
     return this.clock()
   }
@@ -1278,6 +1286,15 @@ export class SiteAuthService {
       order by updated_at desc
       limit 1
     `).get(userId, userId) as MiniIdentityRow | undefined
+  }
+
+  activePointsIdentityForWebUser(user: SiteUser) {
+    const row = this.authDb.prepare(`
+      SELECT id FROM mini_identities
+      WHERE site_user_id = ? AND bound_at IS NOT NULL
+      LIMIT 1
+    `).get(user.id) as { id: number } | undefined
+    return row?.id ?? null
   }
 
   private miniReviewBindingForIdentity(identityId: number) {
@@ -1339,10 +1356,7 @@ export class SiteAuthService {
       }
       : null
     const projectedSiteUser = reviewGuild ? this.miniReviewSiteUser(row, reviewGuild) : siteUser
-    const rebindAvailableAt = row.rebind_available_at
-      && new Date(row.rebind_available_at).getTime() > this.miniNow().getTime()
-      ? row.rebind_available_at
-      : null
+    const rebindAvailableAt = this.miniRebindAvailableAt(row)
     return {
       identityId: row.id,
       bound: reviewBinding ? true : Boolean(row.site_user_id && row.bound_at),
@@ -1364,8 +1378,8 @@ export class SiteAuthService {
     if (current?.site_user_id && current.bound_at) {
       throw new SiteAuthError('site_user_already_bound', 409, '当前网站账号已经绑定小程序')
     }
-    if (current?.rebind_available_at && new Date(current.rebind_available_at).getTime() > now.getTime()) {
-      throw new SiteAuthError('binding_cooldown', 409, '解绑后 7 天内不能换绑小程序')
+    if (this.miniRebindAvailableAt(current, now)) {
+      throw new SiteAuthError('binding_cooldown', 409, '解绑后 1 小时内不能换绑小程序')
     }
 
     const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString()
@@ -1535,8 +1549,7 @@ export class SiteAuthService {
     if (identity.site_user_id !== null || identity.bound_at) {
       throw new SiteAuthError('mini_identity_bound', 409, '该小程序已经绑定网站账号')
     }
-    if (identity.rebind_available_at
-      && new Date(identity.rebind_available_at).getTime() > new Date(nowIsoValue).getTime()) {
+    if (this.miniRebindAvailableAt(identity, new Date(nowIsoValue))) {
       throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
     }
 
@@ -1608,9 +1621,8 @@ export class SiteAuthService {
       if (existingUserBinding?.site_user_id && existingUserBinding.bound_at) {
         throw new SiteAuthError('site_user_already_bound', 409, '当前网站账号已经绑定小程序')
       }
-      if (existingUserBinding?.rebind_available_at
-        && new Date(existingUserBinding.rebind_available_at).getTime() > now.getTime()) {
-        throw new SiteAuthError('binding_cooldown', 409, '解绑后 7 天内不能换绑小程序')
+      if (this.miniRebindAvailableAt(existingUserBinding, now)) {
+        throw new SiteAuthError('binding_cooldown', 409, '解绑后 1 小时内不能换绑小程序')
       }
 
       const existingIdentity = this.authDb.prepare(`
@@ -1619,8 +1631,7 @@ export class SiteAuthService {
       if (existingIdentity?.site_user_id && existingIdentity.bound_at) {
         throw new SiteAuthError('mini_identity_bound', 409, '该小程序已经绑定其他网站账号')
       }
-      if (existingIdentity?.rebind_available_at
-        && new Date(existingIdentity.rebind_available_at).getTime() > now.getTime()) {
+      if (this.miniRebindAvailableAt(existingIdentity, now)) {
         throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
       }
 
@@ -1682,7 +1693,7 @@ export class SiteAuthService {
     }
     const unboundAt = this.miniNow()
     const unboundAtIso = unboundAt.toISOString()
-    const rebindAvailableAt = new Date(unboundAt.getTime() + 7 * 86_400_000).toISOString()
+    const rebindAvailableAt = new Date(unboundAt.getTime() + 3_600_000).toISOString()
     this.authDb.prepare(`
       update mini_identities
       set site_user_id = null, last_site_user_id = ?, bound_at = null,
@@ -1796,7 +1807,7 @@ export class SiteAuthService {
       if (this.miniReviewBindingForIdentity(current.id)) {
         throw new SiteAuthError('mini_review_read_only', 403, '审核体验账号不能登录或注册网站账号')
       }
-      if (current.rebind_available_at && new Date(current.rebind_available_at).getTime() > now.getTime()) {
+      if (this.miniRebindAvailableAt(current, now)) {
         throw new SiteAuthError('binding_cooldown', 409, '该小程序仍在换绑冷却期')
       }
 
@@ -1847,11 +1858,11 @@ export class SiteAuthService {
       `).get(user.id, current.id)) {
         throw new SiteAuthError('site_user_already_bound', 409, '该网站账号已绑定其他微信')
       }
-      if (this.authDb.prepare(`
-        select 1 from mini_identities
+      const pending = this.authDb.prepare(`
+        select * from mini_identities
         where last_site_user_id = ? and site_user_id is null and rebind_available_at > ?
-        limit 1
-      `).get(user.id, now.toISOString())) {
+      `).all(user.id, now.toISOString()) as unknown as MiniIdentityRow[]
+      if (pending.some(row => this.miniRebindAvailableAt(row, now))) {
         throw new SiteAuthError('binding_cooldown', 409, '该网站账号仍在换绑冷却期')
       }
       return user
@@ -1917,24 +1928,46 @@ export class SiteAuthService {
 
   changePassword(tokenValue: unknown, currentValue: unknown, nextValue: unknown) {
     const token = cleanText(tokenValue)
-    const currentPassword = cleanText(currentValue)
-    const nextPassword = cleanText(nextValue)
+    const tokenHash = hashToken(token)
     const session = this.authDb.prepare(`
       select user_id from site_sessions where token_hash = ? and expires_at > ?
-    `).get(hashToken(token), nowIso()) as { user_id: number } | undefined
+    `).get(tokenHash, nowIso()) as { user_id: number } | undefined
     if (!session) throw new SiteAuthError('authentication_required', 401, '请先登录')
-    const row = this.userById(session.user_id)
+    this.changeUserPassword(session.user_id, currentValue, nextValue, tokenHash)
+  }
+
+  changeMiniPassword(token: unknown, currentValue: unknown, nextValue: unknown) {
+    if (this.authenticateMiniToken(token)?.reviewAccess) throw new SiteAuthError('mini_review_read_only', 403, '当前账号仅支持查看数据')
+    const user = this.authenticateMiniBoundUser(token)
+    if (!user) throw new SiteAuthError('mini_binding_required', 403, '请先绑定网站账号')
+    this.changeUserPassword(user.id, currentValue, nextValue)
+  }
+
+  private changeUserPassword(userId: number, currentValue: unknown, nextValue: unknown, keepWebSessionHash?: string) {
+    const row = this.userById(userId)
+    const currentPassword = cleanText(currentValue)
+    const nextPassword = cleanText(nextValue)
+    if (row?.disabled) throw new SiteAuthError('account_disabled', 403, '账号已禁用')
     if (!row || !passwordMatches(currentPassword, row.password_hash)) {
       throw new SiteAuthError('invalid_current_password', 422, '当前密码错误')
     }
     validateCredentials(row.username, nextPassword)
-    this.authDb.prepare(
-      'update site_users set password_hash = ?, updated_at = ? where id = ?',
-    ).run(hashPassword(nextPassword), nowIso(), row.id)
-    this.authDb.prepare('delete from site_sessions where user_id = ? and token_hash <> ?').run(
-      row.id,
-      hashToken(token),
-    )
+    const passwordHash = hashPassword(nextPassword)
+    this.authDb.exec('begin immediate')
+    try {
+      const updated = this.authDb.prepare('update site_users set password_hash = ?, updated_at = ? where id = ? and disabled = 0 and password_hash = ?')
+        .run(passwordHash, nowIso(), row.id, row.password_hash)
+      if (updated.changes !== 1) throw new SiteAuthError('invalid_current_password', 422, '密码已变更，请重新确认')
+      if (keepWebSessionHash) {
+        this.authDb.prepare('delete from site_sessions where user_id = ? and token_hash <> ?').run(row.id, keepWebSessionHash)
+      } else {
+        this.authDb.prepare('delete from site_sessions where user_id = ?').run(row.id)
+      }
+      this.authDb.exec('commit')
+    } catch (error) {
+      this.authDb.exec('rollback')
+      throw error
+    }
   }
 
   recordSiteActivity(input: { pageViews?: unknown; clicks?: unknown }, date = new Date()) {

@@ -73,6 +73,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
         XDDQ_HISTORY_DB: historyDbPath, WENDINGTAI_AUTH_DB: authDbPath,
         WENDINGTAI_ADMIN_SEED: path.join(directory, 'no-admin.json'),
         WENDINGTAI_MINI_IDENTITY_SECRET: 'fixture-only-review-secret',
+        WENDINGTAI_MINI_REWARDED_AD_UNIT_ID: 'adunit-fixture',
         WENDINGTAI_REQUIRE_ORIGIN: 'true',
         WENDINGTAI_AUDIT_ROOT: path.join(directory, 'logs'),
       },
@@ -123,6 +124,9 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       ['/local-admin/daily-update-status', 'GET'],
       ['/api/mini/data/guild/trends', 'GET'],
       [`/api/mini/data/guild/trends?regionId=1&unionId=${visitingGuild.unionId}`, 'GET'],
+      ['/api/mini/data/guild/supreme-lines?regionId=1&unionId=3100019999', 'GET'],
+      ['/api/mini/account/membership-history', 'GET'],
+      ['/api/mini/account/password', 'POST'],
       ['/api/mini/registration/discovery', 'POST'],
     ]) {
       const denied = await request(route, tokens[0], method, method === 'POST' ? {} : undefined)
@@ -152,11 +156,12 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     auth.revokeMiniReviewBindingCode(review.id)
     const revoked = await request('/api/mini/me', tokens[1])
     expect(await revoked.json()).toMatchObject({ identity: { bound: false, siteUser: null } })
-    const lostRead = await request('/api/mini/data/rankings?board=leader_power', tokens[1])
-    expect(lostRead.status).toBe(403)
-    const lostStream = await request('/api/mini/data/search?scope=members&stream=1', tokens[1])
-    expect(lostStream.status).toBe(403)
-    expect(lostStream.headers.get('x-wendingtai-stream-status')).toBeNull()
+    const lostRead = await fetch(`${base}/api/mini/data/rankings?board=leader_power`, {
+      headers: { Authorization: `Bearer ${tokens[1]}`, 'x-wendingtai-visit': 'fixture-downgrade-visit' },
+    })
+    expect(lostRead.status).toBe(200)
+    const downgradedPoints = await request('/api/mini/points', tokens[1])
+    expect(await downgradedPoints.json()).toMatchObject({ points: { base: 3, remaining: 2, unlimited: false } })
     const retry = await request('/api/mini/binding/claim', tokens[2], 'POST', { code: review.code })
     expect(retry.status).toBe(410)
 
@@ -169,6 +174,9 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(20_000),
     })
+    const anonymousPoints = await miniRequest('/api/mini/points')
+    expect(anonymousPoints.status).toBe(401)
+    expect(await anonymousPoints.json()).toMatchObject({ error: 'authentication_required' })
     const regions = await miniRequest('/api/registration/regions')
     expect(regions.status).toBe(200)
     expect(await regions.json()).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: guild.regionId })]) })
@@ -177,6 +185,27 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(await alliances.json()).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ unionId: guild.unionId })]) })
     const role = { regionId: guild.regionId, unionId: guild.unionId, gameRoleId: '31000112345', gameRoleName: 'fixture成员' }
     const credentials = { username: 'mini_http_fixture', password: 'FixtureRegistration123' }
+    const miniPoints = async (token: string) => (await miniRequest('/api/mini/points', token)).json()
+    const visitHeaders = { 'x-wendingtai-visit': 'fixture-points-visit' }
+    const guestData = (route: string, token = registrationGuest.token) => fetch(`${base}/api/mini/data${route}`, {
+      headers: { Authorization: `Bearer ${token}`, ...visitHeaders }, signal: AbortSignal.timeout(20_000),
+    })
+    expect(await miniPoints(registrationGuest.token)).toMatchObject({ points: { base: 3, remaining: 3 } })
+    expect((await guestData('/rankings?board=alliance_power&preview=1')).status).toBe(200)
+    expect((await guestData('/cross/regions')).status).toBe(200)
+    expect((await guestData('/cross/1/union/no-such-guild')).status).toBe(404)
+    expect(await miniPoints(registrationGuest.token)).toMatchObject({ points: { remaining: 3 } })
+    const guildRoute = `/cross/1/union/${guild.unionId}`
+    const guestDetail = await guestData(guildRoute)
+    expect(guestDetail.status, await guestDetail.clone().text()).toBe(200)
+    expect(await guestDetail.json()).toMatchObject({
+      access: { premium: false, pointsRead: true, canExportMembers: false },
+      members: [{ id: expect.any(String) }],
+    })
+    expect((await guestData(guildRoute)).status).toBe(200)
+    expect((await guestData(`/cross/1/${guild.unionId}/power-history`)).status).toBe(200)
+    expect((await guestData(`${guildRoute}/export`)).status).toBe(403)
+    expect(await miniPoints(registrationGuest.token)).toMatchObject({ points: { remaining: 2 } })
     const checked = await miniRequest('/api/mini/registration/member/verify', registrationGuest.token, role)
     expect(checked.status, await checked.clone().text()).toBe(200)
     expect(await checked.json()).toEqual({ ok: true })
@@ -200,11 +229,26 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(websiteLogin.status, await websiteLogin.clone().text()).toBe(200)
     expect(websiteLogin.headers.get('set-cookie')).toBeTruthy()
     expect(await websiteLogin.json()).toMatchObject({ ok: true, user: result.identity.siteUser })
+    const webCookie = websiteLogin.headers.get('set-cookie')!.split(';')[0]
+    const webData = (route: string, visit = 'fixture-website-visit') => fetch(`${base}/local-data${route}`, {
+      headers: { Cookie: webCookie, 'x-wendingtai-visit': visit }, signal: AbortSignal.timeout(20_000),
+    })
+    const webPoints = async () => (await fetch(`${base}/api/user/points`, { headers: { Cookie: webCookie } })).json()
+    expect(await webPoints()).toMatchObject({ points: { base: 5, remaining: 4 } })
+    expect(await miniPoints(result.token)).toEqual(expect.objectContaining({ points: expect.objectContaining({ remaining: 4 }) }))
+    const search = await webData('/search?q=fixture&scope=all&stream=1')
+    expect(search.status, await search.clone().text()).toBe(200)
+    expect(await search.text()).toContain('"type":"done"')
+    expect((await webData('/cross/regions?q=fixture&search=1')).status).toBe(200)
+    expect((await webData('/search?q=fixture&scope=members&offset=50')).status).toBe(200)
+    expect(await miniPoints(result.token)).toMatchObject({ points: { remaining: 3 } })
+    expect((await webData('/search?q=other&scope=members')).status).toBe(200)
+    expect(await miniPoints(result.token)).toMatchObject({ points: { remaining: 2 } })
 
     const trendQuery = `?regionId=1&unionId=${visitingGuild.unionId}`
     const miniTrendPath = `/api/mini/data/guild/trends${trendQuery}`
-    expect((await miniRequest(miniTrendPath, result.token)).status).toBe(403)
-    expect((await miniRequest(miniTrendPath, otherGuest.token)).status).toBe(403)
+    expect((await miniRequest(miniTrendPath, otherGuest.token)).status).toBe(200)
+    expect(await miniPoints(otherGuest.token)).toMatchObject({ points: { remaining: 3 } })
 
     const trendDb = new DatabaseSync(historyDbPath)
     try {
@@ -215,10 +259,45 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     } finally {
       trendDb.close()
     }
+    const freeSelection = await webData(`${guildRoute}?selection=1`)
+    const secondSelection = await webData(`/cross/1/union/${visitingGuild.unionId}?selection=1`)
+    expect(freeSelection.status).toBe(200)
+    expect(secondSelection.status, await secondSelection.clone().text()).toBe(200)
+    const firstMember = (await freeSelection.json() as { members: Array<{ id: string }> }).members[0]
+    const secondMember = (await secondSelection.json() as { members: Array<{ id: string }> }).members[0]
+    expect(firstMember).not.toHaveProperty('damage_buff')
+    expect(secondMember).not.toHaveProperty('damage_buff')
+    expect(await webPoints()).toMatchObject({ points: { remaining: 2 } })
+    const comparison = new URLSearchParams([
+      ['player', `1/${guild.unionId}/${firstMember.id}`],
+      ['player', `1/${visitingGuild.unionId}/${secondMember.id}`],
+    ])
+    expect((await webData('/compare?player=invalid')).status).toBe(400)
+    const compared = await webData(`/compare?${comparison}`)
+    expect(compared.status, await compared.clone().text()).toBe(200)
+    expect(await compared.json()).toMatchObject({ rows: [{ member: { id: firstMember.id } }, { member: { id: secondMember.id } }] })
+    expect((await webData(`/compare?${comparison}`)).status).toBe(200)
+    expect(await miniPoints(result.token)).toMatchObject({ points: { remaining: 1 } })
+    expect((await guestData(`/guild/trends${trendQuery}`, result.token)).status).toBe(200)
+    expect(await webPoints()).toMatchObject({ points: { remaining: 0 } })
+    expect((await guestData('/cross/regions', result.token)).status).toBe(200)
+    const exhausted = await webData('/rankings?board=leader_power')
+    expect(exhausted.status).toBe(429)
+    expect(await exhausted.json()).toMatchObject({ error: 'personal_points_exhausted', points: { remaining: 0 } })
+    const startAd = await miniRequest('/api/mini/points/ad/start', result.token, {})
+    expect(startAd.status).toBe(200)
+    const { attempt } = await startAd.json() as { attempt: string }
+    expect((await miniRequest('/api/mini/points/ad/complete', result.token, { attempt, isEnded: false })).status).toBe(409)
+    expect((await miniRequest('/api/mini/points/ad/complete', otherGuest.token, { attempt, isEnded: true })).status).toBe(409)
+    for (let repeat = 0; repeat < 2; repeat++) {
+      expect((await miniRequest('/api/mini/points/ad/complete', result.token, { attempt, isEnded: true })).status).toBe(200)
+    }
+    expect(await webPoints()).toMatchObject({ points: { remaining: 5, adClaims: 1 } })
     const fixtureAdmin = auth.login('review_fixture_admin', 'FixtureAdmin12345').user
     auth.renewPersonalMembership(fixtureAdmin, result.identity.siteUser.id, { kind: 'week' })
     const memberState = await miniRequest('/api/mini/me', result.token)
     expect(await memberState.json()).toMatchObject({ identity: { siteUser: { role: 'member', union_id: guild.unionId } } })
+    expect(await webPoints()).toMatchObject({ points: { unlimited: true, remaining: 5 } })
     const visitingTrend = await miniRequest(miniTrendPath, result.token)
     expect(visitingTrend.status, await visitingTrend.clone().text()).toBe(200)
     expect(await visitingTrend.json()).toMatchObject({
@@ -240,6 +319,32 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       guildName: visitingGuild.allianceName, memberCount: 1,
       power: { rows: [{ name: visitingGuild.memberName }] },
     })
+
+    const membershipHistory = '/api/mini/account/membership-history'
+    const passwordPath = '/api/mini/account/password'
+    const history = await miniRequest(membershipHistory, result.token)
+    expect(history.status, await history.clone().text()).toBe(200)
+    expect(await history.json()).toMatchObject({ allianceName: guild.allianceName, rows: [], nextBeforeId: null })
+    expect((await miniRequest(membershipHistory, otherGuest.token)).status).toBe(403)
+    const supreme = await miniRequest('/api/mini/data/guild/supreme-lines?regionId=1&unionId=3100019999', result.token)
+    expect(supreme.status, await supreme.clone().text()).toBe(200)
+    expect(await supreme.json()).toMatchObject({ today: expect.any(Object), nextMonth: expect.any(Object) })
+    expect((await miniRequest('/api/mini/data/guild/supreme-lines', result.token)).status).toBe(400)
+    const newPassword = 'FixtureNewPassword456'
+    const invalidPassword = await miniRequest(passwordPath, result.token, { currentPassword: 'incorrect', newPassword })
+    expect(invalidPassword.status).toBe(422)
+    const updatedPassword = await miniRequest(passwordPath, result.token, {
+      currentPassword: credentials.password, newPassword, userId: 1,
+    })
+    expect(updatedPassword.status, await updatedPassword.clone().text()).toBe(200)
+    expect(() => auth!.login(credentials.username, credentials.password)).toThrow()
+    expect(auth.login(credentials.username, newPassword).user.id).toBe(result.identity.siteUser.id)
+    const priorWebSession = await fetch(`${base}/api/user/me`, {
+      headers: { Cookie: websiteLogin.headers.get('set-cookie')!.split(';')[0] },
+      signal: AbortSignal.timeout(20_000),
+    })
+    expect(priorWebSession.status).toBe(401)
+    expect((await miniRequest('/api/mini/me', result.token)).status).toBe(200)
 
     const accountPath = '/api/mini/auth/login-account'
     const existingCredentials = { username: 'review_fixture_admin', password: 'FixtureAdmin12345' }

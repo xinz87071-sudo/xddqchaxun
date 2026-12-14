@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   setParams: vi.fn(),
 }))
 
-vi.mock('../localData/client', () => ({ fetchLocalJiuyouPage: mocks.load }))
+vi.mock('../localData/client', () => ({ fetchLocalJiuyouPage: mocks.load, newPointsVisit: () => 'fixture-visit-0001' }))
 vi.mock('../router', () => ({ useSearchParams: () => [mocks.params, mocks.setParams] }))
 
 function roster(labels: string[], half: JiuyouHalf = 'upper'): JiuyouPublicPageData {

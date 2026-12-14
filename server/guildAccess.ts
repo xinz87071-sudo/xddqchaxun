@@ -41,12 +41,12 @@ export type GuildTrendTarget =
 export function resolveGuildTrendTarget(
   user: GuildAccessUser,
   requested: { regionId?: string; unionId?: string },
-  { allowMiniMemberTarget = false } = {},
+  { allowMiniMemberTarget = false, allowPointsTarget = false } = {},
 ): GuildTrendTarget {
   const requestedRegionId = String(requested.regionId || '').trim()
   const requestedUnionId = String(requested.unionId || '').trim()
   const hasRequestedGuild = Boolean(requestedRegionId || requestedUnionId)
-  const canSelectTarget = user.role === 'admin' || (allowMiniMemberTarget && user.role === 'member')
+  const canSelectTarget = allowPointsTarget || user.role === 'admin' || (allowMiniMemberTarget && user.role === 'member')
   if (!canSelectTarget && hasRequestedGuild) {
     return {
       ok: false,

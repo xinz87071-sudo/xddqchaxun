@@ -8,7 +8,7 @@ const { fetchTrends, params } = vi.hoisted(() => ({
   fetchTrends: vi.fn(),
   params: new URLSearchParams('view=bonus&startDate=2026-12-01&endDate=2026-12-04'),
 }))
-vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends }))
+vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends, newPointsVisit: () => 'fixture-trends-visit' }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
 vi.mock('../api/attributeTrendPreferences', () => ({
   fetchAttributeTrendPreferences: async () => ({ accountId: 1, columns: null }),

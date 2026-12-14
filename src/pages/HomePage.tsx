@@ -99,6 +99,7 @@ function readRecentSearches(): string[] {
 export function HomePage() {
   const { user } = useAuth()
   const premiumAllowed = hasPremiumAccess(user?.role)
+  const dataAccess = premiumAllowed || user?.personalPointsAvailable === true
   const nav = useNavigate()
   const [q, setQ] = useState('')
   const [localStatus, setLocalStatus] = useState<LocalStatus | null>(null)
@@ -124,7 +125,7 @@ export function HomePage() {
     try {
       const [localS, ranking] = await Promise.all([
         fetchLocalStatus(),
-        fetchLocalRankings({ board: 'alliance_power' }),
+        fetchLocalRankings({ board: 'alliance_power', preview: true }),
       ])
       if (!homeMounted.current || requestId !== summaryRequestId.current) return false
       setLocalStatus(localS)
@@ -192,7 +193,7 @@ export function HomePage() {
 
   function onSearch(e: FormEvent) {
     e.preventDefault()
-    if (!premiumAllowed) {
+    if (!dataAccess) {
       setMembershipOpen(true)
       return
     }
@@ -212,7 +213,7 @@ export function HomePage() {
       setDiscoveryOpen(true)
       return
     }
-    if (feature.premiumOnly && !premiumAllowed) {
+    if (feature.premiumOnly && !dataAccess) {
       setMembershipOpen(true)
       return
     }
@@ -240,7 +241,7 @@ export function HomePage() {
             </button>
           </form>
 
-          {premiumAllowed && recentSearches.length > 0 && (
+          {dataAccess && recentSearches.length > 0 && (
             <div className="hero-recent-searches anim-fade-up delay-5" aria-label="最近搜索">
               <span className="hero-recent-label">最近:</span>
               <div className="hero-recent-list">

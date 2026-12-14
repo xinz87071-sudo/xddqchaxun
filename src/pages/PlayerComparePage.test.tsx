@@ -6,10 +6,10 @@ import type { MeUser } from '../api/types'
 import { guildData, memberUser, player, searchMember } from '../features/playerCompare/testSupport'
 import { storageKey, writeLineup } from '../features/playerCompare/storage'
 
-const h = vi.hoisted(() => ({ user: null as MeUser | null, params: new URLSearchParams(), search: vi.fn(), guild: vi.fn(), history: vi.fn(), regions: vi.fn(), png: vi.fn(), blob: vi.fn() }))
+const h = vi.hoisted(() => ({ user: null as MeUser | null, params: new URLSearchParams(), search: vi.fn(), guild: vi.fn(), history: vi.fn(), regions: vi.fn(), compare: vi.fn(), png: vi.fn(), blob: vi.fn() }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: h.user }) }))
 vi.mock('../router', () => ({ useSearchParams: () => [h.params, vi.fn()], Link: ({ to, children, ...props }: { to: string; children?: ReactNode }) => <a href={to} {...props}>{children}</a> }))
-vi.mock('../localData/client', () => ({ fetchLocalSearch: h.search, fetchOwnedCrossGuild: h.guild, fetchLocalCrossMemberHistory: h.history, fetchOwnedCrossRegions: h.regions }))
+vi.mock('../localData/client', () => ({ fetchLocalSearch: h.search, fetchOwnedCrossGuild: h.guild, fetchLocalCrossMemberHistory: h.history, fetchOwnedCrossRegions: h.regions, fetchPlayerComparison: h.compare, newPointsVisit: () => 'fixture-comparison-visit' }))
 vi.mock('../features/playerCompare/export', async (original) => ({ ...await original<typeof import('../features/playerCompare/export')>(), downloadComparisonPng: h.png, downloadBlob: h.blob }))
 import { PlayerComparePage } from './PlayerComparePage'
 
@@ -50,6 +50,7 @@ beforeEach(() => {
   window.localStorage.clear(); window.sessionStorage.clear()
   h.user = memberUser({ role: 'admin' }); h.params = new URLSearchParams()
   h.search.mockReset().mockResolvedValue(response()); h.guild.mockReset().mockResolvedValue(guildData()); h.history.mockReset().mockResolvedValue([])
+  h.compare.mockReset()
   h.regions.mockReset().mockResolvedValue({ rows: [], total: 0 }); h.png.mockReset().mockResolvedValue(undefined); h.blob.mockReset()
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container)
@@ -57,6 +58,20 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('website player comparison interaction', () => {
+  it('shows the comparison only after a linked ordinary user requests it and keeps export member-only', async () => {
+    h.user = memberUser({ role: 'user', personalPointsAvailable: true })
+    h.compare.mockResolvedValueOnce({ rows: [{ member: { damage_buff: '15351' } }, { member: { damage_buff: '19921' } }] })
+    await mount(); await search(); await add('道友甲'); await add('道友乙')
+    expect(h.search).toHaveBeenCalledWith('道友', 'members', 20, undefined, 0, expect.objectContaining({ selection: true }))
+    expect(h.compare).not.toHaveBeenCalled()
+    expect(container.querySelector('table')).toBeNull()
+    await click('生成对比 · 1 积分')
+    expect(h.compare).toHaveBeenCalledOnce()
+    expect(container.querySelector('table')?.textContent).toContain('1535.1%')
+    expect(hasButton('导出数据')).toBe(false)
+    expect(hasButton('导出图片')).toBe(false)
+  })
+
   it('renders the comparison workspace for members', async () => {
     h.user = memberUser({ role: 'member' })
     await mount()

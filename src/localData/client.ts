@@ -39,7 +39,7 @@ import type {
   RatingUpdateStartOptions,
   SafeCrossAccount,
 } from './types'
-import type { MemberHistoryRow, PowerHistoryRow } from '../api/types'
+import type { Member, MemberHistoryRow, PowerHistoryRow } from '../api/types'
 import type { GuildSupremeLinesData } from '../../shared/supremeLines'
 import type { SupremeDailyRecalculationState } from '../../shared/supremeDailyRecalculation'
 import type { MemberSearchFilters } from './memberSearchFilters'
@@ -93,6 +93,19 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw Object.assign(new Error(message), { status: res.status })
   }
   return data as T
+}
+
+export function newPointsVisit() {
+  return `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2).padEnd(12, '0').slice(0, 12)}`
+}
+
+type PointsReadOptions = Pick<RequestInit, 'signal'> & { visit?: string; selection?: boolean }
+
+function pointsRead(options?: PointsReadOptions): RequestInit | undefined {
+  if (!options) return undefined
+  return options.visit
+    ? { signal: options.signal, cache: 'no-store', headers: { 'x-wendingtai-visit': options.visit } }
+    : { signal: options.signal }
 }
 
 function createAbortError() {
@@ -156,6 +169,7 @@ export interface GuildTrendOptions {
   endDate?: string
   regionId?: number | string
   unionId?: number | string
+  visit?: string
 }
 
 export async function fetchGuildTrends(options: GuildTrendOptions = {}) {
@@ -167,7 +181,7 @@ export async function fetchGuildTrends(options: GuildTrendOptions = {}) {
   if (options.regionId != null) params.set('regionId', String(options.regionId))
   if (options.unionId != null) params.set('unionId', String(options.unionId))
   const suffix = params.toString() ? `?${params}` : ''
-  return fetchJson<OwnGuildTrendResponse>(`/local-data/guild/trends${suffix}`)
+  return fetchJson<OwnGuildTrendResponse>(`/local-data/guild/trends${suffix}`, pointsRead(options))
 }
 
 /** The server derives a member's guild identity from the authenticated session. */
@@ -224,8 +238,9 @@ export async function fetchLocalRankings(
     realm?: RealmFilterKey
     minSid?: number
     maxSid?: number
+    preview?: boolean
   } = {},
-  init?: Pick<RequestInit, 'signal'>,
+  init?: PointsReadOptions,
 ) {
   const params = new URLSearchParams()
   if (options.board) params.set('board', options.board)
@@ -239,8 +254,10 @@ export async function fetchLocalRankings(
   if (options.realm && options.realm !== 'all') params.set('realm', options.realm)
   if (options.minSid != null) params.set('min_sid', String(options.minSid))
   if (options.maxSid != null) params.set('max_sid', String(options.maxSid))
+  if (options.preview) params.set('preview', '1')
   const query = params.toString()
   const url = `/local-data/rankings${query ? `?${query}` : ''}`
+  if (init?.visit) return fetchJson<LocalRankingsResponse>(url, pointsRead(init))
   const now = Date.now()
   const cached = rankingsCache.get(url)
   if (cached?.data && cached.expiresAt > now) {
@@ -268,7 +285,7 @@ export async function fetchLocalSearch(
   limit = 50,
   filters?: MemberSearchFilters,
   offset = 0,
-  init?: Pick<RequestInit, 'signal'>,
+  init?: PointsReadOptions,
 ) {
   const params = new URLSearchParams({
     q: query,
@@ -276,18 +293,22 @@ export async function fetchLocalSearch(
     limit: String(limit),
   })
   if (filters) params.set('filters', JSON.stringify(filters))
+  if (init?.selection) params.set('selection', '1')
   if (offset) params.set('offset', String(offset))
-  return fetchJson<LocalSearchResponse>(`/local-data/search?${params}`, init)
+  return fetchJson<LocalSearchResponse>(`/local-data/search?${params}`, pointsRead(init))
 }
 
 export async function fetchLocalSearchProgressive(
   query: string, scope: LocalSearchScope, limit: number, filters: MemberSearchFilters, offset: number,
-  onChunk: (chunk: LocalSearchChunk) => void, signal: AbortSignal,
+  onChunk: (chunk: LocalSearchChunk) => void, signal: AbortSignal, visit?: string,
 ) {
   const params = new URLSearchParams({ q: query, scope, limit: String(limit), filters: JSON.stringify(filters),
     offset: String(offset), stream: '1' })
   const response = await fetch(`/local-data/search?${params}`, {
-    credentials: 'include', headers: { Accept: 'application/x-ndjson' }, signal,
+    credentials: 'include',
+    ...(visit ? { cache: 'no-store' as const } : {}),
+    headers: { Accept: 'application/x-ndjson', ...(visit ? { 'x-wendingtai-visit': visit } : {}) },
+    signal,
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
@@ -332,7 +353,7 @@ export interface OwnedCrossRegionsResponse {
 
 export async function fetchOwnedCrossRegions(
   query: OwnedCrossRegionsQuery = {},
-  init?: Pick<RequestInit, 'signal'>,
+  init?: PointsReadOptions,
 ): Promise<OwnedCrossRegionsResponse> {
   const params = new URLSearchParams()
   if (query.all) {
@@ -369,11 +390,17 @@ export async function fetchOwnedCrossRegions(
   return waitForRequest(pending, init?.signal ?? undefined)
 }
 
-export async function fetchOwnedCrossGuild(regionId: number, unionId: number | string, init?: Pick<RequestInit, 'signal'>) {
+export async function fetchOwnedCrossGuild(regionId: number, unionId: number | string, init?: PointsReadOptions) {
   return fetchJson<LocalGuildData>(
-    `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}`,
-    init,
+    `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}${init?.selection ? '?selection=1' : ''}`,
+    pointsRead(init),
   )
+}
+
+export async function fetchPlayerComparison(players: readonly string[], init?: PointsReadOptions) {
+  const params = new URLSearchParams()
+  for (const player of players) params.append('player', player)
+  return fetchJson<{ rows: { member: Member; guildName: string; capturedAt?: string }[] }>(`/local-data/compare?${params}`, pointsRead(init))
 }
 
 export async function setCrossGuildManualRatings(
@@ -430,10 +457,12 @@ export async function fetchLocalCrossPowerHistory(
   regionId: number,
   unionId: number | string,
   days = 30,
+  init?: PointsReadOptions,
 ) {
   const params = new URLSearchParams({ days: String(days) })
   const data = await fetchJson<{ rows: PowerHistoryRow[] }>(
     `/local-data/cross/${encodeURIComponent(String(regionId))}/${encodeURIComponent(String(unionId))}/power-history?${params}`,
+    pointsRead(init),
   )
   return data.rows
 }
@@ -443,14 +472,16 @@ export async function fetchLocalCrossMemberHistory(
   unionId: number | string,
   memberId: number | string,
   days = 30,
-  init?: Pick<RequestInit, 'signal'>,
+  init?: PointsReadOptions,
   includeAllAttributes = false,
+  comparison = false,
 ) {
   const params = new URLSearchParams({ days: String(days) })
   if (includeAllAttributes) params.set('all', '1')
+  if (comparison) params.set('comparison', '1')
   const data = await fetchJson<{ rows: MemberHistoryRow[] }>(
     `/local-data/cross/${encodeURIComponent(String(regionId))}/${encodeURIComponent(String(unionId))}/member/${encodeURIComponent(String(memberId))}/history?${params}`,
-    init,
+    pointsRead(init),
   )
   return data.rows
 }
@@ -1096,7 +1127,7 @@ export async function fetchLocalJiuyouPage(
     half?: JiuyouHalf
     group?: string
   } = {},
-  init?: Pick<RequestInit, 'signal'>,
+  init?: PointsReadOptions,
 ): Promise<JiuyouPublicPageData> {
   const params = new URLSearchParams()
   if (options.eventMonth) params.set('eventMonth', options.eventMonth)
@@ -1106,6 +1137,7 @@ export async function fetchLocalJiuyouPage(
   if (options.group) params.set('group', options.group)
   const query = params.toString()
   const url = `/local-data/jiuyou${query ? `?${query}` : ''}`
+  if (init?.visit) return normalizeJiuyouPublicPage(await fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(url, pointsRead(init)))
   const now = Date.now()
   const cached = jiuyouPageCache.get(url)
   if (cached?.data && cached.expiresAt > now) {

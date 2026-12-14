@@ -19,6 +19,9 @@ export interface MiniRouteDependencies {
     | 'registerMiniAccount'
     | 'verifyRegistrationMember'
     | 'authenticateMiniToken'
+    | 'authenticateMiniBoundUser'
+    | 'changeMiniPassword'
+    | 'listMyAllianceMembershipHistory'
     | 'claimMiniBindingCodeForToken'
     | 'createMiniBindingCode'
     | 'getMiniBindingStatus'
@@ -145,6 +148,27 @@ export function createMiniRouteHandler(deps: MiniRouteDependencies) {
         const current = requireMiniIdentity(deps, request)
         if (!current) return true
         deps.sendJson(request.res, 200, { ok: true, identity: current.identity })
+        return true
+      }
+
+      const password = request.pathname === '/api/mini/account/password' && request.req.method === 'POST'
+      const history = request.pathname === '/api/mini/account/membership-history' && request.req.method === 'GET'
+      if (password || history) {
+        request.res.setHeader('Cache-Control', 'no-store')
+        const current = requireMiniIdentity(deps, request)
+        if (!current) return true
+        if (current.identity.reviewAccess) throw new SiteAuthError('mini_review_read_only', 403, '当前账号仅支持查看数据')
+        const user = deps.siteAuth.authenticateMiniBoundUser(current.token)
+        if (!user) throw new SiteAuthError('mini_binding_required', 403, '请先绑定网站账号')
+        if (password) {
+          if (!deps.enforceRateLimit(request.req, request.res, deps.accountLoginRateLimit)) return true
+          const input = parseJsonBody(request.body)
+          deps.siteAuth.changeMiniPassword(current.token, input.currentPassword, input.newPassword)
+          deps.sendJson(request.res, 200, { ok: true })
+        } else {
+          const params = new URL(request.req.url || '/', 'http://localhost').searchParams
+          deps.sendJson(request.res, 200, deps.siteAuth.listMyAllianceMembershipHistory(user, params.get('beforeId')))
+        }
         return true
       }
 

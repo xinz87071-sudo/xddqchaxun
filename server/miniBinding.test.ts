@@ -103,7 +103,7 @@ describe('mini binding domain', () => {
     )
   })
 
-  it('sets a seven-day cooldown and revokes the mini token when unbound', () => {
+  it('sets a one-hour cooldown and revokes the mini token when unbound', () => {
     const service = fixture()
     const user = registerUser(service, 'cooldown_binding_user')
     const code = service.createMiniBindingCode(user)
@@ -111,7 +111,7 @@ describe('mini binding domain', () => {
     const token = service.issueMiniToken('openid-c').token
 
     const result = service.unbindMiniIdentity(user)
-    expect(result.rebindAvailableAt).toBe('2026-08-25T00:00:00.000Z')
+    expect(result.rebindAvailableAt).toBe('2026-08-18T01:00:00.000Z')
     expect(service.authenticateMiniToken(token)).toBeNull()
     expect(() => service.createMiniBindingCode(user)).toThrowError(
       expect.objectContaining({ code: 'binding_cooldown', status: 409 }),
@@ -126,13 +126,13 @@ describe('mini binding domain', () => {
     service.claimMiniBindingCode(code.code, 'openid-expired-cooldown')
     service.unbindMiniIdentity(user)
 
-    nowRef.value = new Date('2026-08-26T00:00:00.000Z')
+    nowRef.value = new Date('2026-08-18T01:00:00.000Z')
     expect(service.issueMiniToken('openid-expired-cooldown').identity).toMatchObject({
       bound: false,
       rebindAvailableAt: null,
     })
   })
-  it('allows the bound mini token to initiate the same seven-day unbind flow', () => {
+  it('allows the bound mini token to initiate the same one-hour unbind flow', () => {
     const service = fixture()
     const user = registerUser(service, 'mini_unbind_user')
     const code = service.createMiniBindingCode(user)
@@ -140,7 +140,7 @@ describe('mini binding domain', () => {
     const token = service.issueMiniToken('openid-mini-unbind').token
 
     const result = service.unbindMiniIdentityForToken(token)
-    expect(result.rebindAvailableAt).toBe('2026-08-25T00:00:00.000Z')
+    expect(result.rebindAvailableAt).toBe('2026-08-18T01:00:00.000Z')
     expect(service.authenticateMiniToken(token)).toBeNull()
     expect(() => service.createMiniBindingCode(user)).toThrowError(
       expect.objectContaining({ code: 'binding_cooldown', status: 409 }),

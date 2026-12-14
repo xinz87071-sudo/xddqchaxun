@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ChartNoAxesCombined, SlidersHorizontal, Swords, TrendingUp } from 'lucide-react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
-import { fetchGuildTrends } from '../localData/client'
+import { fetchGuildTrends, newPointsVisit } from '../localData/client'
 import type { OwnGuildTrendResponse } from '../localData/types'
 import { PowerText } from '../components/PowerText'
 import { formatNumber, formatPower } from '../utils/format'
@@ -218,6 +218,8 @@ export function OwnGuildTrendPage() {
   const targetKey = `${user?.id}:${user?.role}:${user?.region_id}:${user?.union_id}:${requestedRegionId}:${requestedUnionId}`
   const [result, setResult] = useState<{ targetKey: string; trend: OwnGuildTrendResponse } | null>(null)
   const trend = result?.targetKey === targetKey ? result.trend : null
+  const [pointsVisit] = useState(newPointsVisit)
+  const pointsAccess = user?.role === 'user' && user.personalPointsAvailable === true
   const view = readView(searchParams.get('view'))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -269,6 +271,7 @@ export function OwnGuildTrendPage() {
       endDate: requestedEnd,
       regionId: targetRequested ? requestedRegionId : undefined,
       unionId: targetRequested ? requestedUnionId : undefined,
+      ...(pointsAccess ? { visit: pointsVisit } : {}),
     })
       .then((next) => {
         if (cancelled) return
@@ -283,7 +286,7 @@ export function OwnGuildTrendPage() {
     return () => {
       cancelled = true
     }
-  }, [requestView, requestedEnd, requestedRegionId, requestedStart, requestedUnionId, targetKey, targetRequested])
+  }, [requestView, requestedEnd, requestedRegionId, requestedStart, requestedUnionId, targetKey, targetRequested, pointsAccess, pointsVisit])
 
   const powerRows = trend?.power.rows || []
   const bonusRows = trend?.bonus.rows || []

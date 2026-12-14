@@ -57,7 +57,7 @@ export function MemberSearchFilters({ value, onChange }: { value: Filters; onCha
     let cancelled = false
     if (!guildQuery.trim()) { setGuilds([]); return }
     const timer = setTimeout(() => {
-      fetchLocalSearch(guildQuery, 'alliances').then(result => {
+      fetchLocalSearch(guildQuery, 'alliances', 50, undefined, 0, { selection: true }).then(result => {
         if (cancelled) return
         const rows = result.alliances.map(row => ({ id: row.unionId, name: row.name }))
         setGuilds(rows)

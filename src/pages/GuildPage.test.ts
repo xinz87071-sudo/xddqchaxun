@@ -37,14 +37,15 @@ describe('GuildPage shared guild comparison', () => {
     expect(source).toContain('unionId: string')
     expect(source).toContain('history: PowerHistoryRow[]')
     expect(source).toContain('historyDays: number')
-    expect(source).toMatch(/Promise\.all\(\[\s*fetchOwnedCrossGuild\(region, targetUnionId\),\s*fetchLocalCrossPowerHistory\(region, targetUnionId, days\),\s*\]\)/)
+    expect(source).toContain('fetchOwnedCrossGuild(region, targetUnionId, { visit })')
+    expect(source).toContain('fetchLocalCrossPowerHistory(region, targetUnionId, days, { visit })')
     expect(source).toContain('setComparison({')
     expect(source).toContain('history: comparisonHistory')
   })
 
   it('refreshes the selected comparison history when the day range changes', () => {
     expect(source).toContain('comparison.historyDays === days')
-    expect(source).toContain('fetchLocalCrossPowerHistory(comparison.regionId, comparison.unionId, days)')
+    expect(source).toContain('fetchLocalCrossPowerHistory(comparison.regionId, comparison.unionId, days, { visit: comparison.visit })')
     expect(source).toContain('comparison?.historyDays === days ? comparison.history : []')
     expect(source).toContain('historyDays: days')
   })
@@ -58,8 +59,9 @@ describe('GuildPage shared guild comparison', () => {
 })
 
 describe('guild trend entry', () => {
-  it('links to the full trend view for premium cross-guild details', () => {
-    expect(source).toContain('const canViewGuildTrend = isLocalCrossGuild && premiumAccess && hasPremiumAccess(user?.role)')
+  it('links to the full trend view for premium and points-enabled cross-guild details', () => {
+    expect(source).toContain('const canViewGuildTrend = isLocalCrossGuild && premiumAccess && (hasPremiumAccess(user?.role) || user?.personalPointsAvailable === true)')
+    expect(source).toContain("const guildTrendPath = (user?.role === 'admin' || !currentIsOwnGuild)")
     expect(source).toContain('regionId=${encodeURIComponent(regionId)}')
     expect(source).toContain('unionId=${encodeURIComponent(unionId)}')
     expect(source).toContain('{canViewGuildTrend && (')
@@ -85,9 +87,9 @@ describe('guild alliance planner entry', () => {
 describe('guild supreme lines route', () => {
   it('loads and renders supreme lines only for premium local and cross guild details', () => {
     expect(source).toContain('fetchGuildSupremeLines')
-    expect(source).toContain('if (!premiumAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey')
+    expect(source).toContain('if (!memberAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey')
     expect(source).toContain('{premiumAccess && <>')
-    expect(source).toContain('{isLocalOutputsGuild && (')
+    expect(source).toContain('{memberAccess && isLocalOutputsGuild && (')
     expect(source).toContain('<GuildSupremeLines')
   })
 

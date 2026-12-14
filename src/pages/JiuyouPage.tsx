@@ -24,6 +24,7 @@ import {
   fetchJiuyouDiscussion,
   fetchJiuyouPredictions,
   fetchLocalJiuyouPage,
+  newPointsVisit,
   setJiuyouPrediction,
   setJiuyouDiscussionTopicLiked,
 } from '../localData/client'
@@ -1192,6 +1193,7 @@ export function JiuyouPage() {
     { label: searchParams.get('group'), result: searchParams.get('result') },
   )
   const readyScope = useRef<string | null>(null)
+  const [pointsVisit] = useState(newPointsVisit)
   const groupListRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLElement>(null)
   const lastJump = useRef<{ top: number; label: string } | null>(null)
@@ -1214,7 +1216,7 @@ export function JiuyouPage() {
       weekIndex: pageView === 'weekly' ? weekIndex || undefined : undefined,
       zone,
       half: finalPhase ? 'final' : half,
-    }, { signal: controller.signal })
+    }, { signal: controller.signal, visit: pointsVisit })
       .then((next) => {
         if (!active) return
         setCapture(next.capture)
@@ -1236,7 +1238,7 @@ export function JiuyouPage() {
       active = false
       controller.abort()
     }
-  }, [eventMonth, finalPhase, half, pageView, reloadKey, weekIndex, zone])
+  }, [eventMonth, finalPhase, half, pageView, pointsVisit, reloadKey, weekIndex, zone])
 
   const periodOptions = useMemo(() => {
     const periods = navigation.periods?.length

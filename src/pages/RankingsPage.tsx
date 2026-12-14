@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
-import { fetchLocalRankings } from '../localData/client'
+import { fetchLocalRankings, newPointsVisit } from '../localData/client'
 import { normalizeRankingAlliances, toggleRankingAlliance } from '../localData/rankingAlliances'
 import { MountainRangeFilter } from '../components/MountainRangeFilter'
 import type { MountainRangeCatalog, MountainRangeValue } from '../components/mountainRange'
@@ -98,7 +98,9 @@ export function RankingsPage() {
   const { user, loading: authLoading } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedBoard = getBoard(searchParams.get('board'))
-  const premiumAllowed = user?.role === 'member' || user?.role === 'admin'
+  const [visit] = useState(newPointsVisit)
+  const pointsAccess = user?.role === 'user' && user.personalPointsAvailable === true
+  const premiumAllowed = user?.role === 'member' || user?.role === 'admin' || pointsAccess
   const board = premiumAllowed ? requestedBoard : 'alliance_power'
   const memberBoard = board === 'leader_power' || board === 'leader_bonus'
   const sort = getSort(searchParams.get('sort'))
@@ -194,7 +196,7 @@ export function RankingsPage() {
                 ? { minSid: requestMountainRange.minSid, maxSid: requestMountainRange.maxSid }
                 : {}),
             },
-            { signal: controller.signal },
+            { signal: controller.signal, visit: pointsAccess ? visit : undefined },
           )
           if (!controller.signal.aborted) {
             const catalog = isValidMountainCatalog(response.mountains) ? response.mountains : null
@@ -253,6 +255,8 @@ export function RankingsPage() {
   }, [
     allianceTags,
     authLoading,
+    pointsAccess,
+    visit,
     board,
     realm,
     sort,

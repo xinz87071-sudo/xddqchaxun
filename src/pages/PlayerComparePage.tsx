@@ -4,7 +4,7 @@ import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess } from '../auth/access'
 import type { MeUser } from '../api/types'
-import { fetchLocalCrossMemberHistory, fetchLocalSearch, fetchOwnedCrossGuild, fetchOwnedCrossRegions } from '../localData/client'
+import { fetchPlayerComparison, newPointsVisit, fetchLocalCrossMemberHistory, fetchLocalSearch, fetchOwnedCrossGuild, fetchOwnedCrossRegions } from '../localData/client'
 import type { LocalSearchAlliance } from '../localData/types'
 import type { OwnedCrossAlliance, OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import {
@@ -17,7 +17,7 @@ import { ComparisonPanel } from '../features/playerCompare/ComparisonPanel'
 import { AvailableTrendDatePicker } from './AvailableTrendDatePicker'
 import { downloadBlob, downloadComparisonPng, exportCsv } from '../features/playerCompare/export'
 import {
-  ATTRIBUTES, GROUPS, addPlayer, createView, dateLabel, fromGuildMember, fromMemberHistory, fromSearchMember, historyRecords,
+  ATTRIBUTES, GROUPS, addPlayer, captureTime, createView, dateLabel, fromGuildMember, fromMemberHistory, fromSearchMember, historyRecords, normalizeValues,
   readCompareSeed, timeLabel, uiColor, visibleAttributes,
   type ComparePlayer, type CompareSnapshot, type GroupKey,
 } from '../features/playerCompare/model'
@@ -175,11 +175,12 @@ function initialLineup(userId: number) {
 export function PlayerComparePage() {
   const { user } = useAuth()
   // Keyed by account: never carry the previous account's in-memory records across a login switch.
-  if (!user || !hasPremiumAccess(user.role)) return null
+  if (!user || (!hasPremiumAccess(user.role) && !user.personalPointsAvailable)) return null
   return <PlayerCompareWorkspace key={user.id} user={user} />
 }
 
 function PlayerCompareWorkspace({ user }: { user: MeUser }) {
+  const pointsAccess = !hasPremiumAccess(user.role)
   const [params] = useSearchParams()
   const seedQuery = params.toString()
   const [store, setStore] = useState(() => initialStore(user.id))
@@ -212,6 +213,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const [targetId, setTargetId] = useState('')
   const [historyFocus, setHistoryFocus] = useState('')
   const [databaseHistory, setDatabaseHistory] = useState<CompareSnapshot[]>([])
+  const [comparison, setComparison] = useState<ComparePlayer[]>([])
   const searchRef = useRef<HTMLInputElement>(null)
   const requestRef = useRef<AbortController | null>(null)
   const exportRef = useRef<AbortController | null>(null)
@@ -226,7 +228,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   }, [])
 
   const changePlayers = useCallback((next: ComparePlayer[]) => {
-    playersRef.current = next; setPlayers(next)
+    playersRef.current = next; setPlayers(next); setComparison([])
     try { return writeLineup(window.sessionStorage, user.id, next) }
     catch { return '阵容仅本页有效' }
   }, [user.id])
@@ -258,14 +260,28 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     if (!seed) return
     const selected = seed
     void runRequest(async (signal) => {
-      const data = await fetchOwnedCrossGuild(selected.regionId, selected.unionId, { signal })
+      const data = await fetchOwnedCrossGuild(selected.regionId, selected.unionId, { signal, selection: pointsAccess })
       if (signal.aborted || !mounted.current) return
       const member = data.members.find((item) => String(item.id) === selected.memberId)
       if (!member) throw new Error('该玩家不在当前妖盟记录中，请重新搜索')
       add(fromGuildMember(member, data))
     })
     return () => requestRef.current?.abort()
-  }, [seedQuery, runRequest, add])
+  }, [seedQuery, runRequest, add, pointsAccess])
+
+  function generateComparison() {
+    if (comparisonMode === 'history') return loadDatabaseHistory(actualHistoryKey)
+    const current = playersRef.current
+    if (current.length < 2) return
+    setComparison([])
+    void runRequest(async signal => {
+      const { rows } = await fetchPlayerComparison(current.map(player => `${player.regionId}/${player.unionId}/${player.playerId}`), { signal, visit: newPointsVisit() })
+      if (signal.aborted || playersRef.current !== current) return
+      setComparison(current.map((player, index) => ({ ...player,
+        capturedAt: captureTime(rows[index].capturedAt), values: normalizeValues(rows[index].member, true),
+      })))
+    })
+  }
 
   function commit(next: CompareStore) {
     let warning: string
@@ -291,7 +307,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
       setCandidates([]); setMemberFilter(''); setSelectedGuildKeys([guildOptionKey(dialogGuild)]); setSelectedGuild(dialogGuild); setMemberDialogOpen(true)
     }
     return runRequest(async (signal) => {
-      const data = await fetchOwnedCrossGuild(region, union, { signal })
+      const data = await fetchOwnedCrossGuild(region, union, { signal, selection: pointsAccess })
       if (signal.aborted || !mounted.current) return
       setCandidates(data.members.map((member) => fromGuildMember(member, data))); setSearched(true); setLimited(false)
     })
@@ -310,7 +326,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     void runRequest(async (signal) => {
       const results = await Promise.all(guilds.map(async (guild) => ({
         guild,
-        data: await fetchOwnedCrossGuild(guild.sourceRegionId, guild.unionId, { signal }),
+        data: await fetchOwnedCrossGuild(guild.sourceRegionId, guild.unionId, { signal, selection: pointsAccess }),
       })))
       if (signal.aborted || !mounted.current) return
       const merged = new Map<string, ComparePlayer>()
@@ -344,7 +360,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     if (mode === 'region') { setError(''); setSearched(true); return }
     clearResults()
     void runRequest(async (signal) => {
-      const data = await fetchLocalSearch(text, mode === 'guild' ? 'alliances' : 'members', 20, undefined, 0, { signal })
+      const data = await fetchLocalSearch(text, mode === 'guild' ? 'alliances' : 'members', 20, undefined, 0, { signal, selection: pointsAccess })
       if (signal.aborted || !mounted.current) return
       if (mode === 'guild') setAlliances(data.alliances)
       else setCandidates(data.members.map(fromSearchMember))
@@ -355,6 +371,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
 
   function refreshPlayers() {
     const current = playersRef.current
+    if (pointsAccess) return generateComparison()
     if (!current.length) return
     void runRequest(async (signal) => {
       const groups = new Map(current.map((player) => [`${player.regionId}/${player.unionId}`, player]))
@@ -380,7 +397,9 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     setHistoryKey(playerId); setBaseId(''); setTargetId(''); setDatabaseHistory([]); setHistoryDatePicker(null)
     if (!player) return
     void runRequest(async (signal) => {
-      const rows = await fetchLocalCrossMemberHistory(player.regionId, player.unionId, player.playerId, 0, { signal }, true)
+      const rows = pointsAccess
+        ? await fetchLocalCrossMemberHistory(player.regionId, player.unionId, player.playerId, 0, { signal, visit: newPointsVisit() }, true, true)
+        : await fetchLocalCrossMemberHistory(player.regionId, player.unionId, player.playerId, 0, { signal }, true)
       if (signal.aborted || !mounted.current) return
       const records = rows.map((row, index) => fromMemberHistory(player, row, index)).filter((record): record is CompareSnapshot => record != null)
       setDatabaseHistory(records)
@@ -421,7 +440,8 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   }
   const pair = useMemo(() => comparisonMode === 'history' && base && target ? { base, target } : null, [comparisonMode, base, target])
   const groupName = GROUPS.find((item) => item.key === group)?.name || '全部属性'
-  const view = useMemo(() => createView(comparisonMode === 'history' ? [] : players, attrs, groupName, pair), [players, comparisonMode, attrs, groupName, pair])
+  const snapshots = pointsAccess ? comparison : players
+  const view = useMemo(() => createView(comparisonMode === 'history' ? [] : snapshots, attrs, groupName, pair), [snapshots, comparisonMode, attrs, groupName, pair])
   const requestedFocus = comparisonMode === 'history' ? historyFocus : focusId
   const actualFocus = view.stats.players.some((player) => player.id === requestedFocus) ? requestedFocus : view.stats.players.at(-1)?.id || ''
   const ready = view.stats.players.length >= 2 && attrs.length > 0
@@ -490,10 +510,10 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
 
   return <div className="player-compare-page">
     <div className="pc-heading"><h1>玩家属性对比</h1><div className="pc-actions">
-      <button type="button" className="btn btn-ghost btn-sm" disabled={!players.length || busy} onClick={refreshPlayers}><RefreshCw size={15} />刷新数据</button>
+      {!pointsAccess && <button type="button" className="btn btn-ghost btn-sm" disabled={!players.length || busy} onClick={refreshPlayers}><RefreshCw size={15} />刷新数据</button>}
       <button type="button" className="btn btn-ghost btn-sm" disabled={!players.length} onClick={() => { changePlayers([]); setFocusId(''); setDatabaseHistory([]); setMessage('已清空阵容') }}>清空阵容</button>
-      <button type="button" className="btn btn-ghost btn-sm" disabled={!view.stats.players.length || !attrs.length} onClick={() => downloadBlob(new Blob([exportCsv(view)], { type: 'text/csv;charset=utf-8' }), pair ? '玩家属性对比_历史.csv' : '玩家属性对比.csv')}>导出数据</button>
-      <button type="button" className="btn btn-sm" disabled={!ready || exporting} onClick={() => void exportImage()}><Download size={15} />{exporting ? '生成中…' : '导出图片'}</button>
+      {!pointsAccess && <button type="button" className="btn btn-ghost btn-sm" disabled={!view.stats.players.length || !attrs.length} onClick={() => downloadBlob(new Blob([exportCsv(view)], { type: 'text/csv;charset=utf-8' }), pair ? '玩家属性对比_历史.csv' : '玩家属性对比.csv')}>导出数据</button>}
+      {!pointsAccess && <button type="button" className="btn btn-sm" disabled={!ready || exporting} onClick={() => void exportImage()}><Download size={15} />{exporting ? '生成中…' : '导出图片'}</button>}
     </div></div>
 
     <section className="pc-selector" aria-label="选择对比玩家">
@@ -532,11 +552,12 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
     </article>)}{Array.from({ length: 4 - players.length }, (_, index) => <button type="button" className="pc-slot-empty" key={`empty-${index}`} onClick={() => { if (mode === 'mine') chooseMode('player'); searchRef.current?.focus() }}>＋ 添加玩家</button>)}</div>
 
     <section className="pc-panel pc-controls" aria-label="对比方式和属性筛选"><div className="pc-selector-row"><div className="pc-segments" role="group" aria-label="对比方式">
-      <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => { setComparisonMode('players'); setHistoryDatePicker(null); requestRef.current?.abort(); setDatabaseHistory([]) }}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => { setComparisonMode('history'); setHistoryDatePicker(null); loadDatabaseHistory(actualHistoryKey) }}>历史对比</button>
+      <button type="button" aria-pressed={comparisonMode === 'players'} onClick={() => { setComparisonMode('players'); setHistoryDatePicker(null); requestRef.current?.abort(); setDatabaseHistory([]) }}>玩家对比</button><button type="button" aria-pressed={comparisonMode === 'history'} onClick={() => { setComparisonMode('history'); setHistoryDatePicker(null); if (!pointsAccess) loadDatabaseHistory(actualHistoryKey) }}>历史对比</button>
     </div></div>
-      {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => loadDatabaseHistory(event.target.value)}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
+      {comparisonMode === 'history' && <><div className="pc-history-fields"><label>玩家 / 服务器<select value={actualHistoryKey} onChange={(event) => { if (pointsAccess) { requestRef.current?.abort(); setBusy(false); setHistoryKey(event.target.value); setDatabaseHistory([]); setHistoryDatePicker(null) } else loadDatabaseHistory(event.target.value) }}><option value="" disabled>选择玩家</option>{identities.map((item) => <option value={item.id} key={item.id}>{item.name} / {item.server}</option>)}</select></label>
         <div className="pc-history-date-range"><AvailableTrendDatePicker label="A · 基准日期" value={historyDate(base)} otherDate={historyDate(target)} endpoint="start" availableDates={historyDates} disabled={records.length < 2} open={historyDatePicker === 'base'} onOpenChange={(open) => setHistoryDatePicker(open ? 'base' : null)} onChange={(date) => selectHistoryDate('base', date)} /><span className="pc-history-range-separator" aria-hidden="true">至</span><AvailableTrendDatePicker label="B · 对比日期" value={historyDate(target)} otherDate={historyDate(base)} endpoint="end" availableDates={historyDates} disabled={!records.length} open={historyDatePicker === 'target'} alignEnd onOpenChange={(open) => setHistoryDatePicker(open ? 'target' : null)} onChange={(date) => selectHistoryDate('target', date)} /></div>
         </div></>}
+      {pointsAccess && <button type="button" className="btn btn-sm" disabled={busy || (comparisonMode === 'history' ? !actualHistoryKey : players.length < 2)} onClick={generateComparison}>生成对比 · 1 积分</button>}
       <div className="pc-groups" role="group" aria-label="属性分组">{GROUPS.map((item) => <button type="button" key={item.key} aria-pressed={group === item.key} onClick={() => setGroup(item.key)}>{item.name}{item.key === 'focus' ? ` · ${store.favorites.length}` : ''}</button>)}</div>
       <details className="pc-favorites"><summary>编辑关注项（{store.favorites.length}）</summary><div className="pc-favorite-toggles" role="group" aria-label="编辑关注项">{ATTRIBUTES.map((attr) => <button className="pc-favorite-toggle" data-attribute-key={attr.key} type="button" key={attr.key} aria-pressed={store.favorites.includes(attr.key)} onClick={() => {
         const wanted = new Set(storeRef.current.favorites)

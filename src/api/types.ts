@@ -12,7 +12,19 @@ export interface LoginUser {
   union_id?: string
 }
 
+export interface PersonalPointsStatus {
+  day: string
+  base: number
+  spent: number
+  adClaims: number
+  adLimit: number
+  adReward: number
+  unlimited: boolean
+  remaining: number
+}
+
 export interface MeUser {
+  personalPointsAvailable?: boolean
   id: number
   username: string
   role?: UserRole

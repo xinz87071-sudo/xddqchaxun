@@ -32,6 +32,7 @@ vi.mock('../router', () => ({
   useSearchParams: () => [harness.params, harness.setParams],
 }))
 vi.mock('../localData/client', () => ({
+  newPointsVisit: () => 'fixture-search-visit',
   fetchLocalSearchProgressive: harness.fetchLocalSearchProgressive,
   fetchOwnedCrossRegions: harness.fetchOwnedCrossRegions,
 }))

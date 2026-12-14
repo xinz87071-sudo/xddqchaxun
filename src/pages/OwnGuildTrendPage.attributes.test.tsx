@@ -12,7 +12,7 @@ const { fetchTrends, readColumns, saveColumns, auth, params, setParams } = vi.ho
   params: new URLSearchParams('view=bonus&startDate=2026-12-01&endDate=2026-12-04'),
   setParams: vi.fn(),
 }))
-vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends }))
+vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends, newPointsVisit: () => 'fixture-trends-visit' }))
 vi.mock('../api/attributeTrendPreferences', () => ({
   fetchAttributeTrendPreferences: readColumns,
   saveAttributeTrendPreferences: saveColumns,

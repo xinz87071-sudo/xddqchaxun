@@ -37,6 +37,7 @@ import {
   fetchLocalGuild,
   fetchLocalGuildMembers,
   fetchOwnedCrossGuild,
+  newPointsVisit,
   setCrossGuildManualRatings,
   fetchLocalCrossMemberHistory,
   fetchLocalCrossPowerHistory,
@@ -54,6 +55,7 @@ import { comparePath } from '../features/playerCompare/model'
 type Tab = 'active' | 'departed' | 'joined'
 
 interface GuildComparisonState {
+  visit: string
   regionId: number
   unionId: string
   guild: GuildDetail
@@ -99,7 +101,8 @@ export function GuildPage() {
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState<string | null>(null)
-  const [premiumAccess, setPremiumAccess] = useState(user?.role === 'member' || user?.role === 'admin')
+  const memberAccess = hasPremiumAccess(user?.role)
+  const [premiumAccess, setPremiumAccess] = useState(memberAccess)
   const [ownGuild, setOwnGuild] = useState(false)
   const [canConfigureRatingAccount, setCanConfigureRatingAccount] = useState(false)
   const [canOpenOverview, setCanOpenOverview] = useState(false)
@@ -115,6 +118,7 @@ export function GuildPage() {
     ? `cross:${localCrossRegionId}:${unionId}`
     : isLocalGuild ? 'local' : `remote:${guildId}`
   const guildRequestKey = `${guildRouteKey}:user:${user?.id ?? 'anonymous'}:${user?.role ?? 'none'}:reload:${reloadKey}`
+  const pointsVisit = useMemo(newPointsVisit, [guildRouteKey, user?.id])
   const supremeLinesKey = guildRequestKey
   const [guildLoadedKey, setGuildLoadedKey] = useState<string | null>(null)
   const [comparison, setComparison] = useState<GuildComparisonState | null>(null)
@@ -178,14 +182,14 @@ export function GuildPage() {
       }
       try {
         if (isLocalCrossGuild) {
-          const data = await fetchOwnedCrossGuild(localCrossRegionId, unionId)
+          const data = await fetchOwnedCrossGuild(localCrossRegionId, unionId, { visit: pointsVisit })
           if (dead) return
           setGuild(data.guild)
           setMembers(data.members)
           setDeparted(data.departed)
-          setJoined(data.access?.premium === false ? [] : data.joined || [])
+          setJoined(data.joined || [])
           setChanges(data.changes)
-          setPremiumAccess(data.access?.premium !== false)
+          setPremiumAccess(data.access?.premium !== false || data.access?.pointsRead === true)
           setOwnGuild(data.access?.ownGuild === true)
           setCanConfigureRatingAccount(data.access?.canConfigureRatingAccount === true)
           setCanOpenOverview(data.access?.canOpenOverview === true)
@@ -243,7 +247,7 @@ export function GuildPage() {
             ? '需要登录后查看（或无权限）'
             : status === 404
               ? '该妖盟暂无本机采集详情'
-              : '加载妖盟失败')
+              : status === 429 && e instanceof Error ? e.message : '加载妖盟失败')
         }
       } finally {
         if (!dead) setLoading(false)
@@ -252,20 +256,20 @@ export function GuildPage() {
     return () => {
       dead = true
     }
-  }, [guildId, guildRequestKey, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, reloadKey, unionId, user?.role])
+  }, [guildId, guildRequestKey, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, pointsVisit, reloadKey, unionId, user?.role])
 
   useEffect(() => {
     if (!premiumAccess) {
       setHistory([])
       return
     }
-    if (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId)) return
+    if (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId || guildLoadedKey !== guildRequestKey)) return
     if (!isLocalOutputsGuild && !Number.isFinite(guildId)) return
     let dead = false
     ;(async () => {
       try {
         const rows = isLocalCrossGuild
-          ? await fetchLocalCrossPowerHistory(localCrossRegionId, unionId, days)
+          ? await fetchLocalCrossPowerHistory(localCrossRegionId, unionId, days, { visit: pointsVisit })
           : isLocalGuild
             ? await fetchLocalPowerHistory()
             : await fetchPowerHistory(guildId, days)
@@ -277,10 +281,10 @@ export function GuildPage() {
     return () => {
       dead = true
     }
-  }, [guildId, days, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, premiumAccess, unionId])
+  }, [guildId, days, guildLoadedKey, guildRequestKey, isLocalCrossGuild, isLocalGuild, isLocalOutputsGuild, localCrossRegionId, pointsVisit, premiumAccess, unionId])
 
   useEffect(() => {
-    if (!premiumAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey
+    if (!memberAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey
       || (isLocalCrossGuild && (!Number.isFinite(localCrossRegionId) || !unionId))) {
       setSupremeLinesState(null)
       return
@@ -301,7 +305,7 @@ export function GuildPage() {
     return () => {
       dead = true
     }
-  }, [guildLoadedKey, isLocalCrossGuild, isLocalOutputsGuild, localCrossRegionId, premiumAccess, reloadKey, supremeLinesKey, unionId])
+  }, [guildLoadedKey, isLocalCrossGuild, isLocalOutputsGuild, localCrossRegionId, memberAccess, reloadKey, supremeLinesKey, unionId])
 
   useEffect(() => {
     if (!comparison || comparison.historyDays === days) return
@@ -309,7 +313,7 @@ export function GuildPage() {
     const { regionId: comparisonRegionId, unionId: comparisonUnionId } = comparison
     setComparisonHistoryLoading(true)
     setComparisonHistoryError(null)
-    void fetchLocalCrossPowerHistory(comparison.regionId, comparison.unionId, days)
+    void fetchLocalCrossPowerHistory(comparison.regionId, comparison.unionId, days, { visit: comparison.visit })
       .then((comparisonHistory) => {
         if (dead) return
         setComparison((current) => {
@@ -345,7 +349,7 @@ export function GuildPage() {
         const rows = isLocalGuild
           ? await fetchLocalMemberHistory(selected.id)
           : isLocalCrossGuild
-            ? await fetchLocalCrossMemberHistory(localCrossRegionId, unionId, selected.id, memberHistoryDays)
+            ? await fetchLocalCrossMemberHistory(localCrossRegionId, unionId, selected.id, memberHistoryDays, { visit: pointsVisit })
             : await fetchMemberHistory(selected.id, memberHistoryDays)
         if (!dead) setMemberHist(rows)
       } catch {
@@ -357,7 +361,7 @@ export function GuildPage() {
     return () => {
       dead = true
     }
-  }, [selected, memberHistoryDays, isLocalCrossGuild, isLocalGuild, localCrossRegionId, unionId])
+  }, [selected, memberHistoryDays, isLocalCrossGuild, isLocalGuild, localCrossRegionId, pointsVisit, unionId])
 
   const chartData = useMemo(() => buildGuildPowerChartData(history), [history])
   const comparisonChartData = useMemo(
@@ -417,12 +421,12 @@ export function GuildPage() {
     setComparisonError(null)
     setComparisonHistoryError(null)
     try {
-      const [data, comparisonHistory] = await Promise.all([
-        fetchOwnedCrossGuild(region, targetUnionId),
-        fetchLocalCrossPowerHistory(region, targetUnionId, days),
-      ])
+      const visit = newPointsVisit()
+      const data = await fetchOwnedCrossGuild(region, targetUnionId, { visit })
+      const comparisonHistory = await fetchLocalCrossPowerHistory(region, targetUnionId, days, { visit })
       if (comparisonRequestId.current !== requestId) return
       setComparison({
+        visit,
         regionId: region,
         unionId: targetUnionId,
         guild: data.guild,
@@ -445,7 +449,8 @@ export function GuildPage() {
       <div className="empty">
         <p className="error">{error || '未找到妖盟'}</p>
         {errorStatus === 401 && <p><Link to="/login">去登录</Link></p>}
-        {errorStatus !== 401 && <p><Link to="/jiuyou">返回九幽</Link></p>}
+        {errorStatus === 429 && <p><Link to="/me">查看个人积分</Link></p>}
+        {errorStatus !== 401 && errorStatus !== 429 && <p><Link to="/jiuyou">返回九幽</Link></p>}
       </div>
     )
   }
@@ -467,7 +472,7 @@ export function GuildPage() {
     canExportMembers,
   })
   const currentIsOwnGuild = guildView.isOwnGuild || guild.is_own_alliance
-  const canViewGuildTrend = isLocalCrossGuild && premiumAccess && hasPremiumAccess(user?.role)
+  const canViewGuildTrend = isLocalCrossGuild && premiumAccess && (hasPremiumAccess(user?.role) || user?.personalPointsAvailable === true)
   const guildTrendPath = (user?.role === 'admin' || !currentIsOwnGuild) && regionId && unionId
     ? `/guild/trends?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}`
     : '/guild/trends'
@@ -613,7 +618,7 @@ export function GuildPage() {
         </section>
       )}
       {premiumAccess && <>
-      {isLocalOutputsGuild && (
+      {memberAccess && isLocalOutputsGuild && (
         <GuildSupremeLines
           data={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.data : null}
           loading={supremeLinesState?.key !== supremeLinesKey || supremeLinesState.loading}

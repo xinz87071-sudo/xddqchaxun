@@ -57,12 +57,13 @@ import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.t
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createSiteAnnouncementMiddleware } from './siteAnnouncementRoutes.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
+import type { PointsAccount } from './personalPoints.ts'
 import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
 import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordResetRoutes.ts'
 import { createAdminPersonalMembershipRouteHandler } from './adminPersonalMembershipRoutes.ts'
 import { submitRegistrationDiscovery } from './registrationDiscoverySubmission.ts'
 import { createManagedAllianceRefresh } from './managedAllianceRefresh.ts'
-import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, miniDatabaseDataPath } from './miniDataPaths.ts'
+import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, isPointsReadPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
 import {
   enforceRequestRateLimit,
@@ -521,6 +522,26 @@ const siteAuth = new SiteAuthService({
   sessionDays: SESSION_DAYS,
   miniIdentitySecret: process.env.WENDINGTAI_MINI_IDENTITY_SECRET,
 })
+
+const rewardedMiniAdUnitId = cleanText(process.env.WENDINGTAI_MINI_REWARDED_AD_UNIT_ID)
+
+function miniPointsAccount(identity: NonNullable<ReturnType<typeof siteAuth.authenticateMiniToken>>): PointsAccount {
+  const user = identity.siteUser
+  return {
+    identityId: identity.identityId,
+    bound: Boolean(identity.bound && user && user.region_id > 0 && user.union_id),
+    unlimited: Boolean(identity.reviewAccess || hasPremiumAccess(user?.role)),
+  }
+}
+
+function webPointsAccount(user: NonNullable<ReturnType<typeof requestSiteUser>>): PointsAccount | null {
+  const identityId = siteAuth.activePointsIdentityForWebUser(user)
+  return identityId === null ? null : {
+    identityId,
+    bound: Boolean(user.region_id > 0 && user.union_id),
+    unlimited: hasPremiumAccess(user.role),
+  }
+}
 
 async function fileVersion(file: string) {
   try {
@@ -4300,10 +4321,36 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               message: '小程序令牌仅可读取首页、排行榜、跨服、搜索和九幽数据',
             })
           }
-          const authUser = miniIdentity?.reviewAccess ? miniBoundUser : cookieUser || miniBoundUser
-          const authUserIsAdmin = Boolean(authUser && authUser.role === 'admin')
-          const browserAdmin = Boolean(!miniIdentity?.reviewAccess && cookieUser && authUserIsAdmin)
-          const premiumAllowed = hasPremiumAccess(authUser?.role)
+          const authUser = miniIdentity ? miniBoundUser : cookieUser
+          const browserAdmin = Boolean(!miniIdentity && cookieUser?.role === 'admin')
+          const premiumUser = authUser && hasPremiumAccess(authUser.role) ? authUser : null
+          const premiumAllowed = Boolean(premiumUser)
+          const pointsAccount = miniIdentity
+            ? (!miniIdentity.bound || miniBoundUser ? miniPointsAccount(miniIdentity) : null)
+            : !localDataPath && cookieUser && !premiumAllowed ? webPointsAccount(cookieUser) : null
+          const pointAccess = Boolean(pointsAccount && !pointsAccount.unlimited)
+          const visitHeader = req.headers['x-wendingtai-visit']
+          const suppliedVisit = typeof visitHeader === 'string' && /^[\w-]{16,80}$/.test(visitHeader) ? visitHeader : ''
+          const summaryRanking = pointAccess && (url.searchParams.get('preview') === '1' || !suppliedVisit)
+          const spend = (activity: string) => {
+            if (!pointAccess || !pointsAccount) return true
+            if (res.destroyed) return false
+            if (!suppliedVisit) {
+              sendJson(res, 400, { error: 'points_visit_required', message: '请刷新页面后重试' })
+              return false
+            }
+            if (siteAuth.personalPoints.spend(pointsAccount, activity, suppliedVisit)) return true
+            res.setHeader('X-Wendingtai-Points', 'exhausted')
+            sendJson(res, 429, {
+              error: 'personal_points_exhausted',
+              message: '今日积分已用完，可到小程序「我的」观看视频领取积分。',
+              points: siteAuth.personalPoints.status(pointsAccount),
+            })
+            return false
+          }
+          const sendPointData = (data: unknown) => pointAccess || miniIdentity
+            ? sendJson(res, 200, data)
+            : sendPrivateJson(req, res, 200, data)
 
           const plannerUrl = new URL(url)
           plannerUrl.pathname = resolvedLocalDataPath
@@ -4324,7 +4371,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               ? null
               : getMajorRealmDefinition(selectedRealm)
             const access = resolveRankingAccess(
-              authUser?.role,
+              summaryRanking ? undefined : pointAccess ? 'member' : authUser?.role,
               board,
               cleanText(url.searchParams.get('alliance')) || 'all',
             )
@@ -4472,7 +4519,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                   }
                 : taggedRow
             })
-            return sendPrivateJson(req, res, 200, {
+            if (!summaryRanking && rows.length && !spend('rankings')) return
+            return sendPointData({
               board,
               attributeMode,
               direction,
@@ -4511,6 +4559,45 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             })
           }
 
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/compare') {
+            if (!premiumAllowed && !pointAccess) {
+              return sendJson(res, authUser || miniIdentity ? 403 : 401, {
+                error: 'points_account_required', message: '请通过微信登录，或绑定当前网站账号',
+              })
+            }
+            const keys = url.searchParams.getAll('player')
+            if (keys.length < 2 || keys.length > 4 || new Set(keys).size !== keys.length) {
+              return sendJson(res, 400, { error: 'invalid_comparison', message: '请选择 2 至 4 位不同的玩家' })
+            }
+            const targets = keys.map(key => /^(\d+)\/([A-Za-z0-9._~-]{1,128})\/([A-Za-z0-9._~-]{1,128})$/.exec(key))
+            if (targets.some(target => !target || !Number.isSafeInteger(Number(target[1])) || Number(target[1]) < 1 || !isMemberPublicId(target[3]))) {
+              return sendJson(res, 400, { error: 'invalid_comparison', message: '对比对象无效' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
+            const guilds = new Map<string, ReturnType<typeof loadOwnedCrossGuild>>()
+            const rows = await Promise.all(targets.map(async (target) => {
+              const [, region, unionId, memberId] = target!
+              const regionId = Number(region)
+              const guildKey = `${regionId}/${unionId}`
+              let pending = guilds.get(guildKey)
+              if (!pending) {
+                pending = loadOwnedCrossGuild(regionId, unionId)
+                guilds.set(guildKey, pending)
+              }
+              const data = await pending
+              if (!data) return null
+              const member = data.members.find(row => [regionId, data.guild.region_id].some(id => (
+                memberPublicIdMatches(MEMBER_PUBLIC_ID_SECRET, memberId, id, unionId, String(row.id))
+              )))
+              if (!member) return null
+              return { member: { ...member, id: memberId }, guildName: data.guild.name, capturedAt: data.meta.attrsCreatedAt }
+            }))
+            if (rows.some(row => !row)) return sendJson(res, 404, { error: 'member_not_found', message: '部分玩家已不在最新成员列表中' })
+            const activity = `compare:${createHash('sha256').update(JSON.stringify([...keys].sort())).digest('hex')}`
+            if (!spend(activity)) return
+            return sendJson(res, 200, { rows })
+          }
+
           if (!authUser && !miniIdentity) {
             return sendJson(res, 401, {
               ok: false,
@@ -4518,14 +4605,14 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               message: '请登录后访问',
             })
           }
-          if (!authUser) {
+          if (!authUser && !(pointAccess && req.method === 'GET' && isPointsReadPath(resolvedLocalDataPath))) {
             return sendJson(res, 403, {
               ok: false,
               error: 'membership_required',
               message: '绑定网站账号并开通会员后访问',
             })
           }
-          if (pathname.startsWith('/local-admin') && (!browserAdmin || authUser.role !== 'admin')) {
+          if (pathname.startsWith('/local-admin') && (!browserAdmin || authUser?.role !== 'admin')) {
             return sendJson(res, 403, {
               ok: false,
               error: 'admin_required',
@@ -4536,7 +4623,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           if (await guildOverviewRouteHandler({ req, res, pathname, user: miniIdentity ? null : cookieUser })) return
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/jiuyou') {
-            if (!premiumAllowed) {
+            if (!premiumAllowed && !pointAccess) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可查看九幽分组',
@@ -4575,7 +4662,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               weekIndex: weekIndex ?? undefined,
             }
             const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)
-            return sendPrivateJson(req, res, 200, {
+            const result = {
               capture: buildJiuyouPublicCapture(store.captures, {
                 ...periodFilter,
                 zone: zone ?? undefined,
@@ -4590,11 +4677,13 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 navigation.eventMonth || undefined,
                 { guildPathResolver },
               ),
-            })
+            }
+            if ((result.capture || result.navigation.rows.length || result.monthly.rows.length) && !spend('jiuyou')) return
+            return sendPointData(result)
           }
 
           if (req.method === 'GET' && pathname === '/local-data/jiuyou/discussions') {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可查看九幽分组讨论',
@@ -4609,11 +4698,11 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             })
             const store = await loadJiuyouCaptureStore()
             assertPublishedJiuyouDiscussionScope(store, scope)
-            return sendJson(res, 200, siteAuth.listJiuyouDiscussion(authUser, scope))
+            return sendJson(res, 200, siteAuth.listJiuyouDiscussion(premiumUser, scope))
           }
 
           if (req.method === 'GET' && pathname === '/local-data/jiuyou/predictions') {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可查看九幽胜负预测',
@@ -4628,11 +4717,11 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             })
             const store = await loadJiuyouCaptureStore()
             const factionLabels = publishedJiuyouPredictionFactions(store, scope)
-            return sendJson(res, 200, siteAuth.listJiuyouPredictions(authUser, scope, factionLabels))
+            return sendJson(res, 200, siteAuth.listJiuyouPredictions(premiumUser, scope, factionLabels))
           }
 
           if ((req.method === 'POST' || req.method === 'DELETE') && pathname === '/local-data/jiuyou/predictions') {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可参与九幽胜负预测',
@@ -4644,8 +4733,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const store = await loadJiuyouCaptureStore()
             const factionLabels = publishedJiuyouPredictionFactions(store, scope)
             const prediction = req.method === 'POST'
-              ? siteAuth.setJiuyouPrediction(authUser, scope, input.factionLabel, factionLabels)
-              : siteAuth.clearJiuyouPrediction(authUser, scope, factionLabels)
+              ? siteAuth.setJiuyouPrediction(premiumUser, scope, input.factionLabel, factionLabels)
+              : siteAuth.clearJiuyouPrediction(premiumUser, scope, factionLabels)
             auditRequest(req, 'jiuyou_prediction_updated', true, {
               eventMonth: scope.eventMonth,
               weekIndex: scope.weekIndex,
@@ -4658,7 +4747,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'POST' && pathname === '/local-data/jiuyou/discussions/topics') {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可发布九幽讨论',
@@ -4669,7 +4758,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const scope = parseJiuyouDiscussionScope(input)
             const store = await loadJiuyouCaptureStore()
             assertPublishedJiuyouDiscussionScope(store, scope)
-            const created = siteAuth.createJiuyouDiscussionTopic(authUser, scope, input)
+            const created = siteAuth.createJiuyouDiscussionTopic(premiumUser, scope, input)
             auditRequest(req, 'jiuyou_discussion_topic_created', true, {
               eventMonth: scope.eventMonth,
               weekIndex: scope.weekIndex,
@@ -4680,13 +4769,13 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }, authUser)
             return sendJson(res, 201, {
               ok: true,
-              discussion: siteAuth.listJiuyouDiscussion(authUser, scope),
+              discussion: siteAuth.listJiuyouDiscussion(premiumUser, scope),
             })
           }
 
           const jiuyouDiscussionLikeMatch = pathname.match(/^\/local-data\/jiuyou\/discussions\/topics\/(\d+)\/like$/)
           if (jiuyouDiscussionLikeMatch && (req.method === 'POST' || req.method === 'DELETE')) {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可点赞九幽讨论',
@@ -4694,23 +4783,23 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionLike)) return
             const topicId = Number(jiuyouDiscussionLikeMatch[1])
-            const scope = siteAuth.jiuyouDiscussionTopicScope(authUser, topicId)
+            const scope = siteAuth.jiuyouDiscussionTopicScope(premiumUser, topicId)
             const store = await loadJiuyouCaptureStore()
             assertPublishedJiuyouDiscussionScope(store, scope)
-            const updated = siteAuth.setJiuyouDiscussionTopicLiked(authUser, topicId, req.method === 'POST')
+            const updated = siteAuth.setJiuyouDiscussionTopicLiked(premiumUser, topicId, req.method === 'POST')
             auditRequest(req, 'jiuyou_discussion_topic_liked', true, {
               topicId,
               liked: updated.liked,
             }, authUser)
             return sendJson(res, 200, {
               ok: true,
-              discussion: siteAuth.listJiuyouDiscussion(authUser, scope),
+              discussion: siteAuth.listJiuyouDiscussion(premiumUser, scope),
             })
           }
 
           const jiuyouDiscussionReplyMatch = pathname.match(/^\/local-data\/jiuyou\/discussions\/topics\/(\d+)\/replies$/)
           if (jiuyouDiscussionReplyMatch && req.method === 'POST') {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可回复九幽讨论',
@@ -4718,24 +4807,24 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionReply)) return
             const topicId = Number(jiuyouDiscussionReplyMatch[1])
-            const scope = siteAuth.jiuyouDiscussionTopicScope(authUser, topicId)
+            const scope = siteAuth.jiuyouDiscussionTopicScope(premiumUser, topicId)
             const store = await loadJiuyouCaptureStore()
             assertPublishedJiuyouDiscussionScope(store, scope)
             const input = await readRequestJson(req)
-            const created = siteAuth.createJiuyouDiscussionReply(authUser, topicId, input)
+            const created = siteAuth.createJiuyouDiscussionReply(premiumUser, topicId, input)
             auditRequest(req, 'jiuyou_discussion_reply_created', true, {
               topicId,
               replyId: created.id,
             }, authUser)
             return sendJson(res, 201, {
               ok: true,
-              discussion: siteAuth.listJiuyouDiscussion(authUser, scope),
+              discussion: siteAuth.listJiuyouDiscussion(premiumUser, scope),
             })
           }
 
           const jiuyouDiscussionDeleteMatch = pathname.match(/^\/local-data\/jiuyou\/discussions\/(topics|replies)\/(\d+)$/)
           if (jiuyouDiscussionDeleteMatch && req.method === 'DELETE') {
-            if (!premiumAllowed) {
+            if (!premiumUser) {
               return sendJson(res, 403, {
                 error: 'membership_required',
                 message: '会员可管理自己的九幽讨论',
@@ -4744,11 +4833,11 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouDiscussionDelete)) return
             const kind: JiuyouDiscussionEntryKind = jiuyouDiscussionDeleteMatch[1] === 'topics' ? 'topic' : 'reply'
             const entryId = Number(jiuyouDiscussionDeleteMatch[2])
-            const deleted = siteAuth.deleteJiuyouDiscussionEntry(authUser, kind, entryId)
+            const deleted = siteAuth.deleteJiuyouDiscussionEntry(premiumUser, kind, entryId)
             auditRequest(req, 'jiuyou_discussion_entry_deleted', true, { kind, entryId }, authUser)
             return sendJson(res, 200, {
               ok: true,
-              discussion: siteAuth.listJiuyouDiscussion(authUser, deleted.scope),
+              discussion: siteAuth.listJiuyouDiscussion(premiumUser, deleted.scope),
             })
           }
 
@@ -4798,10 +4887,10 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const miniTrendUser = pathname === '/api/mini/data/guild/trends'
               && miniIdentity?.bound && !miniIdentity.reviewAccess ? miniBoundUser : null
             const trendUser = miniTrendUser ?? authUser
-            if (!trendUser || !hasPremiumAccess(trendUser.role)) {
+            if (!pointAccess && (!trendUser || !hasPremiumAccess(trendUser.role))) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可查看妖盟趋势' })
             }
-            const allowMiniMemberTarget = miniTrendUser?.role === 'member'
+            const allowMiniMemberTarget = pointAccess || miniTrendUser?.role === 'member'
             const requestedRegionId = cleanText(url.searchParams.get('regionId'))
             const requestedUnionId = cleanText(url.searchParams.get('unionId'))
             const view = url.searchParams.get('view') === 'bonus' ? 'bonus' : 'power'
@@ -4820,16 +4909,16 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 return sendJson(res, 400, { error: 'invalid_guild_target', message: '请同时提供有效的区服和妖盟' })
               }
             } else {
-              const target = resolveGuildTrendTarget(trendUser, {
+              const target = resolveGuildTrendTarget(trendUser ?? { role: 'user', region_id: 0, union_id: '' }, {
                 regionId: requestedRegionId,
                 unionId: requestedUnionId,
-              }, { allowMiniMemberTarget })
+              }, { allowMiniMemberTarget, allowPointsTarget: pointAccess })
               if (!target.ok) return sendJson(res, target.status, { error: target.error, message: target.message })
               requestedTargetRegionId = target.regionId
               unionId = target.unionId
             }
             const targetIdentity = await resolveOwnedCrossGuildIdentity(requestedTargetRegionId, unionId)
-            if (!targetIdentity || (!isMiniTrendRequest && trendUser.role !== 'admin' && siteAuth.excludedAllianceIds().has(unionId))) {
+            if (!targetIdentity || ((!isMiniTrendRequest || pointAccess) && trendUser?.role !== 'admin' && siteAuth.excludedAllianceIds().has(unionId))) {
               return sendJson(res, 404, { error: 'guild_not_found', message: '未找到本机采集的妖盟详情' })
             }
             const regionId = targetIdentity.canonicalRegionId
@@ -4870,6 +4959,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               startDate,
               endDate,
             })
+            if (Number(result.memberCount) > 0 && !accessRegionIds.some(id => isOwnGuild(trendUser, id, unionId)) && !spend(`trend:${regionId}:${unionId}`)) return
             return sendJson(res, 200, result)
           }
 
@@ -4879,11 +4969,14 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             return sendJson(res, 200, data.supreme)
           }
 
-          if (req.method === 'GET' && pathname === '/local-data/guild/supreme-lines') {
-            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看至尊预测' })
+          if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/guild/supreme-lines') {
+            const miniSupreme = pathname === '/api/mini/data/guild/supreme-lines'
+            if (miniSupreme ? !miniIdentity?.bound || !hasPremiumAccess(miniBoundUser?.role) : !premiumAllowed) {
+              return sendJson(res, 403, { error: 'membership_required', message: '会员可查看至尊预测' })
+            }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
             const target = parseSupremeGuildQuery(url.searchParams)
-            if (!target) return sendJson(res, 400, { error: 'invalid_guild', message: '跨服和妖盟标识必须同时有效' })
+            if (!target || (miniSupreme && target.kind !== 'cross')) return sendJson(res, 400, { error: 'invalid_guild', message: '跨服和妖盟标识必须同时有效' })
             if (target.kind === 'cross') {
               const [catalog, identity] = await Promise.all([
                 loadSupremeRegionCatalog(), resolveOwnedCrossGuildIdentity(target.regionId, target.unionId),
@@ -4921,7 +5014,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/search') {
-            if (!premiumAllowed) {
+            if (!premiumAllowed && !pointAccess) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可使用搜索功能' })
             }
             const query = cleanText(url.searchParams.get('q'))
@@ -4940,8 +5033,37 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             try { filters = parseMemberSearchFilters(url.searchParams.get('filters') || '{}') }
             catch (error) { return sendJson(res, 400, { message: error instanceof Error ? error.message : '筛选条件无效' }) }
             const scope = cleanLocalSearchScope(url.searchParams.get('scope'))
+            const selection = url.searchParams.get('selection') === '1'
             const limit = cleanLocalSearchLimit(url.searchParams.get('limit'))
             const offset = Math.min(100000, Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0)))
+            if (selection) {
+              if (!query) return sendJson(res, 200, { q: '', scope, alliances: [], members: [], regions: [] })
+              if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
+              const result = await loadLocalSearch(query, scope === 'alliances' ? 'alliances' : 'members', limit)
+              return sendJson(res, 200, { ...result, members: result.members.map(row => ({
+                playerId: row.playerId, regionId: row.regionId, regionName: row.regionName, unionId: row.unionId,
+                unionName: row.unionName, name: row.name, serverId: row.serverId, serverLabel: row.serverLabel,
+                power: row.power, roleLevel: row.roleLevel,
+              })) })
+            }
+            if (pointAccess) {
+              if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
+              // Meter before returning any result, including the first progressive batch.
+              const result = await loadLocalSearch(query, scope, limit, filters, offset)
+              const criteria = [query.toLocaleLowerCase(), filters.servers, filters.unions, filters.conditions]
+              const activity = `search:${createHash('sha256').update(JSON.stringify(criteria)).digest('hex')}`
+              if (!spend(activity)) return
+              if (url.searchParams.get('stream') === '1') {
+                return sendJsonLineStream(res, async emit => {
+                  await emit({ type: 'meta', q: query, scope, offset, limit })
+                  await emit({ type: 'regions', rows: result.regions })
+                  await emit({ type: 'alliances', rows: result.alliances })
+                  await emit({ type: 'members', rows: result.members })
+                  await emit({ type: 'member-total', total: result.memberTotal ?? result.members.length })
+                })
+              }
+              return sendJson(res, 200, result)
+            }
             if (url.searchParams.get('stream') === '1') {
               return sendJsonLineStream(res, async (emit, signal) => {
                 await loadLocalSearch(query, scope, limit, filters, offset, { emit, signal })
@@ -4952,7 +5074,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/cross/regions') {
-            if (!premiumAllowed) {
+            if (!premiumAllowed && !pointsAccount) {
               return sendJson(res, 403, { error: 'membership_required', message: '会员可查看跨服数据' })
             }
             const returnAll = url.searchParams.get('all') === '1'
@@ -4979,7 +5101,11 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               }
               return true
             })
-            return sendPrivateJson(req, res, 200, {
+            if (pointAccess && url.searchParams.get('search') === '1' && query) {
+              const activity = `search:${createHash('sha256').update(JSON.stringify([query, [], [], []])).digest('hex')}`
+              if (!spend(activity)) return
+            }
+            return sendPointData({
               rows: returnAll ? filteredRows : filteredRows.slice(offset, offset + limit),
               total: filteredRows.length,
               offset: returnAll ? 0 : offset,
@@ -5132,7 +5258,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           if (manualRatingBatchMatch && req.method === 'POST') {
             const regionId = Number(manualRatingBatchMatch[1])
             const unionId = decodeURIComponent(manualRatingBatchMatch[2])
-            if (!browserAdmin) {
+            if (!browserAdmin || !authUser) {
               return sendJson(res, 403, { error: 'admin_required', message: '需要管理员权限' })
             }
             const input = await readRequestJson(req)
@@ -5203,8 +5329,17 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             ])
             if (!rawData) return sendJson(res, 404, { message: '未找到本机采集的妖盟详情' })
             const regionId = rawData.guild.region_id
-            const accessRegionIds = resolvedGuildRegionIds(requestedRegionId, identity, regionId)
             const data = protectGuildMemberIds(rawData)
+            if (url.searchParams.get('selection') === '1' && (premiumAllowed || pointAccess)) {
+              if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
+              return sendJson(res, 200, {
+                guild: { name: data.guild.name, region_id: regionId, union_id: unionId },
+                meta: { unionId },
+                members: data.members.map(row => ({ id: row.id, role_name: row.role_name, server_id: row.server_id,
+                  server_label: row.server_label, latest_power: row.latest_power, role_level: row.role_level })),
+              })
+            }
+            const accessRegionIds = resolvedGuildRegionIds(requestedRegionId, identity, regionId)
             const manualRatingManagement = browserAdmin
               ? {
                 assignments: manualGuildRatingAssignmentsForBrowser(
@@ -5222,6 +5357,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const currentRegion = currentRegionForGuild(currentCatalog, regionId, unionId)
             const access = {
               premium: premiumAllowed,
+              ...(pointAccess ? { pointsRead: true } : {}),
               ownGuild,
               canOpenOverview: !miniIdentity && canUseGuildOverview(authUser, { accessRegionIds, unionId })
                 && await guildOverviewService.isEnabled(regionId, unionId),
@@ -5233,7 +5369,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 ? buildExportOptions(currentRegion?.id ?? regionId, currentCatalog.regions, { allowUnmappedSource: true })
                 : [],
             }
-            if (!premiumAllowed) {
+            if (!spend(`guild:${identity?.canonicalRegionId ?? regionId}:${unionId}`)) return
+            if (!premiumAllowed && !pointAccess) {
               return sendJson(res, 200, {
                 ...data,
                 guild: {
@@ -5264,7 +5401,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             return sendJson(res, 200, {
               ...data,
               guild: { ...data.guild, is_own_alliance: ownGuild },
-              supreme: ownGuild ? data.supreme : null,
+              supreme: ownGuild && premiumAllowed ? data.supreme : null,
               access,
               ...(manualRatingManagement ? { manualRatingManagement } : {}),
             })
@@ -5362,7 +5499,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
 
           const crossPowerHistoryMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/power-history$/)
           if (crossPowerHistoryMatch && req.method === 'GET') {
-            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
+            if (!premiumAllowed && !pointAccess) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看战力历史' })
             const requestedRegionId = Number(crossPowerHistoryMatch[1])
             const unionId = decodeURIComponent(crossPowerHistoryMatch[2])
             const identity = await resolveOwnedCrossGuildIdentity(requestedRegionId, unionId)
@@ -5374,12 +5511,13 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               unionId,
               days,
             )
-            return sendJson(res, 200, result)
+            if (pointAccess && !spend(`guild:${regionId}:${unionId}`)) return
+            return sendPointData(result)
           }
 
           const crossMemberHistoryMatch = resolvedLocalDataPath.match(/^\/local-data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/)
           if (crossMemberHistoryMatch && req.method === 'GET') {
-            if (!premiumAllowed) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员历史' })
+            if (!premiumAllowed && !pointAccess) return sendJson(res, 403, { error: 'membership_required', message: '会员可查看成员历史' })
             const requestedRegionId = Number(crossMemberHistoryMatch[1])
             const unionId = decodeURIComponent(crossMemberHistoryMatch[2])
             const memberId = decodeURIComponent(crossMemberHistoryMatch[3])
@@ -5405,7 +5543,19 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               String(days),
               ...(url.searchParams.get('all') === '1' ? ['--all-attributes'] : []),
             ])
-            return sendJson(res, 200, result)
+            const comparingHistory = url.searchParams.get('comparison') === '1'
+            const activity = comparingHistory
+              ? `compare-history:${regionId}:${unionId}:${memberId}`
+              : `guild:${identity?.canonicalRegionId ?? requestedRegionId}:${unionId}`
+            if (pointAccess) {
+              if (comparingHistory) {
+                const rows = (result as { rows?: Array<{ recorded_at?: string; source_kind?: string }> }).rows || []
+                const days = new Set(rows.filter(row => row.source_kind !== 'prior-day').map(row => row.recorded_at?.slice(0, 10)).filter(Boolean))
+                if (days.size < 2) return sendJson(res, 200, { rows: [] })
+              }
+              if (!spend(activity)) return
+            }
+            return sendPointData(result)
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross/coverage') {
@@ -5727,7 +5877,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/discussions') {
             return sendJson(res, 200, {
-              rows: siteAuth.listAdminJiuyouDiscussionEntries(authUser, cleanInteger(url.searchParams.get('limit')) ?? 80),
+              rows: siteAuth.listAdminJiuyouDiscussionEntries(cookieUser!, cleanInteger(url.searchParams.get('limit')) ?? 80),
             })
           }
 
@@ -5736,7 +5886,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const input = await readRequestJson(req)
             const kind: JiuyouDiscussionEntryKind = adminJiuyouDiscussionDeleteMatch[1] === 'topics' ? 'topic' : 'reply'
             const entryId = Number(adminJiuyouDiscussionDeleteMatch[2])
-            siteAuth.deleteJiuyouDiscussionEntry(authUser, kind, entryId, input.reason)
+            siteAuth.deleteJiuyouDiscussionEntry(cookieUser!, kind, entryId, input.reason)
             auditRequest(req, 'admin_jiuyou_discussion_entry_deleted', true, { kind, entryId }, authUser)
             return sendJson(res, 200, { ok: true })
           }
@@ -7142,6 +7292,41 @@ function apiMiddleware(): HttpMiddleware {
           const sessionToken = requestSessionToken(req)
           const localUser = siteAuth.authenticate(sessionToken)
 
+          if (pathname === '/api/user/points' && req.method === 'GET') {
+            if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
+            const account = webPointsAccount(localUser)
+            return sendJson(res, 200, { points: account ? siteAuth.personalPoints.status(account) : null })
+          }
+
+          if (pathname === '/api/mini/points' || pathname === '/api/mini/points/ad/start' || pathname === '/api/mini/points/ad/complete') {
+            const identity = siteAuth.authenticateMiniToken(requestMiniBearerToken(req))
+            if (!identity || (identity.bound && !identity.siteUser)) return sendJson(res, 401, { error: 'authentication_required', message: '请先微信登录' })
+            if (identity.reviewAccess) return sendJson(res, 403, { error: 'mini_review_read_only' })
+            const account = miniPointsAccount(identity)
+            const result = () => ({
+              ...siteAuth.personalPoints.status(account),
+              adUnitId: !account.unlimited ? rewardedMiniAdUnitId : '',
+            })
+            if (pathname === '/api/mini/points' && req.method === 'GET') return sendJson(res, 200, { points: result() })
+            if (req.method !== 'POST' || pathname === '/api/mini/points') return sendJson(res, 405, { error: 'method_not_allowed' })
+            if (!rewardedMiniAdUnitId || account.unlimited) {
+              return sendJson(res, 403, { error: 'rewarded_ad_unavailable', message: '激励视频暂不可用' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.miniPointReward)) return
+            if (pathname.endsWith('/start')) {
+              const attempt = siteAuth.personalPoints.startAd(account)
+              return attempt
+                ? sendJson(res, 200, { attempt })
+                : sendJson(res, 429, { error: 'daily_ad_limit', message: '今日广告奖励已领完' })
+            }
+            const input = parseJsonBody(body)
+            const attempt = cleanText(input.attempt)
+            if (input.isEnded !== true || !/^[0-9a-f-]{36}$/.test(attempt) || !siteAuth.personalPoints.completeAd(account, attempt)) {
+              return sendJson(res, 409, { error: 'reward_not_completed', message: '视频未完整播放或领取已失效' })
+            }
+            return sendJson(res, 200, { points: result() })
+          }
+
           if (manualCaptchaRouteHandler({ req, res, pathname, user: localUser, body })) return
 
           if (await miniDiscoveryRouteHandler({ req, res, pathname, body })) return
@@ -7192,7 +7377,7 @@ function apiMiddleware(): HttpMiddleware {
 
           if (pathname === '/api/user/me' && req.method === 'GET') {
             if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
-            return sendJson(res, 200, { user: localUser })
+            return sendJson(res, 200, { user: { ...localUser, personalPointsAvailable: Boolean(webPointsAccount(localUser)) } })
           }
 
           if (pathname === '/api/user/preferences/attribute-trend') {

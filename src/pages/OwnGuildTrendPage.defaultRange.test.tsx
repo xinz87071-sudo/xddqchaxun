@@ -8,7 +8,7 @@ const { fetchTrends, route } = vi.hoisted(() => ({
   fetchTrends: vi.fn(),
   route: { params: new URLSearchParams(), setParams: vi.fn() },
 }))
-vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends }))
+vi.mock('../localData/client', () => ({ fetchGuildTrends: fetchTrends, newPointsVisit: () => 'fixture-trends-visit' }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { role: 'member' } }) }))
 vi.mock('../router', () => ({ useSearchParams: () => [route.params, route.setParams], Link: 'a' }))
 

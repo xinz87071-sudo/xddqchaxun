@@ -5,6 +5,8 @@ const EXACT_MINI_DATA_PATHS: Record<string, string> = {
   '/api/mini/data/search': '/local-data/search',
   '/api/mini/data/jiuyou': '/local-data/jiuyou',
   '/api/mini/data/guild/trends': '/local-data/guild/trends',
+  '/api/mini/data/guild/supreme-lines': '/local-data/guild/supreme-lines',
+  '/api/mini/data/compare': '/local-data/compare',
 }
 
 const MINI_CROSS_GUILD_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/union\/([^/]+)(\/export)?$/
@@ -16,6 +18,18 @@ const LOCAL_CROSS_GUILD_PATH = /^\/local-data\/cross\/\d+\/union\/[^/]+(?:\/expo
 const LOCAL_CROSS_POWER_HISTORY_PATH = /^\/local-data\/cross\/\d+\/[^/]+\/power-history$/
 const LOCAL_CROSS_MEMBER_HISTORY_PATH = /^\/local-data\/cross\/\d+\/[^/]+\/member\/[^/]+\/history$/
 const LOCAL_CROSS_RATING_ACCOUNT_PATH = /^\/local-data\/cross\/\d+\/union\/[^/]+\/rating-account$/
+
+export function isPointsReadPath(pathname: string) {
+  return pathname === '/local-data/rankings'
+    || pathname === '/local-data/cross/regions'
+    || pathname === '/local-data/search'
+    || pathname === '/local-data/jiuyou'
+    || pathname === '/local-data/guild/trends'
+    || pathname === '/local-data/compare'
+    || (LOCAL_CROSS_GUILD_PATH.test(pathname) && !pathname.endsWith('/export'))
+    || LOCAL_CROSS_POWER_HISTORY_PATH.test(pathname)
+    || LOCAL_CROSS_MEMBER_HISTORY_PATH.test(pathname)
+}
 
 /**
  * Normalizes the narrow mini-program aliases into the existing website data
@@ -57,13 +71,14 @@ export function isMiniReadOnlyLocalDataPath(pathname: string) {
     || pathname === '/local-data/cross/regions'
     || pathname === '/local-data/search'
     || pathname === '/local-data/jiuyou'
+    || pathname === '/local-data/compare'
     || LOCAL_CROSS_GUILD_PATH.test(pathname)
     || LOCAL_CROSS_POWER_HISTORY_PATH.test(pathname)
     || LOCAL_CROSS_MEMBER_HISTORY_PATH.test(pathname)
 }
 
 export function isMiniAllowedLocalDataPath(pathname: string, method: string | undefined) {
-  if (method === 'GET') return pathname === '/local-data/guild/trends' || isMiniReadOnlyLocalDataPath(pathname)
+  if (method === 'GET') return pathname === '/local-data/guild/trends' || pathname === '/local-data/guild/supreme-lines' || isMiniReadOnlyLocalDataPath(pathname)
   return method === 'POST' && LOCAL_CROSS_RATING_ACCOUNT_PATH.test(pathname)
 }
 

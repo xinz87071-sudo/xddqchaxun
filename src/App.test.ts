@@ -8,8 +8,8 @@ describe('App routes', () => {
   it('keeps the homepage public while protecting member data routes', () => {
     expect(source).toContain('<Route path="/"><HomePage /></Route>')
     expect(source).toContain('<Route path="/guild/:id"><RequireAuth><GuildPage /></RequireAuth></Route>')
-    expect(source).toContain('<Route path="/jiuyou"><RequireMember><JiuyouPage /></RequireMember></Route>')
-    expect(source).toContain('<Route path="/player-compare"><RequireMember><PlayerComparePage /></RequireMember></Route>')
+    expect(source).toContain('<Route path="/jiuyou"><RequireMember allowPoints><JiuyouPage /></RequireMember></Route>')
+    expect(source).toContain('<Route path="/player-compare"><RequireMember allowPoints><PlayerComparePage /></RequireMember></Route>')
     expect(source).toContain('<Route path="/alliance-planner"><RequireAdmin><AlliancePlannerPage /></RequireAdmin></Route>')
     expect(source).toContain('<Route path="/guild/cross/:regionId/:unionId/overview"><RequireMember><GuildActivityOverviewPage /></RequireMember></Route>')
   })
@@ -17,7 +17,7 @@ describe('App routes', () => {
   it('redirects semantic and legacy local guild routes to the signed-in account guild', () => {
     expect(source).toContain('<Route path="/guild/self"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>')
     expect(source).toContain('<Route path="/guild/local"><RequireAuth><OwnGuildRedirect /></RequireAuth></Route>')
-    expect(source).toContain('<Route path="/guild/trends"><RequireMember><OwnGuildTrendPage /></RequireMember></Route>')
+    expect(source).toContain('<Route path="/guild/trends"><RequireMember allowPoints><OwnGuildTrendPage /></RequireMember></Route>')
     expect(source).toContain('return <Navigate to={ownGuildPath(user)} replace />')
   })
 

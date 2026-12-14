@@ -5,15 +5,31 @@ import {
   changePassword,
   createMiniBindingCode,
   fetchMiniBindingStatus,
+  fetchPersonalPoints,
   unbindMiniIdentity,
 } from '../api/endpoints'
 import { useAuth } from '../auth/AuthContext'
-import type { MiniBindingStatus } from '../api/types'
+import type { MiniBindingStatus, PersonalPointsStatus } from '../api/types'
 import { AccountAllianceMembershipHistory } from '../components/AccountAllianceMembershipHistory'
 import { formatDate } from '../utils/format'
 
 export function AccountPage() {
-  const { user, logout } = useAuth()
+  const { user, logout, refresh } = useAuth()
+  const [points, setPoints] = useState<PersonalPointsStatus | null>(null)
+  const [pointsError, setPointsError] = useState(false)
+  useEffect(() => {
+    setPoints(null)
+    setPointsError(false)
+    if (!user?.personalPointsAvailable) return
+    let active = true
+    function load() {
+      void fetchPersonalPoints().then(value => { if (active) { setPoints(value); setPointsError(false) } })
+        .catch(() => { if (active) setPointsError(true) })
+    }
+    load()
+    window.addEventListener('focus', load)
+    return () => { active = false; window.removeEventListener('focus', load) }
+  }, [user?.id, user?.personalPointsAvailable])
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [message, setMessage] = useState<string | null>(null)
@@ -94,7 +110,7 @@ export function AccountPage() {
   }
 
   async function unbindMini() {
-    if (!window.confirm('确定解绑小程序吗？解绑后 7 天内不能换绑。')) return
+    if (!window.confirm('确定解绑小程序吗？解绑后 1 小时内不能换绑。')) return
     setMiniActionLoading(true)
     setMiniMessage(null)
     setMiniError(null)
@@ -109,7 +125,9 @@ export function AccountPage() {
         rebindAvailableAt: result.rebindAvailableAt,
         siteUsername: null,
       })
-      setMiniMessage('小程序已解绑，7 天后可换绑')
+      setMiniMessage('小程序已解绑，1 小时后可换绑')
+      setPoints(null)
+      await refresh()
     } catch (reason) {
       const data = (reason as { response?: { data?: { message?: string } } })?.response?.data
       setMiniError(data?.message || '解绑小程序失败')
@@ -159,6 +177,15 @@ export function AccountPage() {
           <AccountAllianceMembershipHistory key={user.id} />
         </article>
       </div>
+      <article className="card account-panel account-mini-binding">
+        <h2>个人积分</h2>
+        {pointsError ? <p className="error">积分暂时无法读取，请刷新页面。</p>
+          : points?.unlimited || user.role === 'member' || user.role === 'admin' ? <p className="hint">会员访问免扣积分。</p>
+          : points ? <>
+            <dl><dt>今日剩余</dt><dd className="num">{points.remaining} 分</dd><dt>基础额度</dt><dd>{points.base} 分</dd><dt>视频奖励</dt><dd>{points.adClaims} / {points.adLimit} 次</dd></dl>
+            <p className="hint">与小程序共用余额，北京时间每日 0 点重置。</p>
+          </> : <p className="hint">{user.personalPointsAvailable ? '正在读取积分…' : '在小程序登录并绑定此账号后，就能在网页使用积分。'}</p>}
+      </article>
       <article className="card account-panel account-mini-binding">
         <div className="account-mini-binding__heading">
           <div>

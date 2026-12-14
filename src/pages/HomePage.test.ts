@@ -40,7 +40,7 @@ describe('HomePage alliance discovery entry', () => {
 
   it('refreshes both homepage local data surfaces and keeps a retryable add-success notice', () => {
     expect(source).toContain('fetchLocalStatus()')
-    expect(source).toContain("fetchLocalRankings({ board: 'alliance_power' })")
+    expect(source).toContain("fetchLocalRankings({ board: 'alliance_power', preview: true })")
     expect(source).toContain("setSummaryNotice('妖盟已添加')")
     expect(source).toContain('妖盟已添加，页面更新失败，请重试')
     expect(source).toContain('重试刷新')
@@ -62,7 +62,7 @@ describe('HomePage membership entry behavior', () => {
 
 describe('HomePage guest search behavior', () => {
   it('opens the shared membership dialog instead of navigating for guests', () => {
-    expect(source).toContain("if (!premiumAllowed) {\n      setMembershipOpen(true)\n      return\n    }")
+    expect(source).toContain("if (!dataAccess) {\n      setMembershipOpen(true)\n      return\n    }")
   })
 })
 

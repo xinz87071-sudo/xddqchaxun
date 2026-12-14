@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useSearchParams } from '../router'
 import { PowerText } from '../components/PowerText'
-import { fetchLocalSearchProgressive, fetchOwnedCrossRegions, type OwnedCrossRegionsResponse } from '../localData/client'
+import { fetchLocalSearchProgressive, fetchOwnedCrossRegions, newPointsVisit, type OwnedCrossRegionsResponse } from '../localData/client'
 import { applyLocalSearchChunk } from '../localData/searchProgress'
 import type { LocalSearchResponse, LocalSearchScope } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
@@ -35,6 +35,8 @@ export function SearchPage() {
   const [crossLoading, setCrossLoading] = useState(false)
   const [crossError, setCrossError] = useState<string | null>(null)
   const [crossRetryCount, setCrossRetryCount] = useState(0)
+  const [visit, setVisit] = useState(newPointsVisit)
+  const pointsVisit = user?.role === 'user' && user.personalPointsAvailable ? visit : undefined
   const appliedFilters = useMemo(() => {
     try { return parseMemberSearchFilters(rawFilters) }
     catch { return null }
@@ -66,7 +68,7 @@ export function SearchPage() {
       if (cancelled) return
       setData(previous => applyLocalSearchChunk(previous, chunk))
       if (chunk.type === 'alliances') setAlliancesReady(true)
-    }, controller.signal)
+    }, controller.signal, pointsVisit)
       .catch((reason: unknown) => {
         if (!cancelled) {
           setError(reason instanceof Error ? reason.message : '本机搜索失败')
@@ -79,7 +81,7 @@ export function SearchPage() {
       cancelled = true
       controller.abort()
     }
-  }, [query, retryCount, scope, rawFilters, offset, submitted])
+  }, [query, retryCount, scope, rawFilters, offset, submitted, pointsVisit])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -91,14 +93,14 @@ export function SearchPage() {
       return
     }
     setCrossLoading(true)
-    void fetchOwnedCrossRegions({ query: query.trim(), offset: crossOffset, limit: CROSS_SEARCH_PAGE_SIZE }, { signal: controller.signal })
+    void fetchOwnedCrossRegions({ query: query.trim(), offset: crossOffset, limit: CROSS_SEARCH_PAGE_SIZE }, { signal: controller.signal, visit: pointsVisit })
       .then((result) => { if (active) setCrossData(result) })
       .catch((reason: unknown) => {
         if (active) setCrossError(reason instanceof Error ? reason.message : '跨服搜索失败')
       })
       .finally(() => { if (active) setCrossLoading(false) })
     return () => { active = false; controller.abort() }
-  }, [query, crossOffset, crossVisible, crossRetryCount, submitted])
+  }, [query, crossOffset, crossVisible, crossRetryCount, submitted, pointsVisit])
 
   function setSearchParams(nextQuery: string, nextScope: LocalSearchScope, nextFilters = filters, nextOffset = 0, nextCrossOffset = 0) {
     try { parseMemberSearchFilters(JSON.stringify(nextFilters)) }
@@ -115,6 +117,7 @@ export function SearchPage() {
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
+    setVisit(newPointsVisit())
     setSearchParams(input.trim(), submittedSearchScope(scope, filters))
   }
 
@@ -164,7 +167,7 @@ export function SearchPage() {
             role="tab"
             aria-selected={scope === item.value}
             className={scope === item.value ? 'active' : undefined}
-            onClick={() => setSearchParams(input.trim(), item.value)}
+            onClick={() => { setVisit(newPointsVisit()); setSearchParams(input.trim(), item.value) }}
           >
             {item.label}
           </button>

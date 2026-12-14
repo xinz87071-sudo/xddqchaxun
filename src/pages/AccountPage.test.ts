@@ -26,7 +26,7 @@ describe('AccountPage mini binding panel', () => {
 
   it('requires explicit confirmation before unbinding and explains the cooldown', () => {
     expect(source).toContain('unbindMiniIdentity')
-    expect(source).toContain('解绑后 7 天内不能换绑')
+    expect(source).toContain('解绑后 1 小时内不能换绑')
     expect(source).toContain('window.confirm')
   })
 
