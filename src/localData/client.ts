@@ -1,3 +1,4 @@
+import { reportPoints } from './pointsFeedback'
 import type {
   CollectionJob,
   AdminDailyUpdateStatus,
@@ -85,6 +86,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   })
   const data = await res.json().catch(() => null)
+  if (!init?.signal?.aborted && (!res.ok || data !== null)) reportPoints(res)
   if (!res.ok) {
     const message =
       data && typeof data === 'object' && 'message' in data
@@ -312,12 +314,14 @@ export async function fetchLocalSearchProgressive(
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
+    if (!signal.aborted) reportPoints(response)
     throw Object.assign(new Error(body?.message || `HTTP ${response.status}`), { status: response.status })
   }
   if (!response.body || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
     throw new Error('搜索返回格式不正确，请刷新页面后重试')
   }
   await readLocalSearchProgress(response.body, onChunk, signal)
+  if (!signal.aborted) reportPoints(response)
 }
 
 export function fetchPlayerServerOptions(query: string, selected: number[] = []) {
@@ -365,6 +369,10 @@ export async function fetchOwnedCrossRegions(
   if (!query.all) {
     params.set('offset', String(Math.max(0, query.offset ?? 0)))
     params.set('limit', String(Math.min(100, Math.max(1, query.limit ?? 24))))
+  }
+  if (init?.visit && query.query?.trim()) {
+    params.set('search', '1')
+    return fetchJson<OwnedCrossRegionsResponse>(`/local-data/cross/regions?${params}`, pointsRead(init))
   }
   const url = `/local-data/cross/regions?${params}`
   const cached = ownedCrossRegionsCache.get(url)

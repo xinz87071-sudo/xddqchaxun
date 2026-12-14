@@ -182,8 +182,13 @@ export function AccountPage() {
         {pointsError ? <p className="error">积分暂时无法读取，请刷新页面。</p>
           : points?.unlimited || user.role === 'member' || user.role === 'admin' ? <p className="hint">会员访问免扣积分。</p>
           : points ? <>
-            <dl><dt>今日剩余</dt><dd className="num">{points.remaining} 分</dd><dt>基础额度</dt><dd>{points.base} 分</dd><dt>视频奖励</dt><dd>{points.adClaims} / {points.adLimit} 次</dd></dl>
-            <p className="hint">与小程序共用余额，北京时间每日 0 点重置。</p>
+            <dl>
+              <dt>今日剩余</dt><dd className="num">{points.remaining} 分</dd>
+              <dt>基础额度</dt><dd>{points.base} 分</dd>
+              {points.adEnabled && <><dt>视频奖励</dt><dd>{points.adClaims} / {points.adLimit} 次</dd></>}
+            </dl>
+            <p className="hint">与小程序共用积分，北京时间每日 0 点重置。同一内容 5 分钟内重复查看不再扣分。</p>
+            {points.adEnabled && points.adClaims < points.adLimit && <p className="hint">在小程序「我的」完整观看一次视频可得 {points.adReward} 分。</p>}
           </> : <p className="hint">{user.personalPointsAvailable ? '正在读取积分…' : '在小程序登录并绑定此账号后，就能在网页使用积分。'}</p>}
       </article>
       <article className="card account-panel account-mini-binding">

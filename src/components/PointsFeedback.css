@@ -1,0 +1,30 @@
+.points-receipt {
+  position: fixed;
+  z-index: 3500;
+  top: max(1rem, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: .7rem 1.1rem;
+  border-radius: 999px;
+  color: #fff;
+  background: #194d42;
+  white-space: nowrap;
+  font-size: .9rem;
+  box-shadow: 0 .35rem 1rem rgb(0 0 0 / 16%);
+}
+.points-dialog {
+  box-sizing: border-box;
+  width: min(25rem, calc(100% - 2rem));
+  padding: 1.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--bg-s1);
+  color: var(--fg);
+  box-shadow: 0 1rem 3rem rgb(0 0 0 / 24%);
+}
+.points-dialog::backdrop { background: rgb(8 20 18 / 48%); }
+.points-dialog h2 { font-size: 1.15rem; margin: 0; }
+.points-dialog p { font-size: .92rem; line-height: 1.7; margin: .8rem 0 0; color: var(--fg-secondary); }
+.points-dialog footer { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.2rem; }
+.points-dialog footer .btn { flex: 1 0 auto; }

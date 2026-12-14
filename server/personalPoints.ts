@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import type { MemberSearchFilters } from '../src/localData/memberSearchFilters.ts'
 import type { DatabaseSync } from 'node:sqlite'
 
 export interface PointsAccount {
@@ -11,7 +12,27 @@ const AD_REWARD = 5
 const AD_LIMIT = 5
 const AD_TIMEOUT_MS = 15 * 60_000
 const BEIJING_OFFSET_MS = 8 * 60 * 60_000
-const VISIT_MS = 30 * 60_000
+const REPEAT_WINDOW_MS = 5 * 60_000
+
+// Public WeChat placement for this project. An explicitly empty override disables it.
+export function rewardedAdUnitId(env: NodeJS.ProcessEnv) {
+  const defaultUnit = env.NODE_ENV === 'production' ? 'adunit-1efad9dd333aee73' : ''
+  return (env.WENDINGTAI_MINI_REWARDED_AD_UNIT_ID ?? defaultUnit).trim()
+}
+
+// UI order, sorting, pagination and search result tabs do not change the search.
+export function searchActivity(query: string, filters: MemberSearchFilters = {}) {
+  const decimal = (s: string) => {
+    const [whole, fraction = ''] = s.split('.')
+    const tail = fraction.replace(/0+$/, '')
+    return whole.replace(/^0+(?=\d)/, '') + (tail ? `.${tail}` : '')
+  }
+  const conditions = (filters.conditions ?? []).map(({ field, op, value, max }) =>
+    JSON.stringify([field, op, decimal(value), op === 'between' && max ? decimal(max) : null]))
+  const criteria = [query.trim().toLowerCase(), [...(filters.servers ?? [])].sort((a, b) => a - b),
+    [...(filters.unions ?? [])].sort(), [...new Set(conditions)].sort()]
+  return `search:${createHash('sha256').update(JSON.stringify(criteria)).digest('hex')}`
+}
 
 export class PersonalPoints {
   private readonly db: DatabaseSync
@@ -76,26 +97,26 @@ export class PersonalPoints {
     }
   }
 
-  hasVisit(account: PointsAccount, activity: string, visit: string) {
-    if (account.unlimited) return true
-    const now = this.now()
-    const row = this.db.prepare(`
-      SELECT created_at FROM mini_point_spends WHERE identity_id = ? AND day = ? AND activity = ? AND visit = ?
-    `).get(account.identityId, this.day(now), activity, visit) as { created_at: number } | undefined
-    return Boolean(row && now >= row.created_at && now - row.created_at < VISIT_MS)
-  }
-
   spend(account: PointsAccount, activity: string, visit: string) {
-    if (account.unlimited) return true
-    const day = this.day(this.now())
+    if (account.unlimited) return { kind: 'free' } as const
     return this.transaction(() => {
-      if (this.hasVisit(account, activity, visit)) return true
-      if (this.status(account, day).remaining === 0) return false
+      const now = this.now()
+      const day = this.day(now)
+      // Use the server's last paid timestamp, never a client-generated page ID.
+      // Check both day buckets across midnight without carrying yesterday's spend forward.
+      const recent = this.db.prepare(`
+        SELECT 1 FROM mini_point_spends
+        WHERE identity_id = ? AND day IN (?, ?) AND activity = ?
+          AND created_at > ? AND created_at <= ? LIMIT 1
+      `).get(account.identityId, day, this.day(now - REPEAT_WINDOW_MS), activity, now - REPEAT_WINDOW_MS, now)
+      if (recent) return { kind: 'free' } as const
+      const points = this.status(account, day)
+      if (points.remaining === 0) return { kind: 'exhausted', points } as const
       this.db.prepare(`
         INSERT INTO mini_point_spends (identity_id, day, activity, visit, created_at, cost) VALUES (?, ?, ?, ?, ?, 1)
         ON CONFLICT(identity_id, day, activity, visit) DO UPDATE SET created_at = excluded.created_at, cost = cost + 1
-      `).run(account.identityId, day, activity, visit, this.now())
-      return true
+      `).run(account.identityId, day, activity, visit, now)
+      return { kind: 'charged', remaining: points.remaining - 1 } as const
     })
   }
 

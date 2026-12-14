@@ -57,7 +57,7 @@ import { createMiddlewareRunner, type HttpMiddleware } from './http/middleware.t
 import { createHttpMiddlewareAssembly } from './http/pluginAssembly.ts'
 import { createSiteAnnouncementMiddleware } from './siteAnnouncementRoutes.ts'
 import { createMiniRouteHandler } from './miniRoutes.ts'
-import type { PointsAccount } from './personalPoints.ts'
+import { rewardedAdUnitId, searchActivity, type PointsAccount } from './personalPoints.ts'
 import { createMiniDiscoveryRouteHandler } from './miniDiscoveryRoutes.ts'
 import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordResetRoutes.ts'
 import { createAdminPersonalMembershipRouteHandler } from './adminPersonalMembershipRoutes.ts'
@@ -523,7 +523,7 @@ const siteAuth = new SiteAuthService({
   miniIdentitySecret: process.env.WENDINGTAI_MINI_IDENTITY_SECRET,
 })
 
-const rewardedMiniAdUnitId = cleanText(process.env.WENDINGTAI_MINI_REWARDED_AD_UNIT_ID)
+const rewardedMiniAdUnitId = rewardedAdUnitId(process.env)
 
 function miniPointsAccount(identity: NonNullable<ReturnType<typeof siteAuth.authenticateMiniToken>>): PointsAccount {
   const user = identity.siteUser
@@ -4339,12 +4339,23 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               sendJson(res, 400, { error: 'points_visit_required', message: '请刷新页面后重试' })
               return false
             }
-            if (siteAuth.personalPoints.spend(pointsAccount, activity, suppliedVisit)) return true
-            res.setHeader('X-Wendingtai-Points', 'exhausted')
+            const receipt = siteAuth.personalPoints.spend(pointsAccount, activity, suppliedVisit)
+            if (receipt.kind === 'free') return true
+            // The same receipt works for JSON and progressive (NDJSON) responses.
+            res.setHeader('X-Wendingtai-Points', receipt.kind)
+            if (receipt.kind === 'charged') {
+              res.setHeader('X-Wendingtai-Points-Remaining', String(receipt.remaining))
+              return true
+            }
+            const { points } = receipt
+            const ads = rewardedMiniAdUnitId ? Math.max(0, points.adLimit - points.adClaims) : 0
+            res.setHeader('X-Wendingtai-Points-Ads', String(ads))
             sendJson(res, 429, {
               error: 'personal_points_exhausted',
-              message: '今日积分已用完，可到小程序「我的」观看视频领取积分。',
-              points: siteAuth.personalPoints.status(pointsAccount),
+              message: ads > 0
+                ? '今日积分已用完，可到小程序「我的」看视频领取积分。'
+                : '今日积分已用完，北京时间明天 0 点恢复。',
+              points: { ...points, adEnabled: Boolean(rewardedMiniAdUnitId) },
             })
             return false
           }
@@ -4959,7 +4970,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               startDate,
               endDate,
             })
-            if (Number(result.memberCount) > 0 && !accessRegionIds.some(id => isOwnGuild(trendUser, id, unionId)) && !spend(`trend:${regionId}:${unionId}`)) return
+            if (Number(result.memberCount) > 0 && !spend(`trend:${regionId}:${unionId}`)) return
             return sendJson(res, 200, result)
           }
 
@@ -5050,9 +5061,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
               // Meter before returning any result, including the first progressive batch.
               const result = await loadLocalSearch(query, scope, limit, filters, offset)
-              const criteria = [query.toLocaleLowerCase(), filters.servers, filters.unions, filters.conditions]
-              const activity = `search:${createHash('sha256').update(JSON.stringify(criteria)).digest('hex')}`
-              if (!spend(activity)) return
+              const hasResults = result.members.length || result.alliances.length || result.regions.length
+              if (hasResults && !spend(searchActivity(query, filters))) return
               if (url.searchParams.get('stream') === '1') {
                 return sendJsonLineStream(res, async emit => {
                   await emit({ type: 'meta', q: query, scope, offset, limit })
@@ -5101,12 +5111,10 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               }
               return true
             })
-            if (pointAccess && url.searchParams.get('search') === '1' && query) {
-              const activity = `search:${createHash('sha256').update(JSON.stringify([query, [], [], []])).digest('hex')}`
-              if (!spend(activity)) return
-            }
+            const rows = returnAll ? filteredRows : filteredRows.slice(offset, offset + limit)
+            if (pointAccess && rows.length && url.searchParams.get('search') === '1' && query && !spend(searchActivity(query))) return
             return sendPointData({
-              rows: returnAll ? filteredRows : filteredRows.slice(offset, offset + limit),
+              rows,
               total: filteredRows.length,
               offset: returnAll ? 0 : offset,
               limit: returnAll ? filteredRows.length : limit,
@@ -5511,7 +5519,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               unionId,
               days,
             )
-            if (pointAccess && !spend(`guild:${regionId}:${unionId}`)) return
+            if (pointAccess && result.rows?.length && !spend(`guild:${regionId}:${unionId}`)) return
             return sendPointData(result)
           }
 
@@ -5548,8 +5556,9 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               ? `compare-history:${regionId}:${unionId}:${memberId}`
               : `guild:${identity?.canonicalRegionId ?? requestedRegionId}:${unionId}`
             if (pointAccess) {
+              const rows = (result as { rows?: Array<{ recorded_at?: string; source_kind?: string }> }).rows || []
+              if (!rows.length) return sendPointData(result)
               if (comparingHistory) {
-                const rows = (result as { rows?: Array<{ recorded_at?: string; source_kind?: string }> }).rows || []
                 const days = new Set(rows.filter(row => row.source_kind !== 'prior-day').map(row => row.recorded_at?.slice(0, 10)).filter(Boolean))
                 if (days.size < 2) return sendJson(res, 200, { rows: [] })
               }
@@ -7295,7 +7304,9 @@ function apiMiddleware(): HttpMiddleware {
           if (pathname === '/api/user/points' && req.method === 'GET') {
             if (!localUser) return sendJson(res, 401, { error: 'authentication_required', message: '请先登录' })
             const account = webPointsAccount(localUser)
-            return sendJson(res, 200, { points: account ? siteAuth.personalPoints.status(account) : null })
+            return sendJson(res, 200, { points: account ? {
+              ...siteAuth.personalPoints.status(account), adEnabled: !account.unlimited && Boolean(rewardedMiniAdUnitId),
+            } : null })
           }
 
           if (pathname === '/api/mini/points' || pathname === '/api/mini/points/ad/start' || pathname === '/api/mini/points/ad/complete') {

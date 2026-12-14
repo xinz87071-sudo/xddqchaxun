@@ -13,6 +13,7 @@ export interface LoginUser {
 }
 
 export interface PersonalPointsStatus {
+  adEnabled?: boolean
   day: string
   base: number
   spent: number

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from './router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { hasPremiumAccess, ownGuildPath } from './auth/access'
 import { Layout } from './components/Layout'
+import { PointsFeedback } from './components/PointsFeedback'
 import { SiteAnnouncements } from './components/SiteAnnouncements'
 import { HomePage } from './pages/HomePage'
 import { LoginPage } from './pages/LoginPage'
@@ -70,6 +71,7 @@ export default function App() {
     <BrowserRouter>
       <SiteAnnouncements />
       <AuthProvider>
+        <PointsFeedback />
         <Layout>
           <Suspense fallback={<div className="empty" aria-busy="true">页面加载中…</div>}>
             <Routes>
