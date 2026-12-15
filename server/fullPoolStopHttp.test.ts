@@ -31,9 +31,30 @@ it('stops both collectors through authenticated HTTP and preserves committed fix
     await fs.mkdir(path.join(runtime, 'data'), { recursive: true })
     await fs.writeFile(path.join(root, 'regions.json'), '[]')
     await fs.writeFile(path.join(root, 'mountains.json'), '[]')
-    const collector = `import argparse, json, os, sqlite3, time, sys\nfrom pathlib import Path\nsys.path.insert(0,${JSON.stringify(path.join(repository, 'runtime/scripts'))})\nfrom collection_control import atomic_job_write\np=argparse.ArgumentParser();p.add_argument('--job-id');p.add_argument('--stop-file');a,_=p.parse_known_args()\nkind='member' if 'member' in Path(__file__).name else 'union'\nroot=Path(os.environ['XDDQ_RUNTIME_ROOT']);out=Path(os.environ['XDDQ_OUTPUTS_ROOT'])/'collection_jobs';out.mkdir(parents=True,exist_ok=True)\ndb=sqlite3.connect(root/'data'/('fixture-'+kind+'.sqlite3'));db.execute('create table if not exists committed(n integer)');db.commit()\nn=0\nwhile not Path(a.stop_file).exists():\n n+=1;db.execute('insert into committed values (?)',(n,));db.commit()\n v={'id':a.job_id,'type':'full-'+kind+'-update','status':'running','createdAt':'2026-10-19T10:00:00Z','persistedMemberCount':n,'unionCompleted':n,'completed':n,'message':'fixture'}\n atomic_job_write(out/(a.job_id+'.json'),v);time.sleep(.02)\ndb.close()\n(root/('done-'+kind+'.txt')).write_text(str(n))\n`
+    const collector = `import argparse, json, os, sqlite3, time, sys\nfrom pathlib import Path\nsys.path.insert(0,${JSON.stringify(path.join(repository, 'runtime/scripts'))})\nfrom collection_control import atomic_job_write\np=argparse.ArgumentParser();p.add_argument('--job-id');p.add_argument('--stop-file');p.add_argument('--pool-size',type=int);p.add_argument('--validation-concurrency',type=int);p.add_argument('--only-pending-today',action='store_true');a,_=p.parse_known_args()\nkind='member' if 'member' in Path(__file__).name else 'union'\nroot=Path(os.environ['XDDQ_RUNTIME_ROOT']);out=Path(os.environ['XDDQ_OUTPUTS_ROOT'])/'collection_jobs';out.mkdir(parents=True,exist_ok=True)\ndb=sqlite3.connect(root/'data'/('fixture-'+kind+'.sqlite3'));db.execute('create table if not exists committed(n integer)');db.commit()\nn=0\nwhile not Path(a.stop_file).exists():\n n+=1;db.execute('insert into committed values (?)',(n,));db.commit()\n v={'id':a.job_id,'type':'full-'+kind+'-update','status':'running','createdAt':'2026-10-19T10:00:00Z','persistedMemberCount':n,'unionCompleted':n,'completed':n,'message':'fixture','poolSize':a.pool_size,'validationLimit':a.validation_concurrency,'pending':a.only_pending_today}\n atomic_job_write(out/(a.job_id+'.json'),v);time.sleep(.02)\ndb.close()\n(root/('done-'+kind+'.txt')).write_text(str(n))\n`
     for (const kind of ['union', 'member']) await fs.writeFile(path.join(scripts, `collect_full_${kind}_pool.py`),
       `import sys\nsys.stderr=open(${JSON.stringify(path.join(root, `fixture-${kind}.stderr`))},'w',encoding='utf-8')\n` + collector)
+    await fs.writeFile(path.join(scripts, 'daily_update_cross_regions.py'), `
+import argparse, json, os, time
+from pathlib import Path
+p=argparse.ArgumentParser()
+p.add_argument('--job-id', required=True)
+p.add_argument('--rating-only', action='store_true', required=True)
+p.add_argument('--only-pending-month', action='store_true')
+p.add_argument('--concurrency', type=int, required=True)
+a=p.parse_args()
+root=Path(os.environ['XDDQ_RUNTIME_ROOT'])
+out=Path(os.environ['XDDQ_OUTPUTS_ROOT'])/'collection_jobs'
+out.mkdir(parents=True,exist_ok=True)
+job={'id':a.job_id, 'type':'rating-monthly-update', 'status':'running', 'concurrency':min(a.concurrency, 3), 'received':a.concurrency, 'pending':a.only_pending_month}
+file=out/(a.job_id+'.json')
+file.write_text(json.dumps(job))
+for n in range(400):
+ if (root/'finish-rating').exists(): break
+ time.sleep(.025)
+job['status']='success'
+file.write_text(json.dumps(job))
+`)
     const bundle = path.join(root, 'application.mjs')
     await build({ entryPoints: [path.join(repository, 'server/application.ts')], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: bundle, logLevel: 'silent' })
     const bootstrap = path.join(root, 'bootstrap.mjs')
@@ -47,6 +68,7 @@ it('stops both collectors through authenticated HTTP and preserves committed fix
       WENDINGTAI_ADMIN_USERNAME: 'fixtureadmin', WENDINGTAI_ADMIN_PASSWORD: 'FixturePassword-123!',
       WENDINGTAI_MEMBER_ID_SECRET: randomBytes(32).toString('base64url'), WENDINGTAI_AUDIT_ROOT: path.join(runtime, 'logs'),
       WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1,localhost', WENDINGTAI_REQUIRE_ORIGIN: 'true',
+      XDDQ_FULL_MEMBER_POOL_SIZE: '9', XDDQ_FULL_POOL_VALIDATION_CONCURRENCY: '2',
       XDDQ_PYTHON: process.env.XDDQ_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
     } })
     let stdout = '', stderr = ''
@@ -61,15 +83,42 @@ it('stops both collectors through authenticated HTTP and preserves committed fix
     expect(login.status).toBe(200)
     cookie = login.headers.get('set-cookie')?.split(';')[0] || ''
     await login.arrayBuffer()
-    for (const kind of ['union', 'member']) {
-      const start = await request(`/local-admin/full-${kind}-pool/update`, { method: 'POST', body: '{}' })
+    const activeJobs = async () => (await request('/local-admin/full-pool/active')).json() as Promise<{
+      jobs: Array<{ jobId: string; concurrency?: number }>; ratingJob: { jobId: string } | null
+    }>
+    const idle = { jobs: [], ratingJob: null, concurrencyLimits: { union: 64, member: 64, rating: 64 },
+      concurrencyDefaults: { union: 6, member: 9, rating: 12 } }
+    expect(await activeJobs()).toEqual(idle)
+    const ratingPath = '/local-admin/rating-accounts/monthly-update'
+    for (const route of [ratingPath, '/local-admin/full-member-pool/update', '/local-admin/full-union-pool/update']) {
+      for (const concurrency of [null, '8', 0, -1, 2.5, 65, true]) {
+        const rejected = await request(route, { method: 'POST', body: JSON.stringify({ concurrency }) })
+        expect(rejected.status).toBe(400)
+        expect(await rejected.json()).toMatchObject({ error: 'invalid_concurrency' })
+      }
+    }
+    expect(await activeJobs()).toEqual(idle)
+    const rating = await request(ratingPath, { method: 'POST', body: JSON.stringify({ onlyPendingMonth: true, concurrency: 16 }) })
+    expect(rating.status).toBe(202)
+    const receipt = await rating.json() as { jobId: string }
+    expect(receipt).toMatchObject({ concurrency: 16 })
+    const ratingUrl = `/local-admin/rating-update/jobs/${receipt.jobId}`
+    const allocated = await until(async () => (await request(ratingUrl)).json() as Promise<Record<string, unknown>>, row => 'received' in row)
+    expect(allocated).toMatchObject({ concurrency: 3, received: 16, pending: true })
+    expect(await activeJobs()).toMatchObject({ jobs: [], ratingJob: { jobId: receipt.jobId, concurrency: 16, mode: 'only-pending-month' } })
+    await fs.writeFile(path.join(runtime, 'finish-rating'), 'yes')
+    await until(activeJobs, row => !row.ratingJob)
+    for (const [kind, options, expected] of [['union', { concurrency: 64, onlyPendingToday: true }, 64], ['member', {}, 9]] as const) {
+      const start = await request(`/local-admin/full-${kind}-pool/update`, { method: 'POST', body: JSON.stringify(options) })
       expect(start.status).toBe(202)
-      const { jobId } = await start.json() as { jobId: string }
+      const { jobId, concurrency } = await start.json() as { jobId: string; concurrency: number }
+      expect(concurrency).toBe(expected)
       ownedJobs.push({ kind, jobId })
       const route = `/local-admin/full-${kind}-pool/jobs/${jobId}`
-      await until(async () => (await request(route)).json() as Promise<Record<string, unknown>>, value => Number(value.completed ?? value.unionCompleted) > 0)
-      const active = await (await request('/local-admin/full-pool/active')).json() as { jobs: Array<{ jobId: string }> }
-      expect(active.jobs.some(job => job.jobId === jobId)).toBe(true)
+      const running = await until(async () => (await request(route)).json() as Promise<Record<string, unknown>>, value => Number(value.completed ?? value.unionCompleted) > 0)
+      expect(running).toMatchObject({ poolSize: expected, configuredConcurrency: expected, validationLimit: 2, pending: kind === 'union' })
+      const active = await activeJobs()
+      expect(active.jobs).toContainEqual(expect.objectContaining({ jobId, kind, concurrency: expected }))
       const denied = await fetch(base + route + '/stop', { method: 'POST', headers: { Origin: base } })
       expect([401, 403]).toContain(denied.status); await denied.arrayBuffer()
       const originDenied = await request(route + '/stop', { method: 'POST', headers: { Origin: 'https://untrusted.invalid' } })
@@ -88,8 +137,9 @@ it('stops both collectors through authenticated HTTP and preserves committed fix
       const repeated = await request(route + '/stop', { method: 'POST' })
       expect(repeated.status).toBe(200); await repeated.arrayBuffer()
     }
-    expect(await (await request('/local-admin/full-pool/active')).json()).toEqual({ jobs: [] })
+    expect(await activeJobs()).toEqual(idle)
   } finally {
+    await fs.writeFile(path.join(runtime, 'finish-rating'), 'yes').catch(() => undefined)
     for (const job of ownedJobs) if (base && cookie) await request(`/local-admin/full-${job.kind}-pool/jobs/${job.jobId}/stop`, { method: 'POST' }).then(r => r.arrayBuffer()).catch(() => undefined)
     if (server && server.exitCode === null && server.signalCode === null) {
       const done = new Promise<void>(resolve => server!.once('close', () => resolve()))

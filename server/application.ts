@@ -100,6 +100,8 @@ import { createGuixuService } from './guixu.ts'
 import { createGuixuAccountRegionResolver } from './guixuAccountDisplay.ts'
 import { createLatestPowerService, selectLatestPowerTargets } from './latestPower.ts'
 import { createJsonArtifactCache } from './jsonArtifactCache.ts'
+import { createManualRatingScopeWrites } from './manualRatingScopeWrites.ts'
+import { updateConcurrencyLimits, validUpdateConcurrency } from '../shared/collectionConcurrency.ts'
 import { latestPowerConcurrency } from '../shared/latestPower.ts'
 import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
@@ -377,6 +379,8 @@ const FULL_MEMBER_POOL_SIZE = Math.min(
   24,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_POOL_SIZE) ?? 12)),
 )
+// These defaults apply to manual updates only. The timer has its own configuration.
+const updateConcurrencyDefaults = { union: FULL_UNION_POOL_SIZE, member: FULL_MEMBER_POOL_SIZE, rating: 12 }
 const FULL_MEMBER_ATTRIBUTE_WINDOW = Math.min(
   4,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_FULL_MEMBER_ATTRIBUTE_WINDOW) ?? 3)),
@@ -407,7 +411,7 @@ const SECURITY_MONITOR = new SecurityMonitor(process.env.WENDINGTAI_ALERT_WEBHOO
 const REQUEST_LIMITER = new InMemoryRateLimiter()
 const activeCollectionAccounts = new Map<string, string>()
 let activeRatingUpdateJobId: string | null = null
-let activeRatingUpdateMode: 'all-rating' | 'only-pending-month' | null = null
+let activeRatingUpdate: { mode: 'all-rating' | 'only-pending-month'; concurrency: number } | null = null
 let activeFullUnionUpdateJobId: string | null = null
 let activeFullUnionUpdateMode: 'all-existing' | 'only-pending-today' | null = null
 let activeFullMemberUpdateJobId: string | null = null
@@ -417,7 +421,7 @@ let activeJiuyouJobId: string | null = null
 const activeJiuyouJobIds = new Set<string>()
 let activeManualRatingJobId: string | null = null
 const activeManualRatingJobIds = new Set<string>()
-let manualRatingScopeWritePending = false
+const pendingScopeWrites = createManualRatingScopeWrites(accountStorage, activeCollectionAccounts)
 let registrationDiscoveryQueue = Promise.resolve()
 const activeRegistrationDiscoveries = new Map<string, string>()
 const managedAllianceRefresh = createManagedAllianceRefresh({
@@ -1689,7 +1693,10 @@ async function hasUsableManualRatingLoginMaterial(account: StoredCrossAccount): 
   }
 }
 
-async function loadManualRatingBackfillPlanningContext() {
+async function loadManualRatingBackfillPlanningContext(singleAccountId?: string) {
+  // A single account is already reserved by the caller. Other accounts' saves
+  // must not hold up this read of the atomically replaced roster.
+  if (!singleAccountId) await pendingScopeWrites.settled()
   const [{ regions, catalog, mountains, physicalServers }, alliances, storedAccounts] = await Promise.all([
     loadManualRatingProjectionContext(),
     loadRegistrationAlliances(true),
@@ -3925,7 +3932,7 @@ async function configureRatingAccountForRegion(
   }
 }
 
-function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {}) {
+function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean; concurrency: number }) {
 
   if (activeRatingUpdateJobId || managedAllianceRefresh.isActive()) {
     throw new Error('已有成员评级更新任务正在执行')
@@ -3934,6 +3941,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
   const mode = options.onlyPendingMonth ? 'only-pending-month' : 'all-rating'
   const collector = path.join(LOCAL_SCRIPTS_ROOT, 'daily_update_cross_regions.py')
   const args = [collector, '--job-id', jobId, '--rating-only']
+  args.push('--concurrency', String(options.concurrency))
   if (options.onlyPendingMonth) args.push('--only-pending-month')
   const child = spawn(PYTHON_COMMAND, args, {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
@@ -3947,17 +3955,17 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
     },
   })
   activeRatingUpdateJobId = jobId
-  activeRatingUpdateMode = mode
+  activeRatingUpdate = { mode, concurrency: options.concurrency }
   child.once('exit', () => {
     if (activeRatingUpdateJobId === jobId) {
       activeRatingUpdateJobId = null
-      activeRatingUpdateMode = null
+      activeRatingUpdate = null
     }
   })
   child.once('error', async () => {
     if (activeRatingUpdateJobId === jobId) {
       activeRatingUpdateJobId = null
-      activeRatingUpdateMode = null
+      activeRatingUpdate = null
     }
     await writeJson(path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`), {
       id: jobId,
@@ -3977,7 +3985,7 @@ function startRatingMonthlyUpdateJob(options: { onlyPendingMonth?: boolean } = {
   return jobId
 }
 
-function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean; concurrency: number }) {
 
   if (activeFullUnionUpdateJobId || managedAllianceRefresh.isActive()) {
     throw new Error('已有全妖盟战力更新正在执行')
@@ -3989,7 +3997,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
     collector,
     '--job-id', jobId,
     '--stop-file', fullPoolControl.stopFile(jobId),
-    '--pool-size', String(FULL_UNION_POOL_SIZE),
+    '--pool-size', String(options.concurrency),
     '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
     '--report-every', '200',
   ]
@@ -4011,7 +4019,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   })
   activeFullUnionUpdateJobId = jobId
   activeFullUnionUpdateMode = mode
-  fullPoolControl.track('union', child, initialFullPoolJob('union', jobId, mode), () => {
+  fullPoolControl.track('union', child, initialFullPoolJob('union', jobId, mode, options.concurrency), () => {
     if (activeFullUnionUpdateJobId === jobId) {
       activeFullUnionUpdateJobId = null
       activeFullUnionUpdateMode = null
@@ -4020,7 +4028,7 @@ function startFullUnionUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
   return jobId
 }
 
-function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) {
+function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean; concurrency: number }) {
 
   if (activeFullMemberUpdateJobId || managedAllianceRefresh.isActive()) {
     throw new Error('已有全妖盟成员更新正在执行')
@@ -4032,7 +4040,7 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
     collector,
     '--job-id', jobId,
     '--stop-file', fullPoolControl.stopFile(jobId),
-    '--pool-size', String(FULL_MEMBER_POOL_SIZE),
+    '--pool-size', String(options.concurrency),
     '--validation-concurrency', String(FULL_POOL_VALIDATION_CONCURRENCY),
     '--attribute-window', String(FULL_MEMBER_ATTRIBUTE_WINDOW),
     '--report-every-unions', '200',
@@ -4056,7 +4064,7 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean } = {}) 
   })
   activeFullMemberUpdateJobId = jobId
   activeFullMemberUpdateMode = mode
-  fullPoolControl.track('member', child, initialFullPoolJob('member', jobId, mode), () => {
+  fullPoolControl.track('member', child, initialFullPoolJob('member', jobId, mode, options.concurrency), () => {
     if (activeFullMemberUpdateJobId === jobId) {
       activeFullMemberUpdateJobId = null
       activeFullMemberUpdateMode = null
@@ -4107,7 +4115,7 @@ async function readManualRatingBackfillJob(jobId: string): Promise<{
 }
 
 async function startCrossAccountManualRatingCollectionJob(accountId: string, input: unknown) {
-  if (manualRatingScopeWritePending) throw new Error('山头范围保存正在执行，请稍后重试')
+  if (pendingScopeWrites.has(accountId)) throw new Error('山头范围保存正在执行，请稍后重试')
   if (activeCollectionAccounts.has(accountId)) throw new Error('该账号已有任务正在执行')
 
   const jobId = randomUUID()
@@ -4116,7 +4124,7 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string, inp
   activeCollectionAccounts.set(accountId, jobId)
   try {
     const [context, accounts] = await Promise.all([
-      loadManualRatingBackfillPlanningContext(),
+      loadManualRatingBackfillPlanningContext(accountId),
       loadStoredAccounts(),
     ])
     const account = accounts.find((row) => row.id === accountId)
@@ -4226,8 +4234,6 @@ async function startCrossAccountManualRatingCollectionJob(accountId: string, inp
 }
 
 async function startManualRatingBackfillJob(input: unknown) {
-  if (manualRatingScopeWritePending) throw new Error('山头范围保存正在执行，请稍后重试')
-
   const jobId = randomUUID()
   activeManualRatingJobIds.add(jobId)
   activeManualRatingJobId = jobId
@@ -6733,24 +6739,41 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
 
           if (pathname === '/local-admin/rating-accounts/monthly-update' && req.method === 'POST') {
             const input = await readRequestJson(req)
-            const jobId = startRatingMonthlyUpdateJob({ onlyPendingMonth: input.onlyPendingMonth === true })
-            return sendJson(res, 202, { jobId, status: 'running' })
+            const concurrency = input.concurrency === undefined ? updateConcurrencyDefaults.rating : input.concurrency
+            if (!validUpdateConcurrency('rating', concurrency)) {
+              return sendJson(res, 400, { error: 'invalid_concurrency', message: '并发数须为 1 到 ' + updateConcurrencyLimits.rating + ' 之间的整数' })
+            }
+            const jobId = startRatingMonthlyUpdateJob({ onlyPendingMonth: input.onlyPendingMonth === true, concurrency })
+            return sendJson(res, 202, { jobId, status: 'running', concurrency })
           }
 
           if (pathname === '/local-admin/full-union-pool/update' && req.method === 'POST') {
             const input = await readRequestJson(req)
-            const jobId = startFullUnionUpdateJob({ onlyPendingToday: input.onlyPendingToday === true })
-            return sendJson(res, 202, { jobId, status: 'running' })
+            const concurrency = input.concurrency === undefined ? updateConcurrencyDefaults.union : input.concurrency
+            if (!validUpdateConcurrency('union', concurrency)) {
+              return sendJson(res, 400, { error: 'invalid_concurrency', message: '并发数须为 1 到 ' + updateConcurrencyLimits.union + ' 之间的整数' })
+            }
+            const jobId = startFullUnionUpdateJob({ onlyPendingToday: input.onlyPendingToday === true, concurrency })
+            return sendJson(res, 202, { jobId, status: 'running', concurrency })
           }
 
           if (pathname === '/local-admin/full-member-pool/update' && req.method === 'POST') {
             const input = await readRequestJson(req)
-            const jobId = startFullMemberUpdateJob({ onlyPendingToday: input.onlyPendingToday === true })
-            return sendJson(res, 202, { jobId, status: 'running' })
+            const concurrency = input.concurrency === undefined ? updateConcurrencyDefaults.member : input.concurrency
+            if (!validUpdateConcurrency('member', concurrency)) {
+              return sendJson(res, 400, { error: 'invalid_concurrency', message: '并发数须为 1 到 ' + updateConcurrencyLimits.member + ' 之间的整数' })
+            }
+            const jobId = startFullMemberUpdateJob({ onlyPendingToday: input.onlyPendingToday === true, concurrency })
+            return sendJson(res, 202, { jobId, status: 'running', concurrency })
           }
 
           if (pathname === '/local-admin/full-pool/active' && req.method === 'GET') {
-            return sendJson(res, 200, { jobs: fullPoolControl.active() })
+            // Legacy pages treat every non-union job as a member job. Keep rating separate.
+            return sendJson(res, 200, {
+              jobs: fullPoolControl.active(),
+              ratingJob: activeRatingUpdate && { jobId: activeRatingUpdateJobId, ...activeRatingUpdate },
+              concurrencyLimits: updateConcurrencyLimits, concurrencyDefaults: updateConcurrencyDefaults,
+            })
           }
 
           const fullPoolStopMatch = pathname.match(/^\/local-admin\/full-(union|member)-pool\/jobs\/([A-Za-z0-9_-]{1,128})\/stop$/)
@@ -6843,7 +6866,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               return sendJson(res, 200, {
                 id: jobId,
                 type: 'rating-monthly-update',
-                mode: activeRatingUpdateMode || 'all-rating',
+                mode: activeRatingUpdate?.mode || 'all-rating',
+                configuredConcurrency: activeRatingUpdate?.concurrency,
                 status: 'running',
                 createdAt: new Date().toISOString(),
                 finishedAt: null,
@@ -6993,94 +7017,79 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             })
           }
 
+          // A successful response means the storage lease and account reservation
+          // have both been released; the client can collect immediately after a save.
+          const scopeResult = (status: number, body: Record<string, unknown>) => ({ status, body })
+          const scopeBusy = () => scopeResult(409, {
+            ok: false, error: 'manual_rating_scope_busy',
+            message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
+          })
           const manualRatingScopePostMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
           if (manualRatingScopePostMatch && req.method === 'POST') {
-            return await accountStorage.run(async () => {
-              const accountId = decodeURIComponent(manualRatingScopePostMatch[1])
-              const input = await readRequestJson(req)
-              if (manualRatingScopeWritePending || activeCollectionAccounts.has(accountId)) {
-                return sendJson(res, 409, {
-                  ok: false, error: 'manual_rating_scope_busy',
-                  message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
+            const accountId = decodeURIComponent(manualRatingScopePostMatch[1])
+            const input = await readRequestJson(req)
+            const result = await pendingScopeWrites.run(accountId, scopeBusy, async () => {
+              const accounts = await loadStoredAccounts()
+              const account = accounts.find((row) => row.id === accountId)
+              if (!account) {
+                return scopeResult(404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+              }
+              const { catalog } = await loadManualRatingProjectionContext()
+              let scope: { minSid: number; maxSid: number }
+              try {
+                scope = normalizeManualRatingScope(input, catalog.maxSid)
+              } catch {
+                return scopeResult(400, {
+                  ok: false,
+                  error: 'invalid_manual_rating_scope',
+                  message: '范围无效，请填写当前山头目录内的有效整数范围',
                 })
               }
-              // Serialize scope changes against task planning and active collectors.
-              manualRatingScopeWritePending = true
-              try {
-                const accounts = await loadStoredAccounts()
-                const account = accounts.find((row) => row.id === accountId)
-                if (!account) {
-                  return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
-                }
-                const { catalog } = await loadManualRatingProjectionContext()
-                let scope: { minSid: number; maxSid: number }
-                try {
-                  scope = normalizeManualRatingScope(input, catalog.maxSid)
-                } catch {
-                  return sendJson(res, 400, {
-                    ok: false,
-                    error: 'invalid_manual_rating_scope',
-                    message: '范围无效，请填写当前山头目录内的有效整数范围',
-                  })
-                }
-                const updatedAt = new Date().toISOString()
-                const updated: StoredCrossAccount = {
-                  ...account,
-                  manualRatingScope: {
-                    ...scope,
-                    updatedAt,
-                  },
+              const updatedAt = new Date().toISOString()
+              const updated: StoredCrossAccount = {
+                ...account,
+                manualRatingScope: {
+                  ...scope,
                   updatedAt,
-                }
-                const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-                await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
-                const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-                const safeAccount = safeRows.find((row) => row.id === accountId)
-                auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
-                  accountId,
-                  minSid: scope.minSid,
-                  maxSid: scope.maxSid,
-                }, authUser)
-                return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
-              } finally {
-                manualRatingScopeWritePending = false
+                },
+                updatedAt,
               }
+              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+              const safeAccount = safeRows.find((row) => row.id === accountId)
+              auditRequest(req, 'admin_cross_account_manual_rating_scope_saved', true, {
+                accountId,
+                minSid: scope.minSid,
+                maxSid: scope.maxSid,
+              }, authUser)
+              return scopeResult(200, { ok: true, account: safeAccount, rows: safeRows })
             })
+            return sendJson(res, result.status, result.body)
           }
 
           const manualRatingScopeDeleteMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/manual-rating-scope$/)
           if (manualRatingScopeDeleteMatch && req.method === 'DELETE') {
-            return await accountStorage.run(async () => {
-              const accountId = decodeURIComponent(manualRatingScopeDeleteMatch[1])
-              if (manualRatingScopeWritePending || activeCollectionAccounts.has(accountId)) {
-                return sendJson(res, 409, {
-                  ok: false, error: 'manual_rating_scope_busy',
-                  message: '范围保存或账号采集正在执行，暂不能修改或清除山头范围',
-                })
+            const accountId = decodeURIComponent(manualRatingScopeDeleteMatch[1])
+            const result = await pendingScopeWrites.run(accountId, scopeBusy, async () => {
+              const accounts = await loadStoredAccounts()
+              const account = accounts.find((row) => row.id === accountId)
+              if (!account) {
+                return scopeResult(404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
               }
-              // Serialize scope changes against task planning and active collectors.
-              manualRatingScopeWritePending = true
-              try {
-                const accounts = await loadStoredAccounts()
-                const account = accounts.find((row) => row.id === accountId)
-                if (!account) {
-                  return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
-                }
-                const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
-                const updated: StoredCrossAccount = {
-                  ...accountWithoutScope,
-                  updatedAt: new Date().toISOString(),
-                }
-                const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
-                await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
-                const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
-                const safeAccount = safeRows.find((row) => row.id === accountId)
-                auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
-                return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
-              } finally {
-                manualRatingScopeWritePending = false
+              const { manualRatingScope: _manualRatingScope, ...accountWithoutScope } = account
+              const updated: StoredCrossAccount = {
+                ...accountWithoutScope,
+                updatedAt: new Date().toISOString(),
               }
+              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+              const safeAccount = safeRows.find((row) => row.id === accountId)
+              auditRequest(req, 'admin_cross_account_manual_rating_scope_cleared', true, { accountId }, authUser)
+              return scopeResult(200, { ok: true, account: safeAccount, rows: safeRows })
             })
+            return sendJson(res, result.status, result.body)
           }
 
           const manualRatingCollectionMatch = pathname.match(

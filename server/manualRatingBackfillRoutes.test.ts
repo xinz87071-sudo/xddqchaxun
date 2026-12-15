@@ -194,6 +194,6 @@ describe('manual rating backfill administrator routes', () => {
       "if (pathname === '/local-admin/rating-accounts/monthly-update'",
       "if (pathname === '/local-admin/full-union-pool/update'",
     )
-    expect(oldRoute).toContain("startRatingMonthlyUpdateJob({ onlyPendingMonth: input.onlyPendingMonth === true })")
+    expect(oldRoute).toContain("startRatingMonthlyUpdateJob({ onlyPendingMonth: input.onlyPendingMonth === true, concurrency })")
   })
 })

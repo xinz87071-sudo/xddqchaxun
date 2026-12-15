@@ -1121,6 +1121,19 @@ describe('local data client', () => {
     ])
   })
 
+  it('keeps explicit concurrency on full and partial monthly updates', async () => {
+    const bodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ jobId: 'job-rating', status: 'running' }), {
+        status: 202, headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+    await startMonthlyRatingUpdate({ concurrency: 1 })
+    await startMonthlyRatingUpdate({ concurrency: 12, onlyPendingMonth: true })
+    expect(bodies).toEqual([{ concurrency: 1 }, { concurrency: 12, onlyPendingMonth: true }])
+  })
+
   it('uses dedicated administrator routes for Jiuyou capture and review', async () => {
     const requests: Array<{ url: string; method?: string; body?: unknown }> = []
     vi.stubGlobal(

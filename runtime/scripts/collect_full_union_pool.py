@@ -680,6 +680,60 @@ async def _close_session_socket(session: Session) -> None:
     login_diagnostics.persist_account_evidence(owner)
 
 
+def validation_progress_publisher() -> Callable[[dict[str, Any]], bool]:
+    """Coalesce transient disk updates, not the in-memory job state or stop checks."""
+    last_published = None
+    last_state = None
+
+    def should_publish(snapshot: dict[str, Any]) -> bool:
+        nonlocal last_published, last_state
+        now = time.monotonic()
+        state = (snapshot.get('selectionState'), snapshot.get('automaticRefreshPause'))
+        if (state[0] == 'selecting' and state == last_state and last_published is not None
+                and now - last_published < 0.25):
+            return False
+        last_published, last_state = now, state
+        return True
+
+    return should_publish
+
+
+async def prepare_union_regions(
+    sessions: list[Session], *, db_path: pathlib.Path | str, timeout: float,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Bound independent region reads and preserve the order of observations per region."""
+    total = len(sessions)
+    if not total:
+        return []
+    limit = asyncio.Semaphore(min(4, total))
+    region_locks: dict[int | None, asyncio.Lock] = {}
+    finished = 0
+    if on_progress:
+        on_progress(0, total)
+
+    async def observe(session: Session) -> dict[str, Any]:
+        nonlocal finished
+        lock = region_locks.setdefault(session.candidate.region_id, asyncio.Lock())
+        async with lock, limit:
+            result = await record_session_rating_topology(
+                session, db_path=db_path, timeout=timeout,
+            )
+            finished += 1
+            if on_progress:
+                on_progress(finished, total)
+            return result
+
+    tasks = [asyncio.create_task(observe(item)) for item in sessions]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def record_session_rating_topology(
     session: Session,
     *,
@@ -1817,7 +1871,10 @@ class Progress:
         started_at: str,
         job_id: str = "",
         mode: str = "all-existing",
+        pool_size: int = 0,
     ) -> None:
+        self.pool_size = pool_size
+        self.last_job_report = 0.0
         self.total = total
         self.report_every = max(1, report_every)
         self.checkpoint_path = checkpoint_path
@@ -1833,6 +1890,28 @@ class Progress:
         self.results: list[dict[str, Any]] = []
         self.lock = asyncio.Lock()
 
+    def report_job(self) -> None:
+        self.last_job_report = time.monotonic()
+        write_job(
+            self.job_id,
+            {
+                "id": self.job_id,
+                "type": "full-union-update",
+                "mode": self.mode,
+                "status": "running",
+                "createdAt": self.started_at,
+                "finishedAt": None,
+                "message": f"已查询 {self.completed}/{self.total} 个妖盟" if self.completed else "正在采集妖盟战力",
+                "poolSize": self.pool_size,
+                "total": self.total,
+                "completed": self.completed,
+                "success": self.success,
+                "unavailable": self.unavailable,
+                "failed": self.failed,
+                "stale": 0,
+            },
+        )
+
     async def add(self, result: dict[str, Any]) -> None:
         async with self.lock:
             self.results.append(result)
@@ -1844,6 +1923,9 @@ class Progress:
             else:
                 self.failed += 1
             should_report = self.completed >= self.next_report or self.completed == self.total
+            # The UI should not wait for the next large, durable checkpoint.
+            if should_report or self.completed == 1 or time.monotonic() - self.last_job_report >= 2:
+                self.report_job()
             if not should_report:
                 return
             elapsed = max(0.001, time.monotonic() - self.started_monotonic)
@@ -1867,24 +1949,6 @@ class Progress:
                     "unavailable": self.unavailable,
                     "failed": self.failed,
                     "results": self.results,
-                },
-            )
-            write_job(
-                self.job_id,
-                {
-                    "id": self.job_id,
-                    "type": "full-union-update",
-                    "mode": self.mode,
-                    "status": "running",
-                    "createdAt": self.started_at,
-                    "finishedAt": None,
-                    "message": f"已查询 {self.completed}/{self.total} 个妖盟",
-                    "total": self.total,
-                    "completed": self.completed,
-                    "success": self.success,
-                    "unavailable": self.unavailable,
-                    "failed": self.failed,
-                    "stale": 0,
                 },
             )
             while self.next_report <= self.completed:
@@ -2088,10 +2152,13 @@ async def run(args: argparse.Namespace) -> int:
     print(f"[init] accountCandidates={len(candidates)}")
 
     validation_progress: dict[str, Any] = {}
+    should_publish = validation_progress_publisher()
 
     def on_validation_progress(snapshot: dict[str, Any]) -> None:
         validation_progress.clear()
         validation_progress.update(snapshot)
+        if not should_publish(snapshot):
+            return
         write_job(
             args.job_id,
             {
@@ -2135,15 +2202,20 @@ async def run(args: argparse.Namespace) -> int:
     # Observe the actual cross-server set on each selected account's own live
     # session before union work starts. A failed observation is diagnostic only:
     # it must not turn an otherwise valid union collection into a task failure.
-    topology_results: list[dict[str, Any]] = []
-    for session in sessions if not exact_union_id else ():
-        topology_results.append(
-            await record_session_rating_topology(
-                session,
-                db_path=pathlib.Path(args.history_db),
-                timeout=args.request_timeout,
-            )
-        )
+    def on_region_progress(done: int, total: int) -> None:
+        write_job(args.job_id, {
+            "id": args.job_id, "type": "full-union-update", "mode": mode,
+            "status": "running", "createdAt": started_at, "finishedAt": None,
+            "message": f"校验结束，可用账号 {len(sessions)} 个",
+            "preparation": {"completed": done, "total": total}, "poolSize": len(sessions),
+            "total": len(rows), "completed": 0, "success": 0, "unavailable": 0,
+            "failed": 0, "stale": 0,
+        })
+
+    topology_results = await prepare_union_regions(
+        sessions if not exact_union_id else [], db_path=pathlib.Path(args.history_db),
+        timeout=args.request_timeout, on_progress=on_region_progress,
+    )
     topology_status_counts: dict[str, int] = {}
     for result in topology_results:
         status = str(result.get("status") or "unknown")
@@ -2221,8 +2293,10 @@ async def run(args: argparse.Namespace) -> int:
     )
 
     progress = Progress(
-        len(rows), args.report_every, checkpoint_path, started_at, args.job_id, mode
+        len(rows), args.report_every, checkpoint_path, started_at, args.job_id, mode,
+        pool_size=len(sessions),
     )
+    progress.report_job()
     if exact_union_id:
         for row in rows:
             row["_exact_refresh"] = True
@@ -2343,6 +2417,7 @@ async def run(args: argparse.Namespace) -> int:
             "stale": stale_count,
             "history": history_result,
             "ratingTopology": topology_summary,
+            "poolSize": len(sessions),
         },
     )
     print(

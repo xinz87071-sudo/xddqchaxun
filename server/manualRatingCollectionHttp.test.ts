@@ -116,6 +116,9 @@ it('uses the explicit saved range over HTTP and refuses stale, empty or concurre
       id: accountId, label: 'fixture范围账号', regionId: 911, serverId: 3120481,
       ratingAccount: true, tokenStatus: 'expired', token: tokenSentinel,
       manualRatingScope: { minSid: 1025, maxSid: 1026, updatedAt: now },
+    }, {
+      id: 'other-fixture', label: 'other', regionId: 914, serverId: 3120781,
+      ratingAccount: true, tokenStatus: 'pending',
     }])
     for (const name of ['application', 'crossProjectionWorker', 'crossProjectionStoreWorker']) {
       await build({ entryPoints: [path.join(repositoryRoot, 'server', `${name}.ts`)], bundle: true,
@@ -170,8 +173,8 @@ it('uses the explicit saved range over HTTP and refuses stale, empty or concurre
     expect(login.status).toBe(200)
     await login.arrayBuffer()
     const cookie = login.headers.get('set-cookie')?.split(';')[0] || ''
-    async function request(suffix: string, value?: unknown, method = 'POST') {
-      const response = await fetch(`${base}${endpoint}/${suffix}`, {
+    async function request(suffix: string, value?: unknown, method = 'POST', accountEndpoint = endpoint) {
+      const response = await fetch(`${base}${accountEndpoint}/${suffix}`, {
         method, headers: { Cookie: cookie, Origin: base, 'Content-Type': 'application/json' },
         ...(value === undefined ? {} : { body: JSON.stringify(value) }),
         signal: AbortSignal.timeout(15000),
@@ -212,6 +215,13 @@ it('uses the explicit saved range over HTTP and refuses stale, empty or concurre
     expect((await request('manual-rating-scope', { minSid: 1025, maxSid: 1026 })).status).toBe(409)
     expect((await request('manual-rating-scope', undefined, 'DELETE')).status).toBe(409)
     expect((await request('manual-rating-collection', { minSid: 1000, maxSid: 1050 })).status).toBe(409)
+    const otherEndpoint = '/local-admin/cross-accounts/other-fixture'
+    const other = await request('manual-rating-scope', { minSid: 1001, maxSid: 1010 }, 'POST', otherEndpoint)
+    expect(other.status).toBe(200)
+    expect(other.data.account.manualRatingScope).toMatchObject({ minSid: 1001, maxSid: 1010 })
+    const cleared = await request('manual-rating-scope', undefined, 'DELETE', otherEndpoint)
+    expect(cleared.status).toBe(200)
+    expect(cleared.data.account.manualRatingScope).toBeUndefined()
     expect(await readdir(plans)).toEqual([started.data.jobId])
     const persisted = JSON.parse(await readFile(accountFile, 'utf8'))
     expect(persisted[0].manualRatingScope).toMatchObject({ minSid: 1000, maxSid: 1050 })

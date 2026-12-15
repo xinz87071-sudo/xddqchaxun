@@ -5,9 +5,9 @@ import { randomUUID } from 'node:crypto'
 
 export type FullPoolKind = 'union' | 'member'
 type Job = Record<string, unknown>
-export function initialFullPoolJob(kind: FullPoolKind, id: string, mode: string): Job {
+export function initialFullPoolJob(kind: FullPoolKind, id: string, mode: string, configuredConcurrency?: number): Job {
   return { id, type: `full-${kind}-update`, mode, status: 'running',
-    createdAt: new Date().toISOString(), finishedAt: null, message: '正在启动采集任务',
+    configuredConcurrency, createdAt: new Date().toISOString(), finishedAt: null, message: '正在启动采集任务',
     ...(kind === 'member' ? { phase: 'sessions', unionTotal: 0, unionCompleted: 0, unionSuccess: 0,
       unionFailed: 0, memberTotal: 0, memberCompleted: 0, attributeSuccess: 0, attributeFailed: 0 }
       : { total: 0, completed: 0, success: 0, unavailable: 0, failed: 0, stale: 0 }) }
@@ -78,7 +78,7 @@ export class CollectionJobControl {
 
   active() {
     return [...this.runs.values()].map(run => ({ jobId: run.id, kind: run.kind,
-      mode: run.initial.mode, status: run.stopping ? 'stopping' as const : 'running' as const }))
+      concurrency: run.initial.configuredConcurrency, mode: run.initial.mode, status: run.stopping ? 'stopping' as const : 'running' as const }))
   }
 
   async close() {

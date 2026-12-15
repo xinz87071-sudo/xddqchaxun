@@ -1475,9 +1475,13 @@ async def run(args: argparse.Namespace) -> int:
     )
     write_job(args.job_id, progress.payload("sessions", "正在验证成员采集账号池"))
     validation_progress: dict[str, Any] = {}
+    should_publish = pool.validation_progress_publisher()
+
     def on_validation_progress(snapshot: dict[str, Any]) -> None:
         validation_progress.clear()
         validation_progress.update(snapshot)
+        if not should_publish(snapshot):
+            return
         write_job(
             args.job_id,
             {
@@ -1522,11 +1526,23 @@ async def run(args: argparse.Namespace) -> int:
     # cross/top-N collector. Confirm each logged-in account's own actual scope
     # before member writes; target unions may belong to a different region.
     topology_results = []
-    for session in sessions if not exact_union_id else ():
+    to_prepare = sessions if not exact_union_id else []
+
+    def report_preparation(done: int) -> None:
+        write_job(args.job_id, {
+            **progress.payload("sessions", f"校验结束，可用账号 {len(sessions)} 个"),
+            "poolSize": len(sessions),
+            "preparation": {"completed": done, "total": len(to_prepare)},
+        })
+
+    if to_prepare:
+        report_preparation(0)
+    for session in to_prepare:
         topology_results.append(await pool.record_session_rating_topology(
             session, db_path=pathlib.Path(args.db_path), timeout=args.union_timeout,
             source_path='full-member-pool#201651',
         ))
+        report_preparation(len(topology_results))
     print(
         f"[rating-topology] attempted={len(topology_results)} "
         f"confirmed={sum(row.get('confirmed') is True for row in topology_results)} "

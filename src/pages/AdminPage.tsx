@@ -1,4 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import '../styles/adminUpdates.css'
+import { updateConcurrencyLimits, validUpdateConcurrency, type UpdateKind } from '../../shared/collectionConcurrency'
 import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
@@ -62,6 +64,30 @@ function initialAdminSection(): AdminSectionId {
   return 'admin-overview'
 }
 
+const concurrencyPreference = (kind: UpdateKind) => 'wendingtai:admin:concurrency:v1:' + kind
+
+function loadUpdateConcurrency(): Partial<Record<UpdateKind, number>> {
+  const values: Partial<Record<UpdateKind, number>> = {}
+  for (const kind of Object.keys(updateConcurrencyLimits) as UpdateKind[]) {
+    try {
+      const value = Number(window.localStorage.getItem(concurrencyPreference(kind)))
+      if (validUpdateConcurrency(kind, value)) values[kind] = value
+    } catch { /* Storage is unavailable; keep the page usable. */ }
+  }
+  return values
+}
+
+function PoolPreparationProgress({ job }: { job: FullUnionUpdateJob | FullMemberUpdateJob }) {
+  const phase = job.preparation
+  if (job.status !== 'running' || !phase || !Number.isInteger(phase.total) || phase.total < 1
+    || !Number.isInteger(phase.completed) || phase.completed < 0 || phase.completed > phase.total) return null
+  return <div className="admin-update-preparation" role="status">
+    <span>校验完成 · {phase.completed === phase.total ? '正在分配任务' : '正在核对跨服范围'}</span>
+    <span>{phase.completed}/{phase.total}</span>
+    <progress aria-label="跨服范围核对进度" max={phase.total} value={phase.completed} />
+  </div>
+}
+
 export function AdminPage() {
   const { user, loading } = useAuth()
   const [activeSection, setActiveSection] = useState<AdminSectionId>(initialAdminSection)
@@ -73,6 +99,11 @@ export function AdminPage() {
   const [coverage, setCoverage] = useState<CrossCoverage | null>(null)
   const [dailyUpdateStatus, setDailyUpdateStatus] = useState<AdminDailyUpdateStatus | null>(null)
   const [siteStats, setSiteStats] = useState<AdminSiteStats | null>(null)
+  const [backendDefaults, setBackendDefaults] = useState<Partial<Record<UpdateKind, number>>>({})
+  const [starting, setStarting] = useState<Partial<Record<UpdateKind, boolean>>>({})
+  const [backendLimits, setBackendLimits] = useState<Partial<Record<UpdateKind, number>>>({})
+  const [acceptedConcurrency, setAcceptedConcurrency] = useState<Partial<Record<UpdateKind, { id: string; value?: number }>>>({})
+  const [updateConcurrency, setUpdateConcurrency] = useState(loadUpdateConcurrency)
   const [activeRatingJobId, setActiveRatingJobId] = useState<string | null>(null)
   const [activeRatingMode, setActiveRatingMode] = useState<RatingUpdateMode | null>(null)
   const [ratingJob, setRatingJob] = useState<RatingUpdateJob | null>(null)
@@ -87,6 +118,7 @@ export function AdminPage() {
   const [stopPending, setStopPending] = useState<'union' | 'member' | null>(null)
   const [loadError, setLoadError] = useState<{ section: string; generation: number; message: string } | null>(null)
   const [jobError, setJobError] = useState<string | null>(null)
+  const [pollErrors, setPollErrors] = useState<Partial<Record<UpdateKind, string>>>({})
   const [ok, setOk] = useState<string | null>(null)
 
   const isAdmin = user?.role === 'admin'
@@ -95,21 +127,35 @@ export function AdminPage() {
     if (!isAdmin || activeSection !== 'admin-collection') return
     let cancelled = false
     let pending = false
+    setCollectionControlReady(false)
     const restore = async () => {
       if (pending) return
       pending = true
       try {
-        const { jobs } = await fetchActiveFullPoolJobs()
+        const { jobs, ratingJob: rating, concurrencyLimits, concurrencyDefaults } = await fetchActiveFullPoolJobs()
         if (cancelled) return
+        setBackendLimits(concurrencyLimits ?? {})
+        setBackendDefaults(concurrencyDefaults ?? {})
+        const receipts: typeof acceptedConcurrency = {}
         for (const job of jobs) {
           if (job.kind === 'union') {
+            setFullUnionJob(prev => prev?.id === job.jobId ? prev : null)
             setActiveFullUnionJobId(job.jobId)
             setActiveFullUnionMode(job.mode ?? 'all-existing')
-          } else {
+          } else if (job.kind === 'member') {
+            setFullMemberJob(prev => prev?.id === job.jobId ? prev : null)
             setActiveFullMemberJobId(job.jobId)
             setActiveFullMemberMode(job.mode ?? 'all-existing')
-          }
+          } else continue
+          receipts[job.kind] = { id: job.jobId, value: job.concurrency }
         }
+        if (rating) {
+          setRatingJob(prev => prev?.id === rating.jobId ? prev : null)
+          setActiveRatingJobId(rating.jobId)
+          setActiveRatingMode(rating.mode)
+          receipts.rating = { id: rating.jobId, value: rating.concurrency }
+        }
+        if (jobs.length || rating) setAcceptedConcurrency(prev => ({ ...prev, ...receipts }))
         setCollectionControlReady(true)
         setCollectionControlError(null)
       } catch {
@@ -210,10 +256,14 @@ export function AdminPage() {
     if (!activeRatingJobId) return
     const jobId = activeRatingJobId
     let cancelled = false
+    let pending = false
     const poll = async () => {
+      if (pending || cancelled) return
+      pending = true
       try {
         const job = await fetchRatingUpdateJob(jobId)
         if (cancelled) return
+        setPollErrors(prev => prev.rating ? { ...prev, rating: undefined } : prev)
         setRatingJob(job)
         if (job.status === 'running') return
         setActiveRatingJobId(null)
@@ -226,11 +276,17 @@ export function AdminPage() {
         await refreshCollectionData().catch(() => undefined)
       } catch (e) {
         if (!cancelled) {
-          setActiveRatingJobId(null)
-          setActiveRatingMode(null)
-          setJobError(e instanceof Error ? e.message : '读取成员评级更新状态失败')
+          // A transient failure is not a terminal job status.
+          if ((e as { status?: number })?.status === 404) {
+            setActiveRatingJobId(null)
+            setActiveRatingMode(null)
+            setPollErrors(prev => ({ ...prev, rating: undefined }))
+            setJobError('后台已找不到这次成员评级任务，请检查任务记录。')
+          } else {
+            setPollErrors(prev => ({ ...prev, rating: '成员评级进度暂时不可用，正在重试。' }))
+          }
         }
-      }
+      } finally { pending = false }
     }
     void poll()
     const timer = window.setInterval(() => void poll(), 2000)
@@ -244,10 +300,14 @@ export function AdminPage() {
     if (!activeFullUnionJobId) return
     const jobId = activeFullUnionJobId
     let cancelled = false
+    let pending = false
     const poll = async () => {
+      if (pending || cancelled) return
+      pending = true
       try {
         const job = await fetchFullUnionUpdateJob(jobId)
         if (cancelled) return
+        setPollErrors(prev => prev.union ? { ...prev, union: undefined } : prev)
         setFullUnionJob(job)
         if (job.status === 'running' || job.status === 'stopping') return
         setActiveFullUnionJobId(null)
@@ -258,11 +318,9 @@ export function AdminPage() {
           setJobError(job.message)
         }
         await refreshCollectionData().catch(() => undefined)
-      } catch (e) {
-        if (!cancelled) {
-          setJobError(e instanceof Error ? e.message : '读取全妖盟更新状态失败')
-        }
-      }
+      } catch {
+        if (!cancelled) setPollErrors(prev => ({ ...prev, union: '战力更新进度暂时不可用，正在重试。' }))
+      } finally { pending = false }
     }
     void poll()
     const timer = window.setInterval(() => void poll(), 2000)
@@ -276,10 +334,14 @@ export function AdminPage() {
     if (!activeFullMemberJobId) return
     const jobId = activeFullMemberJobId
     let cancelled = false
+    let pending = false
     const poll = async () => {
+      if (pending || cancelled) return
+      pending = true
       try {
         const job = await fetchFullMemberUpdateJob(jobId)
         if (cancelled) return
+        setPollErrors(prev => prev.member ? { ...prev, member: undefined } : prev)
         setFullMemberJob(job)
         if (job.status === 'running' || job.status === 'stopping') return
         setActiveFullMemberJobId(null)
@@ -290,11 +352,9 @@ export function AdminPage() {
           setJobError(job.message)
         }
         await refreshCollectionData().catch(() => undefined)
-      } catch (e) {
-        if (!cancelled) {
-          setJobError(e instanceof Error ? e.message : '读取全成员更新状态失败')
-        }
-      }
+      } catch {
+        if (!cancelled) setPollErrors(prev => ({ ...prev, member: '成员更新进度暂时不可用，正在重试。' }))
+      } finally { pending = false }
     }
     void poll()
     const timer = window.setInterval(() => void poll(), 2000)
@@ -319,12 +379,66 @@ export function AdminPage() {
     [ratingJob, regionOrderById],
   )
 
+  function canStartUpdate(kind: UpdateKind) {
+    const selected = updateConcurrency[kind]
+    if (selected === undefined) return true
+    const limit = backendLimits[kind]
+    if (validUpdateConcurrency(kind, limit) && selected <= limit) return true
+    setJobError(limit ? '当前后台最多支持 ' + limit + ' 并发，请重新选择。'
+      : '后台暂未确认支持自选并发，任务未启动。请刷新页面或重启后台后再试。')
+    return false
+  }
+
+  function concurrencyPicker(kind: UpdateKind, label: string, disabled: boolean) {
+    const activeId = { union: activeFullUnionJobId, member: activeFullMemberJobId, rating: activeRatingJobId }[kind]
+    const receipt = acceptedConcurrency[kind]
+    const current = activeId && receipt?.id === activeId ? receipt : undefined
+    const fallback = backendDefaults[kind]
+    const limit = backendLimits[kind]
+    const reported = kind === 'rating' ? ratingJob?.concurrency
+      : kind === 'union' ? fullUnionJob?.poolSize : fullMemberJob?.poolSize
+    return (
+      <label className="admin-update-concurrency">
+        并发
+        <select
+          aria-label={label + '并发数'}
+          value={updateConcurrency[kind] ?? ''}
+          disabled={disabled || starting[kind]}
+          onChange={event => {
+            const value = event.currentTarget.value
+            const size = value === '' ? undefined : Number(value)
+            if (size !== undefined && !validUpdateConcurrency(kind, size)) return
+            setUpdateConcurrency(previous => ({ ...previous, [kind]: size }))
+            try {
+              if (size === undefined) window.localStorage.removeItem(concurrencyPreference(kind))
+              else window.localStorage.setItem(concurrencyPreference(kind), String(size))
+            } catch {
+              setJobError('当前浏览器无法保存选择，本次设置仅在当前页面有效。')
+            }
+          }}
+        >
+          <option value="">{validUpdateConcurrency(kind, fallback) ? `默认 (${fallback})` : '默认'}</option>
+          {Array.from({ length: updateConcurrencyLimits[kind] }, (_, index) => (
+            <option key={index + 1} value={index + 1} disabled={limit !== undefined && index + 1 > limit}>{index + 1}</option>
+          ))}
+        </select>
+        {current && <small role="status">
+          {validUpdateConcurrency(kind, current.value) ? `后台已采用上限 ${current.value}` : '后台未回传并发数'}
+          {validUpdateConcurrency(kind, reported) && (kind === 'rating' ? ` · 实际分配 ${reported}` : ` · 可用账号 ${reported}`)}
+        </small>}
+      </label>
+    )
+  }
+
   async function onRatingUpdate(mode: RatingUpdateMode) {
     setJobError(null)
     setOk(null)
     try {
       const onlyPendingMonth = mode === 'only-pending-month'
-      const job = await startMonthlyRatingUpdate({ onlyPendingMonth })
+      if (!canStartUpdate('rating')) return
+      setStarting(prev => ({ ...prev, rating: true }))
+      const job = await startMonthlyRatingUpdate({ onlyPendingMonth, concurrency: updateConcurrency.rating })
+      setAcceptedConcurrency(previous => ({ ...previous, rating: { id: job.jobId, value: job.concurrency } }))
       setActiveRatingJobId(job.jobId)
       setActiveRatingMode(mode)
       setRatingJob({
@@ -344,7 +458,7 @@ export function AdminPage() {
     } catch (e) {
       setActiveRatingMode(null)
       setJobError(e instanceof Error ? e.message : '启动成员评级更新失败')
-    }
+    } finally { setStarting(prev => ({ ...prev, rating: false })) }
   }
 
   async function onStopFullPool(kind: 'union' | 'member') {
@@ -368,7 +482,10 @@ export function AdminPage() {
     setOk(null)
     try {
       const onlyPendingToday = mode === 'only-pending-today'
-      const job = await startFullUnionUpdate({ onlyPendingToday })
+      if (!canStartUpdate('union')) return
+      setStarting(prev => ({ ...prev, union: true }))
+      const job = await startFullUnionUpdate({ onlyPendingToday, concurrency: updateConcurrency.union })
+      setAcceptedConcurrency(previous => ({ ...previous, union: { id: job.jobId, value: job.concurrency } }))
       setActiveFullUnionJobId(job.jobId)
       setActiveFullUnionMode(mode)
       setFullUnionJob({
@@ -388,7 +505,7 @@ export function AdminPage() {
       })
     } catch (e) {
       setJobError(e instanceof Error ? e.message : '启动全妖盟更新失败')
-    }
+    } finally { setStarting(prev => ({ ...prev, union: false })) }
   }
 
   async function onFullMemberUpdate(mode: BulkUpdateMode) {
@@ -396,7 +513,10 @@ export function AdminPage() {
     setOk(null)
     try {
       const onlyPendingToday = mode === 'only-pending-today'
-      const job = await startFullMemberUpdate({ onlyPendingToday })
+      if (!canStartUpdate('member')) return
+      setStarting(prev => ({ ...prev, member: true }))
+      const job = await startFullMemberUpdate({ onlyPendingToday, concurrency: updateConcurrency.member })
+      setAcceptedConcurrency(previous => ({ ...previous, member: { id: job.jobId, value: job.concurrency } }))
       setActiveFullMemberJobId(job.jobId)
       setActiveFullMemberMode(mode)
       setFullMemberJob({
@@ -419,7 +539,7 @@ export function AdminPage() {
       })
     } catch (e) {
       setJobError(e instanceof Error ? e.message : '启动全成员更新失败')
-    }
+    } finally { setStarting(prev => ({ ...prev, member: false })) }
   }
 
   if (loading) return <div className="empty">加载中…</div>
@@ -444,6 +564,8 @@ export function AdminPage() {
       {loadError?.section === activeSection && <p className="error">{loadError.message}</p>}
       {jobError && <p className="error">{jobError}</p>}
       {activeSection === 'admin-collection' && collectionControlError && <p className="error" role="alert">{collectionControlError}</p>}
+      {activeSection === 'admin-collection' && Object.entries(pollErrors).map(([kind, message]) =>
+        message && <p className="error" role="alert" key={kind}>{message}</p>)}
       {ok && <p className="hint">{ok}</p>}
 
       {activeSection === 'admin-overview' && <section className="section admin-site-overview">
@@ -539,10 +661,11 @@ export function AdminPage() {
         <div className="toolbar">
           <h2 style={{ margin: 0 }}>全妖盟战力更新</h2>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {concurrencyPicker('union', '全妖盟战力更新', Boolean(activeFullUnionJobId))}
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullUnionJobId)}
+              disabled={Boolean(!collectionControlReady || starting.union || activeFullUnionJobId)}
               onClick={() => void onFullUnionUpdate('only-pending-today')}
             >
               {activeFullUnionJobId && activeFullUnionMode === 'only-pending-today' ? '更新中…' : '更新今日未成功'}
@@ -550,7 +673,7 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullUnionJobId)}
+              disabled={Boolean(!collectionControlReady || starting.union || activeFullUnionJobId)}
               onClick={() => void onFullUnionUpdate('all-existing')}
             >
               {activeFullUnionJobId && activeFullUnionMode === 'all-existing' ? '更新中…' : '更新全部妖盟'}
@@ -576,7 +699,9 @@ export function AdminPage() {
               jobStatus={fullUnionJob.status}
               legacyValidationActive={fullUnionJob.status === 'running' && /(?:验证|校验).*账号池|账号池.*(?:验证|校验)/.test(fullUnionJob.message)}
             />
+            <PoolPreparationProgress job={fullUnionJob} />
             <progress
+              aria-label="妖盟战力进度"
               max={Math.max(1, fullUnionJob.total)}
               value={Math.min(fullUnionJob.completed, Math.max(1, fullUnionJob.total))}
               style={{ width: '100%' }}
@@ -590,10 +715,11 @@ export function AdminPage() {
         <div className="toolbar">
           <h2 style={{ margin: 0 }}>全妖盟成员每日更新</h2>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {concurrencyPicker('member', '全妖盟成员每日更新', Boolean(activeFullMemberJobId))}
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullMemberJobId)}
+              disabled={Boolean(!collectionControlReady || starting.member || activeFullMemberJobId)}
               onClick={() => void onFullMemberUpdate('only-pending-today')}
             >
               {activeFullMemberJobId && activeFullMemberMode === 'only-pending-today' ? '更新中…' : '更新今日未成功'}
@@ -601,7 +727,7 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(!collectionControlReady || activeFullMemberJobId)}
+              disabled={Boolean(!collectionControlReady || starting.member || activeFullMemberJobId)}
               onClick={() => void onFullMemberUpdate('all-existing')}
             >
               {activeFullMemberJobId && activeFullMemberMode === 'all-existing' ? '更新中…' : '更新全部成员'}
@@ -639,12 +765,15 @@ export function AdminPage() {
               legacyValidationActive={fullMemberJob.phase === 'sessions'
                 && (fullMemberJob.status === 'running' || fullMemberJob.status === 'stopping')}
             />
+            <PoolPreparationProgress job={fullMemberJob} />
             <progress
+              aria-label="妖盟清单进度"
               max={Math.max(1, fullMemberJob.unionTotal)}
               value={Math.min(fullMemberJob.unionCompleted, Math.max(1, fullMemberJob.unionTotal))}
               style={{ width: '100%' }}
             />
             <progress
+              aria-label="成员属性进度"
               max={Math.max(1, fullMemberJob.memberTotal)}
               value={Math.min(fullMemberJob.memberCompleted, Math.max(1, fullMemberJob.memberTotal))}
               style={{ width: '100%', marginTop: '0.75rem' }}
@@ -690,10 +819,11 @@ export function AdminPage() {
         <div className="toolbar">
           <h2 style={{ margin: 0 }}>成员评级更新</h2>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {concurrencyPicker('rating', '成员评级更新', Boolean(activeRatingJobId))}
             <button
               className="btn btn-ghost"
               type="button"
-              disabled={Boolean(activeRatingJobId)}
+              disabled={Boolean(!collectionControlReady || starting.rating || activeRatingJobId)}
               onClick={() => void onRatingUpdate('only-pending-month')}
             >
               {activeRatingJobId && activeRatingMode === 'only-pending-month' ? '更新中…' : '更新本月待补全'}
@@ -701,7 +831,7 @@ export function AdminPage() {
             <button
               className="btn"
               type="button"
-              disabled={Boolean(activeRatingJobId)}
+              disabled={Boolean(!collectionControlReady || starting.rating || activeRatingJobId)}
               onClick={() => void onRatingUpdate('all-rating')}
             >
               {activeRatingJobId && activeRatingMode === 'all-rating' ? '更新中…' : '一键更新所有'}

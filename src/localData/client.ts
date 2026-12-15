@@ -1,5 +1,6 @@
 import { reportPoints } from './pointsFeedback'
 import type {
+  ActiveUpdateJobs,
   CollectionJob,
   AdminDailyUpdateStatus,
   AdminCrossRegionOption,
@@ -764,8 +765,10 @@ export async function fetchCollectionJob(jobId: string) {
 }
 
 export async function startMonthlyRatingUpdate(options: RatingUpdateStartOptions = {}) {
-  const body = options.onlyPendingMonth ? JSON.stringify({ onlyPendingMonth: true }) : undefined
-  return fetchJson<{ jobId: string; status: 'running' }>('/local-admin/rating-accounts/monthly-update', {
+  const body = options.onlyPendingMonth || options.concurrency !== undefined
+    ? JSON.stringify({ ...(options.onlyPendingMonth ? { onlyPendingMonth: true } : {}), concurrency: options.concurrency })
+    : undefined
+  return fetchJson<{ jobId: string; status: 'running'; concurrency?: number }>('/local-admin/rating-accounts/monthly-update', {
     method: 'POST',
     headers: MANUAL_GAME_LOGIN_HEADERS,
     body,
@@ -1225,7 +1228,7 @@ export async function fetchLocalJiuyou(
 }
 
 export async function startFullUnionUpdate(options: BulkUpdateStartOptions = {}) {
-  return fetchJson<{ jobId: string; status: 'running' }>('/local-admin/full-union-pool/update', {
+  return fetchJson<{ jobId: string; status: 'running'; concurrency?: number }>('/local-admin/full-union-pool/update', {
     method: 'POST',
     headers: MANUAL_GAME_LOGIN_HEADERS,
     body: JSON.stringify(options),
@@ -1239,7 +1242,7 @@ export async function fetchFullUnionUpdateJob(jobId: string) {
 }
 
 export async function startFullMemberUpdate(options: BulkUpdateStartOptions = {}) {
-  return fetchJson<{ jobId: string; status: 'running' }>('/local-admin/full-member-pool/update', {
+  return fetchJson<{ jobId: string; status: 'running'; concurrency?: number }>('/local-admin/full-member-pool/update', {
     method: 'POST',
     headers: MANUAL_GAME_LOGIN_HEADERS,
     body: JSON.stringify(options),
@@ -1253,8 +1256,7 @@ export async function fetchFullMemberUpdateJob(jobId: string) {
 }
 
 export async function fetchActiveFullPoolJobs() {
-  return fetchJson<{ jobs: Array<{ jobId: string; kind: 'union' | 'member';
-    mode?: 'all-existing' | 'only-pending-today'; status: 'running' | 'stopping' }> }>('/local-admin/full-pool/active')
+  return fetchJson<ActiveUpdateJobs>('/local-admin/full-pool/active')
 }
 
 export async function stopFullPoolUpdate(kind: 'union' | 'member', jobId: string) {

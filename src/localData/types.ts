@@ -843,6 +843,7 @@ export type BulkUpdateMode = 'all-existing' | 'only-pending-today'
 export type FullMemberUpdateMode = BulkUpdateMode | 'only-pending-levels'
 
 export interface BulkUpdateStartOptions {
+  concurrency?: number
   onlyPendingToday?: boolean
 }
 
@@ -879,10 +880,26 @@ export interface AdminDailyUpdateStatus {
 export type RatingUpdateMode = 'all-rating' | 'only-pending-month'
 
 export interface RatingUpdateStartOptions {
+  concurrency?: number
   onlyPendingMonth?: boolean
 }
 
+export interface ActiveUpdateJobs {
+  concurrencyLimits?: Record<'union' | 'member' | 'rating', number>
+  concurrencyDefaults?: Record<'union' | 'member' | 'rating', number>
+  jobs: Array<{
+    jobId: string
+    kind: 'union' | 'member'
+    mode?: BulkUpdateMode
+    status: 'running' | 'stopping'
+    concurrency?: number
+  }>
+  ratingJob?: { jobId: string; mode: RatingUpdateMode; concurrency?: number } | null
+}
+
 export interface RatingUpdateJob {
+  /** Worker count after the scheduler limits the request to the available work. */
+  concurrency?: number
   id: string
   type: 'rating-monthly-update'
   mode?: RatingUpdateMode
@@ -1441,7 +1458,13 @@ export interface PoolValidationProgress {
 
 export type CompatiblePoolValidationProgress = Partial<PoolValidationProgress>
 
-export interface FullUnionUpdateJob {
+interface PoolPreparation {
+  /** Actual slots available, not the requested limit or a live worker count. */
+  poolSize?: number
+  preparation?: { completed: number; total: number }
+}
+
+export interface FullUnionUpdateJob extends PoolPreparation {
   id: string
   type: 'full-union-update'
   mode?: BulkUpdateMode
@@ -1462,7 +1485,7 @@ export interface FullUnionUpdateJob {
   validation?: CompatiblePoolValidationProgress | null
 }
 
-export interface FullMemberUpdateJob {
+export interface FullMemberUpdateJob extends PoolPreparation {
   id: string
   type: 'full-member-update'
   mode?: FullMemberUpdateMode
@@ -1494,7 +1517,6 @@ export interface FullMemberUpdateJob {
     divineSpinalReturned: number
     divineSpinalMissing: number
   }
-  poolSize?: number
   participatingAccountCount?: number
   participatingAccounts?: Array<{
     slot: number

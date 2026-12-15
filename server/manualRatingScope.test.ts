@@ -131,10 +131,13 @@ describe('manual rating account scope', () => {
     expect(remove).toContain('rows: safeRows')
     expect(source).toContain('createAccountHomeMountainResolver')
     expect(source).toContain('sanitizeStoredCrossAccounts')
-    expect(post).toContain('manualRatingScopeWritePending = true')
-    expect(post).toContain('manualRatingScopeWritePending = false')
-    expect(post).toContain('activeCollectionAccounts.has(accountId)')
+    for (const route of [post, remove]) {
+      expect(route).toContain('pendingScopeWrites.run(accountId, scopeBusy')
+    }
     expect(post).not.toContain('activeManualRatingJobId')
-    expect(remove).toContain('manualRatingScopeWritePending = false')
+    const single = routeBlock('async function startCrossAccountManualRatingCollectionJob(', 'async function startManualRatingBackfillJob(')
+    expect(single).toContain('pendingScopeWrites.has(accountId)')
+    expect(single).toContain('loadManualRatingBackfillPlanningContext(accountId)')
+    expect(source).toContain('if (!singleAccountId) await pendingScopeWrites.settled()')
   })
 })

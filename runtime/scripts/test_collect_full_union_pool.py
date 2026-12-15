@@ -15,6 +15,79 @@ import login_diagnostics
 from session_recovery_budget import RecoveryBudget
 
 
+class ProgressWriteTests(unittest.TestCase):
+    def test_bursts_keep_first_periodic_and_terminal_updates(self):
+        publish = collector.validation_progress_publisher()
+        with patch.object(collector.time, 'monotonic', side_effect=[0, 0.01, 0.02, 0.26, 0.27, 0.28]):
+            snapshots = [{'selectionState': 'selecting', 'checked': i} for i in range(4)]
+            snapshots.extend([{'selectionState': 'ready'}, {'selectionState': 'exhausted'}])
+            self.assertEqual([publish(s) for s in snapshots], [True, False, False, True, True, True])
+
+
+class RegionPreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_limits_parallel_work_and_keeps_same_region_in_order(self):
+        active, seen, progress = set(), [], []
+        peak = 0
+        async def fake(item, **kwargs):
+            nonlocal peak
+            region = item.candidate.region_id
+            self.assertNotIn(region, active)
+            active.add(region)
+            seen.append(item.index)
+            peak = max(peak, len(active))
+            await asyncio.sleep(0)
+            active.remove(region)
+            return {'status': 'unconfirmed' if item.index == 1 else 'ok', 'index': item.index}
+        rows = [SimpleNamespace(index=i, candidate=SimpleNamespace(region_id=k))
+                for i, k in enumerate([1, 1, 2, 3, 4, 5, 6, 7])]
+        with patch.object(collector, 'record_session_rating_topology', side_effect=fake):
+            results = await collector.prepare_union_regions(rows, db_path='unused', timeout=1,
+                on_progress=lambda done, total: progress.append((done, total)))
+        self.assertEqual(peak, 4)
+        self.assertLess(seen.index(0), seen.index(1))
+        self.assertEqual([x['index'] for x in results], list(range(8)))
+        self.assertEqual(progress, [(n, 8) for n in range(9)])
+        self.assertEqual(await collector.prepare_union_regions([], db_path='unused', timeout=1), [])
+
+
+    async def test_cancel_drains_preparation_before_returning(self):
+        entered, exited = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_cancel(*args, **kwargs):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                exited.set()
+
+        with patch.object(collector, 'record_session_rating_topology', side_effect=wait_for_cancel):
+            task = asyncio.create_task(collector.prepare_union_regions(
+                [SimpleNamespace(candidate=SimpleNamespace(region_id=4))], db_path='unused', timeout=1,
+            ))
+            await asyncio.wait_for(entered.wait(), 1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(exited.is_set())
+
+    async def test_small_batch_reports_immediately_without_writing_a_checkpoint_per_item(self):
+        progress = collector.Progress(5, 200, pathlib.Path('unused'), 'start', 'fixture', pool_size=3)
+        with patch.object(collector, 'write_job') as job, patch.object(collector, 'write_json') as checkpoint:
+            await progress.add({'status': 'success'})
+            self.assertEqual(job.call_args.args[1]['completed'], 1)
+            self.assertEqual(job.call_args.args[1]['poolSize'], 3)
+            checkpoint.assert_not_called()
+            await progress.add({'status': 'success'})
+            self.assertEqual(job.call_count, 1)
+            progress.last_job_report -= 3
+            await progress.add({'status': 'success'})
+            self.assertEqual(job.call_args.args[1]['completed'], 3)
+            await progress.add({'status': 'success'})
+            await progress.add({'status': 'success'})
+            self.assertEqual(job.call_args.args[1]['completed'], 5)
+            checkpoint.assert_called_once()
+
+
 class SessionRatingTopologyTests(unittest.IsolatedAsyncioTestCase):
     async def test_wire_default_ret_topology_update_cannot_invalidate_without_member_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
