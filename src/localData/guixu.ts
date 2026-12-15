@@ -1,4 +1,5 @@
 import type { JiuyouAccountOption } from './types'
+import { compareCrossRegionHeadings, type CrossRegionHeading } from './ownedCrossRegions'
 import { MANUAL_GAME_LOGIN_HEADERS } from '../../shared/manualGameLogin'
 
 export interface GuixuJob {
@@ -44,8 +45,29 @@ export function fetchGuixuSummary(signal?: AbortSignal) {
   return request<GuixuSummary>('/local-admin/guixu', { signal })
 }
 
-export function fetchGuixuAccounts(signal?: AbortSignal) {
-  return request<{ rows: JiuyouAccountOption[] }>('/local-admin/guixu/accounts', { signal })
+export interface GuixuAccountOption extends JiuyouAccountOption {
+  crossRegion?: CrossRegionHeading | null
+  homeSid?: number | null
+}
+
+function accountHeading(row: GuixuAccountOption): CrossRegionHeading {
+  return row.crossRegion ?? {
+    id: row.regionId ?? 0,
+    label: row.crossServerName,
+    minSid: row.homeSid ?? null,
+    maxSid: row.homeSid ?? null,
+  }
+}
+
+export async function fetchGuixuAccounts(signal?: AbortSignal) {
+  const { rows } = await request<{ rows: GuixuAccountOption[] }>('/local-admin/guixu/accounts', { signal })
+  // Sort before choosing the default, not just when rendering the dialog.
+  rows.sort((a, b) => {
+    return compareCrossRegionHeadings(accountHeading(a), accountHeading(b))
+      || (a.homeSid ?? Infinity) - (b.homeSid ?? Infinity)
+      || a.maskedAccount.localeCompare(b.maskedAccount, 'zh-CN', { numeric: true })
+  })
+  return { rows }
 }
 
 export function startGuixuCollection(input: GuixuCollectionInput) {
@@ -64,9 +86,26 @@ export function canDownloadGuixu(job: GuixuJob | null | undefined) {
     && job.allianceCount === 16 && job.collectedAllianceCount === 16
 }
 
-export function filterGuixuAccounts(rows: JiuyouAccountOption[], query: string) {
+export function guixuMountainRange(row: GuixuAccountOption) {
+  const region = row.crossRegion
+  if (region?.minSid != null && region.maxSid != null) return `(${region.minSid}–${region.maxSid} 山头)`
+  return row.homeSid ? `(${row.homeSid} 山头)` : ''
+}
+
+export function filterGuixuAccounts(rows: GuixuAccountOption[], query: string) {
   const term = query.trim().toLocaleLowerCase()
-  return rows.filter(row => !term || [row.label, row.crossServerName, row.maskedAccount, row.mountainName]
+  if (!term) return rows
+  const range = term.match(/^([1-9]\d*)(?:\s*[-–—~]\s*(\d+))?\s*(山头)?$/)
+  if (range) {
+    const sid = Number(range[1])
+    const matches = rows.filter(row => {
+      const { minSid, maxSid } = accountHeading(row)
+      if (minSid == null || maxSid == null) return false
+      return range[2] ? minSid === sid && maxSid === Number(range[2]) : minSid <= sid && sid <= maxSid
+    })
+    if (matches.length || range[2] || range[3]) return matches
+  }
+  return rows.filter(row => [row.label, row.crossServerName, row.maskedAccount, row.mountainName, row.crossRegion?.label]
     .some(value => value?.toLocaleLowerCase().includes(term)))
 }
 

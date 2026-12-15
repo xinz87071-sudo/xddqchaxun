@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, Play, RefreshCw } from 'lucide-react'
 import {
   canDownloadGuixu, downloadGuixuWorkbook, fetchGuixuAccounts, fetchGuixuJob,
-  fetchGuixuSummary, filterGuixuAccounts, startGuixuCollection,
-  type GuixuJob, type GuixuSummary,
+  fetchGuixuSummary, startGuixuCollection,
+  type GuixuAccountOption, type GuixuJob, type GuixuSummary,
 } from '../localData/guixu'
-import type { JiuyouAccountOption } from '../localData/types'
+import { GuixuAccountPicker } from './GuixuAccountPicker'
 import { formatDate, formatNumber, formatPower } from '../utils/format'
 import { loginDiagnosticLines, wssVerificationText } from '../localData/loginDiagnostics'
 
@@ -53,10 +53,9 @@ export function GuixuJobCard({ job, downloading = false, onDownload }: {
 
 export function AdminGuixuPanel() {
   const [summary, setSummary] = useState<GuixuSummary | null>(null)
-  const [accounts, setAccounts] = useState<JiuyouAccountOption[]>([])
+  const [accounts, setAccounts] = useState<GuixuAccountOption[]>([])
   const [source, setSource] = useState<'pool' | 'mumu'>('pool')
   const [accountId, setAccountId] = useState('')
-  const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
@@ -67,7 +66,6 @@ export function AdminGuixuPanel() {
   const refreshVersion = useRef(0)
   const startPending = useRef(false)
   const selectedJob = summary?.jobs.find(job => job.id === selectedId) || null
-  const filteredAccounts = useMemo(() => filterGuixuAccounts(accounts, query), [accounts, query])
   const busy = starting
   const ready = source === 'mumu' ? summary?.localMumuAvailable === true : accounts.some(row => row.accountId === accountId && row.ready)
 
@@ -173,13 +171,7 @@ export function AdminGuixuPanel() {
         <button className={`btn ${source === 'mumu' ? 'btn-primary' : 'btn-ghost'}`} aria-pressed={source === 'mumu'} disabled={busy || loading || !summary?.localMumuAvailable} onClick={() => setSource('mumu')}>本地 MuMu</button>
       </div>
       {source === 'pool' ? <div className="guixu-account-controls">
-        <input aria-label="搜索归墟采集账号" placeholder="搜索账号 / 山头" value={query} onChange={e => setQuery(e.target.value)} disabled={busy} />
-        <select aria-label="归墟采集账号" value={accountId} onChange={e => setAccountId(e.target.value)} disabled={busy || loading}>
-          <option value="">选择采集账号</option>
-          {accounts.filter(row => filteredAccounts.includes(row) || row.accountId === accountId).map(row => <option key={row.accountId} value={row.accountId} disabled={!row.ready}>
-            {row.label}{row.mountainName ? ` · ${row.mountainName}` : ''}{row.ready ? '' : ' · 暂不可用'}
-          </option>)}
-        </select>
+        <GuixuAccountPicker accounts={accounts} value={accountId} disabled={busy || loading} onChange={setAccountId} />
       </div> : <p className="muted">使用本机 MuMu 当前已登录账号。</p>}
       {!summary?.localMumuAvailable && !loading && <p className="muted">MuMu 采集仅在本机管理页可用。</p>}
       <button className="btn btn-primary" disabled={loading || busy || !ready} onClick={() => void start()}><Play size={15} />{busy ? '采集中…' : '开始采集'}</button>

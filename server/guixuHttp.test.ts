@@ -353,6 +353,39 @@ async function waitForIdle(fixture: RunningFixture) {
   throw new Error('fixture Guixu service did not become idle')
 }
 
+it('returns current mountain numbers for the Guixu picker without starting a job', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-guixu-display-'))
+  let child: ChildProcess | undefined
+  try {
+    const secretsRoot = path.join(directory, 'runtime', 'secrets')
+    await putJson(path.join(directory, 'regions.json'), [
+      { id: 406, name: '帝都山1-番条山12', bid: 311121, eid: 311152, min_sid: 57, max_sid: 58, size: 32 },
+    ])
+    await putJson(path.join(directory, 'mountains.json'), { mountains: [
+      { sid: 57, name: '帝都山', bid: 311121, eid: 311140 },
+      { sid: 58, name: '番条山', bid: 311141, eid: 311160 },
+    ] })
+    await putJson(path.join(secretsRoot, 'cross_accounts.local.json'), [
+      { id: 'fixture-picker', regionId: 406, serverId: 311141 },
+    ])
+    await writeFile(path.join(secretsRoot, 'cross_accounts.private.csv'), [
+      'account_id,region_id,cross_server_name,server_range,account,password',
+      'fixture-picker,406,fixture,311121-311152,fixture-user,fixture-value',
+    ].join('\n'))
+    const fixture = await start(directory, 'FixtureAdmin-' + randomBytes(16).toString('hex'))
+    child = fixture.child
+    const response = await fixture.adminRequest('/local-admin/guixu/accounts')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ rows: [{
+      accountId: 'fixture-picker', ready: true, homeSid: 58, mountainName: '番条山',
+      crossRegion: { minSid: 57, maxSid: 58 },
+    }] })
+  } finally {
+    if (child) await stop(child)
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 30_000)
+
 it('runs an authenticated offline Guixu HTTP collection and downloads the real 17-sheet workbook', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-guixu-http-'))
   let child: ChildProcess | undefined

@@ -2284,13 +2284,6 @@ table.data tr.clickable {
   display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;
 }
 .guixu-account-controls { margin: 0.9rem 0; }
-.guixu-account-controls input, .guixu-account-controls select {
-  flex: 1 1 220px; min-width: 0; min-height: 2.5rem; padding: 0.55rem 0.7rem;
-  border: 1px solid var(--border); border-radius: 8px; color: var(--fg); background: var(--bg-s2);
-}
-.guixu-account-controls input:focus, .guixu-account-controls select:focus {
-  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
-}
 .guixu-job-card progress { width: 100%; height: 0.65rem; accent-color: var(--primary); }
 .guixu-job-stats { color: var(--fg-secondary); font-size: 0.88rem; margin: 0.85rem 0; }
 .guixu-job-stats strong { color: var(--fg); overflow-wrap: anywhere; }
@@ -9077,6 +9070,21 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   align-items: end;
   gap: 0.65rem;
   margin-top: 0.9rem;
+}
+
+.jiuyou-publish-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  margin: 1rem 0 .75rem;
+  font-size: .875rem;
+}
+.jiuyou-publish-bar > div { display: grid; gap: .25rem; }
+.jiuyou-publish-bar .hint { margin: 0; }
+@media (max-width: 600px) {
+  .jiuyou-publish-bar .btn { width: 100%; }
 }
 
 .jiuyou-confirm-button {

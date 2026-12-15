@@ -30,7 +30,7 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('revokeJiuyouPublication')
     expect(source).toContain('type="password"')
     expect(source).not.toContain('区服编号（新账号）')
-    expect(source).toContain('确认审核')
+    expect(source).toContain('审核并发布')
     expect(source).toContain('初始排名')
     expect(source).toContain('累计积分')
     expect(source).toContain('完整结算仍以分组校验为准')
@@ -77,7 +77,7 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('<option value="final">九幽决赛</option>')
     expect(source).toContain('（九幽决赛不分半区）')
     expect(source).toContain('captureCount')
-    expect(source).toContain('发布本周分组')
+    expect(source).toContain('一键审核并发布所有分组')
     expect(source).toContain('撤回发布')
     expect(source).toContain('fetchAdminJiuyouDiscussionEntries')
     expect(source).toContain('deleteAdminJiuyouDiscussionEntry')
@@ -129,12 +129,11 @@ describe('AdminJiuyouPanel', () => {
     expect(source).toContain('AdminJiuyouAllGroupCaptureSummary')
   })
 
-  it('places a single confirm control in the capture header, outside the collapsed disclosure', () => {
+  it('places a single publish control in the capture header, outside the collapsed disclosure', () => {
     const header = source.slice(source.indexOf('<header className="jiuyou-capture-record__header">'), source.indexOf('</header>', source.indexOf('<header className="jiuyou-capture-record__header">')))
-    expect(header).toContain('<AdminJiuyouConfirmCaptureButton')
-    expect(source.indexOf('<AdminJiuyouConfirmCaptureButton', source.indexOf('<header className="jiuyou-capture-record__header">')))
+    expect(header).toContain('<AdminJiuyouPublishCaptureButton')
+    expect(source.indexOf('<AdminJiuyouPublishCaptureButton', source.indexOf('<header className="jiuyou-capture-record__header">')))
       .toBeLessThan(source.indexOf('<AdminJiuyouReviewDisclosure captureId={capture.id}>'))
-    expect(source).toContain("capture.status === 'confirmed' || Boolean(capture.publishedAt) || busy")
   })
 
   it('shows a safe failed collection stage without exposing raw exception details', () => {

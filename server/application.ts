@@ -97,6 +97,7 @@ import { TtlCache } from './ttlCache.ts'
 import { CrossProjectionCache } from './crossProjectionCache.ts'
 import { isCollectionLockHeld } from './collectionActivity.ts'
 import { createGuixuService } from './guixu.ts'
+import { createGuixuAccountRegionResolver } from './guixuAccountDisplay.ts'
 import { createLatestPowerService, selectLatestPowerTargets } from './latestPower.ts'
 import { createJsonArtifactCache } from './jsonArtifactCache.ts'
 import { latestPowerConcurrency } from '../shared/latestPower.ts'
@@ -741,9 +742,26 @@ const guildOverviewRouteHandler = createGuildOverviewRouteHandler({
   audit: (req, event, details) => auditRequest(req, event, true, details, requestSiteUser(req)),
 })
 
-async function loadGuixuAccountOptions() {
-  const [privateRows, runtimeAccounts, regions] = await Promise.all([
-    readPrivateAccountRows(), loadStoredAccounts(), loadRoutingRegions(),
+async function loadGuixuAccountContext(includeMountain: boolean) {
+  if (includeMountain) {
+    // Read cards and current server bounds from the same generation, only for the picker.
+    const [context, projection] = await Promise.all([
+      loadManualRatingProjectionContext().catch(() => null),
+      getCrossProjectionCache().read().catch(() => null),
+    ])
+    const snapshot = projection?.snapshot
+    return {
+      regions: context?.regions ?? await loadRoutingRegions(),
+      resolveHome: context ? createAccountHomeMountainResolver(context.regions as unknown as SourceRegion[], context.mountains, context.physicalServers) : null,
+      resolveRegion: snapshot ? createGuixuAccountRegionResolver(snapshot.catalog.regions, snapshot.rows) : null,
+    }
+  }
+  return { regions: await loadRoutingRegions(), resolveHome: null, resolveRegion: null }
+}
+
+async function loadGuixuAccountOptions({ includeMountain = false } = {}) {
+  const [privateRows, runtimeAccounts, { regions, resolveHome, resolveRegion }] = await Promise.all([
+    readPrivateAccountRows(), loadStoredAccounts(), loadGuixuAccountContext(includeMountain),
   ])
   const configuredAccounts = new Map(runtimeAccounts.map(account => [account.id, account]))
   return buildJiuyouAccountOptions(privateRows, runtimeAccounts, regions, []).map(option => {
@@ -753,7 +771,12 @@ async function loadGuixuAccountOptions() {
     // that is guaranteed to fail before reaching the game session.
     const knownServer = Boolean(account && Number.isSafeInteger(account.serverId) && Number(account.serverId) > 0
       && Number.isSafeInteger(account.regionId) && Number(account.regionId) > 0)
-    return !option.ready || knownServer ? option : { ...option, ready: false, status: 'missing_known_server' }
+    const row = !option.ready || knownServer ? option : { ...option, ready: false, status: 'missing_known_server' }
+    if (!includeMountain) return row
+    const home = account ? resolveHome?.(account) : null
+    const crossRegion = row.ready && account?.serverId
+      ? resolveRegion?.(row.regionId, account.serverId) ?? null : null
+    return { ...row, mountainName: home?.name || null, homeSid: home?.sid ?? null, crossRegion }
   })
 }
 
@@ -5697,7 +5720,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/guixu/accounts') {
-            try { return sendJson(res, 200, { rows: await loadGuixuAccountOptions() }) }
+            try { return sendJson(res, 200, { rows: await loadGuixuAccountOptions({ includeMountain: true }) }) }
             catch { return sendJson(res, 503, { error: 'guixu_accounts_unavailable', message: '采集账号库暂不可用，请稍后重试' }) }
           }
 

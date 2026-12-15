@@ -428,11 +428,17 @@ function aggregateAlliances(
     .map((candidate, index) => ({ ...candidate.alliance, rank: index + 1 }))
 }
 
-function compareOwnedCrossRegions(left: OwnedCrossRegion, right: OwnedCrossRegion): number {
+export type CrossRegionHeading = Pick<OwnedCrossRegion, 'id' | 'label' | 'minSid' | 'maxSid'>
+
+export function compareCrossRegionHeadings(left: CrossRegionHeading, right: CrossRegionHeading): number {
   return (left.minSid ?? Number.MAX_SAFE_INTEGER) - (right.minSid ?? Number.MAX_SAFE_INTEGER)
     || (left.maxSid ?? Number.MAX_SAFE_INTEGER) - (right.maxSid ?? Number.MAX_SAFE_INTEGER)
     || left.label.localeCompare(right.label, 'zh-CN', { numeric: true, sensitivity: 'base' })
     || left.id - right.id
+}
+
+function compareOwnedCrossRegions(left: OwnedCrossRegion, right: OwnedCrossRegion): number {
+  return compareCrossRegionHeadings(left, right)
     || left.sourceRegionIds.join(',').localeCompare(right.sourceRegionIds.join(','), 'en', { numeric: true })
 }
 

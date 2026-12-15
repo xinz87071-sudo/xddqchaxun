@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Download, FileUp, MessageSquareText, Play, Plus, RefreshCw, Save, Trash2, Undo2, Upload } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import '../styles/jiuyouWorkbench.css'
 import {
   confirmJiuyouCapture,
   deleteJiuyouCapture,
@@ -98,20 +99,22 @@ export function AdminJiuyouCaptureHeading({ capture }: {
   )
 }
 
-export function AdminJiuyouConfirmCaptureButton({ capture, busy, onConfirm }: {
+export function AdminJiuyouPublishCaptureButton({ capture, busy, publishing = false, onPublish }: {
   capture: Pick<JiuyouCapture, 'status' | 'publishedAt'>
   busy: boolean
-  onConfirm: () => void
+  publishing?: boolean
+  onPublish: () => void
 }) {
+  const reviewed = capture.status === 'confirmed'
   return (
     <button
       type="button"
-      className="btn btn-sm jiuyou-confirm-button"
-      disabled={capture.status === 'confirmed' || Boolean(capture.publishedAt) || busy}
-      onClick={onConfirm}
+      className={reviewed ? 'btn btn-sm jiuyou-publish-button' : 'btn btn-sm jiuyou-confirm-button'}
+      disabled={Boolean(capture.publishedAt) || busy || publishing}
+      onClick={onPublish}
     >
-      <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-      {capture.status === 'confirmed' ? '已审核' : '确认审核'}
+      {reviewed ? <Upload size={15} aria-hidden="true" /> : <Check size={16} strokeWidth={2.5} aria-hidden="true" />}
+      {publishing ? '发布中…' : reviewed ? '发布分组' : '审核并发布'}
     </button>
   )
 }
@@ -563,6 +566,11 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const captureDeleteLocks = useRef(new Set<string>())
   const [deletingCaptureIds, setDeletingCaptureIds] = useState<Set<string>>(() => new Set())
   const captureLoadVersion = useRef(0)
+  const publishLock = useRef(false)
+  const [publishProgress, setPublishProgress] = useState<{ id: string; current: number; total: number } | null>(null)
+  const [publishReport, setPublishReport] = useState<{ succeeded: number; failures: string[] } | null>(null)
+  const isPublishing = publishProgress !== null
+  useEffect(() => { setPublishReport(null) }, [captureEventMonth, captureWeekIndex, captureZone, captureSettlement])
   const [error, setError] = useState<string | null>(null)
   const [accountsError, setAccountsError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -769,7 +777,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         half: draft.half,
       })
       setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
-      setMessage('战区划分已保存，请重新确认审核')
+      setMessage('战区划分已保存，请重新审核并发布')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存战区划分失败')
     } finally {
@@ -805,7 +813,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         delete next[key]
         return next
       })
-      setMessage('阵营划分已保存，请重新确认审核后再发布')
+      setMessage('阵营划分已保存，请重新审核并发布')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存阵营划分失败')
     } finally {
@@ -813,40 +821,53 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     }
   }
 
-  async function confirm(capture: JiuyouCapture) {
-    if (captureDeleteLocks.current.has(capture.id)) return
-    setBusyKey(`confirm:${capture.id}`)
-    setError(null)
-    setMessage(null)
-    try {
-      const result = await confirmJiuyouCapture(capture.id)
-      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
-      setMessage('九幽分组已确认，当前仍仅管理员可见')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '确认九幽分组失败')
-    } finally {
-      setBusyKey('')
-    }
+  function applyPublicationUpdate(updated: JiuyouCapture) {
+    // A list request started before this write must not restore the previous status.
+    captureLoadVersion.current += 1
+    setCaptures((current) => current.map((item) => item.id === updated.id ? updated : item))
   }
 
-  async function publish(capture: JiuyouCapture) {
-    if (captureDeleteLocks.current.has(capture.id)) return
-    setBusyKey('publish:' + capture.id)
+  async function publishCaptures(selection: JiuyouCapture[]) {
+    if (publishLock.current || busyKey || loading) return
+    const targets = selection.filter((capture) => !capture.publishedAt && !captureDeleteLocks.current.has(capture.id))
+    if (!targets.length) return
+    publishLock.current = true
+    setBusyKey('publish')
     setError(null)
     setMessage(null)
+    setPublishReport(null)
+    const failures: string[] = []
     try {
-      const result = await publishJiuyouCapture(capture.id)
-      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
-      setMessage('本周九幽分组已发布，会员现在可以查看')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '发布九幽分组失败')
+      for (const [index, capture] of targets.entries()) {
+        setPublishProgress({ id: capture.id, current: index + 1, total: targets.length })
+        let reviewed = capture.status === 'confirmed'
+        try {
+          if (!reviewed) {
+            const result = await confirmJiuyouCapture(capture.id)
+            if (result.capture.id !== capture.id || result.capture.status !== 'confirmed') throw new Error('未收到审核成功的结果')
+            applyPublicationUpdate(result.capture)
+            reviewed = true
+            if (result.capture.publishedAt) continue
+          }
+          const result = await publishJiuyouCapture(capture.id)
+          if (result.capture.id !== capture.id || !result.capture.publishedAt) throw new Error('未收到发布成功的结果')
+          applyPublicationUpdate(result.capture)
+        } catch (reason) {
+          const detail = reason instanceof Error ? reason.message : '请稍后重试'
+          failures.push('第 ' + capture.zone + ' 战区 · ' + halfLabel(capture.half) + (reviewed ? '：发布失败，' : '：审核失败，') + detail)
+        }
+      }
+      setPublishReport({ succeeded: targets.length - failures.length, failures })
     } finally {
+      publishLock.current = false
+      setPublishProgress(null)
       setBusyKey('')
     }
   }
 
   async function revokePublication(capture: JiuyouCapture) {
     if (captureDeleteLocks.current.has(capture.id)) return
+    setPublishReport(null)
     setBusyKey('revoke:' + capture.id)
     setError(null)
     setMessage(null)
@@ -912,6 +933,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       + `将删除整张卡片及其全部 ${capture.groups.length} 个小组。${publishedNotice}\n`
       + '原始归档和已导出的文件会保留。',
     )) return
+    setPublishReport(null)
     captureDeleteLocks.current.add(capture.id)
     setDeletingCaptureIds(new Set(captureDeleteLocks.current))
     setError(null)
@@ -1025,6 +1047,8 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     () => filteredCaptures.reduce((total, item) => total + item.groups.length, 0),
     [filteredCaptures],
   )
+  const unpublished = filteredCaptures.filter(({ capture }) => !capture.publishedAt).map(({ capture }) => capture)
+  const publicationGroupCount = unpublished.reduce((count, capture) => count + capture.groups.length, 0)
   const pendingReviewCount = useMemo(
     () => filteredCaptures.filter(({ capture }) => capture.status === 'pending_review').length,
     [filteredCaptures],
@@ -1076,7 +1100,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           <h2>九幽管理</h2>
           <p className="hint">待审核 {pendingReviewCount} 份 · 已采集 {totalGroups} 个分组</p>
         </div>
-        <button type="button" className="btn btn-ghost btn-sm" disabled={loading || accountsLoading} onClick={() => void load()}>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={loading || accountsLoading || isPublishing} onClick={() => void load()}>
           <RefreshCw size={15} aria-hidden="true" />
           {loading || accountsLoading ? '刷新中…' : '刷新'}
         </button>
@@ -1090,7 +1114,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           <span>月份</span>
           <select
             value={selectedEventMonth}
-            disabled={!defaultPeriod && loading}
+            disabled={isPublishing || (!defaultPeriod && loading)}
             onChange={(event) => {
               const nextMonth = event.target.value
               setCaptureEventMonth(nextMonth)
@@ -1103,20 +1127,20 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         </label>
         <label>
           <span>周次</span>
-          <select value={selectedWeekIndex} onChange={(event) => setCaptureWeekIndex(Number(event.target.value))}>
+          <select disabled={isPublishing} value={selectedWeekIndex} onChange={(event) => setCaptureWeekIndex(Number(event.target.value))}>
             {[1, 2, 3, 4].map((weekIndex) => <option key={weekIndex} value={weekIndex}>第 {weekIndex} 周</option>)}
           </select>
         </label>
         <label>
           <span>战区</span>
-          <select value={captureZone ?? ''} onChange={(event) => setCaptureZone(event.target.value ? Number(event.target.value) : null)}>
+          <select disabled={isPublishing} value={captureZone ?? ''} onChange={(event) => setCaptureZone(event.target.value ? Number(event.target.value) : null)}>
             <option value="">全部战区</option>
             {captureZoneOptions.map((zone) => <option key={zone} value={zone}>第 {zone} 战区</option>)}
           </select>
         </label>
         <label>
           <span>结算</span>
-          <select value={captureSettlement} onChange={(event) => setCaptureSettlement(event.target.value as JiuyouSettlementFilter)}>
+          <select disabled={isPublishing} value={captureSettlement} onChange={(event) => setCaptureSettlement(event.target.value as JiuyouSettlementFilter)}>
             <option value="all">全部状态</option>
             <option value="unsettled">待自动结算</option>
           </select>
@@ -1241,7 +1265,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         <button
           type="submit"
           className="btn jiuyou-capture-submit"
-          disabled={Boolean(busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length))}
+          disabled={isPublishing || busyKey === 'capture' || (usesAccountCatalog && !visibleAccountOptions.length)}
         >
           {mode === 'local_import' ? <FileUp size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
           {busyKey === 'capture' ? '启动中…' : mode === 'local_import' ? '导入分组' : mode === 'local_mumu_export' ? '开始 MuMu 采集' : mode === 'local_chained_export' ? '开始分段采集' : mode === 'local_export' ? '开始本机采集' : '采集分组'}
@@ -1300,7 +1324,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            disabled={!selectedMatchScopeReady || busyKey === 'match-table'}
+            disabled={isPublishing || !selectedMatchScopeReady || busyKey === 'match-table'}
             onClick={() => void exportMatchTable()}
           >
             <Download size={15} aria-hidden="true" />
@@ -1332,6 +1356,30 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         </div>
       )}
 
+      {filteredCaptures.length > 0 && (
+        <div className="jiuyou-publish-bar">
+          <div>
+            <strong>{selectedEventMonth} 第 {selectedWeekIndex} 周 · {captureZone == null ? '全部战区' : '第 ' + captureZone + ' 战区'}</strong>
+            <span className="hint">
+              {captureSettlement === 'unsettled' && '筛选未结算，按整张卡发布 · '}
+              {unpublished.length ? <>待发布 {unpublished.length} 份，共 {publicationGroupCount} 个小组</> : '当前分组已全部发布'}
+            </span>
+          </div>
+          <button type="button" className="btn btn-sm jiuyou-confirm-button" data-jiuyou-publish-all=""
+            disabled={!unpublished.length || loading || Boolean(busyKey) || isPublishing || unpublished.some((item) => deletingCaptureIds.has(item.id))}
+            onClick={() => void publishCaptures(unpublished)}>
+            <Upload size={15} aria-hidden="true" />
+            {publishProgress ? <>正在发布 {publishProgress.current}/{publishProgress.total}</> : '一键审核并发布所有分组'}
+          </button>
+        </div>
+      )}
+      {publishReport && (
+        <div className={publishReport.failures.length ? 'error' : 'hint'} role={publishReport.failures.length ? 'alert' : 'status'}>
+          已发布 {publishReport.succeeded} 份{publishReport.failures.length ? <>，失败 {publishReport.failures.length} 份。再次点击只处理未发布的分组。</> : '，会员现在可以查看。'}
+          {publishReport.failures.map((failure, index) => <div key={index}>{failure}</div>)}
+        </div>
+      )}
+
       <div className="jiuyou-capture-list">
         {filteredCaptures.map(({ capture, groups }) => {
           const preferred = defaultGroup({ ...capture, groups })
@@ -1343,16 +1391,15 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           const isDeleting = deletingCaptureIds.has(capture.id)
           const captureBusy = busyKey.endsWith(`:${capture.id}`) || busyKey.startsWith(`factions:${capture.id}:`)
           const settlementAccountId = selectedJiuyouSettlementAccountId(capture, settlementAccountSelections, settlementAccountOptions)
-          const settlementUnavailable = accountsLoading
+          const settlementUnavailable = isPublishing || accountsLoading
             || isDeleting
             || busyKey === 'all-group-capture'
             || settlementAccountOptions.length === 0
             || !settlementAccountId
             || busyKey === `settlement:${capture.id}`
-          const canPublish = capture.status === 'confirmed' && !capture.publishedAt
           const selectedFactions = selected ? factionsFor(capture, selected) : []
           return (
-            <article className="jiuyou-capture-record" key={capture.id} aria-busy={isDeleting}>
+            <article className="jiuyou-capture-record" key={capture.id} aria-busy={isDeleting || publishProgress?.id === capture.id}>
               <header className="jiuyou-capture-record__header">
                 <div>
                   <AdminJiuyouCaptureHeading capture={capture} />
@@ -1362,11 +1409,14 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                   <span className={`jiuyou-review-state is-${capture.status}`}>
                     {capture.publishedAt ? '已发布' : capture.status === 'confirmed' ? '已审核' : '待审核'}
                   </span>
-                  <AdminJiuyouConfirmCaptureButton
-                    capture={capture}
-                    busy={isDeleting || busyKey === 'confirm:' + capture.id}
-                    onConfirm={() => void confirm(capture)}
-                  />
+                  {!capture.publishedAt && (
+                    <AdminJiuyouPublishCaptureButton
+                      capture={capture}
+                      busy={isDeleting || loading || Boolean(busyKey) || isPublishing}
+                      publishing={publishProgress?.id === capture.id}
+                      onPublish={() => void publishCaptures([capture])}
+                    />
+                  )}
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -1422,22 +1472,11 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                   {(busyKey === 'all-group-capture' || (activeJobId && job?.type === 'jiuyou-all-group-capture' && (job.status === 'queued' || job.status === 'running'))) && (
                     <small className="muted">批采任务运行中，暂不可结算</small>
                   )}
-                  {canPublish && (
-                    <button
-                      type="button"
-                      className="btn btn-sm jiuyou-publish-button"
-                      disabled={isDeleting || busyKey === 'publish:' + capture.id}
-                      onClick={() => void publish(capture)}
-                    >
-                      <Upload size={15} aria-hidden="true" />
-                      发布本周分组
-                    </button>
-                  )}
                   {capture.publishedAt && (
                     <button
                       type="button"
                       className="btn btn-sm jiuyou-revoke-button"
-                      disabled={isDeleting || busyKey === 'revoke:' + capture.id}
+                      disabled={isPublishing || isDeleting || busyKey === 'revoke:' + capture.id}
                       onClick={() => void revokePublication(capture)}
                     >
                       <Undo2 size={15} aria-hidden="true" />
@@ -1448,7 +1487,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                     type="button"
                     className="btn btn-danger btn-sm"
                     data-jiuyou-delete={capture.id}
-                    disabled={isDeleting || captureBusy || exportingCaptureIds.has(capture.id)}
+                    disabled={isPublishing || isDeleting || captureBusy || exportingCaptureIds.has(capture.id)}
                     aria-label={`删除第 ${capture.zone} 战区${halfLabel(capture.half)}全部分组`}
                     onClick={() => void removeCapture(capture)}
                   >
@@ -1491,7 +1530,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={isDeleting || busyKey === `classification:${capture.id}`}
+                  disabled={isPublishing || isDeleting || busyKey === `classification:${capture.id}`}
                   onClick={() => void saveClassification(capture)}
                 >
                   <Save size={15} aria-hidden="true" />
@@ -1571,7 +1610,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                         <button
                           type="button"
                           className="btn btn-sm"
-                          disabled={isDeleting || busyKey === `factions:${factionDraftKey(capture, selected)}`}
+                          disabled={isPublishing || isDeleting || busyKey === `factions:${factionDraftKey(capture, selected)}`}
                           onClick={() => void saveFactions(capture, selected)}
                         >
                           <Save size={15} aria-hidden="true" />

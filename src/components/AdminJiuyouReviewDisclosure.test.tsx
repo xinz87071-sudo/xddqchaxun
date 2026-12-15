@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ComponentType, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AdminJiuyouConfirmCaptureButton } from './AdminJiuyouPanel'
+import { AdminJiuyouPublishCaptureButton } from './AdminJiuyouPanel'
 
 type ReviewDisclosureProps = {
   captureId: string
@@ -42,41 +42,41 @@ describe('AdminJiuyouReviewDisclosure', () => {
     expect(Disclosure).toBeTypeOf('function')
     if (!Disclosure) return
 
-    const onConfirm = vi.fn()
-    const button = AdminJiuyouConfirmCaptureButton({
+    const onPublish = vi.fn()
+    const button = AdminJiuyouPublishCaptureButton({
       capture: { status: 'pending_review', publishedAt: null },
       busy: false,
-      onConfirm,
+      onPublish,
     })
     const markup = renderToStaticMarkup(createElement('article', null,
       createElement('header', null, button),
       createElement(Disclosure, { captureId: 'capture-2' }, createElement('div', null, '审核详情')),
     ))
-    const buttonPosition = markup.indexOf('确认审核')
+    const buttonPosition = markup.indexOf('审核并发布')
     const headerEnd = markup.indexOf('</header>')
     const detailsStart = markup.indexOf('<details class="jiuyou-review-details">')
 
     expect(buttonPosition).toBeGreaterThan(-1)
     expect(buttonPosition).toBeLessThan(headerEnd)
     expect(headerEnd).toBeLessThan(detailsStart)
-    expect(markup.match(/确认审核/g)).toHaveLength(1)
+    expect(markup.match(/审核并发布/g)).toHaveLength(1)
     expect(markup).not.toMatch(/<details[^>]*\sopen(?:=|>)/)
 
     expect(isValidElement<{ onClick?: () => void }>(button)).toBe(true)
     if (isValidElement<{ onClick?: () => void }>(button)) button.props.onClick?.()
-    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onPublish).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves confirmed and published disabled conditions', () => {
-    const onConfirm = vi.fn()
-    expect(AdminJiuyouConfirmCaptureButton({
-      capture: { status: 'confirmed', publishedAt: null }, busy: false, onConfirm,
+  it('allows publishing reviewed cards but blocks published or busy cards', () => {
+    const onPublish = vi.fn()
+    expect(AdminJiuyouPublishCaptureButton({
+      capture: { status: 'confirmed', publishedAt: null }, busy: false, onPublish,
+    }).props.disabled).toBe(false)
+    expect(AdminJiuyouPublishCaptureButton({
+      capture: { status: 'pending_review', publishedAt: '2026-10-11T00:00:00Z' }, busy: false, onPublish,
     }).props.disabled).toBe(true)
-    expect(AdminJiuyouConfirmCaptureButton({
-      capture: { status: 'pending_review', publishedAt: '2026-10-11T00:00:00Z' }, busy: false, onConfirm,
-    }).props.disabled).toBe(true)
-    expect(AdminJiuyouConfirmCaptureButton({
-      capture: { status: 'pending_review', publishedAt: null }, busy: true, onConfirm,
+    expect(AdminJiuyouPublishCaptureButton({
+      capture: { status: 'pending_review', publishedAt: null }, busy: true, onPublish,
     }).props.disabled).toBe(true)
   })
 })

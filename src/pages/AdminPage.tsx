@@ -11,7 +11,6 @@ import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
 import { AdminGuildOverviewsPanel } from '../components/AdminGuildOverviewsPanel'
 import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
 import { AdminGuixuPanel } from '../components/AdminGuixuPanel'
-import { AdminJiuyouSchedulePanel } from '../components/AdminJiuyouSchedulePanel'
 import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
 import { AdminSiteAnnouncementsPanel } from '../components/AdminSiteAnnouncementsPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
@@ -54,6 +53,7 @@ import { formatDate, formatNumber } from '../utils/format'
 const AdminLatestPowerPanel = lazy(() => import('../components/AdminLatestPowerPanel').then(module => ({ default: module.AdminLatestPowerPanel })))
 
 function initialAdminSection(): AdminSectionId {
+  if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('section') === 'admin-cross-accounts') return 'admin-cross-accounts'
   if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('section') === 'admin-latest-power') return 'admin-latest-power'
   if (typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('section') === 'admin-guild-overviews') {
@@ -516,7 +516,6 @@ export function AdminPage() {
       {activeSection === 'admin-jiuyou' && (
         <>
           <div id="admin-jiuyou-batch-entry" />
-          <AdminJiuyouSchedulePanel />
           <AdminJiuyouPanel batchEntryTargetId="admin-jiuyou-batch-entry" />
         </>
       )}
