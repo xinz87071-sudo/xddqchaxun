@@ -110,6 +110,34 @@ class GatewayTests(unittest.TestCase):
             player.assert_not_called()
             self.assertEqual(caught.exception.login_diagnostics['lastFailure']['substage'], 'tdc_execute')
 
+    def test_gateway_failure_report_distinguishes_unclassified_errors_from_stage_errors(self):
+        for exc, expected in [(TypeError('NEVER_ECHO'), 'gateway_contract_error'),
+                              (PermissionError('NEVER_ECHO'), 'gateway_permission_error'),
+                              (RuntimeError('NEVER_ECHO'), 'gateway_internal_error')]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                out = io.StringIO()
+                with patch.dict('os.environ', {'XDDQ_RUNTIME_ROOT': tmp, 'XDDQ_OUTPUTS_ROOT': tmp + '/outputs'}), \
+                     patch('sys.argv', ['login_gateway.py', '--account-id', 'fixture', '--job-id', 'fixture']), \
+                     patch.object(gateway, 'refresh_pool', side_effect=exc) as work, patch('sys.stdout', out):
+                    self.assertEqual(gateway.main(), 3)
+                work.assert_called_once()
+                stored = json.loads((Path(tmp) / 'outputs' / 'collection_jobs' / 'fixture.json').read_text(encoding='utf-8'))
+                self.assertEqual(stored.get('errorCode'), expected)
+                self.assertEqual(stored['loginDiagnostics']['stages'], {})
+                self.assertIsNone(stored['login']['phase'])
+                self.assertNotIn('loginProvider', stored)
+                self.assertNotIn('NEVER_ECHO', out.getvalue() + json.dumps(stored))
+
+    def test_gateway_failure_report_preserves_verified_stage_evidence(self):
+        error = LoginStageError('material', 'failed')
+        error.login_diagnostics = mark_stage(None, 'channel', 'passed')
+        receipt = gateway.failure_receipt(error, source='pool', account_id='a', job_id='j',
+                                          created_at='2026-12-01T00:00:00+00:00')
+        self.assertEqual(receipt['createdAt'], '2026-12-01T00:00:00+00:00')
+        self.assertEqual(receipt['login']['phase'], 'material')
+        self.assertEqual(receipt['loginDiagnostics']['stages']['channel']['status'], 'passed')
+        self.assertEqual(receipt['errorCode'], 'material_failed')
+
     def test_cli_unexpected_failure_is_public_and_persisted_without_traceback(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'XDDQ_RUNTIME_ROOT': tmp, 'XDDQ_OUTPUTS_ROOT': tmp + '/outputs'}):
             stdout = io.StringIO()

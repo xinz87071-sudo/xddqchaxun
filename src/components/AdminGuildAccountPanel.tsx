@@ -19,8 +19,7 @@ import {
   fetchCollectionJob,
   fetchCrossAccounts,
   fetchPrivateCrossCredentials,
-  saveCatalogCrossRegionCredential,
-  saveCrossRegionCredential,
+  setCrossAccountLoginMethod,
   startCrossAccountManualRatingCollection,
   startRatingAccountCollection,
   updateCrossAccountManualRatingScope,
@@ -28,7 +27,12 @@ import {
 import { classifyCrossAccountLoginState, crossAccountLoginStateLabel } from '../localData/crossAccountState'
 import { loginDiagnosticLines, wssVerificationText } from '../localData/loginDiagnostics'
 import { useAccountJsonRefreshJobs } from './adminAccountJsonRefresh'
+import { AdminAccountAddDialog } from './AdminAccountAddDialog'
+import { AdminLoginTaskStatus } from './AdminLoginTaskStatus'
+import { loginTaskTarget, matchesAccountTask } from './adminLoginTaskTarget'
+import { useAdminAccountOperations, type AccountJobAction, type CardOperation } from './useAdminAccountOperations'
 import { findAdminCrossRegionMountainRange } from '../localData/adminCrossRegionOptions'
+import { effectiveAccountLoginMethod } from '../localData/loginGateway'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
 import {
@@ -144,8 +148,6 @@ function useAllianceRefreshJobs() {
   return { states, start }
 }
 
-type AccountImportMode = 'catalog' | 'manual'
-type AccountJobAction = 'mumu-login' | 'collect-data' | 'manual-rating'
 type JiuyouGroupAccountResult = JiuyouGroupAccountData & {
   success: boolean
   groupCount?: number
@@ -246,15 +248,6 @@ function isManualRatingScopeWithinCatalog(
     && scope.maxSid <= catalogMaxSid)
 }
 
-const EMPTY_ACCOUNT_FORM = {
-  regionId: '',
-  crossServerName: '',
-  serverRange: '',
-  account: '',
-  password: '',
-  topN: '3',
-}
-
 export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts' }) {
   const [rows, setRows] = useState<ManagedAllianceAdminRow[]>([])
   const [accounts, setAccounts] = useState<SafeCrossAccount[]>([])
@@ -266,26 +259,15 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [unionId, setUnionId] = useState('')
   const [discoveryJobId, setDiscoveryJobId] = useState<string | null>(null)
   const [discoveryMessage, setDiscoveryMessage] = useState('')
-  const [accountForm, setAccountForm] = useState(EMPTY_ACCOUNT_FORM)
-  const [accountImportMode, setAccountImportMode] = useState<AccountImportMode>('catalog')
-  const [crossRegionQuery, setCrossRegionQuery] = useState('')
-  const [selectedRegionId, setSelectedRegionId] = useState('')
+  const [addingAccount, setAddingAccount] = useState(false)
+  const [groupFilter, setGroupFilter] = useState('all')
   const [accountPoolQuery, setAccountPoolQuery] = useState('')
   const [accountPoolStatus, setAccountPoolStatus] = useState<AccountPoolStatusFilter>('all')
   const [scopeDrafts, setScopeDrafts] = useState<Record<string, { minSid: string; maxSid: string }>>({})
   const [accountMountainRange, setAccountMountainRange] = useState<MountainRangeValue | null>(null)
-  const [activeAccountJob, setActiveAccountJob] = useState<{
-    accountId: string
-    jobId: string
-    action: AccountJobAction
-    requestedRange?: ManualRatingRange
-  } | null>(null)
-  const [startingManualRatingScope, setStartingManualRatingScope] = useState<{
-    accountId: string
-    range: ManualRatingRange
-  } | null>(null)
+  const operations = useAdminAccountOperations()
   const manualRatingStartLocks = useRef(new Set<string>())
-  const [activeAccountJobPhase, setActiveAccountJobPhase] = useState('')
+  const changedDuringLoad = useRef(new Set<string>())
   const [catalogError, setCatalogError] = useState('')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -295,7 +277,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
   const [privateCredentials, setPrivateCredentials] = useState<PrivateCrossCredential[] | null>(null)
   const [credentialError, setCredentialError] = useState<string | null>(null)
 
+  const loadVersion = useRef(0)
   const load = useCallback(async (nextQuery: string, nextStatus: AllianceStatusFilter) => {
+    const version = ++loadVersion.current
+    const changed = new Set<string>()
+    changedDuringLoad.current = changed
     setLoading(true)
     setError(null)
     try {
@@ -319,25 +305,33 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
         accountsRequest,
         regionOptionsRequest,
       ])
+      if (version !== loadVersion.current) return
       if (alliances) {
         setRows(alliances.rows)
         setSummary({ active: alliances.active, excluded: alliances.excluded, matched: alliances.total })
       }
       if (view === 'accounts') {
-        setAccounts(accountRows)
+        // An older list read can finish after a card save, removal or addition.
+        const protectedIds = new Set(changed)
+        setAccounts(current => protectedIds.size ? [
+          ...accountRows.filter(row => !protectedIds.has(row.id)),
+          ...current.filter(row => protectedIds.has(row.id)),
+        ] : accountRows)
         setCrossRegions(regionOptions.rows)
         setMountainCatalogMaxSid(regionOptions.mountainCatalogMaxSid)
         setCatalogError(regionOptions.error)
+        return accountRows
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '加载妖盟与账号管理数据失败')
+      if (version === loadVersion.current) setError(reason instanceof Error ? reason.message : '加载妖盟与账号管理数据失败')
     } finally {
-      setLoading(false)
+      if (version === loadVersion.current) setLoading(false)
     }
   }, [view])
 
-  const jsonRefresh = useAccountJsonRefreshJobs(() => load(query, status))
-  const jiuyouGroupJobs = useAccountJiuyouGroupJobs(() => load(query, status))
+  const refreshAccounts = async () => { await load(query, status) }
+  const jsonRefresh = useAccountJsonRefreshJobs(refreshAccounts)
+  const jiuyouGroupJobs = useAccountJiuyouGroupJobs(refreshAccounts)
   const allianceRefresh = useAllianceRefreshJobs()
 
   useEffect(() => { void load('', 'all') }, [load])
@@ -375,27 +369,22 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }, [discoveryJobId, load, query, status])
 
-  useEffect(() => {
-    if (!activeAccountJob) return
-    const { jobId, action } = activeAccountJob
-    let cancelled = false
+  function pollAccountJob(op: CardOperation, jobId: string, action: AccountJobAction, range?: ManualRatingRange) {
+    if (!jobId) return op.finish('服务端未返回任务编号', true)
     const poll = async () => {
+      if (!op.current()) return
       try {
         const job = await fetchCollectionJob(jobId)
-        if (cancelled) return
-        if (job.status === 'running') {
-          if (action === 'manual-rating') {
-            setActiveAccountJobPhase(job.progress?.phase || '')
-            const range = activeAccountJob.requestedRange
-            setMessage(job.message || (range
-              ? `正在执行单账号手动补评级任务（山头 ${range.minSid}–${range.maxSid}）…`
-              : '正在执行单账号手动补评级任务…'))
-          }
+        if (!op.current()) return
+        if (!matchesAccountTask(job, jobId, op.target)) {
+          op.finish('任务归属待核对，未显示该账号的采集结果。', true)
           return
         }
-        setActiveAccountJob(null)
-        setActiveAccountJobPhase('')
-        await load(query, status)
+        if (job.status === 'running') {
+          op.progress({ range, phase: job.progress?.phase, message: job.message })
+          op.schedule(poll)
+          return
+        }
         if (job.status === 'success') {
           let label = '账号数据采集已完成'
           if (action === 'manual-rating') {
@@ -413,24 +402,19 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
           } else if (action === 'mumu-login') {
             label = '当前 MuMu 登录 JSON 已获取'
           }
-          setMessage(label)
+          op.finish(label)
         } else {
-          setError(job.message || '账号采集失败，请查看失败原因后重试')
+          op.finish(job.message || '账号采集失败，请查看失败原因后重试', true)
         }
+        void refreshAccounts()
       } catch (reason) {
-        if (!cancelled) {
-          setActiveAccountJob(null)
-          setError(reason instanceof Error ? reason.message : '读取账号采集任务状态失败')
-        }
+        const error = reason instanceof Error ? reason.message : '网络异常'
+        op.progress({ range, message: '进度读取失败，将继续查询：' + error })
+        op.schedule(poll)
       }
     }
     void poll()
-    const timer = window.setInterval(() => void poll(), 2000)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [activeAccountJob, load, query, status])
+  }
 
   const accountMountainCatalog = useMemo(
     () => buildAccountMountainCatalog(accounts, crossRegions),
@@ -444,23 +428,33 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     [accountMountainCatalog.maxSid, accountMountainCatalog.minSid, accountMountainRange],
   )
 
+  const accountGroups = useMemo(() => [...new Set(accounts.flatMap(row => row.groupName ? [row.groupName] : []))]
+    .sort((a, b) => a.localeCompare(b, 'zh-CN')), [accounts])
+  const activeGroup = groupFilter.startsWith('group:') && !accountGroups.includes(groupFilter.slice(6)) ? 'all' : groupFilter
   const visibleAccounts = useMemo(() => {
-    return sortCrossAccountsByHomeMountain(filterCrossAccounts(accounts, {
+    const grouped = activeGroup === 'all' ? accounts : accounts.filter(row =>
+      activeGroup === 'ungrouped' ? !row.groupName : `group:${row.groupName}` === activeGroup)
+    return sortCrossAccountsByHomeMountain(filterCrossAccounts(grouped, {
       query: accountPoolQuery,
       status: accountPoolStatus,
       range: effectiveAccountMountainRange,
       catalogRange: accountMountainCatalog,
     }))
-  }, [accountMountainCatalog, accountPoolQuery, accountPoolStatus, effectiveAccountMountainRange, accounts])
+  }, [accountMountainCatalog, accountPoolQuery, accountPoolStatus, effectiveAccountMountainRange, accounts, activeGroup])
 
-  const filteredCrossRegions = useMemo(() => {
-    const normalized = crossRegionQuery.trim().toLocaleLowerCase()
-    return crossRegions.filter((region) => (
-      String(region.id) === selectedRegionId
-      || !normalized
-      || `${region.id} ${region.name} ${region.mountainRange} ${region.serverRange}`.toLocaleLowerCase().includes(normalized)
-    ))
-  }, [crossRegionQuery, crossRegions, selectedRegionId])
+  function openAccountDialog() {
+    setMessage(null)
+    setError(null)
+    setAddingAccount(true)
+  }
+
+  function closeAccountDialog(added: number) {
+    setAddingAccount(false)
+    if (!added) return
+    setMessage(`已添加 ${added} 个账号，未启动登录或采集。`)
+    // The save receipt is not a full pool projection (home mountain and JSON readiness are read separately).
+    void refreshAccounts()
+  }
 
   async function search(event: FormEvent) {
     event.preventDefault()
@@ -515,46 +509,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
-  async function addAccount(event: FormEvent) {
-    event.preventDefault()
-    const regionId = Number(accountImportMode === 'catalog' ? selectedRegionId : accountForm.regionId)
-    if (!Number.isInteger(regionId) || regionId <= 0) {
-      setError(accountImportMode === 'catalog' ? '请选择已有跨服' : '请输入正确的跨服编号')
-      return
-    }
-    setBusyKey('add-account')
-    setError(null)
-    setMessage(null)
-    try {
-      const range = accountForm.serverRange.match(/(\d+)\D+(\d+)/)
-      const result = accountImportMode === 'catalog'
-        ? await saveCatalogCrossRegionCredential({
-            regionId,
-            account: accountForm.account.trim(),
-            password: accountForm.password,
-          })
-        : await saveCrossRegionCredential({
-            regionId,
-            crossServerName: accountForm.crossServerName.trim(),
-            serverRange: accountForm.serverRange.trim(),
-            serverStart: range ? Number(range[1]) : null,
-            serverEnd: range ? Number(range[2]) : null,
-            account: accountForm.account.trim(),
-            password: accountForm.password,
-            topN: Number(accountForm.topN) || 3,
-          })
-      setAccounts(result.rows)
-      setAccountForm(EMPTY_ACCOUNT_FORM)
-      setSelectedRegionId('')
-      setCrossRegionQuery('')
-      setMessage('跨服账号已导入私密账号表，等待登录材料刷新')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '保存跨服账号失败')
-    } finally {
-      setBusyKey('')
-    }
-  }
-
   async function revealPrivateCredentials(event: FormEvent) {
     event.preventDefault()
     if (!credentialPassword) return
@@ -571,127 +525,108 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }
   }
 
+  function cardBusy(id: string) {
+    return operations.isBusy(id) || jsonRefresh.isBusy(id) || jiuyouGroupJobs.isBusy(id)
+  }
+
+  // A write receipt is authoritative only for the fields it changed on this role.
+  function applyCardWrite(op: CardOperation, result: { account?: SafeCrossAccount; rows: SafeCrossAccount[] },
+    field: 'loginMethod' | 'manualRatingScope') {
+    if (!op.current()) return
+    const { accountId, key } = op.target
+    const saved = result.account ?? result.rows.find(row => row.id === accountId)
+    if (!saved || loginTaskTarget(saved).key !== key) throw new Error('账号或角色已变更，请刷新核对')
+    changedDuringLoad.current.add(accountId)
+    setAccounts(current => current.map(row => row.id === accountId && loginTaskTarget(row).key === key
+      ? { ...row, [field]: saved[field], updatedAt: saved.updatedAt ?? row.updatedAt } : row))
+    if (field === 'manualRatingScope') {
+      setScopeDrafts(current => {
+        const next = { ...current }
+        delete next[accountId]
+        return next
+      })
+    }
+  }
+
   async function removeAccount(account: SafeCrossAccount) {
-    if (jsonRefresh.isBusy(account.id)) return
-    if (!window.confirm(`确定移除“${account.crossServerName || account.label}”的这个账号吗？`)) return
-    setBusyKey(`account:${account.id}`)
-    setError(null)
-    setMessage(null)
+    if (cardBusy(account.id)) return
+    if (!window.confirm('确定移除“' + (account.crossServerName || account.label) + '”的这个账号吗？')) return
+    const op = operations.begin(account, 'remove')
+    if (!op) return
     try {
-      const result = await deleteCrossAccount(account.id)
-      setAccounts(result.rows)
+      await deleteCrossAccount(account.id)
+      if (!op.current()) return
+      changedDuringLoad.current.add(account.id)
+      setAccounts(current => current.filter(row => loginTaskTarget(row).key !== op.target.key))
+      op.finish()
       setMessage('账号已从采集账号配置中移除')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '移除账号失败')
-    } finally {
-      setBusyKey('')
+      op.finish(reason instanceof Error ? reason.message : '移除账号失败', true)
     }
   }
 
   async function startAccountJob(account: SafeCrossAccount, action: AccountJobAction) {
-    if (jsonRefresh.isBusy(account.id) || jiuyouGroupJobs.hasBusy()) return
-    if (action === 'manual-rating') {
-      await startManualRatingCollection(account)
-      return
-    }
-    setBusyKey(`collect:${account.id}`)
-    setError(null)
-    setMessage(null)
+    if (cardBusy(account.id)) return
+    const op = operations.begin(account, action)
+    if (!op) return
+    if (action === 'manual-rating') return startManualRatingCollection(account, op)
     try {
       const result = action === 'mumu-login'
         ? await captureMumuLoginMaterialCrossAccount(account.id)
         : account.ratingAccount
             ? await startRatingAccountCollection(account.id)
             : await collectExistingLoginCrossAccount(account.id)
-      setActiveAccountJob({ accountId: account.id, jobId: result.jobId, action })
-      setActiveAccountJobPhase('')
-      setMessage(action === 'mumu-login'
-        ? '正在从当前 MuMu 获取登录 JSON…'
-        : account.ratingAccount
-            ? '正在重新采集游戏评级…'
-            : '正在使用现有登录 JSON 采集跨服…')
+      pollAccountJob(op, result.jobId, action)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '启动账号采集失败')
-    } finally {
-      setBusyKey('')
+      op.finish(reason instanceof Error ? reason.message : '启动账号采集失败', true)
     }
   }
 
-  async function startManualRatingCollection(account: SafeCrossAccount) {
-    if (jsonRefresh.isBusy(account.id)) return
-    if (activeAccountJob || jiuyouGroupJobs.hasBusy()
-      || startingManualRatingScope || manualRatingStartLocks.current.size > 0
-      || busyKey === `scope:${account.id}`) return
-
-    const draft = getScopeDraft(account)
-    const flow = saveCurrentManualRatingRangeAndStart({
-      accountId: account.id,
-      draft,
-      savedRange: account.manualRatingScope,
-      catalogMaxSid: mountainCatalogMaxSid,
-      inFlight: manualRatingStartLocks.current,
-      saveRange: (range) => updateCrossAccountManualRatingScope(account.id, range),
-      onRangeSaved: (result) => {
-        setAccounts(result.rows)
-        setScopeDrafts((current) => {
-          const next = { ...current }
-          delete next[account.id]
-          return next
-        })
-      },
-      startCollection: (range) => startCrossAccountManualRatingCollection(account.id, range),
-      onStarting: (range) => {
-        setStartingManualRatingScope({ accountId: account.id, range })
-        setBusyKey(`collect:${account.id}`)
-        setError(null)
-        setMessage(null)
-      },
-      onStarted: (result) => {
-        const requestedRange = { minSid: result.requestedMinSid, maxSid: result.requestedMaxSid }
-        setActiveAccountJob({
-          accountId: account.id,
-          jobId: result.jobId,
-          action: 'manual-rating',
-          requestedRange,
-        })
-        setActiveAccountJobPhase('refresh-login')
-        setMessage(`正在刷新 JSON，随后采集山头 ${requestedRange.minSid}–${requestedRange.maxSid}…`)
-      },
-      onFinished: () => {
-        setStartingManualRatingScope(null)
-        setBusyKey('')
-      },
-    })
-
+  async function startManualRatingCollection(account: SafeCrossAccount, op: CardOperation) {
     try {
-      const result = await flow
-      if (result.status === 'invalid') {
-        setError(`请填写 1–${mountainCatalogMaxSid} 内的有效山头范围，且起点不能大于终点`)
+      const flow = await saveCurrentManualRatingRangeAndStart({
+        accountId: account.id,
+        draft: getScopeDraft(account),
+        savedRange: account.manualRatingScope,
+        catalogMaxSid: mountainCatalogMaxSid,
+        inFlight: manualRatingStartLocks.current,
+        saveRange: (range) => updateCrossAccountManualRatingScope(account.id, range),
+        onRangeSaved: result => {
+          if (!op.current()) throw new Error('账号页面已关闭')
+          applyCardWrite(op, result, 'manualRatingScope')
+        },
+        startCollection: (range) => startCrossAccountManualRatingCollection(account.id, range),
+        onStarting: range => op.progress({ phase: 'preparing', range }),
+      })
+      if (flow.status !== 'started') {
+        op.finish(flow.status === 'invalid' ? '请填写有效的山头范围，且起点不能大于终点' : '该账号任务正在执行', true)
+        return
       }
+      const { result } = flow
+      const range = { minSid: result.requestedMinSid, maxSid: result.requestedMaxSid }
+      op.progress({ phase: 'refresh-login', range })
+      pollAccountJob(op, result.jobId, 'manual-rating', range)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '启动手动补评级采集失败')
+      op.finish(reason instanceof Error ? reason.message : '启动手动补评级采集失败', true)
     }
   }
 
   async function startJiuyouGroupCapture(account: SafeCrossAccount) {
-    if (jsonRefresh.isBusy(account.id)) return
     try {
       await jiuyouGroupJobs.start(account, {
-        busy: Boolean(activeAccountJob || startingManualRatingScope) || manualRatingStartLocks.current.size > 0 || busyKey.startsWith('collect:'),
-        confirmStart: (message) => window.confirm(message),
-        onConfirmed: () => {
-          setError(null)
-          setMessage(null)
-        },
+        busy: operations.isBusy(account.id) || jsonRefresh.isBusy(account.id),
+        confirmStart: message => window.confirm(message),
+        onConfirmed: () => operations.clearNotice(account.id),
       })
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '启动九幽分组采集失败')
+      operations.reportError(account, reason instanceof Error ? reason.message : '启动九幽分组采集失败')
     }
   }
 
-  function startJsonRefresh(accountId: string, selection?: { serverId: number; selectionJobId: string }, captchaMode?: 'auto' | 'manual') {
-    if (jiuyouGroupJobs.isBusy(accountId)) return
-    void jsonRefresh.start(accountId, selection, captchaMode)
+  function startJsonRefresh(account: SafeCrossAccount, selection?: { serverId: number; selectionJobId: string }, captchaMode?: 'auto' | 'manual') {
+    if (cardBusy(account.id)) return
+    operations.clearNotice(account.id)
+    void jsonRefresh.start(account, selection, captchaMode)
   }
 
   function getScopeDraft(account: SafeCrossAccount) {
@@ -712,49 +647,40 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     }))
   }
 
-  async function saveManualRatingScope(account: SafeCrossAccount) {
-    const draft = getScopeDraft(account)
-    const range = parseManualRatingScopeDraft(draft, mountainCatalogMaxSid)
-    if (!range) {
-      setError(`请填写 1–${mountainCatalogMaxSid} 内的有效山头范围，且起点不能大于终点`)
-      return
-    }
-    setBusyKey(`scope:${account.id}`)
-    setError(null)
-    setMessage(null)
+  async function changeAccountLoginMethod(account: SafeCrossAccount, next: 'legacy' | 'ni') {
+    if (cardBusy(account.id)) return
+    const current = effectiveAccountLoginMethod(account.loginMethod)
+    if (next === current) return
+    const label = next === 'ni' ? 'NI 登录' : '常规登录'
+    if (!window.confirm(
+      `将“${account.crossServerName || account.label}”的登录方式切换为${label}？\n\n`
+      + '只影响之后启动的“重新获取 JSON / 手动验证后获取 JSON”任务；不会修改已有登录 JSON，也不会自动启动登录。',
+    )) return
+    const op = operations.begin(account, 'login-method')
+    if (!op) return
     try {
-      const result = await updateCrossAccountManualRatingScope(account.id, range)
-      setAccounts(result.rows)
-      setScopeDrafts((current) => {
-        const next = { ...current }
-        delete next[account.id]
-        return next
-      })
-      setMessage(`${account.label} 的手动补评级范围已保存`)
+      const result = await setCrossAccountLoginMethod(account.id, next)
+      applyCardWrite(op, result, 'loginMethod')
+      op.finish('“' + (account.crossServerName || account.label) + '”的登录方式已保存为' + label)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '保存手动补评级范围失败')
-    } finally {
-      setBusyKey('')
+      op.finish(reason instanceof Error ? reason.message : '保存登录方式失败', true)
     }
   }
 
-  async function clearManualRatingScope(account: SafeCrossAccount) {
-    setBusyKey(`scope:${account.id}`)
-    setError(null)
-    setMessage(null)
+  async function saveManualRatingScope(account: SafeCrossAccount, clear = false) {
+    if (cardBusy(account.id)) return
+    const op = operations.begin(account, 'scope')
+    if (!op) return
+    const range = clear ? null : parseManualRatingScopeDraft(getScopeDraft(account), mountainCatalogMaxSid)
     try {
-      const result = await clearCrossAccountManualRatingScope(account.id)
-      setAccounts(result.rows)
-      setScopeDrafts((current) => {
-        const next = { ...current }
-        delete next[account.id]
-        return next
-      })
-      setMessage(`${account.label} 的手动补评级范围已清除`)
+      if (!clear && !range) return op.finish('请填写有效的山头范围，且起点不能大于终点', true)
+      const result = range
+        ? await updateCrossAccountManualRatingScope(account.id, range)
+        : await clearCrossAccountManualRatingScope(account.id)
+      applyCardWrite(op, result, 'manualRatingScope')
+      op.finish(account.label + ' 的手动补评级范围已' + (clear ? '清除' : '保存'))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '清除手动补评级范围失败')
-    } finally {
-      setBusyKey('')
+      op.finish(reason instanceof Error ? reason.message : '更新手动补评级范围失败', true)
     }
   }
 
@@ -860,43 +786,14 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
 
       {view === 'accounts' && <div className="admin-resource-pane admin-account-pane">
           <h3>跨服采集账号</h3>
-          <div className="admin-account-mode" role="group" aria-label="账号导入方式">
-            <button type="button" className={accountImportMode === 'catalog' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'catalog'} onClick={() => setAccountImportMode('catalog')}>选择已有跨服</button>
-            <button type="button" className={accountImportMode === 'manual' ? 'is-active' : undefined} aria-pressed={accountImportMode === 'manual'} onClick={() => setAccountImportMode('manual')}>手动录入</button>
-          </div>
-          {accountImportMode === 'catalog' && catalogError && (
-            <div className="admin-account-catalog-error">
-              <span className="error" role="alert">{catalogError}</span>
-              <button type="button" className="btn btn-ghost btn-sm" disabled={loading} onClick={() => void load(query, status)}>重试</button>
-            </div>
-          )}
-          <form className={`admin-account-form is-${accountImportMode}`} onSubmit={addAccount}>
-            {accountImportMode === 'catalog' ? (
-              <>
-                <label><span>筛选跨服</span><input type="search" value={crossRegionQuery} onChange={(event) => setCrossRegionQuery(event.target.value)} placeholder="跨服、山头或服段" /></label>
-                <label>
-                  <span>已有跨服</span>
-                  <select required disabled={!crossRegions.length} value={selectedRegionId} onChange={(event) => setSelectedRegionId(event.target.value)}>
-                    <option value="">{crossRegions.length ? '请选择' : '暂无可用跨服'}</option>
-                    {filteredCrossRegions.map((region) => (
-                      <option value={region.id} key={region.id}>#{region.id} · {region.name}{region.mountainRange ? ` · 山头 ${region.mountainRange}` : ''} · {region.serverRange}</option>
-                    ))}
-                  </select>
-                </label>
-              </>
-            ) : (
-              <>
-                <label><span>跨服编号</span><input inputMode="numeric" required value={accountForm.regionId} onChange={(event) => setAccountForm({ ...accountForm, regionId: event.target.value.replace(/\D/g, '') })} /></label>
-                <label><span>跨服名称</span><input required value={accountForm.crossServerName} onChange={(event) => setAccountForm({ ...accountForm, crossServerName: event.target.value })} /></label>
-                <label><span>服段</span><input required placeholder="例如 311185-311216" value={accountForm.serverRange} onChange={(event) => setAccountForm({ ...accountForm, serverRange: event.target.value })} /></label>
-              </>
-            )}
-            <label><span>账号</span><input required autoComplete="off" value={accountForm.account} onChange={(event) => setAccountForm({ ...accountForm, account: event.target.value })} /></label>
-            <label><span>密码</span><input required type="password" autoComplete="new-password" value={accountForm.password} onChange={(event) => setAccountForm({ ...accountForm, password: event.target.value })} /></label>
-            {accountImportMode === 'manual' && <label><span>采集妖盟数</span><input type="number" min="1" max="10" value={accountForm.topN} onChange={(event) => setAccountForm({ ...accountForm, topN: event.target.value })} /></label>}
-            <button className="btn admin-account-submit" type="submit" disabled={busyKey === 'add-account'}>{busyKey === 'add-account' ? '导入中…' : '导入账号'}</button>
-          </form>
-
+          {addingAccount && <AdminAccountAddDialog
+            regions={crossRegions} catalogError={catalogError} loading={loading} onReload={refreshAccounts}
+            groups={accountGroups} initialGroup={activeGroup} onClose={closeAccountDialog}
+            onAdded={account => {
+              changedDuringLoad.current.add(account.id)
+              setAccounts(current => [account, ...current.filter(row => row.id !== account.id)])
+            }}
+          />}
           <div className="admin-list-filter admin-account-pool-filter" role="search" aria-label="跨服采集账号筛选">
             <input
               type="search"
@@ -904,6 +801,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               onChange={(event) => setAccountPoolQuery(event.target.value)}
               placeholder="跨服、编号、服段、采集账号或山头"
             />
+            <select aria-label="账号分组" value={activeGroup} onChange={event => setGroupFilter(event.target.value)}>
+              <option value="all">全部分组</option>
+              <option value="ungrouped">未分组</option>
+              {accountGroups.map(name => <option key={name} value={`group:${name}`}>{name}</option>)}
+            </select>
             <select value={accountPoolStatus} onChange={(event) => setAccountPoolStatus(event.target.value as AccountPoolStatusFilter)} aria-label="账号状态">
               <option value="all">全部状态</option>
               <option value="available">材料已获取（含 WSS 未验证）</option>
@@ -966,9 +868,11 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
             {visibleAccounts.map((account) => {
               const loginState = classifyCrossAccountLoginState(account)
               const playerSubmittedAt = getPlayerSubmittedAt(account)
-              const collecting = activeAccountJob?.accountId === account.id
-              const refreshJob = jsonRefresh.states[account.id]
-              const refreshing = jsonRefresh.isBusy(account.id)
+              const entry = operations.states.get(account.id)
+              const work = entry?.targetKey === loginTaskTarget(account).key ? entry : undefined
+              const refreshJob = jsonRefresh.stateFor(account)
+              const refreshReserved = jsonRefresh.isBusy(account.id)
+              const refreshing = refreshReserved && !!refreshJob
               const canUseLoginMaterial = account.hasLoginMaterial && account.loginMaterialFileExists !== false
                 && account.tokenStatus !== 'expired'
               const diagnosticLines = loginDiagnosticLines(account.loginDiagnostics)
@@ -982,18 +886,13 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
               )
               const manualRatingScopeChanged = manualRatingDraftRange != null
                 && !isSameManualRatingRange(account.manualRatingScope, manualRatingDraftRange)
-              const savingScope = busyKey === `scope:${account.id}`
-              const accountJobBusy = Boolean(activeAccountJob || jiuyouGroupJobs.hasBusy()
-                || startingManualRatingScope || refreshing)
-              const accountCollecting = busyKey === `collect:${account.id}`
-              const rangeEditorDisabled = savingScope || accountJobBusy || accountCollecting
-              const jiuyouJob = jiuyouGroupJobs.states[account.id]
+              const savingScope = work?.operation === 'scope'
+              const jiuyouJob = jiuyouGroupJobs.stateFor(account)
               const collectingJiuyouGroups = jiuyouJob?.status === 'queued' || jiuyouJob?.status === 'running'
               const startingJiuyouGroups = jiuyouJob?.status === 'starting'
-              const jiuyouCaptureBusy = Boolean(activeAccountJob || startingManualRatingScope || refreshing)
-                || busyKey.startsWith('collect:') || jiuyouGroupJobs.isBusy(account.id)
-              const refreshBlocked = refreshing || collecting || collectingJiuyouGroups || startingJiuyouGroups
-                || startingManualRatingScope?.accountId === account.id || savingScope || accountCollecting
+              const accountJobBusy = Boolean(entry?.operation || refreshReserved || jiuyouGroupJobs.isBusy(account.id))
+              const accountLoginMethod = effectiveAccountLoginMethod(account.loginMethod)
+              const savingLoginMethod = work?.operation === 'login-method'
               const jiuyouResult = jiuyouJob?.status === 'success' || jiuyouJob?.status === 'failed'
                 ? { ...jiuyouJob, success: jiuyouJob.status === 'success' }
                 : undefined
@@ -1002,6 +901,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                   <header className="admin-account-card-header">
                     <div className="admin-account-card-heading">
                       <strong>{account.crossServerName || account.label}</strong>
+                      {account.groupName && <small>分组：{account.groupName}</small>}
                       <small>跨服 {account.regionId || '—'} · {account.serverRange || '未填服段'}</small>
                     </div>
                     <em className={`admin-cross-account-status is-${loginState}`}>{crossAccountLoginStateLabel(loginState)}</em>
@@ -1013,28 +913,45 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     {playerSubmittedAt ? <small>玩家提交时间：{formatDate(playerSubmittedAt, true)}</small> : null}
                     <small>登录 JSON 采集：{capturedAt ? formatDate(capturedAt, true) : '未记录（旧资料不推断验证阶段）'}</small>
                     <small>游戏 WSS：{wssVerificationText(account.loginDiagnostics)}</small>
+                    <AdminLoginTaskStatus task={refreshJob} />
+                    <label className="admin-account-login-method">
+                      <span>后续任务登录方式</span>
+                      <select
+                        aria-label={`${account.crossServerName || account.label} 登录方式`}
+                        value={accountLoginMethod}
+                        disabled={accountJobBusy}
+                        onChange={(event) => void changeAccountLoginMethod(account, event.target.value === 'ni' ? 'ni' : 'legacy')}
+                      >
+                        <option value="legacy">常规登录</option>
+                        <option value="ni">NI 登录</option>
+                      </select>
+                      {savingLoginMethod ? <small role="status">保存中…</small> : null}
+                    </label>
                     {account.loginMaterialFileExists === false ? <small className="admin-account-error">登录材料文件缺失或不可访问</small> : null}
                     {refreshJob?.status === 'needs_selection' ? (
                       <div className="admin-account-server-selection">
                         <label>
                           <span>选择角色区服（不会自动遍历）</span>
-                          <select value={refreshJob.chosen || ''} disabled={refreshBlocked}
+                          <select value={refreshJob.chosen || ''} disabled={accountJobBusy}
                             onChange={event => jsonRefresh.choose(account.id, event.target.value)}>
                             <option value="">请明确选择区服</option>
                             {refreshJob.candidates?.map(sid => <option key={sid} value={sid}>{sid}</option>)}
                           </select>
                         </label>
-                        <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked || !refreshJob.chosen}
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || !refreshJob.chosen}
                           onClick={() => {
                             const serverId = Number(refreshJob.chosen)
                             if (window.confirm(`选择区服 ${serverId} 将发起一次新的登录尝试，不会自动重试。是否继续？`)) {
-                              startJsonRefresh(account.id, { serverId, selectionJobId: refreshJob.jobId! })
+                              startJsonRefresh(account, { serverId, selectionJobId: refreshJob.jobId! })
                             }
                           }}>用所选区服登录一次</button>
                       </div>
                     ) : null}
                     <small>跨服数据采集：{account.lastCollectedAt ? formatDate(account.lastCollectedAt, true) : '尚未采集'}</small>
-                    {account.lastError ? <small className="admin-account-error">最近任务失败原因：{account.lastError}</small> : null}
+                    {account.lastError ? <details className="admin-account-login-diagnostics">
+                      <summary>账号历史记录 · 最近任务失败原因</summary>
+                      <small>{account.lastError}</small>
+                    </details> : null}
                     <details className="admin-account-scope-settings">
                       <summary>山头范围设置</summary>
                       <small>
@@ -1055,21 +972,21 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                         <label>
                           <span>起始山头</span>
                           <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.minSid}
-                            disabled={rangeEditorDisabled}
+                            disabled={accountJobBusy}
                             onChange={(event) => updateScopeDraft(account, 'minSid', event.target.value)} />
                         </label>
                         <label>
                           <span>结束山头</span>
                           <input type="number" min={1} max={mountainCatalogMaxSid} step={1} value={scopeDraft.maxSid}
-                            disabled={rangeEditorDisabled}
+                            disabled={accountJobBusy}
                             onChange={(event) => updateScopeDraft(account, 'maxSid', event.target.value)} />
                         </label>
                         <button type="button" className="btn btn-ghost btn-sm"
-                          disabled={rangeEditorDisabled || !manualRatingDraftRange}
+                          disabled={accountJobBusy || !manualRatingDraftRange}
                           onClick={() => void saveManualRatingScope(account)}>
                           {savingScope ? '保存中…' : '保存山头范围'}
                         </button>
-                        <button type="button" className="btn btn-ghost btn-sm" disabled={rangeEditorDisabled || !account.manualRatingScope} onClick={() => void clearManualRatingScope(account)}>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || !account.manualRatingScope} onClick={() => void saveManualRatingScope(account, true)}>
                           清除范围
                         </button>
                       </div>
@@ -1077,6 +994,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                     {diagnosticLines.length > 0 ? (
                       <details className="admin-account-login-diagnostics">
                         <summary>分阶段登录诊断</summary>
+                      <small>账号历史记录，可能早于本次任务</small>
                         {diagnosticLines.map((entry) => (
                           <small key={entry.phase}>
                             {entry.label}：{entry.text}
@@ -1090,32 +1008,31 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                   </div>
                   <footer className="admin-account-card-footer">
                     <div className="admin-account-actions">
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'mumu-login')}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy || operations.deviceBusy} onClick={() => void startAccountJob(account, 'mumu-login')}>
                         <MonitorDown size={14} aria-hidden="true" />
-                        {collecting && activeAccountJob?.action === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
+                        {work?.operation === 'mumu-login' ? '获取中…' : '当前 MuMu 获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked} onClick={() => startJsonRefresh(account.id)}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy} onClick={() => startJsonRefresh(account)}>
                         <RefreshCw size={14} aria-hidden="true" />
                         {refreshing ? '重取中…' : '重新获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={refreshBlocked}
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={accountJobBusy}
                         title="验证码由你手动完成，后台继续登录并保存 JSON；不会自动重试"
-                        onClick={() => startJsonRefresh(account.id, undefined, 'manual')}>
+                        onClick={() => startJsonRefresh(account, undefined, 'manual')}>
                         {refreshing && refreshJob?.captchaMode === 'manual' ? '手动获取中…'
-                          : (refreshJob?.status === 'failed' && refreshJob.captchaMode !== 'manual')
-                            || (!refreshJob && account.loginDiagnostics?.lastFailure?.phase === 'captcha')
+                          : (refreshJob?.status === 'failed' && refreshJob.captchaMode !== 'manual' && refreshJob.verificationFailed)
                             ? '改为手动验证' : '手动验证后获取 JSON'}
                       </button>
-                      <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || accountJobBusy || busyKey === `collect:${account.id}`} onClick={() => void startAccountJob(account, 'collect-data')}>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={!canUseLoginMaterial || accountJobBusy} onClick={() => void startAccountJob(account, 'collect-data')}>
                         <Database size={14} aria-hidden="true" />
-                        {collecting && activeAccountJob?.action === 'collect-data'
+                        {work?.operation === 'collect-data'
                           ? '采集中…'
                           : account.ratingAccount ? '重新采集评级' : '使用 JSON 采集跨服'}
                       </button>
                       <div className="admin-account-jiuyou-action">
                         <CrossAccountJiuyouGroupCaptureControl
                           account={account}
-                          busy={jiuyouCaptureBusy}
+                          busy={accountJobBusy}
                           starting={startingJiuyouGroups}
                           running={collectingJiuyouGroups}
                           queryError={jiuyouJob?.queryError}
@@ -1126,24 +1043,26 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        disabled={!manualRatingDraftRange || accountJobBusy || savingScope || accountCollecting}
+                        disabled={!manualRatingDraftRange || accountJobBusy}
                         title={manualRatingDraftRange
                           ? `先刷新登录 JSON，再采集山头 ${manualRatingDraftRange.minSid}–${manualRatingDraftRange.maxSid}${manualRatingScopeChanged ? '（将先保存此范围）' : ''}`
                           : '请先填写有效的山头范围'}
                         onClick={() => void startAccountJob(account, 'manual-rating')}
                       >
                         <MapPinned size={14} aria-hidden="true" />
-                        {startingManualRatingScope?.accountId === account.id
-                          ? `正在准备山头 ${startingManualRatingScope.range.minSid}–${startingManualRatingScope.range.maxSid}…`
-                          : collecting && activeAccountJob?.action === 'manual-rating'
-                          ? activeAccountJobPhase === 'refresh-login'
-                            ? `正在刷新 JSON（${activeAccountJob.requestedRange?.minSid}–${activeAccountJob.requestedRange?.maxSid}）…`
-                            : `正在采集 ${activeAccountJob.requestedRange?.minSid}–${activeAccountJob.requestedRange?.maxSid}…`
+                        {work?.operation === 'manual-rating' && work.phase === 'preparing' && work.range
+                          ? `正在准备山头 ${work.range.minSid}–${work.range.maxSid}…`
+                          : work?.operation === 'manual-rating'
+                          ? work.phase === 'refresh-login'
+                            ? `正在刷新 JSON（${work.range?.minSid}–${work.range?.maxSid}）…`
+                            : `正在采集 ${work.range?.minSid}–${work.range?.maxSid}…`
                           : manualRatingDraftRange
                             ? manualRatingScopeChanged ? '保存范围并采集' : '刷新 JSON 并采集范围'
                             : '请先填写有效的山头范围'}
                       </button>
-                      <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy || busyKey === `account:${account.id}`} onClick={() => void removeAccount(account)}><Trash2 size={14} aria-hidden="true" />移除</button>
+                      <button type="button" className="btn btn-danger btn-sm" disabled={accountJobBusy} onClick={() => void removeAccount(account)}><Trash2 size={14} aria-hidden="true" />移除</button>
+                      {work?.message ? <small role={work.failed ? 'alert' : 'status'}
+                        className={work.failed ? 'admin-account-error' : undefined}>{work.message}</small> : null}
                       {refreshJob ? <small role={refreshJob.status === 'failed' ? 'alert' : 'status'}
                         className={refreshJob.status === 'failed' ? 'admin-account-error' : undefined}>{refreshJob.message}</small> : null}
                     </div>
@@ -1151,9 +1070,15 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                 </article>
               )
             })}
-            {!visibleAccounts.length && <div className="empty">没有匹配的跨服账号</div>}
+            {accounts.length > 0 && !visibleAccounts.length && <div className="empty">没有匹配的跨服账号</div>}
+            <button type="button" className="admin-add-tile" onClick={openAccountDialog} aria-haspopup="dialog">
+              <span aria-hidden="true">＋</span>添加游戏账号
+            </button>
           </div>
       </div>}
+      {view === 'accounts' && <button type="button" className="admin-add-fab" onClick={openAccountDialog} aria-haspopup="dialog">
+        <span aria-hidden="true">＋</span> 添加账号
+      </button>}
     </section>
   )
 }

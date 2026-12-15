@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchJiuyouCaptureJob, startCrossAccountJiuyouGroupCapture } from '../localData/client'
 import type { SafeCrossAccount } from '../localData/types'
+import { loginTaskTarget } from './adminLoginTaskTarget'
 import {
   createJiuyouGroupAccountJobPoller,
   requestCurrentJsonJiuyouGroupCapture,
@@ -10,6 +11,7 @@ import {
 export interface JiuyouGroupAccountJobState extends Omit<JiuyouGroupAccountJobStatus, 'status'> {
   status: JiuyouGroupAccountJobStatus['status'] | 'starting'
   jobId?: string
+  targetKey: string
   queryError?: string
 }
 
@@ -42,7 +44,6 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
     if (mounted.current) setStates(next)
   }, [])
   const isBusy = useCallback((accountId: string) => isActive(current.current[accountId]), [])
-  const hasBusy = useCallback(() => Object.values(current.current).some(isActive), [])
 
   const start = useCallback(async (account: SafeCrossAccount, options: {
     busy: boolean
@@ -50,6 +51,7 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
     onConfirmed?: () => void
   }) => {
     if (!mounted.current) return
+    const targetKey = loginTaskTarget(account).key
     let reserved = false
     try {
       const result = await requestCurrentJsonJiuyouGroupCapture(account, {
@@ -59,14 +61,14 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
         onConfirmed: () => {
           // Reserve before POST or a React render, so same-tick clicks share the same guard.
           reserved = true
-          update(account.id, { accountId: account.id, status: 'starting' })
+          update(account.id, { accountId: account.id, targetKey, status: 'starting' })
           options.onConfirmed?.()
         },
       })
       if (!result || !mounted.current) return
       if (!result.jobId) throw new Error('服务端未返回九幽采集任务编号')
       const jobId = result.jobId
-      update(account.id, { accountId: account.id, jobId, status: 'queued' })
+      update(account.id, { accountId: account.id, targetKey, jobId, status: 'queued' })
       const stillCurrent = () => mounted.current && current.current[account.id]?.jobId === jobId
       const poller = createJiuyouGroupAccountJobPoller({
         accountId: account.id,
@@ -74,7 +76,7 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
         fetchJob: fetchJiuyouCaptureJob,
         onStatus: (jobStatus) => {
           if (!stillCurrent()) return
-          update(account.id, { ...jobStatus, jobId })
+          update(account.id, { ...jobStatus, targetKey, jobId })
           if (jobStatus.status === 'queued' || jobStatus.status === 'running') return
           pollers.current.delete(account.id)
           // Reload failures must not turn a completed capture into a failed job.
@@ -93,5 +95,9 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
     }
   }, [isBusy, update])
 
-  return { states, start, isBusy, hasBusy }
+  function stateFor(account: SafeCrossAccount) {
+    const state = states[account.id]
+    return state?.targetKey === loginTaskTarget(account).key ? state : undefined
+  }
+  return { stateFor, start, isBusy }
 }

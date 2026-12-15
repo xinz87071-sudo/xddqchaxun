@@ -964,10 +964,15 @@ export function sanitizeCrossAccount(
   account: StoredCrossAccount,
   homeMountain?: { sid: number; name: string } | null | number,
 ): SafeCrossAccount {
-  const { token, loginMaterialPath, loginDiagnostics, ratingReviewStatus: _legacyReviewStatus, ...safe } = account
+  const {
+    token, loginMaterialPath, loginDiagnostics, ratingReviewStatus: _legacyReviewStatus,
+    loginMethod: rawLoginMethod, ...safe
+  } = account
   const projection = typeof homeMountain === 'number' ? undefined : homeMountain
+  const loginMethod = rawLoginMethod === 'legacy' || rawLoginMethod === 'ni' ? rawLoginMethod : undefined
   return {
     ...safe,
+    ...(loginMethod ? { loginMethod } : {}),
     hasToken: Boolean(token),
     hasLoginMaterial: safe.tokenStatus === 'valid' && Boolean(loginMaterialPath),
     ...(loginDiagnostics ? { loginDiagnostics: sanitizeLoginDiagnostics(loginDiagnostics) } : {}),

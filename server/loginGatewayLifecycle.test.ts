@@ -49,7 +49,7 @@ async function fixture(options: { spawnThrows?: boolean } = {}) {
   directories.push(directory)
   const jobPath = path.join(directory, 'job-1.json')
   const child = new FixtureChild()
-  const launches: { env: NodeJS.ProcessEnv }[] = []
+  const launches: { args: string[]; env: NodeJS.ProcessEnv }[] = []
   const active = new Map<string, string>()
   const filesystem = { ...fs }
   const write = async (file: string, value: unknown) => {
@@ -65,8 +65,8 @@ async function fixture(options: { spawnThrows?: boolean } = {}) {
     LOCAL_COLLECTION_JOBS_ROOT: directory, LOCAL_SCRIPTS_ROOT: directory,
     LOCAL_PRIVATE_WORKBOOK_FILE: path.join(directory, 'never-opened.secrets.csv'), PYTHON_COMMAND: 'never-spawned-python',
     process: { env: {} },
-    spawn: (_command: string, _args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
-      launches.push(spawnOptions)
+    spawn: (_command: string, args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
+      launches.push({ args, env: spawnOptions.env })
       if (options.spawnThrows) throw new Error('password=spawn-secret')
       return child
     },
@@ -76,7 +76,7 @@ async function fixture(options: { spawnThrows?: boolean } = {}) {
   }
   const start = new Function(...Object.keys(dependencies), `${executable}\nreturn startRefreshLoginMaterialJob;`)(
     ...Object.values(dependencies),
-  ) as (accountId: string, serverId?: number) => string
+  ) as (accountId: string, serverId?: number, loginProvider?: string) => string
   return { start, child, active, filesystem, jobPath, read, launches, write: (value: unknown) => write(jobPath, value) }
 }
 
@@ -94,14 +94,26 @@ describe('refresh-login child termination', () => {
     expect(Object.keys(test.launches[0].env)).not.toContain('XDDQ_AUTO_CAPTCHA_OBSERVE_PATH')
   })
 
+  it('forwards the saved login provider explicitly and omits it when unset', async () => {
+    const ni = await fixture()
+    ni.start('account-1', 311185, 'ni')
+    expect(ni.launches[0].args[0].endsWith('login_gateway.py')).toBe(true)
+    expect(ni.launches[0].args.slice(1)).toEqual([
+      '--account-id', 'account-1', '--job-id', 'job-1', '--server-id', '311185', '--login-provider', 'ni',
+    ])
+    const legacy = await fixture()
+    legacy.start('account-1')
+    expect(legacy.launches[0].args.slice(1)).toEqual(['--account-id', 'account-1', '--job-id', 'job-1'])
+  })
+
   it.each([0, 3])('turns an unfinished job into a safe failure after exit %i', async exitCode => {
     const test = await fixture()
-    await test.write(running)
+    await test.write({ ...running, loginProvider: 'legacy' })
     expect(test.start('account-1')).toBe('job-1')
     await test.child.fire('exit', exitCode)
     const job = await test.read()
     expect(job).toMatchObject({ id: 'job-1', accountId: 'account-1', schemaVersion: 2,
-      type: 'login-gateway', status: 'failed', state: 'failed', createdAt: '2026-11-13T00:00:00Z' })
+      type: 'login-gateway', status: 'failed', state: 'failed', loginProvider: 'legacy', createdAt: '2026-11-13T00:00:00Z' })
     expect(Number.isFinite(Date.parse(job?.finishedAt as string))).toBe(true)
     expect(JSON.stringify(job)).not.toMatch(/job-secret|private-token|password=/)
     expect(test.active.has('account-1')).toBe(false)

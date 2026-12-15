@@ -606,7 +606,9 @@ export async function manualCollectCrossRegion(input: LoginCollectInput) {
   })
 }
 
-export async function saveCrossRegionCredential(input: LoginCollectInput) {
+type AccountSaveOptions = { groupName?: string; createOnly?: boolean }
+
+export async function saveCrossRegionCredential(input: LoginCollectInput & AccountSaveOptions) {
   return fetchJson<{
     accountId: string
     status: 'saved'
@@ -622,7 +624,7 @@ export async function fetchAdminCrossRegionOptions() {
   return fetchJson<{ rows: AdminCrossRegionOption[]; mountainCatalogMaxSid: number }>('/local-admin/cross-regions/options')
 }
 
-export async function saveCatalogCrossRegionCredential(input: {
+export async function saveCatalogCrossRegionCredential(input: AccountSaveOptions & {
   regionId: number
   account: string
   password: string
@@ -636,6 +638,8 @@ export async function saveCatalogCrossRegionCredential(input: {
     method: 'POST',
     body: JSON.stringify({
       source: 'catalog',
+      groupName: input.groupName,
+      createOnly: input.createOnly,
       account: input.account,
       password: input.password,
     }),
@@ -662,6 +666,16 @@ export async function startRatingAccountCollection(accountId: string) {
   return fetchJson<{ jobId: string; status: 'running' }>(
     `/local-admin/cross-accounts/${encodeURIComponent(accountId)}/rating-collection`,
     { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS },
+  )
+}
+
+export async function setCrossAccountLoginMethod(id: string, loginMethod: 'legacy' | 'ni') {
+  return fetchJson<{ ok: true; account: SafeCrossAccount; rows: SafeCrossAccount[] }>(
+    `/local-admin/cross-accounts/${encodeURIComponent(id)}/login-method`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ loginMethod }),
+    },
   )
 }
 

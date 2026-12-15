@@ -209,6 +209,29 @@ def credentials_material(username: str, password: str, *, server_id: int | None,
             raise failure from None
 
 
+def failure_receipt(exc: Exception, *, source: str, account_id: str, job_id: str, created_at: str):
+    """Only publish classified evidence; arbitrary exceptions can contain private data."""
+    payload = {'ok': False, 'id': job_id, 'accountId': account_id,
+               'createdAt': created_at, 'finishedAt': datetime.now(timezone.utc).isoformat()}
+    if isinstance(exc, LoginStageError):
+        previous = sanitize_diagnostics(getattr(exc, 'login_diagnostics', None))
+        payload['loginDiagnostics'] = mark_failure(previous, exc)
+        payload['errorCode'] = f'{exc.phase}_{exc.status}'
+    else:
+        categories = (
+            (PermissionError, 'gateway_permission_error'),
+            (ImportError, 'gateway_component_error'),
+            (FileNotFoundError, 'gateway_file_missing'),
+            (TimeoutError, 'gateway_timeout'),
+            (OSError, 'gateway_io_error'),
+            ((TypeError, AttributeError), 'gateway_contract_error'),
+            ((ValueError, KeyError), 'gateway_data_error'),
+        )
+        payload['errorCode'] = next((code for kind, code in categories if isinstance(exc, kind)),
+                                    'gateway_internal_error')
+    return decorate_job(payload, source=source)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Unified pool/current-MuMu login gateway (no automatic retries)')
     parser.add_argument('--source', choices=('pool', 'mumu'), default='pool')
@@ -220,6 +243,8 @@ def main():
     parser.add_argument('--adb', default='')
     parser.add_argument('--serial', default='')
     parser.add_argument('--timeout', type=float, default=20)
+    parser.add_argument('--login-provider', default='',
+                        help='单任务覆盖登录方式：legacy 或 ni；缺省使用账号保存的 loginMethod，未配置时使用 ni')
     args = parser.parse_args()
     if args.job_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', args.job_id):
         parser.error('invalid --job-id')
@@ -227,10 +252,12 @@ def main():
         parser.error('--account-id is required for pool')
     if args.source == 'mumu' and args.region_id <= 0:
         parser.error('--region-id is required for mumu')
+    created_at = datetime.now(timezone.utc).isoformat()
     try:
         if args.source == 'pool':
             result = refresh_pool(args.account_id, job_id=args.job_id, explicit_server_id=args.server_id or None,
-                                  auto_discover_server=not args.no_server_discovery, timeout=args.timeout)
+                                  auto_discover_server=not args.no_server_discovery, timeout=args.timeout,
+                                  login_provider=args.login_provider)
         else:
             import capture_mumu_login_material as capture
             capture.ROOT = runtime_root(__file__)
@@ -243,20 +270,15 @@ def main():
                                    'loginMaterialPath': str(material.login_material_path),
                                    'loginDiagnostics': material_ready()}, source='mumu')
     except Exception as exc:
-        # Never print helper exceptions: paths, ADB output or response secrets
-        # may be embedded in their text. Do not relaunch after an uncertain exit.
-        failure = exc if isinstance(exc, LoginStageError) else LoginStageError('material', 'failed')
-        result = decorate_job({'ok': False, 'id': args.job_id, 'accountId': args.account_id,
-                               'createdAt': datetime.now(timezone.utc).isoformat(),
-                               'finishedAt': datetime.now(timezone.utc).isoformat(),
-                               'loginDiagnostics': mark_failure(None, failure)}, source=args.source)
+        result = failure_receipt(exc, source=args.source, account_id=args.account_id,
+                                 job_id=args.job_id, created_at=created_at)
         if args.job_id:
             try:
                 _save_job(args.job_id, _jobs_directory(), result)
             except OSError:
                 pass  # Storage failure must not become an unhandled secret-bearing traceback.
     # CLI stdout is deliberately public too; material paths stay in private jobs.
-    print(json.dumps({key: result.get(key) for key in ('schemaVersion', 'id', 'status', 'state', 'login', 'server', 'material', 'loginDiagnostics')}, ensure_ascii=False))
+    print(json.dumps({key: result.get(key) for key in ('schemaVersion', 'id', 'status', 'state', 'login', 'server', 'material', 'loginDiagnostics', 'errorCode')}, ensure_ascii=False))
     return 0 if result.get('ok') else 2 if result.get('state') == 'needs_selection' else 3
 
 

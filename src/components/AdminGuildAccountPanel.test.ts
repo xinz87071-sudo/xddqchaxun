@@ -105,17 +105,11 @@ describe('AdminGuildAccountPanel', () => {
     expect(isPlayerSubmittedAccount(accounts[1])).toBe(false)
   })
 
-  it('supports catalog selection with account and password while retaining manual entry', () => {
+  // Modal controls and both save paths are exercised through the DOM in AdminAccountAddDialog.test.tsx.
+  it('supplies the catalog to the add dialog and retains the collection identifier on each card', () => {
     expect(source).toContain('fetchAdminCrossRegionOptions')
-    expect(source).toContain('saveCatalogCrossRegionCredential')
-    expect(source).toContain('选择已有跨服')
-    expect(source).toContain('筛选跨服')
-    expect(source).toContain('region.mountainRange')
-    expect(source).toContain('跨服、山头或服段')
-    expect(source).toContain('手动录入')
-    expect(source).toContain("accountImportMode === 'manual'")
-    expect(source).toContain('admin-account-catalog-error')
-    expect(source).toContain('暂无可用跨服')
+    expect(source).toContain('<AdminAccountAddDialog')
+    expect(source).toContain('regions={crossRegions}')
     expect(source).toContain('采集编号：')
     expect(source).toContain('{account.id}')
   })

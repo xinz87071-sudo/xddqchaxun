@@ -1,0 +1,27 @@
+.admin-login-task {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem 1rem;
+  justify-content: space-between;
+  font-size: .8125rem;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}
+.admin-login-task span { white-space: nowrap; }
+.admin-login-task strong { color: var(--fg); font-weight: 600; }
+.admin-login-task:is([data-status="starting"], [data-status="running"], [data-status="needs_selection"]) span:last-child strong { color: var(--primary); }
+.admin-login-task[data-status="success"] span:last-child strong { color: var(--success); }
+.admin-login-task:is([data-status="failed"], [data-status="unverified"]) span:last-child strong { color: var(--danger); }
+.jiuyou-task-card .admin-login-task { margin-bottom: .75rem; }
+.admin-account-login-method {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .375rem;
+  font-size: .8125rem;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}
+.admin-account-login-method select { min-width: 7.5rem; }
+.admin-account-login-method small { color: var(--fg-secondary); }
+.jiuyou-task-card .jiuyou-workbench__selection { margin-bottom: .75rem; padding: .75rem; }

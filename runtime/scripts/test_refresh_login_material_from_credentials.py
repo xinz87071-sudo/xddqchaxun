@@ -33,6 +33,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
 
     @staticmethod
     def _discovery_refresh(paths, **kwargs):
+        kwargs.setdefault('login_provider', 'legacy')
         return refresh_account_login_material(
             'cross-408-a', accounts_file=paths['accounts_file'], private_csv=paths['private_csv'],
             context_path=paths['context_file'], device_profiles_path=paths['device_profiles_path'],
@@ -179,6 +180,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
             output_dir=paths['output_dir'],
             jobs_dir=paths['jobs_dir'],
             allow_mumu_context=False,
+            login_provider='legacy',
             explicit_server_id=311185,
             probe_range=False,
             job_id=job_id,
@@ -443,6 +445,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     output_dir=output_dir,
                     jobs_dir=job_dir,
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-1',
                     timeout=1,
                     explicit_server_id=311186,
@@ -541,6 +544,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     output_dir=output_dir,
                     jobs_dir=root / 'jobs',
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-device-profile',
                 )
 
@@ -611,6 +615,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     output_dir=output_dir,
                     jobs_dir=root / 'jobs',
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-backfill',
                 )
 
@@ -668,6 +673,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     output_dir=output_dir,
                     jobs_dir=root / 'jobs',
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-create-runtime',
                 )
 
@@ -826,6 +832,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     context_path=context_file,
                     jobs_dir=root / 'jobs',
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-2',
                 )
 
@@ -899,6 +906,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     context_path=context_file,
                     jobs_dir=jobs_dir,
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-sync-failure',
                 )
 
@@ -999,6 +1007,7 @@ class RefreshLoginMaterialFromCredentialsTests(unittest.TestCase):
                     output_dir=output_dir,
                     jobs_dir=jobs_dir,
                     allow_mumu_context=False,
+                    login_provider='legacy',
                     job_id='job-sanitize-control-character',
                 )
 

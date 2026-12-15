@@ -88,3 +88,93 @@ it('keeps another account available and polls both independently running jobs', 
     expect(fetchJiuyouCaptureJob).toHaveBeenCalledWith('job-b')
   } finally { vi.useRealTimers() }
 })
+
+const taskRow = (i: number) => host.querySelectorAll<HTMLElement>('.jiuyou-task-card')[i]
+const receipt = (i: number) => taskRow(i).querySelector('.admin-login-task')?.textContent
+async function twoRoles() {
+  const two = structuredClone(view)
+  two.accounts[0].serverId = 310001
+  two.config.primaryAccounts['2:upper'] = 'b'
+  two.scopes.push('2:upper')
+  two.accounts.push({ ...two.accounts[0], accountId: 'b', serverId: 310002, primaryScopes: ['2:upper'] })
+  vi.mocked(fetchJiuyouSchedule).mockResolvedValue(two)
+  await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
+}
+
+it('keeps simultaneous role selections on their own task cards, not one global prompt', async () => {
+  await twoRoles()
+  vi.mocked(refreshLoginMaterialCrossAccount).mockImplementation(async id => ({ jobId: `refresh-${id}`, status: 'running' }))
+  vi.mocked(fetchCollectionJob).mockImplementation(async id => ({ id, accountId: id.slice(8), status: 'failed',
+    errorCode: 'server_selection_required', serverCandidates: [id.endsWith('a') ? 310001 : 310002],
+    loginProvider: id.endsWith('a') ? 'legacy' : 'authorized_resume',
+  } as Awaited<ReturnType<typeof fetchCollectionJob>>))
+  for (const index of [0, 1]) await act(async () => [...taskRow(index).querySelectorAll('button')].find(x => x.textContent === '刷新 JSON')!.click())
+  expect(receipt(0)).toContain('常规登录')
+  expect(receipt(1)).toContain('授权续登')
+  expect(receipt(1)).toContain('待选区服')
+  expect(taskRow(0).querySelector('.jiuyou-workbench__selection')?.textContent).toContain('310001')
+  expect(taskRow(0).querySelector('.jiuyou-workbench__selection')?.textContent).not.toContain('310002')
+  expect(taskRow(1).querySelector('.jiuyou-workbench__selection')?.textContent).toContain('310002')
+  expect(refreshLoginMaterialCrossAccount).toHaveBeenCalledTimes(2)
+})
+
+it.each([{ id: 'other' }, { accountId: 'b' }, { server: { serverId: 310002 } }])('discards a mismatched job without replacing status: %j', async wrong => {
+  await twoRoles()
+  vi.mocked(fetchCollectionJob).mockResolvedValueOnce({ id: 'refresh-fixture', accountId: 'a', status: 'success',
+    loginProvider: 'authorized_resume', ...wrong } as Awaited<ReturnType<typeof fetchCollectionJob>>)
+  await act(async () => button('刷新 JSON')!.click())
+  expect(receipt(0)).toContain('待核对')
+  expect(host.textContent).not.toMatch(/授权续登|材料就绪|已刷新/)
+  expect(refreshLoginMaterialCrossAccount).toHaveBeenCalledTimes(1)
+})
+
+it('does not move a completed group result to another role when editing the same scope', async () => {
+  await twoRoles()
+  await act(async () => button('启动本组')!.click())
+  expect(taskRow(0).querySelector('.jiuyou-task-card__status')?.textContent).toBe('已完成')
+  const select = taskRow(0).querySelector<HTMLSelectElement>('.jiuyou-schedule-row__account select')!
+  await act(async () => { select.value = 'b'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(taskRow(0).querySelector('.jiuyou-task-card__status')?.textContent).toBe('未运行')
+})
+
+it('does not attach an earlier role’s task, summary or download after a same-server role change', async () => {
+  const result = { id: 'fixture', type: 'jiuyou-all-group-capture', status: 'success', createdAt: '', finishedAt: '',
+    message: '任务结束', progress: 100, accounts: [{ index: 1, label: '山头', scopeKey: '1:upper', status: 'success',
+      progress: 100, exportRelativePath: '2026-10/week1/fixture.json' }] } as const
+  vi.mocked(fetchJiuyouCaptureJob).mockResolvedValue({ ...result, accounts: [...result.accounts] })
+  const initial = structuredClone(view)
+  initial.accounts[0].serverId = 310001
+  initial.accounts[0].roleRevision = 'role-1'
+  vi.mocked(fetchJiuyouSchedule).mockResolvedValue(initial)
+  await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
+  await act(async () => button('启动本组')!.click())
+  expect(taskRow(0).querySelector('a')).not.toBeNull()
+  vi.mocked(fetchJiuyouSchedule).mockResolvedValue({ ...initial, accounts: [{ ...initial.accounts[0], roleRevision: 'role-2' }] })
+  vi.mocked(fetchCollectionJob).mockResolvedValueOnce({ id: 'refresh-fixture', status: 'success', accountId: 'a',
+    loginProvider: 'legacy' } as Awaited<ReturnType<typeof fetchCollectionJob>>)
+  await act(async () => button('刷新 JSON')!.click())
+  expect(taskRow(0).querySelector('a')).toBeNull()
+  expect(taskRow(0).textContent).not.toMatch(/常规登录|材料就绪|已完成/)
+  expect(host.querySelector('.jiuyou-workbench__summary')?.textContent).toContain('0本批已处理')
+})
+
+it('keeps unassigned history separate and available, not attributed to the currently configured account', async () => {
+  const lastRun = await fetchJiuyouCaptureJob('fixture')
+  lastRun.accounts![0].exportRelativePath = '2026-10/week1/fixture.json'
+  vi.mocked(fetchJiuyouSchedule).mockResolvedValue({ ...view, lastRun })
+  await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
+  expect(taskRow(0).querySelector('.jiuyou-task-card__status')?.textContent).toBe('未运行')
+  expect(taskRow(0).querySelector('a')).toBeNull()
+  expect(host.querySelector('.jiuyou-workbench__history a')?.getAttribute('href')).toBe('/local-admin/jiuyou/jobs/fixture/exports/1')
+})
+
+it('does not assign a different capture response or expose its download link', async () => {
+  vi.mocked(fetchJiuyouCaptureJob).mockResolvedValueOnce({ id: 'wrong', type: 'jiuyou-all-group-capture',
+    status: 'success', createdAt: '', finishedAt: '', message: '其他任务的消息', progress: 100,
+    accounts: [{ index: 1, label: '不应出现', scopeKey: '1:upper', status: 'success', exportRelativePath: '2026-10/week1/fixture.json' }] })
+  await act(async () => button('启动本组')!.click())
+  expect(host.textContent).toContain('采集任务编号不匹配')
+  expect(host.textContent).not.toMatch(/其他任务的消息|不应出现|已完成任务/)
+  expect(taskRow(0).querySelector('a')).toBeNull()
+  expect(startJiuyouScopeRun).toHaveBeenCalledTimes(1)
+})

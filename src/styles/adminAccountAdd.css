@@ -1,0 +1,123 @@
+/* NI account workbench — keep its light dialog distinct from the surrounding admin theme. */
+.admin-add-dialog {
+  position: fixed;
+  box-sizing: border-box;
+  inset: 0;
+  margin: auto;
+  width: min(480px, calc(100% - 30px));
+  max-width: none;
+  max-height: calc(100% - 30px);
+  max-height: calc(100dvh - 30px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px;
+  color-scheme: light;
+  color: #1b2a35;
+  background: #fff;
+  border: 1px solid #dce4ea;
+  border-radius: 12px;
+  box-shadow: 0 12px 35px #1e344832;
+}
+.admin-add-dialog::backdrop { background: #20354350; }
+.admin-add-dialog :is(form, fieldset, .add-manual) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 13px;
+}
+.admin-add-dialog :is(header, footer, .add-mode, .admin-account-catalog-error, .add-search) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.admin-add-dialog :is(header, .admin-account-catalog-error) { justify-content: space-between; }
+.admin-add-dialog h3 { margin: 0; font-size: 1.15rem; font-weight: 700; color: #1b2a35; }
+.admin-add-dialog footer { justify-content: flex-end; }
+.admin-add-dialog p { margin: 0; color: #566780; font-size: .825rem; line-height: 1.5; }
+.admin-add-dialog label { display: grid; gap: 5px; min-width: 0; font-size: .875rem; font-weight: 600; }
+.admin-add-dialog :is(input, select, textarea) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 39px;
+  padding: 7px 10px;
+  border: 1px solid #c9d5dd;
+  border-radius: 7px !important;
+  color: #1b2a35;
+  background: #fff;
+  font: inherit;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+.admin-add-dialog textarea { resize: vertical; }
+.admin-add-dialog :is(input, textarea)::placeholder { color: #667985; }
+.admin-add-dialog button, .admin-add-fab {
+  flex: none;
+  min-height: 39px;
+  padding: 8px 13px;
+  border: 1px solid #c9d5dd;
+  border-radius: 7px !important;
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 650;
+  line-height: 1.3;
+  color: #203540;
+  background: #fff;
+}
+.admin-add-dialog button:hover:not(:disabled) { background: #eef4f5; }
+.admin-add-dialog button:disabled { opacity: .55; cursor: default; }
+.admin-add-dialog button.add-close { min-width: 38px; font-size: 1.2rem; padding: 5px; }
+.admin-add-dialog .add-mode [aria-pressed="true"] { color: #174f9a; background: #edf5ff; border-color: #9fb9e5; }
+.admin-add-dialog button.add-primary, .admin-resource-management .admin-add-fab { color: #fff; background: #1467df; border-color: #1467df; }
+.admin-add-dialog button.add-primary:hover:not(:disabled), .admin-resource-management .admin-add-fab:hover { background: #0955c1; }
+.admin-add-dialog .add-region-mode { gap: 8px; flex-wrap: wrap; }
+.admin-add-dialog .add-region-mode button { min-height: 32px; font-size: .8rem; padding: 6px 10px; }
+.admin-add-dialog .add-search { align-items: end; gap: 8px; }
+.admin-add-dialog .add-search label { flex: 1; }
+.admin-add-dialog .add-manual { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.admin-add-dialog [role="alert"] { color: #a32c34; font-size: .85rem; overflow-wrap: anywhere; }
+.admin-add-dialog .add-preview { display: grid; gap: 10px; }
+.admin-add-dialog .add-roster-row { grid-template-columns: minmax(0, 1fr) minmax(105px, 42%); align-items: center; overflow-wrap: anywhere; }
+.admin-add-dialog .add-roster-row small { display: block; color: #566780; font-weight: 400; }
+.admin-add-dialog .add-roster-row strong { color: #197253; font-size: .825rem; text-align: center; }
+.admin-add-dialog :focus-visible, .admin-add-fab:focus-visible, .admin-add-tile:focus-visible { outline: 2px solid #1467df; outline-offset: 2px; }
+.admin-add-fab {
+  position: fixed;
+  z-index: 25;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
+  border-radius: 10px !important;
+  min-height: 43px;
+  box-shadow: 0 4px 12px #162d4d26;
+}
+.admin-add-fab span { margin-right: 4px; }
+.admin-account-pane .admin-account-list { padding-bottom: 64px; }
+.admin-account-pane .admin-account-pool-filter { grid-template-columns: minmax(0, 1fr) minmax(7rem, 18%) minmax(10rem, 25%); }
+.admin-account-pane .admin-account-pool-filter :is(input, select) { min-width: 0; text-overflow: ellipsis; }
+.admin-add-tile {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  align-self: stretch;
+  gap: 10px;
+  min-height: 221px;
+  border: 1px dashed #abc1e3;
+  border-radius: 11px !important;
+  background: #f8fbff;
+  color: #2360ac;
+  font-size: .875rem;
+}
+.admin-add-tile:hover { background: #eef5ff; border-color: #699bdc; }
+.admin-add-tile span { font-size: 2rem; line-height: 1; }
+@container (max-width: 620px) {
+  .admin-account-pane .admin-account-pool-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-account-pane .admin-account-pool-filter input { grid-column: 1 / -1; }
+  .admin-add-tile { min-height: 123px; }
+}
+@media (max-width: 380px) {
+  .admin-add-dialog .add-manual { grid-template-columns: minmax(0, 1fr); }
+}

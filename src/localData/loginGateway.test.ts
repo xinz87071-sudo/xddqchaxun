@@ -34,3 +34,56 @@ describe('login gateway public boundary', () => {
     expect(JSON.stringify(safe)).not.toContain('PRIVATE')
   })
 })
+
+describe('reported provider is public metadata, not a guessed mode', () => {
+  it.each(['legacy', 'authorized_resume', 'ni'] as const)('retains %s across projection, including interrupted tasks', (loginProvider) => {
+    const job = sanitizeLoginGatewayJob({ ...fixture, loginProvider, detail: 'PRIVATE' })
+    expect(job?.loginProvider).toBe(loginProvider)
+    expect(sanitizeLoginGatewayJob(job)?.loginProvider).toBe(loginProvider)
+    expect(JSON.stringify(job)).not.toContain('PRIVATE')
+  })
+
+  it.each([null, undefined, 'unknown', 'legacy PRIVATE', 'ni PRIVATE', ['legacy'], { name: 'PRIVATE' }])('drops absent or invalid metadata (%j)', (loginProvider) => {
+    const job = sanitizeLoginGatewayJob({ ...fixture, loginProvider, source: 'pool' })
+    expect(job).not.toHaveProperty('loginProvider')
+    expect(job).not.toHaveProperty('sessionResumed')
+    expect(JSON.stringify(job)).not.toContain('PRIVATE')
+  })
+
+  it.each([true, false])('retains NI sessionResumed=%s only for NI tasks', (sessionResumed) => {
+    const job = sanitizeLoginGatewayJob({ ...fixture, loginProvider: 'ni', sessionResumed })
+    expect(job?.loginProvider).toBe('ni')
+    expect(job?.sessionResumed).toBe(sessionResumed)
+    expect(sanitizeLoginGatewayJob(job)?.sessionResumed).toBe(sessionResumed)
+  })
+
+  it.each([
+    { loginProvider: 'legacy', sessionResumed: true },
+    { loginProvider: 'authorized_resume', sessionResumed: true },
+    { loginProvider: 'ni', sessionResumed: 'true' },
+    { loginProvider: 'ni', sessionResumed: 1 },
+    { loginProvider: 'ni', sessionResumed: null },
+  ])('drops sessionResumed when it is not a boolean NI report (%j)', ({ loginProvider, sessionResumed }) => {
+    const job = sanitizeLoginGatewayJob({ ...fixture, loginProvider, sessionResumed })
+    expect(job).not.toHaveProperty('sessionResumed')
+  })
+})
+
+describe('safe gateway failure details', () => {
+  it('preserves a diagnostic category and never echoes exception text or invents a phase', () => {
+    const raw = { ...fixture, errorCode: 'gateway_contract_error', message: 'NEVER_ECHO', loginDiagnostics: undefined }
+    const receipt = sanitizeLoginGatewayJob(raw)
+    expect(receipt?.errorCode).toBe('gateway_contract_error')
+    expect(receipt?.message).toContain('数据类型或调用参数')
+    expect(receipt?.login?.phase).toBeUndefined()
+    expect(sanitizeLoginGatewayJob(receipt)?.message).toBe(receipt?.message)
+    expect(JSON.stringify(receipt)).not.toContain('NEVER_ECHO')
+  })
+  it('does not interpret a legacy fallback receipt as a confirmed material failure', () => {
+    const old = { ...fixture, errorCode: undefined, createdAt: at, finishedAt: at,
+      loginDiagnostics: { version: 1, stages: { material: { status: 'failed', at } } } }
+    const result = sanitizeLoginGatewayJob(old)
+    expect(result?.message).toContain('未记录具体原因')
+    expect(sanitizeLoginGatewayJob({ ...old, errorCode: 'toString', message: 'NEVER_ECHO' })?.errorCode).toBeUndefined()
+  })
+})

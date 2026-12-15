@@ -27,9 +27,17 @@ import game_session
 import game_server_discovery
 import network_profiles
 import network_transport
+import ni_login
+from login_providers import LoginProviderConfigError, normalize_login_provider, resolve_login_provider
 from login_diagnostics import (
     LoginStageError, failure_details, mark_failure, mark_stage, material_ready,
     sanitize_diagnostics,
+)
+from ni_login_authorization_store import (
+    FILE_NAME as NI_AUTHORIZATION_FILE_NAME,
+    NiAuthorizationStoreError,
+    load_authorization as load_ni_authorization,
+    save_authorization as save_ni_authorization,
 )
 from runtime_paths import runtime_root
 from private_accounts_workbook import (
@@ -713,6 +721,90 @@ def update_private_failure(rows: list[dict[str, str]], account_id: str, error: s
     return next_rows
 
 
+class NiResumeRejected(RuntimeError):
+    """内部标记：NI 已保存的渠道授权被渠道明确拒绝。
+
+    同一任务、同一提供方内允许回退一次完整 NI 登录；网络错误、风控、
+    格式异常和角色绑定不一致不会转成这里，也不会触发密码登录。
+    """
+
+    def __init__(self, stage_error: LoginStageError):
+        self.stage_error = stage_error
+        super().__init__('NI 已保存的渠道授权不可用')
+
+
+def _ni_resume_rejection(error: LoginStageError) -> bool:
+    return (
+        error.phase in {'server_list', 'player_login'}
+        and error.status in {'rejected', 'expired', 'captcha_required'}
+    )
+
+
+def _ni_session_login(
+    *,
+    account: Mapping[str, Any],
+    region_id: int,
+    target_server_ids: list[int],
+    authorization: Mapping[str, str],
+    output_dir: pathlib.Path,
+    timeout: float,
+    opener: Any,
+    on_stage: Any,
+    cancel_event: Any | None,
+    resume: bool = False,
+) -> tuple[dict[str, Any], list[int]]:
+    """NI 登录后两步：区服目录 + 角色登录（NI 的 server/list 与 player/login）。
+
+    续登（resume=True）时只发送一次 server/list 与一次 player/login；渠道
+    明确拒绝缓存令牌会抛 NiResumeRejected，由调用方在同一任务内回退一次完整
+    NI 登录。完整登录路径中的拒绝原样抛出。
+    """
+    token = clean_text(authorization.get('token'))
+    uid = clean_text(authorization.get('uid'))
+    uname = clean_text(authorization.get('uname'))
+    if not (token and uid and uname):
+        raise NiResumeRejected(LoginStageError('channel', 'expired', message='NI 已保存的渠道授权不完整'))
+
+    on_stage('server_list', 'checking', None)
+    try:
+        directory = ni_login.fetch_server_directory(uid, timeout=timeout, opener=opener)
+        server_id, address = ni_login.select_server(
+            directory,
+            preferred=target_server_ids[0] if target_server_ids else None,
+            server_range=account_server_range(account),
+        )
+    except game_server_discovery.ServerSelectionError:
+        # 角色候选与已配置区服不一致属于绑定结果，不是授权失效；不要转密码登录。
+        raise
+    except LoginStageError as exc:
+        if resume and _ni_resume_rejection(exc):
+            raise NiResumeRejected(exc) from None
+        raise
+    _check_cancelled(cancel_event)
+    on_stage('server_list', 'passed', None)
+
+    on_stage('player_login', 'checking', None)
+    try:
+        result = ni_login.player_login(
+            address=address,
+            token=token,
+            uid=uid,
+            uname=uname,
+            region_id=region_id,
+            server_id=server_id,
+            output_dir=output_dir,
+            timeout=timeout,
+            opener=opener,
+        )
+    except LoginStageError as exc:
+        if resume and _ni_resume_rejection(exc):
+            raise NiResumeRejected(exc) from None
+        raise
+    _check_cancelled(cancel_event)
+    on_stage('player_login', 'passed', 0)
+    return result, [server_id]
+
+
 def _refresh_account_login_material_impl(
     account_id: str,
     *,
@@ -736,8 +828,21 @@ def _refresh_account_login_material_impl(
     account_library_lock: Any | None = None,
     cancel_event: Any | None = None,
     strict_batch_runtime: bool = False,
+    login_provider: str = '',
 ) -> dict[str, Any]:
     job_id = job_id or str(uuid.uuid4())
+    try:
+        explicit_provider = normalize_login_provider(login_provider)
+    except LoginProviderConfigError:
+        return {
+            'ok': False,
+            'jobId': job_id,
+            'accountId': account_id,
+            'error': '未知的登录方式配置',
+            'errorCode': 'login_provider_invalid',
+            'phase': 'channel',
+        }
+    task_provider = ''
     job = {
         'id': job_id,
         'accountId': account_id,
@@ -769,6 +874,12 @@ def _refresh_account_login_material_impl(
             latest_account = account
             region_id = int(account.get('regionId') or 0)
             job['regionId'] = region_id
+            # 登录方式在任务开始时固定一次：显式单任务参数 > 账号保存的 loginMethod > NI 登录。
+            # 未知配置在发出任何网络请求前失败关闭。
+            task_provider = resolve_login_provider(explicit_provider, account.get('loginMethod'))
+            job['loginProvider'] = task_provider
+            job['message'] = '准备刷新登录 JSON（NI 登录）' if task_provider == 'ni' else '准备刷新登录 JSON'
+            write_job(job_id, job, jobs_dir)
             credential, private_rows = find_private_credential(
                 account_id,
                 private_csv,
@@ -819,7 +930,7 @@ def _refresh_account_login_material_impl(
         # Direct mode also needs one CookieJar for channel/challenge/resume/player.
         login_opener = transport.opener
 
-        set_progress(job, 3, '正在执行渠道 SDK 账号密码登录')
+        set_progress(job, 3, '正在执行渠道 SDK 账号密码登录' if task_provider == 'legacy' else '正在准备 NI 登录')
         phase = 'channel'
         write_job(job_id, job, jobs_dir)
         _check_cancelled(cancel_event)
@@ -830,58 +941,118 @@ def _refresh_account_login_material_impl(
             job['loginDiagnostics'] = diagnostics
             write_job(job_id, job, jobs_dir)
 
-        sdk_material = channel_login.channel_login(
-            account=credential['account'],
-            password=credential['password'],
-            sdk_context=sdk_context,
-            timeout=timeout,
-            opener=login_opener,
-            on_stage=on_login_stage,
-            network_profile=network_profile,
-            cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
-        )
-        diagnostics = mark_stage(diagnostics, 'channel', 'passed', code=sdk_material.get('responseCode'))
-        job['loginDiagnostics'] = diagnostics
-        _check_cancelled(cancel_event)
+        resumed_session = False
+        if task_provider == 'ni':
+            result = None
+            ni_inventory = pathlib.Path(accounts_file).parent / NI_AUTHORIZATION_FILE_NAME
+            try:
+                ni_authorization = load_ni_authorization(
+                    ni_inventory, account_id, credential.get('account'), credential.get('password'))
+            except NiAuthorizationStoreError:
+                raise LoginStageError('channel', 'storage_error', message='NI 授权缓存不可用或格式无效') from None
 
-        if not server_ids:
-            phase = 'server_list'
-            diagnostics = mark_stage(diagnostics, phase, 'checking')
+            if ni_authorization is not None:
+                set_progress(job, 3, '正在使用已保存的 NI 授权续登')
+                write_job(job_id, job, jobs_dir)
+                try:
+                    result, server_ids = _ni_session_login(
+                        account=account, region_id=region_id, target_server_ids=server_ids,
+                        authorization=ni_authorization, output_dir=pathlib.Path(output_dir) / job_id,
+                        timeout=timeout, opener=login_opener, on_stage=on_login_stage,
+                        cancel_event=cancel_event, resume=True)
+                except NiResumeRejected as rejected:
+                    # 渠道明确拒绝已保存授权：同一任务、同一提供方内回退一次完整 NI 登录。
+                    diagnostics = mark_stage(diagnostics, rejected.stage_error.phase, 'expired',
+                                             code=rejected.stage_error.numeric_code)
+                    job['loginDiagnostics'] = diagnostics
+                    write_job(job_id, job, jobs_dir)
+                else:
+                    resumed_session = True
+                    diagnostics = mark_stage(diagnostics, 'channel', 'not_checked')
+                    job['loginDiagnostics'] = diagnostics
+
+            if result is None:
+                set_progress(job, 3, '正在执行 NI 渠道登录（绑定 + 渠道登录）')
+                write_job(job_id, job, jobs_dir)
+                on_login_stage('channel', 'checking', None)
+                channel_material = ni_login.full_channel_login(
+                    account=credential['account'], password=credential['password'],
+                    timeout=timeout, opener=login_opener)
+                on_login_stage('channel', 'passed', channel_material.get('responseCode'))
+                _check_cancelled(cancel_event)
+                ni_authorization = {
+                    'token': channel_material['app_pst'],
+                    'uid': channel_material['uid'],
+                    'uname': channel_material['uname'],
+                }
+                result, server_ids = _ni_session_login(
+                    account=account, region_id=region_id, target_server_ids=server_ids,
+                    authorization=ni_authorization, output_dir=pathlib.Path(output_dir) / job_id,
+                    timeout=timeout, opener=login_opener, on_stage=on_login_stage,
+                    cancel_event=cancel_event, resume=False)
+                try:
+                    save_ni_authorization(
+                        ni_inventory, account_id, credential.get('account'), credential.get('password'),
+                        token=ni_authorization['token'], uid=ni_authorization['uid'], uname=ni_authorization['uname'])
+                except NiAuthorizationStoreError:
+                    raise LoginStageError('account_storage', 'storage_error', message='NI 授权缓存保存失败') from None
+            job['sessionResumed'] = resumed_session
+            diagnostics = material_ready(diagnostics)
             job['loginDiagnostics'] = diagnostics
-            set_progress(job, 4, '正在查询当前渠道身份的角色区服候选，不遍历登录')
-            write_job(job_id, job, jobs_dir)
-            servers = game_server_discovery.fetch_role_servers(
-                clean_text(sdk_material.get('uid')), opener=login_opener, timeout=timeout,
-                user_agent=channel_login.context_value(sdk_context, 'captcha_user_agent',
-                                                       default=game_server_discovery.DEFAULT_USER_AGENT),
+            phase = 'account_storage'
+        else:
+            sdk_material = channel_login.channel_login(
+                account=credential['account'],
+                password=credential['password'],
+                sdk_context=sdk_context,
+                timeout=timeout,
+                opener=login_opener,
+                on_stage=on_login_stage,
+                network_profile=network_profile,
                 cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
             )
-            _check_cancelled(cancel_event)
-            server_id = game_server_discovery.select_role_server(
-                servers, server_range=account_server_range(account, credential))
-            server_ids = [server_id]
-            diagnostics = mark_stage(diagnostics, 'server_list', 'passed')
+            diagnostics = mark_stage(diagnostics, 'channel', 'passed', code=sdk_material.get('responseCode'))
             job['loginDiagnostics'] = diagnostics
-        phase = 'player_login'
-        result = player_login_probe(
-            region_id=region_id,
-            server_ids=server_ids,
-            sdk_material=sdk_material,
-            sdk_context=sdk_context,
-            # Concurrent aliases can resolve to the same player in the same
-            # second. Give each refresh its own directory so login material
-            # atomic temp paths cannot collide across accounts.
-            output_dir=pathlib.Path(output_dir) / job_id,
-            timeout=timeout,
-            job=job,
-            job_id=job_id,
-            jobs_dir=jobs_dir,
-            opener=login_opener,
-            **({'cancel_event': cancel_event} if cancel_event is not None else {}),
-        )
-        diagnostics = material_ready(diagnostics)
-        job['loginDiagnostics'] = diagnostics
-        phase = 'account_storage'
+            _check_cancelled(cancel_event)
+
+            if not server_ids:
+                phase = 'server_list'
+                diagnostics = mark_stage(diagnostics, phase, 'checking')
+                job['loginDiagnostics'] = diagnostics
+                set_progress(job, 4, '正在查询当前渠道身份的角色区服候选，不遍历登录')
+                write_job(job_id, job, jobs_dir)
+                servers = game_server_discovery.fetch_role_servers(
+                    clean_text(sdk_material.get('uid')), opener=login_opener, timeout=timeout,
+                    user_agent=channel_login.context_value(sdk_context, 'captcha_user_agent',
+                                                           default=game_server_discovery.DEFAULT_USER_AGENT),
+                    cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
+                )
+                _check_cancelled(cancel_event)
+                server_id = game_server_discovery.select_role_server(
+                    servers, server_range=account_server_range(account, credential))
+                server_ids = [server_id]
+                diagnostics = mark_stage(diagnostics, 'server_list', 'passed')
+                job['loginDiagnostics'] = diagnostics
+            phase = 'player_login'
+            result = player_login_probe(
+                region_id=region_id,
+                server_ids=server_ids,
+                sdk_material=sdk_material,
+                sdk_context=sdk_context,
+                # Concurrent aliases can resolve to the same player in the same
+                # second. Give each refresh its own directory so login material
+                # atomic temp paths cannot collide across accounts.
+                output_dir=pathlib.Path(output_dir) / job_id,
+                timeout=timeout,
+                job=job,
+                job_id=job_id,
+                jobs_dir=jobs_dir,
+                opener=login_opener,
+                **({'cancel_event': cancel_event} if cancel_event is not None else {}),
+            )
+            diagnostics = material_ready(diagnostics)
+            job['loginDiagnostics'] = diagnostics
+            phase = 'account_storage'
 
         set_progress(job, 5, '写入登录 JSON 并更新账号状态')
         write_job(job_id, job, jobs_dir)
@@ -917,10 +1088,12 @@ def _refresh_account_login_material_impl(
         job.update({
             'status': 'success',
             'finishedAt': now_iso(),
+            'loginProvider': task_provider,
             'loginMaterialPath': result['loginMaterialPath'],
             'playerId': result['playerId'],
             'serverId': result['serverId'],
             'loginDiagnostics': diagnostics,
+            **({'sessionResumed': resumed_session} if task_provider == 'ni' else {}),
         })
         write_job(job_id, job, jobs_dir)
         return {
@@ -931,15 +1104,24 @@ def _refresh_account_login_material_impl(
             'serverId': result['serverId'],
             'playerId': result['playerId'],
             'loginMaterialPath': result['loginMaterialPath'],
+            'loginProvider': task_provider,
             'loginDiagnostics': diagnostics,
+            **({'sessionResumed': resumed_session} if task_provider == 'ni' else {}),
         }
     except Exception as exc:
-        if isinstance(exc, LoginStageError) and exc.phase == 'material':
-            diagnostics = mark_stage(diagnostics, 'player_login', 'passed', code=0)
-        diagnostics = mark_failure(diagnostics, exc, phase)
+        if isinstance(exc, LoginProviderConfigError):
+            pass  # 配置错误发生在任何登录阶段之前，不写入阶段诊断。
+        else:
+            if isinstance(exc, LoginStageError) and exc.phase == 'material':
+                diagnostics = mark_stage(diagnostics, 'player_login', 'passed', code=0)
+            diagnostics = mark_failure(diagnostics, exc, phase)
         job['loginDiagnostics'] = diagnostics
         account_library_error = isinstance(exc, AccountLibrarySyncError)
-        if account_library_error:
+        if isinstance(exc, LoginProviderConfigError):
+            message = '未知的登录方式配置'
+            error_code = 'login_provider_invalid'
+            error_phase = 'channel'
+        elif account_library_error:
             message = str(exc)
             error_code = exc.error_code
             error_phase = exc.phase
@@ -1022,6 +1204,7 @@ def _refresh_account_login_material_impl(
             'accountId': account_id,
             'error': message,
             'loginDiagnostics': diagnostics,
+            **({'loginProvider': task_provider} if task_provider else {}),
         }
         if error_code:
             result.update({'errorCode': error_code, 'phase': error_phase})
@@ -1056,6 +1239,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--adb', default='')
     parser.add_argument('--serial', default='')
     parser.add_argument('--timeout', type=float, default=20)
+    parser.add_argument('--login-provider', default='', help='单任务覆盖登录方式：legacy 或 ni；缺省使用账号保存的 loginMethod，未配置时使用 ni')
     return parser.parse_args()
 
 
@@ -1080,6 +1264,7 @@ def main() -> int:
         auto_discover_server=not args.no_server_discovery,
         timeout=args.timeout,
         job_id=args.job_id,
+        login_provider=args.login_provider,
     )
     print(safe_json(result))
     return 0 if result.get('ok') else 1

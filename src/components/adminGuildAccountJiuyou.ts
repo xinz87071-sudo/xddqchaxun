@@ -35,6 +35,7 @@ export type JiuyouGroupAccountJobResponse = Pick<
   JiuyouCaptureJob,
   'status' | 'groupCount' | 'addedGroupCount' | 'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'
 > & JiuyouGroupAccountData & {
+  id?: string
   accounts?: JiuyouGroupAccountRecoveryFields[]
 }
 
@@ -80,6 +81,7 @@ export function createJiuyouGroupAccountJobPoller(options: {
     try {
       const job = await options.fetchJob(options.jobId)
       if (disposed || finished) return
+      if (job.id != null && job.id !== options.jobId) throw new Error('采集任务编号不匹配')
       if (job.status === 'queued' || job.status === 'running') {
         options.onStatus({ accountId: options.accountId, status: job.status })
         return

@@ -67,7 +67,7 @@ def main() -> int:
         'auto_captcha.test_auto_captcha_observation',
         'test_login_and_collect_cross_region',
         'test_captcha_gate_scope', 'test_captcha_image_reason',
-        'test_game_server_discovery', 'test_game_session',
+        'test_game_server_discovery', 'test_game_session', 'test_ni_login', 'test_ni_login_provider',
         'test_refresh_login_material_from_credentials', 'test_collect_cross_region',
         'test_daily_update_cross_regions', 'test_direct_holyland_union_list_ws',
         'test_direct_cross_top_unions_ws', 'test_capture_mumu_login_material',

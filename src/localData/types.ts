@@ -731,6 +731,7 @@ export interface ManualRatingScope {
 
 export interface StoredCrossAccount {
   id: string
+  groupName?: string
   label: string
   crossServerName?: string
   regionId?: number | null
@@ -743,6 +744,8 @@ export interface StoredCrossAccount {
   ratingAccount?: boolean
   /** Most recent submission through a guild member's rating-account form. */
   playerSubmittedAt?: string | null
+  /** Per-account game login provider; absent means legacy. Unknown stored values fail closed in the backend. */
+  loginMethod?: 'legacy' | 'ni'
   /** Legacy persisted field; eligibility no longer depends on it and public responses omit it. */
   ratingReviewStatus?: 'pending' | 'approved'
   loginMaterialPath?: string
@@ -786,6 +789,10 @@ export interface PrivateCrossCredential {
 }
 
 export interface CollectionJob {
+  /** Reported by the running implementation, not the configured default. */
+  loginProvider?: 'legacy' | 'authorized_resume' | 'ni'
+  /** NI login only: true when the saved channel authorization was resumed without password login. */
+  sessionResumed?: boolean
   schemaVersion?: 2
   source?: 'pool' | 'mumu'
   state?: 'running' | 'succeeded' | 'failed' | 'needs_selection'
@@ -1112,6 +1119,8 @@ export interface JiuyouScheduleConfig {
 }
 
 export interface JiuyouScheduleAccount {
+  /** Opaque change marker for role-specific feedback on the admin workbench. */
+  roleRevision?: string
   serverRange?: string | null
   serverId?: number | null
   hasLoginMaterial?: boolean

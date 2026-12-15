@@ -181,13 +181,37 @@ describe('account-bound current-JSON Jiuyou concurrency', () => {
     expect(fixture.job.mock.calls).toEqual([['jiuyou-A'], ['jiuyou-A']])
   })
 
-  it('keeps other MuMu, cross-server and manual-rating workflows globally blocked during Jiuyou', async () => {
+  it('only blocks conflicting actions on the card running Jiuyou', async () => {
     fixture.rows = fixture.rows.map(row => ({ ...row, manualRatingScope: { minSid: 101, maxSid: 102, updatedAt: at } }))
     await render(); await click(capture('A'))
-    const buttons = [...card('B').querySelectorAll('button')]
     for (const label of ['当前 MuMu 获取 JSON', '使用 JSON 采集跨服', '刷新 JSON 并采集范围']) {
-      expect(buttons.find(button => button.textContent?.includes(label))?.disabled).toBe(true)
+      for (const id of ['A', 'B']) {
+        const buttons = [...card(id).querySelectorAll('button')]
+        expect(buttons.find(button => button.textContent?.includes(label))?.disabled).toBe(id === 'A')
+      }
     }
     expect(capture('B').disabled).toBe(false)
   })
+})
+
+it.each([{ playerId: 600002 }, { serverId: 310009 }, { regionId: 7 }])('keeps single-card group results on the starting role after %j changes', async changed => {
+  fixture.rows[0] = { ...fixture.rows[0], serverId: 310001, playerId: 600001 }
+  fixture.job.mockImplementationOnce(async () => {
+    fixture.rows = [{ ...fixture.rows[0], ...changed }, fixture.rows[1]]
+    return { id: 'jiuyou-A', status: 'success', groupCount: 27 }
+  })
+  await render(); await click(capture('A'))
+  expect(card('A').textContent).not.toMatch(/九幽分组采集成功|27 个分组/)
+  expect(fixture.start).toHaveBeenCalledTimes(1)
+})
+
+it('rejects progress tagged with another capture job without submitting again', async () => {
+  fixture.job.mockResolvedValueOnce({ id: 'jiuyou-B', status: 'success', groupCount: 27 })
+    .mockResolvedValueOnce({ id: 'jiuyou-A', status: 'success', groupCount: 9 })
+  await render(); await click(capture('A'))
+  expect(card('A').textContent).not.toContain('27 个分组')
+  expect(card('A').textContent).toContain('任务编号不匹配')
+  await tick()
+  expect(card('A').textContent).toContain('9 个分组')
+  expect(fixture.start).toHaveBeenCalledTimes(1)
 })

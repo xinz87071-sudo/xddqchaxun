@@ -2274,6 +2274,9 @@ async function jiuyouScheduleView(accountQuery = '') {
       mountainSid: home?.sid || null,
       serverRange: safeRuntime?.serverRange || null,
       serverId: safeRuntime?.serverId || null,
+      // Do not add the character ID to the schedule response. Same-server role changes invalidate old UI results.
+      roleRevision: safeRuntime?.playerId
+        ? createHash('sha256').update(JSON.stringify([accountId, safeRuntime.playerId])).digest('hex') : undefined,
       hasLoginMaterial: safeRuntime?.hasLoginMaterial === true,
       loginMaterialFileExists: safeRuntime?.loginMaterialFileExists,
       loginMaterialCapturedAt: safeRuntime?.loginMaterialCapturedAt || null,
@@ -2351,6 +2354,7 @@ async function upsertPrivateCrossAccount(input: {
 
 async function upsertRuntimeCrossAccount(input: {
   accountId?: string
+  groupName?: string
   accountText?: string
   regionId: number
   crossServerName: string
@@ -2389,6 +2393,7 @@ async function upsertRuntimeCrossAccount(input: {
     const account: StoredCrossAccount = {
       ...(existing || {}),
       id,
+      ...(input.groupName ? { groupName: input.groupName } : {}),
       label: existing?.label || `${input.regionId} ${input.crossServerName}${input.accountText ? ` ${input.accountText}` : ''}`,
       crossServerName: input.crossServerName,
       regionId: input.regionId,
@@ -2829,12 +2834,16 @@ function runPythonBinary(args: string[], input: Buffer): Promise<Buffer> {
   })
 }
 
-async function findExistingPrivateAccountId(regionId: number, accountText: string) {
+async function findExistingPrivateAccountId(regionId: number, accountText: string, createOnly = false) {
   const rows = await readPrivateAccountRows()
   const existingPrivate = rows.find((row) => (
     Number(row.region_id) === regionId
     && cleanText(row.account) === accountText
   ))
+  // Check before the legacy ID fallback, under the same storage lock as insertion.
+  if (createOnly && existingPrivate) {
+    throw new RequestSecurityError(409, 'cross_account_exists', '该账号在这个跨服已存在，未覆盖原记录。')
+  }
   const accountId = cleanText(existingPrivate?.account_id)
   if (accountId) return accountId
   if (existingPrivate) {
@@ -2846,6 +2855,8 @@ async function findExistingPrivateAccountId(regionId: number, accountText: strin
 
 async function saveCrossRegionCredential(input: {
   accountId?: string
+  createOnly?: boolean
+  groupName?: string
   regionId: number
   crossServerName: string
   serverRange: string
@@ -2859,9 +2870,11 @@ async function saveCrossRegionCredential(input: {
   playerSubmitted?: boolean
 }) {
   return await accountStorage.run(async () => {
-    const accountId = cleanText(input.accountId) || await findExistingPrivateAccountId(input.regionId, input.account)
+    const explicitId = input.createOnly ? '' : cleanText(input.accountId)
+    const accountId = explicitId || await findExistingPrivateAccountId(input.regionId, input.account, input.createOnly)
     const runtime = await upsertRuntimeCrossAccount({
       accountId,
+      groupName: input.groupName,
       accountText: input.account,
       regionId: input.regionId,
       crossServerName: input.crossServerName,
@@ -3739,7 +3752,7 @@ async function startLoginCollectJob(accountId: string, regionId: number, serverI
   return jobId
 }
 
-function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
+function startRefreshLoginMaterialJob(accountId: string, serverId?: number, loginProvider?: string) {
 
   if (activeCollectionAccounts.has(accountId)) {
     throw new Error('该账号已有任务正在执行')
@@ -3750,6 +3763,9 @@ function startRefreshLoginMaterialJob(accountId: string, serverId?: number) {
   const refresher = path.join(LOCAL_SCRIPTS_ROOT, 'login_gateway.py')
   const args = [refresher, '--account-id', accountId, '--job-id', jobId]
   if (serverId != null) args.push('--server-id', String(serverId))
+  // An explicit provider freezes the account's saved login method for this task;
+  // the backend still validates it and fails closed on unknown values.
+  if (loginProvider) args.push('--login-provider', loginProvider)
   activeCollectionAccounts.set(accountId, jobId)
   let settlement: Promise<void> | null = null
   const settle = () => {
@@ -6531,8 +6547,14 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (!crossServerName || !serverRangeText || serverStart == null || serverEnd == null || serverEnd < serverStart) {
               return sendJson(res, 400, { ok: false, error: 'missing_region_meta', message: '跨服名和服段不能为空' })
             }
+            const groupName = cleanText(input.groupName)
+            if (groupName.length > 64 || /[\r\n\t]/.test(groupName)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_account_group', message: '请填写不超过 64 个字符的单行分组名' })
+            }
             const { account, rows } = await saveCrossRegionCredential({
               accountId: cleanText(input.accountId) || undefined,
+              createOnly: input.createOnly === true,
+              groupName,
               regionId,
               crossServerName,
               serverRange: serverRangeText,
@@ -7182,7 +7204,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const accountId = decodeURIComponent(refreshLoginMaterialMatch[1])
             const input = await readRequestJson(req)
             const accounts = await loadStoredAccounts()
-            if (!accounts.some((account) => account.id === accountId)) {
+            const account = accounts.find((row) => row.id === accountId)
+            if (!account) {
               return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
             }
             let serverId: number | undefined
@@ -7192,7 +7215,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 return sendJson(res, 400, { ok: false, error: 'login_server_selection_invalid', message: '区服选择不属于该账号的有效候选，或任务已过期，请重新确认' })
               }
             }
-            const jobId = startRefreshLoginMaterialJob(accountId, serverId)
+            const jobId = startRefreshLoginMaterialJob(accountId, serverId, cleanText(account.loginMethod) || undefined)
             return sendJson(res, 202, { jobId, status: 'running' })
           }
 
@@ -7219,6 +7242,41 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 account: sanitizeCrossAccount(updated),
                 rows: nextAccounts.map(sanitizeCrossAccount),
             })
+            })
+          }
+
+          const accountLoginMethodMatch = pathname.match(/^\/local-admin\/cross-accounts\/([^/]+)\/login-method$/)
+          if (accountLoginMethodMatch && req.method === 'POST') {
+            return await accountStorage.run(async () => {
+              const accountId = decodeURIComponent(accountLoginMethodMatch[1])
+              const input = await readRequestJson(req)
+              const loginMethod = cleanText(input.loginMethod)
+              if (loginMethod !== 'legacy' && loginMethod !== 'ni') {
+                return sendJson(res, 400, {
+                  ok: false, error: 'invalid_login_method', message: '登录方式只能是 legacy 或 ni',
+                })
+              }
+              if (activeCollectionAccounts.has(accountId)) {
+                return sendJson(res, 409, {
+                  ok: false, error: 'account_task_running', message: '该账号正在执行任务，完成后再切换登录方式',
+                })
+              }
+              const accounts = await loadStoredAccounts()
+              const account = accounts.find((row) => row.id === accountId)
+              if (!account) {
+                return sendJson(res, 404, { ok: false, error: 'cross_account_not_found', message: '未找到跨区账号' })
+              }
+              const updated: StoredCrossAccount = {
+                ...account,
+                loginMethod,
+                updatedAt: new Date().toISOString(),
+              }
+              const nextAccounts = accounts.map((row) => row.id === accountId ? updated : row)
+              await writeJsonAtomic(LOCAL_ACCOUNTS_FILE, nextAccounts)
+              const safeRows = await sanitizeStoredCrossAccounts(nextAccounts)
+              const safeAccount = safeRows.find((row) => row.id === accountId)
+              auditRequest(req, 'admin_cross_account_login_method_saved', true, { accountId, loginMethod }, authUser)
+              return sendJson(res, 200, { ok: true, account: safeAccount, rows: safeRows })
             })
           }
 

@@ -230,7 +230,8 @@
         "collect_full_union_pool.py",
         "collection_control.py",
         "direct_member_attrs_ws.py",
-        "history_db.py"
+        "history_db.py",
+        "rating_quota_collection.py"
       ]
     },
     "collect_full_union_pool.py": {
@@ -263,6 +264,7 @@
       "dependencies": [
         "account_task_lock.py",
         "direct_guixu_ws.py",
+        "guixu_levels.py",
         "guixu_workbook.py",
         "runtime_paths.py"
       ]
@@ -298,7 +300,8 @@
         "direct_cross_top_unions_ws.py",
         "direct_union_detail_ws.py",
         "game_ws_session.py",
-        "jiuyou_existing_login_json.py"
+        "jiuyou_existing_login_json.py",
+        "login_diagnostics.py"
       ]
     },
     "collect_manual_rating_account.py": {
@@ -461,16 +464,23 @@
         "direct_union_detail_ws.py"
       ]
     },
-    "guixu_workbook.py": {
+    "guixu_levels.py": {
       "role": "web-support",
       "dependencies": []
+    },
+    "guixu_workbook.py": {
+      "role": "web-support",
+      "dependencies": [
+        "guixu_levels.py"
+      ]
     },
     "history_db.py": {
       "role": "web-entry",
       "dependencies": [
         "member_merge_observations.py",
         "member_search.py",
-        "rating_merge_epochs.py"
+        "rating_merge_epochs.py",
+        "rating_quota_collection.py"
       ]
     },
     "history_db_daily_test.py": {
@@ -556,6 +566,10 @@
         "runtime_paths.py"
       ]
     },
+    "login_providers.py": {
+      "role": "web-support",
+      "dependencies": []
+    },
     "manual_captcha.py": {
       "role": "web-support",
       "dependencies": []
@@ -580,6 +594,20 @@
       "role": "web-support",
       "dependencies": [
         "network_profiles.py"
+      ]
+    },
+    "ni_login.py": {
+      "role": "web-support",
+      "dependencies": [
+        "game_server_discovery.py",
+        "game_session.py",
+        "login_diagnostics.py"
+      ]
+    },
+    "ni_login_authorization_store.py": {
+      "role": "web-support",
+      "dependencies": [
+        "runtime_paths.py"
       ]
     },
     "planner_local_data.py": {
@@ -662,8 +690,11 @@
         "game_session.py",
         "login_diagnostics.py",
         "login_gateway.py",
+        "login_providers.py",
         "network_profiles.py",
         "network_transport.py",
+        "ni_login.py",
+        "ni_login_authorization_store.py",
         "private_accounts_workbook.py",
         "runtime_paths.py"
       ]
