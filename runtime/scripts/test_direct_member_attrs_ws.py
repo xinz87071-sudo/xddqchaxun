@@ -148,20 +148,58 @@ class DirectMemberAttrsRawValueTests(unittest.TestCase):
         self.assertEqual(
             attrs.DEFAULT_SELECTED_TYPES,
             {
-                '增伤': 21,
-                '减伤': 22,
-                '强疗': 25,
-                '弱疗': 26,
-                '强灵': 27,
-                '弱灵': 28,
-                '格挡': 35,
-                '抗格挡': 36,
-                '破甲': 37,
-                '抗破甲': 38,
+                '增伤': 21, '减伤': 22, '强疗': 25, '弱疗': 26, '强灵': 27, '弱灵': 28,
+                '格挡': 35, '抗格挡': 36, '破甲': 37, '抗破甲': 38,
+                '强化暴伤': 23, '弱化暴伤': 24,
+                '攻击': 1, '生命': 2, '防御': 3, '敏捷': 4,
+                '击晕': 5, '暴击': 6, '连击': 7, '反击': 8, '闪避': 9, '吸血': 10,
+                '抗击晕': 11, '抗连击': 12, '抗暴击': 13, '抗闪避': 14, '抗反击': 15, '抗吸血': 16,
+                '无视战斗属性': 32, '无视战斗抗性': 33,
+                '强化道法伤害': 31, '弱化道法伤害': 34, '道法连击': 41, '抗道法连击': 42,
+                '护盾': 39, '弱化护盾': 40,
+                '灵兽压制': 43, '抗灵兽压制': 44, '灵兽鼓舞': 45, '抗灵兽鼓舞': 46,
+                '强化玄诀': 48, '弱化玄诀': 49, '强化法相': 52, '弱化法相': 53,
+                '强化本命物': 58, '弱化本命物': 59, '无双击破': 54, '无双守护': 55,
+                '神躯威压': 56, '神躯抗性': 57, '至宝威压': 60, '至宝抗性': 61,
+                '本源威压': 62, '本源抗性': 63, '丹道威压': 64, '丹道抗性': 65,
+                '灵压': 50, '道力抗性': 51,
             },
         )
+        self.assertEqual(len(set(attrs.DEFAULT_SELECTED_TYPES.values())), 58)
         serialized = json.loads(json.dumps({'selected': selected}, ensure_ascii=False))
         self.assertIsNone(serialized['selected']['抗格挡'])
+
+
+class DirectMemberAttrsExtendedFormattingTests(unittest.TestCase):
+    def test_extended_attributes_split_percent_integer_and_bigint(self):
+        attribute_list = [
+            {'type': 1, 'value': '58416263291927'},
+            {'type': 4, 'value': '231783226'},
+            {'type': 9, 'value': '19050'},
+            {'type': 13, 'value': '23161'},
+            {'type': 31, 'value': '495'},
+            {'type': 39, 'value': '23'},
+            {'type': 43, 'value': '4843'},
+            {'type': 52, 'value': '655'},
+            {'type': 54, 'value': '0'},
+            {'type': 64, 'value': '4788'},
+            {'type': 50, 'value': '19000'},
+        ]
+        selected, selected_raw = attrs.select_attribute_values(attribute_list, attrs.DEFAULT_SELECTED_TYPES)
+        self.assertEqual(selected['攻击'], '58416263291927')
+        self.assertEqual(selected['敏捷'], '231783226')
+        self.assertEqual(selected['闪避'], '1905.0%')
+        self.assertEqual(selected['抗暴击'], '2316.1%')
+        self.assertEqual(selected['强化道法伤害'], '49.5%')
+        self.assertEqual(selected['护盾'], '2.3%')
+        self.assertEqual(selected['灵兽压制'], '4843')
+        self.assertEqual(selected['强化法相'], '65.5%')
+        self.assertEqual(selected['无双击破'], '0.0%')
+        self.assertEqual(selected['丹道威压'], '4788')
+        self.assertEqual(selected['灵压'], '19000')
+        self.assertEqual(selected_raw['攻击'], '58416263291927')
+        self.assertEqual(selected['暴击'], '')
+        self.assertEqual(selected_raw['暴击'], '')
 
 
 if __name__ == '__main__':

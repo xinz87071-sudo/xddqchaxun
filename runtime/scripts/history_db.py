@@ -99,6 +99,44 @@ def member_combat_attribute_values(
     )
 
 
+EXTRA_ATTRIBUTE_LABELS = frozenset("""
+    强化暴伤 弱化暴伤 攻击 生命 防御 敏捷
+    击晕 暴击 连击 反击 闪避 吸血 抗击晕 抗连击 抗暴击 抗闪避 抗反击 抗吸血
+    无视战斗属性 无视战斗抗性 强化道法伤害 弱化道法伤害 道法连击 抗道法连击 护盾 弱化护盾
+    灵兽压制 抗灵兽压制 灵兽鼓舞 抗灵兽鼓舞 强化玄诀 弱化玄诀 强化法相 弱化法相
+    强化本命物 弱化本命物 无双击破 无双守护 神躯威压 神躯抗性 至宝威压 至宝抗性
+    本源威压 本源抗性 丹道威压 丹道抗性 灵压 道力抗性
+""".split())
+
+
+def member_extra_attributes_json(result: dict[str, Any]) -> str | None:
+    """Serialize non-legacy selectedRaw labels (or prebuilt member field) as JSON text."""
+    raw = result.get('extra_attributes') or result.get('selectedRaw')
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    extra = {
+        label: str(value).strip()
+        for label, value in raw.items()
+        if label in EXTRA_ATTRIBUTE_LABELS and re.fullmatch(r'[+-]?[0-9]{1,128}', str(value).strip())
+    }
+    if not extra:
+        return None
+    return json.dumps(extra, ensure_ascii=False, separators=(',', ':'))
+
+
+def merge_extra_sql(table: str) -> str:
+    """Merge only observed values into the same daily row or latest snapshot."""
+    return f"""case
+        when excluded.extra_attributes is null then {table}.extra_attributes
+        when json_valid({table}.extra_attributes) then json_patch({table}.extra_attributes, excluded.extra_attributes)
+        else excluded.extra_attributes end"""
+
+
 def to_int(value: Any, default: int | None = None) -> int | None:
     try:
         if value is None or value == '':
@@ -188,8 +226,8 @@ def ensure_member_level_columns(conn: sqlite3.Connection) -> None:
             columns.add(column)
 
 
-def ensure_member_combat_columns(conn: sqlite3.Connection) -> None:
-    """Add nullable raw-string combat attributes to all member history tables."""
+def ensure_member_attribute_columns(conn: sqlite3.Connection) -> None:
+    """Migrate old databases with nullable raw combat values and extended JSON."""
     for table in (
         'member_attr_history',
         'member_daily_history',
@@ -199,7 +237,7 @@ def ensure_member_combat_columns(conn: sqlite3.Connection) -> None:
             row[1]
             for row in conn.execute(f'pragma table_info({table})').fetchall()
         }
-        for column in MEMBER_COMBAT_ATTR_COLUMNS:
+        for column in (*MEMBER_COMBAT_ATTR_COLUMNS, 'extra_attributes'):
             if column in columns:
                 continue
             try:
@@ -358,7 +396,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         '''
     )
     ensure_member_level_columns(conn)
-    ensure_member_combat_columns(conn)
+    ensure_member_attribute_columns(conn)
     conn.execute(
         '''
         create table if not exists member_union_status (
@@ -738,6 +776,7 @@ def _import_full_member_rows(
             if region_id <= 0 or not union_id:
                 continue
             attrs_ok = member.get('attrs_ok') is True
+            extra_attributes = member_extra_attributes_json(member) if attrs_ok else None
             daily_damage_buff = (
                 None
                 if member.get('damage_buff') in (None, '')
@@ -797,11 +836,13 @@ def _import_full_member_rows(
                   position, rate, damage_buff, damage_reduction,
                   strong_heal, weak_heal, strong_spirit, weak_spirit,
                   parry, reduce_parry, breaking_armor, reduce_breaking_armor,
-                  universe_level, universe_puzzle_level, divine_spinal_level
+                  universe_level, universe_puzzle_level, divine_spinal_level,
+                  extra_attributes
                 ) select
                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                  ?, ?, ?, ?, ?
+                  ?, ?, ?, ?, ?,
+                  ?
                 where ?
                 on conflict(player_id, recorded_day) do update set
                   recorded_at=excluded.recorded_at,
@@ -868,7 +909,8 @@ def _import_full_member_rows(
                   divine_spinal_level=case
                     when excluded.divine_spinal_level is null then member_daily_history.divine_spinal_level
                     else excluded.divine_spinal_level
-                  end
+                  end,
+                  extra_attributes={merge_extra_sql('member_daily_history')}
                 where excluded.recorded_at {'>' if count_exact_evidence else '>='} member_daily_history.recorded_at
                 ''',
                 (
@@ -889,6 +931,7 @@ def _import_full_member_rows(
                     *daily_latest_values,
                     *daily_combat_values,
                     *level_values,
+                    extra_attributes,
                     has_current_power,
                 ),
             )
@@ -935,15 +978,16 @@ def _import_full_member_rows(
                 )
                 latest_error = '' if attrs_ok else to_text(member.get('attr_error'))[:500]
                 conn.execute(
-                    '''
+                    f'''
                     insert into member_latest_attributes (
                       player_id, server_id, region_id, union_id, player_name,
                       union_name, damage_buff, damage_reduction, strong_heal,
                       weak_heal, strong_spirit, weak_spirit,
                       parry, reduce_parry, breaking_armor, reduce_breaking_armor,
                       universe_level, universe_puzzle_level, divine_spinal_level,
+                      extra_attributes,
                       updated_at, last_error
-                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     on conflict(player_id) do update set
                       server_id=excluded.server_id,
                       region_id=excluded.region_id,
@@ -963,6 +1007,7 @@ def _import_full_member_rows(
                       universe_level=case when excluded.universe_level is null then member_latest_attributes.universe_level else excluded.universe_level end,
                       universe_puzzle_level=case when excluded.universe_puzzle_level is null then member_latest_attributes.universe_puzzle_level else excluded.universe_puzzle_level end,
                       divine_spinal_level=case when excluded.divine_spinal_level is null then member_latest_attributes.divine_spinal_level else excluded.divine_spinal_level end,
+                      extra_attributes={merge_extra_sql('member_latest_attributes')},
                       updated_at=excluded.updated_at,
                       last_error=excluded.last_error
                     where excluded.updated_at >= member_latest_attributes.updated_at
@@ -977,6 +1022,7 @@ def _import_full_member_rows(
                         *attribute_values,
                         *combat_attribute_values,
                         *level_values,
+                        extra_attributes,
                         normalized_at,
                         latest_error,
                     ),
@@ -1185,7 +1231,7 @@ def query_current_union_members(
                        attrs.reduce_breaking_armor,
                        attrs.universe_level, attrs.universe_puzzle_level,
                        attrs.divine_spinal_level, attrs.updated_at as attrs_updated_at,
-                       attrs.last_error as attr_error
+                       attrs.extra_attributes, attrs.last_error as attr_error
                 from member_union_status as status
                 left join member_monthly_ratings as monthly
                   on monthly.rating_month = ? and monthly.region_id = status.region_id
@@ -1212,7 +1258,7 @@ def query_current_union_members(
                        attrs.universe_level, attrs.universe_puzzle_level,
                        attrs.divine_spinal_level,
                        attrs.updated_at as attrs_updated_at,
-                       attrs.last_error as attr_error
+                       attrs.extra_attributes, attrs.last_error as attr_error
                 from member_union_status as status
                 left join member_latest_attributes as attrs on attrs.player_id = status.player_id
                 where status.region_id = ? and status.union_id = ?
@@ -1243,6 +1289,7 @@ def query_current_union_members(
                        attrs.reduce_breaking_armor,
                        attrs.universe_level, attrs.universe_puzzle_level,
                        attrs.divine_spinal_level, attrs.updated_at as attrs_updated_at,
+                       coalesce(nullif(attrs.extra_attributes, ''), daily.extra_attributes) as extra_attributes,
                        attrs.last_error as attr_error
                 from member_daily_history as daily inner join latest
                   on latest.recorded_day = daily.recorded_day
@@ -1272,6 +1319,7 @@ def query_current_union_members(
                    attrs.universe_level,
                    attrs.universe_puzzle_level, attrs.divine_spinal_level,
                    attrs.updated_at as attrs_updated_at,
+                   coalesce(nullif(attrs.extra_attributes, ''), daily.extra_attributes) as extra_attributes,
                    attrs.last_error as attr_error
             from member_daily_history as daily
             inner join latest on latest.recorded_day = daily.recorded_day
@@ -2140,6 +2188,7 @@ def full_member_rows_from_snapshot(
             'strong_spirit': selected_raw_value(result, '强灵'),
             'weak_spirit': selected_raw_value(result, '弱灵'),
             **dict(zip(MEMBER_COMBAT_ATTR_COLUMNS, combat_values)),
+            'extra_attributes': member_extra_attributes_json(result),
             'universe_level': to_int(result.get('universe_level')),
             'universe_puzzle_level': to_int(result.get('universe_puzzle_level')),
             'divine_spinal_level': to_int(result.get('divine_spinal_level')),
@@ -2297,15 +2346,16 @@ def import_snapshot_file(
                 continue
             combat_values = member_combat_attribute_values(result, member)
             conn.execute(
-                '''
+                f'''
                 insert into member_attr_history (
                   region_id, union_id, player_id, server_id, player_name, union_name,
                   fight_power, position, rate, realm_id,
                   damage_buff, damage_reduction, strong_heal, weak_heal, strong_spirit, weak_spirit,
                   parry, reduce_parry, breaking_armor, reduce_breaking_armor,
                   universe_level, universe_puzzle_level, divine_spinal_level,
+                  extra_attributes,
                   ok, error, recorded_at, source_path
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 on conflict(region_id, union_id, player_id, recorded_at) do update set
                   server_id=excluded.server_id,
                   player_name=excluded.player_name,
@@ -2327,6 +2377,7 @@ def import_snapshot_file(
                   universe_level=case when excluded.universe_level is null then member_attr_history.universe_level else excluded.universe_level end,
                   universe_puzzle_level=case when excluded.universe_puzzle_level is null then member_attr_history.universe_puzzle_level else excluded.universe_puzzle_level end,
                   divine_spinal_level=case when excluded.divine_spinal_level is null then member_attr_history.divine_spinal_level else excluded.divine_spinal_level end,
+                  extra_attributes={merge_extra_sql('member_attr_history')},
                   ok=excluded.ok,
                   error=excluded.error,
                   source_path=excluded.source_path
@@ -2352,6 +2403,7 @@ def import_snapshot_file(
                     to_int(result.get('universe_level')),
                     to_int(result.get('universe_puzzle_level')),
                     to_int(result.get('divine_spinal_level')),
+                    member_extra_attributes_json(result) if result.get('ok') else None,
                     1 if result.get('ok') else 0,
                     to_text(result.get('error')),
                     recorded_at,
@@ -3246,6 +3298,8 @@ def query_member_power_history(
         provenance_fields = '''
             provenance.source_kind, provenance.source_recorded_at
         ''' if has_provenance else "'' as source_kind, '' as source_recorded_at"
+        daily_extra = 'daily.extra_attributes' if include_all_attributes else 'null'
+        legacy_extra = 'extra_attributes' if include_all_attributes else 'null'
         daily_rows = conn.execute(
             f'''
             select daily.recorded_day, daily.recorded_at, daily.fight_power, daily.realm_id,
@@ -3254,7 +3308,7 @@ def query_member_power_history(
                    daily.strong_spirit, daily.weak_spirit,
                    daily.parry, daily.reduce_parry, daily.breaking_armor,
                    daily.reduce_breaking_armor,
-                   {provenance_fields}
+                   {daily_extra} as extra_attributes, {provenance_fields}
             from member_daily_history as daily
             {provenance_join}
             {daily_where}
@@ -3271,6 +3325,7 @@ def query_member_power_history(
                          recorded_at, damage_buff, damage_reduction,
                          strong_heal, weak_heal, strong_spirit, weak_spirit,
                          parry, reduce_parry, breaking_armor, reduce_breaking_armor,
+                         {legacy_extra} as extra_attributes,
                          row_number() over (
                            partition by substr(recorded_at, 1, 10)
                            order by recorded_at desc, source_path desc, region_id, union_id
@@ -3289,11 +3344,12 @@ def query_member_power_history(
                       or nullif(reduce_parry, '') is not null
                       or nullif(breaking_armor, '') is not null
                       or nullif(reduce_breaking_armor, '') is not null
+                      or nullif({legacy_extra}, '') is not null
                     )
                 )
                 select recorded_day, damage_buff, damage_reduction,
                        strong_heal, weak_heal, strong_spirit, weak_spirit,
-                       parry, reduce_parry, breaking_armor, reduce_breaking_armor
+                       parry, reduce_parry, breaking_armor, reduce_breaking_armor, extra_attributes
                 from filtered
                 where day_rank = 1
                 ''',
@@ -3302,7 +3358,7 @@ def query_member_power_history(
             legacy_attrs_by_day = {
                 row['recorded_day']: {
                     column: row[column]
-                    for column in ('damage_buff', 'damage_reduction', *LATEST_ATTR_COLUMNS[2:], *MEMBER_COMBAT_ATTR_COLUMNS)
+                    for column in ('damage_buff', 'damage_reduction', *LATEST_ATTR_COLUMNS[2:], *MEMBER_COMBAT_ATTR_COLUMNS, 'extra_attributes')
                 }
                 for row in legacy_daily_rows
             }
@@ -3353,6 +3409,9 @@ def query_member_power_history(
                 }
                 if include_all_attributes:
                     item.update(latest_attributes)
+                    extra = (None if fallback else row['extra_attributes']) or legacy_attrs.get('extra_attributes')
+                    if extra:
+                        item['extra_attributes'] = extra
                 if fallback:
                     item['source_kind'] = source_kind
                     item['source_recorded_at'] = row['source_recorded_at'] or row['recorded_at']
@@ -3363,6 +3422,7 @@ def query_member_power_history(
               select recorded_at, fight_power, realm_id, damage_buff, damage_reduction,
                      strong_heal, weak_heal, strong_spirit, weak_spirit,
                      parry, reduce_parry, breaking_armor, reduce_breaking_armor,
+                     {legacy_extra} as extra_attributes,
                      row_number() over (
                        partition by substr(recorded_at, 1, 10)
                        order by recorded_at desc, source_path desc, region_id, union_id
@@ -3374,7 +3434,7 @@ def query_member_power_history(
                    filtered.damage_buff, filtered.damage_reduction,
                    filtered.strong_heal, filtered.weak_heal, filtered.strong_spirit, filtered.weak_spirit,
                    filtered.parry, filtered.reduce_parry, filtered.breaking_armor,
-                   filtered.reduce_breaking_armor
+                   filtered.reduce_breaking_armor, filtered.extra_attributes
             from filtered
             where day_rank = 1
             order by filtered.recorded_at asc
@@ -3392,6 +3452,7 @@ def query_member_power_history(
             'role_level': to_int(row['realm_id'], 0) or 0,
             'damage_buff': row['damage_buff'],
             'damage_reduction': row['damage_reduction'],
+            **({'extra_attributes': row['extra_attributes']} if row['extra_attributes'] else {}),
             **({
                 column: nullable_raw_text(row[column])
                 for column in LATEST_ATTR_COLUMNS[2:]
@@ -3553,6 +3614,7 @@ def iter_search_latest_local_data(
                         'universe_puzzle_level': row['universe_puzzle_level'],
                         'divine_spinal_level': row['divine_spinal_level'],
                         'attrs_updated_at': row['attrs_updated_at'] or '',
+                        'extra_attributes': row['extra_attributes'] if 'extra_attributes' in row.keys() else None,
                     } for row in batch['rows']]
                     yield {'type': 'members', 'rows': members}
 

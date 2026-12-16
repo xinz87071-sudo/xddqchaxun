@@ -3,6 +3,7 @@ const auth = require('../../services/auth')
 const { formatAttrPercent, formatRawAttributeValue, formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
+const { buildAttributeSections } = require('../../services/extraAttributes')
 
 const MEMBER_HISTORY_RANGES = [7, 15, 30, 45, 60, 90, 180, 365]
 const REALMS = [
@@ -119,6 +120,16 @@ function normalizeMember(member) {
   const rate = normalizedRate(member.rate)
   const hasWorldLevel = member.universe_level != null
   const hasSpinalLevel = member.divine_spinal_level != null
+  const attributes = MEMBER_ATTRIBUTES.map((attribute) => ({
+    ...attribute,
+    value: attribute.format === 'raw'
+      ? rawMemberAttribute(member[attribute.key])
+      : formatAttrPercent(member[attribute.key]),
+  }))
+  const extra = member.extra_attributes || member.extraAttributes
+  const panel = extra
+    ? buildAttributeSections(extra, attributes)
+    : { attributes, attributeSections: [], attributeCount: attributes.filter(attr => attr.value !== '—').length }
   return {
     ...member,
     rate,
@@ -131,12 +142,7 @@ function normalizeMember(member) {
     worldLevelText: hasWorldLevel ? formatNumber(member.universe_level) : '',
     hasSpinalLevel,
     spinalLevelText: hasSpinalLevel ? formatNumber(member.divine_spinal_level) : '',
-    attributes: MEMBER_ATTRIBUTES.map((attribute) => ({
-      ...attribute,
-      value: attribute.format === 'raw'
-        ? rawMemberAttribute(member[attribute.key])
-        : formatAttrPercent(member[attribute.key]),
-    })),
+    ...panel,
   }
 }
 
@@ -538,6 +544,7 @@ Page({
     error: '',
     accessDenied: false,
     member: null,
+    attributeSectionIndex: 0,
     history: [],
     bonusHistory: [],
     historyDetail: null,
@@ -586,7 +593,7 @@ Page({
         this.setData({ loading: false, error: '该成员当前不在妖盟成员列表中' })
         return
       }
-      this.setData({ loading: false, member: normalizeMember(rawMember) }, () => this.loadHistory(this.data.historyDays))
+      this.setData({ loading: false, member: normalizeMember(rawMember), attributeSectionIndex: 0 }, () => this.loadHistory(this.data.historyDays))
     } catch (error) {
       const status = error?.response?.status
       this.setData({ loading: false, accessDenied: status === 401 || status === 403, error: api.pointsError?.(error) || (status === 401 || status === 403 ? '' : '暂无可展示内容') })
@@ -686,6 +693,12 @@ Page({
   compareMember() {
     if (!this.data.member) return
     wx.navigateTo({ url: `/pages/player-compare/index?regionId=${encodeURIComponent(this._regionId)}&unionId=${encodeURIComponent(this._unionId)}&memberId=${encodeURIComponent(this._memberId)}` })
+  },
+
+  selectAttributeSection(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    if (!Number.isInteger(index) || !this.data.member?.attributeSections[index] || index === this.data.attributeSectionIndex) return
+    this.setData({ attributeSectionIndex: index })
   },
 
   showAttributeDescription(event) {

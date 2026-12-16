@@ -168,28 +168,28 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
         table: {row[1] for row in conn.execute(f'pragma table_info({table})')}
         for table in ('member_daily_history', 'member_latest_attributes', 'member_attr_history')
     }
-    daily_missing_combat = ''.join(
-        f', null as {column}' for column in COMBAT_COLUMNS
+    optional_columns = ('strong_heal', 'weak_heal', 'strong_spirit', 'weak_spirit', *COMBAT_COLUMNS)
+    daily_missing = ''.join(
+        f', null as {column}' for column in optional_columns
         if column not in available_columns['member_daily_history']
     )
-    latest_combat = ', '.join(
+    latest_attributes = ', '.join(
         f"{'a.' + column if column in available_columns['member_latest_attributes'] else 'null'} as latest_{column}"
-        for column in COMBAT_COLUMNS
+        for column in optional_columns
     )
     legacy_combat = ', '.join(
         'h.' + column if column in available_columns['member_attr_history'] else 'null'
         for column in COMBAT_COLUMNS
     )
     base = f'''with latest_legacy as (
-        select h.*, row_number() over (partition by h.player_id order by h.recorded_at desc, h.rowid desc) as latest_rank
+        select h.rowid as legacy_id, row_number() over (partition by h.player_id order by h.recorded_at desc, h.rowid desc) as latest_rank
         from member_attr_history h
         where not exists (select 1 from member_daily_history d where d.player_id=h.player_id)
       ), latest_days as (
         select player_id, max(recorded_day) as day from member_daily_history group by player_id
       ), source as (
-        select d.*{daily_missing_combat}, a.damage_buff as latest_buff, a.damage_reduction as latest_reduction,
-          a.strong_heal, a.weak_heal, a.strong_spirit, a.weak_spirit,
-          {latest_combat},
+        select d.*{daily_missing}, a.damage_buff as latest_buff, a.damage_reduction as latest_reduction,
+          {latest_attributes},
           a.universe_level as latest_universe_level,
           a.universe_puzzle_level as latest_universe_puzzle_level,
           a.divine_spinal_level as latest_divine_spinal_level,
@@ -200,7 +200,10 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
         select region_id, union_id, player_id, server_id, player_name, union_name, fight_power, realm_id,
           position, rate, recorded_at, coalesce(nullif(latest_buff, ''), damage_buff) as damage_buff,
           coalesce(nullif(latest_reduction, ''), damage_reduction) as damage_reduction,
-          strong_heal, weak_heal, strong_spirit, weak_spirit,
+          coalesce(nullif(latest_strong_heal, ''), strong_heal) as strong_heal,
+          coalesce(nullif(latest_weak_heal, ''), weak_heal) as weak_heal,
+          coalesce(nullif(latest_strong_spirit, ''), strong_spirit) as strong_spirit,
+          coalesce(nullif(latest_weak_spirit, ''), weak_spirit) as weak_spirit,
           coalesce(nullif(latest_parry, ''), parry) as parry,
           coalesce(nullif(latest_reduce_parry, ''), reduce_parry) as reduce_parry,
           coalesce(nullif(latest_breaking_armor, ''), breaking_armor) as breaking_armor,
@@ -208,15 +211,16 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
           coalesce(latest_universe_level, universe_level) as universe_level,
           coalesce(latest_universe_puzzle_level, universe_puzzle_level) as universe_puzzle_level,
           coalesce(latest_divine_spinal_level, divine_spinal_level) as divine_spinal_level,
-          attrs_updated_at from source
+          attrs_updated_at, recorded_day as daily_key, null as legacy_id
+        from source
         union all
         select h.region_id, h.union_id, h.player_id, h.server_id, h.player_name, h.union_name,
           h.fight_power, h.realm_id, h.position, h.rate, h.recorded_at,
           h.damage_buff, h.damage_reduction, h.strong_heal, h.weak_heal, h.strong_spirit, h.weak_spirit,
           {legacy_combat},
           h.universe_level, h.universe_puzzle_level, h.divine_spinal_level,
-          h.recorded_at as attrs_updated_at
-        from latest_legacy h where h.latest_rank=1
+          h.recorded_at as attrs_updated_at, null, l.legacy_id
+        from latest_legacy l join member_attr_history h on h.rowid=l.legacy_id where l.latest_rank=1
       ) '''
     identity_where = ' where ' + ' and '.join(f'({clause})' for clause in clauses[:identity_count]) if identity_count else ''
     base += ', candidates as materialized (select * from members' + identity_where + ') '
@@ -229,7 +233,8 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
           c.recorded_at, c.damage_buff, c.damage_reduction, c.strong_heal,
           c.weak_heal, c.strong_spirit, c.weak_spirit, c.parry, c.reduce_parry,
           c.breaking_armor, c.reduce_breaking_armor, c.universe_level,
-          c.universe_puzzle_level, c.divine_spinal_level, c.attrs_updated_at
+          c.universe_puzzle_level, c.divine_spinal_level, c.attrs_updated_at,
+          c.daily_key, c.legacy_id
         from candidates c
       ) '''
     conditions_sql = clauses[identity_count:]
@@ -244,15 +249,34 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
     conn.execute(f'create temp table {table} as ' + base + f'select * from {candidate_table}' + where, params)
     cursor = None
     try:
-        cursor = conn.execute(f'select * from {table} order by {order}, player_id asc limit ? offset ?',
-                              [max(1, min(int(limit), 50)), max(0, int(offset))])
+        # Resolve the large JSON payload only for the requested page, never for
+        # the entire filtered population in the materialized sort/count tables.
+        def extra(source, condition):
+            if 'extra_attributes' not in available_columns[source]:
+                return 'null'
+            return f'(select extra_attributes from {source} e where e.player_id=p.player_id {condition})'
+
+        latest = extra('member_latest_attributes', '')
+        daily = extra('member_daily_history', 'and e.recorded_day=p.daily_key')
+        legacy = extra('member_attr_history', 'and e.rowid=p.legacy_id')
+        cursor = conn.execute(f'''
+            with page as materialized (
+              select * from {table} order by {order}, player_id asc limit ? offset ?
+            )
+            select p.*, case when p.legacy_id is not null then {legacy}
+                   else coalesce(nullif({latest}, ''), {daily}) end as extra_attributes
+            from page p order by {order}, player_id asc
+        ''', [max(1, min(int(limit), 50)), max(0, int(offset))])
         # The page arrives before the total; global decimal sorting and latest
         # identity selection happen before slicing, not separately per batch.
         while True:
             rows = cursor.fetchmany(max(1, min(int(batch_size), 50)))
             if not rows:
                 break
-            yield {'type': 'members', 'rows': [dict(row) for row in rows]}
+            yield {'type': 'members', 'rows': [
+                {key: row[key] for key in row.keys() if key not in ('daily_key', 'legacy_id')}
+                for row in rows
+            ]}
         total = conn.execute(f'select count(*) from {table}').fetchone()[0]
         yield {'type': 'member-total', 'total': total}
     finally:

@@ -1,3 +1,4 @@
+import { extraAttributeMap } from './attributeCatalog.ts'
 import { sanitizeLoginDiagnostics } from './loginDiagnostics.js'
 import type {
   CrossCoverage,
@@ -194,6 +195,7 @@ export function buildLocalGuildData(
       reduce_parry: attrRaw(raw, '抗格挡'),
       breaking_armor: attrRaw(raw, '破甲'),
       reduce_breaking_armor: attrRaw(raw, '抗破甲'),
+      extra_attributes: extraAttributeMap(raw),
       universe_level: toNullableNumber(result?.universe_level),
       universe_puzzle_level: toNullableNumber(result?.universe_puzzle_level),
       divine_spinal_level: toNullableNumber(result?.divine_spinal_level),
@@ -339,6 +341,7 @@ export function buildLocalCrossAllianceMembers(
       reduceParry: attrRaw(result.selectedRaw, '抗格挡'),
       breakingArmor: attrRaw(result.selectedRaw, '破甲'),
       reduceBreakingArmor: attrRaw(result.selectedRaw, '抗破甲'),
+      extraAttributes: extraAttributeMap(result.selectedRaw),
       universeLevel: toNullableNumber(result.universe_level),
       universePuzzleLevel: toNullableNumber(result.universe_puzzle_level),
       divineSpinalLevel: toNullableNumber(result.divine_spinal_level),
@@ -392,6 +395,7 @@ export function buildLocalCrossGuildData(
     reduce_parry: member.reduceParry,
     breaking_armor: member.breakingArmor,
     reduce_breaking_armor: member.reduceBreakingArmor,
+    extra_attributes: member.extraAttributes,
     universe_level: member.universeLevel,
     universe_puzzle_level: member.universePuzzleLevel,
     divine_spinal_level: member.divineSpinalLevel,

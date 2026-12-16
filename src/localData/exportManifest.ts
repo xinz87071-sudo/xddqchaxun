@@ -1,3 +1,4 @@
+import { extraAttributeMap } from './attributeCatalog.ts'
 import { buildLocalCrossAllianceMembers } from './normalizers.ts'
 import { resolveCurrentRegionOwnership } from './currentRegionOwnership.ts'
 import type {
@@ -23,6 +24,7 @@ export interface ExportMember {
   reduceParry?: string | number | null
   breakingArmor?: string | number | null
   reduceBreakingArmor?: string | number | null
+  extraAttributes?: Record<string, string>
 }
 
 export interface ExportGuild {
@@ -187,6 +189,7 @@ export function buildHistoryUnionBundle(
         抗格挡: rawAttributeText(row.reduce_parry),
         破甲: rawAttributeText(row.breaking_armor),
         抗破甲: rawAttributeText(row.reduce_breaking_armor),
+        ...extraAttributeMap(row.extra_attributes),
       },
     })),
   }
@@ -220,6 +223,7 @@ export function buildExportGuilds(output: LocalCrossTopOutput): ExportGuild[] {
         reduceParry: member.reduceParry,
         breakingArmor: member.breakingArmor,
         reduceBreakingArmor: member.reduceBreakingArmor,
+        extraAttributes: member.extraAttributes,
       }))
     if (!members.length) continue
     const top = topByUnionId.get(unionId)

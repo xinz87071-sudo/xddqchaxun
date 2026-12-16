@@ -41,21 +41,87 @@ S_GET_PLAYER_DETAIL_DATA = 20109
 R_GET_PLAYER_DETAIL_DATA = 109
 
 DEFAULT_SELECTED_TYPES: Dict[str, int] = {
-    # 21–28 为既有六项百分比属性；35–38 为客户端类型名映射，尚未在线核验。
+    # 既有 10 项（核心增减 + 格挡/破甲）。
     "增伤": 21,  # 最终增伤百分比
     "减伤": 22,  # 最终减伤百分比
     "强疗": 25,  # 强化治疗百分比
     "弱疗": 26,  # 弱化治疗百分比
     "强灵": 27,  # 强化灵兽百分比
     "弱灵": 28,  # 弱化灵兽百分比
-    # 35–38 是原始数值，不除以 10、不追加百分号。
     "格挡": 35,
     "抗格挡": 36,
     "破甲": 37,
     "抗破甲": 38,
+    # 核心增减扩展。
+    "强化暴伤": 23,
+    "弱化暴伤": 24,
+    # 基础四维（大整数文本，原样保留）。
+    "攻击": 1,
+    "生命": 2,
+    "防御": 3,
+    "敏捷": 4,
+    # 战斗属性（×10 百分比）。8/9 与 12/13 以在线探测同一角色面板核对：
+    # 反击=8、闪避=9、抗连击=12、抗暴击=13。
+    "击晕": 5,
+    "暴击": 6,
+    "连击": 7,
+    "反击": 8,
+    "闪避": 9,
+    "吸血": 10,
+    # 战斗抗性。
+    "抗击晕": 11,
+    "抗连击": 12,
+    "抗暴击": 13,
+    "抗闪避": 14,
+    "抗反击": 15,
+    "抗吸血": 16,
+    # 无视。
+    "无视战斗属性": 32,
+    "无视战斗抗性": 33,
+    # 道法。
+    "强化道法伤害": 31,
+    "弱化道法伤害": 34,
+    "道法连击": 41,
+    "抗道法连击": 42,
+    # 护盾。
+    "护盾": 39,
+    "弱化护盾": 40,
+    # 灵兽内丹（原始整数）。
+    "灵兽压制": 43,
+    "抗灵兽压制": 44,
+    "灵兽鼓舞": 45,
+    "抗灵兽鼓舞": 46,
+    # 玩法专属：强化/弱化类 ×10 百分比，威压/抗性/灵压类原始整数。
+    "强化玄诀": 48,
+    "弱化玄诀": 49,
+    "强化法相": 52,
+    "弱化法相": 53,
+    "强化本命物": 58,
+    "弱化本命物": 59,
+    "无双击破": 54,
+    "无双守护": 55,
+    "神躯威压": 56,
+    "神躯抗性": 57,
+    "至宝威压": 60,
+    "至宝抗性": 61,
+    "本源威压": 62,
+    "本源抗性": 63,
+    "丹道威压": 64,
+    "丹道抗性": 65,
+    "灵压": 50,
+    "道力抗性": 51,
 }
 
-RAW_VALUE_TYPES = frozenset({35, 36, 37, 38})
+# 非百分比类型：全部原样保留字符串，不除以 10、不追加百分号。
+# 1–4 基础四维是大整数文本；35–38、43–46、50/51、56/57、60–65 为原始整数。
+RAW_VALUE_TYPES = frozenset({
+    1, 2, 3, 4,
+    35, 36, 37, 38,
+    43, 44, 45, 46,
+    50, 51,
+    56, 57,
+    60, 61, 62, 63, 64, 65,
+})
 CORE_REQUIRED_TYPES = frozenset({21, 22, 25, 26, 27, 28})
 
 DIVINE_INSIGHT_TYPES_PATH = (
@@ -192,7 +258,7 @@ def parse_selected_types(s: str) -> Dict[str, int]:
 def attr_map(attrs: List[Dict[str, Any]]) -> Dict[int, str]:
     mp: Dict[int, str] = {}
     for a in attrs:
-        if "type" in a:
+        if "type" in a and a.get("value") is not None:
             mp[int(a["type"])] = str(a.get("value", ""))
     return mp
 
@@ -204,14 +270,15 @@ def fmt_percent_value(v: Any) -> str:
         n = int(str(v))
     except ValueError:
         return str(v)
-    return f"{n / 10:.1f}%"
+    whole, fraction = divmod(abs(n), 10)
+    return f"{'-' if n < 0 else ''}{whole}.{fraction}%"
 
 
 def select_attribute_values(
     attrs: List[Dict[str, Any]],
     selected_types: Dict[str, int],
 ) -> Tuple[Dict[str, Optional[str]], Dict[str, Optional[str]]]:
-    """返回显示值和原始值；35–38 按字符串原样保留，缺失为 None。"""
+    """返回显示值和原始值；原始整数类保留字符串，缺失为 None。"""
     amap = attr_map(attrs)
     selected_raw: Dict[str, Optional[str]] = {}
     selected: Dict[str, Optional[str]] = {}

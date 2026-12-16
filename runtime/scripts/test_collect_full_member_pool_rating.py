@@ -1,4 +1,6 @@
 import unittest
+import json
+import gzip
 import asyncio
 import pathlib
 import tempfile
@@ -149,6 +151,47 @@ class FullMemberPoolRatingTests(unittest.TestCase):
         self.assertIsNone(without_levels.get('universe_level'))
         self.assertIsNone(without_levels.get('universe_puzzle_level'))
         self.assertIsNone(without_levels.get('divine_spinal_level'))
+
+    def test_extended_attributes_preserve_zero_and_large_values_but_not_missing_fields(self):
+        from collect_full_member_pool import ATTR_COLUMNS, attrs, history_db
+        self.assertEqual(history_db.EXTRA_ATTRIBUTE_LABELS, set(attrs.DEFAULT_SELECTED_TYPES) - set(ATTR_COLUMNS))
+        member = {}
+        core = [{'type': t, 'value': '100'} for t in (21, 22, 25, 26, 27, 28)]
+        def apply(values):
+            return apply_attribute_response(member, {
+                'ret': 0, 'playerDetailDataMsg': {'playerAttributeDataList': core + values},
+            })
+
+        self.assertTrue(apply([
+            {'type': 1, 'value': 987654321098765432109876543210},
+            {'type': 8, 'value': 0}, {'type': 9, 'value': None}, {'type': 47, 'value': 444},
+        ]))
+        self.assertEqual(json.loads(member['extra_attributes']), {'攻击': '987654321098765432109876543210', '反击': '0'})
+        self.assertTrue(apply([]))
+        self.assertIsNone(member.get('extra_attributes'))
+        self.assertTrue(apply([{'type': 9, 'value': 1}]))
+        self.assertFalse(apply_attribute_response(member, None))
+        self.assertIsNone(member.get('extra_attributes'))
+
+    def test_all_58_attributes_round_trip_a_complete_gzip_artifact(self):
+        from collect_full_member_pool import ATTR_COLUMNS, attrs, history_db
+        member = {'player_id': 'p1', 'region_id': 1, 'union_id': 'u1', 'fight_power': '1000'}
+        values = [{'type': number, 'value': str(100 * number + 1)} for number in attrs.DEFAULT_SELECTED_TYPES.values()]
+        self.assertTrue(apply_attribute_response(member, {'ret': 0, 'playerDetailDataMsg': {'playerAttributeDataList': values}}))
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root, 'members.json.gz')
+            db = pathlib.Path(root, 'history.sqlite3')
+            with gzip.open(path, 'wt', encoding='utf-8') as stream:
+                json.dump({
+                    'status': 'complete', 'completedAt': '2026-12-16 08:00:00', 'members': [member],
+                    'memberTotal': 1, 'attributeSuccess': 1, 'attributeFailed': 0,
+                    'unionTotal': 1, 'unionSuccess': 1, 'unionFailed': 0,
+                }, stream)
+            history_db.import_full_member_pool_artifact(path, db_path=db)
+            result, = history_db.query_current_union_members(1, 'u1', db_path=db)
+            labels = {label: result[column] for label, column in ATTR_COLUMNS.items()}
+            labels.update(json.loads(result['extra_attributes']))
+            self.assertEqual(labels, {label: str(100 * number + 1) for label, number in attrs.DEFAULT_SELECTED_TYPES.items()})
 
     def test_new_raw_attributes_are_optional_but_old_six_remain_required(self):
         core_attributes = [

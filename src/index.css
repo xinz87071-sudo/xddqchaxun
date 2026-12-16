@@ -5024,6 +5024,7 @@ html[data-theme='light'] .guild-compare-backdrop {
 }
 
 .member-detail-drawer__close:focus-visible,
+.member-attribute-tabs button:focus-visible,
 .member-history-ranges button:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 3px;
@@ -5042,7 +5043,20 @@ html[data-theme='light'] .guild-compare-backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1.65rem;
+  margin-bottom: 0.9rem;
+}
+
+.member-detail-identity > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.member-detail-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: end;
+  gap: 0.45rem;
 }
 
 .member-detail-eyebrow {
@@ -5111,8 +5125,15 @@ html[data-theme='light'] .guild-compare-backdrop {
 
 .member-detail-power {
   margin-top: 0;
-  padding: 1rem 0 1.3rem;
-  border-bottom: 1px solid var(--border);
+  padding: 0.85rem 1rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--gold) 18%, var(--border));
+  border-radius: var(--radius-dialog);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--gold) 7%, var(--bg-s2)), var(--bg-s1));
+}
+
+.member-detail-power .member-detail-section__title {
+  margin-bottom: 0.5rem;
+  font-size: 0.83rem;
 }
 
 .member-detail-power__row {
@@ -5126,7 +5147,7 @@ html[data-theme='light'] .guild-compare-backdrop {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--gold);
-  font-size: clamp(2.35rem, 4.2vw, 3.5rem);
+  font-size: clamp(2rem, 3vw, 2.65rem);
   font-weight: 600;
   letter-spacing: 0;
   line-height: 1.05;
@@ -5179,6 +5200,73 @@ html[data-theme='light'] .guild-compare-backdrop {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
+}
+
+.member-attribute-panel {
+  margin-top: 1.15rem;
+  container-type: inline-size;
+}
+
+.member-attribute-panel .member-detail-section__title {
+  margin-bottom: 0.65rem;
+}
+
+.member-attribute-count {
+  order: 1;
+  color: var(--fg-tertiary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.member-attribute-tabs {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.22rem;
+  margin-bottom: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-s2);
+}
+
+.member-attribute-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0.35rem 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--fg-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: 0.88rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.member-attribute-tabs button:hover {
+  background: var(--bg-s1);
+}
+
+.member-attribute-tabs button[aria-pressed='true'] {
+  color: white;
+  background: #246b60;
+  box-shadow: 0 2px 5px #12423920;
+  font-weight: 650;
+}
+
+.member-attribute-group + .member-attribute-group {
+  margin-top: 0.9rem;
+}
+
+.member-attribute-group .member-attribute-group__title {
+  margin: 0 0 0.45rem;
+  padding-inline-start: 0.55rem;
+  color: var(--fg-secondary);
+  font-size: 0.8rem;
+  line-height: 1.2;
+  font-weight: 600;
+  border-inline-start: 3px solid var(--member-chart-reduction);
 }
 
 .member-attribute-card {
@@ -5240,6 +5328,29 @@ html[data-theme='light'] .guild-compare-backdrop {
 
 .member-attribute-card strong.member-attribute-card__value--raw {
   overflow-wrap: anywhere;
+}
+
+.member-attribute-panel [data-category='base'] .member-attribute-card {
+  grid-column: 1 / -1;
+  padding: 0.75rem;
+}
+
+.member-attribute-panel [data-category='base'] .member-attribute-card strong {
+  font-size: 1rem;
+  font-weight: 600;
+  user-select: text;
+}
+
+@container (max-width: 420px) {
+  .member-attribute-panel [data-category]:not([data-category='base']) .member-attribute-card {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.12rem;
+    padding: 0.4rem 0.6rem;
+  }
+
+  .member-attribute-panel [data-category] .member-attribute-card strong {
+    text-align: left;
+  }
 }
 
 .member-history-ranges {
@@ -5620,11 +5731,11 @@ html[data-theme='light'] .member-attribute-card {
   }
 
   .member-detail-identity {
-    margin-bottom: 1.25rem;
+    margin-bottom: 0.8rem;
   }
 
   .member-detail-power__row > strong {
-    font-size: clamp(2rem, 11vw, 3rem);
+    font-size: clamp(1.5rem, 7vw, 2.4rem);
   }
 
   .member-attribute-card {

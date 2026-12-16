@@ -86,6 +86,7 @@ class HistoryDbCombatAttributeTest(unittest.TestCase):
                     )
                 }
                 for columns in columns_by_table.values():
+                    self.assertEqual(columns['extra_attributes'], ('TEXT', 0))
                     for column in COMBAT_COLUMNS:
                         self.assertEqual(columns[column], ('TEXT', 0))
                 self.assertEqual(
@@ -259,6 +260,40 @@ class HistoryDbCombatAttributeTest(unittest.TestCase):
             {'strong_heal': '3', 'weak_heal': '4', 'strong_spirit': '5', 'weak_spirit': '6'},
         )
 
+    def test_extra_values_survive_partial_reads_without_inventing_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db = pathlib.Path(temp_dir) / 'history.sqlite3'
+            huge = '912345678901234567890123456789'
+            def write(at, extra, ok=True):
+                import_full_member_rows([{
+                    'region_id': 371, 'union_id': 'u', 'player_id': 'p', 'player_name': '新属性',
+                    'fight_power': '123', 'attrs_ok': ok, 'extra_attributes': extra,
+                }], recorded_at='2026-09-' + at, db_path=db)
+
+            write('01 08:00:00', {'攻击': huge, '闪避': 5, '未知': '88', '灵压': False})
+            write('01 10:00:00', json.dumps({'攻击': ' ', '闪避': 0, '反击': None, '增伤': 5}))
+            write('01 09:00:00', {'闪避': 99})
+            write('01 11:00:00', 'not-json')
+            write('01 12:00:00', {'闪避': 88}, False)
+            expected = {'攻击': huge, '闪避': '0'}
+            for month in (None, '2026-09'):
+                current = query_current_union_members(371, 'u', db_path=db, rating_month=month)
+                self.assertEqual(json.loads(current[0]['extra_attributes']), expected)
+            search = history_db.search_latest_local_data('新属性', scope='members', db_path=db)
+            self.assertEqual(json.loads(search['members'][0]['extra_attributes']), expected)
+            write('02 08:00:00', {'反击': '43'})
+            history = query_member_power_history(371, 'u', 'p', db_path=db, include_all_attributes=True)
+            self.assertEqual([json.loads(row['extra_attributes']) for row in history], [expected, {'反击': '43'}])
+            self.assertNotIn('extra_attributes', query_member_power_history(371, 'u', 'p', db_path=db)[0])
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute('delete from member_latest_attributes')
+                conn.execute('delete from member_union_status')
+                conn.execute('delete from member_union_collection_runs')
+                conn.commit()
+            for month in (None, '2026-09'):
+                current = query_current_union_members(371, 'u', db_path=db, rating_month=month)
+                self.assertEqual(json.loads(current[0]['extra_attributes']), {'反击': '43'})
+
     def test_snapshot_selected_raw_labels_import_without_making_new_attrs_required(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -278,7 +313,7 @@ class HistoryDbCombatAttributeTest(unittest.TestCase):
                         'playerId': 'has-combat', 'serverId': 4081, 'name': '有新属性',
                         'fight_raw': '1000', 'realmsId': 10, 'position': '1', 'rate': 4,
                     },
-                    'selectedRaw': selected_raw,
+                    'selectedRaw': {**selected_raw, '生命': '90071992547409931234567', '抗暴击': 0},
                 },
                 {
                     'ok': True,
@@ -320,6 +355,20 @@ class HistoryDbCombatAttributeTest(unittest.TestCase):
             self.assertEqual(imported['memberRows'], 2)
             current = query_current_union_members(408, 'u', db_path=db_path)
             by_player = {row['player_id']: row for row in current}
+            expected = {'生命': '90071992547409931234567', '抗暴击': '0'}
+            self.assertEqual(json.loads(by_player['has-combat']['extra_attributes']), expected)
+            self.assertIsNone(by_player['legacy-only'].get('extra_attributes'))
+            with closing(sqlite3.connect(db_path)) as conn:
+                for table in ('member_attr_history', 'member_daily_history', 'member_latest_attributes'):
+                    value = conn.execute(f"select extra_attributes from {table} where player_id='has-combat'").fetchone()[0]
+                    self.assertEqual(json.loads(value), expected)
+                conn.execute("update member_daily_history set extra_attributes=null where player_id='has-combat'")
+                conn.commit()
+                for _ in range(2):
+                    detailed = query_member_power_history(408, 'u', 'has-combat', db_path=db_path, include_all_attributes=True)
+                    self.assertEqual(json.loads(detailed[0]['extra_attributes']), expected)
+                    conn.execute("delete from member_daily_history where player_id='has-combat'")
+                    conn.commit()
             self.assertEqual(
                 {column: by_player['has-combat'][column] for column in COMBAT_COLUMNS},
                 {

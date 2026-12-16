@@ -15,16 +15,42 @@
           <strong>{{member.role_name}}</strong>
           <view wx:if="{{member.server_label}}" class="muted member-server">{{member.server_label}}</view>
         </view>
-        <view wx:if="{{member.hasRate}}" class="member-hero__rate">{{member.rateText}}</view>
+        <view class="member-hero__actions">
+          <view wx:if="{{member.hasRate}}" class="member-hero__rate">{{member.rateText}}</view>
+          <button class="button-secondary member-compare-button" bindtap="compareMember">加入属性对比</button>
+        </view>
       </view>
-      <button class="button-secondary member-compare-button" bindtap="compareMember">加入属性对比</button>
       <view class="member-power"><view><text>当前战力</text><strong>{{member.powerText}}</strong></view><view class="member-power__level"><text>LV {{member.levelText}}</text><strong>{{member.realmText}}</strong></view></view>
       <view wx:if="{{member.hasWorldLevel || member.hasSpinalLevel}}" class="member-world-levels">
         <text wx:if="{{member.hasWorldLevel}}">小世界：{{member.worldLevelText}}级</text>
         <text wx:if="{{member.hasSpinalLevel}}">神脊：{{member.spinalLevelText}}阶</text>
       </view>
     </view>
-    <view class="detail-section"><view class="detail-section__title">属性</view><view class="member-attribute-grid"><view wx:for="{{member.attributes}}" wx:key="key" class="surface member-attribute member-attribute--{{item.tone}} {{item.description ? 'member-attribute--explainable' : ''}}" data-key="{{item.key}}" bindtap="showAttributeDescription"><text>{{item.label}}</text><strong>{{item.value}}</strong></view></view></view>
+    <view class="detail-section member-attribute-panel">
+      <view class="detail-section__heading">
+        <view class="detail-section__title">属性</view>
+        <text wx:if="{{member.attributeCount}}" class="member-attribute-count">{{member.attributeCount}} 项</text>
+      </view>
+      <view wx:if="{{member.attributeSections.length > 1}}" class="member-attribute-tabs">
+        <button wx:for="{{member.attributeSections}}" wx:key="id" data-index="{{index}}" bindtap="selectAttributeSection"
+          class="member-attribute-tab {{attributeSectionIndex === index ? 'member-attribute-tab--active' : ''}}"
+          aria-label="{{item.name}}{{attributeSectionIndex === index ? '，已选中' : ''}}">{{item.name}}</button>
+      </view>
+      <view wx:if="{{attributeSectionIndex === 0}}" class="member-attribute-grid {{member.attributeSections.length > 1 ? 'member-attribute-grid--paired' : ''}}">
+        <view wx:for="{{member.attributes}}" wx:key="key" class="surface member-attribute member-attribute--{{item.tone}} {{item.description ? 'member-attribute--explainable' : ''}}"
+          data-key="{{item.key}}" bindtap="showAttributeDescription"><text>{{item.label}}</text><strong>{{item.value}}</strong></view>
+      </view>
+      <block wx:else>
+        <view wx:for="{{member.attributeSections[attributeSectionIndex].groups}}" wx:key="id" wx:for-item="group" class="member-attribute-group">
+          <view wx:if="{{group.id !== 'basic' && group.id !== 'gameplay'}}" class="member-attribute-group__title">{{group.name}}</view>
+          <view class="member-attribute-grid member-attribute-grid--{{group.id === 'basic' ? 'wide' : 'paired'}}">
+            <view wx:for="{{group.attributes}}" wx:key="key" class="surface member-attribute member-attribute--{{item.tone}}">
+              <text>{{item.label}}</text><text class="member-attribute-value" user-select="{{group.id === 'basic'}}">{{item.value}}</text>
+            </view>
+          </view>
+        </view>
+      </block>
+    </view>
     <view class="detail-section member-history-section">
       <view class="detail-section__heading"><view class="detail-section__title member-history-title">战力与等级变化</view></view>
       <view class="member-history-tabs"><button wx:for="{{historyRanges}}" wx:key="*this" data-days="{{item}}" class="member-history-tab {{historyDays === item ? 'member-history-tab--active' : ''}}" bindtap="selectHistoryRange">{{item}}天</button></view>

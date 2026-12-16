@@ -198,6 +198,7 @@ import {
 } from './registrationDiscovery.ts'
 import { hasPremiumAccess } from '../src/auth/access.ts'
 import { isAttributeTrendColumnKey } from '../src/pages/attributeTrendColumns.ts'
+import { extraAttributeMap } from '../src/localData/attributeCatalog.ts'
 import {
   buildCrossCoverage,
   buildLocalCrossGuildData,
@@ -1074,6 +1075,7 @@ async function loadLocalSearch(
       universePuzzleLevel: optionalLocalSearchNumber(row.universe_puzzle_level),
       divineSpinalLevel: optionalLocalSearchNumber(row.divine_spinal_level),
       attributesUpdatedAt: localSearchText(row.attrs_updated_at),
+      extraAttributes: extraAttributeMap(row.extra_attributes),
     }
   })
   await runJsonLineProcess(PYTHON_COMMAND, [
@@ -5628,6 +5630,12 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               String(days),
               ...(url.searchParams.get('all') === '1' ? ['--all-attributes'] : []),
             ])
+            if (url.searchParams.get('all') === '1') {
+              const rows = (result as { rows?: Array<{ extra_attributes?: unknown }> }).rows || []
+              for (const row of rows) {
+                if (row.extra_attributes != null) row.extra_attributes = extraAttributeMap(row.extra_attributes)
+              }
+            }
             const comparingHistory = url.searchParams.get('comparison') === '1'
             const activity = comparingHistory
               ? `compare-history:${regionId}:${unionId}:${memberId}`

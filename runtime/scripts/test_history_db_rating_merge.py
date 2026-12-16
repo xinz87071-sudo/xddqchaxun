@@ -131,7 +131,8 @@ class RatingMergeIntegrationTests(unittest.TestCase):
             default = query_current_union_members(101, 'a', db_path=self.db_path)
         self.assertTrue(all(row['rate'] is None for row in default))
 
-    def test_partial_fresh_zero_archives_expired_snapshot_and_restores_only_collected_member(self):
+    @patch('rating_merge_epochs._current_shanghai_month', return_value='2026-10')
+    def test_partial_fresh_zero_archives_expired_snapshot_and_restores_only_collected_member(self, _month):
         self.upgrade()
         result = self.game('p1', 0, '2026-10-08 12:01:00')
         self.assertEqual(result['monthlyUpdated'], 1)

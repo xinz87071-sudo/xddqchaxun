@@ -13,6 +13,28 @@ from history_db import connect_db, iter_search_latest_local_data, search_latest_
 
 
 class HistoryDbSearchTests(unittest.TestCase):
+    def test_extra_json_is_read_only_for_paged_daily_and_legacy_rows_and_old_schemas_still_work(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / 'history.sqlite3'
+            self.seed(path)
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("delete from member_daily_history where player_id='1001'")
+                conn.execute("update member_attr_history set extra_attributes=? where player_id='1001'", ('{"反击":"0"}',))
+                conn.execute("update member_daily_history set extra_attributes=? where player_id='1002'", ('{"攻击":"123"}',))
+                conn.commit()
+            for offset, raw in enumerate(('{"攻击":"123"}', '{"反击":"0"}')):
+                rows = search_latest_local_data('道友', scope='members', limit=1, offset=offset, db_path=path)
+                self.assertEqual(rows['member_total'], 2)
+                self.assertEqual(rows['members'][0]['extra_attributes'], raw)
+            with closing(sqlite3.connect(path)) as conn:
+                for table in ('member_latest_attributes', 'member_daily_history', 'member_attr_history'):
+                    conn.execute(f'alter table {table} drop column extra_attributes')
+                conn.commit()
+            legacy = search_latest_local_data('道友', scope='members', db_path=path)
+            self.assertEqual([row.get('extra_attributes') for row in legacy['members']], [None, None])
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertNotIn('extra_attributes', [col[1] for col in conn.execute('pragma table_info(member_daily_history)')])
+
     def test_abandoned_parent_stream_drops_temp_results_before_closing_connection(self) -> None:
         from unittest.mock import patch
         closed_without_temp = []

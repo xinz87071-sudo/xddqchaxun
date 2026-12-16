@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
+import { ATTRIBUTE_SECTIONS, EXTRA_ATTRIBUTES, formatExtraAttributeValue } from '../src/localData/attributeCatalog'
 
 const pageSource = fs.readFileSync(new URL('./pages/member-detail/index.js', import.meta.url), 'utf8')
 const pageView = fs.readFileSync(new URL('./pages/member-detail/index.wxml', import.meta.url), 'utf8')
@@ -9,6 +10,8 @@ const pageStyles = fs.readFileSync(new URL('./pages/member-detail/index.wxss', i
 const formatModule = { exports: {} as Record<string, (...args: any[]) => string> }
 vm.runInNewContext(fs.readFileSync(new URL('./services/format.js', import.meta.url), 'utf8'), { module: formatModule })
 const format = formatModule.exports
+const extras = { exports: {} as Record<string, any> }
+vm.runInNewContext(fs.readFileSync(new URL('./services/extraAttributes.js', import.meta.url), 'utf8'), { module: extras })
 
 function loadPage(member: Record<string, unknown> = {}) {
   let definition: Record<string, any> | null = null
@@ -24,6 +27,7 @@ function loadPage(member: Record<string, unknown> = {}) {
       }
       if (request.endsWith('/auth')) return { ensureLogin: async () => {} }
       if (request.endsWith('/format')) return format
+      if (request.endsWith('/extraAttributes')) return extras.exports
       if (request.endsWith('/theme')) return { syncPage: () => 'light' }
       if (request.endsWith('/share')) return { createShareMessage: () => ({}) }
       return {}
@@ -51,6 +55,42 @@ async function loadMember(member: Record<string, unknown>) {
 }
 
 describe('miniapp member detail attributes', () => {
+  it('uses the same 48 keys, units and category assignments as the web drawer', () => {
+    expect(extras.exports.EXTRA_ATTRIBUTES).toEqual(EXTRA_ATTRIBUTES.map(({ key, group, label, format }) => ({ key, group, label, format })))
+    expect(extras.exports.ATTRIBUTE_SECTIONS).toEqual(ATTRIBUTE_SECTIONS)
+    for (const raw of [0, '230', '19051', '-7', 'invalid', '', 1e25, null, '9007199254740993123456789']) {
+      expect(extras.exports.formatExtraAttributeValue(raw, 'percent')).toBe(formatExtraAttributeValue(raw, 'percent'))
+    }
+  })
+
+  it('switches all 58 attributes locally, keeps big numbers and zero, and hides unavailable categories', async () => {
+    const huge = '9007199254740993123456789'
+    const { instance } = await loadMember({
+      damage_buff: 1, damage_reduction: 2, strong_heal: 3, weak_heal: 4, strong_spirit: 5, weak_spirit: 6,
+      parry: '0', reduce_parry: '2', breaking_armor: '3', reduce_breaking_armor: '4',
+      extra_attributes: Object.fromEntries(EXTRA_ATTRIBUTES.map(attr => [attr.key, attr.key === 'attack' ? huge : '0'])),
+    })
+    const { member } = instance.data
+    expect(member.attributeCount).toBe(58)
+    expect(member.attributeSections.map((s: any) => s.name)).toEqual(['核心', '基础', '战斗', '术法', '玩法'])
+    instance.load = instance.loadHistory = () => { throw new Error('must not reload on tab change') }
+    const labels = new Set()
+    for (const [index, section] of member.attributeSections.entries()) {
+      instance.selectAttributeSection({ currentTarget: { dataset: { index } } })
+      expect(instance.data.attributeSectionIndex).toBe(index)
+      const entries = index === 0 ? member.attributes : section.groups.flatMap((group: any) => group.attributes)
+      expect(entries).toHaveLength([12, 4, 14, 10, 18][index])
+      for (const item of entries) labels.add(item.label)
+      if (index === 1) expect(entries[0].value).toBe(huge)
+      if (index === 2) expect(entries[0].value).toBe('0%')
+    }
+    expect(labels.size).toBe(58)
+    const partial = await loadMember({ extra_attributes: { attack: '', dodge: '0' } })
+    expect(partial.instance.data.member.attributeSections.map((s: any) => s.name)).toEqual(['核心', '战斗'])
+    expect(pageView).toContain('bindtap="selectAttributeSection"')
+    expect(pageView).toContain('member.attributeSections[attributeSectionIndex].groups')
+  })
+
   it('keeps the six legacy percentages and adds four exact raw combat values', async () => {
     const { instance } = await loadMember({
       damage_buff: '1234',

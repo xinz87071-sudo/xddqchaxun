@@ -43,6 +43,11 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     db.prepare(`insert into member_union_status
       (region_id,union_id,player_id,server_id,player_name,union_name,last_power,first_seen_at,last_seen_at)
       values (1,?,'31000112345',310001,'fixture成员',?,'999000000',?,?)`).run(guild.unionId, guild.allianceName, observedAt, observedAt)
+    const extraAttributes = { attack: '9007199254740993123456789', dodge: '0', resist_crit: '23161' }
+    db.prepare(`insert into member_latest_attributes
+      (player_id,region_id,union_id,updated_at,extra_attributes)
+      values ('31000112345',1,?,?,?)`).run(guild.unionId, observedAt,
+        JSON.stringify({ 攻击: extraAttributes.attack, 闪避: 0, 抗暴击: '23161', 未知: '55' }))
     db.close()
     const authDbPath = path.join(directory, 'auth.sqlite3')
     const adminSeedPath = path.join(directory, 'fixture-admin.json')
@@ -327,6 +332,7 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(freeSelection.status).toBe(200)
     expect(secondSelection.status, await secondSelection.clone().text()).toBe(200)
     const firstMember = (await freeSelection.json() as { members: Array<{ id: string }> }).members[0]
+    expect(firstMember).not.toHaveProperty('extra_attributes')
     const secondMember = (await secondSelection.json() as { members: Array<{ id: string }> }).members[0]
     expect(firstMember).not.toHaveProperty('damage_buff')
     expect(secondMember).not.toHaveProperty('damage_buff')
@@ -376,9 +382,10 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     } finally { ledger.close() }
     const ownDetail = await webData(guildRoute, 'own-guild-after-five-minutes')
     expect(ownDetail.headers.get('x-wendingtai-points-remaining')).toBe('4')
-    expect(await ownDetail.json()).toMatchObject({ access: { ownGuild: true } })
+    expect(await ownDetail.json()).toMatchObject({ access: { ownGuild: true }, members: [{ extra_attributes: extraAttributes }] })
     const ownMini = await guestData(guildRoute, result.token)
     expect(ownMini.status).toBe(200)
+    expect(await ownMini.json()).toMatchObject({ members: [{ extra_attributes: extraAttributes }] })
     expect(ownMini.headers.get('x-wendingtai-points')).toBeNull()
     expect(await miniPoints(result.token)).toMatchObject({ points: { remaining: 4 } })
     const fixtureAdmin = auth.login('review_fixture_admin', 'FixtureAdmin12345').user
@@ -387,6 +394,24 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(await memberState.json()).toMatchObject({ identity: { siteUser: { role: 'member', union_id: guild.unionId } } })
     expect(await webPoints()).toMatchObject({ points: { unlimited: true, remaining: 4, adEnabled: false } })
     expect(await miniPoints(result.token)).toMatchObject({ points: { unlimited: true, adUnitId: '' } })
+    const historyFixture = new DatabaseSync(historyDbPath)
+    try {
+      historyFixture.prepare(`insert into member_daily_history
+        (player_id, recorded_day, recorded_at, region_id, union_id, server_id, player_name, fight_power, extra_attributes)
+        values ('31000112345', ?, ?, 1, ?, 310001, 'fixture成员', '999000000', ?)`)
+        .run(observedAt.slice(0, 10), observedAt, guild.unionId, JSON.stringify({ 闪避: '0', 生命: '9007199254740993123' }))
+    } finally {
+      historyFixture.close()
+    }
+    const historyRoute = `/cross/1/${guild.unionId}/member/${firstMember.id}/history?days=30`
+    const detailed = await webData(historyRoute + '&all=1')
+    expect(await detailed.json()).toMatchObject({ rows: [{ extra_attributes: { dodge: '0', hp: '9007199254740993123' } }] })
+    const chart = await guestData(historyRoute, result.token)
+    const chartRows = (await chart.json() as { rows: unknown[] }).rows
+    expect(chartRows).toHaveLength(1)
+    expect(chartRows[0]).not.toHaveProperty('extra_attributes')
+    const attributeSearch = await webData('/search?q=fixture&scope=members')
+    expect(await attributeSearch.json()).toMatchObject({ members: [{ extraAttributes }] })
     const visitingTrend = await miniRequest(miniTrendPath, result.token)
     expect(visitingTrend.status, await visitingTrend.clone().text()).toBe(200)
     expect(await visitingTrend.json()).toMatchObject({

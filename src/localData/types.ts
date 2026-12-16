@@ -578,6 +578,7 @@ export interface LocalCrossAllianceMember {
   universeLevel: number | null
   universePuzzleLevel: number | null
   divineSpinalLevel: number | null
+  extraAttributes?: Record<string, string>
 }
 
 export type CrossCoverageStatus = 'covered' | 'missing'
@@ -692,6 +693,7 @@ export interface LocalSearchMember {
   universePuzzleLevel: number | null
   divineSpinalLevel: number | null
   attributesUpdatedAt: string
+  extraAttributes?: Record<string, string>
 }
 
 export interface LocalSearchRegion {

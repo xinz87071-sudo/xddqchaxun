@@ -341,6 +341,8 @@ export interface Member {
   universe_level?: number | null
   universe_puzzle_level?: number | null
   divine_spinal_level?: number | null
+  /** Raw values of the 48 extended attributes keyed by attributeCatalog keys. */
+  extra_attributes?: Record<string, string> | null
   latest_power: string
 }
 
@@ -381,6 +383,7 @@ export interface MemberHistoryRow {
   reduce_parry?: number | string | null
   breaking_armor?: number | string | null
   reduce_breaking_armor?: number | string | null
+  extra_attributes?: Record<string, string> | null
   source_kind?: 'prior-day'
   source_recorded_at?: string
 }

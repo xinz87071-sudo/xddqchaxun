@@ -15,6 +15,12 @@ import {
   YAxis,
 } from 'recharts'
 import type { Member, MemberHistoryRow } from '../api/types'
+import {
+  ATTRIBUTE_SECTIONS,
+  EXTRA_ATTRIBUTE_GROUPS,
+  extraAttributesByGroup,
+  formatExtraAttributeValue,
+} from '../localData/attributeCatalog'
 import { Link } from '../router'
 import {
   formatAttrPercent,
@@ -90,6 +96,80 @@ const ATTRIBUTES = [
     description: '用于与对方破甲比较，影响对方破甲效果的触发。',
   },
 ] as const
+
+type DisplayAttribute = {
+  key: string
+  label: string
+  tone: string
+  value: string
+  description?: string
+}
+
+function memberAttributeSections(member: Member) {
+  const core: DisplayAttribute[] = ATTRIBUTES.map((attr) => ({
+    ...attr,
+    value: attr.format === 'raw' ? formatRawAttributeValue(member[attr.key]) : formatAttrPercent(member[attr.key]),
+  }))
+  const groups = EXTRA_ATTRIBUTE_GROUPS.map(({ id, name }) => {
+    const attributes: DisplayAttribute[] = []
+    for (const attr of extraAttributesByGroup(id)) {
+      const value = formatExtraAttributeValue(member.extra_attributes?.[attr.key], attr.format)
+      if (value === '—') continue
+      attributes.push({ ...attr, value, tone: id === 'battle' ? 'gold' : id === 'resist' ? 'blue' : 'jade' })
+    }
+    if (id === 'combat') attributes.unshift(...core)
+    return { id, name, attributes }
+  })
+  return ATTRIBUTE_SECTIONS.map(({ id, name, groups: ids }) => ({
+    id, name,
+    groups: groups.filter(group => group.attributes.length && ids.some(groupId => groupId === group.id)),
+  })).filter(section => section.groups.length)
+}
+
+function MemberAttributePanel({ member }: { member: Member }) {
+  const sections = useMemo(() => memberAttributeSections(member), [member])
+  const [selection, setSelection] = useState<string>('core')
+  const active = sections.find(section => section.id === selection) ?? sections[0]
+  const count = sections.flatMap(section => section.groups)
+    .reduce((total, group) => total + group.attributes.filter(attr => attr.value !== '—').length, 0)
+
+  return (
+    <section className="member-detail-section member-attribute-panel" aria-label="角色属性">
+      <div className="member-detail-section__title">
+        <span>属性</span>
+        {count > 0 && <small className="member-attribute-count">{count} 项</small>}
+      </div>
+      {sections.length > 1 && (
+        <div className="member-attribute-tabs" role="group" aria-label="属性分类">
+          {sections.map(section => (
+            <button key={section.id} type="button" aria-pressed={active.id === section.id}
+              onClick={() => setSelection(section.id)}>
+              {section.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div data-category={active.id}>
+        {active.groups.map(group => (
+          <div className="member-attribute-group" key={group.id}>
+            {(active.id === 'battle' || active.id === 'arts') && (
+              <h3 className="member-attribute-group__title">{group.name}</h3>
+            )}
+            <div className="member-attribute-grid">
+              {group.attributes.map(({ key, label, tone, value, description }) => (
+                <div className="member-attribute-card" data-tone={tone} key={key} title={description}>
+                  <div className="member-attribute-card__label"><span>{label}</span></div>
+                  <strong className="member-attribute-card__value--raw">{value}</strong>
+                  {description && <span className="sr-only">{description}</span>}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
 
 export function MemberDetailDrawer({
   member,
@@ -185,13 +265,15 @@ export function MemberDetailDrawer({
               <span className="member-detail-eyebrow">成员信息</span>
               <h2 id="member-detail-title">{member.role_name}</h2>
               {member.server_label && <div className="member-detail-server">{member.server_label}</div>}
-              {compareHref && <Link className="btn btn-ghost btn-sm" style={{ marginTop: 10 }} to={compareHref}>加入属性对比</Link>}
             </div>
-            {showRating && member.rate != null && member.rate !== '' && (
-              <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>
-                {rateLabel(member.rate)}
-              </span>
-            )}
+            <div className="member-detail-actions">
+              {showRating && member.rate != null && member.rate !== '' && (
+                <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>
+                  {rateLabel(member.rate)}
+                </span>
+              )}
+              {compareHref && <Link className="btn btn-ghost btn-sm" to={compareHref}>加入属性对比</Link>}
+            </div>
           </section>
 
           <section className="member-detail-section member-detail-power">
@@ -217,28 +299,7 @@ export function MemberDetailDrawer({
             )}
           </section>
 
-          <section className="member-detail-section">
-            <div className="member-detail-section__title"><span>属性</span></div>
-            <div className="member-attribute-grid">
-              {ATTRIBUTES.map(({ key, label, tone, format, ...attribute }) => {
-                const value = member[key]
-                const description = 'description' in attribute ? attribute.description : undefined
-                const formattedValue = format === 'raw'
-                  ? formatRawAttributeValue(value)
-                  : formatAttrPercent(value)
-
-                return (
-                  <div className="member-attribute-card" data-tone={tone} key={key} title={description}>
-                    <div className="member-attribute-card__label"><span>{label}</span></div>
-                    <strong className={format === 'raw' ? 'member-attribute-card__value--raw' : undefined}>
-                      {formattedValue}
-                    </strong>
-                    {description && <span className="sr-only">{description}</span>}
-                  </div>
-                )
-              })}
-            </div>
-          </section>
+          <MemberAttributePanel key={member.id} member={member} />
 
           <section className="member-detail-section member-history-section">
             <div className="member-history-ranges" aria-label="历史数据时间范围">

@@ -1001,6 +1001,7 @@ async def collect_union_shard(
 
 def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | None, error: str = "") -> bool:
     member["_level_observation"] = level_observation_from_response(response)
+    member.pop("extra_attributes", None)
     if response is None or response.get("ret") != 0:
         member["universe_level"] = None
         member["universe_puzzle_level"] = None
@@ -1014,8 +1015,8 @@ def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | 
     member["divine_spinal_level"] = detail.get("divine_spinal_level")
     values = attrs.attr_map(detail.get("playerAttributeDataList") or [])
     missing: list[str] = []
-    for label, attr_type in attrs.DEFAULT_SELECTED_TYPES.items():
-        column = ATTR_COLUMNS[label]
+    for label, column in ATTR_COLUMNS.items():
+        attr_type = attrs.DEFAULT_SELECTED_TYPES[label]
         value = (
             values.get(attr_type)
             if attr_type in attrs.RAW_VALUE_TYPES
@@ -1028,6 +1029,13 @@ def apply_attribute_response(member: dict[str, Any], response: dict[str, Any] | 
         # 否则会把一次成功的 20109 响应误判为失败并触发补采。
         if attr_type in attrs.CORE_REQUIRED_TYPES and value == "":
             missing.append(label)
+    if not missing:
+        extra = history_db.member_extra_attributes_json({"selectedRaw": {
+            label: values[attr_type] for label, attr_type in attrs.DEFAULT_SELECTED_TYPES.items()
+            if label not in ATTR_COLUMNS and attr_type in values
+        }})
+        if extra:
+            member["extra_attributes"] = extra
     member["attrs_ok"] = not missing
     member["attr_error"] = "" if not missing else f"missing: {','.join(missing)}"
     return not missing
