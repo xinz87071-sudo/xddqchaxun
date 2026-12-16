@@ -44,9 +44,15 @@ describe('Vite test discovery', () => {
     expect((config as { cacheDir?: string }).cacheDir?.replaceAll('\\', '/')).toMatch(/\/node_modules\/\.cache\/vitest$/)
   })
 
-  it('ignores protected local code backups', () => {
+  it('does not collect tests from old releases, worktrees or local replica backups', () => {
     const testConfig = config as { test?: { exclude?: string[] } }
 
-    expect(testConfig.test?.exclude).toContain('**/.local-code-backups/**')
+    expect(testConfig.test?.exclude).toEqual(expect.arrayContaining([
+      '**/.local-code-backups/**',
+      '**/.codex-sync-backup/**',
+      '**/.worktrees/**',
+      '**/.production-prune-check/**',
+      '**/.smoke-runtime/**',
+    ]))
   })
 })

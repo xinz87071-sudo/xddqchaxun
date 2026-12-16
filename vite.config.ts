@@ -57,7 +57,16 @@ export default defineConfig({
   },
   plugins: [react(), developmentApplicationPlugin()],
   test: {
-    exclude: [...configDefaults.exclude, '**/.local-code-backups/**', '**/.worktrees/**', '**/artifacts/**', 'runtime/scripts/**/*.test.cjs'],
+    exclude: [
+      ...configDefaults.exclude,
+      '**/.local-code-backups/**',
+      '**/.codex-sync-backup/**',
+      '**/.worktrees/**',
+      '**/.production-prune-check/**',
+      '**/.smoke-runtime/**',
+      '**/artifacts/**',
+      'runtime/scripts/**/*.test.cjs',
+    ],
   },
   server: {
     host: '127.0.0.1',
