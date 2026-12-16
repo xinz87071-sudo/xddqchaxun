@@ -46,6 +46,7 @@ import {
   sortJiuyouAccountOptions,
 } from './adminJiuyouAccountSelection'
 import { filterAdminJiuyouCaptures, hasAdminJiuyouSettlementResult, isAdminJiuyouGroupSettled, type JiuyouSettlementFilter } from './adminJiuyouFilters'
+import { AdminJiuyouPredictionPanel } from './AdminJiuyouPredictionPanel'
 import {
   buildJiuyouSettlementAccountOptions,
   jiuyouSettlementAccountLabel,
@@ -1332,6 +1333,13 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
           </button>
         </div>
       </section>
+
+      <AdminJiuyouPredictionPanel
+        captures={captures}
+        eventMonth={selectedEventMonth}
+        zone={captureZone}
+        disabled={isPublishing}
+      />
 
       {accountsError && (
         <div className="jiuyou-account-error" role="alert">

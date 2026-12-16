@@ -8738,6 +8738,48 @@ html[data-theme='light'] .admin-renew-card { box-shadow: 0 14px 34px rgba(42, 64
   min-width: 12rem;
 }
 
+.jiuyou-prediction-panel {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.jiuyou-prediction-panel .jiuyou-match-export { border: 0; padding: 0; }
+.jiuyou-prediction-panel .hint { margin: 0.3rem 0 0; line-height: 1.6; }
+.jiuyou-prediction-preview { min-width: 0; display: grid; gap: 0.75rem; }
+.jiuyou-prediction-preview__bar {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+}
+.jiuyou-prediction-preview__frame {
+  display: block;
+  max-height: min(70vh, 760px);
+  overflow: auto;
+  padding: 0;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: #0b1220;
+}
+.jiuyou-prediction-preview__frame img { display: block; width: 100%; min-width: 740px; max-width: 1120px; margin: auto; }
+.jiuyou-prediction-note {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  color: var(--fg);
+  padding: 0.5rem 0.8rem;
+  background: color-mix(in srgb, #d69b2f 9%, var(--bg-s1));
+  border-left: 3px solid #d69b2f;
+}
+@media (max-width: 640px) {
+  .jiuyou-prediction-panel .jiuyou-match-export-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); align-items: end; }
+  .jiuyou-prediction-panel .jiuyou-match-export-actions label:only-child { grid-column: 1 / -1; }
+  .jiuyou-prediction-preview__bar .btn { width: 100%; justify-content: center; }
+}
+
 .jiuyou-account-source {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
