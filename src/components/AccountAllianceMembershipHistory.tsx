@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios'
+import { ChevronRight, History } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { fetchUserAllianceMembershipHistory } from '../api/endpoints'
 import type { UserAllianceMembershipHistoryPage } from '../api/types'
@@ -97,9 +98,11 @@ export function AccountAllianceMembershipHistory() {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button type="button" className="btn btn-ghost account-membership-history__toggle"
+      <button type="button" className="account-row account-membership-history__toggle"
         aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>
+        <History aria-hidden="true" />
         {open ? '收起妖盟续费记录' : '查看妖盟续费记录'}
+        <ChevronRight aria-hidden="true" />
       </button>
       {open && <HistoryContent id={id} />}
     </>

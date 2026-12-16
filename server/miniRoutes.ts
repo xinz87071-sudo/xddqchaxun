@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { parseJsonBody } from './security.ts'
 import { SiteAuthError, type SiteAllianceIdentity, type SiteAuthService, type SiteUser } from './siteAuth.ts'
 import type { RequestRateLimitPolicy } from './http/rateLimit.ts'
+import { isAttributeTrendColumnKey } from '../src/pages/attributeTrendColumns.ts'
 
 export interface MiniRequest {
   req: IncomingMessage
@@ -20,6 +21,10 @@ export interface MiniRouteDependencies {
     | 'verifyRegistrationMember'
     | 'authenticateMiniToken'
     | 'authenticateMiniBoundUser'
+    | 'getAttributeTrendColumns'
+    | 'setAttributeTrendColumns'
+    | 'getMiniGuestAttributeTrendColumns'
+    | 'setMiniGuestAttributeTrendColumns'
     | 'changeMiniPassword'
     | 'listMyAllianceMembershipHistory'
     | 'claimMiniBindingCodeForToken'
@@ -148,6 +153,41 @@ export function createMiniRouteHandler(deps: MiniRouteDependencies) {
         const current = requireMiniIdentity(deps, request)
         if (!current) return true
         deps.sendJson(request.res, 200, { ok: true, identity: current.identity })
+        return true
+      }
+
+      if (request.pathname === '/api/mini/preferences/attribute-trend') {
+        request.res.setHeader('Cache-Control', 'no-store')
+        const current = requireMiniIdentity(deps, request)
+        if (!current) return true
+        const { identityId, siteUser, bound, reviewAccess } = current.identity
+        if (reviewAccess) throw new SiteAuthError('mini_review_read_only', 403, '当前账号仅支持查看数据')
+        if (bound && !siteUser) throw new SiteAuthError('authentication_required', 401, '请重新登录')
+        const accountId = siteUser?.id ?? null
+        const { siteAuth } = deps
+        if (request.req.method === 'GET') {
+          const columns = accountId === null
+            ? siteAuth.getMiniGuestAttributeTrendColumns(identityId) : siteAuth.getAttributeTrendColumns(accountId)
+          deps.sendJson(request.res, 200, { identityId, accountId, columns })
+          return true
+        }
+        if (request.req.method !== 'POST') {
+          request.res.setHeader('Allow', 'GET, POST')
+          deps.sendJson(request.res, 405, { error: 'method_not_allowed' })
+          return true
+        }
+        const input = parseJsonBody(request.body)
+        // Reject a queued write from an earlier login or binding. Never select a row by client-supplied IDs.
+        if (input.identityId !== identityId || input.accountId !== accountId) {
+          throw new SiteAuthError('account_changed', 409, '登录账号已变化，请重新打开属性提升')
+        }
+        if (!Array.isArray(input.columns) || !input.columns.every(isAttributeTrendColumnKey)) {
+          throw new SiteAuthError('invalid_attribute_trend_columns', 400, '属性提升列设置无效')
+        }
+        const columns = accountId === null
+          ? siteAuth.setMiniGuestAttributeTrendColumns(identityId, input.columns)
+          : siteAuth.setAttributeTrendColumns(accountId, input.columns)
+        deps.sendJson(request.res, 200, { identityId, accountId, columns })
         return true
       }
 

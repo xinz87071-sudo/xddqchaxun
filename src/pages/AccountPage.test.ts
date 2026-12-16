@@ -11,7 +11,7 @@ vi.mock('../auth/AuthContext', () => auth)
 
 const source = fs.readFileSync(fileURLToPath(new URL('./AccountPage.tsx', import.meta.url)), 'utf8')
 const endpoints = fs.readFileSync(fileURLToPath(new URL('../api/endpoints.ts', import.meta.url)), 'utf8')
-const styles = fs.readFileSync(fileURLToPath(new URL('../index.css', import.meta.url)), 'utf8')
+const styles = fs.readFileSync(fileURLToPath(new URL('../styles/accountPage.css', import.meta.url)), 'utf8')
 
 describe('AccountPage mini binding panel', () => {
   it('loads and renders the binding status and one-time code states', () => {

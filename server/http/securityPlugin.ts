@@ -37,6 +37,7 @@ function isMiniBearerPath(req: IncomingMessage, pathname: string) {
     pathname === '/api/mini/auth/register'
     || pathname === '/api/mini/auth/login-account'
     || pathname === '/api/mini/account/password'
+    || pathname === '/api/mini/preferences/attribute-trend'
     || pathname === '/api/mini/points/ad/start'
     || pathname === '/api/mini/points/ad/complete'
     || pathname === '/api/mini/registration/member/verify'

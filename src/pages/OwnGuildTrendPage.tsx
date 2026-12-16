@@ -226,7 +226,7 @@ export function OwnGuildTrendPage() {
   const [openDatePicker, setOpenDatePicker] = useState<'start' | 'end' | null>(null)
   const [powerSort, setPowerSort] = useState<TrendSort<PowerTrendSortKey>>(DEFAULT_TREND_SORT)
   const [powerDisplayMode, setPowerDisplayMode] = useState<PowerTrendDisplayMode>('percent')
-  const [bonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
+  const [selectedBonusSort, setBonusSort] = useState<TrendSort<BonusTrendSortKey>>(DEFAULT_TREND_SORT)
   const [powerLimit, setPowerLimit] = useState<MemberLimit>(null)
   const [bonusLimit, setBonusLimit] = useState<MemberLimit>(null)
   const { columns: shownAttributes, status: attributePreferenceStatus, toggle, retry } =
@@ -292,11 +292,13 @@ export function OwnGuildTrendPage() {
   const bonusRows = trend?.bonus.rows || []
   const attributeSummary = useMemo(() => summarizeAttributeTrends(trend?.bonus.rows ?? []), [trend])
   const sortedPowerRows = sortPowerTrendRows(powerRows, powerSort)
+  const visibleAttributeColumns = ATTRIBUTE_TREND_COLUMNS.filter((column) => shownAttributes.has(column.key))
+  const bonusSort = visibleAttributeColumns.some(column => column.key === selectedBonusSort.key)
+    ? selectedBonusSort : DEFAULT_TREND_SORT
   const sortedBonusRows = sortBonusTrendRows(bonusRows, bonusSort)
   const visiblePowerRows = powerLimit === null ? sortedPowerRows : sortedPowerRows.slice(0, powerLimit)
   const visibleBonusRows = bonusLimit === null ? sortedBonusRows : sortedBonusRows.slice(0, bonusLimit)
   const powerHasRangeHistory = Boolean(trend?.startDate && powerRows.length)
-  const visibleAttributeColumns = ATTRIBUTE_TREND_COLUMNS.filter((column) => shownAttributes.has(column.key))
   const noDataMessage = useMemo(() => {
     if (!trend?.memberCount) return '该妖盟没有可用的在盟成员记录。'
     if (!trend.startDate || !trend.endDate) return '尚未采集到可用于范围汇总的成员历史。'

@@ -127,6 +127,8 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       ['/api/mini/data/guild/supreme-lines?regionId=1&unionId=3100019999', 'GET'],
       ['/api/mini/account/membership-history', 'GET'],
       ['/api/mini/account/password', 'POST'],
+      ['/api/mini/preferences/attribute-trend', 'GET'],
+      ['/api/mini/preferences/attribute-trend', 'POST'],
       ['/api/mini/registration/discovery', 'POST'],
     ]) {
       const denied = await request(route, tokens[0], method, method === 'POST' ? {} : undefined)
@@ -186,6 +188,21 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     const role = { regionId: guild.regionId, unionId: guild.unionId, gameRoleId: '31000112345', gameRoleName: 'fixture成员' }
     const credentials = { username: 'mini_http_fixture', password: 'FixtureRegistration123' }
     const miniPoints = async (token: string) => (await miniRequest('/api/mini/points', token)).json()
+    const preferences = '/api/mini/preferences/attribute-trend'
+    const guestOwner = { identityId: registrationGuest.identity.identityId, accountId: null }
+    const guestColumns = ['damage_buff.current', 'healDelta']
+    expect((await miniRequest(preferences)).status).toBe(401)
+    expect((await miniRequest(preferences, undefined, {})).status).toBe(401)
+    const initial = await miniRequest(preferences, registrationGuest.token)
+    expect(initial.headers.get('cache-control')).toBe('no-store')
+    expect(await initial.json()).toEqual({ ...guestOwner, columns: null })
+    const guestWrite = { ...guestOwner, columns: guestColumns }
+    expect((await miniRequest(preferences, registrationGuest.token, guestWrite)).status).toBe(200)
+    expect((await miniRequest(preferences, otherGuest.token, guestWrite)).status).toBe(409)
+    expect(await (await miniRequest(preferences, otherGuest.token)).json()).toMatchObject({ columns: null })
+    expect(await (await miniRequest(preferences, registrationGuest.token)).json()).toEqual(guestWrite)
+    expect((await miniRequest(preferences, registrationGuest.token, { ...guestOwner, columns: ['unknown'] })).status).toBe(400)
+    expect((await miniRequest(preferences, registrationGuest.token, { ...guestOwner, columns: null })).status).toBe(400)
     const visitHeaders = { 'x-wendingtai-visit': 'fixture-points-visit' }
     const guestData = (route: string, token = registrationGuest.token) => fetch(`${base}/api/mini/data${route}`, {
       headers: { Authorization: `Bearer ${token}`, ...visitHeaders }, signal: AbortSignal.timeout(20_000),
@@ -230,6 +247,23 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(websiteLogin.headers.get('set-cookie')).toBeTruthy()
     expect(await websiteLogin.json()).toMatchObject({ ok: true, user: result.identity.siteUser })
     const webCookie = websiteLogin.headers.get('set-cookie')!.split(';')[0]
+    const accountId = result.identity.siteUser.id
+    const boundOwner = { ...guestOwner, accountId }
+    const webPreferences = (columns?: string[]) => fetch(`${base}/api/user/preferences/attribute-trend`, {
+      method: columns ? 'PUT' : 'GET',
+      headers: { Cookie: webCookie, Origin: base, 'Content-Type': 'application/json' },
+      ...(columns ? { body: JSON.stringify({ accountId, columns }) } : {}),
+    })
+    // A guest's draft must not be written into the newly bound website account.
+    expect((await miniRequest(preferences, result.token, guestWrite)).status).toBe(409)
+    expect(await (await miniRequest(preferences, result.token)).json()).toEqual({ ...boundOwner, columns: null })
+    const pairs = ['healDelta', 'spiritDelta', 'resistanceDelta', 'offenseDelta']
+    expect((await webPreferences(pairs)).status).toBe(200)
+    expect(await (await miniRequest(preferences, result.token)).json()).toEqual({ ...boundOwner, columns: pairs })
+    const cleared = await miniRequest(preferences, result.token, { ...boundOwner, columns: [] })
+    expect(cleared.headers.get('x-wendingtai-points')).toBeNull()
+    expect(await cleared.json()).toEqual({ ...boundOwner, columns: [] })
+    expect(await (await webPreferences()).json()).toEqual({ accountId, columns: [] })
     const webData = (route: string, visit = 'fixture-website-visit') => fetch(`${base}/local-data${route}`, {
       headers: { Cookie: webCookie, 'x-wendingtai-visit': visit }, signal: AbortSignal.timeout(20_000),
     })
@@ -305,6 +339,9 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(repeated.headers.get('x-wendingtai-points')).toBeNull()
     expect(await miniPoints(result.token)).toMatchObject({ points: { remaining: 1 } })
     expect((await guestData(`/guild/trends${trendQuery}`, result.token)).status).toBe(200)
+    expect(await webPoints()).toMatchObject({ points: { remaining: 0 } })
+    expect((await miniRequest(preferences, result.token, { ...boundOwner, columns: pairs })).status).toBe(200)
+    expect(await (await webPreferences()).json()).toEqual({ accountId, columns: pairs })
     expect(await webPoints()).toMatchObject({ points: { remaining: 0 } })
     expect((await guestData('/cross/regions', result.token)).status).toBe(200)
     const exhausted = await webData('/rankings?board=leader_power')
@@ -415,6 +452,12 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(conflict.status).toBe(409)
     expect(await conflict.json()).toMatchObject({ error: 'site_user_already_bound' })
     expect(await (await miniRequest('/api/mini/me', otherGuest.token)).json()).toMatchObject({ identity: { bound: false } })
+    // Unbinding restores only the original guest selection, never the site's columns.
+    expect((await miniRequest('/api/mini/binding/unbind-self', result.token, {})).status).toBe(200)
+    const returningGuest = auth.issueMiniToken('fixture-registration-openid')
+    expect(await (await miniRequest(preferences, returningGuest.token)).json()).toEqual(guestWrite)
+    expect((await miniRequest(preferences, returningGuest.token, { ...boundOwner, columns: [] })).status).toBe(409)
+    expect(auth.getAttributeTrendColumns(accountId)).toEqual(pairs)
   } finally {
     if (child && child.exitCode === null) {
       const exited = once(child, 'exit')

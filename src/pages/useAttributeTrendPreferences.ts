@@ -23,6 +23,15 @@ export function useAttributeTrendPreferences(accountId: number | undefined, enab
     setSelection(next)
   }
 
+  // The mini program may change the same selection while the power tab is open.
+  // Keep unsaved drafts for retry, but reload any settled selection on re-entry.
+  useEffect(() => {
+    if (!enabled && selection?.status === 'ready') {
+      draft.current = null
+      setSelection(null)
+    }
+  }, [enabled, selection?.status])
+
   useEffect(() => {
     if (!accountId || !enabled || hasSelection) return
     let active = true

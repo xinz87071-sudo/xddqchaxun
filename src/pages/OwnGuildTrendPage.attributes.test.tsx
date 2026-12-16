@@ -77,6 +77,11 @@ it('keeps the default columns and toggles exact-valued attribute columns without
 
 it('saves even an empty selection in click order and reloads preferences independently for each account', async () => {
   auth.id = 12
+  fetchTrends.mockResolvedValue({
+    guildName: '测试盟', memberCount: 1, startDate: '2026-12-01', endDate: '2026-12-04',
+    availableDates: [], bonusAvailableDates: [], power: { totalDelta: '0', sampleCount: 0, rows: [] },
+    bonus: { sampleCount: 0, improvedCount: 0, rows: [] },
+  })
   const saved = new Map<number, string[]>([[12, ['healDelta']], [18, ['offenseDelta']]])
   readColumns.mockImplementation(async () => ({ accountId: auth.id, columns: saved.get(auth.id) }))
   let finishFirstWrite!: () => void
@@ -111,7 +116,16 @@ it('saves even an empty selection in click order and reloads preferences indepen
     auth.id = 18
     await act(async () => root.render(<OwnGuildTrendPage />))
     expect(checked()).toEqual(['破甲＋格挡提升'])
+
+    // The mini program can update the same preference while this page stays mounted.
+    params.set('view', 'power')
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    saved.set(18, ['healDelta', 'spiritDelta'])
+    params.set('view', 'bonus')
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    expect(checked()).toEqual(['强弱疗和提升', '强弱灵和提升'])
   } finally {
+    params.set('view', 'bonus')
     await act(async () => root.unmount())
     host.remove()
     vi.unstubAllGlobals()

@@ -23,6 +23,15 @@ function normalizeAttributeTrendColumns(value: unknown): string[] | null {
   return [...columns]
 }
 
+function storedAttributeTrendColumns(json: string | null): string[] | null {
+  if (json === null) return null
+  try {
+    return normalizeAttributeTrendColumns(JSON.parse(json))
+  } catch {
+    return null
+  }
+}
+
 export interface SiteAllianceIdentity {
   allianceId: number
   allianceName: string
@@ -672,6 +681,10 @@ export class SiteAuthService {
       create unique index if not exists idx_mini_identities_bound_user
         on mini_identities(site_user_id)
         where site_user_id is not null;
+      create table if not exists mini_guest_attribute_trend_preferences (
+        identity_id integer primary key references mini_identities(id) on delete cascade,
+        columns_json text not null
+      );
       create table if not exists mini_binding_codes (
         id integer primary key autoincrement,
         site_user_id integer not null references site_users(id) on delete cascade,
@@ -1004,12 +1017,7 @@ export class SiteAuthService {
       where users.id = ? and users.disabled = 0 and users.deleted_at is null
     `).get(userId) as { columns_json: string | null } | undefined
     if (!row) throw new SiteAuthError('authentication_required', 401, '请先登录')
-    if (row.columns_json === null) return null
-    try {
-      return normalizeAttributeTrendColumns(JSON.parse(row.columns_json))
-    } catch {
-      return null
-    }
+    return storedAttributeTrendColumns(row.columns_json)
   }
 
   setAttributeTrendColumns(userId: number, columns: unknown): string[] {
@@ -1022,6 +1030,29 @@ export class SiteAuthService {
       on conflict (user_id) do update set columns_json = excluded.columns_json
     `).run(JSON.stringify(normalized), userId)
     if (!result.changes) throw new SiteAuthError('authentication_required', 401, '请先登录')
+    return normalized
+  }
+
+  // Guest settings stay with the WeChat identity, never with its last linked user.
+  getMiniGuestAttributeTrendColumns(identityId: number): string[] | null {
+    const row = this.authDb.prepare(`
+      select preferences.columns_json from mini_identities as identity
+      left join mini_guest_attribute_trend_preferences as preferences on preferences.identity_id = identity.id
+      where identity.id = ? and identity.site_user_id is null
+    `).get(identityId) as { columns_json: string | null } | undefined
+    if (!row) throw new SiteAuthError('account_changed', 409, '登录账号已变化，请重新打开属性提升')
+    return storedAttributeTrendColumns(row.columns_json)
+  }
+
+  setMiniGuestAttributeTrendColumns(identityId: number, columns: unknown): string[] {
+    const normalized = normalizeAttributeTrendColumns(columns)
+    if (!normalized) throw new SiteAuthError('invalid_attribute_trend_columns', 400, '属性提升列设置无效')
+    const result = this.authDb.prepare(`
+      insert into mini_guest_attribute_trend_preferences (identity_id, columns_json)
+      select id, ? from mini_identities where id = ? and site_user_id is null
+      on conflict (identity_id) do update set columns_json = excluded.columns_json
+    `).run(JSON.stringify(normalized), identityId)
+    if (!result.changes) throw new SiteAuthError('account_changed', 409, '登录账号已变化，请重新打开属性提升')
     return normalized
   }
 

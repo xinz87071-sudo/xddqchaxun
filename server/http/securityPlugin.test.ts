@@ -76,9 +76,11 @@ describe('security Connect plugin', () => {
   it.each([
     '/api/mini/auth/register',
     '/api/mini/registration/member/verify',
+    '/api/mini/preferences/attribute-trend',
+    '/api/user/preferences/attribute-trend',
     '/api/user/register',
     '/api/registration/member/verify',
-  ])('applies browser Origin checks only to the website registration POST: %s', (url) => {
+  ])('applies browser Origin checks only to the website POST: %s', (url) => {
     const sendJson = vi.fn()
     const middleware = createSecurityMiddleware({
       config: loadSecurityConfig({ NODE_ENV: 'production', WENDINGTAI_ALLOWED_HOSTS: '127.0.0.1' }),
