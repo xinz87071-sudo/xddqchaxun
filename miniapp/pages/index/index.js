@@ -258,42 +258,72 @@ Page({
 
   async load() {
     if (this._pageDestroyed) return
-    this.setData({ loading: true, summaryLoading: true, error: '' })
-    try {
-      const identity = await auth.ensureLogin().catch(() => null)
-      const [rankings, status] = await Promise.all([
-        api.get(`/api/mini/data/rankings?board=alliance_power${identity && !['member', 'admin'].includes(identity.siteUser?.role) ? '&preview=1' : ''}`),
-        api.get('/api/mini/data/status'),
-      ])
-      const current = identity ? await auth.refreshIdentity().catch(() => identity) : null
-      if (this._pageDestroyed) return
-      this.setData({
+    const requestId = this._homeRequestId = (this._homeRequestId || 0) + 1
+    const isCurrent = () => !this._pageDestroyed && this._homeRequestId === requestId
+    const hasPreviousContent = Boolean(this._homeHasContent)
+    this.setData({ loading: !hasPreviousContent, summaryLoading: !hasPreviousContent, error: '' })
+
+    const identityRequest = auth.ensureLogin().catch(() => null).then((identity) => {
+      if (isCurrent()) {
+        this.setData({
+          identity,
+          premiumAccess: Boolean(identity?.bound && ['member', 'admin'].includes(identity.siteUser?.role)),
+          canAddGuild: Boolean(identity && !identity.reviewAccess),
+          myGuild: ownGuildFromIdentity(identity),
+        })
+      }
+      return identity
+    })
+
+    const statusRequest = api.get('/api/mini/data/status?home=1', { anonymous: true })
+      .then((status) => {
+        if (isCurrent()) {
+          this._homeHasContent = true
+          this.setData({
+            summaryLoading: false,
+            catalog: status.catalog ? {
+              allianceCount: formatNumber(status.catalog.allianceCount),
+              memberCount: formatNumber(status.catalog.memberCount),
+              updatedAt: formatDate(status.catalog.lastUpdated),
+            } : null,
+          })
+        }
+        return true
+      })
+      .catch(() => {
+        if (isCurrent()) this.setData({ summaryLoading: false })
+        return false
+      })
+
+    const rankingRequest = api.get('/api/mini/data/rankings?board=alliance_power&preview=1', { anonymous: true })
+      .then((rankings) => {
+        if (isCurrent()) {
+          this._homeHasContent = true
+          this.setData({
+            loading: false,
+            ranking: (rankings.rows || []).slice(0, 10).map((row, index) => ({
+              ...row,
+              key: `${row.regionId}-${row.unionId}`,
+              powerText: formatTrillionPower(row.totalPower),
+              rankLabel: rankLabel(index),
+            })),
+          })
+        }
+        return true
+      })
+      .catch(() => {
+        if (isCurrent()) this.setData({ loading: false })
+        return false
+      })
+
+    const contentRequest = Promise.all([statusRequest, rankingRequest]).then(([statusOk, rankingOk]) => {
+      if (isCurrent()) this.setData({
         loading: false,
         summaryLoading: false,
-        identity: current,
-        premiumAccess: Boolean(current?.bound && ['member', 'admin'].includes(current.siteUser?.role)),
-        canAddGuild: Boolean(current && !current.reviewAccess),
-        myGuild: ownGuildFromIdentity(current),
-        catalog: status.catalog ? {
-          allianceCount: formatNumber(status.catalog.allianceCount),
-          memberCount: formatNumber(status.catalog.memberCount),
-          updatedAt: formatDate(status.catalog.lastUpdated),
-        } : null,
-        ranking: (rankings.rows || []).slice(0, 10).map((row, index) => ({
-          ...row,
-          key: `${row.regionId}-${row.unionId}`,
-          powerText: formatTrillionPower(row.totalPower),
-          rankLabel: rankLabel(index),
-        })),
+        error: !statusOk && !rankingOk ? '暂无可展示内容' : '',
       })
-    } catch (error) {
-      if (this._pageDestroyed) return
-      this.setData({
-        loading: false,
-        summaryLoading: false,
-        error: '暂无可展示内容',
-      })
-    }
+    })
+    await Promise.all([identityRequest, contentRequest])
   },
 
   openRankings() {

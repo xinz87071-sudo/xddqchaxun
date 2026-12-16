@@ -135,6 +135,10 @@ export async function fetchLocalStatus() {
   return fetchJson<LocalStatus>('/local-data/status')
 }
 
+export async function fetchHomeSummary() {
+  return fetchJson<Pick<LocalStatus, 'catalog'>>('/local-data/status?home=1')
+}
+
 export async function fetchLocalGuild() {
   const data = await fetchJson<Pick<LocalGuildData, 'guild' | 'meta'>>('/local-data/guild/current')
   return data.guild

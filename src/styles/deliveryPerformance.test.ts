@@ -9,7 +9,6 @@ const nginx = fs.readFileSync(path.join(sourceRoot, 'deploy/nginx/wendingtai.con
 const nginxProxy = fs.readFileSync(path.join(sourceRoot, 'deploy/nginx/wendingtai-proxy.conf'), 'utf8')
 const caddy = fs.readFileSync(path.join(sourceRoot, 'deploy/caddy/Caddyfile'), 'utf8')
 const indexHtml = fs.readFileSync(path.join(sourceRoot, 'index.html'), 'utf8')
-const vite = fs.readFileSync(path.join(sourceRoot, 'vite.config.ts'), 'utf8')
 
 describe('production delivery performance', () => {
   it('serves a compact Source Han Sans web subset', () => {
@@ -62,18 +61,29 @@ describe('production delivery performance', () => {
     }
   })
 
-  it('discovers the correct hero artwork before React mounts', () => {
-    expect(indexHtml).toContain('rel="preload"')
-    expect(indexHtml).toContain('href="/media/hero-poster-desktop.webp"')
-    expect(indexHtml).toContain('media="(min-width: 769px)"')
-    expect(indexHtml).toContain('href="/media/hero-poster-mobile.webp"')
-    expect(indexHtml).toContain('media="(max-width: 768px)"')
-    expect(indexHtml).toContain('fetchpriority="high"')
+  it('does not preload unused artwork for the text-only home hero', () => {
+    expect(indexHtml).not.toContain('/media/hero-poster-')
   })
 
-  it('emits Recharts into a deferred chart chunk', () => {
-    expect(vite).toContain('manualChunks(id)')
-    expect(vite).toContain("id.includes('node_modules/recharts')")
-    expect(vite).toContain("return 'charts'")
-  })
+  it('keeps Recharts available to lazy routes but out of the initial static import graph', async () => {
+    const { build } = await import('vite')
+    const result = await build({
+      root: sourceRoot,
+      logLevel: 'silent',
+      build: { write: false, minify: false, reportCompressedSize: false },
+    })
+    if (Array.isArray(result) || !('output' in result)) throw new Error('Expected a single client build')
+    const chunks = result.output.filter(item => item.type === 'chunk')
+    const initial = new Set<string>()
+    const visit = (file: string) => {
+      if (initial.has(file)) return
+      initial.add(file)
+      chunks.find(chunk => chunk.fileName === file)?.imports.forEach(visit)
+    }
+    chunks.filter(chunk => chunk.isEntry).forEach(chunk => visit(chunk.fileName))
+    const chartChunks = chunks.filter(chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').includes('/node_modules/recharts/')))
+    expect(initial.size).toBeGreaterThan(0)
+    expect(chartChunks.length).toBeGreaterThan(0)
+    expect(chartChunks.filter(chunk => initial.has(chunk.fileName)).map(chunk => chunk.fileName)).toEqual([])
+  }, 30_000)
 })

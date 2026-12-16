@@ -32,6 +32,8 @@ export interface LocalRankingQuery {
   sort?: LocalRankingSort
   trim?: number
   regionNames?: ReadonlyMap<number, string>
+  /** Public power previews exclude hidden guilds by stable ID, across all source regions. */
+  excludedUnionIds?: readonly string[]
   allianceFilter?: {
     mode: 'include' | 'exclude'
     keys: readonly string[]
@@ -263,24 +265,26 @@ function common(row: DatabaseRow, query: LocalRankingQuery) {
 
 function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const filter = allianceFilter(query)
+  const excluded = query.excludedUnionIds
+  // The history PK is (region_id, union_id, recorded_at). Find the latest
+  // timestamps in its covering index and fetch only those rows for sorting.
   const rows = db.prepare(`
     with latest as (
-      select *, row_number() over (
-        partition by region_id, union_id
-        order by recorded_at desc
-      ) as row_num
+      select region_id, union_id, max(recorded_at) as recorded_at
       from union_power_history
+      group by region_id, union_id
     )
     select region_id, union_id, union_name, total_power, member_count,
            leader_name, recorded_at
-    from latest
-    where row_num = 1
+    from latest join union_power_history using (region_id, union_id, recorded_at)
+    where 1 = 1
+    ${excluded?.length ? 'and cast(union_id as text) not in (select value from json_each(?))' : ''}
     ${filter.sql}
     order by length(replace(total_power, ',', '')) desc,
              replace(total_power, ',', '') desc,
              region_id asc, union_id asc
     limit ?
-  `).all(...filter.params, query.limit) as DatabaseRow[]
+  `).all(...(excluded?.length ? [JSON.stringify(excluded)] : []), ...filter.params, query.limit) as DatabaseRow[]
   return rows.map((row) => ({
     board: 'alliance_power',
     ...common(row, query),

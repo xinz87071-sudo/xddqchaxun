@@ -270,7 +270,7 @@ describe('miniapp project', () => {
     expect(home).toContain('feature-grid')
     expect(home).toContain('妖盟战力 · 十强')
     expect(home).not.toContain('hero-poster')
-    expect(read('pages/index/index.js')).toContain("api.get('/api/mini/data/status')")
+    expect(read('pages/index/index.js')).toContain("api.get('/api/mini/data/status?home=1', { anonymous: true })")
   })
 
   it('formats home ranking power as trillion units with exactly two decimals', () => {
@@ -361,6 +361,9 @@ describe('miniapp project', () => {
     expect(api).not.toContain('response.statusCode === 401 || response.statusCode === 403')
     expect(api).toContain("wx.removeStorageSync('wendingtai_mini_identity')")
     expect(home).toContain("auth.ensureLogin().catch(() => null)")
+    expect(home).toContain("api.get('/api/mini/data/status?home=1', { anonymous: true })")
+    expect(home).toContain("api.get('/api/mini/data/rankings?board=alliance_power&preview=1', { anonymous: true })")
+    expect(home).not.toContain('await auth.refreshIdentity()')
     expect(rankings).toContain("auth.ensureLogin().catch(() => null)")
   })
 

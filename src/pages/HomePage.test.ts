@@ -39,9 +39,13 @@ describe('HomePage alliance discovery entry', () => {
   })
 
   it('refreshes both homepage local data surfaces and keeps a retryable add-success notice', () => {
-    expect(source).toContain('fetchLocalStatus()')
+    expect(source).toContain('fetchHomeSummary()')
+    expect(source).toContain('Promise.all([statusRequest, rankingRequest])')
     expect(source).toContain("fetchLocalRankings({ board: 'alliance_power', preview: true })")
-    expect(source).toContain("setSummaryNotice('妖盟已添加')")
+    expect(source).toContain('const statusRequest = fetchHomeSummary()')
+    expect(source).toContain('const rankingRequest = fetchLocalRankings')
+    expect(source).toContain('setRankingLoading(false)')
+    expect(source).toContain("setSummaryNotice(succeeded ? '妖盟已添加' : '妖盟已添加，页面更新失败，请重试')")
     expect(source).toContain('妖盟已添加，页面更新失败，请重试')
     expect(source).toContain('重试刷新')
     expect(source).toContain('summaryRequestId.current')

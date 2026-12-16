@@ -394,6 +394,41 @@ it('filters rankings before limit while preserving guest top 10 and returning th
     expect(guestRange.rows.map((row) => row.unionId)).toEqual(guestGlobal.rows.map((row) => row.unionId))
     expect(guestRange.rows.some((row) => row.unionId === inRangeGuild.unionId)).toBe(false)
 
+    const fullStatus = await fetch(`${running.base}/local-data/status`)
+    expect(fullStatus.status).toBe(200)
+    const { catalog } = await fullStatus.json() as { catalog: { allianceCount: number } }
+    expect(catalog.allianceCount).toBeGreaterThan(0)
+    const previewPath = '/rankings?board=alliance_power&preview=1'
+    for (const prefix of ['/local-data', '/api/mini/data']) {
+      const [summary, preview] = await Promise.all([
+        fetch(running.base + prefix + '/status?home=1'),
+        fetch(running.base + prefix + previewPath),
+      ])
+      expect(summary.status).toBe(200)
+      expect(await summary.json()).toEqual({ catalog })
+      expect(preview.status).toBe(200)
+      expect(preview.headers.get('x-wendingtai-points')).toBeNull()
+      const data = await preview.json() as RankingResponse
+      expect(data).toMatchObject({ limit: 10, limited: true, allianceTags: [] })
+      expect(data.mountains).toBeUndefined()
+      expect(data.rows).toEqual(guestGlobal.rows)
+    }
+    const adminPreview = await running.request('/local-data' + previewPath)
+    expect(await adminPreview.json()).toMatchObject({ rows: guestGlobal.rows, limited: true, limit: 10 })
+    const adminFull = await running.request('/local-data/rankings?board=alliance_power')
+    expect((await adminFull.json() as RankingResponse).rows).toHaveLength(guilds.length)
+
+    // A policy change must immediately invalidate a warm top ten. The
+    // excluded guild may be registered under a different, merged region.
+    const policy = new DatabaseSync(path.join(directory, 'auth.sqlite3'))
+    try {
+      policy.prepare(`insert into site_managed_alliances (union_id, region_id, status, created_at, updated_at)
+        values (?, ?, 'excluded', ?, ?)`).run(outOfRangeGuilds[0].unionId, 1558, observedAt, observedAt)
+    } finally { policy.close() }
+    const refreshed = await fetch(running.base + '/api/mini/data' + previewPath)
+    expect((await refreshed.json() as RankingResponse).rows.map(row => row.unionId))
+      .toEqual(guilds.slice(1).map(guild => guild.unionId))
+
     const restrictedBoard = await fetch(
       `${running.base}/local-data/rankings?board=leader_power&min_sid=1008&max_sid=1008`,
     )

@@ -8,10 +8,11 @@ const auth = vi.hoisted(() => ({ role: 'user' as string | null }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: auth.role ? {
   id: 1, role: auth.role, alliance_id: 0, role_name: '测试道友', alliance_name: '',
 } : null }) }))
-vi.mock('../localData/client', () => ({
-  fetchLocalStatus: vi.fn().mockResolvedValue({ catalog: { allianceCount: 0, memberCount: 0, lastUpdated: null }, guild: { lastUpdated: null } }),
+const client = vi.hoisted(() => ({
+  fetchHomeSummary: vi.fn().mockResolvedValue({ catalog: { allianceCount: 0, memberCount: 0, lastUpdated: '' } }),
   fetchLocalRankings: vi.fn().mockResolvedValue({ rows: [] }),
 }))
+vi.mock('../localData/client', () => client)
 import { HomePage } from './HomePage'
 
 let root: Root
@@ -30,6 +31,34 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   vi.unstubAllGlobals()
+})
+
+describe('home data loading', () => {
+  it('renders the catalog while the ranking is pending and keeps it after ranking failure', async () => {
+    let rejectRanking!: () => void
+    client.fetchLocalRankings.mockReturnValueOnce(new Promise((_, reject) => { rejectRanking = () => reject(new Error('offline')) }))
+    client.fetchHomeSummary.mockResolvedValueOnce({ catalog: { allianceCount: 72, memberCount: 93, lastUpdated: '' } })
+    await act(async () => root.render(<BrowserRouter ssrPath="/"><HomePage /></BrowserRouter>))
+    expect(container.querySelector('.home-data-summary__catalog')?.textContent).toContain('72')
+    expect(container.querySelector('.top-card .loading')).toBeTruthy()
+    await act(async () => { rejectRanking() })
+    expect(container.querySelector('.top-card .loading')).toBeNull()
+    expect(container.querySelector('.home-data-summary__members')?.textContent).toContain('93')
+  })
+
+  it('renders top guilds while the summary is pending and keeps the links on summary failure', async () => {
+    let rejectSummary!: () => void
+    client.fetchHomeSummary.mockReturnValueOnce(new Promise((_, reject) => { rejectSummary = () => reject(new Error('offline')) }))
+    client.fetchLocalRankings.mockResolvedValueOnce({ rows: [
+      { board: 'alliance_power', regionId: 2, unionId: '55', allianceName: '第一盟', totalPower: '120' },
+    ] })
+    await act(async () => root.render(<BrowserRouter ssrPath="/"><HomePage /></BrowserRouter>))
+    expect(container.querySelector('.home-data-summary')?.getAttribute('aria-busy')).toBe('true')
+    expect(container.querySelector('.top-row')?.textContent).toContain('第一盟')
+    await act(async () => { rejectSummary() })
+    expect(container.querySelector('.top-row')?.getAttribute('href')).toBe('/guild/cross/2/55')
+    expect(container.querySelector('.home-data-summary')?.getAttribute('aria-busy')).toBe('false')
+  })
 })
 
 describe('home membership entry cards', () => {

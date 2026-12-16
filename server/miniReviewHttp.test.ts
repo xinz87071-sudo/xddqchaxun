@@ -269,6 +269,13 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     })
     const webPoints = async () => (await fetch(`${base}/api/user/points`, { headers: { Cookie: webCookie } })).json()
     expect(await webPoints()).toMatchObject({ points: { base: 5, remaining: 4 } })
+    for (const route of ['/status?home=1', '/rankings?board=alliance_power&preview=1']) {
+      const response = await webData(route)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-wendingtai-points')).toBeNull()
+      await response.json()
+    }
+    expect(await webPoints()).toMatchObject({ points: { remaining: 4 } })
     expect(await miniPoints(result.token)).toEqual(expect.objectContaining({ points: expect.objectContaining({ remaining: 4 }) }))
     // The same guest identity already paid for this guild before binding.
     const reopened = await webData(guildRoute, 'another-browser-visit')

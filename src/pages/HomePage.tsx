@@ -8,7 +8,7 @@ import { LogoMark } from '../components/Logo'
 import { MembershipDialog } from '../components/MembershipDialog'
 import { PowerText } from '../components/PowerText'
 import { RegistrationDiscoveryDialog } from '../components/RegistrationDiscoveryDialog'
-import { fetchLocalRankings, fetchLocalStatus } from '../localData/client'
+import { fetchHomeSummary, fetchLocalRankings } from '../localData/client'
 import type {
   LocalAlliancePowerRankingRow,
   LocalStatus,
@@ -102,10 +102,11 @@ export function HomePage() {
   const dataAccess = premiumAllowed || user?.personalPointsAvailable === true
   const nav = useNavigate()
   const [q, setQ] = useState('')
-  const [localStatus, setLocalStatus] = useState<LocalStatus | null>(null)
+  const [localStatus, setLocalStatus] = useState<Pick<LocalStatus, 'catalog'> | null>(null)
   const [localRanking, setLocalRanking] = useState<LocalAlliancePowerRankingRow[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [summaryLoading, setSummaryLoading] = useState(true)
+  const [rankingLoading, setRankingLoading] = useState(true)
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
   const [membershipOpen, setMembershipOpen] = useState(false)
   const [summaryNotice, setSummaryNotice] = useState<string | null>(null)
@@ -122,34 +123,36 @@ export function HomePage() {
       setSummaryNotice('正在更新…')
       setSummaryRefreshFailed(false)
     }
-    try {
-      const [localS, ranking] = await Promise.all([
-        fetchLocalStatus(),
-        fetchLocalRankings({ board: 'alliance_power', preview: true }),
-      ])
-      if (!homeMounted.current || requestId !== summaryRequestId.current) return false
-      setLocalStatus(localS)
-      setLocalRanking(ranking.rows.filter(
-        (row): row is LocalAlliancePowerRankingRow => row.board === 'alliance_power',
-      ))
-      setErr(null)
-      if (announce) {
-        setSummaryNotice('妖盟已添加')
-        setSummaryRefreshFailed(false)
+    const statusRequest = fetchHomeSummary().then((status) => {
+      if (homeMounted.current && requestId === summaryRequestId.current) setLocalStatus(status)
+      return true
+    }).catch(() => false).finally(() => {
+      if (homeMounted.current && requestId === summaryRequestId.current) setSummaryLoading(false)
+    })
+    const rankingRequest = fetchLocalRankings({ board: 'alliance_power', preview: true }).then((ranking) => {
+      if (homeMounted.current && requestId === summaryRequestId.current) {
+        setLocalRanking(ranking.rows.filter(
+          (row): row is LocalAlliancePowerRankingRow => row.board === 'alliance_power',
+        ))
       }
       return true
-    } catch {
+    }).catch(() => false).finally(() => {
+      if (homeMounted.current && requestId === summaryRequestId.current) setRankingLoading(false)
+    })
+    try {
+      const [statusOk, rankingOk] = await Promise.all([statusRequest, rankingRequest])
       if (!homeMounted.current || requestId !== summaryRequestId.current) return false
+      const succeeded = statusOk && rankingOk
+      setErr(succeeded ? null : '数据加载失败，请稍后重试')
       if (announce) {
-        setSummaryNotice('妖盟已添加，页面更新失败，请重试')
-        setSummaryRefreshFailed(true)
-      } else {
-        setErr('数据加载失败，请稍后重试')
+        setSummaryNotice(succeeded ? '妖盟已添加' : '妖盟已添加，页面更新失败，请重试')
+        setSummaryRefreshFailed(!succeeded)
       }
-      return false
+      return succeeded
     } finally {
       if (homeMounted.current && requestId === summaryRequestId.current) {
         setSummaryLoading(false)
+        setRankingLoading(false)
         if (announce) setSummaryRefreshing(false)
       }
     }
@@ -222,7 +225,6 @@ export function HomePage() {
 
   const latestLocalAt = localStatus?.catalog.lastUpdated
     || localRanking.map((row) => row.recordedAt).filter(Boolean).sort().at(-1)
-    || localStatus?.guild.lastUpdated
 
   return (
     <div className="home">
@@ -344,6 +346,7 @@ export function HomePage() {
           </Link>
         </div>
         <div className="card top-card">
+          {rankingLoading && <div className="loading">正在加载十强…</div>}
           {localRanking.slice(0, 10).map((row, i) => (
             <Link key={`${row.regionId}-${row.unionId}`} to={`/guild/cross/${row.regionId}/${row.unionId}`} className="list-row top-row">
               <span className={`rank-idx ${i < 3 ? 'top' : ''}`}>
@@ -356,7 +359,7 @@ export function HomePage() {
               <PowerText value={row.totalPower} className="num power-gold" />
             </Link>
           ))}
-          {!localRanking.length && !err && <div className="empty">暂无妖盟数据</div>}
+          {!rankingLoading && !localRanking.length && !err && <div className="empty">暂无妖盟数据</div>}
         </div>
       </section>
 

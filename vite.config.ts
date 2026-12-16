@@ -35,15 +35,8 @@ export default defineConfig({
   cacheDir: process.env.VITEST === 'true'
     ? path.join(PROJECT_ROOT, 'node_modules', '.cache', 'vitest')
     : path.join(RUNTIME_ROOT, 'cache', 'vite'),
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes('node_modules/recharts')) return 'charts'
-        },
-      },
-    },
-  },
+  // Let Vite split dynamic routes. Grouping Recharts with its transitive
+  // dependencies puts React in the chart chunk and forces it onto the homepage.
   optimizeDeps: {
     noDiscovery: true,
     include: [

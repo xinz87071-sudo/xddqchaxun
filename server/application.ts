@@ -180,6 +180,7 @@ import {
   type ManualGuildRating,
 } from './guildManualRatings.ts'
 import { resolveRankingAccess, resolveRankingMountainRangeForAccess } from './rankingAccess.ts'
+import { buildHomeCatalogSummary, shouldUsePublicRankingPreview } from './homeSummary.ts'
 import {
   buildRankingMountainRangeFilter,
   intersectRankingAllianceFilters,
@@ -4376,7 +4377,6 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           const pointAccess = Boolean(pointsAccount && !pointsAccount.unlimited)
           const visitHeader = req.headers['x-wendingtai-visit']
           const suppliedVisit = typeof visitHeader === 'string' && /^[\w-]{16,80}$/.test(visitHeader) ? visitHeader : ''
-          const summaryRanking = pointAccess && (url.searchParams.get('preview') === '1' || !suppliedVisit)
           const spend = (activity: string) => {
             if (!pointAccess || !pointsAccount) return true
             if (res.destroyed) return false
@@ -4414,6 +4414,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
             const board = parseLocalRankingBoard(url.searchParams.get('board'))
+            const preview = url.searchParams.get('preview') === '1'
+            const summaryRanking = shouldUsePublicRankingPreview(preview, pointAccess, suppliedVisit)
             const attributeMode = parseRankingAttributeMode(url.searchParams.get('attribute'))
             // Ranking order is intentionally descending-only. Keep accepting the
             // legacy query parameter so old links cannot change the result order.
@@ -4438,6 +4440,27 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.rankingRead)) return
+            if (preview && board === 'alliance_power') {
+              // Only the ten displayed rows need a region label. Don't build
+              // the full registration directory, tag ranges or mountain filters.
+              const catalog = await loadCurrentRegionCatalog()
+              const excludedUnionIds = [...siteAuth.excludedAllianceIds()].sort()
+              const rawRows = await rankingRowsCache.getOrLoad(
+                'home-alliance-power',
+                JSON.stringify([getLocalRankingDataVersion(LOCAL_HISTORY_DB), excludedUnionIds]),
+                () => queryLocalRankings(LOCAL_HISTORY_DB, { board, limit: access.limit, excludedUnionIds }),
+              )
+              const regionNames = currentRegionNameBySource(catalog)
+              const rows = rawRows.map(row => ({
+                ...row,
+                regionName: currentRegionForGuild(catalog, row.regionId, row.unionId)?.displayName
+                  || regionNames.get(row.regionId) || row.regionName,
+              }))
+              return sendPointData({
+                board, attributeMode, direction, rows, limited: access.limited, limit: access.limit,
+                sort, trim, selectedRealm, allianceTags: [], selectedAllianceTag: 'all', selectedAllianceTags: ['all'],
+              })
+            }
             const selectedAllianceTags = normalizeRankingAlliances(access.premium ? url.searchParams.getAll('alliance') : ['all'])
             const selectedAllianceTag = selectedAllianceTags.length === 1 ? selectedAllianceTags[0] : 'all'
             const limit = access.limit
@@ -4595,6 +4618,15 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/status') {
+            if (url.searchParams.get('home') === '1') {
+              const crossTop = await loadCrossTop()
+              const fallbackLastUpdated = crossTop.createdAt
+                ? crossTop.createdAt
+                : queryLocalCatalogStats(LOCAL_HISTORY_DB).lastUpdated
+              return sendPrivateJson(req, res, 200, {
+                catalog: buildHomeCatalogSummary(crossTop, fallbackLastUpdated),
+              })
+            }
             const statusBase = await loadLocalStatusBase()
             const accountCount = authUser?.role === 'admin'
               ? (await loadStoredAccounts()).length
