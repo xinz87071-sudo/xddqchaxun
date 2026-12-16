@@ -1,0 +1,107 @@
+<template name="trend-calendar">
+  <view class="trend-calendar-popover {{calendar.endpoint === 'end' ? 'align-end' : ''}}" catchtap="keepPopoverOpen">
+    <view class="trend-calendar-toolbar">
+      <button wx:if="{{calendar.previous}}" aria-label="上一个有数据的月份" data-month="{{calendar.previous}}" bindtap="changeCalendarMonth">‹</button><view wx:else></view>
+      <text>{{calendar.label}}</text>
+      <button wx:if="{{calendar.next}}" aria-label="下一个有数据的月份" data-month="{{calendar.next}}" bindtap="changeCalendarMonth">›</button><view wx:else></view>
+    </view>
+    <view class="trend-weekdays"><text wx:for="{{weekdays}}" wx:key="*this">{{item}}</text></view>
+    <view class="trend-days">
+      <button wx:for="{{calendar.days}}" wx:key="date" class="trend-day {{item.selected ? 'selected' : ''}} {{item.outside ? 'outside' : ''}}" data-date="{{item.date}}" disabled="{{!item.selectable}}" aria-label="{{item.date}}" bindtap="selectDate">{{item.day}}</button>
+    </view>
+  </view>
+</template>
+
+<view class="page theme-{{theme}} trend-page">
+  <button class="trend-back" bindtap="backToGuild">{{fromDetail ? '← 返回妖盟详情' : '← 返回我的妖盟'}}</button>
+  <view wx:if="{{calendar || attributesOpen}}" class="trend-dismiss" bindtap="closePopovers"></view>
+  <view class="trend-header">
+    <view>
+      <view class="trend-title">妖盟趋势</view>
+      <view class="trend-subtitle">{{trend.guildName || (fromDetail ? '当前妖盟' : '我的妖盟')}}<text wx:if="{{trend.memberCount}}"> · 在盟 {{memberCountText}} 人</text></view>
+    </view>
+    <view class="trend-controls">
+      <view class="trend-range">
+        <text>统计区间</text>
+        <view class="trend-date-pair">
+          <view class="trend-date-field {{calendar.endpoint === 'start' ? 'is-open' : ''}}">
+            <button class="trend-trigger" aria-label="开始日期" disabled="{{loading || !canStart}}" data-endpoint="start" bindtap="openCalendar">
+              <view class="trend-icon-calendar" aria-hidden="true"></view><text>{{startDate || '开始日期'}}</text><text aria-hidden="true">⌄</text>
+            </button>
+            <template wx:if="{{calendar.endpoint === 'start'}}" is="trend-calendar" data="{{calendar, weekdays}}" />
+          </view>
+          <text>至</text>
+          <view class="trend-date-field {{calendar.endpoint === 'end' ? 'is-open' : ''}}">
+            <button class="trend-trigger" aria-label="结束日期" disabled="{{loading || !canEnd}}" data-endpoint="end" bindtap="openCalendar">
+              <view class="trend-icon-calendar" aria-hidden="true"></view><text>{{endDate || '结束日期'}}</text><text aria-hidden="true">⌄</text>
+            </button>
+            <template wx:if="{{calendar.endpoint === 'end'}}" is="trend-calendar" data="{{calendar, weekdays}}" />
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{view === 'bonus'}}" class="trend-attribute-picker {{attributesOpen ? 'is-open' : ''}}">
+        <button class="trend-trigger" aria-label="显示属性" disabled="{{loading || !trend || preferenceStatus === 'loading' || preferenceStatus === 'load-error'}}" bindtap="toggleAttributePicker"><text aria-hidden="true">☷</text><text>显示属性</text><text class="tone-muted">{{preferenceStatus === 'loading' ? '读取中…' : attributeCount + ' 项'}}</text></button>
+        <view wx:if="{{attributesOpen}}" class="trend-attribute-options" catchtap="keepPopoverOpen">
+          <button wx:for="{{attributeOptions}}" wx:key="key" data-key="{{item.key}}" disabled="{{preferenceStatus === 'loading' || preferenceStatus === 'load-error'}}" aria-label="{{item.label}}{{item.checked ? '，已选' : '，未选'}}" bindtap="toggleAttribute"><view class="trend-checkbox {{item.checked ? 'checked' : ''}}" aria-hidden="true">{{item.checked ? '✓' : ''}}</view><text>{{item.label}}</text></button>
+        </view>
+      </view>
+      <view wx:if="{{view === 'bonus' && !loading && trend && (preferenceStatus === 'load-error' || preferenceStatus === 'save-error')}}" class="trend-pref-error">
+        <text>{{preferenceStatus === 'load-error' ? '设置读取失败，暂时显示默认属性' : '设置保存失败，本次选择尚未同步'}}</text>
+        <button bindtap="retryPreferences">重试</button>
+      </view>
+    </view>
+  </view>
+
+  <view class="trend-tabs">
+    <button class="trend-tab {{view === 'power' ? 'active' : ''}}" data-view="power" bindtap="changeView"><text aria-hidden="true">↗</text><text>战力提升</text></button>
+    <button class="trend-tab {{view === 'bonus' ? 'active' : ''}}" data-view="bonus" bindtap="changeView"><text aria-hidden="true">▥</text><text>属性提升</text></button>
+  </view>
+
+  <view wx:if="{{loading}}" class="empty trend-empty">趋势数据加载中…</view>
+  <view wx:elif="{{error}}" class="empty trend-empty"><text class="trend-empty-title">趋势数据暂不可用</text><text>{{error}}</text><button class="trend-reload" bindtap="reload">重新加载</button></view>
+  <view wx:elif="{{!trend || !trend.startDate}}" class="empty trend-empty"><text class="trend-empty-title">{{emptyTitle}}</text><text>{{emptyDetail}}</text></view>
+  <block wx:else>
+    <view class="trend-heading-row">
+      <text>{{view === 'power' ? '战力提升' : '属性提升'}}</text>
+      <view class="trend-limits">
+        <button wx:for="{{limits}}" wx:key="value" data-limit="{{item.value}}" class="trend-limit {{limit === item.value ? 'active' : ''}}" aria-label="{{item.label}}{{limit === item.value ? '，已选' : ''}}" bindtap="changeLimit">{{item.label}}</button>
+      </view>
+    </view>
+    <view class="trend-cards">
+      <view wx:for="{{cards}}" wx:key="label" class="trend-card">
+        <text>{{item.label}}</text>
+        <view wx:if="{{item.leaders}}" class="trend-leaders">
+          <view wx:for="{{item.leaders}}" wx:for-item="leader" wx:key="label" class="trend-leader"><text>{{leader.label}} {{leader.value}}</text><text wx:if="{{leader.name}}" class="trend-leader-name"> · {{leader.name}}</text></view>
+        </view>
+        <text wx:else class="trend-value tone-{{item.tone}}">{{item.value}}</text>
+        <text wx:if="{{item.detail}}" class="trend-detail">{{item.detail}}</text>
+      </view>
+    </view>
+    <scroll-view wx:if="{{rows.length}}" class="trend-table" scroll-x enhanced show-scrollbar="{{true}}">
+      <view class="trend-grid" style="width: {{tableWidth}}rpx;">
+        <view class="trend-row trend-th">
+          <text class="trend-index">#</text>
+          <view wx:for="{{columns}}" wx:key="key" class="trend-cell cell-{{item.key === 'powerDelta' ? 'power' : item.key === 'name' ? 'name' : item.pair ? 'pair' : 'metric'}} {{item.sorted ? 'sorted' : ''}}">
+            <text wx:if="{{item.key === 'name'}}">成员</text>
+            <block wx:else>
+              <view wx:if="{{item.key === 'powerDelta'}}" class="trend-power-mode">
+                <button data-mode="percent" class="{{powerMode === 'percent' ? 'active' : ''}}" bindtap="changePowerMode">百分比优先</button>
+                <button data-mode="power" class="{{powerMode === 'power' ? 'active' : ''}}" bindtap="changePowerMode">战力优先</button>
+              </view>
+              <button class="trend-sort" data-key="{{item.sortKey}}" bindtap="changeSort">{{item.label}} {{item.arrow}}</button>
+            </block>
+          </view>
+        </view>
+        <view wx:for="{{rows}}" wx:key="index" class="trend-row">
+          <text class="trend-index">{{item.index}}</text>
+          <view wx:for="{{item.cells}}" wx:for-item="cell" wx:key="key" class="trend-cell cell-{{cell.key === 'powerDelta' ? 'power' : cell.key === 'name' ? 'name' : cell.paired ? 'pair' : 'metric'}} tone-{{cell.tone}}">
+            <text>{{cell.text}}</text><text wx:if="{{cell.secondary}}" class="trend-cell-secondary"> {{cell.secondary}}</text>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+    <view wx:else class="empty trend-empty"><text class="trend-empty-title">{{emptyTitle}}</text><text>{{emptyDetail}}</text></view>
+    <view wx:if="{{note}}" class="trend-note">{{note}}</view>
+  </block>
+</view>
+<points-notice id="points-notice" />

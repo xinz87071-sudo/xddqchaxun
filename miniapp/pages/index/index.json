@@ -1,1 +1,4 @@
-{}
+{
+  "navigationBarTitleText": "问鼎台",
+  "usingComponents": { "membership-dialog": "/components/membership-dialog/membership-dialog" }
+}

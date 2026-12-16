@@ -3,7 +3,7 @@ const auth = require('../../services/auth')
 const { formatNumber } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
-const { normalizeCrossRegion } = require('../../services/crossRegionCards')
+const { normalizeCrossRegion, buildAllianceTagFilterOptions, matchesAllianceTag, ALL_ALLIANCE_TAGS } = require('../../services/crossRegionCards')
 const {
   buildMountainRangePresentation,
   clampMountainRange,
@@ -16,41 +16,8 @@ const {
   buildCrossMergeStageSummaries,
 } = require('../../services/mergeStages')
 
-const ALL_ALLIANCE_TAGS = 'all'
-const NO_ALLIANCE_TAG = 'none'
-
 function normalizeRegion(row) {
   return normalizeCrossRegion(row)
-}
-
-function allianceTagKey(tag) {
-  return tag?.name ? `${tag.name}\u001f${String(tag.color || '').toLowerCase()}` : ''
-}
-
-function tagStyle(tag) {
-  if (!tag?.color) return ''
-  const color = String(tag.color)
-  return `--tag-color:${color};border-color:${color};background-color:${color}1c;`
-}
-
-function buildAllianceTagFilterOptions(rows) {
-  const options = new Map()
-  for (const region of rows) {
-    for (const alliance of region.alliances || []) {
-      if (!alliance.allianceTag || region.minSid == null || region.maxSid == null) continue
-      const key = allianceTagKey(alliance.allianceTag)
-      const current = options.get(key)
-      options.set(key, {
-        key,
-        name: alliance.allianceTag.name,
-        color: alliance.allianceTag.color,
-        minSid: Math.min(current?.minSid ?? region.minSid, region.minSid),
-        maxSid: Math.max(current?.maxSid ?? region.maxSid, region.maxSid),
-        count: (current?.count ?? 0) + 1,
-      })
-    }
-  }
-  return [...options.values()].sort((left, right) => left.minSid - right.minSid || left.name.localeCompare(right.name, 'zh-CN'))
 }
 
 function filterCrossRegions(rows, { query, minSid, maxSid, allianceTag, mergeTier = null }) {
@@ -66,10 +33,7 @@ function filterCrossRegions(rows, { query, minSid, maxSid, allianceTag, mergeTie
       || String(region.label || '').toLowerCase().includes(keyword)
       || String(region.id || '').includes(keyword)
     const alliances = (region.alliances || []).filter((alliance) => {
-      const tagMatches = allianceTag === ALL_ALLIANCE_TAGS
-        || (allianceTag === NO_ALLIANCE_TAG
-          ? !alliance.allianceTag
-          : allianceTagKey(alliance.allianceTag) === allianceTag)
+      const tagMatches = matchesAllianceTag(alliance.allianceTag, allianceTag)
       const keywordMatches = regionMatchesKeyword
         || String(alliance.name || '').toLowerCase().includes(keyword)
         || String(alliance.unionId || '').includes(keyword)
@@ -79,30 +43,11 @@ function filterCrossRegions(rows, { query, minSid, maxSid, allianceTag, mergeTie
   })
 }
 
-function buildFilterOptions(rows, selectedAlliance) {
-  const options = buildAllianceTagFilterOptions(rows)
-  const optionCount = options.length + 2
-  return {
-    allianceTags: options.map((option, index) => ({
-      ...option,
-      tagStyle: tagStyle(option),
-      summary: `${option.minSid}-${option.maxSid}山头 · ${option.count}盟`,
-      optionClass: `cross-filter-option${selectedAlliance === option.key ? ' cross-filter-option--active' : ''}${optionCount % 2 === 1 && index === options.length - 1 ? ' cross-filter-option--wide' : ''}`,
-    })),
-    allAllianceClass: `cross-filter-option${selectedAlliance === ALL_ALLIANCE_TAGS ? ' cross-filter-option--active' : ''}`,
-    noneAllianceClass: `cross-filter-option${selectedAlliance === NO_ALLIANCE_TAG ? ' cross-filter-option--active' : ''}`,
-    selectedAllianceLabel: selectedAlliance === ALL_ALLIANCE_TAGS
-      ? '全部'
-      : selectedAlliance === NO_ALLIANCE_TAG
-        ? '无联盟'
-        : options.find((option) => option.key === selectedAlliance)?.name || '全部',
-  }
-}
-
 function buildCrossRequestPath(input, offset = 0) {
   const params = ['limit=100']
   const query = String(input.query || '').trim()
   if (query) params.push(`q=${encodeURIComponent(query)}`)
+  if (input.visit && query) params.push('search=1')
   if (input.mountains) {
     params.push(`sid_min=${encodeURIComponent(input.rangeMin)}`)
     params.push(`sid_max=${encodeURIComponent(input.rangeMax)}`)
@@ -161,7 +106,8 @@ Page({
     this._loadId = loadId
     this._allRows = []
     const request = {
-      query: this.data.query,
+      query: this._submittedQuery || '',
+      visit: this._searchVisit,
       mountains: this.data.mountains,
       rangeMin: this.data.rangeMin,
       rangeMax: this.data.rangeMax,
@@ -170,7 +116,8 @@ Page({
     this.setData({ loading: true, refreshing: false, rows: [], total: 0, error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const result = await api.get(buildCrossRequestPath(request))
+      const path = buildCrossRequestPath(request)
+      const result = await (request.visit ? api.get(path, { visit: request.visit }) : api.get(path))
       if (loadId !== this._loadId) return
       const mountains = result.mountains
         ? normalizeMountainCatalog(result.mountains)
@@ -201,6 +148,7 @@ Page({
       const total = Math.max(0, Number(result.total) || 0)
       const nextRequest = {
         query: request.query,
+        visit: request.visit,
         mountains,
         rangeMin: range.minSid,
         rangeMax: range.maxSid,
@@ -231,7 +179,7 @@ Page({
         rows: [],
         total: 0,
         accessDenied: status === 403,
-        error: '暂无可展示内容',
+        error: api.pointsError?.(error) || '暂无可展示内容',
       })
     }
   },
@@ -240,7 +188,8 @@ Page({
     let nextOffset = offset
     while (loadId === this._loadId && nextOffset < total) {
       try {
-        const result = await api.get(buildCrossRequestPath(request, nextOffset))
+        const path = buildCrossRequestPath(request, nextOffset)
+        const result = await (request.visit ? api.get(path, { visit: request.visit }) : api.get(path))
         if (loadId !== this._loadId) return
         const pageRows = (result.rows || []).map(normalizeRegion)
         if (!pageRows.length) break
@@ -259,10 +208,14 @@ Page({
   },
 
   submitSearch() {
+    this._submittedQuery = this.data.query.trim()
+    this._searchVisit = this._submittedQuery ? api.newVisit?.() : undefined
     this.load()
   },
 
   clearSearch() {
+    this._submittedQuery = ''
+    this._searchVisit = undefined
     this.setData({ query: '' }, () => this.load())
   },
 
@@ -278,6 +231,8 @@ Page({
   resetFilters() {
     const mountains = this.data.mountains
     if (!mountains) return
+    this._submittedQuery = ''
+    this._searchVisit = undefined
     this.setData({
       query: '',
       selectedAlliance: ALL_ALLIANCE_TAGS,
@@ -293,6 +248,8 @@ Page({
     const tier = Number(event.currentTarget.dataset.tier)
     const stage = (this.data.mergeStages || []).find((item) => item.tier === tier && !item.disabled)
     if (!stage || stage.minSid == null || stage.maxSid == null) return
+    this._submittedQuery = ''
+    this._searchVisit = undefined
     this.setData({
       query: '',
       selectedAlliance: ALL_ALLIANCE_TAGS,
@@ -403,7 +360,7 @@ Page({
     this.setData({
       rows,
       total: formatNumber(rows.length),
-      ...buildFilterOptions(allRows, this.data.selectedAlliance),
+      ...buildAllianceTagFilterOptions(allRows, this.data.selectedAlliance),
     })
   },
 

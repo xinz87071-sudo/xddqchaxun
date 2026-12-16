@@ -17,6 +17,7 @@
         </view>
         <view wx:if="{{member.hasRate}}" class="member-hero__rate">{{member.rateText}}</view>
       </view>
+      <button class="button-secondary member-compare-button" bindtap="compareMember">加入属性对比</button>
       <view class="member-power"><view><text>当前战力</text><strong>{{member.powerText}}</strong></view><view class="member-power__level"><text>LV {{member.levelText}}</text><strong>{{member.realmText}}</strong></view></view>
       <view wx:if="{{member.hasWorldLevel || member.hasSpinalLevel}}" class="member-world-levels">
         <text wx:if="{{member.hasWorldLevel}}">小世界：{{member.worldLevelText}}级</text>
@@ -49,3 +50,4 @@
     </view>
   </view>
 </view>
+<points-notice id="points-notice" />

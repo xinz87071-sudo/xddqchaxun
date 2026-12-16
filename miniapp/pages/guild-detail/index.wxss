@@ -34,7 +34,6 @@
 .history-range-tab, .member-tab { min-height: 58rpx; margin: 0; padding: 0 18rpx; border: 1rpx solid var(--border); border-radius: 12rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 24rpx; line-height: 58rpx; }
 .history-range-tab { display: flex !important; flex: 1 1 0; align-items: center; justify-content: center; width: auto !important; min-width: 0; max-width: none; box-sizing: border-box; margin: 0; padding: 0; line-height: 1; white-space: nowrap; }
 .history-range-tab::after { border: 0; }
-.member-tab { flex: 1; }
 .member-row__power--joined { display: flex; flex-direction: column; align-items: flex-end; gap: 7rpx; }
 .member-row__power--joined text:first-child { color: var(--fg-tertiary); font-size: 22rpx; }
 .history-range-tab--active, .member-tab--active { border-color: var(--primary); color: var(--primary); background: rgba(36, 107, 99, .08); font-weight: 700; }
@@ -54,8 +53,12 @@
 .distribution-legend text { display: flex; align-items: center; gap: 8rpx; }
 .distribution-legend i { width: 14rpx; height: 14rpx; border-radius: 50%; background: #3fb79f; }
 .distribution-legend .distribution-legend__dot--compare { background: var(--accent); }
-.member-tabs { display: flex; flex: 0 0 100%; gap: 10rpx; }
-.member-tab { flex: 1; }
+.member-heading { display: flex; flex: 0 0 100%; align-items: center; gap: 14rpx; min-width: 0; }
+.member-heading > .detail-section__title { flex: 0 0 auto; margin-right: 0; white-space: nowrap; }
+.member-tabs { display: flex; flex: 0 0 100%; gap: 10rpx; min-width: 0; }
+.member-tab { flex: 1 1 0; width: 0; min-width: 0; box-sizing: border-box; padding: 0 4rpx; white-space: nowrap; }
+.member-export-button { display: flex !important; align-items: center; justify-content: center; width: 0 !important; max-width: none; }
+.member-export-button::after { border: 0; }
 .member-list { padding: 0; overflow: hidden; }
 .member-list-controls { display: flex; gap: 12rpx; padding: 16rpx 18rpx; border-bottom: 1rpx solid var(--border); background: var(--bg-s2); }
 .member-search { flex: 1 1 100%; width: 100%; min-width: 0; height: 64rpx; box-sizing: border-box; padding: 0 16rpx; border: 1rpx solid var(--border); border-radius: 10rpx; color: var(--fg); background: var(--bg-s1); font-size: 24rpx; }

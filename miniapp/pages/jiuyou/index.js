@@ -8,6 +8,8 @@ const MONTHLY_TIERS = [
   { value: 'divine', label: '神威' },
   { value: 'elite', label: '精锐' },
 ]
+const GROUP_SCROLL_INSET = 12
+const GROUP_SCROLL_TOLERANCE = 2
 
 function halfLabel(value) {
   return value === 'upper' ? '上半区' : value === 'lower' ? '下半区' : value === 'final' ? '九幽决赛' : '—'
@@ -21,7 +23,7 @@ function compareGroups(left, right) {
   const leftTier = left?.tier === 'divine' ? 0 : 1
   const rightTier = right?.tier === 'divine' ? 0 : 1
   if (leftTier !== rightTier) return leftTier - rightTier
-  return String(left?.label || '').localeCompare(String(right?.label || ''), 'zh-CN')
+  return String(left?.label || '').localeCompare(String(right?.label || ''), 'zh-CN', { numeric: true })
 }
 
 function normalizeAlliance(alliance) {
@@ -81,6 +83,15 @@ function selectedOption(options, value, fallbackValue) {
     || null
 }
 
+function captureScope(capture) {
+  return capture ? [capture.eventMonth, capture.weekIndex, capture.zone, capture.half].join(':') : ''
+}
+
+function resolvedResultView(group, finalPhase, overrides) {
+  if (!group.settled && !group.resultAvailable) return 'seed'
+  return overrides?.get(group.label) ?? (finalPhase ? 'settled' : 'seed')
+}
+
 function presentGroup(group, resultView, finalPhase) {
   const alliances = [...group.alliances]
     .map((alliance) => ({
@@ -104,12 +115,15 @@ function presentGroup(group, resultView, finalPhase) {
   return {
     ...group,
     alliances,
+    resultView,
+    initialResultTabClass: resultView === 'seed' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',
+    settledResultTabClass: resultView === 'settled' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',
     settlementPointsLabel: group.tier === 'divine' ? '月度积分' : '本周积分',
     settlementRankLabel: group.tier === 'divine' ? '月榜' : '周榜',
   }
 }
 
-function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth, weekIndex, finalPhase, zone, half, groupLabel, monthlyTier, resultView }) {
+function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth, weekIndex, finalPhase, zone, half, groupLabel, monthlyTier, resultOverrides }) {
   const periods = Array.isArray(navigation?.periods) ? navigation.periods : []
   const rows = Array.isArray(navigation?.rows) ? navigation.rows : []
   const periodOptions = periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
@@ -135,11 +149,11 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
     .filter((value) => rows.some((row) => Number(row.zone) === selectedZone && row.half === value))
     .map((value) => ({ value, label: halfLabel(value) }))
   const selectedHalf = inferredFinalPhase ? 'final' : selectedOption(halfOptions, half, capture?.half)?.value || ''
-  const groups = Array.isArray(capture?.groups) ? capture.groups : []
+  const groups = view === 'groups' ? capture?.groups || [] : []
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
   const selectedGroup = selectedOption(groupOptions, groupLabel, groups[0]?.label)?.value || ''
   const selectedGroupData = groups.find((group) => group.label === selectedGroup) || null
-  const selectedResultView = (selectedGroupData?.settled || selectedGroupData?.resultAvailable) && resultView === 'settled' ? 'settled' : 'seed'
+  const selectedResultView = selectedGroupData ? resolvedResultView(selectedGroupData, inferredFinalPhase, resultOverrides) : 'seed'
   const selectedTier = selectedOption(MONTHLY_TIERS, monthlyTier, 'divine')?.value || 'divine'
 
   return {
@@ -169,10 +183,8 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
     selectedHalfLabel: inferredFinalPhase ? '九幽决赛' : selectedOption(halfOptions, selectedHalf)?.label || '暂无半区',
     selectedGroupLabel: selectedOption(groupOptions, selectedGroup)?.label || '暂无分组',
     selectedMonthlyTierLabel: selectedOption(MONTHLY_TIERS, selectedTier)?.label || '暂无榜单',
-    visibleGroups: selectedGroupData ? [presentGroup(selectedGroupData, selectedResultView, inferredFinalPhase)] : [],
+    visibleGroups: groups.map((group) => presentGroup(group, resolvedResultView(group, inferredFinalPhase, resultOverrides), inferredFinalPhase)),
     monthlyRows: monthly.filter((row) => row.zone === selectedZone && row.tier === selectedTier),
-    initialResultTabClass: selectedResultView === 'seed' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',
-    settledResultTabClass: selectedResultView === 'settled' ? 'jiuyou-result-tab jiuyou-result-tab--active' : 'jiuyou-result-tab',
   }
 }
 
@@ -185,6 +197,32 @@ function buildJiuyouRequestPath({ eventMonth, weekIndex, zone, half, view }) {
     if (half === 'upper' || half === 'lower' || half === 'final') params.push(`half=${encodeURIComponent(half)}`)
   }
   return `/api/mini/data/jiuyou${params.length ? `?${params.join('&')}` : ''}`
+}
+
+function sharedJiuyouState(options = {}) {
+  if (options.jy !== '1' && options.jy !== 1) return null
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(options.eventMonth || '')) return null
+  const eventMonth = options.eventMonth
+  const zone = /^[1-9]\d{0,2}$/.test(String(options.zone)) ? Number(options.zone) : 0
+  if (zone > 20) return null
+  if (options.view === 'monthly') return { eventMonth, zone, view: 'monthly', monthlyTier: options.monthlyTier === 'elite' ? 'elite' : 'divine', finalPhase: false, weekIndex: 0, half: '', groupLabel: '', resultView: 'seed' }
+  if (options.view !== 'groups' || !/^[1-4]$/.test(String(options.weekIndex)) || !zone || !['upper','lower','final'].includes(options.half)) return null
+  let groupLabel = typeof options.group === 'string' ? options.group.slice(0, 300) : ''
+  try { groupLabel = decodeURIComponent(groupLabel) } catch { /* It may already have been decoded by WeChat. */ }
+  groupLabel = groupLabel.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80)
+  return { eventMonth, zone, view: 'groups', weekIndex: Number(options.weekIndex), half: options.half, finalPhase: options.half === 'final', groupLabel, resultView: options.result === 'settled' ? 'settled' : 'seed' }
+}
+
+function jiuyouShareMessage(data) {
+  const base = share.createShareMessage()
+  if (data.loading || data.refreshing || data.accessDenied || data.error || !data.eventMonth) return base
+  const params = { jy: '1', eventMonth: data.eventMonth, view: data.view, zone: data.zone }
+  if (data.view === 'monthly') params.monthlyTier = data.monthlyTier
+  else if (data.capture && data.groupLabel) Object.assign(params, { weekIndex: data.weekIndex, half: data.half, group: data.groupLabel, result: data.resultView })
+  else return base
+  if (!sharedJiuyouState(params)) return base
+  const query = Object.keys(params).map(key => `${key}=${encodeURIComponent(params[key])}`).join('&')
+  return { ...base, title: data.view === 'monthly' ? '九幽战场 · 月度榜单' : '九幽战场 · 分组详情', path: `/pages/jiuyou/index?${query}` }
 }
 
 function pickerOption(options, event) {
@@ -246,24 +284,54 @@ Page({
     selectedHalfLabel: '暂无半区',
     selectedGroupLabel: '暂无分组',
     selectedMonthlyTierLabel: '神威',
-    initialResultTabClass: 'jiuyou-result-tab jiuyou-result-tab--active',
-    settledResultTabClass: 'jiuyou-result-tab',
   },
 
   onShareAppMessage() {
-    return share.createShareMessage()
+    return jiuyouShareMessage(this.data || {})
   },
 
-  onLoad() {
+  onLoad(options = {}) {
     this._loadId = 0
-    this._defaultedFinalScope = ''
+    this._pointsVisit = api.newVisit?.()
     theme.syncPage(this)
-    this.load()
+    return this.openSharedScope(options) || this.load()
+  },
+
+  onHide() { this._pointsVisit = null },
+
+  onShow() {
+    const returning = this._pointsVisit === null
+    if (returning) this._pointsVisit = api.newVisit?.()
+    const entry = wx.getEnterOptionsSync?.()
+    if (entry?.path?.replace(/^\//, '') === 'pages/jiuyou/index' && this.openSharedScope(entry.query)) return
+    if (returning) this.load()
+  },
+
+  onUnload() {
+    this._loadId = (this._loadId || 0) + 1
+    this._groupOffsets = null
+  },
+
+  onResize() {
+    this.measureGroupOffsets()
+  },
+
+  openSharedScope(options) {
+    const scope = sharedJiuyouState(options || {})
+    if (!scope) return false
+    const fingerprint = JSON.stringify(scope)
+    if (fingerprint === this._sharedFingerprint) return false
+    this._sharedFingerprint = fingerprint
+    this._pendingShare = scope
+    this.setData(scope)
+    return this.load()
   },
 
   async load() {
     const loadId = (this._loadId || 0) + 1
     this._loadId = loadId
+    this._groupOffsets = null
+    this._lastGroupJump = null
     const request = {
       eventMonth: this.data.eventMonth,
       weekIndex: this.data.weekIndex,
@@ -274,23 +342,38 @@ Page({
     this.setData({ loading: !this.data.capture, refreshing: Boolean(this.data.capture), error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const result = await api.get(buildJiuyouRequestPath(request))
+      const result = await (this._pointsVisit
+        ? api.get(buildJiuyouRequestPath(request), { visit: this._pointsVisit })
+        : api.get(buildJiuyouRequestPath(request)))
       if (loadId !== this._loadId) return
+      const shared = this._pendingShare
+      this._pendingShare = null
       const capture = normalizeCapture(result.capture)
-      const selectedGroup = capture?.groups.find((group) => group.label === this.data.groupLabel) || capture?.groups[0]
-      const finalScope = capture?.half === 'final' && selectedGroup?.settled
-        ? [capture.eventMonth, capture.weekIndex, capture.zone, selectedGroup.label].join(':')
-        : ''
-      const shouldDefaultFinalSettlement = Boolean(finalScope && finalScope !== this._defaultedFinalScope)
-      this._defaultedFinalScope = finalScope
+      if (shared?.view === 'groups' && (!capture || capture.eventMonth !== shared.eventMonth
+        || Number(capture.weekIndex) !== shared.weekIndex || Number(capture.zone) !== shared.zone || capture.half !== shared.half)) {
+        this.setData({ eventMonth: '', weekIndex: 0, zone: 1, half: 'upper', finalPhase: false, groupLabel: '', resultView: 'seed' })
+        return this.load()
+      }
+      const previousScope = captureScope(this.data.capture)
+      const scope = captureScope(capture)
+      const scopeChanged = scope !== previousScope
+      if (scopeChanged || !this._resultOverrides) this._resultOverrides = new Map()
+      const linkedGroup = shared?.view === 'groups' && capture?.groups.find((group) => group.label === shared.groupLabel)
+      if (linkedGroup) this._resultOverrides.set(linkedGroup.label, shared.resultView)
       this.setData({
         loading: false,
         refreshing: false,
         capture,
         navigation: result.navigation || null,
         monthly: flattenMonthly(result.monthly),
-        resultView: shouldDefaultFinalSettlement ? 'settled' : this.data.resultView,
-      }, () => this.applyFilterState())
+        groupLabel: linkedGroup?.label || (scopeChanged || shared ? '' : this.data.groupLabel),
+      }, () => {
+        if (loadId !== this._loadId) return
+        this.applyFilterState(() => {
+          if (loadId !== this._loadId) return
+          this.measureGroupOffsets(linkedGroup || (previousScope && scopeChanged) ? this.data.selectedGroupIndex : null)
+        })
+      })
     } catch (error) {
       if (loadId !== this._loadId) return
       this.setData({
@@ -302,12 +385,12 @@ Page({
         visibleGroups: [],
         monthlyRows: [],
         accessDenied: error?.response?.status === 403,
-        error: '暂无可展示内容',
+        error: api.pointsError?.(error) || '暂无可展示内容',
       })
     }
   },
 
-  applyFilterState() {
+  applyFilterState(callback) {
     const state = buildNavigationOptions({
       navigation: this.data.navigation,
       capture: this.data.capture,
@@ -320,7 +403,7 @@ Page({
       half: this.data.half,
       groupLabel: this.data.groupLabel,
       monthlyTier: this.data.monthlyTier,
-      resultView: this.data.resultView,
+      resultOverrides: this._resultOverrides,
     })
     this.setData({
       ...state,
@@ -328,12 +411,65 @@ Page({
       monthlyVisible: this.data.view === 'monthly',
       groupsTabClass: this.data.view === 'groups' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
       monthlyTabClass: this.data.view === 'monthly' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+    }, callback)
+  },
+
+  measureGroupOffsets(jumpIndex = null) {
+    if (!this.data.groupsVisible || this.data.refreshing || !this.data.visibleGroups.length || typeof wx.createSelectorQuery !== 'function') return
+    const request = (this._groupMeasureId || 0) + 1
+    this._groupMeasureId = request
+    const loadId = this._loadId
+    const query = wx.createSelectorQuery()
+    query.selectAll('.jiuyou-weekly-group').boundingClientRect()
+    query.selectViewport().scrollOffset()
+    query.select('.jiuyou-page').boundingClientRect()
+    query.exec(([panels, viewport, page]) => {
+      if (request !== this._groupMeasureId || loadId !== this._loadId || !this.data.groupsVisible
+        || !Array.isArray(panels) || panels.length !== this.data.visibleGroups.length
+        || !Number.isFinite(viewport?.scrollTop) || panels.some((panel) => !Number.isFinite(panel?.top))) return
+      const scrollTop = viewport.scrollTop
+      const height = wx.getWindowInfo?.()?.windowHeight ?? wx.getSystemInfoSync?.()?.windowHeight
+      const max = Number.isFinite(height) && Number.isFinite(page?.bottom)
+        ? Math.max(0, page.bottom + scrollTop - height)
+        : Infinity
+      this._groupOffsets = { tops: panels.map((panel) => panel.top + scrollTop), max }
+      if (jumpIndex === null || !Number.isFinite(this._groupOffsets.tops[jumpIndex]) || typeof wx.pageScrollTo !== 'function') return
+      const target = Math.min(max, Math.max(0, this._groupOffsets.tops[jumpIndex] - GROUP_SCROLL_INSET))
+      this._lastGroupJump = target
+      wx.pageScrollTo({ scrollTop: target, duration: 0 })
     })
+  },
+
+  updateActiveGroup(index) {
+    const group = this.data.visibleGroups[index]
+    if (!group || index === this.data.selectedGroupIndex) return
+    this.setData({
+      groupLabel: group.label,
+      selectedGroupLabel: group.label,
+      selectedGroupIndex: index,
+      resultView: group.resultView,
+    })
+  },
+
+  onPageScroll({ scrollTop }) {
+    if (!this.data.groupsVisible || this.data.refreshing || !this._groupOffsets || !Number.isFinite(scrollTop)) return
+    if (Number.isFinite(this._lastGroupJump) && Math.abs(this._lastGroupJump - scrollTop) <= GROUP_SCROLL_TOLERANCE) return
+    this._lastGroupJump = null
+    const { tops, max } = this._groupOffsets
+    if (max > 0 && scrollTop >= max - GROUP_SCROLL_TOLERANCE) {
+      this.updateActiveGroup(tops.length - 1)
+      return
+    }
+    let index = tops.length - 1
+    while (index > 0 && tops[index] > scrollTop + GROUP_SCROLL_INSET + GROUP_SCROLL_TOLERANCE) index -= 1
+    this.updateActiveGroup(index)
   },
 
   changeView(event) {
     const view = event.currentTarget.dataset.view || 'groups'
     if (view === this.data.view) return
+    this._groupOffsets = null
+    this._lastGroupJump = null
     this.setData({ view, groupLabel: '', half: view === 'monthly' ? '' : this.data.half, finalPhase: view === 'monthly' ? false : this.data.finalPhase, resultView: 'seed' }, () => {
       if (view === 'groups') this.load()
       else this.applyFilterState()
@@ -388,9 +524,10 @@ Page({
   },
 
   selectGroup(event) {
-    const selected = pickerOption(this.data.groupOptions, event)
-    if (!selected) return
-    this.setData({ groupLabel: selected.value, resultView: this.data.finalPhase ? 'settled' : 'seed' }, () => this.applyFilterState())
+    if (!this.data.groupsVisible || this.data.refreshing || !pickerOption(this.data.groupOptions, event)) return
+    const index = Number(event.detail.value)
+    this.updateActiveGroup(index)
+    this.measureGroupOffsets(index)
   },
 
   selectMonthlyTier(event) {
@@ -400,10 +537,22 @@ Page({
   },
 
   selectResult(event) {
-    const view = event.currentTarget.dataset.view
-    const settled = event.currentTarget.dataset.settled === true || event.currentTarget.dataset.settled === 'true'
-    if ((view !== 'seed' && view !== 'settled') || (view === 'settled' && !settled) || view === this.data.resultView) return
-    this.setData({ resultView: view }, () => this.applyFilterState())
+    if (!this.data.groupsVisible || this.data.refreshing) return
+    const { view, groupIndex } = event.currentTarget.dataset
+    const index = Number(groupIndex)
+    const group = this.data.capture?.groups[index]
+    const visibleGroup = this.data.visibleGroups[index]
+    if (!group || !visibleGroup || (view !== 'seed' && view !== 'settled')
+      || (view === 'settled' && !group.settled && !group.resultAvailable) || view === visibleGroup.resultView) return
+    this._resultOverrides.set(group.label, view)
+    const visibleGroups = [...this.data.visibleGroups]
+    visibleGroups[index] = presentGroup(group, view, this.data.finalPhase)
+    this._groupOffsets = null
+    this._lastGroupJump = null
+    this.setData({
+      visibleGroups,
+      ...(index === this.data.selectedGroupIndex ? { resultView: view } : {}),
+    }, () => this.measureGroupOffsets())
   },
 
   openGuild(event) {

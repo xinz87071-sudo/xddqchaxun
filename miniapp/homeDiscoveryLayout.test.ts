@@ -17,28 +17,15 @@ function declaration(css: string, selector: string, property: string) {
 }
 
 describe('miniapp home guild discovery layout source regression', () => {
-  it('places the compact add entry beside the account status, above the ranking action', () => {
-    expect(wxml).toMatch(/<view class="hero-account-row">[\s\S]*?当前已完成账号绑定。[\s\S]*?<button wx:if="\{\{canAddGuild\}\}" class="home-add-button" bindtap="openDiscovery">添加妖盟<\/button>[\s\S]*?<\/view>/)
-    expect(wxml).not.toContain('home-add-entry')
-    expect(wxml.match(/bindtap="openDiscovery"/g)).toHaveLength(1)
-    expect(wxml.indexOf('class="hero-account-row"')).toBeLessThan(wxml.indexOf('class="hero-cta"'))
-    expect(declaration(wxss, '.hero-account-row', 'align-items')).toBe('center')
-    expect(declaration(wxss, '.hero-account-row', 'justify-content')).toBe('space-between')
-    expect(declaration(wxss, '.hero-account-row', 'width')).toBe('100%')
-    expect(declaration(wxss, '.hero-account-status', 'min-width')).toBe('0')
-    expect(declaration(wxss, '.home-add-button', 'flex')).toBe('0 0 auto')
-    expect(declaration(wxss, '.home-add-button', 'font-size')).toBe('24rpx !important')
-    const button = rule(wxss, '.home-add-button')
-    for (const reset of [
-      'width: auto !important',
-      'min-width: 0 !important',
-      'margin: 0 !important',
-      'padding: 0 22rpx !important',
-      'height: 60rpx !important',
-      'min-height: 60rpx !important',
-      'line-height: 60rpx !important',
-      'border-radius: 999rpx',
-    ]) expect(button).toContain(reset)
+  it('uses the website search and keeps the permission-gated add entry in the two-column grid', () => {
+    expect(wxml).toContain('class="hero-site-name">问鼎台')
+    expect(wxml).toContain('bindconfirm="submitHomeSearch"')
+    expect(wxml).not.toContain('hero-poster')
+    expect(wxml).toMatch(/<button wx:if="\{\{canAddGuild\}\}" class="feature-card"[^>]*bindtap="openDiscovery"/)
+    expect(declaration(wxss, '.feature-grid', 'grid-template-columns')).toBe('repeat(2, minmax(0, 1fr))')
+    const labels = ['跨服列表', '仙盟问鼎', '以名探道', '本盟数据', '九幽战场', '账号绑定', '属性对比', '添加妖盟', '妖盟趋势']
+    const grid = wxml.slice(wxml.indexOf('class="feature-grid"'), wxml.indexOf('class="home-top"'))
+    expect([...grid.matchAll(/class="feature-title">([^<]+)/g)].map(match => match[1])).toEqual(labels)
   })
 
   it('bounds the dialog and input inside the padded backdrop for narrow viewports', () => {

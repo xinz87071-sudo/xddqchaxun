@@ -1,78 +1,153 @@
 <view class="page theme-{{theme}} profile-page">
-  <view class="page-header page-header--with-share">
-    <view class="page-header__copy">
-      <view class="title">个人中心</view>
-      <view class="subtitle">查看账号资料、绑定妖盟和会员状态。</view>
+  <view class="profile-head">
+    <image class="profile-head__seal" src="/assets/wendingtai-avatar-128.webp" mode="aspectFit" aria-hidden="true" />
+    <view wx:if="{{loading}}" class="profile-head__copy">
+      <view class="placeholder placeholder--name"></view><view class="placeholder placeholder--info"></view>
+    </view>
+    <view wx:elif="{{user}}" class="profile-head__copy">
+      <view class="profile-name"><text class="profile-truncate">{{user.role_name || user.username}}</text><text class="profile-tag {{user.role === 'member' ? 'profile-tag--gold' : ''}}">{{roleLabel}}</text></view>
+      <view class="profile-subtitle profile-truncate">{{user.role_id ? 'ID  ' + user.role_id : user.username}}</view>
+    </view>
+    <view wx:else class="visitor-panel__identity">
+      <view class="profile-name">{{!identity ? '未登录' : identity.bound ? '账号已绑定' : '微信游客'}}</view>
+      <view class="profile-subtitle">{{error || (identity.bound ? '账号信息暂时不可用' : identity.rebindAvailableAt ? '当前处于换绑冷却期' : '微信已登录，尚未绑定账号')}}</view>
     </view>
     <share-entry />
   </view>
 
-  <view wx:if="{{loading}}" class="surface loading">加载中…</view>
-  <view wx:elif="{{error}}" class="surface empty-state">
-    <view class="notice">{{error}}</view>
-    <button class="button-secondary" bindtap="load">刷新内容</button>
+  <view wx:if="{{loading}}" class="profile-loading">
+    <view class="placeholder placeholder--card"></view>
+    <view class="placeholder placeholder--menu"></view>
   </view>
-  <view wx:elif="{{user}}">
-    <view class="surface profile-panel">
-      <view class="profile-panel__heading">
-        <view>
-        <view class="profile-panel__title">账号信息</view>
-          <view class="muted">已绑定网站账号</view>
+  <block wx:else>
+    <view wx:if="{{error || (identity && identity.bound && !user)}}" class="profile-sheet profile-retry">
+      <text>{{error ? '重新登录后可查看个人积分' : '请刷新账号信息'}}</text>
+      <button class="profile-mini-action" bindtap="load">{{error ? '微信登录' : '刷新'}}</button>
+    </view>
+
+    <view wx:if="{{pointsVisible}}" class="points-panel">
+      <view class="points-art">
+        <image class="points-art__image" src="/assets/profile/mountains.jpg" mode="scaleToFill" aria-hidden="true" />
+        <view class="points-content">
+          <button class="points-label" bindtap="showPointsRules" aria-label="查看个人积分规则"><text>个人积分</text><text class="points-help">?</text></button>
+          <view wx:if="{{pointsLoading}}" class="points-pending">积分更新中…</view>
+          <block wx:elif="{{points && points.unlimited}}">
+            <view class="points-status">免扣积分</view>
+            <view class="points-caption">当前账号享受不限次访问</view>
+          </block>
+          <block wx:elif="{{points}}">
+            <view class="points-total"><text class="points-number">{{points.remaining}}</text><text class="points-unit">今日可用</text></view>
+            <view class="points-caption points-breakdown">
+              <text>基础 {{points.base}}</text><text>已用 {{points.spent}}</text><text wx:if="{{points.adUnitId || points.adClaims}}">奖励 +{{points.adClaims * points.adReward}}</text>
+            </view>
+          </block>
+          <block wx:else>
+            <view class="points-status points-status--missing">{{pointsError}}</view>
+            <button class="points-refresh" bindtap="refreshPoints">重新加载</button>
+          </block>
         </view>
-        <view class="role-badge role-{{user.role}}">{{roleLabel}}</view>
       </view>
-      <view class="profile-list">
-        <view class="profile-row"><text>用户名</text><text>{{user.username}}</text></view>
-        <view class="profile-row"><text>角色名</text><text>{{user.role_name || '—'}}</text></view>
-        <view class="profile-row"><text>角色编号</text><text class="profile-mono">{{user.role_id || '—'}}</text></view>
-        <view class="profile-row"><text>权限</text><text>{{roleLabel}}</text></view>
+      <view wx:if="{{points && pointsError}}" class="points-reward">
+        <text class="reward-caption">{{pointsError}}</text><button class="profile-mini-action" bindtap="refreshPoints">刷新积分</button>
+      </view>
+      <view wx:elif="{{points && !points.unlimited && points.adUnitId}}" class="points-reward">
+        <view class="reward-caption"><text class="reward-name">视频奖励</text><text>今日已领 {{points.adClaims}} / {{points.adLimit}} 次</text></view>
+        <button wx:if="{{points.adClaims < points.adLimit}}" class="points-watch" bindtap="watchRewardedVideo" loading="{{pointsAdBusy}}" disabled="{{pointsAdBusy || pointsLoading || unbinding}}">
+          <image wx:if="{{!pointsAdBusy}}" class="points-watch__icon" src="/assets/profile/play.png" aria-hidden="true" />
+          <text>{{pointsAdBusy ? '领取中…' : '看视频 +' + points.adReward + ' 分'}}</text>
+        </button>
+        <text wx:else class="profile-subtitle">今日已领完</text>
       </view>
     </view>
 
-    <view class="surface profile-panel">
-      <view class="profile-panel__heading">
-        <view>
-          <view class="profile-panel__title">绑定妖盟</view>
-          <view class="muted">会员权限跟随网站账号同步</view>
-        </view>
+    <view wx:if="{{message}}" class="profile-feedback">{{message}}</view>
+    <view wx:if="{{!identity || !identity.bound}}" class="profile-sheet visitor-panel">
+      <view wx:if="{{identity && identity.rebindAvailableAt}}" class="profile-retry">
+        <view><view class="sheet-heading">可重新绑定时间</view><view class="profile-subtitle">{{rebindAtText}}</view></view>
+        <button class="profile-mini-action" bindtap="load">刷新状态</button>
       </view>
-      <view class="profile-list">
-        <view class="profile-row"><text>山头</text><text>{{user.region_name || '—'}}</text></view>
-        <view class="profile-row"><text>妖盟</text><text>{{user.alliance_name || '—'}}</text></view>
-        <view class="profile-row"><text>会员状态</text><text class="{{user.flagship_active ? 'profile-good' : ''}}">{{user.flagship_active ? '有效' : '未开通'}}</text></view>
-        <view class="profile-row"><text>到期时间</text><text>{{expiresAtText}}</text></view>
+      <block wx:else>
+        <view class="sheet-heading">{{identity ? '绑定妖盟' : '绑定账号'}}</view>
+        <view wx:if="{{identity}}" class="visitor-quota">免费额度从每天 3 分提升至 5 分</view>
+        <view class="profile-subtitle">登录或注册后自动绑定当前微信，积分与网站通用。</view>
+        <view class="visitor-actions">
+          <button class="visitor-panel__button visitor-panel__button--bind" bindtap="openLogin"><text>账号登录</text></button>
+          <button class="visitor-panel__button visitor-panel__button--register" bindtap="openRegister">注册账号</button>
+        </view>
+        <button class="visitor-panel__button visitor-panel__button--code" bindtap="openBinding"><image class="visitor-panel__button-icon" src="/assets/profile/scan.png" aria-hidden="true" /><text>使用绑定码</text><view class="visitor-panel__button-arrow"></view></button>
+      </block>
+      <button class="visitor-panel__button visitor-panel__button--membership" bindtap="openMembership"><image class="visitor-panel__button-icon" src="/assets/profile/crown.png" aria-hidden="true" /><text>查看会员权益</text><view class="visitor-panel__button-arrow"></view></button>
+    </view>
+
+    <view wx:if="{{user}}" class="profile-sheet guild-panel">
+      <view class="guild-overview">
+        <view class="guild-overview__copy">
+          <view class="sheet-heading guild-name" aria-label="绑定妖盟"><image class="guild-icon" src="/assets/profile/mountain.png" aria-hidden="true" /><text>{{user.alliance_name || '—'}}</text></view>
+          <view class="profile-subtitle">{{user.region_name || '未选择山头'}}</view>
+        </view>
+        <button wx:if="{{canViewGuildTrends}}" class="profile-mini-action" bindtap="openGuildTrends"><image class="trend-icon" src="/assets/profile/chart.png" aria-hidden="true" />本盟趋势</button>
+      </view>
+      <button class="profile-membership-button" bindtap="openMembership" aria-label="会员状态，查看会员权益">
+        <image class="row-icon" src="/assets/profile/crown.png" aria-hidden="true" /><text>查看会员权益</text>
+        <text class="row-value {{user.flagship_active ? 'row-value--gold' : ''}}">{{user.flagship_active ? '妖盟会员' : '妖盟未开通'}}</text><view class="row-arrow"></view>
+      </button>
+      <view wx:if="{{user.flagship_expires_at}}" class="membership-date">{{user.flagship_active ? '到期时间' : '已到期'}} · {{expiresAtText}}</view>
+      <button wx:if="{{accountToolsAvailable}}" class="menu-row" bindtap="toggleMembershipHistory">
+        <image class="row-icon" src="/assets/profile/history.png" aria-hidden="true" /><text>妖盟续费记录</text><view class="row-arrow {{historyOpen ? 'row-arrow--open' : ''}}"></view>
+      </button>
+      <view wx:if="{{historyOpen && accountToolsAvailable}}" class="profile-expand">
+        <view wx:if="{{historyAlliance}}" class="history-alliance">{{historyAlliance}}</view>
+        <view wx:for="{{historyRows}}" wx:key="id" class="profile-history-row">
+          <view class="detail-pair"><text>{{item.action}} · {{item.duration}}</text><text>{{item.date}}</text></view>
+          <view class="history-dates">到期时间：{{item.before}} → {{item.after}}</view>
+        </view>
+        <view wx:if="{{historyLoading}}">加载中…</view>
+        <view wx:elif="{{historyError}}" class="profile-inline-error">{{historyError}}</view>
+        <view wx:elif="{{!historyRows.length}}">暂无续费记录</view>
+        <button wx:if="{{historyCursor && !historyLoading}}" class="profile-more" bindtap="loadMoreMembershipHistory">查看更多</button>
       </view>
     </view>
 
-    <button class="profile-membership-button" bindtap="openMembership"><text>查看会员权益</text><text class="profile-membership-button__arrow">›</text></button>
-
-    <view class="surface profile-panel profile-mini-binding">
-      <view class="profile-panel__heading">
-        <view>
-          <view class="profile-panel__title">微信小程序</view>
-          <view class="muted">绑定关系可在账号中心管理</view>
+    <view wx:if="{{identity && identity.bound}}" class="profile-sheet account-panel">
+      <block wx:if="{{user}}">
+        <button class="menu-row" bindtap="toggleAccountInfo">
+          <image class="row-icon" src="/assets/profile/account.png" aria-hidden="true" /><text>账号信息</text>
+          <text class="row-value profile-truncate">{{user.username}}</text><view class="row-arrow {{infoOpen ? 'row-arrow--open' : ''}}"></view>
+        </button>
+        <view wx:if="{{infoOpen}}" class="profile-expand">
+          <view class="detail-pair"><text>用户名</text><text>{{user.username}}</text></view>
+          <view class="detail-pair"><text>角色名</text><text>{{user.role_name || '—'}}</text></view>
+          <view class="detail-pair"><text>角色编号</text><text>{{user.role_id || '—'}}</text></view>
+          <view class="detail-pair"><text>权限</text><text>{{roleLabel}}</text></view>
         </view>
-        <view class="binding-state binding-state--bound">已绑定</view>
+      </block>
+      <block wx:if="{{accountToolsAvailable}}">
+        <button class="menu-row" bindtap="openPassword" disabled="{{passwordBusy || unbinding}}">
+          <image class="row-icon" src="/assets/profile/lock.png" aria-hidden="true" /><text>修改密码</text><view class="row-arrow {{passwordOpen ? 'row-arrow--open' : ''}}"></view>
+        </button>
+        <view wx:if="{{passwordMessage}}" class="profile-feedback">{{passwordMessage}}</view>
+        <view wx:if="{{passwordOpen}}" class="profile-expand password-form">
+          <input class="profile-account-input" password maxlength="96" disabled="{{passwordBusy}}" value="{{currentPassword}}" data-field="currentPassword" bindinput="onPasswordInput" placeholder="当前密码" aria-label="当前密码" />
+          <input class="profile-account-input" password maxlength="96" disabled="{{passwordBusy}}" value="{{newPassword}}" data-field="newPassword" bindinput="onPasswordInput" placeholder="新密码（8–72 位，包含字母和数字）" aria-label="新密码" />
+          <input class="profile-account-input" password maxlength="96" disabled="{{passwordBusy}}" value="{{confirmPassword}}" data-field="confirmPassword" bindinput="onPasswordInput" placeholder="再次输入新密码" aria-label="再次输入新密码" />
+          <view wx:if="{{passwordError}}" class="profile-inline-error">{{passwordError}}</view>
+          <view class="profile-account-actions">
+            <button class="profile-cancel" disabled="{{passwordBusy}}" bindtap="closePassword">取消</button>
+            <button class="profile-save" loading="{{passwordBusy}}" disabled="{{passwordBusy || unbinding}}" bindtap="submitPassword">保存密码</button>
+          </view>
+        </view>
+      </block>
+      <button class="menu-row" bindtap="toggleBinding">
+        <image class="row-icon" src="/assets/profile/link.png" aria-hidden="true" /><text>微信绑定</text>
+        <text class="row-value row-value--green">已绑定</text><view class="row-arrow {{bindingOpen ? 'row-arrow--open' : ''}}"></view>
+      </button>
+      <view wx:if="{{bindingOpen}}" class="profile-expand">
+        <view class="detail-pair"><text>绑定时间</text><text>{{boundAtText}}</text></view>
+        <view wx:if="{{accountToolsAvailable}}" class="detail-pair"><text>换绑冷却</text><text>解除绑定后 1 小时</text></view>
+        <view wx:if="{{bindingError}}" class="profile-inline-error">{{bindingError}}</view>
+        <button class="profile-mini-binding__unbind" loading="{{unbinding}}" disabled="{{unbinding || pointsAdBusy || passwordBusy}}" bindtap="unbindMini">解除小程序绑定</button>
       </view>
-      <view class="profile-list">
-        <view class="profile-row"><text>绑定时间</text><text>{{boundAtText}}</text></view>
-        <view class="profile-row"><text>换绑规则</text><text>网站解绑后冷却 7 天</text></view>
-      </view>
-      <button class="button-secondary profile-mini-binding__unbind" loading="{{unbinding}}" disabled="{{unbinding}}" bindtap="unbindMini">解除小程序绑定</button>
     </view>
-  </view>
-  <view wx:else class="surface visitor-panel">
-    <view class="visitor-panel__identity">
-      <view class="visitor-panel__title">当前为微信游客</view>
-    </view>
-    <view class="visitor-panel__copy">绑定账号后，这里会显示账号、妖盟和会员信息，<text>并同步可用功能。</text></view>
-    <button wx:if="{{(!identity || !identity.bound) && !(identity && identity.rebindAvailableAt)}}" class="button-primary visitor-panel__button" bindtap="openRegister">注册账号并绑定微信</button>
-    <button wx:if="{{(!identity || !identity.bound) && !(identity && identity.rebindAvailableAt)}}" class="button-primary visitor-panel__button visitor-panel__button--bind" bindtap="openLogin"><text>账号登录</text><text class="visitor-panel__button-arrow">›</text></button>
-    <button wx:if="{{(!identity || !identity.bound) && !(identity && identity.rebindAvailableAt)}}" class="button-secondary visitor-panel__button" bindtap="openBinding">使用绑定码</button>
-    <button wx:if="{{identity && identity.bound}}" class="button-secondary visitor-panel__button" loading="{{unbinding}}" disabled="{{unbinding}}" bindtap="unbindMini">解除小程序绑定</button>
-    <button class="visitor-panel__button visitor-panel__button--membership" bindtap="openMembership"><text class="visitor-panel__button-icon">♕</text><text>查看会员权益</text><text class="visitor-panel__button-arrow">›</text></button>
-    <view wx:if="{{identity && identity.rebindAvailableAt}}" class="notice">当前处于换绑冷却期，可换绑时间：{{rebindAtText}}</view>
-    <view wx:if="{{message}}" class="notice notice--success">{{message}}</view>
-  </view>
+  </block>
   <membership-dialog wx:if="{{membershipOpen}}" active="{{user && user.flagship_active}}" bind:close="closeMembership" />
 </view>

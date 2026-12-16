@@ -141,9 +141,21 @@ Page({
     return share.createShareMessage()
   },
 
+  onLoad(options = {}) {
+    if (typeof options.q !== 'string' || options.q.length > 1300) return
+    let query
+    try { query = decodeURIComponent(options.q).trim().slice(0, 100) } catch { return }
+    if (query) this._homeSearchQuery = query
+  },
+
   onShow() {
     this.searchHidden = false
     theme.syncPage(this)
+    if (this._homeSearchQuery) {
+      const input = this._homeSearchQuery
+      this._homeSearchQuery = ''
+      this.setData({ input }, () => this.search())
+    }
   },
 
   cancelSearchRequest() {
@@ -258,7 +270,7 @@ Page({
     this.guildTimer = setTimeout(async () => {
       try {
         await auth.ensureLogin()
-        const result = await api.get(`/api/mini/data/search?q=${encodeURIComponent(query)}&scope=alliances`)
+        const result = await api.get(`/api/mini/data/search?q=${encodeURIComponent(query)}&scope=alliances&selection=1`)
         if (this.data.guildInput !== query) return
         this.setData({ guildOptions: (result.alliances || []).map(row => ({ id: row.unionId, label: row.name, checked: this.data.selectedGuilds.some(s => s.id === row.unionId) })) })
       } catch { this.setData({ filterError: '妖盟选项加载失败' }) }
@@ -345,7 +357,7 @@ Page({
     const hasCriteria = Boolean(query) || (!explicitRegions && hasMemberFilters)
     const crossSearchEnabled = Boolean(query) && (explicitRegions || (requestedScope === 'all' && !hasMemberFilters))
     const memberEnabled = hasCriteria && scope !== 'regions'
-    const active = { query, requestedScope, scope, filters, crossSearchEnabled, memberEnabled }
+    const active = { query, requestedScope, scope, filters, crossSearchEnabled, memberEnabled, visit: api.newVisit?.() }
     this.lastSearch = hasCriteria ? active : null
     this.memberOffsetRequested = 0
     this.setData({
@@ -415,12 +427,12 @@ Page({
       const meta = { q: active.query, scope: active.scope, limit: 50, offset }
       const path = `/api/mini/data/search?q=${encodeURIComponent(active.query)}&scope=${active.scope}&limit=50&offset=${offset}&filters=${encodeURIComponent(JSON.stringify(active.filters))}`
       if (typeof api.getProgressiveSearch === 'function') {
-        request = api.getProgressiveSearch(`${path}&stream=1`, { meta, onChunk: acceptChunk })
+        request = api.getProgressiveSearch(`${path}&stream=1`, { meta, onChunk: acceptChunk, visit: active.visit })
         this.searchRequest = request
         await request.promise
       } else {
         // Older, intentionally small test doubles can continue using ordinary JSON.
-        const result = await api.get(path)
+        const result = await (active.visit ? api.get(path, { visit: active.visit }) : api.get(path))
         if (version !== this.memberVersion || this.searchHidden) return
         fallbackChunks(result, meta).forEach(acceptChunk)
       }
@@ -435,9 +447,9 @@ Page({
           offset: 0, page: 1, pages: 1 })
       }
       this.setData({ loading: false, accessDenied: false,
-        error: status === 401 ? '登录已失效，请重新登录后重试'
+        error: api.pointsError?.(error) || (status === 401 ? '登录已失效，请重新登录后重试'
           : (receivedCurrentRows ? '搜索未完成，已收到的结果保留，请重试'
-            : (receivedCurrentBatch ? '搜索未完成，请重试' : '暂无可展示内容')) })
+            : (receivedCurrentBatch ? '搜索未完成，请重试' : '暂无可展示内容'))) })
     } finally {
       if (version === this.memberVersion) {
         if (this.searchRequest === request) this.searchRequest = null
@@ -465,9 +477,10 @@ Page({
     try {
       await auth.ensureLogin()
       if (version !== this.crossVersion || this.searchHidden) return
-      const path = `/api/mini/data/cross/regions?q=${encodeURIComponent(query)}&limit=50&offset=${offset}`
-      if (typeof api.getCancelable === 'function') request = api.getCancelable(path)
-      else request = { promise: api.get(path), abort: null }
+      const visit = this.lastSearch?.visit
+      const path = `/api/mini/data/cross/regions?q=${encodeURIComponent(query)}&limit=50&offset=${offset}${visit ? '&search=1' : ''}`
+      if (typeof api.getCancelable === 'function') request = visit ? api.getCancelable(path, { visit }) : api.getCancelable(path)
+      else request = { promise: visit ? api.get(path, { visit }) : api.get(path), abort: null }
       this.crossSearchRequest = request
       const result = await request.promise
       if (version !== this.crossVersion || this.searchHidden) return
@@ -484,7 +497,7 @@ Page({
       const status = error?.response?.status
       if (status === 403) { this.denySearch(); return }
       this.setData({ crossLoading: false, crossDone: true,
-        crossError: status === 401 ? '登录已失效，请重新登录后重试' : '跨服搜索失败，请重试' })
+        crossError: api.pointsError?.(error) || (status === 401 ? '登录已失效，请重新登录后重试' : '跨服搜索失败，请重试') })
     } finally {
       if (version === this.crossVersion && this.crossSearchRequest === request) this.crossSearchRequest = null
       if (version === this.crossVersion && this.data.crossLoading) this.setData({ crossLoading: false })
@@ -521,6 +534,13 @@ Page({
     const memberId = String(row.playerId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId || !memberId) return
     wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(memberId)}` })
+  },
+
+  compareMember(event) {
+    const row = event.currentTarget.dataset.row || {}
+    const { regionId, unionId, playerId } = row
+    if (!Number.isSafeInteger(Number(regionId)) || Number(regionId) < 1 || !unionId || !playerId) return
+    wx.navigateTo({ url: `/pages/player-compare/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(playerId)}` })
   },
 
   goProfile() {

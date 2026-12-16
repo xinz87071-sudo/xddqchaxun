@@ -1,0 +1,26 @@
+<view wx:if="{{mode === 'toast'}}" class="receipt {{remaining <= 1 ? 'receipt--low' : ''}}" aria-role="alert">
+  <text>积分 −1</text><text>{{remaining === 1 ? '仅剩 1 分' : '今日剩余 ' + remaining + ' 分'}}</text>
+</view>
+<view wx:elif="{{mode === 'rules' || mode === 'exhausted'}}" class="veil" catchtap="close" catchtouchmove="noop">
+  <view class="panel" catchtap="noop" aria-role="dialog">
+    <button class="dismiss" aria-label="关闭" bindtap="close">×</button>
+    <view class="eyebrow">个人积分</view>
+    <block wx:if="{{mode === 'rules'}}">
+      <view class="title">本次扣 1 分，{{remaining === 1 ? '仅剩 1 分' : '还剩 ' + remaining + ' 分'}}</view>
+      <view class="copy">完整排行榜、九幽、搜索、属性对比、妖盟详情和趋势每项 1 分，本盟也一样。跨服列表免费。</view>
+      <view class="copy">同一内容 5 分钟内重复查看不再扣分，网站和小程序通用。失败或无结果不扣分。</view>
+      <button class="primary" bindtap="close">知道了</button>
+    </block>
+    <block wx:else>
+      <view class="title">今日积分已用完</view>
+      <view class="copy">北京时间明天 0 点恢复。扣分后 5 分钟内可免费重看同一内容。</view>
+      <block wx:if="{{ads > 0}}">
+        <view class="reward">完整观看一次得 5 分 · 今日还可领 {{ads}} 次</view>
+        <button class="primary" bindtap="openRewards">去「我的」看视频领积分</button>
+      </block>
+      <button wx:else class="primary" bindtap="close">知道了</button>
+      <button class="secondary" bindtap="openMembership">了解会员权益</button>
+    </block>
+  </view>
+</view>
+<membership-dialog wx:if="{{mode === 'membership'}}" bind:close="close" />

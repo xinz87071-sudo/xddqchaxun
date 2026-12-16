@@ -553,6 +553,7 @@ Page({
   },
 
   onLoad(options) {
+    this._pointsVisit = /^[\w-]{16,80}$/.test(options.visit || '') ? options.visit : api.newVisit?.()
     this._regionId = Number(options.regionId)
     this._unionId = String(options.unionId || '')
     this._memberId = String(options.memberId || '')
@@ -575,8 +576,8 @@ Page({
     this.setData({ loading: true, error: '', accessDenied: false })
     try {
       await auth.ensureLogin()
-      const guild = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`)
-      if (guild?.access?.premium !== true) {
+      const guild = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`, { visit: this._pointsVisit })
+      if (guild?.access?.premium !== true && guild?.access?.pointsRead !== true) {
         this.setData({ loading: false, accessDenied: true })
         return
       }
@@ -588,7 +589,7 @@ Page({
       this.setData({ loading: false, member: normalizeMember(rawMember) }, () => this.loadHistory(this.data.historyDays))
     } catch (error) {
       const status = error?.response?.status
-      this.setData({ loading: false, accessDenied: status === 401 || status === 403, error: status === 401 || status === 403 ? '' : '暂无可展示内容' })
+      this.setData({ loading: false, accessDenied: status === 401 || status === 403, error: api.pointsError?.(error) || (status === 401 || status === 403 ? '' : '暂无可展示内容') })
     }
   },
 
@@ -598,7 +599,7 @@ Page({
     const memberId = this._memberId
     if (!this.data.member) return
     try {
-      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}`)
+      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}`, { visit: this._pointsVisit })
       const history = normalizeHistory(result.rows || [])
       const bonusHistory = buildBonusHistory(history)
       this.setData({ historyDays: days, history, bonusHistory, historyDetail: null, bonusSelection: { ...EMPTY_BONUS_SELECTION }, bonusComparison: null }, () => {
@@ -680,6 +681,11 @@ Page({
 
   goProfile() {
     wx.switchTab({ url: '/pages/profile/index' })
+  },
+
+  compareMember() {
+    if (!this.data.member) return
+    wx.navigateTo({ url: `/pages/player-compare/index?regionId=${encodeURIComponent(this._regionId)}&unionId=${encodeURIComponent(this._unionId)}&memberId=${encodeURIComponent(this._memberId)}` })
   },
 
   showAttributeDescription(event) {

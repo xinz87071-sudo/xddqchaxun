@@ -1,0 +1,15 @@
+.receipt, .veil { position: fixed; z-index: 9000; display: flex; align-items: center; justify-content: center; }
+.receipt { top: 24rpx; left: 50%; transform: translateX(-50%); pointer-events: none; background: #194d42; color: #fff; border-radius: 44rpx; padding: 17rpx 30rpx; white-space: nowrap; font-size: 26rpx; box-shadow: 0 6rpx 24rpx rgba(14, 39, 36, .14); }
+.receipt text + text { margin-left: 20rpx; padding-left: 20rpx; border-left: 1px solid rgba(255, 255, 255, .3); }
+.receipt--low text + text { color: #ffdf92; font-weight: 650; }
+.veil { top: 0; bottom: 0; left: 0; right: 0; background: rgba(11, 31, 28, .48); }
+.panel { position: relative; box-sizing: border-box; width: 618rpx; max-width: 90vw; max-height: 86vh; overflow: auto; padding: 40rpx; border-radius: 32rpx; background: linear-gradient(160deg, #edf7f2, #fff 44%); color: #163b33; text-align: left; }
+.eyebrow { font-size: 24rpx; font-weight: 600; color: #2d7766; }
+.title { margin-top: 15rpx; font-size: 36rpx; font-weight: 650; line-height: 1.4; }
+.copy, .reward { margin-top: 18rpx; font-size: 26rpx; line-height: 1.7; color: #536c65; }
+.reward { color: #276556; font-weight: 600; }
+.panel button { display: flex; align-items: center; justify-content: center; margin: 0; padding: 0; font-size: 27rpx; line-height: 1.4; border-radius: 16rpx; background: transparent; color: #276556; }
+.panel button::after { border: 0; }
+.panel .dismiss { position: absolute; top: 10rpx; right: 10rpx; width: 78rpx; height: 78rpx; color: #647a74; font-size: 40rpx; font-weight: 400; }
+.panel .primary { width: 100%; min-height: 84rpx; margin-top: 30rpx; background: #20695e; color: #fff; }
+.panel .secondary { width: 100%; min-height: 64rpx; margin-top: 12rpx; font-size: 25rpx; }

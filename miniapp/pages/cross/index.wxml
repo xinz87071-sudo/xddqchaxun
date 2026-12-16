@@ -1,3 +1,4 @@
+<import src="../../components/cross-alliance-options.wxml" />
 <view class="page theme-{{theme}} cross-page {{accessDenied ? 'cross-page--guest' : ''}}">
   <view class="page-header page-header--with-share">
     <view class="page-header__copy">
@@ -19,11 +20,7 @@
     <view class="cross-filter-block">
       <button class="cross-filter-trigger" bindtap="toggleAllianceFilter"><view class="cross-filter-trigger__arrow">⌄</view><text>按联盟筛选</text></button>
       <view wx:if="{{allianceFilterOpen}}" class="surface cross-filter-panel">
-        <view class="cross-filter-options">
-          <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>
-          <button data-alliance="none" class="{{noneAllianceClass}}" bindtap="selectAlliance">无联盟</button>
-          <button wx:for="{{allianceTags}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectAlliance">{{item.name}}<text class="cross-filter-option__summary">{{item.summary}}</text></button>
-        </view>
+        <template is="cross-alliance-options" data="{{allianceTags, allAllianceClass, noneAllianceClass}}" />
       </view>
     </view>
     <view wx:if="{{mountains}}" class="cross-range">
@@ -76,3 +73,4 @@
   </view>
   <view wx:if="{{refreshing}}" class="refreshing">正在更新结果…</view>
 </view>
+<points-notice id="points-notice" />

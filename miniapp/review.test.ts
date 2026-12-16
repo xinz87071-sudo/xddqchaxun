@@ -39,6 +39,7 @@ function pageDependencies(overrides: Record<string, unknown> = {}) {
       refreshIdentity: vi.fn(async () => null),
       saveIdentity: vi.fn(),
     },
+    '../../services/mobileExport': { guildExportOptions: () => [] },
     '../../services/theme': { syncPage: vi.fn() },
     '../../services/share': { createShareMessage: vi.fn(() => ({})) },
     '../../services/format': {
@@ -134,8 +135,8 @@ describe('miniapp shared binding projection', () => {
       url: '/pages/guild-detail/index?regionId=31&unionId=guild-snapshot-31',
     }])
     const view = read('pages/index/index.wxml')
-    expect(view).toContain('<view class="feature-title">我的妖盟</view>')
-    expect(view).toContain('{{myGuild.allianceName}} · {{myGuild.regionName}}')
+    expect(view).toContain('<text class="feature-title">本盟数据</text>')
+    expect(view).toContain('<text class="feature-desc">成员战力与属性</text>')
     expect(view).toContain('bindtap="openMyGuild"')
     expect(view).not.toContain('reviewAccess')
   })

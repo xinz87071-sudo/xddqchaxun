@@ -1,0 +1,136 @@
+<import src="../../components/cross-alliance-options.wxml" />
+<view class="page theme-{{theme}} pc-page">
+  <canvas type="2d" id="comparison-export-canvas" class="pc-export-canvas" aria-hidden="true" />
+  <view class="pc-heading">
+    <view class="title">玩家属性对比</view>
+    <view wx:if="{{ready}}" class="pc-actions">
+      <button wx:if="{{!pointsAccess}}" disabled="{{!players.length || busy}}" bindtap="refreshPlayers">刷新数据</button>
+      <button disabled="{{!players.length}}" bindtap="clearPlayers">清空阵容</button>
+      <button wx:if="{{canExport}}" disabled="{{!rows.length || exporting}}" data-kind="csv" bindtap="exportResult">导出数据</button>
+      <button wx:if="{{canExport}}" class="pc-primary" disabled="{{!rows.length || exporting}}" data-kind="image" bindtap="exportResult">{{exporting ? '生成中…' : '导出图片'}}</button>
+    </view>
+  </view>
+  <view wx:if="{{accessDenied}}" class="surface empty-state"><view>{{error || '会员可使用玩家属性对比'}}</view><button class="button-secondary" bindtap="goProfile">查看我的账号</button></view>
+  <view wx:elif="{{!ready}}" class="surface loading">读取账号中…</view>
+  <block wx:else>
+    <view class="pc-panel pc-selector">
+      <view class="pc-selector-row"><view class="pc-segments"><button wx:for="{{modes}}" wx:key="key" class="{{mode === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="chooseMode">{{item.label}}</button></view><text class="pc-muted">已选 {{players.length}} / 4</text></view>
+      <view wx:if="{{mode === 'player' || mode === 'guild'}}" class="pc-search"><input value="{{query}}" focus="{{searchFocus}}" placeholder="{{placeholder}}" maxlength="100" bindinput="onQuery" bindblur="blurSearch" bindconfirm="search" confirm-type="search" /><button class="pc-primary" bindtap="search" disabled="{{busy}}">搜索</button></view>
+      <button wx:elif="{{mode === 'region'}}" bindtap="openAlliancePicker" disabled="{{busy}}">选择联盟</button>
+      <button wx:else class="pc-reload" bindtap="loadMine" disabled="{{busy}}">重新读取我的妖盟</button>
+      <view wx:if="{{alliances.length}}" class="pc-candidates"><button wx:for="{{alliances}}" wx:key="key" class="pc-candidate" data-key="{{item.key}}" disabled="{{busy}}" bindtap="selectSearchGuild"><text>{{item.name}}</text><text class="pc-muted">{{item.regionName}} ›</text></button></view>
+      <view wx:if="{{busy}}" class="pc-muted pc-state">读取中…</view>
+      <view wx:elif="{{mode !== 'region' && !chooser && candidates.length}}" class="pc-results">
+        <input class="pc-filter" value="{{filter}}" placeholder="筛选成员昵称" bindinput="onFilter" maxlength="100" />
+        <scroll-view scroll-y class="pc-candidates"><button wx:for="{{visibleCandidates}}" wx:key="key" class="pc-candidate" data-key="{{item.key}}" disabled="{{item.selected || players.length >= 4}}" bindtap="addCandidate"><view><text>{{item.name}}</text><text class="pc-meta">{{item.server}} · {{item.guild}}</text></view><text>{{item.selected ? '已加入' : '加入对比 ＋'}}</text></button></scroll-view>
+        <view wx:if="{{!visibleCandidates.length}}" class="pc-muted pc-state">没有匹配成员</view>
+      </view>
+      <view wx:elif="{{mode !== 'region' && searched && !alliances.length && !chooser}}" class="pc-muted pc-state">未找到匹配记录</view>
+    </view>
+    <view class="pc-slots">
+      <view wx:for="{{players}}" wx:key="key" class="pc-player" style="border-color:{{item.color}}"><button class="pc-remove" data-key="{{item.key}}" bindtap="removePlayer" aria-label="移除玩家">×</button><text class="pc-player-name">{{item.name}}</text><text class="pc-meta">{{item.server}} · {{item.guild}}</text><text>{{item.power}}</text></view>
+      <button wx:for="{{emptySlots}}" wx:key="*this" class="pc-slot-empty" bindtap="focusSearch">＋ 添加玩家</button>
+    </view>
+    <view class="pc-panel pc-controls">
+      <view class="pc-segments"><button class="{{compareMode === 'players' ? 'active' : ''}}" data-key="players" bindtap="switchComparison">多人对比</button><button class="{{compareMode === 'history' ? 'active' : ''}}" data-key="history" bindtap="switchComparison">历史对比</button></view>
+      <block wx:if="{{compareMode === 'history'}}">
+        <picker range="{{playerNames}}" value="{{focusIndex}}" disabled="{{!players.length}}" bindchange="selectPlayer"><view class="pc-select">玩家 / 服务器 · {{playerNames[focusIndex] || '选择玩家'}} ▾</view></picker>
+        <view class="pc-date-row"><picker range="{{dates}}" value="{{baseIndex}}" disabled="{{dates.length < 2 || historyBusy}}" data-key="base" bindchange="chooseDate"><view class="pc-select">A · {{baseDate || '基准日期'}} ▾</view></picker><text>至</text><picker range="{{dates}}" value="{{endIndex}}" disabled="{{dates.length < 2 || historyBusy}}" data-key="end" bindchange="chooseDate"><view class="pc-select">B · {{endDate || '对比日期'}} ▾</view></picker></view>
+      </block>
+      <button wx:if="{{pointsAccess}}" class="pc-primary" loading="{{comparisonBusy || historyBusy}}" disabled="{{comparisonBusy || historyBusy || players.length < (compareMode === 'history' ? 1 : 2)}}" bindtap="generateComparison">生成对比 · 1 积分</button>
+      <view class="pc-groups"><button wx:for="{{groups}}" wx:key="key" class="{{group === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="chooseGroup">{{item.label}}{{item.key === 'focus' ? ' · ' + favorites.length : ''}}</button></view>
+      <button class="pc-favorites-toggle" bindtap="toggleFavorites">{{favoritesOpen ? '▾' : '▸'}} 编辑关注项（{{favorites.length}}）</button>
+      <view wx:if="{{favoritesOpen}}" class="pc-groups"><button wx:for="{{favoriteOptions}}" wx:key="key" class="{{item.active ? 'active' : ''}}" data-key="{{item.key}}" bindtap="toggleFavorite">{{item.label}}</button></view>
+    </view>
+    <view wx:if="{{error}}" class="notice">{{error}}</view><view wx:elif="{{message}}" class="pc-feedback">{{message}}</view>
+    <player-compare-chart wx:if="{{rows.length}}" players="{{chartPlayers}}" rows="{{rows}}" history-mode="{{compareMode === 'history'}}" bind:focus="focusChartPlayer" />
+    <view wx:else class="pc-panel pc-empty-hint">{{historyBusy ? '读取历史记录中…' : group === 'focus' && !favorites.length ? '请选择关注属性' : compareMode === 'history' ? '请选择同一玩家的两条数据库历史记录' : '选择 2 至 4 位玩家开始对比'}}</view>
+    <view wx:if="{{regionPickerOpen}}" class="pc-overlay" bindtap="closeRegionPicker">
+      <view class="pc-dialog" catchtap="keepChooserOpen">
+        <view class="pc-dialog-heading">
+          <view>
+            <button wx:if="{{regionStep === 'members'}}" class="pc-picker-back" bindtap="backToRegionGuilds">‹ 返回妖盟列表</button>
+            <button wx:elif="{{regionStep === 'guilds'}}" class="pc-picker-back" bindtap="backToRegionAlliances">‹ 返回联盟列表</button>
+            <view class="title">{{regionStep === 'alliances' ? '选择联盟' : regionStep === 'guilds' ? '选择妖盟' : '选择成员'}}</view>
+          </view>
+          <button bindtap="closeRegionPicker" aria-label="关闭选人弹窗">×</button>
+        </view>
+        <view wx:if="{{regionLoading && regionStep === 'alliances'}}" class="pc-muted pc-state">正在读取联盟…</view>
+        <view wx:elif="{{regionError}}">
+          <view class="notice">{{regionError}}</view>
+          <button bindtap="openAlliancePicker">重试</button>
+        </view>
+        <block wx:elif="{{regionStep === 'alliances'}}">
+          <view class="pc-picker-toolbar"><text>已选 {{selectedAllianceKeys.length}} 个联盟</text><button bindtap="clearRegionAlliances">清空</button></view>
+          <scroll-view scroll-y class="pc-dialog-list pc-picker-list--scroll">
+            <template is="cross-alliance-multi-options" data="{{regionAlliances, hasUntaggedGuild, selectedNoAlliance, allSelected: allRegionAlliancesSelected}}" />
+          </scroll-view>
+          <view class="pc-picker-footer"><button class="pc-primary" disabled="{{!selectedAllianceKeys.length}}" bindtap="continueToRegionGuilds">下一步 · 选妖盟</button></view>
+        </block>
+        <block wx:elif="{{regionStep === 'guilds'}}">
+          <view class="pc-picker-toolbar"><text>已选 {{selectedGuildKeys.length}} 个妖盟 · 按战力排序</text><button bindtap="clearRegionGuilds">清空</button></view>
+          <scroll-view scroll-y class="pc-dialog-list pc-picker-list--scroll">
+            <view class="pc-region-guild-grid">
+              <button wx:for="{{regionGuilds}}" wx:key="key" data-key="{{item.key}}" class="pc-region-guild-option {{item.selected ? 'selected' : ''}}" aria-pressed="{{item.selected}}" bindtap="toggleRegionGuild">
+                <text class="pc-member-name">{{item.selected ? '✓ ' : ''}}{{item.name}}</text>
+                <text class="pc-meta">{{item.regionName}}</text>
+                <text class="pc-option-power">{{item.powerText}}</text>
+              </button>
+            </view>
+            <view wx:if="{{!regionGuilds.length}}" class="pc-muted pc-state">所选联盟下暂无妖盟</view>
+            <button wx:if="{{regionGuildsMore}}" bindtap="moreRegionGuilds">显示更多妖盟</button>
+            <view wx:if="{{regionGuildError}}" class="notice">{{regionGuildError}}</view>
+          </scroll-view>
+          <view class="pc-picker-footer"><button class="pc-primary" disabled="{{!selectedGuildKeys.length || regionLoading}}" bindtap="continueToRegionMembers">选择成员 · {{selectedGuildKeys.length}} 个妖盟</button></view>
+        </block>
+        <block wx:else>
+          <view class="pc-picker-toolbar"><text>已选 {{players.length}} / 4 人 · {{selectedGuildKeys.length}} 个妖盟</text></view>
+          <input class="pc-filter" value="{{filter}}" placeholder="筛选成员昵称" bindinput="onFilter" maxlength="100" />
+          <scroll-view scroll-y class="pc-dialog-list pc-picker-list--scroll">
+            <view wx:if="{{regionLoading}}" class="pc-muted pc-state">正在依次读取所选妖盟的成员…</view>
+            <view wx:if="{{regionMemberError}}" class="notice">{{regionMemberError}}</view>
+            <block wx:for="{{regionMemberGroups}}" wx:for-item="guildGroup" wx:key="key">
+              <view class="pc-member-group-heading"><text>{{guildGroup.guild.name}}</text><text class="pc-meta">{{guildGroup.guild.regionName}}</text></view>
+              <view class="pc-member-grid">
+                <button wx:for="{{guildGroup.members}}" wx:for-item="member" wx:key="key" class="pc-member-option" data-key="{{member.key}}" disabled="{{member.selected || players.length >= 4}}" bindtap="addCandidate">
+                  <text class="pc-member-name">{{member.name}}</text>
+                  <text class="pc-meta pc-member-server">{{member.server}}</text>
+                  <view class="pc-member-footer"><text class="pc-option-power">{{member.power}}</text><text class="pc-member-action">{{member.selected ? '已加入' : players.length >= 4 ? '阵容已满' : '加入 ＋'}}</text></view>
+                </button>
+              </view>
+            </block>
+            <view wx:if="{{!regionLoading && !regionMemberGroups.length && !regionMemberError}}" class="pc-muted pc-state">{{filter ? '没有匹配成员' : '所选妖盟没有可比较的成员'}}</view>
+            <button wx:if="{{regionMembersMore}}" bindtap="moreRegionMembers">显示更多成员</button>
+          </scroll-view>
+          <view class="pc-picker-footer"><button class="pc-primary" bindtap="doneRegionMemberSelection">完成选择 · {{players.length}} / 4 人</button></view>
+        </block>
+      </view>
+    </view>
+    <view wx:elif="{{chooser}}" class="pc-overlay" bindtap="closeChooser">
+      <view class="pc-dialog" catchtap="keepChooserOpen">
+        <view class="pc-dialog-heading">
+          <view>
+            <text class="pc-muted">妖盟成员</text>
+            <view class="title">{{chooser}}</view>
+          </view>
+          <button bindtap="closeChooser" aria-label="关闭妖盟成员名单">×</button>
+        </view>
+        <input class="pc-filter" value="{{filter}}" placeholder="筛选成员昵称" bindinput="onFilter" maxlength="100" />
+        <scroll-view scroll-y class="pc-dialog-list {{visibleCandidates.length > 6 ? 'pc-picker-list--scroll' : ''}}">
+          <view class="pc-member-grid">
+            <button wx:for="{{visibleCandidates}}" wx:key="key" class="pc-member-option" data-key="{{item.key}}" disabled="{{item.selected || players.length >= 4}}" bindtap="addCandidate">
+              <text class="pc-member-name">{{item.name}}</text>
+              <text class="pc-meta pc-member-server">{{item.server}}</text>
+              <view class="pc-member-footer">
+                <text class="pc-option-power">{{item.power}}</text>
+                <text class="pc-member-action">{{item.selected ? '已加入' : players.length >= 4 ? '阵容已满' : '加入 ＋'}}</text>
+              </view>
+            </button>
+          </view>
+          <view wx:if="{{!visibleCandidates.length}}" class="pc-muted pc-state">没有匹配成员</view>
+        </scroll-view>
+      </view>
+    </view>
+  </block>
+</view>
+<points-notice id="points-notice" />

@@ -18,7 +18,7 @@
     <view wx:if="{{loading}}" class="loading">加载中…</view>
     <view wx:elif="{{identity && identity.bound}}" class="binding-success">
       <view class="status-line"><view class="status-dot status-dot--success"></view>当前小程序已绑定网站账号</view>
-      <view class="notice notice--success">解除后会立即退出网站关联，并进入 7 天换绑冷却期。</view>
+      <view class="notice notice--success">解除后会立即退出网站关联，并进入 1 小时换绑冷却期。</view>
       <button class="button-secondary" loading="{{unbinding}}" disabled="{{unbinding}}" bindtap="unbindMini">解除小程序绑定</button>
     </view>
     <view wx:elif="{{identity && identity.rebindAvailableAt}}" class="binding-cooldown">

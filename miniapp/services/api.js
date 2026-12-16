@@ -3,6 +3,36 @@ const { API_BASE_URL } = require('./config')
 const TOKEN_KEY = 'wendingtai_mini_token'
 const MAX_STREAM_LINE_BYTES = 2 * 1024 * 1024
 const MAX_BUFFERED_BODY_BYTES = 4 * 1024 * 1024
+function newVisit() {
+  return `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2).padEnd(12, '0').slice(0, 12)}`
+}
+
+function pointsError(error) {
+  return error?.response?.data?.error === 'personal_points_exhausted'
+    ? '今日积分已用完，北京时间明天 0 点恢复。' : ''
+}
+
+// Only the server can issue a receipt; repeated reads return no marker.
+function currentPage() {
+  const stack = typeof getCurrentPages === 'function' ? getCurrentPages() : []
+  return stack[stack.length - 1]
+}
+
+function reportPoints(page, accessToken, status, headers, body) {
+  if (!page || page !== currentPage() || !accessToken || accessToken !== token()) return
+  const marker = headerValue(headers, 'x-wendingtai-points')
+  let notice
+  if (status === 429 && (marker === 'exhausted' || body?.error === 'personal_points_exhausted')) {
+    const ads = Number(headerValue(headers, 'x-wendingtai-points-ads'))
+    notice = { kind: 'exhausted', ads: Number.isSafeInteger(ads) && ads > 0 ? ads : 0 }
+  } else if (status === 200 && marker === 'charged') {
+    const remaining = headerValue(headers, 'x-wendingtai-points-remaining')
+    if (!/^[0-9]{1,5}$/.test(remaining)) return
+    notice = { kind: 'charged', remaining: Number(remaining) }
+  }
+  if (!notice) return
+  try { page.selectComponent?.('#points-notice')?.show(notice) } catch { /* page was detached */ }
+}
 
 function token() {
   return wx.getStorageSync(TOKEN_KEY) || ''
@@ -16,8 +46,10 @@ function clearUnauthorizedSession() {
 function request(path, options = {}) {
   return new Promise((resolve, reject) => {
     const headers = { ...(options.header || {}) }
+    if (options.visit) headers['x-wendingtai-visit'] = options.visit
     const accessToken = token()
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+    const page = options.visit ? currentPage() : null
+    if (accessToken && !options.anonymous) headers.Authorization = `Bearer ${accessToken}`
     const task = wx.request({
       url: `${API_BASE_URL}${path}`,
       method: options.method || 'GET',
@@ -27,9 +59,10 @@ function request(path, options = {}) {
       success(response) {
         if (typeof options.isCanceled === 'function' && options.isCanceled()) return
         const body = response.data || {}
+        if (page) reportPoints(page, accessToken, response.statusCode, responseHeaders(response), body)
         const rejectedPassword = path === '/api/mini/auth/login-account'
           && body.error === 'invalid_credentials'
-        if (response.statusCode === 401 && !rejectedPassword && accessToken === token()) {
+        if (response.statusCode === 401 && !options.anonymous && !rejectedPassword && accessToken === token()) {
           clearUnauthorizedSession()
         }
         if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -204,7 +237,7 @@ function responseHeaders(event) {
 
 function headerValue(headers, name) {
   const key = Object.keys(headers || {}).find(candidate => candidate.toLowerCase() === name.toLowerCase())
-  return key ? String(headers[key] || '') : ''
+  return key ? String(headers[key] ?? '') : ''
 }
 
 function isSearchResponse(body) {
@@ -254,6 +287,9 @@ function progressiveSearch(path, options = {}) {
   let rejectPromise
   let resolvePromise
   let mode = 'waiting-headers'
+  const page = options.visit ? currentPage() : null
+  const accessToken = token()
+  let receiptHeaders = {}
   let responseStatus = null
   let responseContentType = ''
   let preHeaderParts = []
@@ -282,9 +318,13 @@ function progressiveSearch(path, options = {}) {
     if (settled) return
     settled = true
     cleanup()
+    if (!fallbackStarted) reportPoints(page, accessToken, responseStatus, receiptHeaders)
     resolvePromise(value)
   }
-  const statusError = (status, body) => httpError(status, body)
+  const statusError = (status, body) => {
+    reportPoints(page, accessToken, status, receiptHeaders, body)
+    return httpError(status, body)
+  }
   const validateChunk = chunk => {
     if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) throw new Error('搜索结果格式无效')
     if (chunk.type === 'meta' && typeof chunk.q === 'string'
@@ -401,6 +441,8 @@ function progressiveSearch(path, options = {}) {
     request(withoutStreamParam(path), {
       method: 'GET',
       timeout: options.timeout || 120000,
+      visit: options.visit,
+      isCanceled: () => canceled,
       onRequestTask(requestTask) {
         task = requestTask
         if (canceled && task && typeof task.abort === 'function') task.abort()
@@ -412,9 +454,15 @@ function progressiveSearch(path, options = {}) {
   }
   const success = response => {
     if (settled || canceled || fallbackStarted) return
+    receiptHeaders = { ...receiptHeaders, ...responseHeaders(response) }
     const status = Number(response && response.statusCode) || responseStatus || 0
     if (!status) { rejectOnce(new Error('搜索响应状态无效')); return }
-    if (status && (status < 200 || status >= 300)) { rejectOnce(statusError(status, response && response.data)); return }
+    if (status && (status < 200 || status >= 300)) {
+      let body
+      try { body = parseJsonBody(response?.data) } catch { body = null }
+      rejectOnce(statusError(status, body))
+      return
+    }
     try {
       if (!responseStatus && status) responseStatus = status
       // Some WeChat DevTools builds omit statusCode from onHeadersReceived. Keep chunks
@@ -462,8 +510,7 @@ function progressiveSearch(path, options = {}) {
         if (!wx.canIUse('request.enableChunked')) { startFallback(false); return }
       } catch { /* Capability probing is advisory; RequestTask is authoritative. */ }
     }
-    const headers = {}
-    const accessToken = token()
+    const headers = options.visit ? { 'x-wendingtai-visit': options.visit } : {}
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`
     let createdTask
     try {
@@ -485,10 +532,13 @@ function progressiveSearch(path, options = {}) {
     }
     onHeadersListener = event => {
       if (settled || canceled || fallbackStarted) return
+      receiptHeaders = responseHeaders(event)
       const status = Number(event && event.statusCode)
       if (Number.isInteger(status) && status > 0) responseStatus = status
+      const exhausted = headerValue(receiptHeaders, 'x-wendingtai-points') === 'exhausted'
+      if (exhausted && !responseStatus) responseStatus = 429
       if (responseStatus && (responseStatus < 200 || responseStatus >= 300)) {
-        rejectOnce(statusError(responseStatus, null))
+        rejectOnce(statusError(responseStatus, exhausted ? { error: 'personal_points_exhausted' } : null))
         if (task && typeof task.abort === 'function') task.abort()
         return
       }
@@ -525,4 +575,4 @@ function progressiveSearch(path, options = {}) {
   return { promise, abort }
 }
 
-module.exports = { TOKEN_KEY, download, get, getCancelable, getProgressiveSearch: progressiveSearch, post, request, saveToken, token }
+module.exports = { TOKEN_KEY, download, get, getCancelable, getProgressiveSearch: progressiveSearch, newVisit, pointsError, post, request, saveToken, token }

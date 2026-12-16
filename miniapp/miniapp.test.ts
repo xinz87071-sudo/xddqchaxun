@@ -58,6 +58,11 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
     exports: {},
     require: (request: string) => {
       if (dependencies[request]) return dependencies[request]
+      if (request === '../../services/mobileExport') {
+        const service = { module: { exports: {} }, require: () => ({}) }
+        vm.runInNewContext(read('services/mobileExport.js'), service)
+        return service.module.exports
+      }
       if (request === '../../services/crossRegionCards') {
         const service = { module: { exports: {} }, require: () => miniFormatters() }
         vm.runInNewContext(read('services/crossRegionCards.js'), service)
@@ -190,7 +195,7 @@ describe('miniapp project', () => {
     expect(home).toContain("wx.navigateTo({ url: '/pages/search/index' })")
   })
 
-  it('uses one public homepage share payload from every miniapp page', () => {
+  it('keeps a public homepage share payload for generic entry points', () => {
     const share = read('services/share.js')
     const shareApi = miniShare()
     const expectedPayload = {
@@ -203,7 +208,6 @@ describe('miniapp project', () => {
       'pages/index/index.js',
       'pages/rankings/rankings.js',
       'pages/cross/index.js',
-      'pages/jiuyou/index.js',
       'pages/search/index.js',
       'pages/profile/index.js',
       'pages/binding/binding.js',
@@ -212,7 +216,6 @@ describe('miniapp project', () => {
       'pages/member-detail/index.js',
     ].map(read)
     const pageViews = [
-      'pages/index/index.wxml',
       'pages/rankings/rankings.wxml',
       'pages/cross/index.wxml',
       'pages/jiuyou/index.wxml',
@@ -230,7 +233,7 @@ describe('miniapp project', () => {
     expect(shareApi.createShareMessage()).toEqual(expectedPayload)
     expect(component).toContain('open-type="share"')
     expect(component).toContain('分享')
-    expect(pageScripts).toHaveLength(10)
+    expect(pageScripts).toHaveLength(9)
     for (const script of pageScripts) {
       expect(script).toContain("require('../../services/share')")
       expect(script).toContain('onShareAppMessage()')
@@ -259,22 +262,15 @@ describe('miniapp project', () => {
     expect(fs.existsSync(path.join(root, 'assets', 'share-card.jpg'))).toBe(true)
   })
 
-  it('adapts the website home structure instead of using a separate visitor-card layout', () => {
+  it('uses the current website homepage branding, search and ranking sections', () => {
     const home = read('pages/index/index.wxml')
-    const script = read('pages/index/index.js')
-    expect(home).toContain('仙途漫漫 · 战力问鼎')
-    expect(home).toContain('三千山河入眼底，一缕金光问谁雄')
+    expect(home).toContain('class="hero-site-name">问鼎台')
+    expect(home).toContain('bindtap="submitHomeSearch">探道</button>')
     expect(home).toContain('home-data-summary')
     expect(home).toContain('feature-grid')
     expect(home).toContain('妖盟战力 · 十强')
-    expect(home).toContain('wx:if="{{identity && identity.bound}}"')
-    expect(home).toContain('bindtap="openSearch">搜索</button>')
-    expect(script).toContain("api.get('/api/mini/data/status')")
-    expect(read('pages/index/index.wxss')).toContain('.hero-cta { display: flex; flex-direction: column;')
-    expect(read('pages/index/index.wxss')).toContain('.hero-cta__primary,\n.hero-cta__secondary { display: flex !important; flex: 0 0 100%;')
-    expect(read('pages/index/index.wxss')).toContain('width: 100% !important;')
-    expect(home).toContain('src="/assets/hero-poster-mobile.webp"')
-    expect(fs.existsSync(path.join(root, 'assets', 'hero-poster-mobile.webp'))).toBe(true)
+    expect(home).not.toContain('hero-poster')
+    expect(read('pages/index/index.js')).toContain("api.get('/api/mini/data/status')")
   })
 
   it('formats home ranking power as trillion units with exactly two decimals', () => {
@@ -409,7 +405,7 @@ describe('miniapp project', () => {
     expect(styles).toContain('.surface')
     expect(styles).toContain('.button-primary')
     expect(styles).toContain('padding: 28rpx 28rpx 52rpx')
-    expect(home).toContain('class="hero-lead__line"')
+    expect(home).toContain('class="hero-search"')
   })
 
   it('connects member-only pages to the website local-data APIs and keeps profile read-only', () => {
@@ -599,9 +595,26 @@ describe('miniapp project', () => {
     expect(instance.data.error).toBe('')
   })
 
-  it('requests the selected Jiuyou period, zone and half while filtering groups and monthly boards', async () => {
+  it('lays out all Jiuyou groups in one scrollable scope with independent results and a group jump', async () => {
     const requests: string[] = []
+    const jumps: Array<{ scrollTop: number; duration: number }> = []
+    const tops = [120, 420, 670]
     const page = miniPage('pages/jiuyou/index.js', {
+      __wx: {
+        getWindowInfo: () => ({ windowHeight: 400 }),
+        pageScrollTo: (options: typeof jumps[number]) => jumps.push(options),
+        createSelectorQuery() {
+          const query = {
+            selectAll: () => ({ boundingClientRect: () => query }),
+            select: () => ({ boundingClientRect: () => query }),
+            selectViewport: () => ({ scrollOffset: () => query }),
+            exec: (callback: (results: unknown[]) => void) => callback([
+              tops.map(top => ({ top })), { scrollTop: 0 }, { bottom: 1000 },
+            ]),
+          }
+          return query
+        },
+      },
       '../../services/api': {
         get: async (url: string) => {
           requests.push(url)
@@ -694,16 +707,21 @@ describe('miniapp project', () => {
       selectGroup: (event: { detail: { value: number } }) => void
       changeView: (event: { currentTarget: { dataset: { view: string } } }) => void
       selectMonthlyTier: (event: { detail: { value: number } }) => void
-      selectResult: (event: { currentTarget: { dataset: { view: string; settled: boolean } } }) => void
+      selectResult: (event: { currentTarget: { dataset: { view: string; groupIndex: number } } }) => void
+      onPageScroll: (event: { scrollTop: number }) => void
     }
 
     await instance.load()
 
     expect(requests).toEqual(['/api/mini/data/jiuyou?eventMonth=2026-08&weekIndex=3&zone=2&half=lower'])
     expect(instance.data.selectedHalfLabel).toBe('下半区')
-    expect(instance.data.visibleGroups).toHaveLength(1)
-    expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
+    expect(instance.data.visibleGroups).toMatchObject([
+      { label: '神威A', resultView: 'seed' },
+      { label: '神威B', resultView: 'seed' },
+      { label: '精锐A', resultView: 'seed' },
+    ])
     expect((instance.data.groupOptions as Array<{ label: string }>).map((option) => option.label)).toEqual(['神威A', '神威B', '精锐A'])
+    expect(jumps).toHaveLength(0)
 
     instance.selectZone({ detail: { value: 1 } })
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -711,27 +729,37 @@ describe('miniapp project', () => {
     expect(instance.data.capture).toMatchObject({ zone: 3, half: 'lower' })
     expect(instance.data.selectedHalfLabel).toBe('下半区')
     expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威A')
+    expect(jumps).toEqual([{ scrollTop: 108, duration: 0 }])
 
-    instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
+    instance.selectResult({ currentTarget: { dataset: { view: 'settled', groupIndex: 0 } } })
     expect(instance.data.resultView).toBe('settled')
     expect((instance.data.visibleGroups as Array<{ alliances: Array<{ finalRank: number; settlementStatusText: string }> }>)[0]?.alliances[0]).toMatchObject({
       finalRank: 1,
       settlementStatusText: '已读取结果',
     })
 
-    instance.selectGroup({ detail: { value: 1 } })
-    expect(requests).toHaveLength(2)
-    expect((instance.data.visibleGroups as Array<{ label: string }>)[0]?.label).toBe('神威B')
+    instance.onPageScroll({ scrollTop: 415 })
+    expect(instance.data.selectedGroupLabel).toBe('神威B')
     expect(instance.data.resultView).toBe('seed')
 
     instance.selectGroup({ detail: { value: 2 } })
-    instance.selectResult({ currentTarget: { dataset: { view: 'settled', settled: true } } })
+    expect(jumps.at(-1)).toMatchObject({ scrollTop: 600, duration: 0 })
+    instance.onPageScroll({ scrollTop: 600 })
+    instance.selectResult({ currentTarget: { dataset: { view: 'settled', groupIndex: 2 } } })
     expect(instance.data.resultView).toBe('settled')
-    expect((instance.data.visibleGroups as Array<{ alliances: Array<{ name: string; finalRank?: number }> }>)[0].alliances)
+    expect((instance.data.visibleGroups as Array<{ alliances: Array<{ name: string; finalRank?: number }> }>)[2].alliances)
       .toMatchObject([
         { name: '已知结果', finalRank: 1, settlementStatusText: '已读取结果' },
         { name: '未知结果', settlementStatusText: '结果待补采' },
       ])
+    instance.onPageScroll({ scrollTop: 0 })
+    expect(instance.data).toMatchObject({ selectedGroupLabel: '神威A', resultView: 'settled' })
+    expect(instance.data.visibleGroups).toMatchObject([
+      { resultView: 'settled' }, { resultView: 'seed' }, { resultView: 'settled' },
+    ])
+    instance.onPageScroll({ scrollTop: 600 })
+    expect(instance.data.selectedGroupLabel).toBe('精锐A')
+    expect(requests).toHaveLength(2)
 
     instance.changeView({ currentTarget: { dataset: { view: 'monthly' } } })
     expect(instance.data.monthlyRows).toHaveLength(1)
@@ -867,7 +895,7 @@ describe('miniapp project', () => {
       { name: '亚军妖盟', finalRank: 2, isJiuyouChampion: false },
     ])
 
-    instance.selectResult({ currentTarget: { dataset: { view: 'seed', settled: true } } })
+    instance.selectResult({ currentTarget: { dataset: { view: 'seed', groupIndex: 0 } } })
     expect(instance.data.resultView).toBe('seed')
 
     const view = read('pages/jiuyou/index.wxml')
@@ -1084,6 +1112,17 @@ describe('miniapp project', () => {
     expect(guild).toContain('hitTargets.push({')
   })
 
+  it('sizes the member export like a tab and spans the space after the member title', () => {
+    const view = read('pages/guild-detail/index.wxml')
+    const styles = read('pages/guild-detail/index.wxss')
+
+    expect(view).toMatch(/class="member-heading">\s*<view class="detail-section__title">成员<\/view>\s*<button[^>]*class="member-tab member-export-button"[^>]*bindtap="exportMembers"/)
+    expect(styles).toMatch(/\.member-heading\s*\{[^}]*flex:\s*0 0 100%/)
+    expect(styles).toMatch(/\.member-heading > \.detail-section__title\s*\{[^}]*flex:\s*0 0 auto;[^}]*margin-right:\s*0;/)
+    expect(styles).toMatch(/\.member-tab\s*\{[^}]*flex:\s*1 1 0;/)
+    expect(styles).toMatch(/\.member-export-button\s*\{[^}]*width:\s*0 !important;[^}]*max-width:\s*none;/)
+  })
+
   it('uses safe cross-detail aliases and public member identifiers in the mini detail pages', () => {
     const guild = read('pages/guild-detail/index.js')
     const guildView = read('pages/guild-detail/index.wxml')
@@ -1094,7 +1133,8 @@ describe('miniapp project', () => {
 
     expect(guild).toContain('/api/mini/data/cross/${regionId}/union/${unionId}')
     expect(guild).toContain('/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}')
-    expect(guild).toContain("wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}` })")
+    expect(guild).toContain('/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}')
+    expect(guild).toContain('&visit=${this._pointsVisit}')
     expect(guild).toContain('[7, 15, 30, 60, 90]')
     expect(guild).toContain('openComparison')
     expect(guild).not.toContain('downloadMembers')
@@ -1117,7 +1157,7 @@ describe('miniapp project', () => {
     expect(guildView).toContain('在盟成员')
     expect(guildView).toContain('退盟成员')
     expect(guildView).toContain('与其他妖盟对比')
-    expect(guildView).not.toContain('导出成员')
+    expect(guildView).toContain('wx:if=\"{{exportOptions.length}}\"'.replaceAll('\\', ''))
     expect(guildView).not.toContain('成员数据')
     expect(guildView).toContain('配置评级账号')
     expect(guildView).toContain('直接加入跨服采集账号池')
@@ -1297,7 +1337,10 @@ describe('miniapp project', () => {
     ])
     instance.selectMemberTab({ currentTarget: { dataset: { tab: 'joined' } } })
     expect(instance.data.activeTab).toBe('joined')
-    expect(requests).toEqual(['/api/mini/data/cross/371/union/3100040043'])
+    expect(requests).toEqual([
+      '/api/mini/data/cross/371/union/3100040043',
+      '/api/mini/data/guild/supreme-lines?regionId=371&unionId=3100040043',
+    ])
     instance.selectMemberTab({ currentTarget: { dataset: { tab: 'departed' } } })
     expect(instance.data.activeTab).toBe('departed')
     instance.selectMemberTab({ currentTarget: { dataset: { tab: 'invalid' } } })
@@ -1548,7 +1591,7 @@ describe('miniapp project', () => {
     expect(homeView).toContain('bindtap="openGuild"')
     expect(home).toContain('openMyGuild')
     expect(homeView).toContain('bindtap="openMyGuild"')
-    expect(homeView).toContain('我的妖盟')
+    expect(homeView).toContain('本盟数据')
     expect(rankings).toContain('openDetail')
     expect(rankingView).toContain('bindtap="openDetail"')
     expect(cross).toContain('openGuild')

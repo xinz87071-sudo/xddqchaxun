@@ -207,6 +207,7 @@ Page({
   },
 
   onShow() {
+    this._pointsVisit = api.newVisit?.()
     theme.syncPage(this)
     this.load()
   },
@@ -233,7 +234,8 @@ Page({
       if (memberAccessForRequest && mountains) {
         params.push(`min_sid=${encodeURIComponent(rangeMin)}`, `max_sid=${encodeURIComponent(rangeMax)}`)
       }
-      const result = await api.get(`/api/mini/data/rankings?${params.join('&')}`)
+      const path = `/api/mini/data/rankings?${params.join('&')}`
+      const result = await (this._pointsVisit ? api.get(path, { visit: this._pointsVisit }) : api.get(path))
       if (version !== this.loadVersion) return
       const labels = ATTRIBUTE_MODES.find(mode => mode.key === attributeMode) || ATTRIBUTE_MODES[0]
       const average = board === 'alliance_avg_bonus'
@@ -343,7 +345,7 @@ Page({
       })
     } catch (error) {
       if (version !== this.loadVersion) return
-      this.setData({ loading: false, error: '暂无可展示内容', rows: [] })
+      this.setData({ loading: false, error: api.pointsError?.(error) || '暂无可展示内容', rows: [] })
     }
   },
 

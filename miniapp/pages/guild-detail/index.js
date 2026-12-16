@@ -3,6 +3,7 @@ const auth = require('../../services/auth')
 const { formatAttrPercent, formatNumber, formatPower, formatTrillionPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
+const mobileExport = require('../../services/mobileExport')
 
 const GUILD_HISTORY_RANGES = [7, 15, 30, 60, 90]
 const ALL_COMPARISON_ALLIANCES = 'all'
@@ -24,7 +25,9 @@ const MEMBER_SORT_FIELDS = new Set([
 
 function displayDate(value) {
   if (!value) return '—'
-  const date = new Date(value)
+  // SQLite timestamps arrive without an ISO date/time separator.
+  const input = typeof value === 'string' ? value.replace(/^(\d{4}-\d{2}-\d{2}) (?=\d{2}:\d{2})/, '$1T') : value
+  const date = new Date(input)
   if (Number.isNaN(date.getTime())) return String(value)
   const pad = (number) => String(number).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
@@ -163,21 +166,24 @@ function normalizeHistory(rows) {
   }
   const values = [...daily.values()].sort((left, right) => String(left.recorded_at || '').localeCompare(String(right.recorded_at || '')))
   const maxPower = Math.max(1, ...values.map((row) => numeric(row.total_power)))
-  return values.map((row, index) => ({
-    ...row,
-    label: displayDate(row.recorded_at).slice(5, 10),
-    chartLabel: displayDate(row.recorded_at).slice(0, 10),
-    chartPower: numeric(row.total_power) / 1000000000000,
-    powerText: formatPower(row.total_power),
-    memberCountText: formatNumber(row.member_count),
-    powerRatio: Math.max(4, Math.round(numeric(row.total_power) / maxPower * 100)),
-    pointIndex: index,
-  }))
+  return values.map((row, index) => {
+    const chartLabel = displayDate(row.recorded_at).slice(0, 10)
+    return {
+      ...row,
+      label: chartLabel.slice(5),
+      chartLabel,
+      chartPower: numeric(row.total_power) / 1000000000000,
+      powerText: formatPower(row.total_power),
+      memberCountText: formatNumber(row.member_count),
+      powerRatio: Math.max(4, Math.round(numeric(row.total_power) / maxPower * 100)),
+      pointIndex: index,
+    }
+  })
 }
 
 function normalizeGuildPayload(payload) {
   const guild = payload?.guild || {}
-  const premiumAccess = payload?.access?.premium === true
+  const premiumAccess = payload?.access?.premium === true || payload?.access?.pointsRead === true
   const ownGuild = payload?.access?.ownGuild === true || guild.is_own_alliance === true
   const members = premiumAccess ? (payload.members || []).map(normalizeMember) : []
   const regionParts = [guild.region_name, guild.parent_alliance]
@@ -202,6 +208,7 @@ function normalizeGuildPayload(payload) {
     changes: payload?.changes || { days: 30, joined: 0, left: 0 },
     premiumAccess,
     ownGuild,
+    exportOptions: mobileExport.guildExportOptions(payload?.access),
     ratingConfigured: payload?.meta?.ratingConfigured === true,
     canConfigureRatingAccount: payload?.access?.canConfigureRatingAccount === true,
     history: normalizeHistory(payload?.history || []),
@@ -573,6 +580,7 @@ Page({
     activeTab: 'active',
     ownGuild: false,
     canConfigureRatingAccount: false,
+    supremeLines: null,
     comparison: null,
     comparisonHistory: [],
     comparisonOpen: false,
@@ -601,6 +609,7 @@ Page({
   },
 
   onLoad(options) {
+    this._pointsVisit = api.newVisit?.()
     this._regionId = Number(options.regionId)
     this._unionId = String(options.unionId || '')
     theme.syncPage(this)
@@ -615,14 +624,39 @@ Page({
     theme.syncPage(this)
   },
 
+  onUnload() { this._supremeRequest = (this._supremeRequest || 0) + 1 },
+
+  exportMembers() {
+    const options = this.data.exportOptions || []
+    if (!options.length || this.data.exporting) return
+    const run = async (scope) => {
+      if (this.data.exporting) return
+      this.setData({ exporting: true })
+      try {
+        await mobileExport.shareGuildMembers(this._regionId, this._unionId, scope, this.data.exportOptions, this.data.guild?.name)
+      } catch (error) {
+        if (/cancel/i.test(error?.errMsg || '')) return
+        const status = error?.response?.status
+        wx.showToast({ title: status === 401 || status === 403 ? '当前账号没有导出权限' : status === 429 ? '请求过于频繁，请稍后再试' : error?.message || '导出失败，请稍后重试', icon: 'none' })
+      } finally {
+        this.setData({ exporting: false })
+      }
+    }
+    if (options.length === 1) return run(options[0].scope)
+    wx.showActionSheet({ itemList: options.map(option => option.label), success: ({ tapIndex }) => {
+      if (options[tapIndex]) void run(options[tapIndex].scope)
+    } })
+  },
+
   async load() {
     const regionId = this._regionId
     const unionId = this._unionId
     if (!regionId || !unionId) return
-    this.setData({ loading: true, error: '', accessDenied: false, comparison: null })
+    this._supremeRequest = (this._supremeRequest || 0) + 1
+    this.setData({ loading: true, error: '', accessDenied: false, comparison: null, exportOptions: [], supremeLines: null })
     try {
       await auth.ensureLogin()
-      const result = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`)
+      const result = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`, { visit: this._pointsVisit })
       const view = normalizeGuildPayload(result)
       this.setData({
         loading: false,
@@ -633,7 +667,10 @@ Page({
       }, () => {
          this.applyMemberFilters()
          this.drawCharts()
-         if (view.premiumAccess) this.loadHistory(this.data.historyDays)
+         if (view.premiumAccess) {
+           this.loadHistory(this.data.historyDays)
+           if (result.access?.premium) void this.loadSupremeLines()
+         }
        })
     } catch (error) {
       const status = error?.response?.status
@@ -641,9 +678,30 @@ Page({
         loading: false,
         guild: null,
         accessDenied: status === 401 || status === 403,
-        error: status === 401 || status === 403 ? '' : '暂无可展示内容',
+        error: api.pointsError?.(error) || (status === 401 || status === 403 ? '' : '暂无可展示内容'),
       })
     }
+  },
+
+  async loadSupremeLines() {
+    const request = this._supremeRequest = (this._supremeRequest || 0) + 1
+    const regionId = this._regionId, unionId = this._unionId
+    if (!this.data.premiumAccess || !Number.isSafeInteger(regionId) || regionId < 1 || !/^[1-9]\d{0,31}$/.test(unionId)) return
+    this.setData({ supremeLines: null })
+    try {
+      const result = await api.get(`/api/mini/data/guild/supreme-lines?regionId=${regionId}&unionId=${encodeURIComponent(unionId)}`)
+      if (this._supremeRequest !== request || !this.data.premiumAccess) return
+      const estimate = line => line?.status === 'estimated' && typeof line.power === 'string' && /^\d+$/.test(line.power) && /[1-9]/.test(line.power)
+      if (!estimate(result?.today) || !estimate(result?.nextMonth)) return
+      const month = /^(\d{4})-(0[1-9]|1[0-2])-01$/.exec(result.nextMonth.targetDate)
+      this.setData({ supremeLines: {
+        todayLabel: result.dailyFallback ? '昨日至尊线' : '今日至尊线',
+        todayPower: formatPower(result.today.power),
+        nextLabel: month ? `${Number(month[2])}月1日预测` : '下月1日预测',
+        nextPower: formatPower(result.nextMonth.power),
+        fallbackDay: result.dailyFallback ? result.asOfDay || '' : '',
+      } })
+    } catch { /* Unavailable forecasts do not affect guild details. */ }
   },
 
   async loadHistory(days) {
@@ -651,7 +709,7 @@ Page({
     const unionId = this._unionId
     if (!regionId || !unionId || !this.data.premiumAccess) return
     try {
-      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`)
+      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`, { visit: this._pointsVisit })
       const comparisonHistory = await this.loadComparisonHistory(this.data.comparison, days)
       this.setData({ historyDays: days, history: normalizeHistory(result.rows || []), comparisonHistory }, () => this.drawCharts())
     } catch {
@@ -664,7 +722,7 @@ Page({
     const unionId = String(comparison?.historyUnionId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !validRouteId(unionId)) return []
     try {
-      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`)
+      const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`, { visit: this._comparisonVisit })
       return normalizeHistory(result.rows || [])
     } catch {
       return []
@@ -729,7 +787,14 @@ Page({
     const regionId = this._regionId
     const unionId = this._unionId
     if (!regionId || !unionId || !validRouteId(member.id)) return
-    wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}` })
+    wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}${this._pointsVisit ? `&visit=${this._pointsVisit}` : ''}` })
+  },
+
+  openGuildTrends() {
+    const regionId = this._regionId
+    const unionId = this._unionId
+    if (this.data.loading || !this.data.guild || !Number.isSafeInteger(regionId) || regionId < 1 || !validRouteId(unionId)) return
+    wx.navigateTo({ url: `/pages/guild-trends/index?fromDetail=1&regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })
   },
 
   openRatingAccount() {
@@ -868,9 +933,10 @@ Page({
   async selectComparison(event) {
     const candidate = event.currentTarget.dataset.candidate || {}
     if (!Number.isInteger(Number(candidate.regionId)) || !validRouteId(candidate.unionId)) return
+    this._comparisonVisit = api.newVisit?.()
     this.setData({ comparisonOpen: false, comparisonAllianceFilterOpen: false, comparisonLoading: true, chartDetail: null }, () => this.drawCharts())
     try {
-      const result = await api.get(`/api/mini/data/cross/${candidate.regionId}/union/${candidate.unionId}`)
+      const result = await api.get(`/api/mini/data/cross/${candidate.regionId}/union/${candidate.unionId}`, { visit: this._comparisonVisit })
       const comparison = {
         ...normalizeGuildPayload(result),
         historyRegionId: Number(candidate.regionId),
@@ -878,9 +944,9 @@ Page({
       }
       const comparisonHistory = await this.loadComparisonHistory(comparison, this.data.historyDays)
       this.setData({ comparison, comparisonHistory, comparisonLoading: false }, () => this.drawCharts())
-    } catch {
+    } catch (error) {
       this.setData({ comparisonHistory: [], comparisonLoading: false }, () => this.drawCharts())
-      wx.showToast({ title: '对比妖盟暂不可用', icon: 'none' })
+      wx.showToast({ title: api.pointsError?.(error) || '对比妖盟暂不可用', icon: 'none' })
     }
   },
 

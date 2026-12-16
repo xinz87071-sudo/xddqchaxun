@@ -90,7 +90,7 @@
         <view class="muted">{{item.unionName}}<text wx:if="{{item.serverLabel}}"> · {{item.serverLabel}}</text><text wx:if="{{item.roleLevel}}"> · Lv.{{item.roleLevelText}}</text></view>
         <view wx:if="{{item.hasWorldLevel || item.hasSpinalLevel}}" class="muted"><text wx:if="{{item.hasWorldLevel}}">小世界 {{item.worldLevelText}}级</text><text wx:if="{{item.hasWorldLevel && item.hasSpinalLevel}}"> · </text><text wx:if="{{item.hasSpinalLevel}}">神脊 {{item.spinalLevelText}}阶</text></view>
       </view>
-      <view class="result-power">{{item.powerText}}</view>
+      <view><view class="result-power">{{item.powerText}}</view><button wx:if="{{item.playerId}}" class="result-compare" catchtap="compareMember" data-row="{{item}}">加入对比</button></view>
     </view>
   </view>
   <view wx:if="{{!accessDenied && memberTotal > 50}}" class="filter-pagination"><button disabled="{{offset === 0 || loading}}" bindtap="previousPage" aria-label="上一页">‹</button><text>{{page}} / {{pages}}</text><button disabled="{{offset + 50 >= memberTotal || loading}}" bindtap="nextPage" aria-label="下一页">›</button></view>
@@ -98,3 +98,4 @@
   <view wx:if="{{searched && scope === 'regions' && crossDone && !resultCount && !crossError && !accessDenied}}" class="surface empty">未找到匹配数据</view>
   <view wx:if="{{!searched && !loading && !crossLoading}}" class="surface empty">输入关键词或有效筛选条件开始搜索</view>
 </view>
+<points-notice id="points-notice" />

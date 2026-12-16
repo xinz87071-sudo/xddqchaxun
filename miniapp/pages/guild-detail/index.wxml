@@ -21,6 +21,7 @@
       </view>
       <view class="guild-updated">数据更新 <text>{{guild.updatedAtText}}</text></view>
       <button wx:if="{{canConfigureRatingAccount}}" class="guild-rating-action" bindtap="openRatingAccount">{{ratingConfigured ? '更换评级账号' : '配置评级账号'}}</button>
+      <button class="guild-rating-action" bindtap="openGuildTrends">妖盟趋势</button>
 
       <view wx:if="{{premiumAccess && guild.has_rating}}" class="guild-rating-grid">
         <view wx:for="{{guild.gradeRows}}" wx:key="label" class="guild-rating-cell"><text>{{item.label}}</text><strong>{{item.value}}</strong></view>
@@ -40,6 +41,13 @@
     </view>
 
     <block wx:if="{{premiumAccess}}">
+      <view wx:if="{{supremeLines}}" class="detail-section" aria-label="至尊线">
+        <view class="leader-grid">
+          <view class="surface leader-card"><text class="leader-card__rank">{{supremeLines.todayLabel}}</text><strong>{{supremeLines.todayPower}}</strong></view>
+          <view class="surface leader-card"><text class="leader-card__rank">{{supremeLines.nextLabel}}</text><strong>{{supremeLines.nextPower}}</strong></view>
+        </view>
+        <view wx:if="{{supremeLines.fallbackDay}}" class="muted">暂显示 {{supremeLines.fallbackDay}} 结果，等待今日更新</view>
+      </view>
       <view wx:if="{{guild.leaders.length}}" class="detail-section">
         <view class="detail-section__title">车头</view>
         <view class="leader-grid">
@@ -114,7 +122,10 @@
 
       <view class="detail-section">
         <view class="detail-section__heading">
-          <view class="detail-section__title">成员</view>
+          <view class="member-heading">
+            <view class="detail-section__title">成员</view>
+            <button wx:if="{{exportOptions.length}}" class="member-tab member-export-button" bindtap="exportMembers" loading="{{exporting}}" disabled="{{exporting}}">导出成员表</button>
+          </view>
           <view class="member-tabs">
             <button data-tab="active" class="member-tab {{activeTab === 'active' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">在盟成员 {{members.length}}</button>
             <button data-tab="joined" class="member-tab {{activeTab === 'joined' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">新入盟 {{joined.length}}</button>
@@ -207,3 +218,4 @@
     </view>
   </view>
 </view>
+<points-notice id="points-notice" />

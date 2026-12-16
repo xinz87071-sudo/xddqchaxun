@@ -15,6 +15,9 @@
 .jiuyou-filter-field--primary .jiuyou-filter-select { border-color: rgba(169, 104, 13, .48); background: rgba(169, 104, 13, .08); font-weight: 700; }
 .jiuyou-filter-select > text:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jiuyou-filter-select__arrow { display: flex; flex: 0 0 32rpx; align-items: center; justify-content: center; align-self: stretch; height: 100%; margin: 0; padding: 0; box-sizing: border-box; color: var(--fg); font-size: 30rpx; line-height: 1; text-align: center; transform: translateY(8rpx); }
+.jiuyou-weekly-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24rpx; }
+.jiuyou-scroll-guide { color: var(--fg-secondary); font-size: 23rpx; line-height: 1.4; }
+.jiuyou-weekly-list .jiuyou-weekly-group { margin-bottom: 0; }
 .jiuyou-group { padding: 0 24rpx; }
 .jiuyou-group__heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 14rpx; padding: 23rpx 0 17rpx; }
 .jiuyou-group__period { color: var(--fg-secondary); font-size: 24rpx; line-height: 1.4; }
@@ -25,7 +28,7 @@
 .jiuyou-group__controls { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; padding: 0 0 18rpx; }
 .jiuyou-tier-badge { flex: 0 0 auto; padding: 7rpx 14rpx; border: 1rpx solid rgba(169, 104, 13, .55); border-radius: 10rpx; color: var(--accent); background: rgba(169, 104, 13, .07); font-size: 22rpx; }
 .jiuyou-result-tabs { display: flex; flex: 1; min-width: 0; gap: 8rpx; padding: 6rpx; border: 1rpx solid var(--border); border-radius: 10rpx; background: var(--bg-s2); }
-.jiuyou-result-tab { display: flex !important; flex: 1; align-items: center; justify-content: center; min-height: 58rpx; margin: 0; padding: 0 8rpx !important; box-sizing: border-box; border: 1rpx solid transparent; border-radius: 8rpx; color: var(--fg-secondary); background: transparent; font-size: 23rpx; line-height: 1.2; text-align: center; }
+.jiuyou-result-tab { display: flex !important; flex: 1 1 0; align-items: center; justify-content: center; width: 0; min-width: 0; min-height: 58rpx; margin: 0; padding: 0 8rpx !important; box-sizing: border-box; border: 1rpx solid transparent; border-radius: 8rpx; color: var(--fg-secondary); background: transparent; font-size: 23rpx; line-height: 1.2; text-align: center; }
 .jiuyou-result-tab--active { border-color: var(--border); color: var(--primary); background: var(--bg-s1); box-shadow: 0 2rpx 6rpx rgba(42, 64, 70, .12); }
 .jiuyou-result-tab[disabled] { color: var(--fg-tertiary); background: transparent; box-shadow: none; opacity: .72; }
 .jiuyou-alliance-head { display: grid; grid-template-columns: 68rpx minmax(0, 1fr) 200rpx; gap: 14rpx; padding: 13rpx 0; border-top: 1rpx solid var(--border); color: var(--fg-tertiary); font-size: 21rpx; }
@@ -34,7 +37,7 @@
 .jiuyou-rank { color: var(--accent); font-size: 26rpx; font-weight: 700; text-align: center; }
 .jiuyou-alliance-main { min-width: 0; }
 .jiuyou-alliance-name { overflow: hidden; color: var(--fg); font-size: 27rpx; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.jiuyou-alliance-main .muted { margin-top: 4rpx; font-size: 21rpx; }
+.jiuyou-alliance-main .muted { margin-top: 4rpx; font-size: 21rpx; overflow-wrap: anywhere; }
 .jiuyou-power, .jiuyou-points { overflow-wrap: anywhere; color: var(--gold); font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 24rpx; font-weight: 650; text-align: right; }
 .jiuyou-champion-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 40rpx; margin-left: 10rpx; padding: 0 12rpx; border: 1rpx solid rgba(169, 104, 13, .48); border-radius: 999rpx; color: #fff; background: #b87614; font-size: 21rpx; font-weight: 700; line-height: 1.2; vertical-align: middle; white-space: nowrap; }
 .jiuyou-access-gate { padding: 40rpx 32rpx 34rpx; border-radius: 24rpx; }

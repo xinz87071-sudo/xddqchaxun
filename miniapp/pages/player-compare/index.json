@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "玩家属性对比",
+  "usingComponents": {
+    "player-compare-chart": "/components/player-compare-chart/index"
+  }
+}

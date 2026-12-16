@@ -1,0 +1,19 @@
+<template name="cross-alliance-options">
+  <view class="cross-filter-options">
+    <button data-alliance="all" class="{{allAllianceClass}}" bindtap="selectAlliance">全部联盟</button>
+    <button data-alliance="none" class="{{noneAllianceClass}}" bindtap="selectAlliance">无联盟</button>
+    <button wx:for="{{allianceTags}}" wx:key="key" data-alliance="{{item.key}}" style="{{item.tagStyle}}" class="{{item.optionClass}}" bindtap="selectAlliance">
+      <text>{{item.name}}</text><text class="cross-filter-option__summary">{{item.summary}}</text>
+    </button>
+  </view>
+</template>
+
+<template name="cross-alliance-multi-options">
+  <view class="cross-filter-options">
+    <button class="cross-filter-option {{allSelected ? 'cross-filter-option--active' : ''}}" aria-pressed="{{allSelected}}" bindtap="selectAllRegionAlliances">全部联盟</button>
+    <button wx:if="{{hasUntaggedGuild}}" data-key="none" class="cross-filter-option {{selectedNoAlliance ? 'cross-filter-option--active' : ''}}" aria-pressed="{{selectedNoAlliance}}" bindtap="toggleRegionAlliance">无联盟</button>
+    <button wx:for="{{regionAlliances}}" wx:key="key" data-key="{{item.key}}" class="cross-filter-option {{item.selected ? 'cross-filter-option--active' : ''}}" style="{{item.selected ? '' : item.tagStyle}}" aria-pressed="{{item.selected}}" bindtap="toggleRegionAlliance">
+      <text>{{item.selected ? '✓ ' : ''}}{{item.name}}</text><text class="cross-filter-option__summary">{{item.summary}}</text>
+    </button>
+  </view>
+</template>

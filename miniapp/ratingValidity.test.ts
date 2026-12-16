@@ -10,13 +10,15 @@ const guildView = fs.readFileSync(path.join(miniappRoot, 'pages/guild-detail/ind
 const memberPagePath = path.join(miniappRoot, 'pages/member-detail/index.js')
 const memberView = fs.readFileSync(path.join(miniappRoot, 'pages/member-detail/index.wxml'), 'utf8')
 
-function loadPage(sourcePath: string, apiGet: (requestPath: string) => Promise<unknown>) {
+function loadPage(sourcePath: string, apiGet: (requestPath: string) => Promise<unknown>, dateConstructor: typeof Date = Date) {
   let definition: Record<string, any> | null = null
   const source = fs.readFileSync(sourcePath, 'utf8')
   const context: Record<string, any> = {
+    Date: dateConstructor,
     Page: (page: Record<string, any>) => { definition = page },
     wx: {},
     require: (request: string) => {
+      if (request.endsWith('/mobileExport')) return { guildExportOptions: () => [] }
       if (request.endsWith('/api')) return { get: apiGet }
       if (request.endsWith('/auth')) return { ensureLogin: async () => undefined }
       if (request.endsWith('/format')) {
@@ -94,6 +96,42 @@ function detailAndHistoryApi(details: unknown[]) {
     return response
   }
 }
+
+it('formats guild dates and chart labels without passing SQLite timestamps to the native parser', async () => {
+  const unsupportedInputs: string[] = []
+  class StrictDate extends Date {
+    constructor(value: string | number) {
+      const unsupported = typeof value === 'string' && /^\d{4}-\d{2}-\d{2} /.test(value)
+      super(unsupported ? NaN : value)
+      if (unsupported) unsupportedInputs.push(value)
+    }
+  }
+  const recordedAt = '2026-11-22 04:15:15'
+  const rows = [
+    { recorded_at: '2026-11-22 02:00:00', total_power: '1000' },
+    { recorded_at: recordedAt, total_power: '2000' },
+  ]
+  const detail = guildPayload([])
+  const page = loadPage(guildPagePath, async (requestPath) => {
+    if (requestPath.includes('/power-history')) return { rows }
+    return {
+      ...detail,
+      guild: { ...detail.guild, last_update_at: recordedAt },
+      joined: [{ joined_at: '2026-11-22T05:20:08' }],
+      departed: [{ departed_at: null }],
+    }
+  }, StrictDate as DateConstructor)
+  const instance = instantiate(page, { _regionId: 1, _unionId: '8800', drawCharts() {} })
+
+  await instance.load()
+  await instance.loadHistory(30)
+
+  expect(instance.data.guild.updatedAtText).toBe('2026-11-22 04:15')
+  expect(instance.data.joined[0].joinedAtText).toBe('2026-11-22 05:20')
+  expect(instance.data.departed[0].departedAtText).toBe('—')
+  expect(instance.data.history).toMatchObject([{ label: '11-22', chartLabel: '2026-11-22', total_power: '2000' }])
+  expect(unsupportedInputs).toEqual([])
+})
 
 describe('miniapp rating null/zero display', () => {
   it('keeps only explicit integer rates 0..4 and uses missing display for absent or invalid values', async () => {

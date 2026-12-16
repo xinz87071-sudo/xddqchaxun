@@ -4,6 +4,23 @@ const { formatNumber, formatTrillionPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 
+const RECENT_SEARCH_KEY = 'wendingtai.home.recent-searches'
+const READ_ANNOUNCEMENTS_KEY = 'wendingtai.read-announcements.v1'
+
+function readAnnouncementIds() {
+  try {
+    const value = wx.getStorageSync(READ_ANNOUNCEMENTS_KEY)
+    return Array.isArray(value) ? value.filter(id => typeof id === 'string').slice(-256) : []
+  } catch { return [] }
+}
+
+function readRecentSearches() {
+  try {
+    const value = wx.getStorageSync(RECENT_SEARCH_KEY)
+    return Array.isArray(value) ? [...new Set(value.filter(term => typeof term === 'string' && term.length <= 100 && term.trim()))].slice(0, 3) : []
+  } catch { return [] }
+}
+
 const DISCOVERY_JOB_STORAGE_KEY = 'wendingtai_mini_registration_discovery_job'
 const DISCOVERY_JOB_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const DISCOVERY_PHASE_LABELS = {
@@ -141,6 +158,13 @@ Page({
     summaryLoading: true,
     identity: null,
     myGuild: null,
+    premiumAccess: false,
+    membershipOpen: false,
+    hasAnnouncements: false,
+    announcements: [],
+    announcementScrollHeight: 0,
+    homeQuery: '',
+    recentSearches: [],
     catalog: null,
     ranking: [],
     error: '',
@@ -163,7 +187,9 @@ Page({
     this._pageDestroyed = false
     this.restoreDiscoveryJob()
     theme.syncPage(this)
+    this.setData({ recentSearches: readRecentSearches() })
     this.load()
+    this.loadAnnouncements()
     this.resumeDiscovery()
   },
 
@@ -180,13 +206,63 @@ Page({
     this.stopDiscoveryPolling()
   },
 
+  async loadAnnouncements() {
+    const request = this._announcementRequest = (this._announcementRequest || 0) + 1
+    try {
+      const result = await api.get('/api/announcements', { anonymous: true })
+      if (this._pageDestroyed || this._announcementRequest !== request) return
+      const seen = new Set(readAnnouncementIds())
+      const all = Array.isArray(result?.announcements) ? result.announcements.filter(item =>
+        typeof item?.id === 'string' && item.id
+        && typeof item.title === 'string' && typeof item.body === 'string',
+      ).map(item => ({
+        id: item.id, title: item.title, body: item.body,
+        day: typeof item.publishedAt === 'string' && Number.isFinite(Date.parse(item.publishedAt))
+          ? new Date(Date.parse(item.publishedAt) + 8 * 3600_000).toISOString().slice(0, 10) : '',
+      })) : []
+      this._allAnnouncements = all
+      const announcements = this._showAllAnnouncements ? all : all.filter(item => !seen.has(item.id))
+      this.setData({ hasAnnouncements: all.length > 0, announcements, announcementScrollHeight: 0 }, () => this.measureAnnouncements())
+    } catch { /* Announcement availability never blocks the homepage. */ }
+  },
+
+  openAnnouncements() {
+    if (this.data.discoveryOpen || this.data.membershipOpen || !this._allAnnouncements?.length) return
+    this._showAllAnnouncements = true
+    this.setData({ announcements: this._allAnnouncements, announcementScrollHeight: 0 }, () => this.measureAnnouncements())
+  },
+
+  measureAnnouncements() {
+    if (this._pageDestroyed || this.data.discoveryOpen || this.data.membershipOpen || !this.data.announcements.length) return
+    const height = wx.getWindowInfo?.()?.windowHeight
+    if (!Number.isFinite(height) || height <= 0 || typeof wx.createSelectorQuery !== 'function') return
+    const measure = this._announcementMeasure = (this._announcementMeasure || 0) + 1
+    const query = wx.createSelectorQuery()
+    query.select('.home-announcement__content').boundingClientRect(rect => {
+      if (this._pageDestroyed || this._announcementMeasure !== measure || !this.data.announcements.length || !rect?.height) return
+      this.setData({ announcementScrollHeight: Math.min(Math.ceil(rect.height), Math.floor(height * .34)) })
+    })
+    query.exec()
+  },
+
+  acknowledgeAnnouncements() {
+    const displayed = this.data.announcements || []
+    if (this.data.discoveryOpen || this.data.membershipOpen || !displayed.length) return
+    try {
+      wx.setStorageSync(READ_ANNOUNCEMENTS_KEY, [...new Set([...readAnnouncementIds(), ...displayed.map(item => item.id)])].slice(-256))
+    } catch { /* Storage failures do not block dismissal. */ }
+    this._showAllAnnouncements = false
+    this._announcementMeasure = (this._announcementMeasure || 0) + 1
+    this.setData({ announcements: [], announcementScrollHeight: 0 })
+  },
+
   async load() {
     if (this._pageDestroyed) return
     this.setData({ loading: true, summaryLoading: true, error: '' })
     try {
       const identity = await auth.ensureLogin().catch(() => null)
       const [rankings, status] = await Promise.all([
-        api.get('/api/mini/data/rankings?board=alliance_power'),
+        api.get(`/api/mini/data/rankings?board=alliance_power${identity && !['member', 'admin'].includes(identity.siteUser?.role) ? '&preview=1' : ''}`),
         api.get('/api/mini/data/status'),
       ])
       const current = identity ? await auth.refreshIdentity().catch(() => identity) : null
@@ -195,6 +271,7 @@ Page({
         loading: false,
         summaryLoading: false,
         identity: current,
+        premiumAccess: Boolean(current?.bound && ['member', 'admin'].includes(current.siteUser?.role)),
         canAddGuild: Boolean(current && !current.reviewAccess),
         myGuild: ownGuildFromIdentity(current),
         catalog: status.catalog ? {
@@ -241,7 +318,7 @@ Page({
 
   closeDiscovery() {
     this.stopDiscoveryPolling()
-    this.setData({ discoveryOpen: false, discoveryBusy: Boolean(this._discoverySubmitting) })
+    this.setData({ discoveryOpen: false, discoveryBusy: Boolean(this._discoverySubmitting) }, () => this.measureAnnouncements())
   },
 
   restoreDiscoveryJob() {
@@ -372,7 +449,8 @@ Page({
   },
 
   openMyGuild() {
-    const guild = this.data.myGuild || {}
+    if (!this.data.myGuild) return this.openProfile()
+    const guild = this.data.myGuild
     const regionId = Number(guild.regionId)
     const unionId = String(guild.unionId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
@@ -383,16 +461,76 @@ Page({
     wx.navigateTo({ url: '/pages/binding/binding' })
   },
 
+  requirePremium() {
+    if (this.data.premiumAccess) return true
+    this.setData({ membershipOpen: true })
+    return false
+  },
+
+  requireDataAccess() {
+    return Boolean(this.data.identity) || this.requirePremium()
+  },
+
+  closeMembership() {
+    this.setData({ membershipOpen: false }, () => this.measureAnnouncements())
+  },
+
   openCross() {
-    wx.switchTab({ url: '/pages/cross/index' })
+    if (this.requireDataAccess()) wx.switchTab({ url: '/pages/cross/index' })
   },
 
   openJiuyou() {
-    wx.switchTab({ url: '/pages/jiuyou/index' })
+    if (this.requireDataAccess()) wx.switchTab({ url: '/pages/jiuyou/index' })
   },
 
   openSearch() {
-    wx.navigateTo({ url: '/pages/search/index' })
+    if (this.requireDataAccess()) wx.navigateTo({ url: '/pages/search/index' })
+  },
+
+  openPlayerCompare() {
+    if (this.requireDataAccess()) wx.navigateTo({ url: '/pages/player-compare/index' })
+  },
+
+  openGuildTrends() {
+    if (!this.requirePremium()) return
+    if (this.data.identity?.reviewAccess || !this.data.myGuild) {
+      wx.showToast({ title: '当前账号暂无可查看的本盟趋势', icon: 'none' })
+      return
+    }
+    wx.navigateTo({ url: '/pages/guild-trends/index' })
+  },
+
+  onHomeSearchInput(event) {
+    this.setData({ homeQuery: String(event.detail.value || '').slice(0, 100) })
+  },
+
+  submitHomeSearch(event) {
+    this.runHomeSearch(typeof event?.detail?.value === 'string' ? event.detail.value : this.data.homeQuery)
+  },
+
+  openRecentSearch(event) {
+    this.runHomeSearch(event.currentTarget.dataset.term)
+  },
+
+  removeRecentSearch(event) {
+    this.saveRecentSearches(this.data.recentSearches.filter(term => term !== event.currentTarget.dataset.term))
+  },
+
+  clearRecentSearches() {
+    this.saveRecentSearches([])
+  },
+
+  saveRecentSearches(recentSearches) {
+    this.setData({ recentSearches })
+    try { wx.setStorageSync(RECENT_SEARCH_KEY, recentSearches) } catch { /* Optional storage. */ }
+  },
+
+  runHomeSearch(value) {
+    const query = String(value || '').trim().slice(0, 100)
+    if (!query || !this.requireDataAccess()) return
+    this.setData({ homeQuery: query })
+    this.saveRecentSearches([query, ...this.data.recentSearches.filter(term => term !== query)].slice(0, 3))
+    wx.navigateTo({ url: `/pages/search/index?q=${encodeURIComponent(query)}` })
   },
 
   openProfile() {

@@ -6,6 +6,8 @@
     "pages/jiuyou/index",
     "pages/search/index",
     "pages/guild-detail/index",
+    "pages/guild-trends/index",
+    "pages/player-compare/index",
     "pages/member-detail/index",
     "pages/profile/index",
     "pages/login/index",
@@ -50,7 +52,8 @@
     ]
   },
   "usingComponents": {
-    "share-entry": "/components/share-entry/share-entry"
+    "share-entry": "/components/share-entry/share-entry",
+    "points-notice": "/components/points-notice/points-notice"
   },
   "sitemapLocation": "sitemap.json",
   "style": "v2",

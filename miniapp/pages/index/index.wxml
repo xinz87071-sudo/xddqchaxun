@@ -1,98 +1,46 @@
 <view class="page theme-{{theme}} home-page">
-  <view class="hero hero-xian">
-    <image class="hero-poster" src="/assets/hero-poster-mobile.webp" mode="aspectFill" />
-    <view class="hero-veil"></view>
-    <view class="hero-grid"></view>
-    <view class="hero-inner">
-      <view class="hero-topline">
-        <view class="hero-badge">
-          <image class="hero-badge__logo" src="/assets/wendingtai-avatar-128.webp" mode="aspectFill" />
-          <text>仙途漫漫 · 战力问鼎</text>
-        </view>
-        <share-entry />
-      </view>
-      <view class="hero-title">
-        <view class="hero-title-gold">云数推演</view>
-        <view class="hero-title-sub">三千山河入眼底，一缕金光问谁雄</view>
-      </view>
-      <view class="hero-lead">
-        <text class="hero-lead__line">观合区版图，察妖盟消长，推至尊一线。</text>
-        <view class="hero-account-row">
-          <text wx:if="{{identity && identity.bound}}" class="hero-account-status">当前已完成账号绑定。</text>
-          <text wx:else class="hero-account-status">微信登录后即可浏览公开内容。</text>
-          <button wx:if="{{canAddGuild}}" class="home-add-button" bindtap="openDiscovery">添加妖盟</button>
+  <view class="hero home-search-hero">
+    <view class="hero-site-name">问鼎台</view>
+    <view class="hero-search">
+      <input class="hero-search-input" aria-label="搜索" placeholder="输入妖盟、道号或山头…" value="{{homeQuery}}" maxlength="100" bindinput="onHomeSearchInput" bindconfirm="submitHomeSearch" confirm-type="search" />
+      <button class="hero-search-btn" bindtap="submitHomeSearch">探道</button>
+    </view>
+    <view wx:if="{{recentSearches.length && identity}}" class="hero-recent-searches">
+      <text class="hero-recent-label">最近</text>
+      <view class="hero-recent-items">
+        <view wx:for="{{recentSearches}}" wx:key="*this" class="hero-recent-item">
+          <button class="hero-recent-query" data-term="{{item}}" bindtap="openRecentSearch">{{item}}</button>
+          <button class="hero-recent-remove" data-term="{{item}}" aria-label="删除最近搜索：{{item}}" bindtap="removeRecentSearch">×</button>
         </view>
       </view>
-      <view class="hero-cta">
-        <button class="hero-cta__primary" bindtap="openRankings">仙盟榜</button>
-        <button wx:if="{{identity && identity.bound}}" class="hero-cta__secondary" bindtap="openSearch">搜索</button>
-        <button wx:else class="hero-cta__secondary" bindtap="openBinding">账号绑定</button>
-      </view>
+      <button class="hero-recent-clear" bindtap="clearRecentSearches">清空</button>
     </view>
   </view>
 
   <view wx:if="{{error}}" class="notice home-error">{{error}}</view>
-
   <view wx:if="{{catalog}}" class="home-data-summary">
-    <view>已收录 <text class="summary-strong">{{catalog.allianceCount}}</text> 妖盟</view>
-    <view>成员 <text class="summary-strong">{{catalog.memberCount}}</text></view>
-    <view class="home-data-summary__updated">最近更新 <text class="summary-strong">{{catalog.updatedAt}}</text></view>
+    <view>已收录 <text class="summary-strong">{{catalog.allianceCount}}</text> 妖盟 <text class="summary-dot">·</text> 成员 <text class="summary-strong">{{catalog.memberCount}}</text></view>
+    <view class="home-data-summary__updated">数据更新于 <text class="summary-strong">{{catalog.updatedAt}}</text></view>
   </view>
   <view wx:elif="{{summaryLoading}}" class="home-data-summary home-data-summary--loading">
     <view class="summary-skeleton summary-skeleton--catalog"></view>
-    <view class="summary-skeleton summary-skeleton--members"></view>
     <view class="summary-skeleton summary-skeleton--updated"></view>
   </view>
 
+  <button wx:if="{{hasAnnouncements}}" class="home-announcement-entry" bindtap="openAnnouncements">
+    <text>网站公告</text><text class="home-announcement-entry__arrow" aria-hidden="true">›</text>
+  </button>
+
   <view class="feature-grid">
-    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openRankings" role="button">
-      <view class="feature-icon">鼎</view>
-      <view class="feature-card__copy">
-        <view class="feature-title">仙盟问鼎</view>
-        <view class="feature-desc">战力 · 等级 · 增减五维榜</view>
-      </view>
-      <view class="feature-arrow">→</view>
-    </view>
-    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openBinding" role="button">
-      <view class="feature-icon">绑</view>
-      <view class="feature-card__copy">
-        <view class="feature-title">账号绑定</view>
-        <view class="feature-desc">与网站账号建立安全关联</view>
-      </view>
-      <view class="feature-arrow">→</view>
-    </view>
-    <view wx:if="{{myGuild}}" class="feature-card feature-card--my-guild" hover-class="feature-card--pressed" bindtap="openMyGuild" role="button">
-      <view class="feature-icon">盟</view>
-      <view class="feature-card__copy">
-        <view class="feature-title">我的妖盟</view>
-        <view class="feature-desc">{{myGuild.allianceName}} · {{myGuild.regionName}}</view>
-      </view>
-      <view class="feature-arrow">→</view>
-    </view>
-    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openCross" role="button">
-      <view class="feature-icon">跨</view>
-      <view class="feature-card__copy">
-        <view class="feature-title">跨服版图</view>
-        <view class="feature-desc">合区 · 妖盟 · 战力分布</view>
-      </view>
-      <view class="feature-arrow">→</view>
-    </view>
-    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openJiuyou" role="button">
-      <view class="feature-icon">幽</view>
-      <view class="feature-card__copy">
-        <view class="feature-title">九幽战场</view>
-        <view class="feature-desc">分组 · 妖力 · 晋级状态</view>
-      </view>
-      <view class="feature-arrow">→</view>
-    </view>
-    <view class="feature-card" hover-class="feature-card--pressed" bindtap="openSearch" role="button">
-      <view class="feature-icon">搜</view>
-      <view class="feature-card__copy">
-        <view class="feature-title">全站搜索</view>
-        <view class="feature-desc">妖盟 · 道友 · 跨服瞬寻</view>
-      </view>
-      <view class="feature-arrow">→</view>
-    </view>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openCross"><text class="feature-title">跨服列表</text><text class="feature-desc">合区范围与妖盟</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openRankings"><text class="feature-title">仙盟问鼎</text><text class="feature-desc">战力与属性榜单</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openSearch"><text class="feature-title">以名探道</text><text class="feature-desc">妖盟、道友、区服</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openMyGuild"><text class="feature-title">本盟数据</text><text class="feature-desc">成员战力与属性</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openJiuyou"><text class="feature-title">九幽战场</text><text class="feature-desc">分组与晋级状态</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openProfile"><text class="feature-title">账号绑定</text><text class="feature-desc">绑定网站账号</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openPlayerCompare"><text class="feature-title">属性对比</text><text class="feature-desc">玩家属性对比</text></button>
+    <button wx:if="{{canAddGuild}}" class="feature-card" hover-class="feature-card--pressed" bindtap="openDiscovery"><text class="feature-title">添加妖盟</text><text class="feature-desc">提交妖盟快照</text></button>
+    <button class="feature-card" hover-class="feature-card--pressed" bindtap="openGuildTrends"><text class="feature-title">妖盟趋势</text><text class="feature-desc">成员变化趋势</text></button>
   </view>
 
   <view class="home-top">
@@ -116,7 +64,7 @@
     </view>
   </view>
 
-  <view class="home-foot">云数推演 · 仙途漫漫 · 战力问鼎</view>
+  <view class="home-foot">问鼎台 · 仙途漫漫 · 战力问鼎</view>
 
   <view wx:if="{{discoveryOpen}}" class="home-discovery-backdrop">
     <view class="home-discovery-dialog surface">
@@ -133,6 +81,24 @@
         <button wx:if="{{discoveryJob && discoveryJob.status === 'success'}}" class="button-primary home-discovery-action-button" bindtap="closeDiscovery">完成</button>
         <button wx:elif="{{!discoveryBusy && discoveryJob && (discoveryJob.status === 'queued' || discoveryJob.status === 'running')}}" class="button-primary home-discovery-action-button" bindtap="resumeDiscovery">查看进度</button>
         <button wx:else class="button-primary home-discovery-action-button" disabled="{{discoveryBusy}}" bindtap="submitDiscovery">{{discoveryBusy ? (discoveryJob ? '查询中…' : '添加中…') : '确认添加'}}</button>
+      </view>
+    </view>
+  </view>
+  <membership-dialog wx:if="{{membershipOpen}}" active="{{premiumAccess}}" bind:close="closeMembership" />
+  <view wx:if="{{announcements.length && !discoveryOpen && !membershipOpen}}" class="home-announcement-mask">
+    <view class="surface home-announcement">
+      <view class="home-announcement__title">网站公告</view>
+      <scroll-view scroll-y class="home-announcement__scroll" style="{{announcementScrollHeight ? 'height:' + announcementScrollHeight + 'px' : ''}}">
+        <view class="home-announcement__content">
+          <view wx:for="{{announcements}}" wx:key="id" class="home-announcement__item">
+            <view class="home-announcement__name">{{item.title}}</view>
+            <view wx:if="{{item.day}}" class="home-announcement__date">{{item.day}}</view>
+            <view class="home-announcement__body">{{item.body}}</view>
+          </view>
+        </view>
+      </scroll-view>
+      <view class="home-announcement__footer">
+        <button class="home-announcement__acknowledge" bindtap="acknowledgeAnnouncements">我知道了</button>
       </view>
     </view>
   </view>

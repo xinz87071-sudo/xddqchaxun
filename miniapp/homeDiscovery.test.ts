@@ -226,7 +226,7 @@ describe('home guild discovery', () => {
     page.load = vi.fn()
     page.onShow()
     await flushPromises()
-    expect(api.get).toHaveBeenCalledOnce()
+    expect(api.get.mock.calls.filter(([url]) => url !== '/api/announcements')).toHaveLength(1)
     expect(api.post).toHaveBeenCalledOnce()
     page.onUnload()
     expect(vi.getTimerCount()).toBe(0)
@@ -289,7 +289,7 @@ describe('home guild discovery', () => {
     await page.submitDiscovery()
     expect(api.post).toHaveBeenCalledOnce()
     expect(api.post).toHaveBeenCalledWith('/api/mini/registration/discovery', { unionId: '3114326072' })
-    expect(api.get).toHaveBeenCalledTimes(4) // rankings/status plus the 404 and new job reads
+    expect(api.get.mock.calls.filter(([url]) => url !== '/api/announcements')).toHaveLength(4) // rankings/status plus the 404 and new job reads
     expect(page.data.discoveryJob.status).toBe('success')
   })
 

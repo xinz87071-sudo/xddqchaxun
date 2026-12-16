@@ -43,3 +43,5 @@
 .cross-status { padding: 14rpx 0; }
 .cross-status button { margin: 10rpx 0 0; }
 .cross-result-card-wrap + .cross-result-card-wrap { margin-top: 18rpx; }
+.result-compare { margin:6rpx 0 0 auto; padding:0 10rpx; border:1rpx solid var(--border); border-radius:8rpx; background:#fff; color:var(--primary); font-size:19rpx; line-height:36rpx; }
+.result-compare::after { border:0; }
