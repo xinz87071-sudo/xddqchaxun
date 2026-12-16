@@ -4,7 +4,8 @@ const theme = require('../../services/theme')
 const { formatPower } = require('../../services/format')
 const exporter = require('../../services/mobileExport')
 const { normalizeCrossRegion, buildAllianceTagFilterOptions, matchesAllianceTag, NO_ALLIANCE_TAG } = require('../../services/crossRegionCards')
-const { compareDecimalValues } = require('../../services/playerCompareChart')
+const { compareDecimalValues, historyDeltaText } = require('../../services/playerCompareChart')
+const { EXTRA_ATTRIBUTES } = require('../../services/extraAttributes')
 
 const MODES = [
   { key: 'player', label: '搜玩家', hint: '输入玩家昵称' },
@@ -12,14 +13,24 @@ const MODES = [
   { key: 'region', label: '按联盟选人', hint: '' },
   { key: 'mine', label: '我的妖盟', hint: '' },
 ]
-const ATTRS = [
-  ['damage_buff', 'damageBuff', '增伤', 'damage'], ['damage_reduction', 'damageReduction', '减伤', 'damage'],
-  ['strong_spirit', 'strongSpirit', '强灵', 'spirit'], ['weak_spirit', 'weakSpirit', '弱灵', 'spirit'],
-  ['strong_heal', 'strongHeal', '强疗', 'heal'], ['weak_heal', 'weakHeal', '弱疗', 'heal'],
-  ['parry', 'parry', '格挡', 'parry'], ['reduce_parry', 'reduceParry', '抗格挡', 'parry'],
-  ['breaking_armor', 'breakingArmor', '破甲', 'armor'], ['reduce_breaking_armor', 'reduceBreakingArmor', '抗破甲', 'armor'],
+const BASE_ATTRS = [
+  ['damage_buff', 'damageBuff', '增伤', 'damage', 'percent'], ['damage_reduction', 'damageReduction', '减伤', 'damage', 'percent'],
+  ['strong_spirit', 'strongSpirit', '强灵', 'spirit', 'percent'], ['weak_spirit', 'weakSpirit', '弱灵', 'spirit', 'percent'],
+  ['strong_heal', 'strongHeal', '强疗', 'heal', 'percent'], ['weak_heal', 'weakHeal', '弱疗', 'heal', 'percent'],
+  ['parry', 'parry', '格挡', 'parry', 'integer'], ['reduce_parry', 'reduceParry', '抗格挡', 'parry', 'integer'],
+  ['breaking_armor', 'breakingArmor', '破甲', 'armor', 'integer'], ['reduce_breaking_armor', 'reduceBreakingArmor', '抗破甲', 'armor', 'integer'],
 ]
-const GROUPS = [['all','全部属性'],['damage','增伤 / 减伤'],['spirit','强灵 / 弱灵'],['heal','强疗 / 弱疗'],['parry','格挡'],['armor','破甲'],['focus','我的关注']].map(([key,label]) => ({ key,label }))
+// 44 项适合横向比较的扩展属性（不含攻击/生命/防御/敏捷四个超大整数基础值）
+const EXTRA_ATTRS = EXTRA_ATTRIBUTES
+  .filter(attr => attr.group !== 'basic')
+  .map(attr => [attr.key, attr.key, attr.label, attr.group, attr.format === 'percent' ? 'percent' : 'integer'])
+const ATTRS = [...BASE_ATTRS, ...EXTRA_ATTRS]
+const GROUPS = [
+  ['common','常用属性'],['all','全部属性'],['damage','增伤 / 减伤'],['spirit','强灵 / 弱灵'],['heal','强疗 / 弱疗'],['parry','格挡'],['armor','破甲'],
+  ['combat','核心增减'],['battle','战斗属性'],['resist','战斗抗性'],['ignore','无视'],['dao','道法'],['shield','护盾'],['beast','灵兽内丹'],['gameplay','玩法专属'],
+  ['focus','我的关注'],
+].map(([key,label]) => ({ key,label }))
+const CUSTOM_GROUPS = GROUPS.filter(group => ATTRS.some(attr => attr[3] === group.key))
 const COLORS = ['#155e63','#ad4537','#4c5c75','#7a6248']
 const REGION_GUILD_PAGE_SIZE = 50
 const REGION_MEMBER_PAGE_SIZE = 100
@@ -42,7 +53,7 @@ function normalizeSnapshot(row) {
   if (row.source_kind === 'prior-day' || typeof row.recorded_at !== 'string') return null
   const date = row.recorded_at.slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
-  if (!ATTRS.some(([key]) => row[key] != null && row[key] !== '')) return null
+  if (!ATTRS.some(attr => attributeValue(row, attr) != null)) return null
   return { date, stamp: row.recorded_at, values: row }
 }
 function readSnapshots(rows) {
@@ -50,13 +61,17 @@ function readSnapshots(rows) {
   ;(Array.isArray(rows) ? rows : []).map(normalizeSnapshot).filter(Boolean).sort((a,b) => a.stamp.localeCompare(b.stamp)).forEach(row => distinct.set(row.date,row))
   return [...distinct.values()]
 }
-function valueText(row, [raw, camel, , group]) {
-  const text = attributeValue(row, [raw,camel])
+function valueText(row, attr) {
+  const text = attributeValue(row, attr)
   if (text == null) return '—'
-  return group === 'parry' || group === 'armor' ? text : `${(Number(text) / 10).toFixed(1)}%`
+  return attr[4] === 'percent' ? `${(Number(text) / 10).toFixed(1)}%` : text
 }
 function attributeValue(row, [raw, camel]) {
-  const value = row?.[raw] ?? row?.[camel]
+  let value = row?.[raw] ?? row?.[camel]
+  if (value == null) {
+    const extra = row?.extra_attributes ?? row?.extraAttributes
+    if (extra && typeof extra === 'object') value = extra[raw]
+  }
   const text = value == null ? '' : String(value).trim().replace(/,/g, '')
   return /^\d+(?:\.\d+)?$/.test(text) ? text : null
 }
@@ -65,7 +80,7 @@ function forbidden(error) { return [401,403].includes(error?.response?.status) }
 
 Page({
   data: {
-    theme:'light', modes:MODES, groups:GROUPS, mode:'player', placeholder:MODES[0].hint, query:'', filter:'',
+    theme:'light', modes:MODES, attributeCount:ATTRS.length, customGroups:CUSTOM_GROUPS, customGroupIndex:0, mode:'player', placeholder:MODES[0].hint, query:'', filter:'',
     busy:false, searched:false, ready:false, accessDenied:false, canExport:false, exporting:false, error:'', message:'',
     pointsAccess:false, comparisonPlayers:[], comparisonBusy:false,
     players:[], emptySlots:[0,1,2,3], candidates:[], visibleCandidates:[], alliances:[], chooser:'',
@@ -76,7 +91,7 @@ Page({
     selectedGuildKeys:[], regionGuilds:[], regionGuildsMore:false,
     regionMemberGroups:[], regionMemberError:'', regionMembersMore:false, regionMemberLimit:REGION_MEMBER_PAGE_SIZE,
     allianceTags:[],
-    compareMode:'players', group:'all', favorites:[], favoritesOpen:false, favoriteOptions:[], history:[], dates:[], focusIndex:0,
+    compareMode:'players', group:'common', selectedGroupLabel:'更多分组', favorites:[], favoritesOpen:false, favoriteSections:[], favoriteSection:'', history:[], dates:[], focusIndex:0,
     baseIndex:0, endIndex:0, baseDate:'', endDate:'', historyBusy:false, columns:[], rows:[],
   },
   async onLoad(options = {}) {
@@ -432,7 +447,18 @@ Page({
     if (base ? index >= this.data.endIndex : index <= this.data.baseIndex) return wx.showToast({ title:'请选择两个不同日期，且起始日期早于结束日期', icon:'none' })
     this.setData(base ? { baseIndex:index,baseDate:date } : { endIndex:index,endDate:date }, () => this.present())
   },
-  chooseGroup(event) { const group = event.currentTarget.dataset.key; if (GROUPS.some(item => item.key === group)) this.setData({ group }, () => this.present()) },
+  chooseGroup(event) { this.setGroup(event.currentTarget.dataset.key) },
+  pickGroup(event) { this.setGroup(CUSTOM_GROUPS[Number(event.detail.value)]?.key) },
+  setGroup(group) {
+    if (!GROUPS.some(item => item.key === group)) return
+    const index = CUSTOM_GROUPS.findIndex(item => item.key === group)
+    const selectedGroupLabel = CUSTOM_GROUPS[index]?.label || '更多分组'
+    this.setData({ group, selectedGroupLabel, customGroupIndex:Math.max(0, index) }, () => this.present())
+  },
+  toggleFavoriteSection(event) {
+    const key = event.currentTarget.dataset.key
+    this.setData({ favoriteSection: this.data.favoriteSection === key ? '' : key })
+  },
   focusChartPlayer(event) {
     const key = event.detail?.key
     if (key && this.data.chartPlayers.some(player => player.key === key)) {
@@ -468,7 +494,7 @@ Page({
     const snapshots = compareMode === 'history'
       ? history.length > 1 && baseIndex < endIndex ? [history[baseIndex],history[endIndex]].map((row,i) => ({ key:row.date, name:`${i ? 'B' : 'A'} · ${row.date}`,color:COLORS[i],values:row.values })) : []
       : players.length >= 2 ? (this.data.pointsAccess ? this.data.comparisonPlayers : players) : []
-    const attrs = ATTRS.filter(([key,,,type]) => group === 'all' || group === type || (group === 'focus' && favorites.includes(key)))
+    const attrs = group === 'common' ? BASE_ATTRS : ATTRS.filter(([key,,,type]) => group === 'all' || group === type || (group === 'focus' && favorites.includes(key)))
     const columns = snapshots.map(row => ({ key:row.key, name:row.name }))
     const rows = snapshots.length ? attrs.map(attr => {
       const values = snapshots.map(row => ({
@@ -478,6 +504,7 @@ Page({
       const maximum = available.reduce((best,value) => best == null || compareDecimalValues(value.raw,best) > 0 ? value.raw : best,null)
       return {
         key:attr[0],label:attr[2],
+        delta:compareMode === 'history' ? historyDeltaText(values[0].raw, values[1].raw, attr[4] === 'percent') : '',
         values:values.map(value => ({
           ...value, leader:compareMode !== 'history' && available.length >= 2 && compareDecimalValues(value.raw,maximum) === 0,
         })),
@@ -495,7 +522,11 @@ Page({
       chartPlayers,focusPlayerKey,
       emptySlots:Array.from({length:4-players.length},(_,i)=>i),
       playerNames:players.map(row=>`${row.name} / ${row.server}`),
-      favoriteOptions:ATTRS.map(([key,,label])=>({ key,label,active:favorites.includes(key) })),
+      favoriteSections:CUSTOM_GROUPS.map(section => {
+        const options = ATTRS.filter(attr => attr[3] === section.key)
+          .map(([key,,label]) => ({ key, label, active: favorites.includes(key) }))
+        return { ...section, options, count: options.filter(item => item.active).length }
+      }),
     })
   },
   moreRegionMembers() {
@@ -512,7 +543,9 @@ Page({
   async exportResult(event) {
     if (!this.data.canExport || this.data.exporting || !this.data.rows.length) return
     const headers = ['属性', ...this.data.columns.map(column=>column.name)]
-    const rows = this.data.rows.map(row=>[row.label,...row.values.map(value=>value.text)])
+    const history = this.data.compareMode === 'history'
+    if (history) headers.push('变化 B − A')
+    const rows = this.data.rows.map(row => [row.label, ...row.values.map(value => value.text), ...(history ? [row.delta] : [])])
     this.setData({ exporting:true })
     try {
       if (event.currentTarget.dataset.kind === 'image') await exporter.shareComparisonImage('玩家属性对比',headers,rows,this)

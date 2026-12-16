@@ -38,9 +38,19 @@
         <view class="pc-date-row"><picker range="{{dates}}" value="{{baseIndex}}" disabled="{{dates.length < 2 || historyBusy}}" data-key="base" bindchange="chooseDate"><view class="pc-select">A · {{baseDate || '基准日期'}} ▾</view></picker><text>至</text><picker range="{{dates}}" value="{{endIndex}}" disabled="{{dates.length < 2 || historyBusy}}" data-key="end" bindchange="chooseDate"><view class="pc-select">B · {{endDate || '对比日期'}} ▾</view></picker></view>
       </block>
       <button wx:if="{{pointsAccess}}" class="pc-primary" loading="{{comparisonBusy || historyBusy}}" disabled="{{comparisonBusy || historyBusy || players.length < (compareMode === 'history' ? 1 : 2)}}" bindtap="generateComparison">生成对比 · 1 积分</button>
-      <view class="pc-groups"><button wx:for="{{groups}}" wx:key="key" class="{{group === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="chooseGroup">{{item.label}}{{item.key === 'focus' ? ' · ' + favorites.length : ''}}</button></view>
+      <view class="pc-groups pc-quick-groups">
+        <button data-key="common" class="{{group === 'common' ? 'active' : ''}}" bindtap="chooseGroup">常用</button>
+        <button data-key="all" class="{{group === 'all' ? 'active' : ''}}" bindtap="chooseGroup">全部 {{attributeCount}}</button>
+        <button data-key="focus" class="{{group === 'focus' ? 'active' : ''}}" bindtap="chooseGroup">关注 {{favorites.length}}</button>
+        <picker value="{{customGroupIndex}}" range="{{customGroups}}" range-key="label" bindchange="pickGroup"><view class="pc-select {{selectedGroupLabel !== '更多分组' ? 'active' : ''}}">{{selectedGroupLabel}} ▾</view></picker>
+      </view>
       <button class="pc-favorites-toggle" bindtap="toggleFavorites">{{favoritesOpen ? '▾' : '▸'}} 编辑关注项（{{favorites.length}}）</button>
-      <view wx:if="{{favoritesOpen}}" class="pc-groups"><button wx:for="{{favoriteOptions}}" wx:key="key" class="{{item.active ? 'active' : ''}}" data-key="{{item.key}}" bindtap="toggleFavorite">{{item.label}}</button></view>
+      <scroll-view wx:if="{{favoritesOpen}}" class="pc-favorite-groups" scroll-y>
+        <view wx:for="{{favoriteSections}}" wx:key="key" wx:for-item="section">
+          <button class="pc-section-toggle" data-key="{{section.key}}" bindtap="toggleFavoriteSection">{{section.label}} · {{section.count}} / {{section.options.length}} {{favoriteSection === section.key ? '▾' : '▸'}}</button>
+          <view wx:if="{{favoriteSection === section.key}}" class="pc-groups"><button wx:for="{{section.options}}" wx:key="key" class="{{item.active ? 'active' : ''}}" data-key="{{item.key}}" bindtap="toggleFavorite">{{item.label}}</button></view>
+        </view>
+      </scroll-view>
     </view>
     <view wx:if="{{error}}" class="notice">{{error}}</view><view wx:elif="{{message}}" class="pc-feedback">{{message}}</view>
     <player-compare-chart wx:if="{{rows.length}}" players="{{chartPlayers}}" rows="{{rows}}" history-mode="{{compareMode === 'history'}}" bind:focus="focusChartPlayer" />

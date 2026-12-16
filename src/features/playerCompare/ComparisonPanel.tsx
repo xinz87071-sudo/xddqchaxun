@@ -2,7 +2,8 @@ import { uiColor, deltaSign, formatDelta, formatValue, historyDelta, ratio, type
 
 function ComparisonChart({ view, focusId }: { view: ComparisonView; focusId: string }) {
   const { players, ranks } = view.stats
-  if (view.attrs.length < 3) return <div className="pc-small-chart" role="img" aria-label="属性相对条图，精确数值见下表">
+  // 属性过多时雷达标签会互相重叠，改用相对条图展示同样精确的数值。
+  if (view.attrs.length < 3 || view.attrs.length > 12) return <div className="pc-small-chart" role="img" aria-label="属性相对条图，精确数值见下表">
     {ranks.map((row) => <div className="pc-bar-row" key={row.attr.key}><strong>{row.attr.name}</strong><div>
       {players.map((player) => player.values[row.attr.key] == null ? <div className="pc-missing-bar" key={player.id}>—</div>
         : <div className={`pc-bar-track ${focusId === player.id ? '' : 'pc-dim'}`} key={player.id} title={player.name}>

@@ -151,10 +151,14 @@ export async function downloadComparisonPng(view: ComparisonView, signal?: Abort
   try {
     const image = await imageFromUrl(url, signal)
     if (signal?.aborted) throw new DOMException('图片导出已取消', 'AbortError')
-    const canvas = document.createElement('canvas'); canvas.width = card.width * 2; canvas.height = card.height * 2
+    // Full reports exceed common mobile canvas limits at 2x. Keep short reports sharp.
+    const scale = Math.max(card.width, card.height) <= 2048 ? 2 : 1
+    const canvas = document.createElement('canvas')
+    canvas.width = card.width * scale
+    canvas.height = card.height * scale
     const context = canvas.getContext('2d')
     if (!context) throw new Error('浏览器不支持 Canvas 图片导出')
-    context.scale(2, 2); context.drawImage(image, 0, 0, card.width, card.height)
+    context.scale(scale, scale); context.drawImage(image, 0, 0, card.width, card.height)
     const png = await canvasPng(canvas, signal)
     if (signal?.aborted) throw new DOMException('图片导出已取消', 'AbortError')
     downloadBlob(png, frozen.historyPair ? '玩家属性对比_历史.png' : '玩家属性对比.png')

@@ -28,7 +28,7 @@ Component({
         }
       })
       this.setData({ tableRows }, () => {
-        if (this.data.rows.length >= 3) this.drawRadar()
+        if (this.data.rows.length >= 3 && this.data.rows.length <= 12) this.drawRadar()
       })
     },
     focusPlayer(event) {

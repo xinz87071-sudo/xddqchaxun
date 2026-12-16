@@ -11,10 +11,13 @@ function page(route: string, get = vi.fn(), identity: any = { bound: true, siteU
   vm.runInNewContext(read('./services/crossRegionCards.js'), { module: crossRegionCards, require: () => format.exports })
   const playerCompareChart = { exports: {} }
   vm.runInNewContext(read('./services/playerCompareChart.js'), { module: playerCompareChart })
+  const extraAttributes = { exports: {} }
+  vm.runInNewContext(read('./services/extraAttributes.js'), { module: extraAttributes })
   const deps: Record<string, object> = {
     api: { get, post: async (_path: string, body: unknown) => body },
     auth: { ensureLogin: async () => identity, readStoredIdentity: () => identity }, theme: { syncPage() {} }, format: format.exports,
     share: { createShareMessage: () => ({ title: '问鼎台', path: '/pages/index/index' }) }, mobileExport: exporter, crossRegionCards: crossRegionCards.exports, playerCompareChart: playerCompareChart.exports,
+    extraAttributes: extraAttributes.exports,
   }
   vm.runInNewContext(read(`./pages/${route}/index.js`), {
     Page: (value: object) => { definition = value }, wx,
@@ -104,7 +107,48 @@ describe('miniapp homepage feature parity', () => {
     expect(p.data.chartPlayers.map((player: any) => player.name)).toEqual(['A · 2026-12-02', 'B · 2026-12-03'])
     expect(p.data.rows[0].values.every((value: any) => !value.leader)).toBe(true)
     await p.exportResult({ currentTarget: { dataset: { kind: 'image' } } })
-    expect(shareComparisonImage.mock.calls[0]?.[1]).toEqual(['属性', 'A · 2026-12-02', 'B · 2026-12-03'])
+    expect(shareComparisonImage.mock.calls[0]?.[1]).toEqual(['属性', 'A · 2026-12-02', 'B · 2026-12-03', '变化 B − A'])
+    expect(shareComparisonImage.mock.calls[0]?.[2][0].at(-1)).toBe('+0.4 个百分点')
+  })
+
+  it('shows extended attributes from guild and history maps with exact percent and integer units', async () => {
+    const get = vi.fn(async (path: string) => path.includes('/history?')
+      ? { rows: [
+        { recorded_at: '2026-12-02T09:00:00Z', damage_buff: 102, extra_attributes: { dodge: '1234', beast_suppress: '80' } },
+        { recorded_at: '2026-12-03T10:00:00Z', damage_buff: 108, extra_attributes: { dodge: '1254', beast_suppress: '100' } },
+      ] }
+      : { access: { premium: true }, guild: { name: '本盟' }, members: [
+        { id: 'm-1', role_name: '甲', damage_buff: 108, extra_attributes: { dodge: '1250', beast_suppress: '90' } },
+      ] })
+    const p = page('player-compare', get)
+    await p.onLoad({ regionId: 1, unionId: '31', memberId: 'm-1' })
+    const extra = p.data.players[0]
+    p.addPlayer({ ...extra, key: '1/31/m-2', name: '乙', values: { damage_buff: 100, extraAttributes: { dodge: '1000', beast_suppress: '70' } } })
+    p.chooseGroup(event('battle'))
+    expect(p.data.rows.map((row: any) => row.key)).toEqual(['stun', 'crit', 'combo', 'counter', 'dodge', 'lifesteal'])
+    const dodge = p.data.rows.find((row: any) => row.key === 'dodge')
+    expect(dodge.label).toBe('闪避')
+    expect(dodge.values.map((value: any) => value.text)).toEqual(['125.0%', '100.0%'])
+    p.chooseGroup(event('beast'))
+    expect(p.data.rows.find((row: any) => row.key === 'beast_suppress').values.map((value: any) => value.text)).toEqual(['90', '70'])
+    expect(p.data.rows[0].values[0].leader).toBe(true)
+    p.switchComparison(event('history'))
+    await p.loadHistory(0)
+    expect(p.data.rows.map((row: any) => row.key)).toEqual(['beast_suppress', 'resist_beast_suppress', 'beast_inspire', 'resist_beast_inspire'])
+    expect(p.data.rows[0].values.map((value: any) => value.text)).toEqual(['80', '100'])
+    p.chooseGroup(event('battle'))
+    expect(p.data.rows.find((row: any) => row.key === 'dodge').values.map((value: any) => value.text)).toEqual(['123.4%', '125.4%'])
+    expect(p.data.rows.find((row: any) => row.key === 'dodge').delta).toBe('+2 个百分点')
+    expect(p.data.rows.find((row: any) => row.key === 'crit').delta).toBe('—')
+    const options = p.data.favoriteSections.flatMap((section: any) => section.options)
+    expect(options.some((item: any) => item.key === 'attack')).toBe(false)
+    expect(new Set(options.map((item: any) => item.key)).size).toBe(54)
+    p.chooseGroup(event('common'))
+    expect(p.data.rows).toHaveLength(10)
+    p.chooseGroup(event('all'))
+    expect(p.data.rows).toHaveLength(54)
+    p.pickGroup({ detail: { value: p.data.customGroups.findIndex((g: any) => g.key === 'beast') } })
+    expect(p.data.rows[0].delta).toBe('+20')
   })
 
   it('does not let a review identity export comparison data', async () => {
@@ -126,7 +170,7 @@ describe('miniapp homepage feature parity', () => {
     expect(pageConfig.usingComponents['player-compare-chart']).toBe('/components/player-compare-chart/index')
     expect(pageView).toContain('<player-compare-chart')
     expect(pageView).toContain('bind:focus="focusChartPlayer"')
-    expect(componentView).toContain('<canvas wx:if="{{rows.length >= 3}}" type="2d"')
+    expect(componentView).toContain('<canvas wx:if="{{rows.length >= 3 && rows.length <= 12}}" type="2d"')
     expect(componentView).toContain('pc-legend-chip')
     expect(componentView).toContain('pc-meter-track')
     expect(componentView).toContain('领先项数')

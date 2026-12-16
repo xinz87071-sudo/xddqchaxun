@@ -13,6 +13,20 @@ function decimalInteger(parts, scale) {
   return BigInt(parts.integer + parts.fraction.padEnd(scale, '0'))
 }
 
+function historyDeltaText(base, target, percent) {
+  const a = decimalParts(base)
+  const b = decimalParts(target)
+  if (!a || !b) return '—'
+  const scale = Math.max(a.fraction.length, b.fraction.length)
+  const difference = decimalInteger(b, scale) - decimalInteger(a, scale)
+  const sign = difference < 0n ? '-' : difference > 0n ? '+' : ''
+  const places = scale + (percent ? 1 : 0)
+  const digits = (difference < 0n ? -difference : difference).toString().padStart(places + 1, '0')
+  const fraction = places ? digits.slice(-places).replace(/0+$/, '') : ''
+  const whole = places ? digits.slice(0, -places) : digits
+  return sign + whole + (fraction ? '.' + fraction : '') + (percent ? ' 个百分点' : '')
+}
+
 function compareDecimalValues(left, right) {
   const a = decimalParts(left)
   const b = decimalParts(right)
@@ -46,7 +60,7 @@ function polarPoint(width, height, radius, index, count) {
 function buildRadarModel(rows, players, width = 320, height = 280) {
   const attributes = Array.isArray(rows) ? rows : []
   const lineup = Array.isArray(players) ? players : []
-  const mode = attributes.length < 3 ? 'bars' : 'radar'
+  const mode = attributes.length < 3 || attributes.length > 12 ? 'bars' : 'radar'
   const series = lineup.map((player) => ({
     ...player,
     points: attributes.map((row, index) => {
@@ -80,4 +94,4 @@ function buildRadarModel(rows, players, width = 320, height = 280) {
   }
 }
 
-module.exports = { buildRadarModel, compareDecimalValues, decimalRatio }
+module.exports = { buildRadarModel, compareDecimalValues, decimalRatio, historyDeltaText }

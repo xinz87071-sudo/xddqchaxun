@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { buildRadarModel, compareDecimalValues, decimalRatio } from './services/playerCompareChart'
+import { buildRadarModel, compareDecimalValues, decimalRatio, historyDeltaText } from './services/playerCompareChart'
 
 describe('miniapp comparison chart model', () => {
+  it('exports precise history differences and distinguishes missing samples from zero', () => {
+    expect(historyDeltaText('900719925474099312346', '900719925474099312345', false)).toBe('-1')
+    expect(historyDeltaText('123.1', '123', true)).toBe('-0.01 个百分点')
+    expect(historyDeltaText('0', '0', true)).toBe('0 个百分点')
+    expect(historyDeltaText(null, '0', false)).toBe('—')
+  })
+
   it('compares exact power-sized decimals without rounding through Number', () => {
     expect(compareDecimalValues('9007199254740993', '9007199254740992')).toBe(1)
     expect(decimalRatio('9007199254740993', '9007199254740993')).toBe(1)
@@ -57,6 +64,17 @@ describe('miniapp comparison chart model', () => {
       expect(model.axes).toHaveLength(10)
       expect(model.axes.every((axis: any) => axis.text.x >= 0 && axis.text.x <= width && axis.text.y >= 0 && axis.text.y <= 247)).toBe(true)
     }
+  })
+
+  it('uses bars when a group has too many attributes for readable radar labels', () => {
+    const rows = Array.from({ length: 13 }, (_, index) => ({
+      key: `attribute-${index}`, label: `属性${index}`,
+      values: [{ key: 'a', raw: '10' }, { key: 'b', raw: '20' }],
+    }))
+    const model = buildRadarModel(rows, [{ key: 'a', name: '甲', color: '#155e63' }, { key: 'b', name: '乙', color: '#ad4537' }])
+    expect(model.mode).toBe('bars')
+    expect(model.axes).toEqual([])
+    expect(model.series).toHaveLength(2)
   })
 
   it('rejects malformed and negative chart values without throwing', () => {

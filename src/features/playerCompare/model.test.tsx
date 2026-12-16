@@ -10,13 +10,35 @@ import { buildComparisonSvg, exportCsv } from './export'
 import { guildData, player, searchMember } from './testSupport'
 
 describe('player comparison data boundary', () => {
-  it('keeps the official ten attributes and converts API percentages exactly once', () => {
-    expect(ATTRIBUTES.map((attr) => attr.name)).toEqual(['增伤', '减伤', '强灵', '弱灵', '强疗', '弱疗', '格挡', '抗格挡', '破甲', '抗破甲'])
+  it('keeps the official ten attributes first and adds only suitable extended attributes', () => {
+    expect(ATTRIBUTES.slice(0, 10).map((attr) => attr.name)).toEqual(['增伤', '减伤', '强灵', '弱灵', '强疗', '弱疗', '格挡', '抗格挡', '破甲', '抗破甲'])
+    expect(ATTRIBUTES).toHaveLength(54)
+    // 攻击/生命/防御/敏捷是超大整数基础值，不进入相对条与雷达对比。
+    for (const key of ['attack', 'hp', 'defense', 'speed']) expect(ATTRIBUTES.some((attr) => attr.key === key)).toBe(false)
     const p = player()
     expect(p.values.damage_buff).toBe(1265.1)
     expect(p.values.strong_heal).toBe(1105.1)
     expect(normalizeValues(p.values)).toEqual(p.values)
     expect(formatValue(p.values.damage_buff, ATTRIBUTES[0])).toBe('1265.1%')
+  })
+  it('reads extended attributes from API maps, converts percent once and keeps integers exact', () => {
+    const fromSearch = fromSearchMember(searchMember({ extraAttributes: { dodge: '1234', beast_suppress: '80', attack: '999999999999999999999' } }))
+    expect(fromSearch.values.dodge).toBe(123.4)
+    expect(fromSearch.values.beast_suppress).toBe('80')
+    expect('attack' in fromSearch.values).toBe(false)
+    const guild = guildData()
+    const fromGuild = fromGuildMember({ ...guild.members[0], extra_attributes: { dodge: '1234', beast_suppress: '80' } }, guild)
+    expect(fromGuild.values.dodge).toBe(123.4)
+    expect(fromGuild.values.beast_suppress).toBe('80')
+    expect(normalizeValues(fromGuild.values)).toEqual(fromGuild.values)
+    const history = fromMemberHistory(fromGuild, {
+      recorded_at: '2026-10-22 10:00:00', power: '100000000', role_level: 101,
+      extra_attributes: { dodge: '1254', beast_suppress: '100' },
+    }, 0)
+    expect(history?.values.dodge).toBe(125.4)
+    expect(history?.values.beast_suppress).toBe('100')
+    const compared = normalizeValues({ damage_buff: '12651', extra_attributes: { dodge: '1234', beast_suppress: '80' } }, true)
+    expect(compared).toMatchObject({ damage_buff: 1265.1, dodge: 123.4, beast_suppress: '80', crit: null })
   })
   it('does not turn empty, invalid or missing source values into zero', () => {
     const values = normalizeValues({ damage_buff: '', damage_reduction: '0', strong_spirit: null, weak_spirit: Infinity,
@@ -130,10 +152,23 @@ describe('comparison selection, snapshots and statistics', () => {
     expect(formatDelta(historyDelta({ base: a, target: b }, ATTRIBUTES[0]), ATTRIBUTES[0])).toBe('+10 个百分点')
     expect(historyDelta({ base: a, target: b }, ATTRIBUTES[7])).toBeNull()
   })
+  it('computes exact history B minus A for extended percent and integer attributes', () => {
+    const a = makeSnapshot(player({ extraAttributes: { dodge: '1234', beast_suppress: '80' } }))
+    const b = makeSnapshot(player({ extraAttributes: { dodge: '1254', beast_suppress: '100' } }))
+    const dodge = ATTRIBUTES.find((attr) => attr.key === 'dodge')!
+    const beast = ATTRIBUTES.find((attr) => attr.key === 'beast_suppress')!
+    expect(formatDelta(historyDelta({ base: a, target: b }, dodge), dodge)).toBe('+2 个百分点')
+    expect(formatDelta(historyDelta({ base: a, target: b }, beast), beast)).toBe('+20')
+    expect(formatValue(b.values.beast_suppress, beast)).toBe('100')
+    expect(compareValues(a.values.beast_suppress, b.values.beast_suppress)).toBe(-1)
+  })
   it('groups and focus retain official ordering and permit a genuinely empty focus', () => {
     expect(visibleAttributes('focus', [])).toEqual([])
     expect(visibleAttributes('focus', ['reduce_breaking_armor', 'damage_buff']).map((attr) => attr.key)).toEqual(['damage_buff', 'reduce_breaking_armor'])
     expect(visibleAttributes('spirit', []).map((attr) => attr.key)).toEqual(['strong_spirit', 'weak_spirit'])
+    expect(visibleAttributes('combat', []).map((attr) => attr.key)).toEqual(['crit_damage_buff', 'crit_damage_debuff'])
+    expect(visibleAttributes('battle', []).map((attr) => attr.key)).toEqual(['stun', 'crit', 'combo', 'counter', 'dodge', 'lifesteal'])
+    expect(visibleAttributes('gameplay', [])).toHaveLength(18)
   })
   it('safe URL entrypoints roundtrip encoded identifiers and reject incomplete input', () => {
     const url = comparePath(19, 'a/b&c', 'public-1')
@@ -154,11 +189,20 @@ describe('real-data comparison rendering and D export', () => {
     expect(buildComparisonSvg(data).svg).not.toMatch(/示例|一较高下|<image|foreignObject|Georgia/)
   })
   it('draws only known adjacent radar points, no invented closed polygon for partial data', () => {
-    const data = view(), html = renderToStaticMarkup(<ComparisonPanel view={data} focusId={data.stats.players[0].id} onFocus={() => {}} />)
+    const data = createView(view().stats.players, ATTRIBUTES.slice(0, 10), '前 10 项属性')
+    const html = renderToStaticMarkup(<ComparisonPanel view={data} focusId={data.stats.players[0].id} onFocus={() => {}} />)
     expect((html.match(/class="pc-radar-series"/g) || [])).toHaveLength(2)
     // Only the four background rings are polygons; partial player series use paths.
     expect((html.match(/<polygon/g) || [])).toHaveLength(4)
     expect((html.match(/<circle/g) || [])).toHaveLength(14)
+  })
+  it('switches large attribute groups from radar to readable relative bars', () => {
+    const data = view()
+    expect(data.attrs).toHaveLength(54)
+    const html = renderToStaticMarkup(<ComparisonPanel view={data} focusId={data.stats.players[0].id} onFocus={() => {}} />)
+    expect(html).toContain('pc-small-chart')
+    expect(html).not.toContain('pc-radar-series')
+    expect(html).toContain('闪避')
   })
   it('uses bars instead of degenerate radar for fewer than three attributes', () => {
     const data = createView(view().stats.players, [ATTRIBUTES[0]], '关注项')
@@ -185,6 +229,7 @@ describe('real-data comparison rendering and D export', () => {
     const svg = buildComparisonSvg(data).svg
     expect(svg).toContain('+1.000001')
     expect(svg).toContain('问鼎台 · 数据库历史')
-    expect((svg.match(/>—<\/text>/g) || [])).toHaveLength(9)
+    // 3 个缺失的基础属性 + 44 个未采集的扩展属性，在 A、B 与变化列都显示 —。
+    expect((svg.match(/>—<\/text>/g) || [])).toHaveLength(47 * 3)
   })
 })

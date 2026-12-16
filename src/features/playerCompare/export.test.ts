@@ -32,18 +32,28 @@ afterEach(() => {
 })
 
 describe('native PNG export orchestration (browser image/canvas mocked)', () => {
-  it('freezes the selected report, renders at 2x and cleans both object URLs and the anchor', async () => {
+  it('keeps the common-attribute report at 2x resolution', async () => {
+    const data = view()
+    const short = createView(data.stats.players, ATTRIBUTES.slice(0, 10), '常用属性')
+    const card = downloadComparisonPng(short)
+    images[0].onload!()
+    await card
+    expect(scale).toHaveBeenCalledWith(2, 2)
+  })
+
+  it('freezes the full report, stays within mobile canvas limits and cleans both object URLs and the anchor', async () => {
     const data = view(), card = downloadComparisonPng(data)
     data.stats.players[0].name = '修改后的名字'
     expect(await blobs[0].text()).toContain('道友甲')
     expect(await blobs[0].text()).not.toContain('修改后的名字')
     expect(blobs[0].type).toBe('image/svg+xml;charset=utf-8')
     images[0].onload!(); await card
-    expect(scale).toHaveBeenCalledWith(2, 2)
-    expect(draw).toHaveBeenCalledWith(images[0], 0, 0, 1280, 1034)
+    expect(scale).toHaveBeenCalledWith(1, 1)
+    // 54 项属性：192 + 110 + 54 × 62 + 112 = 3762
+    expect(draw).toHaveBeenCalledWith(images[0], 0, 0, 1280, 3762)
     expect(HTMLCanvasElement.prototype.toBlob).toHaveBeenCalledWith(expect.any(Function), 'image/png')
     const canvas = vi.mocked(HTMLCanvasElement.prototype.toBlob).mock.instances[0] as HTMLCanvasElement
-    expect(canvas.width).toBe(2560); expect(canvas.height).toBe(2068)
+    expect(canvas.width).toBe(1280); expect(canvas.height).toBe(3762)
     expect(downloads).toEqual([{ href: 'blob:comparison-2', name: '玩家属性对比.png' }])
     expect(document.querySelector('a[download]')).toBeNull()
     expect(revokeUrl).toHaveBeenCalledWith('blob:comparison-1')

@@ -205,7 +205,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
   const [searched, setSearched] = useState(false)
   const [limited, setLimited] = useState(false)
   const [comparisonMode, setComparisonMode] = useState<'players' | 'history'>('players')
-  const [group, setGroup] = useState<GroupKey>('all')
+  const [group, setGroup] = useState<GroupKey>('common')
   const [focusId, setFocusId] = useState('')
   const [historyKey, setHistoryKey] = useState('')
   const [historyDatePicker, setHistoryDatePicker] = useState<'base' | 'target' | null>(null)
@@ -559,12 +559,22 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
         </div></>}
       {pointsAccess && <button type="button" className="btn btn-sm" disabled={busy || (comparisonMode === 'history' ? !actualHistoryKey : players.length < 2)} onClick={generateComparison}>生成对比 · 1 积分</button>}
       <div className="pc-groups" role="group" aria-label="属性分组">{GROUPS.map((item) => <button type="button" key={item.key} aria-pressed={group === item.key} onClick={() => setGroup(item.key)}>{item.name}{item.key === 'focus' ? ` · ${store.favorites.length}` : ''}</button>)}</div>
-      <details className="pc-favorites"><summary>编辑关注项（{store.favorites.length}）</summary><div className="pc-favorite-toggles" role="group" aria-label="编辑关注项">{ATTRIBUTES.map((attr) => <button className="pc-favorite-toggle" data-attribute-key={attr.key} type="button" key={attr.key} aria-pressed={store.favorites.includes(attr.key)} onClick={() => {
-        const wanted = new Set(storeRef.current.favorites)
-        if (wanted.has(attr.key)) wanted.delete(attr.key)
-        else wanted.add(attr.key)
-        commit({ ...storeRef.current, favorites: ATTRIBUTES.filter((item) => wanted.has(item.key)).map((item) => item.key) })
-      }}>{attr.name}</button>)}</div></details>
+      <details className="pc-favorites"><summary>编辑关注项（{store.favorites.length}）</summary><div className="pc-favorite-toggles" role="group" aria-label="编辑关注项">
+        {GROUPS.map((item) => {
+          if (!('keys' in item) || item.key === 'common') return null
+          const options = visibleAttributes(item.key, [])
+          const count = options.filter((attr) => store.favorites.includes(attr.key)).length
+          return <details className="pc-favorite-section" key={item.key}>
+            <summary>{item.name}<span>{count} / {options.length}</span></summary>
+            <div>{options.map((attr) => <button className="pc-favorite-toggle" data-attribute-key={attr.key} type="button" key={attr.key} aria-pressed={store.favorites.includes(attr.key)} onClick={() => {
+              const wanted = new Set(storeRef.current.favorites)
+              if (wanted.has(attr.key)) wanted.delete(attr.key)
+              else wanted.add(attr.key)
+              commit({ ...storeRef.current, favorites: ATTRIBUTES.filter((item) => wanted.has(item.key)).map((item) => item.key) })
+            }}>{attr.name}</button>)}</div>
+          </details>
+        })}
+      </div></details>
     </section>
     {store.warning && <p className="pc-warning" role="alert">{store.warning}</p>}
     {error && <p className="pc-error" role="alert">{error}</p>}

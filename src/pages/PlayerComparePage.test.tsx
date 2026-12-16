@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MeUser } from '../api/types'
 import { guildData, memberUser, player, searchMember } from '../features/playerCompare/testSupport'
+import { ATTRIBUTES } from '../features/playerCompare/model'
 import { storageKey, writeLineup } from '../features/playerCompare/storage'
 
 const h = vi.hoisted(() => ({ user: null as MeUser | null, params: new URLSearchParams(), search: vi.fn(), guild: vi.fn(), history: vi.fn(), regions: vi.fn(), compare: vi.fn(), png: vi.fn(), blob: vi.fn() }))
@@ -93,7 +94,31 @@ describe('website player comparison interaction', () => {
     expect(table.textContent).toContain('1265.1%'); expect(table.textContent).toContain('1879.3%')
     expect(table.textContent).toContain('900719925474099312345.678901')
     expect(table.querySelectorAll('tbody tr')).toHaveLength(10)
+    await click('全部属性')
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(ATTRIBUTES.length)
+    expect(container.querySelectorAll('.pc-bar-row')).toHaveLength(54)
+    await click('常用属性')
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(10)
     expect(container.querySelectorAll('.pc-player')).toHaveLength(2)
+  })
+  it('shows extended attributes from grouped tabs with exact percent and raw integer units', async () => {
+    h.search.mockResolvedValueOnce({ ...response(), members: [
+      searchMember({ extraAttributes: { dodge: '1234', beast_suppress: '80' } }),
+      searchMember({ playerId: 'public-b', name: '道友乙', damageBuff: '18793', extraAttributes: { dodge: '1000', beast_suppress: '95' } }),
+    ] })
+    await mount(); await search(); await add('道友甲'); await add('道友乙')
+    await click('战斗属性')
+    const battleRows = [...container.querySelectorAll('tbody tr')]
+    expect(battleRows).toHaveLength(6)
+    const dodgeRow = battleRows.find((row) => row.querySelector('th')?.textContent === '闪避')!
+    expect(dodgeRow.textContent).toContain('123.4%')
+    expect(dodgeRow.textContent).toContain('100%')
+    await click('灵兽内丹')
+    const beastRows = [...container.querySelectorAll('tbody tr')]
+    expect(beastRows).toHaveLength(4)
+    expect(beastRows.find((row) => row.querySelector('th')?.textContent === '灵兽压制')?.textContent).toContain('95')
+    expect(container.querySelectorAll('.pc-favorite-toggle')).toHaveLength(54)
+    expect(container.querySelector('.pc-favorite-toggles [data-attribute-key="attack"]')).toBeNull()
   })
   it('opens the shared member dialog from guild search and uses member cards', async () => {
     h.search.mockResolvedValueOnce({ q: '测试妖盟', scope: 'alliances', alliances: [{

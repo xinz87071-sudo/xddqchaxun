@@ -1,9 +1,9 @@
-import type { Member } from '../../api/types'
+import type { Member, MemberHistoryRow } from '../../api/types'
 import type { LocalGuildData, LocalSearchMember } from '../../localData/types'
-import type { MemberHistoryRow } from '../../api/types'
+import { EXTRA_ATTRIBUTES, type ExtraAttributeGroupId } from '../../localData/attributeCatalog'
 import { formatPower } from '../../utils/format'
 
-export const ATTRIBUTES = [
+export const BASE_ATTRIBUTES = [
   { key: 'damage_buff', name: '增伤', percent: true },
   { key: 'damage_reduction', name: '减伤', percent: true },
   { key: 'strong_spirit', name: '强灵', percent: true },
@@ -15,17 +15,47 @@ export const ATTRIBUTES = [
   { key: 'breaking_armor', name: '破甲', percent: false },
   { key: 'reduce_breaking_armor', name: '抗破甲', percent: false },
 ] as const
-export type Attribute = typeof ATTRIBUTES[number]
+
+/**
+ * 对比页用相对条与雷达展示属性，只纳入适合横向比较的扩展属性：
+ * 44 项百分比/整数战斗属性。攻击/生命/防御/敏捷是超大整数基础值，
+ * 已由战力与等级体现，不进入相对对比。
+ */
+const COMPARED_EXTRA_GROUPS: readonly ExtraAttributeGroupId[] = [
+  'combat', 'battle', 'resist', 'ignore', 'dao', 'shield', 'beast', 'gameplay',
+]
+
+export const ATTRIBUTES = [
+  ...BASE_ATTRIBUTES,
+  ...EXTRA_ATTRIBUTES
+    .filter((attr) => COMPARED_EXTRA_GROUPS.includes(attr.group))
+    .map((attr) => ({ key: attr.key, name: attr.label, percent: attr.format === 'percent' })),
+]
+export type Attribute = (typeof ATTRIBUTES)[number]
 export type AttributeKey = Attribute['key']
 export type AttributeValue = number | string | null
 export type Values = Record<AttributeKey, AttributeValue>
+
+const extraGroup = <K extends string>(key: K, name: string, group: ExtraAttributeGroupId) => ({
+  key, name, keys: EXTRA_ATTRIBUTES.filter((attr) => attr.group === group).map((attr) => attr.key),
+})
+
 export const GROUPS = [
+  { key: 'common', name: '常用属性', keys: BASE_ATTRIBUTES.map((attr) => attr.key) },
   { key: 'all', name: '全部属性' },
   { key: 'damage', name: '增伤 / 减伤', keys: ['damage_buff', 'damage_reduction'] },
   { key: 'spirit', name: '强灵 / 弱灵', keys: ['strong_spirit', 'weak_spirit'] },
   { key: 'heal', name: '强疗 / 弱疗', keys: ['strong_heal', 'weak_heal'] },
   { key: 'parry', name: '格挡', keys: ['parry', 'reduce_parry'] },
   { key: 'armor', name: '破甲', keys: ['breaking_armor', 'reduce_breaking_armor'] },
+  extraGroup('combat', '核心增减', 'combat'),
+  extraGroup('battle', '战斗属性', 'battle'),
+  extraGroup('resist', '战斗抗性', 'resist'),
+  extraGroup('ignore', '无视', 'ignore'),
+  extraGroup('dao', '道法', 'dao'),
+  extraGroup('shield', '护盾', 'shield'),
+  extraGroup('beast', '灵兽内丹', 'beast'),
+  extraGroup('gameplay', '玩法专属', 'gameplay'),
   { key: 'focus', name: '我的关注' },
 ] as const
 export type GroupKey = typeof GROUPS[number]['key']
@@ -95,9 +125,25 @@ export function ratio(value: AttributeValue, maximum: AttributeValue): number {
   return Math.max(0, Math.min(1, Number(value) / Number(maximum)))
 }
 
-export function normalizeValues(input: Partial<Record<AttributeKey, unknown>>, apiUnits = false): Values {
+export type NormalizeInput = Partial<Record<AttributeKey, unknown>> & {
+  /** Guild/compare/history payload map keyed by attributeCatalog keys. */
+  extra_attributes?: Record<string, unknown> | null
+  /** Search payload map keyed by attributeCatalog keys. */
+  extraAttributes?: Record<string, unknown> | null
+}
+
+export function normalizeValues(input: NormalizeInput, apiUnits = false): Values {
+  const extraSources = [input.extra_attributes, input.extraAttributes]
+    .filter((source): source is Record<string, unknown> => Boolean(source) && typeof source === 'object')
   return Object.fromEntries(ATTRIBUTES.map((attr) => {
-    const raw = decimalText(input[attr.key])
+    let source: unknown = input[attr.key]
+    if (source == null) {
+      for (const extra of extraSources) {
+        const candidate = extra[attr.key]
+        if (candidate != null) { source = candidate; break }
+      }
+    }
+    const raw = decimalText(source)
     const number = raw == null ? null : Number(raw)
     const value = attr.percent ? number != null && Number.isFinite(number) && number <= Number.MAX_SAFE_INTEGER
       ? Number((number / (apiUnits ? 10 : 1)).toFixed(1)) : null : raw
@@ -145,7 +191,8 @@ export function fromSearchMember(member: LocalSearchMember): ComparePlayer {
       strong_spirit: member.strongSpirit, weak_spirit: member.weakSpirit,
       strong_heal: member.strongHeal, weak_heal: member.weakHeal, parry: member.parry,
       reduce_parry: member.reduceParry, breaking_armor: member.breakingArmor,
-      reduce_breaking_armor: member.reduceBreakingArmor }, true),
+      reduce_breaking_armor: member.reduceBreakingArmor,
+      extraAttributes: member.extraAttributes }, true),
   }
   return { ...player, id: playerKey(player) }
 }
@@ -181,6 +228,7 @@ export function fromMemberHistory(player: ComparePlayer, row: MemberHistoryRow, 
     reduce_parry: row.reduce_parry,
     breaking_armor: row.breaking_armor,
     reduce_breaking_armor: row.reduce_breaking_armor,
+    extra_attributes: row.extra_attributes,
   }, true)
   const id = `db_${player.id}_${capturedAt}_${index}`
   return {

@@ -60,6 +60,13 @@
 .pc-date-row picker { flex:1; min-width:0; }
 .pc-select { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pc-groups { display:grid; grid-template-columns:repeat(2,minmax(0, 1fr)); gap:8rpx; }
+.pc-page .pc-favorite-groups { height:520rpx; }
+.pc-page .pc-section-toggle { justify-content:space-between; font-size:22rpx; color:var(--fg-secondary); border:0; border-bottom:1rpx solid var(--border); }
+.pc-quick-groups { grid-template-columns:1fr 1.2fr 1.2fr 2fr; align-items:stretch; }
+.pc-page .pc-quick-groups button, .pc-quick-groups .pc-select { padding:0 4rpx !important; font-size:21rpx; }
+.pc-quick-groups picker { min-width:0; }
+.pc-quick-groups .pc-select { text-align:center; line-height:54rpx; box-sizing:border-box; }
+.pc-quick-groups .pc-select.active { color:var(--primary); border-color:var(--primary); }
 .pc-page .pc-groups button { min-height:54rpx; }
 .pc-page .pc-favorites-toggle { justify-self:start; width:auto !important; min-height:50rpx; border:0; padding:0 4rpx !important; color:var(--fg-secondary); }
 .pc-feedback { padding:0 0 12rpx; color:var(--primary); font-size:22rpx; }

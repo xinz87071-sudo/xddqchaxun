@@ -7,8 +7,8 @@
     </button>
   </view>
 
-  <canvas wx:if="{{rows.length >= 3}}" type="2d" id="radarCanvas" class="pc-radar-canvas" aria-label="{{rows.length}}项属性雷达图；缺失属性不按零值绘制"></canvas>
-  <view wx:else class="pc-small-chart" aria-label="属性相对条图">
+  <canvas wx:if="{{rows.length >= 3 && rows.length <= 12}}" type="2d" id="radarCanvas" class="pc-radar-canvas" aria-label="{{rows.length}}项属性雷达图；缺失属性不按零值绘制"></canvas>
+  <view wx:else class="pc-small-chart {{rows.length > 12 ? 'pc-long-chart' : ''}}" aria-label="属性相对条图">
     <view wx:for="{{tableRows}}" wx:key="key" class="pc-bar-row">
       <text class="pc-bar-label">{{item.label}}</text>
       <view class="pc-bar-series">
@@ -21,10 +21,11 @@
   </view>
 
   <scroll-view wx:if="{{tableRows.length}}" class="pc-chart-table-scroll" scroll-x enhanced show-scrollbar="{{true}}" aria-label="属性数值对比">
-    <view class="pc-chart-table" style="min-width:{{92 + players.length * 155}}rpx">
+    <view class="pc-chart-table" style="min-width:{{156 + players.length * 155 + (historyMode ? 176 : 0)}}rpx">
       <view class="pc-chart-table-row pc-chart-table-head">
         <text class="pc-chart-row-label">属性</text>
         <text wx:for="{{players}}" wx:key="key" class="pc-chart-cell {{item.focused ? 'pc-chart-header-focus' : ''}}">{{item.name}}</text>
+        <text wx:if="{{historyMode}}" class="pc-chart-cell">变化 B − A</text>
       </view>
       <view wx:for="{{tableRows}}" wx:key="key" class="pc-chart-table-row">
         <text class="pc-chart-row-label">{{item.label}}</text>
@@ -32,6 +33,7 @@
           <text class="pc-chart-value" style="color:{{value.color}}">{{value.text}}{{value.leader && !historyMode ? ' ★' : ''}}</text>
           <view wx:if="{{value.raw !== null && !historyMode}}" class="pc-meter-track"><view class="pc-meter-fill" style="width:{{value.ratio * 100}}%;background:{{value.color}}"></view></view>
         </view>
+        <text wx:if="{{historyMode}}" class="pc-chart-cell">{{item.delta}}</text>
       </view>
       <view wx:if="{{!historyMode}}" class="pc-chart-table-row pc-chart-table-foot">
         <text class="pc-chart-row-label">领先项数</text>
