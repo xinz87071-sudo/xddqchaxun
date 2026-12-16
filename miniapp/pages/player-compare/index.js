@@ -22,12 +22,12 @@ const BASE_ATTRS = [
 ]
 // 44 项适合横向比较的扩展属性（不含攻击/生命/防御/敏捷四个超大整数基础值）
 const EXTRA_ATTRS = EXTRA_ATTRIBUTES
-  .filter(attr => attr.group !== 'basic')
+  .filter(attr => attr.format !== 'bigint')
   .map(attr => [attr.key, attr.key, attr.label, attr.group, attr.format === 'percent' ? 'percent' : 'integer'])
 const ATTRS = [...BASE_ATTRS, ...EXTRA_ATTRS]
 const GROUPS = [
   ['common','常用属性'],['all','全部属性'],['damage','增伤 / 减伤'],['spirit','强灵 / 弱灵'],['heal','强疗 / 弱疗'],['parry','格挡'],['armor','破甲'],
-  ['combat','核心增减'],['battle','战斗属性'],['resist','战斗抗性'],['ignore','无视'],['dao','道法'],['shield','护盾'],['beast','灵兽内丹'],['gameplay','玩法专属'],
+  ['basic','基础'],['battle','战斗属性'],['resist','战斗抗性'],['ignore','无视'],['dao','道法'],['shield','护盾'],['beast','灵兽内丹'],['gameplay','玩法专属'],
   ['focus','我的关注'],
 ].map(([key,label]) => ({ key,label }))
 const CUSTOM_GROUPS = GROUPS.filter(group => ATTRS.some(attr => attr[3] === group.key))

@@ -64,9 +64,13 @@ it('shows all 58 attributes in local sections, shows missing values distinctly f
     buttons().forEach((button, index) => {
       act(() => button.click())
       expect(button.getAttribute('aria-pressed')).toBe('true')
-      expect(labels()).toHaveLength([12, 4, 14, 10, 18][index])
+      expect(labels()).toHaveLength([10, 6, 14, 10, 18][index])
       for (const label of labels()) all.add(label!)
       if (index === 1) {
+        expect(labels()).toEqual(['攻击', '生命', '防御', '敏捷', '强化暴伤', '弱化暴伤'])
+        const critValues = [...container.querySelectorAll('.member-attribute-card strong')].slice(-2)
+        expect(critValues.map(node => node.textContent)).toEqual(['0%', '0%'])
+        expect(critValues.every(node => !node.querySelector('button'))).toBe(true)
         const value = container.querySelector<HTMLButtonElement>('.member-attribute-unit')!
         const compact = value.textContent
         expect(compact).not.toBe(huge)
@@ -83,14 +87,14 @@ it('shows all 58 attributes in local sections, shows missing values distinctly f
     draw('p2', { spirit_pressure: '0', attack: '' })
     expect(buttons()).toHaveLength(5)
     expect(buttons()[0].getAttribute('aria-pressed')).toBe('true')
-    expect(labels()).toHaveLength(12)
+    expect(labels()).toHaveLength(10)
     draw('p3', {})
     expect(container.textContent).not.toContain('已采集')
     expect(buttons()).toHaveLength(5)
     act(() => buttons()[1].click())
-    expect(labels()).toHaveLength(4)
+    expect(labels()).toHaveLength(6)
     expect([...container.querySelectorAll('.member-attribute-card strong')].map(el => el.textContent))
-      .toEqual(['—', '—', '—', '—'])
+      .toEqual(Array(6).fill('—'))
     expect(container.textContent).toContain('未采集到该属性')
   } finally {
     act(() => root.unmount())

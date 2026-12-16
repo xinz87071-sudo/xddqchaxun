@@ -1,7 +1,6 @@
 // Extended member attributes (48 items) shared by miniapp pages.
 // Raw values stay as text; percent values are stored x10.
 const GROUPS = [
-  ['combat', '核心增减'],
   ['basic', '基础'],
   ['battle', '战斗属性'],
   ['resist', '战斗抗性'],
@@ -17,12 +16,12 @@ const n = (key, label, group) => ({ key, label, group, format: 'integer' })
 const b = (key, label, group) => ({ key, label, group, format: 'bigint' })
 
 const ATTRIBUTES = [
-  p('crit_damage_buff', '强化暴伤', 'combat'),
-  p('crit_damage_debuff', '弱化暴伤', 'combat'),
   b('attack', '攻击', 'basic'),
   b('hp', '生命', 'basic'),
   b('defense', '防御', 'basic'),
   b('speed', '敏捷', 'basic'),
+  p('crit_damage_buff', '强化暴伤', 'basic'),
+  p('crit_damage_debuff', '弱化暴伤', 'basic'),
   p('stun', '击晕', 'battle'),
   p('crit', '暴击', 'battle'),
   p('combo', '连击', 'battle'),
@@ -68,7 +67,7 @@ const ATTRIBUTES = [
 ]
 
 const ATTRIBUTE_SECTIONS = [
-  { id: 'core', name: '核心', groups: ['combat'] },
+  { id: 'core', name: '核心', groups: [] },
   { id: 'base', name: '基础', groups: ['basic'] },
   { id: 'battle', name: '战斗', groups: ['battle', 'resist', 'ignore'] },
   { id: 'arts', name: '术法', groups: ['dao', 'shield', 'beast'] },
@@ -97,10 +96,10 @@ function buildAttributeSections(extraAttributes, core) {
     })).filter(attr => attr.value !== '—'),
   }))
   // The core grid also retains the original explanations for block and armor.
-  const attributes = core.concat(groups.find(group => group.id === 'combat').attributes)
+  const attributes = core
   const attributeSections = ATTRIBUTE_SECTIONS.map(({ id, name, groups: ids }) => ({
     id, name,
-    groups: groups.filter(group => group.id !== 'combat' && group.attributes.length && ids.includes(group.id)),
+    groups: groups.filter(group => group.attributes.length && ids.includes(group.id)),
   })).filter(section => section.id === 'core' || section.groups.length)
   const attributeCount = groups.reduce((sum, group) => sum + group.attributes.length,
     core.filter(attr => attr.value !== '—').length)

@@ -11,7 +11,6 @@ export interface ExtraAttributeDefinition<K extends string = string> {
 }
 
 export const EXTRA_ATTRIBUTE_GROUPS = [
-  { id: 'combat', name: '核心增减' },
   { id: 'basic', name: '基础' },
   { id: 'battle', name: '战斗属性' },
   { id: 'resist', name: '战斗抗性' },
@@ -40,13 +39,12 @@ const bigint = <K extends string>(key: K, label: string, group: ExtraAttributeGr
  * Raw values stay as text; percent values are ten times the displayed percentage.
  */
 export const EXTRA_ATTRIBUTES = [
-  percent('crit_damage_buff', '强化暴伤', 'combat', '提升暴击造成的伤害。'),
-  percent('crit_damage_debuff', '弱化暴伤', 'combat', '降低受到暴击时的伤害。'),
-
   bigint('attack', '攻击', 'basic'),
   bigint('hp', '生命', 'basic'),
   bigint('defense', '防御', 'basic'),
   bigint('speed', '敏捷', 'basic'),
+  percent('crit_damage_buff', '强化暴伤', 'basic', '提升暴击造成的伤害。'),
+  percent('crit_damage_debuff', '弱化暴伤', 'basic', '降低受到暴击时的伤害。'),
 
   percent('stun', '击晕', 'battle'),
   percent('crit', '暴击', 'battle'),
@@ -142,7 +140,7 @@ export function formatExtraAttributeValue(raw: unknown, format: ExtraAttributeFo
 }
 
 export const ATTRIBUTE_SECTIONS = [
-  { id: 'core', name: '核心', groups: ['combat'] },
+  { id: 'core', name: '核心', groups: [] },
   { id: 'base', name: '基础', groups: ['basic'] },
   { id: 'battle', name: '战斗', groups: ['battle', 'resist', 'ignore'] },
   { id: 'arts', name: '术法', groups: ['dao', 'shield', 'beast'] },

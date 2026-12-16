@@ -65,7 +65,11 @@ it('shows all website columns, preserves exact pair sums and missing samples, an
   expect(p.data.attributeOptions.slice(21, 25).map((o: any) => o.label))
     .toEqual(['强弱疗和提升', '强弱灵和提升', '抗破甲＋抗格挡提升', '破甲＋格挡提升'])
   expect(p.data.attributeGroups.map((group: any) => group.id))
-    .toEqual(['base', 'combat', 'basic', 'battle', 'resist', 'ignore', 'dao', 'shield', 'beast', 'gameplay'])
+    .toEqual(['base', 'basic', 'battle', 'resist', 'ignore', 'dao', 'shield', 'beast', 'gameplay'])
+  expect(p.data.attributeGroups[1].options.map((option: any) => option.key)).toEqual(
+    ['attack', 'hp', 'defense', 'speed', 'crit_damage_buff', 'crit_damage_debuff'].flatMap(key => [`${key}.current`, `${key}.delta`]),
+  )
+  expect(new Set(p.data.attributeGroups.flatMap((group: any) => group.options.map((option: any) => option.key))).size).toBe(121)
   expect(p.data.attributeGroups[0].options).toHaveLength(25)
   expect(p.data.attributeGroups.reduce((count: number, group: any) => count + group.options.length, 0)).toBe(121)
   expect(selected(p)).toEqual(pairs)

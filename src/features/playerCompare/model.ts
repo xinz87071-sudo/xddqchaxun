@@ -21,15 +21,11 @@ export const BASE_ATTRIBUTES = [
  * 44 项百分比/整数战斗属性。攻击/生命/防御/敏捷是超大整数基础值，
  * 已由战力与等级体现，不进入相对对比。
  */
-const COMPARED_EXTRA_GROUPS: readonly ExtraAttributeGroupId[] = [
-  'combat', 'battle', 'resist', 'ignore', 'dao', 'shield', 'beast', 'gameplay',
-]
+const COMPARED_EXTRA_ATTRIBUTES = EXTRA_ATTRIBUTES.filter((attr) => attr.format !== 'bigint')
 
 export const ATTRIBUTES = [
   ...BASE_ATTRIBUTES,
-  ...EXTRA_ATTRIBUTES
-    .filter((attr) => COMPARED_EXTRA_GROUPS.includes(attr.group))
-    .map((attr) => ({ key: attr.key, name: attr.label, percent: attr.format === 'percent' })),
+  ...COMPARED_EXTRA_ATTRIBUTES.map((attr) => ({ key: attr.key, name: attr.label, percent: attr.format === 'percent' })),
 ]
 export type Attribute = (typeof ATTRIBUTES)[number]
 export type AttributeKey = Attribute['key']
@@ -37,7 +33,7 @@ export type AttributeValue = number | string | null
 export type Values = Record<AttributeKey, AttributeValue>
 
 const extraGroup = <K extends string>(key: K, name: string, group: ExtraAttributeGroupId) => ({
-  key, name, keys: EXTRA_ATTRIBUTES.filter((attr) => attr.group === group).map((attr) => attr.key),
+  key, name, keys: COMPARED_EXTRA_ATTRIBUTES.filter((attr) => attr.group === group).map((attr) => attr.key),
 })
 
 export const GROUPS = [
@@ -48,7 +44,7 @@ export const GROUPS = [
   { key: 'heal', name: '强疗 / 弱疗', keys: ['strong_heal', 'weak_heal'] },
   { key: 'parry', name: '格挡', keys: ['parry', 'reduce_parry'] },
   { key: 'armor', name: '破甲', keys: ['breaking_armor', 'reduce_breaking_armor'] },
-  extraGroup('combat', '核心增减', 'combat'),
+  extraGroup('basic', '基础', 'basic'),
   extraGroup('battle', '战斗属性', 'battle'),
   extraGroup('resist', '战斗抗性', 'resist'),
   extraGroup('ignore', '无视', 'ignore'),

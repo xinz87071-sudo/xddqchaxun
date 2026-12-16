@@ -101,6 +101,11 @@ describe('extra attribute trend columns', () => {
     expect(EXTRA_ATTRIBUTES).toHaveLength(48)
     expect(ATTRIBUTE_TREND_COLUMNS).toHaveLength(121)
     expect(ATTRIBUTE_TREND_EXTRA_GROUPS.map((group) => group.id)).toEqual(EXTRA_ATTRIBUTE_GROUPS.map((group) => group.id))
+    const basic = ATTRIBUTE_TREND_EXTRA_GROUPS.find((group) => group.id === 'basic')!
+    expect(basic.columns.map((column) => column.key)).toEqual(
+      ['attack', 'hp', 'defense', 'speed', 'crit_damage_buff', 'crit_damage_debuff'].flatMap((key) => [`${key}.current`, `${key}.delta`]),
+    )
+    expect(new Set(ATTRIBUTE_TREND_EXTRA_GROUPS.flatMap((group) => group.columns.map((column) => column.key))).size).toBe(96)
     expect(ATTRIBUTE_TREND_EXTRA_GROUPS.reduce((count, group) => count + group.columns.length, 0)).toBe(96)
     expect(ATTRIBUTE_TREND_COLUMNS.filter((column) => column.defaultVisible)).toHaveLength(9)
     expect(ATTRIBUTE_TREND_EXTRA_GROUPS.flatMap((group) => group.columns).every((column) => !column.defaultVisible)).toBe(true)

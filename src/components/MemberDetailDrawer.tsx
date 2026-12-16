@@ -97,6 +97,7 @@ type DisplayAttribute = {
   label: string
   value: string
   description?: string
+  format?: string
 }
 
 function memberAttributeSections(member: Member) {
@@ -110,12 +111,11 @@ function memberAttributeSections(member: Member) {
       const value = formatExtraAttributeValue(member.extra_attributes?.[attr.key], attr.format)
       attributes.push({ ...attr, value })
     }
-    if (id === 'combat') attributes.unshift(...core)
     return { id, name, attributes }
   })
   return ATTRIBUTE_SECTIONS.map(({ id, name, groups: ids }) => ({
     id, name,
-    groups: groups.filter(group => ids.some(groupId => groupId === group.id)),
+    groups: id === 'core' ? [{ id, name, attributes: core }] : groups.filter(group => ids.some(groupId => groupId === group.id)),
   }))
 }
 
@@ -168,11 +168,11 @@ function MemberAttributePanel({ member }: { member: Member }) {
               <h3 className="member-attribute-group__title">{group.name}</h3>
             )}
             <div className="member-attribute-grid">
-              {group.attributes.map(({ key, label, value, description }) => (
+              {group.attributes.map(({ key, label, value, description, format }) => (
                 <div className="member-attribute-card" key={key} title={description}>
                   <div className="member-attribute-card__label"><span>{label}</span></div>
                   <strong className="member-attribute-card__value--raw">
-                    {group.id === 'basic' ? <BasicAttributeValue label={label} value={value} /> : value}
+                    {format === 'bigint' ? <BasicAttributeValue label={label} value={value} /> : value}
                   </strong>
                   {description && <span className="sr-only">{description}</span>}
                 </div>

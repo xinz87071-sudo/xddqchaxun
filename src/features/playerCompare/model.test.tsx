@@ -166,7 +166,7 @@ describe('comparison selection, snapshots and statistics', () => {
     expect(visibleAttributes('focus', [])).toEqual([])
     expect(visibleAttributes('focus', ['reduce_breaking_armor', 'damage_buff']).map((attr) => attr.key)).toEqual(['damage_buff', 'reduce_breaking_armor'])
     expect(visibleAttributes('spirit', []).map((attr) => attr.key)).toEqual(['strong_spirit', 'weak_spirit'])
-    expect(visibleAttributes('combat', []).map((attr) => attr.key)).toEqual(['crit_damage_buff', 'crit_damage_debuff'])
+    expect(visibleAttributes('basic', []).map((attr) => attr.key)).toEqual(['crit_damage_buff', 'crit_damage_debuff'])
     expect(visibleAttributes('battle', []).map((attr) => attr.key)).toEqual(['stun', 'crit', 'combo', 'counter', 'dodge', 'lifesteal'])
     expect(visibleAttributes('gameplay', [])).toHaveLength(18)
   })

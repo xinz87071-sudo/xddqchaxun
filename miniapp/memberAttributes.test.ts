@@ -79,7 +79,7 @@ describe('miniapp member detail attributes', () => {
       instance.selectAttributeSection({ currentTarget: { dataset: { index } } })
       expect(instance.data.attributeSectionIndex).toBe(index)
       const entries = index === 0 ? member.attributes : section.groups.flatMap((group: any) => group.attributes)
-      expect(entries).toHaveLength([12, 4, 14, 10, 18][index])
+      expect(entries).toHaveLength([10, 6, 14, 10, 18][index])
       for (const item of entries) labels.add(item.label)
       if (index === 1) expect(entries[0].value).toBe(huge)
       if (index === 2) expect(entries[0].value).toBe('0%')

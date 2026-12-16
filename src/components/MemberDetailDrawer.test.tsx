@@ -235,17 +235,17 @@ describe('MemberDetailDrawer', () => {
       .map((match) => match[1])
 
     expect(html.match(/class="member-attribute-grid"/g)).toHaveLength(1)
-    expect(html.match(/class="member-attribute-card"/g)).toHaveLength(12)
+    expect(html.match(/class="member-attribute-card"/g)).toHaveLength(10)
     expect(labels).toEqual([
       '增伤', '减伤', '强灵', '弱灵', '强疗', '弱疗',
-      '格挡', '抗格挡', '破甲', '抗破甲', '强化暴伤', '弱化暴伤',
+      '格挡', '抗格挡', '破甲', '抗破甲',
     ])
     expect(attributeGrid).not.toContain('<svg')
     expect(html.match(/<span>属性<\/span>/g)).toHaveLength(1)
     expect(html).not.toContain('六维属性')
     expect(html).not.toContain('格挡与破甲')
     expect(html).not.toContain('member-combat-attribute-grid')
-    expect(attributeGrid.match(/<span class="sr-only">/g)).toHaveLength(6)
+    expect(attributeGrid.match(/<span class="sr-only">/g)).toHaveLength(4)
     expect(attributeGrid).not.toContain('member-attribute-card__description')
     expect(attributeGrid).toContain('title="高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。"')
     expect(attributeGrid).toContain('title="用于与对方格挡比较，影响对方格挡效果的触发。"')
