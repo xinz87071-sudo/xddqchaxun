@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest'
 const endpoint = '/api/mini/preferences/attribute-trend'
 const event = (dataset: object) => ({ currentTarget: { dataset } })
 const pairs = ['healDelta', 'spiritDelta', 'resistanceDelta', 'offenseDelta']
+const extraModule = { exports: {} }
+vm.runInNewContext(fs.readFileSync(new URL('./services/extraAttributes.js', import.meta.url), 'utf8'), { module: extraModule })
 const source = fs.readFileSync(new URL('./pages/guild-trends/index.js', import.meta.url), 'utf8')
 const trend = {
   startDate: '2026-12-01', endDate: '2026-12-08', memberCount: 2, power: { rows: [] },
@@ -14,6 +16,9 @@ const trend = {
       strong_spirit: { delta: '-4' }, weak_spirit: { delta: '30' },
       reduce_breaking_armor: { delta: '9007199254740993.25' }, reduce_parry: { delta: '1.75' },
       breaking_armor: { delta: '0' }, parry: { delta: '0' },
+      dodge: { current: '19330', delta: '200' },
+      attack: { current: '58416263292600', delta: '500' },
+      beast_suppress: { current: '4843', delta: '0' },
     } },
     { name: '乙', attributes: { strong_heal: { delta: '1' }, weak_heal: { delta: null } } },
   ] },
@@ -34,6 +39,7 @@ function fixture(initial: string[] | null = null) {
     return data
   })
   const services: Record<string, object> = {
+    extraAttributes: extraModule.exports,
     api: { get, post, newVisit: () => 'fixture-trend' }, auth: { ensureLogin: async () => identity(), readStoredIdentity: identity },
     theme: { syncPage() {} }, format: { formatNumber: String, formatPower: String },
   }
@@ -52,12 +58,16 @@ function fixture(initial: string[] | null = null) {
 }
 const selected = (p: any) => p.data.attributeOptions.filter((option: any) => option.checked).map((o: any) => o.key)
 
-it('shows the 25 web columns, preserves exact pair sums and missing samples, and orders by pair totals', async () => {
+it('shows all website columns, preserves exact pair sums and missing samples, and orders by pair totals', async () => {
   const f = fixture(pairs)
   const p = await f.open()
-  expect(p.data.attributeOptions).toHaveLength(25)
-  expect(p.data.attributeOptions.slice(-4).map((o: any) => o.label))
+  expect(p.data.attributeOptions).toHaveLength(121)
+  expect(p.data.attributeOptions.slice(21, 25).map((o: any) => o.label))
     .toEqual(['强弱疗和提升', '强弱灵和提升', '抗破甲＋抗格挡提升', '破甲＋格挡提升'])
+  expect(p.data.attributeGroups.map((group: any) => group.id))
+    .toEqual(['base', 'combat', 'basic', 'battle', 'resist', 'ignore', 'dao', 'shield', 'beast', 'gameplay'])
+  expect(p.data.attributeGroups[0].options).toHaveLength(25)
+  expect(p.data.attributeGroups.reduce((count: number, group: any) => count + group.options.length, 0)).toBe(121)
   expect(selected(p)).toEqual(pairs)
   expect(p.data.rows[0].cells.map((c: any) => c.text)).toEqual(['甲', '+1.65%', '+3%', '+9007199254740995', '0'])
   expect(p.data.rows[1].cells.map((c: any) => c.text)).toEqual(['乙', '—', '—', '—', '—'])
@@ -65,6 +75,26 @@ it('shows the 25 web columns, preserves exact pair sums and missing samples, and
   expect(p.data.columns[1].sorted).toBe(true)
   await p.toggleAttribute(event({ key: 'healDelta' }))
   expect(p.data.columns.some((c: any) => c.sorted)).toBe(false)
+})
+
+it('renders newly added extra attributes with exact percent and raw big-integer deltas', async () => {
+  const f = fixture([])
+  const p = await f.open()
+  const battle = p.data.attributeGroups.find((group: any) => group.id === 'battle')
+  expect(battle.options.map((option: any) => option.key)).toEqual([
+    'stun.current', 'stun.delta', 'crit.current', 'crit.delta',
+    'combo.current', 'combo.delta', 'counter.current', 'counter.delta',
+    'dodge.current', 'dodge.delta', 'lifesteal.current', 'lifesteal.delta',
+  ])
+  await p.toggleAttribute(event({ key: 'dodge.delta' }))
+  await p.toggleAttribute(event({ key: 'attack.current' }))
+  await p.toggleAttribute(event({ key: 'beast_suppress.delta' }))
+  expect(p.data.columns.map((column: any) => column.key)).toEqual(['name', 'attack.current', 'dodge.delta', 'beast_suppress.delta'])
+  expect(p.data.rows[0].cells.map((cell: any) => cell.text)).toEqual(['甲', '58416263292600', '+20%', '0'])
+  expect(p.data.rows[1].cells.map((cell: any) => cell.text)).toEqual(['乙', '—', '—', '—'])
+  expect(f.post).toHaveBeenLastCalledWith(endpoint, {
+    identityId: 11, accountId: 27, columns: ['attack.current', 'dodge.delta', 'beast_suppress.delta'],
+  })
 })
 
 it('saves automatically, restores guest and account settings independently, including zero checked', async () => {

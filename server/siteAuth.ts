@@ -10,7 +10,7 @@ export type SiteRole = 'admin' | 'member' | 'user'
 
 const MAX_ALLIANCE_TAG_BATCH = 5_000
 const MAX_MANUAL_GUILD_RATING_BATCH = 100
-const MAX_ATTRIBUTE_TREND_COLUMNS = 40
+const MAX_ATTRIBUTE_TREND_COLUMNS = 200
 const ATTRIBUTE_TREND_COLUMN_KEY = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?$/i
 
 function normalizeAttributeTrendColumns(value: unknown): string[] | null {

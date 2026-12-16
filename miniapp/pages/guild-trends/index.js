@@ -9,7 +9,7 @@ const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 const POWER = [['name','成员'],['maxPower','最高战力'],['minPower','最低战力'],['powerDelta','战力提升'],['maxLevel','最高等级'],['minLevel','最低等级'],['levelDelta','等级提升']]
 const powerKeys = new Set(['minPower', 'maxPower', 'powerDelta'])
 const attribute = (key, label, percent, legacy, tone) => ({ key, label, percent, legacy, tone, defaultVisible: Boolean(legacy) })
-const ATTRIBUTES = [
+const BASE_ATTRIBUTES = [
   attribute('damage_buff.current', '当前增伤', true, 'currentDamageBuff'),
   attribute('damage_reduction.current', '当前减伤', true, 'currentDamageReduction'),
   attribute('damage_buff.delta', '增伤提升', true, 'damageBuffDelta', 'buff'),
@@ -25,6 +25,16 @@ const ATTRIBUTES = [
   { key: 'spiritDelta', label: '强弱灵和提升', percent: true, pair: ['strong_spirit', 'weak_spirit'] },
   { key: 'resistanceDelta', label: '抗破甲＋抗格挡提升', percent: false, pair: ['reduce_breaking_armor', 'reduce_parry'] },
   { key: 'offenseDelta', label: '破甲＋格挡提升', percent: false, pair: ['breaking_armor', 'parry'] },
+]
+const { EXTRA_ATTRIBUTES: EXTRA_ATTRIBUTE_DEFS, EXTRA_ATTRIBUTE_GROUPS } = require('../../services/extraAttributes')
+const EXTRA_ATTRIBUTES = EXTRA_ATTRIBUTE_DEFS.flatMap(({ key, label, format, group }) => [
+  { ...attribute(`${key}.current`, `当前${label}`, format === 'percent'), group },
+  { ...attribute(`${key}.delta`, `${label}提升`, format === 'percent'), group },
+])
+const ATTRIBUTES = [...BASE_ATTRIBUTES, ...EXTRA_ATTRIBUTES]
+const ATTRIBUTE_GROUPS = [
+  { id: 'base', name: '基础属性', columns: BASE_ATTRIBUTES },
+  ...EXTRA_ATTRIBUTE_GROUPS.map(group => ({ ...group, columns: EXTRA_ATTRIBUTES.filter(column => column.group === group.id) })),
 ]
 const ATTRIBUTES_BY_KEY = new Map(ATTRIBUTES.map(column => [column.key, column]))
 const DEFAULT_KEYS = ATTRIBUTES.filter(column => column.defaultVisible).map(column => column.key)
@@ -180,7 +190,7 @@ const sameOwner = (a, b) => Boolean(a && b && a.identityId === b.identityId && a
 Page({
   data: { view: 'power', theme: 'light', loading: true, error: '', trend: null, powerMode: 'percent', limit: 0, limits: LIMITS,
     startDate: '', endDate: '', memberCountText: '', canStart: false, canEnd: false, calendar: null, weekdays: WEEKDAYS,
-    attributesOpen: false, attributeOptions: [], attributeCount: 0, preferenceStatus: 'idle',
+    attributesOpen: false, attributeOptions: [], attributeGroups: [], attributeCount: 0, preferenceStatus: 'idle',
     cards: [], columns: [], rows: [], tableWidth: 0, note: '', emptyTitle: '', emptyDetail: '', fromDetail: false },
   onLoad(options = {}) {
     theme.syncPage(this)
@@ -277,7 +287,13 @@ Page({
     this._dates = dates
     this.setData({ startDate, endDate, memberCountText: formatNumber(trend?.memberCount), canStart: dates.some(day => day < endDate), canEnd: dates.some(day => day > startDate),
       limit, columns, rows, tableWidth, cards: power ? powerCards(section, trend?.memberCount) : attributeCards(source, trend?.memberCount),
-      attributeCount: selected.length, attributeOptions: ATTRIBUTES.map(({ key, label }) => ({ key, label, checked: this._shown.has(key) })), emptyTitle, emptyDetail, note })
+      attributeCount: selected.length,
+      attributeOptions: ATTRIBUTES.map(({ key, label }) => ({ key, label, checked: this._shown.has(key) })),
+      attributeGroups: ATTRIBUTE_GROUPS.map(group => ({
+        id: group.id, name: group.name,
+        options: group.columns.map(({ key, label }) => ({ key, label, checked: this._shown.has(key) })),
+      })),
+      emptyTitle, emptyDetail, note })
   },
   openCalendar(event) {
     const { endpoint } = dataset(event)

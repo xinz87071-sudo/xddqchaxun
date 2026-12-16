@@ -33,6 +33,24 @@
   border-radius: 0.65rem;
   background: var(--bg-s1);
   box-shadow: 0 8px 24px #0004;
+  max-height: min(72vh, 36rem);
+  overflow-y: auto;
+}
+
+.guild-trend-attribute-group__title {
+  grid-column: 1 / -1;
+  margin-top: 0.25rem;
+  padding: 0.3rem 0.25rem 0;
+  border-top: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.guild-trend-attribute-group__title:first-of-type {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
 }
 
 .guild-trend-attribute-picker__options label {

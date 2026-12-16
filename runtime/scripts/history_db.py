@@ -99,14 +99,58 @@ def member_combat_attribute_values(
     )
 
 
-EXTRA_ATTRIBUTE_LABELS = frozenset("""
-    强化暴伤 弱化暴伤 攻击 生命 防御 敏捷
-    击晕 暴击 连击 反击 闪避 吸血 抗击晕 抗连击 抗暴击 抗闪避 抗反击 抗吸血
-    无视战斗属性 无视战斗抗性 强化道法伤害 弱化道法伤害 道法连击 抗道法连击 护盾 弱化护盾
-    灵兽压制 抗灵兽压制 灵兽鼓舞 抗灵兽鼓舞 强化玄诀 弱化玄诀 强化法相 弱化法相
-    强化本命物 弱化本命物 无双击破 无双守护 神躯威压 神躯抗性 至宝威压 至宝抗性
-    本源威压 本源抗性 丹道威压 丹道抗性 灵压 道力抗性
-""".split())
+EXTRA_ATTRIBUTE_KEY_BY_LABEL = {
+    '强化暴伤': 'crit_damage_buff',
+    '弱化暴伤': 'crit_damage_debuff',
+    '攻击': 'attack',
+    '生命': 'hp',
+    '防御': 'defense',
+    '敏捷': 'speed',
+    '击晕': 'stun',
+    '暴击': 'crit',
+    '连击': 'combo',
+    '反击': 'counter',
+    '闪避': 'dodge',
+    '吸血': 'lifesteal',
+    '抗击晕': 'resist_stun',
+    '抗连击': 'resist_combo',
+    '抗暴击': 'resist_crit',
+    '抗闪避': 'resist_dodge',
+    '抗反击': 'resist_counter',
+    '抗吸血': 'resist_lifesteal',
+    '无视战斗属性': 'ignore_battle',
+    '无视战斗抗性': 'ignore_resist',
+    '强化道法伤害': 'dao_damage_buff',
+    '弱化道法伤害': 'dao_damage_debuff',
+    '道法连击': 'dao_combo',
+    '抗道法连击': 'resist_dao_combo',
+    '护盾': 'shield',
+    '弱化护盾': 'weaken_shield',
+    '灵兽压制': 'beast_suppress',
+    '抗灵兽压制': 'resist_beast_suppress',
+    '灵兽鼓舞': 'beast_inspire',
+    '抗灵兽鼓舞': 'resist_beast_inspire',
+    '强化玄诀': 'xuanjue_buff',
+    '弱化玄诀': 'xuanjue_debuff',
+    '强化法相': 'faxiang_buff',
+    '弱化法相': 'faxiang_debuff',
+    '强化本命物': 'benming_buff',
+    '弱化本命物': 'benming_debuff',
+    '无双击破': 'wushuang_break',
+    '无双守护': 'wushuang_guard',
+    '神躯威压': 'shenqu_pressure',
+    '神躯抗性': 'shenqu_resist',
+    '至宝威压': 'zhibao_pressure',
+    '至宝抗性': 'zhibao_resist',
+    '本源威压': 'benyuan_pressure',
+    '本源抗性': 'benyuan_resist',
+    '丹道威压': 'dandao_pressure',
+    '丹道抗性': 'dandao_resist',
+    '灵压': 'spirit_pressure',
+    '道力抗性': 'daoli_resist',
+}
+EXTRA_ATTRIBUTE_KEYS = frozenset(EXTRA_ATTRIBUTE_KEY_BY_LABEL.values())
+EXTRA_ATTRIBUTE_LABELS = frozenset(EXTRA_ATTRIBUTE_KEY_BY_LABEL)
 
 
 def member_extra_attributes_json(result: dict[str, Any]) -> str | None:
@@ -127,6 +171,44 @@ def member_extra_attributes_json(result: dict[str, Any]) -> str | None:
     if not extra:
         return None
     return json.dumps(extra, ensure_ascii=False, separators=(',', ':'))
+
+
+def row_column_value(row: Any, column: str) -> Any:
+    """Read an optional column from sqlite3.Row/dict fixtures without assuming migrations."""
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return row.get(column) if isinstance(row, dict) else None
+    return row[column] if column in keys else None
+
+
+def parse_extra_attribute_values(raw: Any) -> dict[str, Decimal]:
+    """Read stored extra_attributes JSON maps (Chinese labels or canonical keys)."""
+    if raw in (None, ''):
+        return {}
+    payload = raw
+    if isinstance(raw, str):
+        try:
+            payload = json.loads(raw, parse_float=Decimal)
+        except (TypeError, ValueError):
+            return {}
+    if not isinstance(payload, dict):
+        return {}
+    values: dict[str, Decimal] = {}
+    for label, value in payload.items():
+        key = EXTRA_ATTRIBUTE_KEY_BY_LABEL.get(label)
+        if key is None and label in EXTRA_ATTRIBUTE_KEYS:
+            key = label
+        elif key is not None and payload.get(key) is not None:
+            # Match extraAttributeMap and rankings even when labels appear last.
+            continue
+        if key is None or value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip().replace(',', '')
+        if not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', text):
+            continue
+        values[key] = Decimal(text)
+    return values
 
 
 def merge_extra_sql(table: str) -> str:
@@ -3004,6 +3086,13 @@ def query_union_monthly_trends(
             if value is not None and (previous is None or value > previous):
                 peaks[column] = value
 
+    def record_row_attribute_peaks(peaks: dict[str, Decimal], row: sqlite3.Row) -> None:
+        record_attribute_peak(peaks, row, attribute_columns)
+        for key, value in parse_extra_attribute_values(row_column_value(row, 'extra_attributes')).items():
+            previous = peaks.get(key)
+            if previous is None or value > previous:
+                peaks[key] = value
+
     def legacy_delta_number(value: str | None) -> int | float | None:
         if value is None:
             return None
@@ -3013,9 +3102,18 @@ def query_union_monthly_trends(
     normalized_region_id = int(region_id)
     normalized_union_id = to_text(union_id)
     with closing(connect_db(db_path)) as conn:
+        def table_columns(table: str) -> set[str]:
+            return {to_text(row[1]) for row in conn.execute(f'pragma table_info({table})')}
+
+        has_daily_extra = 'extra_attributes' in table_columns('member_daily_history')
+        has_latest_extra = 'extra_attributes' in table_columns('member_latest_attributes')
+        daily_extra_projection = ', extra_attributes' if has_daily_extra else ''
+        latest_extra_projection = ', attrs.extra_attributes' if has_latest_extra else ', null as extra_attributes'
+        extra_text_condition = " or nullif(trim(extra_attributes), '') is not null" if has_daily_extra else ''
+        has_any_attribute_text = f"({has_attribute_text}){extra_text_condition}"
         active_rows = conn.execute(
             f'''
-            select status.player_id, status.player_name, status.union_name, {latest_projection}
+            select status.player_id, status.player_name, status.union_name, {latest_projection}{latest_extra_projection}
             from member_union_status as status
             left join member_latest_attributes as attrs on attrs.player_id = status.player_id
             where status.region_id = ? and status.union_id = ? and status.departed_at is null
@@ -3072,12 +3170,12 @@ def query_union_monthly_trends(
         available_dates = [to_text(row['recorded_day']) for row in available_date_rows]
         bonus_available_date_rows = conn.execute(
             f'''
-            select recorded_day, {attribute_projection}
+            select recorded_day, {attribute_projection}{daily_extra_projection}
             from member_daily_history
             where region_id = ? and union_id = ?
               and player_id in ({placeholders})
               and recorded_day != ''
-              and ({has_attribute_text})
+              and ({has_any_attribute_text})
             order by recorded_day asc
             ''',
             [normalized_region_id, normalized_union_id, *active_members],
@@ -3085,7 +3183,10 @@ def query_union_monthly_trends(
         bonus_days: set[str] = set()
         for row in bonus_available_date_rows:
             day = to_text(row['recorded_day'])
-            if day not in bonus_days and any(parse_attribute(row[column]) is not None for column in attribute_columns):
+            if day in bonus_days:
+                continue
+            if (any(parse_attribute(row[column]) is not None for column in attribute_columns)
+                    or parse_extra_attribute_values(row_column_value(row, 'extra_attributes'))):
                 bonus_days.add(day)
         bonus_available_dates = sorted(bonus_days)
         selected_start_date = range_start.isoformat()
@@ -3116,7 +3217,7 @@ def query_union_monthly_trends(
         month_rows = conn.execute(
             f'''
             select player_id, player_name, recorded_day, recorded_at, fight_power, realm_id,
-                   {attribute_projection}
+                   {attribute_projection}{daily_extra_projection}
             from member_daily_history
             where region_id = ? and union_id = ?
               and player_id in ({placeholders})
@@ -3128,7 +3229,7 @@ def query_union_monthly_trends(
 
         period_peaks: dict[str, dict[str, Decimal]] = {}
         for row in month_rows:
-            record_attribute_peak(period_peaks.setdefault(to_text(row['player_id']), {}), row, attribute_columns)
+            record_row_attribute_peaks(period_peaks.setdefault(to_text(row['player_id']), {}), row)
         # Use the stable player ID, not their current guild, for the historical record.
         # Stream only rows for players with an attribute sample inside the selected range.
         prior_peaks: dict[str, dict[str, Decimal]] = {
@@ -3138,17 +3239,17 @@ def query_union_monthly_trends(
             prior_placeholders = ', '.join('?' for _ in prior_peaks)
             prior_rows = conn.execute(
                 f'''
-                select player_id, {attribute_projection}
+                select player_id, {attribute_projection}{daily_extra_projection}
                 from member_daily_history
                 where player_id in ({prior_placeholders})
                   and recorded_day != '' and recorded_day < ?
-                  and ({has_attribute_text})
+                  and ({has_any_attribute_text})
                 ''',
                 [*prior_peaks, selected_start_date],
             )
             for row in prior_rows:
                 player_id = to_text(row['player_id'])
-                record_attribute_peak(prior_peaks[player_id], row, period_peaks[player_id])
+                record_row_attribute_peaks(prior_peaks[player_id], row)
 
     months = sorted({to_text(row['recorded_day'])[:7] for row in month_rows if to_text(row['recorded_day'])[:7]}, reverse=True)
     rows_by_member: dict[str, list[sqlite3.Row]] = {player_id: [] for player_id in active_members}
@@ -3197,6 +3298,18 @@ def query_union_monthly_trends(
             attributes[column] = {
                 'current': attribute_text(current) if current is not None else None,
                 'delta': attribute_delta(baseline.get(column), peaks.get(column)),
+            }
+        extra_current = parse_extra_attribute_values(
+            row_column_value(latest_rows_by_member[player_id], 'extra_attributes')
+        )
+        for key in EXTRA_ATTRIBUTE_KEY_BY_LABEL.values():
+            current = extra_current.get(key)
+            delta = attribute_delta(baseline.get(key), peaks.get(key))
+            if current is None and delta is None:
+                continue
+            attributes[key] = {
+                'current': attribute_text(current) if current is not None else None,
+                'delta': delta,
             }
         buff_delta = legacy_delta_number(attributes['damage_buff']['delta'])
         reduction_delta = legacy_delta_number(attributes['damage_reduction']['delta'])

@@ -42,7 +42,10 @@
       <view wx:if="{{view === 'bonus'}}" class="trend-attribute-picker {{attributesOpen ? 'is-open' : ''}}">
         <button class="trend-trigger" aria-label="显示属性" disabled="{{loading || !trend || preferenceStatus === 'loading' || preferenceStatus === 'load-error'}}" bindtap="toggleAttributePicker"><text aria-hidden="true">☷</text><text>显示属性</text><text class="tone-muted">{{preferenceStatus === 'loading' ? '读取中…' : attributeCount + ' 项'}}</text></button>
         <view wx:if="{{attributesOpen}}" class="trend-attribute-options" catchtap="keepPopoverOpen">
-          <button wx:for="{{attributeOptions}}" wx:key="key" data-key="{{item.key}}" disabled="{{preferenceStatus === 'loading' || preferenceStatus === 'load-error'}}" aria-label="{{item.label}}{{item.checked ? '，已选' : '，未选'}}" bindtap="toggleAttribute"><view class="trend-checkbox {{item.checked ? 'checked' : ''}}" aria-hidden="true">{{item.checked ? '✓' : ''}}</view><text>{{item.label}}</text></button>
+          <view wx:for="{{attributeGroups}}" wx:key="id" class="trend-attribute-group">
+            <text class="trend-attribute-group-title">{{item.name}}</text>
+            <button wx:for="{{item.options}}" wx:for-item="option" wx:key="key" data-key="{{option.key}}" disabled="{{preferenceStatus === 'loading' || preferenceStatus === 'load-error'}}" aria-label="{{option.label}}{{option.checked ? '，已选' : '，未选'}}" bindtap="toggleAttribute"><view class="trend-checkbox {{option.checked ? 'checked' : ''}}" aria-hidden="true">{{option.checked ? '✓' : ''}}</view><text>{{option.label}}</text></button>
+          </view>
         </view>
       </view>
       <view wx:if="{{view === 'bonus' && !loading && trend && (preferenceStatus === 'load-error' || preferenceStatus === 'save-error')}}" class="trend-pref-error">

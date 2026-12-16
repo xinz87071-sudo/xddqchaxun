@@ -767,6 +767,90 @@ class HistoryDbTests(unittest.TestCase):
         self.assertEqual(single['bonus']['rows'][0]['attributes']['strong_spirit'], {'current': '11265', 'delta': '10'})
         self.assertIsNone(single['bonus']['rows'][0]['attributes']['damage_reduction']['delta'])
 
+    def test_query_union_monthly_trends_tolerates_schema_without_extra_attributes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(path)) as conn:
+                init_db(conn)
+                conn.execute('alter table member_daily_history drop column extra_attributes')
+                conn.execute('alter table member_latest_attributes drop column extra_attributes')
+                conn.execute('''insert into member_union_status (
+                    region_id, union_id, player_id, player_name, union_name,
+                    last_power, first_seen_at, last_seen_at
+                ) values (408, '4081', 'p1', '甲', '测试盟', '100', '2026-08-01', '2026-08-05')''')
+                conn.executemany('''insert into member_daily_history (
+                    player_id, recorded_day, recorded_at, region_id, union_id, player_name, union_name,
+                    fight_power, damage_buff
+                ) values ('p1', ?, ?, 408, '4081', '甲', '测试盟', '100', ?)''', [
+                    ('2026-08-01', '2026-08-01', '100'),
+                    ('2026-08-03', '2026-08-03', '150'),
+                ])
+                conn.commit()
+
+            result = query_union_monthly_trends(408, '4081', start_date='2026-08-03', end_date='2026-08-05', db_path=path)
+
+        self.assertEqual(result['bonus']['rows'][0]['attributes']['damage_buff'], {'current': None, 'delta': '50'})
+        self.assertNotIn('dodge', result['bonus']['rows'][0]['attributes'])
+
+    def test_extra_attributes_prefer_canonical_keys_and_preserve_numeric_json_precision(self):
+        values = history_db.parse_extra_attribute_values(
+            '{"dodge":"0","闪避":"123","攻击":900719925474099312345.125,"灵压":false}'
+        )
+        self.assertEqual(str(values['attack']), '900719925474099312345.125')
+        self.assertEqual(values['dodge'], 0)
+        self.assertNotIn('spirit_pressure', values)
+
+    def test_query_union_monthly_trends_reads_extra_attributes_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(path)) as conn:
+                init_db(conn)
+                conn.execute('''insert into member_union_status (
+                    region_id, union_id, player_id, server_id, player_name, union_name,
+                    last_power, first_seen_at, last_seen_at
+                ) values (408, '4081', 'p1', 1, '甲', '测试盟', '100', '2026-07-20', '2026-08-05')''')
+                conn.execute('''insert into member_latest_attributes (
+                    player_id, server_id, region_id, union_id, player_name, union_name,
+                    extra_attributes, updated_at
+                ) values ('p1', 1, 408, '4081', '甲', '测试盟', ?, '2026-08-05 12:00:00')''', (
+                    json.dumps({
+                        '闪避': '19330', '攻击': '58416263292600', '灵兽压制': '4843',
+                        '强化暴伤': '3923', '无视战斗属性': '0',
+                    }, ensure_ascii=False),
+                ))
+                conn.executemany('''insert into member_daily_history (
+                    player_id, recorded_day, recorded_at, region_id, union_id, server_id,
+                    player_name, union_name, fight_power, damage_buff, extra_attributes
+                ) values ('p1', ?, ?, 408, '4081', 1, '甲', '测试盟', ?, ?, ?)''', [
+                    ('2026-07-20', '2026-07-20 01:00:00', '', None,
+                     json.dumps({'闪避': '18000', '攻击': '58416263291000', '灵兽压制': '4000'}, ensure_ascii=False)),
+                    # Extra-only day: counts towards bonusAvailableDates and the baseline peaks.
+                    ('2026-07-25', '2026-07-25 01:00:00', '', None,
+                     json.dumps({'闪避': '18500'}, ensure_ascii=False)),
+                    ('2026-08-01', '2026-08-01 01:00:00', '100', None,
+                     json.dumps({'闪避': '19000', '攻击': '58416263292000', '灵兽压制': '4500', '强化暴伤': '3900'}, ensure_ascii=False)),
+                    ('2026-08-03', '2026-08-03 01:00:00', '120', '110',
+                     json.dumps({'闪避': '19200', '攻击': '58416263291999', '灵兽压制': '4200', '强化暴伤': 'bad'}, ensure_ascii=False)),
+                    # Canonical API keys are accepted alongside Chinese labels.
+                    ('2026-08-04', '2026-08-04 01:00:00', '130', '130',
+                     json.dumps({'dodge': '19150', 'attack': '58416263292500', 'beast_suppress': '4843'}, ensure_ascii=False)),
+                    ('2026-08-05', '2026-08-05 01:00:00', '140', '120', None),
+                ])
+                conn.commit()
+
+            result = query_union_monthly_trends(408, '4081', start_date='2026-08-03', end_date='2026-08-05', db_path=path)
+
+        self.assertIn('2026-07-25', result['bonusAvailableDates'])
+        attributes = result['bonus']['rows'][0]['attributes']
+        self.assertEqual(attributes['dodge'], {'current': '19330', 'delta': '200'})
+        self.assertEqual(attributes['attack'], {'current': '58416263292600', 'delta': '500'})
+        self.assertEqual(attributes['beast_suppress'], {'current': '4843', 'delta': '343'})
+        self.assertEqual(attributes['crit_damage_buff'], {'current': '3923', 'delta': None})
+        self.assertEqual(attributes['ignore_battle'], {'current': '0', 'delta': None})
+        self.assertNotIn('hp', attributes)
+        # Existing ten columns remain intact alongside the extra attributes.
+        self.assertEqual(attributes['damage_buff'], {'current': None, 'delta': None})
+
     def test_query_member_power_history_fills_daily_null_attrs_from_same_day_legacy_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / 'history.sqlite3'

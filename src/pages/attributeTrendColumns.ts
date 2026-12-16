@@ -1,4 +1,5 @@
 import type { GuildTrendAttribute, OwnGuildTrendBonusRow } from '../localData/types.ts'
+import { EXTRA_ATTRIBUTE_GROUPS, EXTRA_ATTRIBUTES, type ExtraAttributeGroupId } from '../localData/attributeCatalog.ts'
 
 type AttributeMetric = 'current' | 'delta'
 const PAIRED_ATTRIBUTE_DELTAS = [
@@ -26,6 +27,7 @@ interface AttributeTrendColumn {
   defaultVisible: boolean
   legacy?: LegacyValueKey
   tone?: string
+  extraGroup?: ExtraAttributeGroupId
 }
 
 export const ATTRIBUTE_TREND_COLUMNS: readonly AttributeTrendColumn[] = [
@@ -45,7 +47,30 @@ export const ATTRIBUTE_TREND_COLUMNS: readonly AttributeTrendColumn[] = [
     ['parry', '格挡'], ['reduce_parry', '抗格挡'], ['breaking_armor', '破甲'], ['reduce_breaking_armor', '抗破甲'],
   ] as const).flatMap(([key, label]) => [column(key, 'current', `当前${label}`, false), column(key, 'delta', `${label}提升`, false)]),
   ...PAIRED_ATTRIBUTE_DELTAS.map(({ key, label, percent }) => ({ key, label, percent, defaultVisible: false })),
+  ...EXTRA_ATTRIBUTES.flatMap((attribute): AttributeTrendColumn[] => [
+    {
+      key: `${attribute.key}.current`,
+      label: `当前${attribute.label}`,
+      percent: attribute.format === 'percent',
+      defaultVisible: false,
+      extraGroup: attribute.group,
+    },
+    {
+      key: `${attribute.key}.delta`,
+      label: `${attribute.label}提升`,
+      percent: attribute.format === 'percent',
+      defaultVisible: false,
+      extraGroup: attribute.group,
+    },
+  ]),
 ]
+
+export const ATTRIBUTE_TREND_BASE_COLUMNS = ATTRIBUTE_TREND_COLUMNS.filter((column) => !column.extraGroup)
+
+export const ATTRIBUTE_TREND_EXTRA_GROUPS = EXTRA_ATTRIBUTE_GROUPS.map((group) => ({
+  ...group,
+  columns: ATTRIBUTE_TREND_COLUMNS.filter((column) => column.extraGroup === group.id),
+}))
 
 function column(key: GuildTrendAttribute, metric: AttributeMetric, label: string, percent: boolean): AttributeTrendColumn {
   return { key: `${key}.${metric}`, label, percent, defaultVisible: false }

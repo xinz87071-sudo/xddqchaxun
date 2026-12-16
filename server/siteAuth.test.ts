@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import { ATTRIBUTE_TREND_COLUMNS } from '../src/pages/attributeTrendColumns.ts'
 import { SiteAuthError, SiteAuthService } from './siteAuth.ts'
 
 const roots: string[] = []
@@ -77,7 +78,8 @@ describe('site auth service', () => {
     const service = fixture()
     const first = registerTestUser(service, 'trend_preferences_one')
     const second = registerTestUser(service, 'trend_preferences_two', '31127467765', '二道友')
-    const columns = ['strong_heal.current', 'parry.delta']
+    const columns = ATTRIBUTE_TREND_COLUMNS.map(column => column.key)
+    expect(columns).toHaveLength(121)
 
     expect(service.getAttributeTrendColumns(first.user.id)).toBeNull()
     expect(service.setAttributeTrendColumns(first.user.id, columns)).toEqual(columns)
@@ -124,7 +126,7 @@ describe('site auth service', () => {
     expect(() => service.setAttributeTrendColumns(user.id, { columns })).toThrow(/列设置无效/)
     expect(() => service.setAttributeTrendColumns(user.id, [1])).toThrow(/列设置无效/)
     expect(() => service.setAttributeTrendColumns(user.id, ['with spaces'])).toThrow(/列设置无效/)
-    expect(() => service.setAttributeTrendColumns(user.id, Array(100).fill('healDelta'))).toThrow(/列设置无效/)
+    expect(() => service.setAttributeTrendColumns(user.id, Array(201).fill('healDelta'))).toThrow(/列设置无效/)
     expect(service.getAttributeTrendColumns(user.id)).toEqual(columns)
   })
 

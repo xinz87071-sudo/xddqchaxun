@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ChartNoAxesCombined, SlidersHorizontal, Swords, TrendingUp } from 'lucide-react'
 import { Link, useSearchParams } from '../router'
 import { useAuth } from '../auth/AuthContext'
@@ -26,7 +26,9 @@ import { AvailableTrendDatePicker } from './AvailableTrendDatePicker'
 import { formatPowerTrendDelta, formatPowerTrendPercent } from './powerTrendDisplay'
 
 import {
+  ATTRIBUTE_TREND_BASE_COLUMNS,
   ATTRIBUTE_TREND_COLUMNS,
+  ATTRIBUTE_TREND_EXTRA_GROUPS,
   formatAttributeTrendValue,
   isAttributeDelta,
   readAttributeTrendValue,
@@ -327,6 +329,21 @@ export function OwnGuildTrendPage() {
     toggle(key)
   }
 
+  function attributeOption({ key, label }: { key: AttributeTrendColumnKey; label: string }) {
+    return (
+      <label key={key}>
+        <input
+          type="checkbox"
+          aria-label={label}
+          checked={shownAttributes.has(key)}
+          disabled={attributePreferenceStatus === 'loading' || attributePreferenceStatus === 'load-error'}
+          onChange={() => toggleAttribute(key)}
+        />
+        <span>{label}</span>
+      </label>
+    )
+  }
+
   function powerDeltaHeader() {
     const key = powerDeltaSortKey(powerDisplayMode)
     const direction = powerSort.key === key ? powerSort.direction : null
@@ -400,17 +417,13 @@ export function OwnGuildTrendPage() {
                 <span className="muted">{visibleAttributeColumns.length} 项</span>
               </summary>
               <div className="guild-trend-attribute-picker__options" role="group" aria-label="显示属性">
-                {ATTRIBUTE_TREND_COLUMNS.map(({ key, label }) => (
-                  <label key={key}>
-                    <input
-                      type="checkbox"
-                      aria-label={label}
-                      checked={shownAttributes.has(key)}
-                      disabled={attributePreferenceStatus === 'loading' || attributePreferenceStatus === 'load-error'}
-                      onChange={() => toggleAttribute(key)}
-                    />
-                    <span>{label}</span>
-                  </label>
+                <strong className="guild-trend-attribute-group__title">基础属性</strong>
+                {ATTRIBUTE_TREND_BASE_COLUMNS.map(attributeOption)}
+                {ATTRIBUTE_TREND_EXTRA_GROUPS.map((group) => (
+                  <Fragment key={group.id}>
+                    <strong className="guild-trend-attribute-group__title">{group.name}</strong>
+                    {group.columns.map(attributeOption)}
+                  </Fragment>
                 ))}
                 {attributePreferenceStatus === 'loading' && (
                   <small className="guild-trend-attribute-picker__status muted" role="status">正在读取设置…</small>

@@ -131,3 +131,47 @@ it('saves even an empty selection in click order and reloads preferences indepen
     vi.unstubAllGlobals()
   }
 })
+
+it('offers and renders newly added extra attributes in the grouped picker', async () => {
+  auth.id = 1
+  readColumns.mockResolvedValue({ accountId: 1, columns: ['dodge.delta', 'attack.current'] })
+  saveColumns.mockReset().mockResolvedValue(undefined)
+  const dates = ['2026-12-01', '2026-12-04']
+  fetchTrends.mockResolvedValue({
+    guildName: '测试盟', memberCount: 1, startDate: dates[0], endDate: dates[1],
+    availableDates: dates, bonusAvailableDates: dates,
+    power: { sampleCount: 0, rows: [] },
+    bonus: { sampleCount: 0, improvedCount: 0, rows: [{
+      name: '甲',
+      attributes: {
+        dodge: { current: '19330', delta: '200' },
+        attack: { current: '58416263292600', delta: '500' },
+        beast_suppress: { current: '4843', delta: '0' },
+      },
+    }] },
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    await act(async () => root.render(<OwnGuildTrendPage />))
+    const headings = () => [...host.querySelectorAll('th')].map(th => th.querySelector('button span')?.textContent ?? th.textContent)
+    const cells = () => [...host.querySelectorAll('tbody td')].map(td => td.textContent)
+    expect(headings()).toEqual(['#', '成员', '当前攻击', '闪避提升'])
+    expect(cells()).toEqual(['1', '甲', '58416263292600', '+20%'])
+    expect(host.querySelector('input[aria-label="当前闪避"]')).not.toBeNull()
+    expect(host.querySelector('input[aria-label="灵兽压制提升"]')).not.toBeNull()
+    expect(host.textContent).toContain('战斗属性')
+    await act(async () => {
+      host.querySelector<HTMLInputElement>('input[aria-label="当前闪避"]')!.click()
+    })
+    expect(headings()).toEqual(['#', '成员', '当前攻击', '当前闪避', '闪避提升'])
+    expect(cells()).toEqual(['1', '甲', '58416263292600', '1,933%', '+20%'])
+    expect(saveColumns).toHaveBeenCalledWith(1, ['attack.current', 'dodge.current', 'dodge.delta'])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})

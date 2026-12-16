@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { OwnGuildTrendBonusRow } from '../localData/types'
-import { ATTRIBUTE_TREND_COLUMNS, compareAttributeTrendValues, formatAttributeTrendValue, isAttributeDelta, readAttributeTrendValue } from './attributeTrendColumns'
+import {
+  ATTRIBUTE_TREND_BASE_COLUMNS,
+  ATTRIBUTE_TREND_COLUMNS,
+  ATTRIBUTE_TREND_EXTRA_GROUPS,
+  compareAttributeTrendValues,
+  formatAttributeTrendValue,
+  isAttributeDelta,
+  isAttributeTrendColumnKey,
+  readAttributeTrendValue,
+} from './attributeTrendColumns'
+import { EXTRA_ATTRIBUTE_GROUPS, EXTRA_ATTRIBUTES } from '../localData/attributeCatalog'
 import { sortBonusTrendRows } from './guildTrendSort'
 
 const sample = (delta: string | null) => ({ current: null, delta })
@@ -82,5 +92,53 @@ describe('paired attribute improvement', () => {
     const second = row({ name: '乙', attributes: { strong_heal: sample('15.2492'), weak_heal: sample('10') } })
     const missing = row({ name: '丙' })
     expect(sortBonusTrendRows([first, missing, second], { key: 'healDelta', direction: 'desc' })).toEqual([second, first, missing])
+  })
+})
+
+describe('extra attribute trend columns', () => {
+  it('adds current and delta columns for all 48 newly stored attributes without changing defaults', () => {
+    expect(ATTRIBUTE_TREND_BASE_COLUMNS).toHaveLength(25)
+    expect(EXTRA_ATTRIBUTES).toHaveLength(48)
+    expect(ATTRIBUTE_TREND_COLUMNS).toHaveLength(121)
+    expect(ATTRIBUTE_TREND_EXTRA_GROUPS.map((group) => group.id)).toEqual(EXTRA_ATTRIBUTE_GROUPS.map((group) => group.id))
+    expect(ATTRIBUTE_TREND_EXTRA_GROUPS.reduce((count, group) => count + group.columns.length, 0)).toBe(96)
+    expect(ATTRIBUTE_TREND_COLUMNS.filter((column) => column.defaultVisible)).toHaveLength(9)
+    expect(ATTRIBUTE_TREND_EXTRA_GROUPS.flatMap((group) => group.columns).every((column) => !column.defaultVisible)).toBe(true)
+
+    expect(ATTRIBUTE_TREND_COLUMNS.find((column) => column.key === 'dodge.current'))
+      .toMatchObject({ label: '当前闪避', percent: true, extraGroup: 'battle' })
+    expect(ATTRIBUTE_TREND_COLUMNS.find((column) => column.key === 'dodge.delta'))
+      .toMatchObject({ label: '闪避提升', percent: true, extraGroup: 'battle' })
+    expect(ATTRIBUTE_TREND_COLUMNS.find((column) => column.key === 'attack.current'))
+      .toMatchObject({ label: '当前攻击', percent: false, extraGroup: 'basic' })
+    expect(ATTRIBUTE_TREND_COLUMNS.find((column) => column.key === 'beast_suppress.delta'))
+      .toMatchObject({ label: '灵兽压制提升', percent: false, extraGroup: 'beast' })
+    expect(isAttributeTrendColumnKey('dodge.delta')).toBe(true)
+    expect(isAttributeTrendColumnKey('not_a_column.current')).toBe(false)
+    expect(isAttributeDelta('dodge.delta')).toBe(true)
+    expect(isAttributeDelta('dodge.current')).toBe(false)
+  })
+
+  it('reads, formats, clamps and sorts extra attribute values exactly', () => {
+    const member = row({ attributes: {
+      dodge: sample('200'),
+      attack: { current: '58416263291927.25', delta: '500' },
+      beast_suppress: { current: '4843', delta: '-20' },
+      shield: sample(null),
+    } })
+    expect(readAttributeTrendValue(member, 'dodge.delta')).toBe('200')
+    expect(formatAttributeTrendValue(readAttributeTrendValue(member, 'dodge.delta'), true, true)).toBe('+20%')
+    expect(readAttributeTrendValue(member, 'attack.current')).toBe('58416263291927.25')
+    expect(formatAttributeTrendValue(readAttributeTrendValue(member, 'attack.delta'), false, true)).toBe('+500')
+    expect(readAttributeTrendValue(member, 'beast_suppress.delta')).toBe('0')
+    expect(formatAttributeTrendValue(readAttributeTrendValue(member, 'beast_suppress.delta'), false, true)).toBe('0')
+    expect(readAttributeTrendValue(member, 'shield.delta')).toBeNull()
+    expect(readAttributeTrendValue(member, 'hp.current')).toBeNull()
+
+    const first = row({ name: '甲', attributes: { attack: { current: '9007199254740992', delta: null } } })
+    const second = row({ name: '乙', attributes: { attack: { current: '9007199254740993', delta: null } } })
+    const missing = row({ name: '丙' })
+    expect(sortBonusTrendRows([first, missing, second], { key: 'attack.current', direction: 'desc' }).map((item) => item.name))
+      .toEqual(['乙', '甲', '丙'])
   })
 })
