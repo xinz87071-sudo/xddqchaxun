@@ -807,6 +807,14 @@ export async function fetchManualRatingBackfillJob(jobId: string) {
   )
 }
 
+export async function publishJiuyouForecasts(captureIds: string[]) {
+  const response = await fetchJson<{ published: string[]; rejected: string[] }>('/local-admin/jiuyou/group-forecasts', {
+    method: 'POST', body: JSON.stringify({ captureIds }),
+  })
+  jiuyouPageCache.clear()
+  return response
+}
+
 export async function fetchJiuyouCaptures() {
   return fetchJson<JiuyouCaptureList>(
     '/local-admin/jiuyou/captures',
@@ -1152,6 +1160,7 @@ export async function deleteAdminJiuyouDiscussionEntry(
 
 export async function fetchLocalJiuyouPage(
   options: {
+    forecast?: boolean
     eventMonth?: string
     weekIndex?: number
     zone?: number
@@ -1166,6 +1175,7 @@ export async function fetchLocalJiuyouPage(
   if (options.zone != null) params.set('zone', String(options.zone))
   if (options.half) params.set('half', options.half)
   if (options.group) params.set('group', options.group)
+  if (options.forecast) params.set('view', 'forecast')
   const query = params.toString()
   const url = `/local-data/jiuyou${query ? `?${query}` : ''}`
   if (init?.visit) return normalizeJiuyouPublicPage(await fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(url, pointsRead(init)))
@@ -1199,6 +1209,7 @@ function normalizeJiuyouPublicPage(data: JiuyouPublicCapture | Partial<JiuyouPub
   if (typeof data === 'object' && 'capture' in data) {
     return {
       capture: data.capture || null,
+      ...(data.forecast ? { forecast: data.forecast } : {}),
       navigation: data.navigation || emptyNavigation,
       monthly: data.monthly || emptyMonthly,
     }

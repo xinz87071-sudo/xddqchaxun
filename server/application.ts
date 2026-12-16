@@ -175,6 +175,7 @@ import {
   loadJiuyouDatabaseStore,
   saveJiuyouDatabaseStoreAtPath,
 } from './jiuyouDatabase.ts'
+import { publishGroupForecasts, readGroupForecast } from './jiuyouGroupForecast.ts'
 import {
   normalizeManualGuildRating,
   type ManualGuildRating,
@@ -4773,6 +4774,13 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               ),
             }
             if ((result.capture || result.navigation.rows.length || result.monthly.rows.length) && !spend('jiuyou')) return
+            if (url.searchParams.get('view') === 'forecast') {
+              const forecast = result.capture && (!halfText || halfText === result.capture.half)
+                && (!zone || result.capture.zone === zone)
+                ? readGroupForecast(LOCAL_JIUYOU_DATABASE, store.captures, result.capture, guildPathResolver)
+                : null
+              return sendPointData({ ...result, forecast })
+            }
             return sendPointData(result)
           }
 
@@ -5836,6 +5844,22 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             } catch {
               return sendJson(res, 409, { error: 'guixu_workbook_unavailable', message: '尚未生成完整的 16 妖盟表格' })
             }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/group-forecasts') {
+            const { captureIds } = await readRequestJson(req)
+            if (!Array.isArray(captureIds) || !captureIds.length || captureIds.length > JIUYOU_ZONE_COUNT * 2
+              || captureIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 256)) {
+              return sendJson(res, 400, { error: 'invalid_forecast_scope', message: '请选择有效的九幽分组' })
+            }
+            return await withJiuyouCaptureStoreMutation(async () => {
+              const store = await loadJiuyouCaptureStore()
+              const result = publishGroupForecasts(LOCAL_JIUYOU_DATABASE, store.captures, captureIds, new Date().toISOString())
+              auditRequest(req, 'admin_jiuyou_group_forecasts', true, {
+                published: result.published.length, rejected: result.rejected.length,
+              }, authUser)
+              return sendJson(res, 200, result)
+            })
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/captures') {

@@ -345,6 +345,19 @@ describe('RankingsPage', () => {
     }))
   })
 
+  it('rounds only display values to two decimals, including signed percentages and large raw attributes', () => {
+    expect(renderRow(allianceGrowthRow({ attributeMode: 'universe', attributeValue: '114.453125' })))
+      .toContain('<strong>+114.45级</strong>')
+    expect(renderRow(allianceGrowthRow({ attributeMode: 'universe', attributeValue: '-0.0049' })))
+      .toContain('<strong>0级</strong>')
+    expect(renderRow(allianceBonusRow({ attributeMode: 'dodge', attributeValue: '1234.5678' })))
+      .toContain('<strong>123.46%</strong>')
+    expect(renderRow(memberBonusRow({ attributeMode: 'attack', attributeValue: '900719925474099312345.995' })))
+      .toContain('<strong>900719925474099312346</strong>')
+    expect(renderRow({ ...rowBase, board: 'alliance_avg_level', avgLevel: 100.125, maxLevel: 102 }))
+      .toContain('Lv.100.13')
+  })
+
   it('renders growth deltas with explicit signs for paired, extra and scalar attributes', () => {
     const paired = renderRow(allianceGrowthRow({
       attributeFirst: '400',
@@ -382,8 +395,8 @@ describe('RankingsPage', () => {
     }))
     expect(dodge).toContain('<strong>+1,905%</strong>')
     expect(dodge).toContain('近30日 平均闪避增幅')
-    expect(renderRow(allianceGrowthRow({ attributeMode: 'dodge', attributeValue: '0.01' }))).toContain('<strong>+0.001%</strong>')
-    expect(renderRow(allianceGrowthRow({ attributeMode: 'dodge', attributeValue: '-0.25' }))).toContain('<strong>-0.025%</strong>')
+    expect(renderRow(allianceGrowthRow({ attributeMode: 'dodge', attributeValue: '0.01' }))).toContain('<strong>0%</strong>')
+    expect(renderRow(allianceGrowthRow({ attributeMode: 'dodge', attributeValue: '-0.25' }))).toContain('<strong>-0.03%</strong>')
 
     const universe = renderRow(allianceGrowthRow({
       growthDays: 60,

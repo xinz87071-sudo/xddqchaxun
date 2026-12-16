@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { intersectRankingAllianceFilters } from './rankingMountainRange.ts'
 import {
   extraRankingAttributeMode,
   isExtraRankingAttributeMode,
@@ -277,21 +278,44 @@ function common(row: DatabaseRow, query: LocalRankingQuery) {
   }
 }
 
+const MIN_RANKING_MEMBERS = 41
+const latestAllianceRows = `
+  with latest as (
+    select region_id, union_id, max(recorded_at) as recorded_at
+    from union_power_history
+    group by region_id, union_id
+  )
+`
+const eligibleAllianceRows = `
+  from latest join union_power_history using (region_id, union_id, recorded_at)
+  where cast(member_count as integer) >= ${MIN_RANKING_MEMBERS}
+`
+
+// A new connection is opened on every change of the database or WAL version.
+// Eligibility is based on the latest roster size, never the trimmed attribute sample.
+const sizesByConnection = new WeakMap<DatabaseSync, Map<string, number>>()
+function rankedAllianceSizes(db: DatabaseSync) {
+  const cached = sizesByConnection.get(db)
+  if (cached) return cached
+  const sizes = new Map<string, number>()
+  const rows = db.prepare(`${latestAllianceRows}
+    select region_id, union_id, member_count ${eligibleAllianceRows}
+  `).all()
+  for (const row of rows) sizes.set(`${row.region_id}:${row.union_id}`, Number(row.member_count))
+  sizesByConnection.set(db, sizes)
+  return sizes
+}
+
 function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const filter = allianceFilter(query)
   const excluded = query.excludedUnionIds
   // The history PK is (region_id, union_id, recorded_at). Find the latest
   // timestamps in its covering index and fetch only those rows for sorting.
   const rows = db.prepare(`
-    with latest as (
-      select region_id, union_id, max(recorded_at) as recorded_at
-      from union_power_history
-      group by region_id, union_id
-    )
+    ${latestAllianceRows}
     select region_id, union_id, union_name, total_power, member_count,
            leader_name, recorded_at
-    from latest join union_power_history using (region_id, union_id, recorded_at)
-    where 1 = 1
+    ${eligibleAllianceRows}
     ${excluded?.length ? 'and cast(union_id as text) not in (select value from json_each(?))' : ''}
     ${filter.sql}
     order by length(replace(total_power, ',', '')) desc,
@@ -1115,6 +1139,7 @@ function queryAllianceGrowth(db: DatabaseSync, query: LocalRankingQuery): LocalR
            latest_first, base_first
            ${paired ? ', latest_second, base_second' : ''}
     from growth_members
+    where 1 = 1
     ${filter.sql}
   `).all(cutoffDay, earliestDay, ...filter.params) as DatabaseRow[]
 
@@ -1265,20 +1290,26 @@ export function queryLocalRankings(
     limit: Math.max(1, Math.min(100, Math.trunc(query.limit || 100))),
   }
   const db = getReadDatabase(dbPath)
-  switch (normalizedQuery.board) {
-    case 'alliance_avg_bonus':
-      return queryAllianceBonus(db, normalizedQuery)
-    case 'alliance_avg_bonus_growth':
-      return queryAllianceGrowth(db, normalizedQuery)
-    case 'alliance_avg_level':
-      return queryAllianceLevel(db, normalizedQuery)
-    case 'leader_power':
-      return queryLeaderPower(db, normalizedQuery)
-    case 'leader_bonus':
-      return queryLeaderBonus(db, normalizedQuery)
-    default:
-      return queryAlliancePower(db, normalizedQuery)
-  }
+  if (normalizedQuery.board === 'leader_power') return queryLeaderPower(db, normalizedQuery)
+  if (normalizedQuery.board === 'leader_bonus') return queryLeaderBonus(db, normalizedQuery)
+  if (normalizedQuery.board === 'alliance_power') return queryAlliancePower(db, normalizedQuery)
+
+  const sizes = rankedAllianceSizes(db)
+  const allianceFilter = intersectRankingAllianceFilters(normalizedQuery.allianceFilter, {
+    mode: 'include', keys: [...sizes.keys()],
+  })
+  if (!allianceFilter?.keys.length) return []
+  const eligibleQuery = { ...normalizedQuery, allianceFilter }
+  const rows = normalizedQuery.board === 'alliance_avg_bonus'
+    ? queryAllianceBonus(db, eligibleQuery)
+    : normalizedQuery.board === 'alliance_avg_bonus_growth'
+      ? queryAllianceGrowth(db, eligibleQuery)
+      : queryAllianceLevel(db, eligibleQuery)
+  return rows.map(row => ({
+    ...row,
+    sampleCount: row.memberCount,
+    memberCount: sizes.get(`${row.regionId}:${row.unionId}`)!,
+  }))
 }
 
 /** Return one latest persisted alliance-power row per alliance for display fallback. */

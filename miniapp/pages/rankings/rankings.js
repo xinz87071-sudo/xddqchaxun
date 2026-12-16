@@ -1,6 +1,6 @@
 const api = require('../../services/api')
 const auth = require('../../services/auth')
-const { formatAttrPercent, formatRawAttributeValue, formatNumber, formatPower } = require('../../services/format')
+const { formatNumber, formatPower } = require('../../services/format')
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 const {
@@ -92,46 +92,19 @@ function attributeModesForBoard(board) {
   return PAIRED_ATTRIBUTE_MODES
 }
 
-function formatExtraRankingValue(value, format) {
-  if (value == null || value === '') return '—'
-  return format === 'percent' ? formatAttrPercent(value) : formatRawAttributeValue(value)
-}
-
-function formatGrowthPercent(value) {
-  // Raw percentages are x10. Shift the decimal point without rounding the signed mean.
-  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? '').trim())
-  if (!match) return '—'
-  const digits = match[2].replace(/^0+(?=\d)/, '')
-  const whole = (digits.slice(0, -1) || '0')
-  const fraction = (digits.slice(-1) + (match[3] || '')).replace(/0+$/, '')
-  const sign = match[1] === '-' && (whole !== '0' || fraction) ? '-' : ''
-  return sign + whole + (fraction ? '.' + fraction : '') + '%'
-}
-
-function hasNonZeroMagnitude(value) {
-  const text = String(value == null ? '' : value).trim()
-  return text !== '' && !/^[+-]?0+(?:\.0+)?$/.test(text)
-}
-
-function withGrowthSign(formatted, value) {
-  if (formatted === '—') return formatted
-  const text = String(value == null ? '' : value).trim()
-  return hasNonZeroMagnitude(value) && !text.startsWith('-') ? `+${formatted}` : formatted
-}
-
-function formatGrowthPaired(value, unit) {
-  const formatted = unit === '%' ? formatGrowthPercent(value) : formatRawAttributeValue(value)
-  return withGrowthSign(formatted, value)
-}
-
-function formatGrowthExtra(value, format) {
-  const formatted = format === 'percent' ? formatGrowthPercent(value) : formatRawAttributeValue(value)
-  return withGrowthSign(formatted, value)
-}
-
-function formatGrowthScalar(value, unit) {
-  if (value == null || value === '') return '—'
-  return withGrowthSign(`${formatRawAttributeValue(value)}${unit}`, value)
+// Shift percentages before rounding. Keep large attributes out of floating point.
+function formatRankingValue(value, unit = '', signed = false) {
+  const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? '').trim().replace(/,/g, ''))
+  if (!parts) return '—'
+  const percent = unit === '%'
+  const whole = percent ? parts[2].slice(0, -1) || '0' : parts[2]
+  const fraction = ((percent ? parts[2].slice(-1) : '') + (parts[3] || '')).padEnd(3, '0')
+  const cents = BigInt(whole + fraction.slice(0, 2)) + (fraction[2] >= '5' ? 1n : 0n)
+  const sign = cents === 0n ? '' : parts[1] === '-' ? '-' : signed ? '+' : ''
+  const integer = String(cents / 100n)
+  const digits = percent ? integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : integer
+  const decimals = String(cents % 100n).padStart(2, '0').replace(/0+$/, '')
+  return sign + digits + (decimals ? '.' + decimals : '') + unit
 }
 
 function growthDayOptions(days) {
@@ -155,21 +128,13 @@ function normalizeRow(row, index, sort = 'sum') {
   const first = row.attributeFirst ?? (useLegacyDamageValues ? (isMemberBoard ? row.damageBuff : row.avgDamageBuff) : null)
   const second = row.attributeSecond ?? (useLegacyDamageValues ? (isMemberBoard ? row.damageReduction : row.avgDamageReduction) : null)
   const sum = row.attributeSum ?? (useLegacyDamageValues ? (isMemberBoard ? row.bonusSum : row.avgBonusSum) : null)
-  const formatAttributeValue = labels.unit === '%' ? formatAttrPercent : formatRawAttributeValue
-  const scalarText = row.attributeValue == null
-    ? '—'
-    : isExtra
-      ? formatExtraRankingValue(row.attributeValue, labels.format)
-      : `${formatNumber(row.attributeValue)}${labels.unit || ''}`
+  const formatAttributeValue = value => formatRankingValue(value, labels.unit)
+  const scalarText = formatAttributeValue(row.attributeValue)
   const growthDays = Number(row.growthDays) > 0 ? Number(row.growthDays) : DEFAULT_GROWTH_DAYS
   const growthSelected = row.attributeValue != null
     ? row.attributeValue
     : primaryAttributeValue(first, second, sum, sort)
-  const growthPrimaryText = isGrowthPaired
-    ? formatGrowthPaired(growthSelected, labels.unit)
-    : isExtra
-      ? formatGrowthExtra(growthSelected, labels.format)
-      : formatGrowthScalar(growthSelected, labels.unit)
+  const growthPrimaryText = formatRankingValue(growthSelected, labels.unit, true)
   return {
     ...row,
     rowKey: `${row.board || 'ranking'}-${row.regionId}-${row.unionId}-${row.playerId || index}`,
@@ -192,14 +157,14 @@ function normalizeRow(row, index, sort = 'sum') {
     tagName: tag?.name || '',
     tagStyle: tagStyle(tag),
     hasTag: Boolean(tag?.name),
-    avgBonusSumText: formatAttrPercent(row.avgBonusSum),
-    avgDamageBuffText: formatAttrPercent(row.avgDamageBuff),
-    avgDamageReductionText: formatAttrPercent(row.avgDamageReduction),
-    avgLevelText: Number.isFinite(Number(row.avgLevel)) ? Number(row.avgLevel).toFixed(1) : '—',
+    avgBonusSumText: formatRankingValue(row.avgBonusSum, '%'),
+    avgDamageBuffText: formatRankingValue(row.avgDamageBuff, '%'),
+    avgDamageReductionText: formatRankingValue(row.avgDamageReduction, '%'),
+    avgLevelText: formatRankingValue(row.avgLevel),
     maxLevelText: Number.isFinite(Number(row.maxLevel)) ? String(Math.round(Number(row.maxLevel))) : '—',
-    damageBuffText: formatAttrPercent(row.damageBuff),
-    damageReductionText: formatAttrPercent(row.damageReduction),
-    bonusSumText: formatAttrPercent(row.bonusSum),
+    damageBuffText: formatRankingValue(row.damageBuff, '%'),
+    damageReductionText: formatRankingValue(row.damageReduction, '%'),
+    bonusSumText: formatRankingValue(row.bonusSum, '%'),
     showAvgBonus: row.board === 'alliance_avg_bonus' && labels.kind === 'paired',
     showAvgExtra: row.board === 'alliance_avg_bonus' && isExtra,
     showAvgLevel: row.board === 'alliance_avg_level',
@@ -208,9 +173,9 @@ function normalizeRow(row, index, sort = 'sum') {
     showGrowthPaired: isGrowthPaired,
     showGrowthScalar: isGrowthScalar,
     growthFirstLabel: `近${growthDays}日 平均${labels.first}增幅`,
-    growthFirstText: formatGrowthPaired(first, labels.unit),
+    growthFirstText: formatRankingValue(first, labels.unit, true),
     growthSecondLabel: `平均${labels.second}增幅`,
-    growthSecondText: formatGrowthPaired(second, labels.unit),
+    growthSecondText: formatRankingValue(second, labels.unit, true),
     growthScalarLabel: `近${growthDays}日 平均${labels.label}增幅`,
     primaryMetric: isGrowthPaired || isGrowthScalar
       ? growthPrimaryText
@@ -221,7 +186,7 @@ function normalizeRow(row, index, sort = 'sum') {
       : row.board === 'alliance_avg_bonus'
         ? formatAttributeValue(primaryAttributeValue(first, second, sum, sort))
         : row.board === 'alliance_avg_level'
-          ? `Lv.${Number(row.avgLevel).toFixed(1)}`
+          ? `Lv.${formatRankingValue(row.avgLevel)}`
           : formatAttributeValue(primaryAttributeValue(first, second, sum, sort)),
   }
 }

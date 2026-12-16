@@ -1,4 +1,4 @@
-import type { JiuyouAllianceRow, JiuyouCapture, JiuyouTier } from '../../localData/types'
+import type { JiuyouAllianceRow, JiuyouCapture, JiuyouTier } from '../../localData/types.ts'
 
 /**
  * 九幽争霸 第 2-4 周分组预测（客户端版本，与脚本 predict_jiuyou_groups.py 规则一致）。
@@ -60,8 +60,16 @@ export interface JiuyouNextWeekPrediction {
   groups: JiuyouPredictionGroup[]
 }
 
+export type JiuyouPosterGroup = Omit<JiuyouPredictionGroup, 'members'> & {
+  members: (Omit<JiuyouPredictionMember, 'unionId'> & { guildPath?: string })[]
+}
+export type JiuyouPosterData = Omit<JiuyouNextWeekPrediction, 'promoted' | 'groups'> & { groups: JiuyouPosterGroup[] }
+export type JiuyouPublicForecast = JiuyouPosterData & { generatedAt: string }
+
+type PredictionInput = Omit<JiuyouCapture, 'publishedAt'> & { publishedAt?: string | null }
+
 export interface JiuyouPredictionSource {
-  capture: JiuyouCapture | null
+  capture: PredictionInput | null
   message: string
 }
 
@@ -127,7 +135,8 @@ export function pickJiuyouPromoted(
 /**
  * 用第 W 周采集快照预测第 W+1 周分组。
  */
-export function predictJiuyouNextWeek(capture: JiuyouCapture, targetWeek?: number): JiuyouNextWeekPrediction {
+export function predictJiuyouNextWeek(input: PredictionInput, targetWeek?: number): JiuyouNextWeekPrediction {
+  const capture: JiuyouCapture = { ...input, publishedAt: input.publishedAt ?? null }
   if (capture.half !== 'upper' && capture.half !== 'lower') {
     throw new Error('只有上下半区常规周采集可以做下周分组预测')
   }
@@ -259,7 +268,7 @@ function halfLabel(half: JiuyouPredictableHalf): string {
  * 最新已结算的是第 4 周时，说明常规赛已结束，不再给出下周预测。
  */
 export function resolveJiuyouPredictionSource(
-  captures: JiuyouCapture[],
+  captures: PredictionInput[],
   input: { eventMonth: string; zone: number | null; half: JiuyouPredictableHalf },
 ): JiuyouPredictionSource {
   if (!input.eventMonth || input.zone == null) {
@@ -297,7 +306,7 @@ export function resolveJiuyouPredictionSource(
   }
 }
 
-export function predictionNotes(prediction: JiuyouNextWeekPrediction): string[] {
+export function predictionNotes(prediction: JiuyouPosterData): string[] {
   const notes: string[] = []
   if (prediction.promotionMode === 'preslotted') notes.push('周榜积分缺失，晋升顺序按占位名次估算，落组仅供参考。')
   if (prediction.divineOffset) notes.push('第 4 周原神威从 B 组起排，晋升盟仍从 A 组起排。')
@@ -305,6 +314,6 @@ export function predictionNotes(prediction: JiuyouNextWeekPrediction): string[] 
   return notes
 }
 
-export function jiuyouPredictionFilename(prediction: JiuyouNextWeekPrediction): string {
+export function jiuyouPredictionFilename(prediction: JiuyouPosterData): string {
   return `九幽预测_${prediction.eventMonth}_第${prediction.targetWeek}周_区${prediction.zone}_${prediction.half === 'upper' ? '上半区' : '下半区'}.png`
 }

@@ -1,4 +1,4 @@
-import type { JiuyouAllianceRow, JiuyouCapture, JiuyouGroupCapture, JiuyouTier } from '../../localData/types'
+import type { JiuyouAllianceRow, JiuyouCapture, JiuyouGroupCapture, JiuyouTier } from '../../localData/types.ts'
 
 export function alliance(index: number, overrides: Partial<JiuyouAllianceRow> = {}): JiuyouAllianceRow {
   return {

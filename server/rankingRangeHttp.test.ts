@@ -242,7 +242,7 @@ it('filters rankings before limit while preserving guest top 10 and returning th
         name: `fixture范围外妖盟${index + 1}`,
         serverId: 3120137,
         totalPower: String(1_000_000 - index * 10_000),
-        memberCount: index === 0 ? 100 : 1,
+        memberCount: index === 0 ? 100 : 41,
       }
     })
     const inRangeGuild: FixtureGuild = {
@@ -251,7 +251,7 @@ it('filters rankings before limit while preserving guest top 10 and returning th
       name: 'fixture范围内妖盟',
       serverId: 3120141,
       totalPower: '1',
-      memberCount: 1,
+      memberCount: 42,
     }
     const guilds = [...outOfRangeGuilds, inRangeGuild]
     const mountains = [
@@ -389,6 +389,7 @@ it('filters rankings before limit while preserving guest top 10 and returning th
     expect(guestRangeResponse.status).toBe(200)
     const guestRange = await guestRangeResponse.json() as RankingResponse
     expect(guestGlobal).toMatchObject({ limited: true, limit: 10 })
+    expect(guestGlobal.rows).toHaveLength(10)
     expect(guestRange).toMatchObject({ limited: true, limit: 10 })
     expect(guestRange.selectedMountainRange).toBeUndefined()
     expect(guestRange.rows.map((row) => row.unionId)).toEqual(guestGlobal.rows.map((row) => row.unionId))

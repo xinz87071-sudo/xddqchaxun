@@ -108,7 +108,7 @@ describe('miniapp attribute ranking modes', () => {
   it.each([
     ['parry', '格挡', '抗格挡'],
     ['armor', '破甲', '抗破甲'],
-  ])('renders %s as exact raw values on member and alliance-average boards', async (mode, firstLabel, secondLabel) => {
+  ])('rounds %s to two decimals without losing integer digits on member and alliance-average boards', async (mode, firstLabel, secondLabel) => {
     const first = '0'
     const second = '900719925474099312345.067890123'
     const sum = '123456789012345678901234567890.000123'
@@ -145,8 +145,8 @@ describe('miniapp attribute ranking modes', () => {
         firstLabel: `${board === 'alliance_avg_bonus' ? '平均' : ''}${firstLabel}`,
         secondLabel: `${board === 'alliance_avg_bonus' ? '平均' : ''}${secondLabel}`,
         firstText: first,
-        secondText: second,
-        primaryMetric: sum,
+        secondText: '900719925474099312345.07',
+        primaryMetric: '123456789012345678901234567890',
       })
       for (const value of [page.data.rows[0].firstText, page.data.rows[0].secondText, page.data.rows[0].primaryMetric]) {
         expect(value).not.toContain('%')
@@ -252,7 +252,7 @@ describe('miniapp attribute ranking modes', () => {
     expect(page.data.rows[0]).toMatchObject({
       isScalar: true,
       scalarLabel: '闪避',
-      primaryMetric: '1905%',
+      primaryMetric: '1,905%',
     })
     await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'attack' } } })
     expect(page.data.rows[0]).toMatchObject({
@@ -264,7 +264,7 @@ describe('miniapp attribute ranking modes', () => {
     await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'dodge' } } })
     expect(page.data.rows[0]).toMatchObject({
       scalarLabel: '闪避',
-      primaryMetric: '1905%',
+      primaryMetric: '1,905%',
       showAvgExtra: true,
       showAvgBonus: false,
     })
@@ -323,7 +323,7 @@ describe('miniapp attribute ranking modes', () => {
             : attributeMode === 'attack'
               ? '900719925474099312345'
               : attributeMode === 'universe'
-                ? '2'
+                ? '114.453125'
                 : '-0.25',
         }],
       })
@@ -364,7 +364,7 @@ describe('miniapp attribute ranking modes', () => {
     expect(page.data.rows[0]).toMatchObject({
       showGrowthPaired: false,
       showGrowthScalar: true,
-      primaryMetric: '-0.025%',
+      primaryMetric: '-0.03%',
       growthScalarLabel: '近7日 平均闪避增幅',
     })
 
@@ -379,7 +379,7 @@ describe('miniapp attribute ranking modes', () => {
     expect(requests.at(-1)?.searchParams.get('attribute')).toBe('universe')
     expect(page.data.rows[0]).toMatchObject({
       showGrowthScalar: true,
-      primaryMetric: '+2级',
+      primaryMetric: '+114.45级',
       growthScalarLabel: '近7日 平均小世界增幅',
     })
 

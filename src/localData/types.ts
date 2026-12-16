@@ -475,6 +475,8 @@ interface LocalRankingBaseRow {
   unionId: string
   allianceName: string
   memberCount: number
+  /** Members contributing to an average after missing-data and trim filters. */
+  sampleCount?: number
   recordedAt: string
   allianceTag: { name: string; color: string } | null
 }
@@ -1262,6 +1264,7 @@ export interface JiuyouPublicNavigation {
 }
 
 export interface JiuyouPublicPageData {
+  forecast?: import('../features/jiuyouPrediction/predict.ts').JiuyouPublicForecast | null
   capture: JiuyouPublicCapture | null
   navigation: JiuyouPublicNavigation
   monthly: JiuyouMonthlyBoard

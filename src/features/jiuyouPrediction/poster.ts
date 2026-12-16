@@ -2,8 +2,8 @@ import {
   formatJiuyouPredictionPower,
   jiuyouPredictionFilename,
   predictionNotes,
-  type JiuyouNextWeekPrediction,
-  type JiuyouPredictionGroup,
+  type JiuyouPosterData,
+  type JiuyouPosterGroup,
 } from './predict'
 
 const WIDTH = 1600
@@ -60,15 +60,15 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number):
   return chars.join('') + '…'
 }
 
-function cardHeight(group: JiuyouPredictionGroup): number {
+function cardHeight(group: JiuyouPosterGroup): number {
   const metrics = group.tier === 'divine' ? DIVINE_METRICS : ELITE_METRICS
   const maxRows = Math.max(1, group.members.length)
   return metrics.headerHeight + maxRows * metrics.rowHeight + metrics.bottomPadding
 }
 
-function layoutGroups(groups: JiuyouPredictionGroup[]) {
+function layoutGroups(groups: JiuyouPosterGroup[]) {
   const cardWidth = (WIDTH - PADDING * 2 - COLUMN_GAP * (COLUMNS - 1)) / COLUMNS
-  const rows: { group: JiuyouPredictionGroup; x: number; y: number }[] = []
+  const rows: { group: JiuyouPosterGroup; x: number; y: number }[] = []
   let y = 0
   for (let index = 0; index < groups.length; index += COLUMNS) {
     const slice = groups.slice(index, index + COLUMNS)
@@ -83,7 +83,7 @@ function layoutGroups(groups: JiuyouPredictionGroup[]) {
 
 function drawGroupCard(
   ctx: CanvasRenderingContext2D,
-  group: JiuyouPredictionGroup,
+  group: JiuyouPosterGroup,
   x: number,
   y: number,
   width: number,
@@ -162,7 +162,7 @@ export interface JiuyouPredictionPosterOptions {
 }
 
 export function createJiuyouPredictionPosterCanvas(
-  prediction: JiuyouNextWeekPrediction,
+  prediction: JiuyouPosterData,
   options: JiuyouPredictionPosterOptions = {},
 ): HTMLCanvasElement {
   if (typeof document === 'undefined') throw new Error('当前环境不支持生成图片')
@@ -285,9 +285,15 @@ export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 export async function createJiuyouPredictionPosterBlob(
-  prediction: JiuyouNextWeekPrediction,
+  prediction: JiuyouPosterData,
   options?: JiuyouPredictionPosterOptions,
 ): Promise<{ blob: Blob; filename: string }> {
   const canvas = createJiuyouPredictionPosterCanvas(prediction, options)
-  return { blob: await canvasToPngBlob(canvas), filename: jiuyouPredictionFilename(prediction) }
+  try {
+    return { blob: await canvasToPngBlob(canvas), filename: jiuyouPredictionFilename(prediction) }
+  } finally {
+    // Release the backing buffer before rendering the next half.
+    canvas.width = 0
+    canvas.height = 0
+  }
 }

@@ -111,3 +111,34 @@ it('does not render a weekly fallback as the requested final', async () => {
   expect(groupPanels()).toHaveLength(0)
   expect(container.textContent).toContain('当前战区暂无已发布的九幽决赛分组')
 })
+
+it('下周预测沿用当前半区，展示预测组并支持跳组，未生成时不混入本周表格', async () => {
+  const data = roster(['神威A'])
+  const forecast: NonNullable<JiuyouPublicPageData['forecast']> = {
+    eventMonth: '2026-11', zone: 7, half: 'upper', fromWeek: 3, targetWeek: 4, generatedAt: '2026-11-21T00:00:00Z',
+    divineOffset: 1, divineGroupCount: 5, eliteGroupCount: 6, promotionMode: 'preslotted',
+    groups: ['神威B', '精锐A'].map((label, i) => ({
+      label, tier: i ? 'elite' : 'divine',
+      members: [{ seed: 1, name: label + '预测盟', power: 12345, source: i ? '原精锐' : '精锐晋升', sourceRank: 1 }],
+    })),
+  }
+  mocks.load.mockResolvedValueOnce(data).mockResolvedValue({ ...data, forecast })
+  await act(async () => root.render(<JiuyouPage />))
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role=radio]')].find(b => b.textContent === '下周预测')!.click())
+  expect(mocks.load.mock.lastCall?.[0]).toMatchObject({ forecast: true, weekIndex: 3, half: 'upper', zone: 7 })
+  expect(container.textContent).toContain('第 4 周预测')
+  expect(container.textContent).not.toContain('占位估算')
+  expect(container.textContent).not.toContain('查看预测图')
+  for (const panel of groupPanels()) {
+    expect([...panel.querySelectorAll('th')].map(cell => cell.textContent)).toEqual(['预计排名', '妖盟', '战力'])
+    expect(panel.querySelectorAll('tbody tr:first-child td')).toHaveLength(3)
+  }
+  expect(groupPanels()).toHaveLength(2)
+  await act(async () => currentGroup().click())
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role=option]')].find(o => o.textContent === '精锐A')!.click())
+  expect(currentGroup().textContent).toBe('精锐A')
+  mocks.load.mockResolvedValue(data)
+  await act(async () => container.querySelector<HTMLButtonElement>('[title="重新加载九幽分组"]')!.click())
+  expect(groupPanels()).toHaveLength(0)
+  expect(container.textContent).toContain('当前半区暂无下周分组预测')
+})

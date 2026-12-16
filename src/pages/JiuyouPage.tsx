@@ -1,5 +1,6 @@
 import {
   Check,
+  CalendarRange,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -41,6 +42,7 @@ import type {
   JiuyouPredictionPage,
 } from '../localData/types'
 import { Link, useSearchParams } from '../router'
+import type { JiuyouPublicForecast, JiuyouPosterGroup } from '../features/jiuyouPrediction/predict'
 import { formatPower } from '../utils/format'
 import { findActiveJiuyouGroupIndex, sortJiuyouGroups } from './jiuyouGroupNavigation'
 
@@ -50,7 +52,7 @@ const SIDEBAR_STORAGE_KEY = 'wendingtai:jiuyou-sidebar-collapsed-v1'
 // The discussion implementation and its data routes remain available, but the
 // player-facing panel is temporarily hidden until the feature is needed again.
 const JIUYOU_DISCUSSION_ENABLED = false
-type JiuyouPageView = 'weekly' | 'monthly'
+type JiuyouPageView = 'weekly' | 'monthly' | 'forecast'
 type JiuyouResultView = 'seed' | 'settled'
 type JiuyouDiscussionFeedView = 'all' | 'hot' | 'mine'
 
@@ -64,7 +66,7 @@ function readHalf(value: string | null): JiuyouHalf {
 }
 
 function readPageView(value: string | null): JiuyouPageView {
-  return value === 'monthly' ? 'monthly' : 'weekly'
+  return value === 'monthly' || value === 'forecast' ? value : 'weekly'
 }
 
 function readResultView(value: string | null): JiuyouResultView {
@@ -259,6 +261,11 @@ function PageViewSwitch({ value, onChange }: {
       >
         <ListOrdered size={15} aria-hidden="true" />
         本周分组
+      </button>
+      <button type="button" role="radio" aria-checked={value === 'forecast'}
+        className={value === 'forecast' ? 'is-active' : undefined} onClick={() => onChange('forecast')}>
+        <CalendarRange size={15} aria-hidden="true" />
+        下周预测
       </button>
       <button
         type="button"
@@ -1162,6 +1169,33 @@ function groupResultView(capture: JiuyouPublicCapture, group: JiuyouPublicGroup,
   return views[group.label] ?? (capture.half === 'final' ? 'settled' : 'seed')
 }
 
+function ForecastGroup({ data, group }: { data: JiuyouPublicForecast; group: JiuyouPosterGroup }) {
+  const title = useId()
+  return (
+    <section className="jiuyou-group-panel" aria-labelledby={title} data-jiuyou-group={group.label}>
+      <header className="jiuyou-group-heading">
+        <div>
+          <p className="eyebrow">{data.eventMonth} · 第 {data.targetWeek} 周预测</p>
+          <h2 id={title}>第 {data.zone} 战区 · {halfLabel(data.half)} · {group.label}</h2>
+        </div>
+        <span className="jiuyou-tier-badge">{tierLabel(group.tier)}</span>
+      </header>
+      <div className="table-wrap jiuyou-public-table is-seed is-forecast">
+        <table className="data">
+          <thead><tr><th className="num">预计排名</th><th>妖盟</th><th className="num">战力</th></tr></thead>
+          <tbody>{group.members.map(member => (
+            <tr key={member.seed}>
+              <td className="num">{member.seed}</td>
+              <td><GuildNameLink name={member.name} guildPath={member.guildPath} /></td>
+              <td className="num">{formatPower(String(member.power))}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
 export function JiuyouPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [zone, setZone] = useState(() => readPositiveInteger(searchParams.get('zone'), DEFAULT_ZONE))
@@ -1176,6 +1210,7 @@ export function JiuyouPage() {
     () => readMonthlyTier(searchParams.get('tier')),
   )
   const [capture, setCapture] = useState<JiuyouPublicCapture | null>(null)
+  const [forecast, setForecast] = useState<JiuyouPublicForecast | null>(null)
   const [navigation, setNavigation] = useState<JiuyouPublicNavigation>({
     eventMonth: '',
     weekIndex: 0,
@@ -1213,13 +1248,15 @@ export function JiuyouPage() {
     setError(null)
     void fetchLocalJiuyouPage({
       eventMonth: eventMonth || undefined,
-      weekIndex: pageView === 'weekly' ? weekIndex || undefined : undefined,
+      weekIndex: pageView === 'monthly' ? undefined : weekIndex || undefined,
+      forecast: pageView === 'forecast',
       zone,
       half: finalPhase ? 'final' : half,
     }, { signal: controller.signal, visit: pointsVisit })
       .then((next) => {
         if (!active) return
         setCapture(next.capture)
+        setForecast(next.forecast ?? null)
         setNavigation(next.navigation)
         setMonthly(next.monthly)
         if (!eventMonth && next.navigation.eventMonth) setEventMonth(next.navigation.eventMonth)
@@ -1228,6 +1265,7 @@ export function JiuyouPage() {
       .catch((reason: unknown) => {
         if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
         setCapture(null)
+        setForecast(null)
         setMonthly({ eventMonth: '', rows: [] })
         setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
       })
@@ -1290,6 +1328,18 @@ export function JiuyouPage() {
     if (finalPhase && navigation.periods.length && !finalWeekIndex) setFinalPhase(false)
   }, [finalPhase, finalWeekIndex, navigation.periods.length])
 
+  useEffect(() => {
+    if (pageView !== 'forecast') return
+    if (finalPhase || half === 'final') {
+      setFinalPhase(false)
+      setHalf(DEFAULT_HALF)
+    }
+    if (weekIndex >= 4) {
+      const latest = selectedPeriod?.weeks.filter(w => w < 4).at(-1)
+      if (latest) setWeekIndex(latest)
+    }
+  }, [pageView, finalPhase, half, weekIndex, selectedPeriod])
+
   const zoneOptions = useMemo(() => (
     [...new Set((pageView === 'monthly' ? monthly.rows : navigation.rows).map((row) => row.zone))]
       .sort((left, right) => left - right)
@@ -1324,13 +1374,22 @@ export function JiuyouPage() {
   const visibleCapture = capture && capture.half === requestedHalf && capture.zone === zone
     && (!eventMonth || capture.eventMonth === eventMonth) && (!weekIndex || capture.weekIndex === weekIndex)
     ? capture : null
-  const scopeKey = visibleCapture
+  const visibleForecast = pageView === 'forecast' && forecast && visibleCapture
+    && forecast.eventMonth === visibleCapture.eventMonth && forecast.fromWeek === visibleCapture.weekIndex
+    && forecast.zone === zone && forecast.half === half ? forecast : null
+  const scopeKey = visibleForecast
+    ? ['forecast', visibleForecast.eventMonth, visibleForecast.fromWeek, zone, half].join(':')
+    : visibleCapture
     ? [visibleCapture.eventMonth, visibleCapture.weekIndex, visibleCapture.zone, visibleCapture.half].join(':')
     : ''
   const groups = useMemo(() => sortJiuyouGroups(visibleCapture?.groups ?? []), [visibleCapture])
-  const groupOptions = useMemo(() => groups.map(({ label }) => ({ value: label, label })), [groups])
+  const displayGroups = useMemo(() => pageView === 'forecast' ? visibleForecast?.groups ?? [] : groups,
+    [groups, pageView, visibleForecast])
+  const groupOptions = useMemo(() => displayGroups.map(({ label }) => ({ value: label, label })), [displayGroups])
   const selectedGroup = groups.find((group) => group.label === groupLabel) ?? groups[0]
-  const selectedGroupLabel = selectedGroup?.label ?? ''
+  const selectedGroupLabel = pageView === 'forecast'
+    ? (displayGroups.find(g => g.label === groupLabel) ?? displayGroups[0])?.label ?? ''
+    : selectedGroup?.label ?? ''
   const groupViews = viewOverrides?.scope === scopeKey ? viewOverrides.views : {}
   const selectedResult = visibleCapture && selectedGroup ? groupResultView(visibleCapture, selectedGroup, groupViews) : null
   const hasSelectedOverride = selectedGroupLabel && Object.hasOwn(groupViews, selectedGroupLabel)
@@ -1365,20 +1424,23 @@ export function JiuyouPage() {
   }, [])
 
   useEffect(() => {
-    if (loading || pageView !== 'weekly' || !groups.length || readyScope.current === scopeKey) return
+    if (loading || pageView === 'monthly' || !displayGroups.length || readyScope.current === scopeKey) return
     const link = pendingLink.current
-    const linkedGroup = groups.find((group) => group.label === link?.label)
-    const label = (linkedGroup ?? groups[0]).label
+    const linkedGroup = displayGroups.find((group) => group.label === link?.label)
+    const label = (linkedGroup ?? displayGroups[0]).label
     if (link?.result) setViewOverrides({ scope: scopeKey, views: { [label]: readResultView(link.result) } })
     pendingLink.current = null
     lastJump.current = null
-    if (linkedGroup || readyScope.current) jumpToGroup(label)
-    else setGroupLabel(label)
+    if (linkedGroup || (readyScope.current && pageView !== 'forecast')) jumpToGroup(label)
+    else {
+      if (readyScope.current && pageView === 'forecast') window.scrollTo({ top: 0, behavior: 'instant' })
+      setGroupLabel(label)
+    }
     readyScope.current = scopeKey
-  }, [groups, jumpToGroup, loading, pageView, scopeKey])
+  }, [displayGroups, jumpToGroup, loading, pageView, scopeKey])
 
   useEffect(() => {
-    if (loading || pageView !== 'weekly' || !groups.length) return
+    if (loading || pageView === 'monthly' || !displayGroups.length) return
     let frame: number | null = null
     const update = () => {
       frame = null
@@ -1392,7 +1454,7 @@ export function JiuyouPage() {
       const index = findActiveJiuyouGroupIndex(
         Array.from(panels, (panel) => panel.getBoundingClientRect().top), activationLine() + 2, atBottom,
       )
-      if (groups[index]) setGroupLabel(groups[index].label)
+      if (displayGroups[index]) setGroupLabel(displayGroups[index].label)
     }
     const scheduleUpdate = () => {
       if (frame === null) frame = window.requestAnimationFrame(update)
@@ -1404,7 +1466,7 @@ export function JiuyouPage() {
       window.removeEventListener('resize', scheduleUpdate)
       if (frame !== null) window.cancelAnimationFrame(frame)
     }
-  }, [activationLine, groups, loading, pageView])
+  }, [activationLine, displayGroups, loading, pageView])
 
   useEffect(() => {
     setSearchParams((current) => {
@@ -1412,7 +1474,7 @@ export function JiuyouPage() {
       if (eventMonth) params.set('month', eventMonth)
       else params.delete('month')
       params.set('zone', String(zone))
-      if (pageView === 'weekly') {
+      if (pageView !== 'monthly') {
         if (weekIndex > 0) params.set('week', String(weekIndex))
         else params.delete('week')
         if (finalPhase || half === 'final') params.delete('half')
@@ -1421,9 +1483,12 @@ export function JiuyouPage() {
         else params.delete('phase')
         if (!loading && selectedGroupLabel) {
           params.set('group', selectedGroupLabel)
-          if (selectedResult === 'settled' || (selectedResult === 'seed' && hasSelectedOverride && finalPhase)) {
+          if (pageView === 'weekly' && (selectedResult === 'settled' || (selectedResult === 'seed' && hasSelectedOverride && finalPhase))) {
             params.set('result', selectedResult)
           } else params.delete('result')
+        } else if (!loading) {
+          params.delete('group')
+          params.delete('result')
         }
       } else {
         params.delete('week')
@@ -1432,7 +1497,7 @@ export function JiuyouPage() {
         params.delete('group')
         params.delete('result')
       }
-      if (pageView === 'monthly') params.set('view', pageView)
+      if (pageView !== 'weekly') params.set('view', pageView)
       else params.delete('view')
       if (monthlyTier === 'elite') params.set('tier', monthlyTier)
       else params.delete('tier')
@@ -1499,6 +1564,14 @@ export function JiuyouPage() {
                 setHalf(nextFinal ? 'final' : DEFAULT_HALF)
               }}
             />
+            {pageView === 'forecast' && (
+              <SidebarSelect label="预测周次" value={String(weekIndex)}
+                options={weekOptions.filter(o => Number(o.value) < 4).map(o => ({
+                  value: o.value, label: '第 ' + (Number(o.value) + 1) + ' 周',
+                }))}
+                placeholder="暂无预测周次"
+                onChange={value => { setWeekIndex(Number(value)); setFinalPhase(false) }} />
+            )}
             {pageView === 'weekly' && (
               <SidebarSelect
                 label="周次"
@@ -1522,7 +1595,7 @@ export function JiuyouPage() {
               placeholder="暂无战区"
               onChange={(value) => setZone(Number(value))}
             />
-            {pageView === 'weekly' && !isFinalScope && (
+            {pageView !== 'monthly' && !isFinalScope && (
               <SidebarSelect
                 label="半区"
                 value={half}
@@ -1531,7 +1604,7 @@ export function JiuyouPage() {
                 onChange={(value) => setHalf(value as JiuyouHalf)}
               />
             )}
-            {pageView === 'weekly' && (
+            {pageView !== 'monthly' && (
               <div className="jiuyou-sidebar-group-jump">
                 <SidebarSelect
                   label="分组"
@@ -1620,6 +1693,17 @@ export function JiuyouPage() {
                     })}
                   </div>
                 </section>
+              )
+            ) : pageView === 'forecast' ? (
+              visibleForecast ? (
+                <div className="jiuyou-group-list" ref={groupListRef}>
+                  {visibleForecast.groups.map(group => <ForecastGroup key={group.label} data={visibleForecast} group={group} />)}
+                </div>
+              ) : (
+                <div className="jiuyou-state">
+                  <strong>{weekIndex >= 4 ? '本月常规赛已结束' : '当前半区暂无下周分组预测'}</strong>
+                  <span>可切换战区、半区或预测周次查看。</span>
+                </div>
               )
             ) : !visibleCapture ? (
               <div className="jiuyou-state">

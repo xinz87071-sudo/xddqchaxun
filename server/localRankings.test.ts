@@ -40,8 +40,8 @@ function fixture() {
 
     insert into union_power_history values
       (2, '200', '乙盟', '900', 2, '乙盟主', '2026-07-31 20:00:00'),
-      (1, '100', '甲盟', '1000', 3, '甲盟主', '2026-08-01 20:00:00'),
-      (2, '200', '乙盟', '2000', 2, '乙盟主', '2026-08-01 20:00:00');
+      (1, '100', '甲盟', '1000', 41, '甲盟主', '2026-08-01 20:00:00'),
+      (2, '200', '乙盟', '2000', 55, '乙盟主', '2026-08-01 20:00:00');
 
     insert into member_union_status values
       (1, '100', '1', '甲一', '甲盟', '5000', 100, '2026-08-01 20:00:00', null),
@@ -100,7 +100,7 @@ describe('local rankings', () => {
       update member_latest_attributes set strong_heal='99999', weak_heal='99999' where player_id='5';`)
     db.close()
     const average = queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', limit: 100, attributeMode: 'heal' })
-    expect(average.find(row => row.unionId === '100')).toMatchObject({ memberCount: 2, attributeMode: 'heal', attributeFirst: 150, attributeSecond: 300, attributeSum: 450 })
+    expect(average.find(row => row.unionId === '100')).toMatchObject({ sampleCount: 2, attributeMode: 'heal', attributeFirst: 150, attributeSecond: 300, attributeSum: 450 })
     const legacyAsc = queryLocalRankings(dbPath, { board: 'leader_bonus', limit: 100, attributeMode: 'heal', sort: 'buff', direction: 'asc' })
     expect(legacyAsc.map(row => 'playerId' in row && row.playerId)).toEqual(['2', '4', '1'])
     const allianceBuff = queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', limit: 100, attributeMode: 'heal', sort: 'buff', direction: 'desc' })
@@ -181,7 +181,7 @@ describe('local rankings', () => {
     expect(parryAverage).toHaveLength(2)
     expect(parryAverage.find((row) => row.unionId === '100')).toMatchObject({
       unionId: '100',
-      memberCount: 3,
+      sampleCount: 3,
       attributeMode: 'parry',
       attributeFirst: '6004799503160661.67',
       attributeSecond: '0.67',
@@ -203,7 +203,7 @@ describe('local rankings', () => {
       board: 'alliance_avg_bonus', limit: 100, attributeMode: 'parry', trim: 1,
     })
     expect(trimmedParry[0]).toMatchObject({
-      memberCount: 1,
+      sampleCount: 1,
       attributeFirst: '9007199254740992',
       attributeSecond: '1',
       attributeSum: '9007199254740993',
@@ -228,12 +228,12 @@ describe('local rankings', () => {
       board: 'alliance_avg_bonus', limit: 100, attributeMode: 'armor',
     })
     expect(armorAverage.find((row) => row.unionId === '100')).toMatchObject({
-      memberCount: 3,
+      sampleCount: 3,
       attributeFirst: '17',
       attributeSecond: '4',
       attributeSum: '21',
     })
-    expect(armorAverage[0]).toMatchObject({ unionId: '200', memberCount: 1, attributeSum: '50.75' })
+    expect(armorAverage[0]).toMatchObject({ unionId: '200', sampleCount: 1, attributeSum: '50.75' })
     const armorAverageBuff = queryLocalRankings(dbPath, {
       board: 'alliance_avg_bonus', limit: 100, attributeMode: 'armor', sort: 'buff',
     })
@@ -294,7 +294,7 @@ describe('local rankings', () => {
       update member_latest_attributes set parry='1', reduce_parry='0' where player_id='1';
       update member_latest_attributes set parry='0', reduce_parry='0' where player_id in ('2', '3');
       update member_latest_attributes set parry='0.331', reduce_parry='0' where player_id='4';
-      insert into union_power_history values (3, '300', '丙盟', '3000', 5, '丙盟主', '2026-08-02 20:00:00');
+      insert into union_power_history values (3, '300', '丙盟', '3000', 50, '丙盟主', '2026-08-02 20:00:00');
     `)
     const status = db.prepare(`
       insert into member_union_status
@@ -321,15 +321,15 @@ describe('local rankings', () => {
     })
     expect(rows.map((row) => row.unionId)).toEqual(['300', '100', '200'])
     expect(rows.find((row) => row.unionId === '100')).toMatchObject({
-      memberCount: 3,
+      sampleCount: 3,
       attributeSum: '0.33',
     })
     expect(rows.find((row) => row.unionId === '200')).toMatchObject({
-      memberCount: 4,
+      sampleCount: 4,
       attributeSum: '0.331',
     })
     expect(rows.find((row) => row.unionId === '300')).toMatchObject({
-      memberCount: 5,
+      sampleCount: 5,
       attributeSum: '0.334',
     })
   })
@@ -500,7 +500,7 @@ describe('local rankings', () => {
     expect(bonusRows[0]).toMatchObject({
       board: 'alliance_avg_bonus',
       allianceName: '甲盟',
-      memberCount: 1,
+      sampleCount: 1,
       avgBonusSum: 700,
       avgDamageBuff: 300,
       avgDamageReduction: 400,
@@ -508,7 +508,7 @@ describe('local rankings', () => {
     expect(levelRows[0]).toMatchObject({
       board: 'alliance_avg_level',
       allianceName: '甲盟',
-      memberCount: 1,
+      sampleCount: 1,
       avgLevel: 200,
       maxLevel: 200,
     })
@@ -591,7 +591,7 @@ describe('local rankings', () => {
       '100',
       '甲盟新名',
       '1000',
-      3,
+      41,
       '甲盟主',
       '2026-08-02 12:00:00',
     )
@@ -715,7 +715,7 @@ describe('extra attribute rankings', () => {
       attributeValue: '19050.5',
     })
     expect(rows[1]).toMatchObject({
-      memberCount: 3,
+      sampleCount: 3,
       attributeMode: 'dodge',
       attributeValue: '17',
     })
@@ -725,7 +725,7 @@ describe('extra attribute rankings', () => {
       attributeMode: 'dodge',
       trim: 1,
     })).toMatchObject([
-      { unionId: '100', memberCount: 1, attributeMode: 'dodge', attributeValue: '20' },
+      { unionId: '100', sampleCount: 1, attributeMode: 'dodge', attributeValue: '20' },
     ])
   })
 
@@ -834,7 +834,7 @@ describe('alliance average attribute growth ranking', () => {
     expect(rows[0]).toMatchObject({
       board: 'alliance_avg_bonus_growth',
       growthDays: 30,
-      memberCount: 1,
+      sampleCount: 1,
       attributeMode: 'damage',
       attributeFirst: '400',
       attributeSecond: '400',
@@ -843,7 +843,7 @@ describe('alliance average attribute growth ranking', () => {
     })
     expect(rows[1]).toMatchObject({
       board: 'alliance_avg_bonus_growth',
-      memberCount: 3,
+      sampleCount: 3,
       attributeMode: 'damage',
       attributeFirst: '20',
       attributeSecond: '20',
@@ -871,7 +871,7 @@ describe('alliance average attribute growth ranking', () => {
       {
         unionId: '100',
         growthDays: 7,
-        memberCount: 2,
+        sampleCount: 2,
         attributeFirst: '5',
         attributeSecond: '5',
         attributeSum: '10',
@@ -897,13 +897,67 @@ describe('alliance average attribute growth ranking', () => {
     expect(rows).toMatchObject([
       {
         unionId: '100',
-        memberCount: 1,
+        sampleCount: 1,
         attributeFirst: '20',
         attributeSecond: '0',
         attributeSum: '20',
         attributeValue: '20',
       },
     ])
+  })
+
+  it('uses the most recent roster before ranking, independently of sample count and member boards', () => {
+    const dbPath = growthFixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      insert into union_power_history values
+        (2, '200', '乙盟', '9999', 40, '乙盟主', '2026-08-03 20:00:00');
+      update member_union_status set realm_id = 900 where player_id = '4';
+      update member_latest_attributes set parry = '1', reduce_parry = '2';
+    `)
+    db.close()
+    for (const board of ['alliance_power', 'alliance_avg_bonus', 'alliance_avg_level', 'alliance_avg_bonus_growth'] as const) {
+      const rows = queryLocalRankings(dbPath, { board, limit: 1 })
+      expect(rows).toMatchObject([{ unionId: '100', memberCount: 41 }])
+      expect(queryLocalRankings(dbPath, {
+        board, limit: 100, allianceFilter: { mode: 'include', keys: ['2:200'] },
+      })).toEqual([])
+    }
+    for (const attributeMode of ['damage', 'parry', 'dodge'] as const) {
+      expect(queryLocalRankings(dbPath, { board: 'alliance_avg_bonus', attributeMode, trim: 1, limit: 100 }))
+        .toMatchObject([{ unionId: '100', memberCount: 41, sampleCount: 1 }])
+    }
+    expect(queryLocalRankings(dbPath, { board: 'leader_power', limit: 1 })[0].unionId).toBe('200')
+    expect(queryLocalRankings(dbPath, { board: 'leader_bonus', limit: 100 }).some(row => row.unionId === '200')).toBe(true)
+    expect(queryLatestAlliancePowerRows(dbPath)).toHaveLength(2)
+  })
+
+  it('applies alliance include/exclude filters on growth rankings', () => {
+    const dbPath = growthFixture()
+    const included = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      limit: 100,
+      allianceFilter: { mode: 'include', keys: ['1:100'] },
+    })
+    expect(included.map((row) => row.unionId)).toEqual(['100'])
+    expect(included[0]).toMatchObject({ sampleCount: 3, attributeValue: '40' })
+
+    const excluded = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      limit: 100,
+      allianceFilter: { mode: 'exclude', keys: ['1:100'] },
+    })
+    expect(excluded.map((row) => row.unionId)).toEqual(['200'])
+
+    const unmatched = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      limit: 100,
+      allianceFilter: { mode: 'include', keys: ['9:999'] },
+    })
+    expect(unmatched).toEqual([])
   })
 
   it('supports any extra attribute and signed decimal averages exactly', () => {

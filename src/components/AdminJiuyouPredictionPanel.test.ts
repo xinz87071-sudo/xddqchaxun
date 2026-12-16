@@ -4,11 +4,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanWeek1Capture } from '../features/jiuyouPrediction/fixtures.test-support'
 import { createJiuyouPredictionPosterBlob } from '../features/jiuyouPrediction/poster'
+import { publishJiuyouForecasts } from '../localData/client'
 import { AdminJiuyouPredictionPanel } from './AdminJiuyouPredictionPanel'
 import type { JiuyouCapture } from '../localData/types'
 
 vi.mock('../features/jiuyouPrediction/poster', () => ({ createJiuyouPredictionPosterBlob: vi.fn() }))
 
+vi.mock('../localData/client', () => ({ publishJiuyouForecasts: vi.fn() }))
+const publish = vi.mocked(publishJiuyouForecasts)
 const poster = vi.mocked(createJiuyouPredictionPosterBlob)
 const file = { blob: new Blob(['image']), filename: '九幽预测.png' }
 const createUrl = vi.fn(() => 'blob:prediction')
@@ -22,6 +25,7 @@ beforeEach(() => {
     static createObjectURL = createUrl
     static revokeObjectURL = revokeUrl
   })
+  publish.mockReset().mockImplementation(async ids => ({ published: ids, rejected: [] }))
   poster.mockReset().mockResolvedValue(file)
   createUrl.mockClear()
   revokeUrl.mockClear()
@@ -40,7 +44,7 @@ async function render(captures: JiuyouCapture[], zone: number | null = 1) {
   })))
 }
 async function generate() {
-  await act(async () => el.querySelector('button')!.click())
+  await act(async () => el.querySelector<HTMLButtonElement>('.jiuyou-prediction-preview__bar button')!.click())
 }
 async function switchHalf() {
   const select = el.querySelector('select')!
@@ -51,7 +55,7 @@ async function switchHalf() {
 it('未选战区、待审核和赛季结束时说明原因，不生成图片', async () => {
   const data = cleanWeek1Capture()
   await render([data], null)
-  expect(el.textContent).toContain('选择月份和战区')
+  expect(el.textContent).toContain('全部战区')
   await render([{ ...data, status: 'pending_review' }])
   expect(el.textContent).toContain('暂无已确认')
   await render([data, { ...data, weekIndex: 4 }])
@@ -88,7 +92,7 @@ it('生成期间切换半区，旧请求结束后不再出现旧图', async () =
   const data = cleanWeek1Capture()
   await render([data, { ...data, half: 'upper' }])
   await generate()
-  expect(el.querySelector('button')?.disabled).toBe(true)
+  expect(el.querySelector<HTMLButtonElement>('.jiuyou-prediction-preview__bar button')?.disabled).toBe(true)
   await switchHalf()
   await act(async () => finish(file))
   expect(el.textContent).toContain('上半区')
@@ -106,4 +110,29 @@ it('生成失败可重试，并清除旧错误', async () => {
   await generate()
   expect(el.querySelector('[role=alert]')).toBeNull()
   expect(el.querySelector('a')).not.toBeNull()
+  expect(publish).toHaveBeenCalledOnce()
+})
+
+it('全部战区无需单选，真实打包成功的半区并跳过无效来源', async () => {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  try {
+    const data = cleanWeek1Capture()
+    const upper = { ...data, id: 'upper', half: 'upper' as const }
+    await render([data, upper, { ...data, zone: 2, id: 'bad', groups: [] }, { ...data, eventMonth: '2026-11' }], null)
+    poster.mockImplementation(async p => ({
+      filename: p.half + '.png', blob: { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } as Blob,
+    }))
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('.jiuyou-batch-generate')!.click()
+      await vi.waitFor(() => expect(click).toHaveBeenCalledOnce())
+    })
+    expect(poster).toHaveBeenCalledTimes(2)
+    expect(publish).toHaveBeenCalledWith(['upper', data.id])
+    expect(click).toHaveBeenCalledOnce()
+    expect(el.querySelector('a')?.download).toContain('2026-12_全部战区.zip')
+    expect(el.textContent).toContain('已跳过 1 个半区')
+    expect(el.textContent).toContain('已生成 2 张')
+  } finally {
+    click.mockRestore()
+  }
 })
