@@ -14,6 +14,7 @@ const {
 const BOARDS = [
   { key: 'alliance_power', label: '妖盟战力榜' },
   { key: 'alliance_avg_bonus', label: '妖盟平均属性榜' },
+  { key: 'alliance_avg_bonus_growth', label: '妖盟平均属性增幅榜' },
   { key: 'alliance_avg_level', label: '妖盟平均等级榜' },
   { key: 'leader_power', label: '成员战力榜' },
   { key: 'leader_bonus', label: '成员属性榜' },
@@ -23,6 +24,8 @@ const SORTS = [
   { key: 'buff', label: '平均增' },
   { key: 'reduction', label: '平均减' },
 ]
+const GROWTH_DAY_OPTIONS = [1, 7, 14, 30, 60]
+const DEFAULT_GROWTH_DAYS = 30
 const PAIRED_ATTRIBUTE_MODES = [
   { key: 'damage', kind: 'paired', label: '增减', first: '增伤', second: '减伤', sum: '增减合计', unit: '%' },
   { key: 'heal', kind: 'paired', label: '强弱疗', first: '强疗', second: '弱疗', sum: '强弱疗合计', unit: '%' },
@@ -30,10 +33,15 @@ const PAIRED_ATTRIBUTE_MODES = [
   { key: 'parry', kind: 'paired', label: '格挡/抗格挡', first: '格挡', second: '抗格挡', sum: '格挡抗格挡合计', unit: '' },
   { key: 'armor', kind: 'paired', label: '破甲/抗破甲', first: '破甲', second: '抗破甲', sum: '破甲抗破甲合计', unit: '' },
 ]
+const { EXTRA_ATTRIBUTES: EXTRA_ATTRIBUTE_DEFS, EXTRA_ATTRIBUTE_GROUPS } = require('../../services/extraAttributes')
+const EXTRA_ATTRIBUTE_MODES = EXTRA_ATTRIBUTE_DEFS.map(attr => ({
+  ...attr, kind: 'extra', unit: attr.format === 'percent' ? '%' : '',
+}))
 const ATTRIBUTE_MODES = [
   ...PAIRED_ATTRIBUTE_MODES,
   { key: 'universe', kind: 'scalar', label: '小世界', unit: '级' },
   { key: 'spinal', kind: 'scalar', label: '神脊', unit: '阶' },
+  ...EXTRA_ATTRIBUTE_MODES,
 ]
 const TRIMS = [0, 1, 2, 5]
 const REALMS = [
@@ -79,20 +87,89 @@ function primaryAttributeValue(first, second, sum, sort) {
 }
 
 function attributeModesForBoard(board) {
-  return board === 'leader_bonus' ? ATTRIBUTE_MODES : PAIRED_ATTRIBUTE_MODES
+  if (board === 'leader_bonus' || board === 'alliance_avg_bonus_growth') return ATTRIBUTE_MODES
+  if (board === 'alliance_avg_bonus') return [...PAIRED_ATTRIBUTE_MODES, ...EXTRA_ATTRIBUTE_MODES]
+  return PAIRED_ATTRIBUTE_MODES
+}
+
+function formatExtraRankingValue(value, format) {
+  if (value == null || value === '') return '—'
+  return format === 'percent' ? formatAttrPercent(value) : formatRawAttributeValue(value)
+}
+
+function formatGrowthPercent(value) {
+  // Raw percentages are x10. Shift the decimal point without rounding the signed mean.
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? '').trim())
+  if (!match) return '—'
+  const digits = match[2].replace(/^0+(?=\d)/, '')
+  const whole = (digits.slice(0, -1) || '0')
+  const fraction = (digits.slice(-1) + (match[3] || '')).replace(/0+$/, '')
+  const sign = match[1] === '-' && (whole !== '0' || fraction) ? '-' : ''
+  return sign + whole + (fraction ? '.' + fraction : '') + '%'
+}
+
+function hasNonZeroMagnitude(value) {
+  const text = String(value == null ? '' : value).trim()
+  return text !== '' && !/^[+-]?0+(?:\.0+)?$/.test(text)
+}
+
+function withGrowthSign(formatted, value) {
+  if (formatted === '—') return formatted
+  const text = String(value == null ? '' : value).trim()
+  return hasNonZeroMagnitude(value) && !text.startsWith('-') ? `+${formatted}` : formatted
+}
+
+function formatGrowthPaired(value, unit) {
+  const formatted = unit === '%' ? formatGrowthPercent(value) : formatRawAttributeValue(value)
+  return withGrowthSign(formatted, value)
+}
+
+function formatGrowthExtra(value, format) {
+  const formatted = format === 'percent' ? formatGrowthPercent(value) : formatRawAttributeValue(value)
+  return withGrowthSign(formatted, value)
+}
+
+function formatGrowthScalar(value, unit) {
+  if (value == null || value === '') return '—'
+  return withGrowthSign(`${formatRawAttributeValue(value)}${unit}`, value)
+}
+
+function growthDayOptions(days) {
+  return GROWTH_DAY_OPTIONS.map((value, index) => ({
+    value,
+    label: `近${value}日`,
+    optionClass: optionClass(days === value, GROWTH_DAY_OPTIONS.length % 2 === 1 && index === GROWTH_DAY_OPTIONS.length - 1),
+  }))
 }
 
 function normalizeRow(row, index, sort = 'sum') {
   const tag = row.allianceTag || null
   const isMemberBoard = row.board === 'leader_power' || row.board === 'leader_bonus'
   const labels = ATTRIBUTE_MODES.find(mode => mode.key === row.attributeMode) || ATTRIBUTE_MODES[0]
-  const isScalar = isMemberBoard && labels.kind === 'scalar'
+  const isGrowthBoard = row.board === 'alliance_avg_bonus_growth'
+  const isExtra = labels.kind === 'extra'
+  const isScalar = labels.kind === 'scalar' || isExtra
+  const isGrowthPaired = isGrowthBoard && labels.kind === 'paired'
+  const isGrowthScalar = isGrowthBoard && isScalar
   const useLegacyDamageValues = labels.key === 'damage'
   const first = row.attributeFirst ?? (useLegacyDamageValues ? (isMemberBoard ? row.damageBuff : row.avgDamageBuff) : null)
   const second = row.attributeSecond ?? (useLegacyDamageValues ? (isMemberBoard ? row.damageReduction : row.avgDamageReduction) : null)
   const sum = row.attributeSum ?? (useLegacyDamageValues ? (isMemberBoard ? row.bonusSum : row.avgBonusSum) : null)
   const formatAttributeValue = labels.unit === '%' ? formatAttrPercent : formatRawAttributeValue
-  const scalarText = row.attributeValue == null ? '—' : `${formatNumber(row.attributeValue)}${labels.unit || ''}`
+  const scalarText = row.attributeValue == null
+    ? '—'
+    : isExtra
+      ? formatExtraRankingValue(row.attributeValue, labels.format)
+      : `${formatNumber(row.attributeValue)}${labels.unit || ''}`
+  const growthDays = Number(row.growthDays) > 0 ? Number(row.growthDays) : DEFAULT_GROWTH_DAYS
+  const growthSelected = row.attributeValue != null
+    ? row.attributeValue
+    : primaryAttributeValue(first, second, sum, sort)
+  const growthPrimaryText = isGrowthPaired
+    ? formatGrowthPaired(growthSelected, labels.unit)
+    : isExtra
+      ? formatGrowthExtra(growthSelected, labels.format)
+      : formatGrowthScalar(growthSelected, labels.unit)
   return {
     ...row,
     rowKey: `${row.board || 'ranking'}-${row.regionId}-${row.unionId}-${row.playerId || index}`,
@@ -123,11 +200,21 @@ function normalizeRow(row, index, sort = 'sum') {
     damageBuffText: formatAttrPercent(row.damageBuff),
     damageReductionText: formatAttrPercent(row.damageReduction),
     bonusSumText: formatAttrPercent(row.bonusSum),
-    showAvgBonus: row.board === 'alliance_avg_bonus',
+    showAvgBonus: row.board === 'alliance_avg_bonus' && labels.kind === 'paired',
+    showAvgExtra: row.board === 'alliance_avg_bonus' && isExtra,
     showAvgLevel: row.board === 'alliance_avg_level',
-    showLeaderBonus: row.board === 'leader_bonus' && !isScalar,
+    showLeaderBonus: row.board === 'leader_bonus' && labels.kind === 'paired',
     showLeaderScalar: row.board === 'leader_bonus' && isScalar,
-    primaryMetric: isScalar
+    showGrowthPaired: isGrowthPaired,
+    showGrowthScalar: isGrowthScalar,
+    growthFirstLabel: `近${growthDays}日 平均${labels.first}增幅`,
+    growthFirstText: formatGrowthPaired(first, labels.unit),
+    growthSecondLabel: `平均${labels.second}增幅`,
+    growthSecondText: formatGrowthPaired(second, labels.unit),
+    growthScalarLabel: `近${growthDays}日 平均${labels.label}增幅`,
+    primaryMetric: isGrowthPaired || isGrowthScalar
+      ? growthPrimaryText
+      : isScalar
       ? scalarText
       : row.board === 'alliance_power' || row.board === 'leader_power'
       ? formatPower(row.totalPower || row.power)
@@ -199,6 +286,8 @@ Page({
     showPairedSort: false,
     trim: 0,
     trims: TRIMS,
+    growthDays: DEFAULT_GROWTH_DAYS,
+    growthDayOptions: growthDayOptions(DEFAULT_GROWTH_DAYS),
     theme: 'light',
   },
 
@@ -213,7 +302,9 @@ Page({
   },
 
   async load() {
-    const { board, selectedAlliances, selectedRealm, sort, trim, mountains, rangeMin, rangeMax } = this.data
+    const { board, selectedAlliances, selectedRealm, sort, trim, mountains, rangeMin, rangeMax, growthDays: rawGrowthDays } = this.data
+    const growthDays = GROWTH_DAY_OPTIONS.includes(Number(rawGrowthDays)) ? Number(rawGrowthDays) : DEFAULT_GROWTH_DAYS
+    const isGrowthBoard = board === 'alliance_avg_bonus_growth'
     const memberAccessForRequest = this.data.memberAccess === true
     const requestedAttributeMode = this.data.attributeMode
     const allowedAttributeModes = attributeModesForBoard(board)
@@ -227,6 +318,7 @@ Page({
       await auth.ensureLogin().catch(() => null)
       const params = [`board=${encodeURIComponent(board)}`, `sort=${encodeURIComponent(sort)}`, `trim=${encodeURIComponent(trim)}`]
       params.push(`attribute=${encodeURIComponent(attributeMode)}`, `direction=${encodeURIComponent(direction)}`)
+      if (isGrowthBoard) params.push(`days=${encodeURIComponent(growthDays)}`)
       for (const key of normalizeAlliances(selectedAlliances)) params.push(`alliance=${encodeURIComponent(key)}`)
       if ((board === 'leader_power' || board === 'leader_bonus') && selectedRealm !== 'all') params.push(`realm=${encodeURIComponent(selectedRealm)}`)
       // Keep the miniapp's existing membership boundary: anonymous/limited
@@ -238,10 +330,15 @@ Page({
       const result = await (this._pointsVisit ? api.get(path, { visit: this._pointsVisit }) : api.get(path))
       if (version !== this.loadVersion) return
       const labels = ATTRIBUTE_MODES.find(mode => mode.key === attributeMode) || ATTRIBUTE_MODES[0]
-      const average = board === 'alliance_avg_bonus'
+      const average = board === 'alliance_avg_bonus' || isGrowthBoard
       const resolvedSort = SORTS.some(item => item.key === result.sort) ? result.sort : sort
       const pairedLabels = labels.kind === 'paired' ? labels : PAIRED_ATTRIBUTE_MODES[0]
-      const sortLabels = [pairedLabels.sum, `${average ? '平均' : ''}${pairedLabels.first}`, `${average ? '平均' : ''}${pairedLabels.second}`]
+      const growthSuffix = isGrowthBoard ? '增幅' : ''
+      const sortLabels = [
+        `${pairedLabels.sum}${growthSuffix}`,
+        `${average ? '平均' : ''}${pairedLabels.first}${growthSuffix}`,
+        `${average ? '平均' : ''}${pairedLabels.second}${growthSuffix}`,
+      ]
       const tags = Array.isArray(result.allianceTags) ? result.allianceTags : []
       const selectedTags = result.limited === true ? ['all'] : normalizeAlliances(result.selectedAllianceTags || (result.selectedAllianceTag ? [result.selectedAllianceTag] : selectedAlliances))
       const selectedTag = selectedTags[0]
@@ -317,11 +414,22 @@ Page({
         })),
         allRealmClass: filterOptionClass(selectedRealmKey === 'all', false),
         showRealmFilter: hasMemberAccess && (board === 'leader_power' || board === 'leader_bonus'),
-        showBonusSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus'),
-        showPairedSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus') && labels.kind !== 'scalar',
+        showBonusSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus' || isGrowthBoard),
+        showPairedSort: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'leader_bonus' || isGrowthBoard) && labels.kind === 'paired',
+        showGrowthControls: hasMemberAccess && isGrowthBoard,
+        growthDays,
+        growthDayOptions: growthDayOptions(growthDays),
         attributeModes: ATTRIBUTE_MODES.map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
         visibleAttributeModes: allowedAttributeModes.map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
-        showTrimControls: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'alliance_avg_level'),
+        primaryAttributeModes: allowedAttributeModes.filter(mode => mode.kind !== 'extra').map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
+        extraAttributeGroups: EXTRA_ATTRIBUTE_GROUPS.map(group => ({
+          ...group,
+          optionClass: optionClass((labels.kind === 'extra' ? labels.group : EXTRA_ATTRIBUTE_GROUPS[0].id) === group.id, false),
+        })),
+        visibleExtraAttributeModes: EXTRA_ATTRIBUTE_MODES
+          .filter(mode => mode.group === (labels.kind === 'extra' ? labels.group : EXTRA_ATTRIBUTE_GROUPS[0].id))
+          .map(mode => ({ ...mode, optionClass: optionClass(mode.key === attributeMode, false) })),
+        showTrimControls: hasMemberAccess && (board === 'alliance_avg_bonus' || board === 'alliance_avg_level' || isGrowthBoard),
         sorts: SORTS.map((item, index) => ({
           ...item,
           label: sortLabels[index] + (resolvedSort === item.key ? ' ↓' : ''),
@@ -436,6 +544,15 @@ Page({
     return this.load()
   },
 
+  selectExtraGroup(event) {
+    if (!this.data.memberAccess) return
+    const group = event.currentTarget.dataset.group
+    const mode = EXTRA_ATTRIBUTE_MODES.find(item => item.group === group)
+    if (!mode) return
+    this.setData({ attributeMode: mode.key, sort: 'sum', direction: 'desc', rows: [] })
+    return this.load()
+  },
+
   selectBoard(event) {
     const board = event.currentTarget.dataset.board || 'alliance_power'
     if (!this.data.memberAccess && board !== 'alliance_power') return
@@ -521,6 +638,13 @@ Page({
 
   selectTrim(event) {
     this.setData({ trim: Number(event.currentTarget.dataset.trim || 0) }, () => this.load())
+  },
+
+  selectGrowthDays(event) {
+    const days = Number(event.currentTarget.dataset.days || 0)
+    if (!this.data.memberAccess || !GROWTH_DAY_OPTIONS.includes(days)) return
+    this.setData({ growthDays: days, rows: [] })
+    return this.load()
   },
 
   retry() {

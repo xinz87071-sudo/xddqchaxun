@@ -108,5 +108,6 @@ function buildAttributeSections(extraAttributes, core) {
 }
 
 module.exports = {
+  EXTRA_ATTRIBUTE_GROUPS: GROUPS.map(([id, name]) => ({ id, name })),
   ATTRIBUTE_SECTIONS, EXTRA_ATTRIBUTES: ATTRIBUTES, formatExtraAttributeValue: formatValue, buildAttributeSections,
 }

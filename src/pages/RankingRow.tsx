@@ -7,6 +7,56 @@ import { PAIRED_RANKING_ATTRIBUTE_MODES, rankingAttributeLabels } from '../local
 
 type AttributeValue = number | string | null | undefined
 
+function formatExtraRankingValue(
+  value: AttributeValue,
+  format: 'percent' | 'integer' | 'bigint',
+) {
+  return format === 'percent'
+    ? formatAttrPercent(value as number | string | null | undefined)
+    : formatRawAttributeValue(value as number | string | null | undefined)
+}
+
+function formatGrowthPercent(value: AttributeValue) {
+  // Raw percentages are x10. Shift the decimal point without rounding the signed mean.
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? '').trim())
+  if (!match) return '—'
+  const digits = match[2].replace(/^0+(?=\d)/, '')
+  const whole = (digits.slice(0, -1) || '0').replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const fraction = (digits.slice(-1) + (match[3] || '')).replace(/0+$/, '')
+  const sign = match[1] === '-' && (whole !== '0' || fraction) ? '-' : ''
+  return sign + whole + (fraction ? '.' + fraction : '') + '%'
+}
+
+function hasNonZeroMagnitude(value: AttributeValue) {
+  const text = String(value ?? '').trim()
+  return text !== '' && !/^[+-]?0+(?:\.0+)?$/.test(text)
+}
+
+function withGrowthSign(formatted: string, value: AttributeValue) {
+  if (formatted === '—') return formatted
+  const text = String(value ?? '').trim()
+  return hasNonZeroMagnitude(value) && !text.startsWith('-') ? `+${formatted}` : formatted
+}
+
+function formatGrowthPaired(value: AttributeValue, unit: string) {
+  const formatted = unit === '%'
+    ? formatGrowthPercent(value)
+    : formatRawAttributeValue(value as number | string | null | undefined)
+  return withGrowthSign(formatted, value)
+}
+
+function formatGrowthExtra(value: AttributeValue, format: 'percent' | 'integer' | 'bigint') {
+  const formatted = format === 'percent'
+    ? formatGrowthPercent(value)
+    : formatRawAttributeValue(value as number | string | null | undefined)
+  return withGrowthSign(formatted, value)
+}
+
+function formatGrowthScalar(value: AttributeValue, unit: string) {
+  if (value == null || value === '') return '—'
+  return withGrowthSign(`${formatRawAttributeValue(value as number | string | null | undefined)}${unit}`, value)
+}
+
 function legacyDamageValue(row: LocalRankingRow, sort: LocalRankingSort): AttributeValue {
   if (row.board === 'alliance_avg_bonus') {
     if (sort === 'buff') return row.avgDamageBuff
@@ -22,9 +72,10 @@ function legacyDamageValue(row: LocalRankingRow, sort: LocalRankingSort): Attrib
 }
 
 function rankingPrimaryValue(row: LocalRankingRow, sort: LocalRankingSort): AttributeValue {
-  if (row.board === 'alliance_avg_bonus' || row.board === 'leader_bonus') {
+  if (row.board === 'alliance_avg_bonus' || row.board === 'alliance_avg_bonus_growth' || row.board === 'leader_bonus') {
     const mode = rankingAttributeLabels(row.attributeMode)
-    if (row.board === 'leader_bonus' && mode.kind === 'scalar') return row.attributeValue ?? 0
+    if (mode.kind === 'scalar') return row.attributeValue ?? 0
+    if (mode.kind === 'extra') return row.attributeValue ?? ''
 
     const selected = sort === 'buff'
       ? row.attributeFirst
@@ -41,7 +92,7 @@ function rankingPrimaryValue(row: LocalRankingRow, sort: LocalRankingSort): Attr
 }
 
 function pairedAttributeValue(row: LocalRankingRow, side: 'first' | 'second'): AttributeValue {
-  if (row.board !== 'alliance_avg_bonus' && row.board !== 'leader_bonus') return null
+  if (row.board !== 'alliance_avg_bonus' && row.board !== 'alliance_avg_bonus_growth' && row.board !== 'leader_bonus') return null
   const mode = rankingAttributeLabels(row.attributeMode)
   if (mode.kind === 'scalar') return null
 
@@ -97,6 +148,18 @@ export function RankingRow({ index, row, sort }: { index: number; row: LocalRank
   }
 
   if (row.board === 'alliance_avg_bonus') {
+    if (labels.kind === 'extra') {
+      return (
+        <Link to={guildUrl} className="list-row">
+          <RankIndex index={index} />
+          <GuildIdentity row={row} />
+          <div className="ranking-metrics">
+            <strong>{formatExtraRankingValue(rankingPrimaryValue(row, sort), labels.format)}</strong>
+            <span className="metric-buff">平均{labels.label}</span>
+          </div>
+        </Link>
+      )
+    }
     return (
       <Link to={guildUrl} className="list-row">
         <RankIndex index={index} />
@@ -105,6 +168,37 @@ export function RankingRow({ index, row, sort }: { index: number; row: LocalRank
           <strong>{formatPairedValue(rankingPrimaryValue(row, sort), pairedLabels.unit)}</strong>
           <span className="metric-buff">平均{pairedLabels.first} {formatPairedValue(pairedAttributeValue(row, 'first'), pairedLabels.unit)}</span>
           <span className="metric-reduction">平均{pairedLabels.second} {formatPairedValue(pairedAttributeValue(row, 'second'), pairedLabels.unit)}</span>
+        </div>
+      </Link>
+    )
+  }
+
+  if (row.board === 'alliance_avg_bonus_growth') {
+    const primary = rankingPrimaryValue(row, sort)
+    const growthDays = row.growthDays || 30
+    if (labels.kind === 'paired') {
+      return (
+        <Link to={guildUrl} className="list-row">
+          <RankIndex index={index} />
+          <GuildIdentity row={row} />
+          <div className="ranking-metrics">
+            <strong>{formatGrowthPaired(primary, labels.unit)}</strong>
+            <span className="metric-buff">近{growthDays}日 平均{labels.first}增幅 {formatGrowthPaired(row.attributeFirst, labels.unit)}</span>
+            <span className="metric-reduction">平均{labels.second}增幅 {formatGrowthPaired(row.attributeSecond, labels.unit)}</span>
+          </div>
+        </Link>
+      )
+    }
+    const primaryText = labels.kind === 'extra'
+      ? formatGrowthExtra(primary, labels.format)
+      : formatGrowthScalar(primary, labels.unit)
+    return (
+      <Link to={guildUrl} className="list-row">
+        <RankIndex index={index} />
+        <GuildIdentity row={row} />
+        <div className="ranking-metrics">
+          <strong>{primaryText}</strong>
+          <span className="metric-buff">近{growthDays}日 平均{labels.label}增幅</span>
         </div>
       </Link>
     )
@@ -146,7 +240,12 @@ export function RankingRow({ index, row, sort }: { index: number; row: LocalRank
         <PowerText value={row.power} className="ranking-power" />
       ) : labels.kind === 'scalar' ? (
         <div className="ranking-level">
-          <strong>{formatNumber(row.attributeValue)}{labels.unit}</strong>
+          <strong>{formatNumber(row.attributeValue as number | null | undefined)}{labels.unit}</strong>
+          <span>{labels.label}</span>
+        </div>
+      ) : labels.kind === 'extra' ? (
+        <div className="ranking-level">
+          <strong>{formatExtraRankingValue(row.attributeValue, labels.format)}</strong>
           <span>{labels.label}</span>
         </div>
       ) : (

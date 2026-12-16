@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
   addExactDecimals,
+  addSignedDecimals,
   addToDecimalAverage,
   averageExactDecimal,
   canonicalExactDecimal,
   compareExactDecimalMeans,
+  compareSignedDecimalMeans,
+  exactDecimalDifference,
   exactDecimalSortParts,
   finishDecimalAverage,
+  formatSignedDecimal,
+  formatSignedDecimalAverage,
   parseExactDecimal,
+  parseSignedDecimal,
 } from './combatRankingDecimals.ts'
 
 describe('combat ranking exact decimals', () => {
@@ -79,5 +85,47 @@ describe('combat ranking exact decimals', () => {
     expect(parseExactDecimal('bad')).toBeNull()
     expect(addToDecimalAverage(empty, '')).toBe(empty)
     expect(finishDecimalAverage(empty)).toBeNull()
+  })
+})
+
+describe('signed growth decimals', () => {
+  it('parses and formats signed decimals without Number conversion', () => {
+    expect(formatSignedDecimal(parseSignedDecimal(' -001.200 ')!) ).toBe('-1.2')
+    expect(formatSignedDecimal(parseSignedDecimal('+0.50')!)).toBe('0.5')
+    expect(formatSignedDecimal(parseSignedDecimal('-0')!)).toBe('0')
+    expect(formatSignedDecimal(parseSignedDecimal('900719925474099312345.067890123')!))
+      .toBe('900719925474099312345.067890123')
+    for (const invalid of ['', null, undefined, 'NaN', '.5', '1.', '1e3', '1,234', 'abc']) {
+      expect(parseSignedDecimal(invalid)).toBeNull()
+    }
+  })
+
+  it('subtracts baseline values and keeps big integer growth exact', () => {
+    expect(formatSignedDecimal(exactDecimalDifference('10', '4')!)).toBe('6')
+    expect(formatSignedDecimal(exactDecimalDifference('4', '10')!)).toBe('-6')
+    expect(formatSignedDecimal(exactDecimalDifference('900719925474099312345', '1')!))
+      .toBe('900719925474099312344')
+    expect(formatSignedDecimal(exactDecimalDifference('1.2', '1.200')!)).toBe('0')
+    expect(exactDecimalDifference(null, '1')).toBeNull()
+    expect(exactDecimalDifference('1', 'bad')).toBeNull()
+
+    const sum = addSignedDecimals(parseSignedDecimal('8')!, parseSignedDecimal('-3')!)
+    expect(formatSignedDecimal(sum)).toBe('5')
+  })
+
+  it('formats exact terminating averages and rounds repeating averages half-up', () => {
+    expect(formatSignedDecimalAverage(parseSignedDecimal('10')!, 4)).toBe('2.5')
+    expect(formatSignedDecimalAverage(parseSignedDecimal('-10')!, 4)).toBe('-2.5')
+    expect(formatSignedDecimalAverage(parseSignedDecimal('0')!, 3)).toBe('0')
+    expect(formatSignedDecimalAverage(parseSignedDecimal('-1')!, 3)).toBe('-0.33')
+    expect(formatSignedDecimalAverage(parseSignedDecimal('1')!, 3)).toBe('0.33')
+    expect(formatSignedDecimalAverage(parseSignedDecimal('-2')!, 3)).toBe('-0.67')
+    expect(formatSignedDecimalAverage(parseSignedDecimal('1')!, 0)).toBeNull()
+  })
+
+  it('compares signed means without rounding', () => {
+    expect(compareSignedDecimalMeans(parseSignedDecimal('10')!, 2, parseSignedDecimal('4')!, 1)).toBe(1)
+    expect(compareSignedDecimalMeans(parseSignedDecimal('-10')!, 2, parseSignedDecimal('-4')!, 1)).toBe(-1)
+    expect(compareSignedDecimalMeans(parseSignedDecimal('2')!, 6, parseSignedDecimal('1')!, 3)).toBe(0)
   })
 })

@@ -12,13 +12,17 @@ import type {
 } from '../localData/types'
 import { RankingRow } from './RankingRow'
 import {
+  EXTRA_RANKING_ATTRIBUTE_MODES,
   PAIRED_RANKING_ATTRIBUTE_MODES,
   RANKING_ATTRIBUTE_MODES,
+  RANKING_GROWTH_DAY_OPTIONS,
   isScalarRankingAttributeMode,
   parseRankingAttributeMode,
+  parseRankingGrowthDays,
   rankingAttributeLabels,
   type RankingAttributeMode,
 } from '../localData/rankingAttributes'
+import { EXTRA_ATTRIBUTE_GROUPS } from '../localData/attributeCatalog'
 import {
   MAJOR_REALMS,
   parseRealmFilterKey,
@@ -39,6 +43,7 @@ import {
 const RANKING_TABS: Array<{ key: LocalRankingBoard; label: string }> = [
   { key: 'alliance_power', label: '妖盟战力榜' },
   { key: 'alliance_avg_bonus', label: '妖盟平均属性榜' },
+  { key: 'alliance_avg_bonus_growth', label: '妖盟平均属性增幅榜' },
   { key: 'alliance_avg_level', label: '妖盟平均等级榜' },
   { key: 'leader_power', label: '成员战力榜' },
   { key: 'leader_bonus', label: '成员属性榜' },
@@ -50,6 +55,7 @@ const TRIM_OPTIONS = [0, 1, 2, 5]
 const ALL_ALLIANCE_TAGS = 'all'
 const NO_ALLIANCE_TAG = 'none'
 const RANKING_REALMS = MAJOR_REALMS.filter((realm) => realm.minLevel >= 156)
+const MEMBER_ATTRIBUTE_MODES = RANKING_ATTRIBUTE_MODES.filter((mode) => mode.kind !== 'extra')
 
 function formatRealmRange(minLevel: number, maxLevel: number) {
   return maxLevel === Number.POSITIVE_INFINITY ? `Lv.${minLevel}+` : `Lv.${minLevel}-${maxLevel}`
@@ -103,14 +109,21 @@ export function RankingsPage() {
   const premiumAllowed = user?.role === 'member' || user?.role === 'admin' || pointsAccess
   const board = premiumAllowed ? requestedBoard : 'alliance_power'
   const memberBoard = board === 'leader_power' || board === 'leader_bonus'
+  const growthBoard = board === 'alliance_avg_bonus_growth'
   const sort = getSort(searchParams.get('sort'))
-  const attributeBoard = board === 'alliance_avg_bonus' || board === 'leader_bonus'
+  const attributeBoard = board === 'alliance_avg_bonus' || board === 'leader_bonus' || growthBoard
+  const growthDays = parseRankingGrowthDays(searchParams.get('days'))
   const requestedAttributeMode = parseRankingAttributeMode(searchParams.get('attribute'))
   const attributeMode = board === 'alliance_avg_bonus' && isScalarRankingAttributeMode(requestedAttributeMode)
     ? 'damage'
     : requestedAttributeMode
   const attributeLabels = rankingAttributeLabels(attributeMode)
-  const scalarAttribute = board === 'leader_bonus' && attributeLabels.kind === 'scalar'
+  const pairedAttribute = attributeLabels.kind === 'paired'
+  const extraAttribute = attributeLabels.kind === 'extra' ? attributeLabels : null
+  const selectedExtraGroup = extraAttribute?.group ?? EXTRA_ATTRIBUTE_GROUPS[0].id
+  const primaryAttributeModes = board === 'leader_bonus' || growthBoard
+    ? MEMBER_ATTRIBUTE_MODES
+    : PAIRED_RANKING_ATTRIBUTE_MODES
   const direction = 'desc' as const
   const shouldNormalizeDirection = searchParams.get('direction') === 'asc'
   const shouldNormalizeAttribute = board === 'alliance_avg_bonus'
@@ -140,6 +153,7 @@ export function RankingsPage() {
     || searchParams.has('realm')
     || searchParams.has('attribute')
     || searchParams.has('direction')
+    || searchParams.has('days')
     || hasMountainRangeQuery
   const [loadedState, setLoadedState] = useState<{ key: string; retryKey: number; response: LocalRankingsResponse } | null>(null)
   const data = loadedState?.response ?? null
@@ -166,6 +180,7 @@ export function RankingsPage() {
     realm,
     attributeMode,
     direction,
+    growthDays,
     range: requestMountainRange,
     premiumAllowed,
   })
@@ -192,6 +207,7 @@ export function RankingsPage() {
               realm,
               attributeMode,
               direction,
+              ...(growthBoard ? { growthDays } : {}),
               ...(premiumAllowed && requestMountainRange
                 ? { minSid: requestMountainRange.minSid, maxSid: requestMountainRange.maxSid }
                 : {}),
@@ -221,6 +237,7 @@ export function RankingsPage() {
               realm,
               attributeMode,
               direction,
+              growthDays,
               range: canonicalRequestRange,
               premiumAllowed,
             })
@@ -264,6 +281,8 @@ export function RankingsPage() {
     retryKey,
     attributeMode,
     direction,
+    growthBoard,
+    growthDays,
     premiumAllowed,
     requestMountainRange,
     requestKey,
@@ -283,6 +302,7 @@ export function RankingsPage() {
       params.delete('realm')
       params.delete('attribute')
       params.delete('direction')
+      params.delete('days')
       params.delete('sid_min')
       params.delete('sid_max')
       return params
@@ -330,6 +350,7 @@ export function RankingsPage() {
     attributeMode: RankingAttributeMode
     direction: 'desc'
     board: LocalRankingBoard
+    growthDays: number
     sort: LocalRankingSort
     trim: number
     allianceTags: string[]
@@ -340,6 +361,7 @@ export function RankingsPage() {
     if (next.board) params.set('board', next.board)
     if (next.attributeMode) params.set('attribute', next.attributeMode)
     if (next.direction) params.set('direction', next.direction)
+    if (next.growthDays != null) params.set('days', String(next.growthDays))
     if (next.sort) params.set('sort', next.sort)
     if (next.trim != null) params.set('trim', String(next.trim))
     if (next.allianceTags) {
@@ -536,23 +558,82 @@ export function RankingsPage() {
           )}
         </div>
 
-         {attributeBoard && <div className="ranking-control-row">
-           <span>属性</span>
-           <div className="ranking-option-group" role="group" aria-label="属性模式">
-             {(board === 'leader_bonus' ? RANKING_ATTRIBUTE_MODES : PAIRED_RANKING_ATTRIBUTE_MODES).map(mode => <button key={mode.key} type="button" aria-pressed={attributeMode === mode.key} className={attributeMode === mode.key ? 'active' : undefined} onClick={() => updateParams({ attributeMode: mode.key, sort: 'sum', direction: 'desc' })}>{mode.label}</button>)}
+         {attributeBoard && (
+           <>
+             <div className="ranking-control-row">
+               <span>属性</span>
+               <div className="ranking-option-group" role="group" aria-label="属性模式">
+                 {primaryAttributeModes.map(mode => <button key={mode.key} type="button" aria-pressed={attributeMode === mode.key} className={attributeMode === mode.key ? 'active' : undefined} onClick={() => updateParams({ attributeMode: mode.key, sort: 'sum', direction: 'desc' })}>{mode.label}</button>)}
+               </div>
+             </div>
+             <div className="ranking-control-row ranking-extra-attribute-row">
+               <span>更多属性</span>
+               <div className="ranking-extra-attribute-picker">
+                 <div className="ranking-option-group" role="group" aria-label="更多属性分类">
+                   {EXTRA_ATTRIBUTE_GROUPS.map((group) => {
+                     const firstMode = EXTRA_RANKING_ATTRIBUTE_MODES.find((mode) => mode.group === group.id)
+                     return (
+                       <button
+                         key={group.id}
+                         type="button"
+                         aria-pressed={selectedExtraGroup === group.id}
+                         className={selectedExtraGroup === group.id ? 'active' : undefined}
+                         onClick={() => firstMode && updateParams({ attributeMode: firstMode.key, sort: 'sum', direction: 'desc' })}
+                       >
+                         {group.name}
+                       </button>
+                     )
+                   })}
+                 </div>
+                 <div className="ranking-option-group" role="group" aria-label="更多属性选项">
+                   {EXTRA_RANKING_ATTRIBUTE_MODES
+                     .filter((mode) => mode.group === selectedExtraGroup)
+                     .map((mode) => (
+                       <button
+                         key={mode.key}
+                         type="button"
+                         aria-pressed={attributeMode === mode.key}
+                         className={attributeMode === mode.key ? 'active' : undefined}
+                         onClick={() => updateParams({ attributeMode: mode.key, sort: 'sum', direction: 'desc' })}
+                       >
+                         {mode.label}
+                       </button>
+                     ))}
+                 </div>
+               </div>
+             </div>
+           </>
+         )}
+
+         {growthBoard && (
+           <div className="ranking-control-row">
+             <span>统计周期</span>
+             <div className="ranking-option-group" role="group" aria-label="增幅统计周期">
+               {RANKING_GROWTH_DAY_OPTIONS.map((days) => (
+                 <button
+                   key={days}
+                   type="button"
+                   aria-pressed={growthDays === days}
+                   className={growthDays === days ? 'active' : undefined}
+                   onClick={() => updateParams({ growthDays: days })}
+                 >
+                   近{days}日
+                 </button>
+               ))}
+             </div>
            </div>
-         </div>}
+         )}
 
          {(attributeBoard || board === 'alliance_avg_level') && (
            <>
-           {attributeBoard && !scalarAttribute && (
+           {attributeBoard && pairedAttribute && (
             <div className="ranking-control-row">
               <span>排序依据</span>
               <div className="ranking-option-group">
                 {([
-                  ['sum', attributeLabels.kind === 'paired' ? attributeLabels.sum : PAIRED_RANKING_ATTRIBUTE_MODES[0].sum],
-                  ['buff', `${memberBoard ? '' : '平均'}${attributeLabels.kind === 'paired' ? attributeLabels.first : PAIRED_RANKING_ATTRIBUTE_MODES[0].first}`],
-                  ['reduction', `${memberBoard ? '' : '平均'}${attributeLabels.kind === 'paired' ? attributeLabels.second : PAIRED_RANKING_ATTRIBUTE_MODES[0].second}`],
+                  ['sum', `${attributeLabels.kind === 'paired' ? attributeLabels.sum : PAIRED_RANKING_ATTRIBUTE_MODES[0].sum}${growthBoard ? '增幅' : ''}`],
+                  ['buff', `${memberBoard ? '' : '平均'}${attributeLabels.kind === 'paired' ? attributeLabels.first : PAIRED_RANKING_ATTRIBUTE_MODES[0].first}${growthBoard ? '增幅' : ''}`],
+                  ['reduction', `${memberBoard ? '' : '平均'}${attributeLabels.kind === 'paired' ? attributeLabels.second : PAIRED_RANKING_ATTRIBUTE_MODES[0].second}${growthBoard ? '增幅' : ''}`],
                 ] as Array<[LocalRankingSort, string]>).map(([value, label]) => (
                   <button
                     key={value}

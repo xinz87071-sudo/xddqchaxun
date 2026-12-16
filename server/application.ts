@@ -21,7 +21,7 @@ import { createAccountStorageLock } from './accountStorageLock.ts'
 import { sanitizeLoginGatewayJob, validateLoginServerSelection } from '../src/localData/loginGateway.js'
 import { buildPlayerServerCatalog, matchPlayerServers, playerServerLabel, resolvePlayerServerBatch } from '../src/localData/playerServers.ts'
 import { buildPhysicalServerIndex } from '../src/localData/physicalServerIndex.ts'
-import { parseRankingAttributeMode } from '../src/localData/rankingAttributes.ts'
+import { parseRankingAttributeMode, parseRankingGrowthDays } from '../src/localData/rankingAttributes.ts'
 import { normalizeRankingAlliances } from '../src/localData/rankingAlliances.ts'
 import { buildRankingAllianceFilter } from './rankingAccess.ts'
 import { buildLoginCollectChildArgs, buildLoginCollectRunningJob, LoginCollectStartError, parseLoginCollectRegionId, terminalizeLoginCollectJob, validateLoginCollectMetadata } from './loginCollect.ts'
@@ -4419,6 +4419,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const preview = url.searchParams.get('preview') === '1'
             const summaryRanking = shouldUsePublicRankingPreview(preview, pointAccess, suppliedVisit)
             const attributeMode = parseRankingAttributeMode(url.searchParams.get('attribute'))
+            const growthDays = parseRankingGrowthDays(url.searchParams.get('days'))
             // Ranking order is intentionally descending-only. Keep accepting the
             // legacy query parameter so old links cannot change the result order.
             const direction = 'desc' as const
@@ -4555,6 +4556,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               attributeMode,
               direction,
               board,
+              growthDays,
               sort,
               trim,
               permission: access.limited ? 'limited' : 'full',
@@ -4575,6 +4577,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 attributeMode,
                 direction,
                 board,
+                growthDays,
                 sort,
                 trim,
                 limit,
@@ -4605,6 +4608,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               board,
               attributeMode,
               direction,
+              growthDays,
               rows: rows.slice(0, 250),
               limited: access.limited,
               limit,

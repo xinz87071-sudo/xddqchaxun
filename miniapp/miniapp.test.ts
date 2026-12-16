@@ -58,6 +58,11 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
     exports: {},
     require: (request: string) => {
       if (dependencies[request]) return dependencies[request]
+      if (request === '../../services/extraAttributes') {
+        const service = { module: { exports: {} } }
+        vm.runInNewContext(read('services/extraAttributes.js'), service)
+        return service.module.exports
+      }
       if (request === '../../services/mobileExport') {
         const service = { module: { exports: {} }, require: () => ({}) }
         vm.runInNewContext(read('services/mobileExport.js'), service)

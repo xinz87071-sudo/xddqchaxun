@@ -63,7 +63,25 @@
     <view wx:if="{{showBonusSort}}" class="ranking-control-row">
       <text class="ranking-control-label">属性</text>
       <view class="ranking-option-group ranking-attribute-modes">
-        <button wx:for="{{visibleAttributeModes}}" wx:key="key" data-mode="{{item.key}}" class="{{item.optionClass}}" bindtap="selectAttributeMode">{{item.label}}</button>
+        <button wx:for="{{primaryAttributeModes}}" wx:key="key" data-mode="{{item.key}}" class="{{item.optionClass}}" bindtap="selectAttributeMode">{{item.label}}</button>
+      </view>
+    </view>
+    <view wx:if="{{showBonusSort}}" class="ranking-control-row ranking-extra-attribute-row">
+      <text class="ranking-control-label">更多属性</text>
+      <view class="ranking-option-group ranking-attribute-modes">
+        <button wx:for="{{extraAttributeGroups}}" wx:key="id" data-group="{{item.id}}" class="{{item.optionClass}}" bindtap="selectExtraGroup">{{item.name}}</button>
+      </view>
+    </view>
+    <view wx:if="{{showBonusSort}}" class="ranking-control-row">
+      <text class="ranking-control-label"></text>
+      <view class="ranking-option-group ranking-attribute-modes">
+        <button wx:for="{{visibleExtraAttributeModes}}" wx:key="key" data-mode="{{item.key}}" class="{{item.optionClass}}" bindtap="selectAttributeMode">{{item.label}}</button>
+      </view>
+    </view>
+    <view wx:if="{{showGrowthControls}}" class="ranking-control-row">
+      <text class="ranking-control-label">统计周期</text>
+      <view class="ranking-option-group">
+        <button wx:for="{{growthDayOptions}}" wx:key="value" data-days="{{item.value}}" class="{{item.optionClass}}" bindtap="selectGrowthDays">{{item.label}}</button>
       </view>
     </view>
     <view wx:if="{{showPairedSort}}" class="ranking-control-row">
@@ -94,10 +112,23 @@
           <view class="ranking-row__name-line"><text class="ranking-row__name {{item.nameClass}}">{{item.displayName}}</text><text wx:if="{{item.hasTag}}" class="ranking-row__tag" style="{{item.tagStyle}}">{{item.tagName}}</text></view>
           <view class="muted">{{item.subline}}</view>
         </view>
-        <view wx:if="{{item.showAvgBonus}}" class="ranking-row__value ranking-metrics">
+        <view wx:if="{{item.showGrowthPaired}}" class="ranking-row__value ranking-metrics">
+          <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
+          <text class="metric-buff">{{item.growthFirstLabel}} {{item.growthFirstText}}</text>
+          <text class="metric-reduction">{{item.growthSecondLabel}} {{item.growthSecondText}}</text>
+        </view>
+        <view wx:elif="{{item.showGrowthScalar}}" class="ranking-row__value ranking-level">
+          <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
+          <text>{{item.growthScalarLabel}}</text>
+        </view>
+        <view wx:elif="{{item.showAvgBonus}}" class="ranking-row__value ranking-metrics">
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
           <text class="metric-buff">{{item.firstLabel}} {{item.firstText}}</text>
           <text class="metric-reduction">{{item.secondLabel}} {{item.secondText}}</text>
+        </view>
+        <view wx:elif="{{item.showAvgExtra}}" class="ranking-row__value ranking-level">
+          <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
+          <text>平均{{item.scalarLabel}}</text>
         </view>
         <view wx:elif="{{item.showAvgLevel}}" class="ranking-row__value ranking-level">
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>

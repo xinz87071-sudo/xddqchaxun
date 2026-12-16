@@ -649,3 +649,310 @@ describe('local rankings', () => {
     })
   })
 })
+
+describe('extra attribute rankings', () => {
+  function extraFixture() {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      alter table member_latest_attributes add column extra_attributes text;
+      update member_latest_attributes set extra_attributes = '{"闪避":"10","攻击":"58416263291927"}' where player_id = '1';
+      update member_latest_attributes set extra_attributes = '{"闪避":"20","攻击":"900719925474099312345"}' where player_id = '2';
+      update member_latest_attributes set extra_attributes = '{"闪避":"21","攻击":"100"}' where player_id = '3';
+      update member_latest_attributes set extra_attributes = '{"dodge":"19050.5","attack":"200"}' where player_id = '4';
+      update member_latest_attributes set extra_attributes = '{"闪避":"99999"}' where player_id = '5';
+      insert into member_union_status values
+        (1, '100', '6', '坏快照成员', '甲盟', '4000', 180, '2026-08-02 20:00:00', null),
+        (1, '100', '7', '缺值成员', '甲盟', '4000', 180, '2026-08-02 20:00:00', null);
+      insert into member_latest_attributes (player_id, damage_buff, damage_reduction, updated_at, extra_attributes)
+      values
+        ('6', '1', '1', '2026-08-02 20:00:00', '{broken json'),
+        ('7', '1', '1', '2026-08-02 20:00:00', '{"闪避": null, "攻击": ["9"]}');
+    `)
+    db.close()
+    return dbPath
+  }
+
+  it('ranks member extra attributes by exact decimal with big integers intact', () => {
+    const dbPath = extraFixture()
+    const dodge = queryLocalRankings(dbPath, {
+      board: 'leader_bonus',
+      limit: 100,
+      attributeMode: 'dodge',
+    })
+    expect(dodge.map((row) => 'playerId' in row && row.playerId)).toEqual(['4', '3', '2', '1'])
+    expect(dodge[0]).toMatchObject({
+      attributeMode: 'dodge',
+      attributeValue: '19050.5',
+    })
+    expect(dodge.every((row) => row.board === 'leader_bonus')).toBe(true)
+
+    const attack = queryLocalRankings(dbPath, {
+      board: 'leader_bonus',
+      limit: 100,
+      attributeMode: 'attack',
+    })
+    expect(attack.map((row) => 'playerId' in row && row.playerId)).toEqual(['2', '1', '4', '3'])
+    expect(attack.map((row) => 'attributeValue' in row && row.attributeValue)).toEqual([
+      '900719925474099312345',
+      '58416263291927',
+      '200',
+      '100',
+    ])
+  })
+
+  it('averages extra attributes per alliance and supports trimming outliers', () => {
+    const dbPath = extraFixture()
+    const rows = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus',
+      limit: 100,
+      attributeMode: 'dodge',
+    })
+    expect(rows.map((row) => row.unionId)).toEqual(['200', '100'])
+    expect(rows[0]).toMatchObject({
+      board: 'alliance_avg_bonus',
+      attributeMode: 'dodge',
+      attributeValue: '19050.5',
+    })
+    expect(rows[1]).toMatchObject({
+      memberCount: 3,
+      attributeMode: 'dodge',
+      attributeValue: '17',
+    })
+    expect(queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus',
+      limit: 100,
+      attributeMode: 'dodge',
+      trim: 1,
+    })).toMatchObject([
+      { unionId: '100', memberCount: 1, attributeMode: 'dodge', attributeValue: '20' },
+    ])
+  })
+
+  it('returns empty extra rankings for databases without the extra_attributes column', () => {
+    const dbPath = fixture()
+    expect(queryLocalRankings(dbPath, {
+      board: 'leader_bonus', limit: 100, attributeMode: 'dodge',
+    })).toEqual([])
+    expect(queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus', limit: 100, attributeMode: 'dodge',
+    })).toEqual([])
+  })
+})
+
+describe('alliance average attribute growth ranking', () => {
+  function growthFixture() {
+    const dbPath = fixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      create table member_daily_history (
+        player_id text not null,
+        recorded_day text not null,
+        recorded_at text not null,
+        region_id integer not null,
+        union_id text not null,
+        union_name text,
+        damage_buff text,
+        damage_reduction text,
+        strong_heal text,
+        weak_heal text,
+        strong_spirit text,
+        weak_spirit text,
+        parry text,
+        reduce_parry text,
+        breaking_armor text,
+        reduce_breaking_armor text,
+        universe_level integer,
+        divine_spinal_level integer,
+        extra_attributes text,
+        primary key (player_id, recorded_day)
+      );
+      alter table member_latest_attributes add column strong_heal text;
+      alter table member_latest_attributes add column weak_heal text;
+      alter table member_latest_attributes add column strong_spirit text;
+      alter table member_latest_attributes add column weak_spirit text;
+      alter table member_latest_attributes add column parry text;
+      alter table member_latest_attributes add column reduce_parry text;
+      alter table member_latest_attributes add column breaking_armor text;
+      alter table member_latest_attributes add column reduce_breaking_armor text;
+      alter table member_latest_attributes add column universe_level integer;
+      alter table member_latest_attributes add column divine_spinal_level integer;
+      alter table member_latest_attributes add column extra_attributes text;
+      update member_latest_attributes set
+        updated_at = '2026-08-02 10:00:00',
+        damage_buff = '100', damage_reduction = '200',
+        universe_level = 10, divine_spinal_level = 20,
+        extra_attributes = '{"闪避":"100","攻击":"900719925474099312345"}'
+      where player_id = '1';
+      update member_latest_attributes set
+        updated_at = '2026-08-02 10:00:00',
+        damage_buff = '10', damage_reduction = '10',
+        universe_level = 5, divine_spinal_level = 20,
+        extra_attributes = '{"闪避":"20","攻击":"100"}'
+      where player_id = '2';
+      update member_latest_attributes set
+        updated_at = '2026-08-02 10:00:00',
+        damage_buff = '500', damage_reduction = '500',
+        universe_level = 9, divine_spinal_level = 20,
+        extra_attributes = '{"闪避":"50","攻击":"500"}'
+      where player_id = '3';
+      update member_latest_attributes set
+        updated_at = '2026-08-02 09:00:00',
+        damage_buff = '500', damage_reduction = '500',
+        universe_level = 9, divine_spinal_level = 20,
+        extra_attributes = '{"闪避":"100","攻击":"900719925474099312345"}'
+      where player_id = '4';
+      update member_latest_attributes set
+        updated_at = '2026-08-01 09:00:00',
+        damage_buff = '9999', damage_reduction = '9999'
+      where player_id = '5';
+
+      insert into member_daily_history
+        (player_id, recorded_day, recorded_at, region_id, union_id, union_name,
+         damage_buff, damage_reduction, universe_level, divine_spinal_level, extra_attributes)
+      values
+        ('1', '2026-07-03', '2026-07-03 20:00:00', 1, '100', '甲盟', '40', '120', 7, 18, '{"闪避":"60","攻击":"900719925474099300000"}'),
+        ('2', '2026-07-03', '2026-07-03 20:00:00', 1, '100', '甲盟', '30', '30', 4, 20, '{"闪避":"30","攻击":"200"}'),
+        ('3', '2026-07-03', '2026-07-03 20:00:00', 1, '100', '甲盟', '480', '500', 8, 20, '{"闪避":"50","攻击":"450"}'),
+        ('4', '2026-07-03', '2026-07-03 20:00:00', 2, '200', '乙盟', '100', '100', 6, 20, '{"闪避":"50","攻击":"900719925474099312000"}'),
+        ('5', '2026-07-03', '2026-07-03 20:00:00', 2, '200', '乙盟', '1', '1', 1, 1, '{"闪避":"1","攻击":"1"}'),
+        ('1', '2026-07-26', '2026-07-26 20:00:00', 1, '100', '甲盟', '90', '190', 9, 20, '{"闪避":"80","攻击":"900719925474099312300"}'),
+        ('2', '2026-07-26', '2026-07-26 20:00:00', 1, '100', '甲盟', '10', '10', 5, 20, '{"闪避":"20","攻击":"100"}');
+    `)
+    db.close()
+    return dbPath
+  }
+
+  it('ranks alliances by exact average growth over the default 30 days', () => {
+    const dbPath = growthFixture()
+    const rows = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      limit: 100,
+    })
+    expect(rows.map((row) => row.unionId)).toEqual(['200', '100'])
+    expect(rows[0]).toMatchObject({
+      board: 'alliance_avg_bonus_growth',
+      growthDays: 30,
+      memberCount: 1,
+      attributeMode: 'damage',
+      attributeFirst: '400',
+      attributeSecond: '400',
+      attributeSum: '800',
+      attributeValue: '800',
+    })
+    expect(rows[1]).toMatchObject({
+      board: 'alliance_avg_bonus_growth',
+      memberCount: 3,
+      attributeMode: 'damage',
+      attributeFirst: '20',
+      attributeSecond: '20',
+      attributeSum: '40',
+      attributeValue: '40',
+    })
+    const buffRows = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      sort: 'buff',
+      limit: 100,
+    })
+    expect(buffRows[1]).toMatchObject({ attributeFirst: '20', attributeValue: '20' })
+  })
+
+  it('honors a custom growth window and excludes members without a baseline', () => {
+    const dbPath = growthFixture()
+    const rows = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      growthDays: 7,
+      limit: 100,
+    })
+    expect(rows).toMatchObject([
+      {
+        unionId: '100',
+        growthDays: 7,
+        memberCount: 2,
+        attributeFirst: '5',
+        attributeSecond: '5',
+        attributeSum: '10',
+        attributeValue: '10',
+      },
+    ])
+    // No row near the 14-day cutoff (grace window) means no baseline baseline.
+    expect(queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      growthDays: 14,
+      limit: 100,
+    })).toEqual([])
+  })
+
+  it('trims extreme member growth before averaging', () => {
+    const rows = queryLocalRankings(growthFixture(), {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      trim: 1,
+      limit: 100,
+    })
+    expect(rows).toMatchObject([
+      {
+        unionId: '100',
+        memberCount: 1,
+        attributeFirst: '20',
+        attributeSecond: '0',
+        attributeSum: '20',
+        attributeValue: '20',
+      },
+    ])
+  })
+
+  it('supports any extra attribute and signed decimal averages exactly', () => {
+    const dbPath = growthFixture()
+    const dodge = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'dodge',
+      limit: 100,
+    })
+    expect(dodge.map((row) => row.unionId)).toEqual(['200', '100'])
+    expect(dodge[0]).toMatchObject({ attributeMode: 'dodge', attributeValue: '50' })
+    expect(dodge[1]).toMatchObject({ attributeMode: 'dodge', attributeValue: '10' })
+
+    const attack = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'attack',
+      limit: 100,
+    })
+    expect(attack[0]).toMatchObject({ unionId: '100', attributeMode: 'attack', attributeValue: '4098.33' })
+    expect(attack[1]).toMatchObject({ unionId: '200', attributeMode: 'attack', attributeValue: '345' })
+
+    const universe = queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'universe',
+      limit: 100,
+    })
+    expect(universe[1]).toMatchObject({ unionId: '100', attributeMode: 'universe', attributeValue: '1.67' })
+  })
+
+  it('preserves numeric JSON above the JS and SQLite integer limits, preferring canonical keys', () => {
+    const dbPath = growthFixture()
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      update member_latest_attributes set extra_attributes = '{"攻击":"1","attack":900719925474099312346}' where player_id = '1';
+      update member_daily_history set extra_attributes = '{"攻击":900719925474099312345}' where player_id = '1';
+      update member_daily_history set extra_attributes = 'not json' where player_id != '1';
+    `)
+    db.close()
+    expect(queryLocalRankings(dbPath, {
+      board: 'alliance_avg_bonus_growth', attributeMode: 'attack', limit: 10,
+    })).toMatchObject([{ unionId: '100', attributeValue: '1' }])
+  })
+
+  it('returns empty growth rankings when the history tables lack required columns', () => {
+    expect(queryLocalRankings(fixture(), {
+      board: 'alliance_avg_bonus_growth',
+      attributeMode: 'damage',
+      limit: 100,
+    })).toEqual([])
+    expect(parseLocalRankingBoard('alliance_avg_bonus_growth')).toBe('alliance_avg_bonus_growth')
+  })
+})

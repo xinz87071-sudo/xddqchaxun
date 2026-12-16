@@ -1,9 +1,15 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  extraRankingAttributeMode,
+  isExtraRankingAttributeMode,
   isScalarRankingAttributeMode,
   parseRankingAttributeMode,
+  parseRankingGrowthDays,
+  rankingAttributeLabels,
+  type ExtraRankingAttributeMode,
   type PairedRankingAttributeMode,
+  type RankingAttributeLabels,
   type RankingAttributeMode,
   type ScalarRankingAttributeMode,
 } from '../src/localData/rankingAttributes.ts'
@@ -15,12 +21,17 @@ import type {
 } from '../src/localData/types.ts'
 import {
   addExactDecimals,
+  addSignedDecimals,
   addToDecimalAverage,
   averageExactDecimal,
   compareExactDecimalMeans,
+  compareSignedDecimalMeans,
+  exactDecimalDifference,
   exactDecimalSortParts,
   formatExactDecimal,
+  formatSignedDecimalAverage,
   type DecimalAverageState,
+  type SignedDecimal,
 } from './combatRankingDecimals.ts'
 
 export interface LocalRankingQuery {
@@ -28,6 +39,8 @@ export interface LocalRankingQuery {
   /** Legacy input is accepted for compatibility; all ranking orders are descending. */
   direction?: 'asc' | 'desc'
   board: LocalRankingBoard
+  /** Attribute-growth window for alliance_avg_bonus_growth; defaults to 30. */
+  growthDays?: number
   limit: number
   sort?: LocalRankingSort
   trim?: number
@@ -190,6 +203,7 @@ export function compareAllianceTagRanges(
 const BOARDS = new Set<LocalRankingBoard>([
   'alliance_power',
   'alliance_avg_bonus',
+  'alliance_avg_bonus_growth',
   'alliance_avg_level',
   'leader_power',
   'leader_bonus',
@@ -366,6 +380,169 @@ function hasCombatAttributeColumns(db: DatabaseSync, mode: CombatRankingAttribut
   }
 }
 
+function hasExtraAttributeColumn(db: DatabaseSync) {
+  try {
+    const rows = db.prepare('pragma table_info(member_latest_attributes)').all() as DatabaseRow[]
+    return rows.some((row) => text(row.name) === 'extra_attributes')
+  } catch {
+    return false
+  }
+}
+
+function extraAttributePath(key: string) {
+  return `$."${key.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+/** Read one raw attribute from the label-keyed JSON snapshot without trusting malformed JSON. */
+function extraAttributeValueExpression(
+  mode: Pick<ExtraRankingAttributeMode, 'sourceLabel' | 'key'>,
+  column = 'attrs.extra_attributes',
+) {
+  const labelPath = extraAttributePath(mode.sourceLabel)
+  const keyPath = extraAttributePath(mode.key)
+  return `case when json_valid(${column}) then
+    case when json_type(${column}, '${keyPath}') = 'text' then json_extract(${column}, '${keyPath}')
+         when json_type(${column}, '${keyPath}') in ('integer', 'real') then ${column} -> '${keyPath}'
+         when json_type(${column}, '${labelPath}') = 'text' then json_extract(${column}, '${labelPath}')
+         when json_type(${column}, '${labelPath}') in ('integer', 'real') then ${column} -> '${labelPath}'
+    end
+  end`
+}
+
+function currentExtraMemberCte(mode: ExtraRankingAttributeMode) {
+  return `
+  latest_unions as (
+    select region_id, union_id, union_name
+    from (
+      select region_id, union_id, union_name,
+             row_number() over (
+               partition by region_id, union_id
+               order by recorded_at desc
+             ) as name_rank
+      from union_power_history
+      where union_name is not null and union_name != ''
+    )
+    where name_rank = 1
+  ),
+  current_members as (
+    select status.region_id, status.union_id, status.player_id,
+           status.player_name,
+           coalesce(latest_unions.union_name, status.union_name) as union_name,
+           status.last_power, status.realm_id,
+           case
+             when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
+               then attrs.updated_at
+             else status.last_seen_at
+           end as last_seen_at,
+           exact_decimal(${extraAttributeValueExpression(mode)}) as attribute_value
+    from member_union_status as status
+    left join member_latest_attributes as attrs on attrs.player_id = status.player_id
+    left join latest_unions
+      on latest_unions.region_id = status.region_id
+     and latest_unions.union_id = status.union_id
+    where status.departed_at is null
+  )
+`
+}
+
+function queryLeaderExtraAttribute(
+  db: DatabaseSync,
+  query: LocalRankingQuery,
+  mode: ExtraRankingAttributeMode,
+): LocalRankingRow[] {
+  if (!hasExtraAttributeColumn(db)) return []
+  const filter = allianceFilter(query)
+  const levelFilter = memberLevelFilter(query)
+  const rows = db.prepare(`
+    with ${currentExtraMemberCte(mode)}
+    select region_id, union_id, player_id, player_name, union_name,
+           last_power, realm_id, attribute_value,
+           last_seen_at as recorded_at, 1 as member_count
+    from current_members
+    where attribute_value is not null
+    ${filter.sql}
+    ${levelFilter.sql}
+    order by ${exactDecimalOrder('attribute_value', 'desc')},
+             length(replace(coalesce(last_power, ''), ',', '')) desc,
+             replace(coalesce(last_power, ''), ',', '') desc,
+             player_id asc
+    limit ?
+  `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
+  return rows.map((row) => ({
+    board: 'leader_bonus',
+    ...common(row, query),
+    playerId: text(row.player_id),
+    playerName: text(row.player_name) || '未命名成员',
+    roleLevel: number(row.realm_id),
+    power: text(row.last_power),
+    attributeMode: mode.key,
+    attributeValue: text(row.attribute_value),
+  }))
+}
+
+function queryAllianceExtraAverage(
+  db: DatabaseSync,
+  query: LocalRankingQuery,
+  mode: ExtraRankingAttributeMode,
+): LocalRankingRow[] {
+  if (!hasExtraAttributeColumn(db)) return []
+  const filter = allianceFilter(query)
+  const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
+  const rankColumns = trim > 0
+    ? `,
+             row_number() over (
+               partition by region_id, union_id
+               order by ${exactDecimalOrder('attribute_value', 'asc')}, player_id asc
+             ) as value_rank,
+             count(*) over (partition by region_id, union_id) as value_count`
+    : ''
+  const trimWhere = trim > 0 ? 'where value_rank > ? and value_rank <= value_count - ?' : ''
+  const trimParams = trim > 0 ? [trim, trim] : []
+  const rows = db.prepare(`
+    with ${currentExtraMemberCte(mode)},
+    valid as (
+      select *, attribute_value${rankColumns}
+      from current_members
+      where attribute_value is not null
+      ${filter.sql}
+    ),
+    aggregated as (
+      select region_id, union_id, max(union_name) as union_name,
+             count(*) as member_count,
+             exact_decimal_total(attribute_value) as total_attribute_value,
+             max(last_seen_at) as recorded_at
+      from valid
+      ${trimWhere}
+      group by region_id, union_id
+    )
+    select * from aggregated
+  `).all(...filter.params, ...trimParams) as DatabaseRow[]
+  const orderedRows = rows.sort((left, right) => {
+    const meanOrder = compareExactDecimalMeans(
+      left.total_attribute_value, number(left.member_count),
+      right.total_attribute_value, number(right.member_count),
+    )
+    const leftUnionId = text(left.union_id)
+    const rightUnionId = text(right.union_id)
+    let unionIdOrder = 0
+    if (leftUnionId < rightUnionId) unionIdOrder = -1
+    if (leftUnionId > rightUnionId) unionIdOrder = 1
+    return -meanOrder
+      || number(right.member_count) - number(left.member_count)
+      || number(left.region_id) - number(right.region_id)
+      || unionIdOrder
+  })
+  return orderedRows.slice(0, query.limit).map((row) => {
+    const memberCount = number(row.member_count)
+    return {
+      board: 'alliance_avg_bonus',
+      ...common(row, query),
+      attributeMode: mode.key,
+      attributeValue: averageExactDecimal(row.total_attribute_value, memberCount) ?? '0',
+    }
+  })
+}
+
 function currentCombatMemberCte(mode: CombatRankingAttributeMode) {
   const { first, second } = combatColumns(mode)
   return `
@@ -539,6 +716,10 @@ function queryLeaderCombatBonus(
 }
 
 function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const requestedMode = parseRankingAttributeMode(query.attributeMode)
+  if (isExtraRankingAttributeMode(requestedMode)) {
+    return queryAllianceExtraAverage(db, query, extraRankingAttributeMode(requestedMode)!)
+  }
   if (isCombatRankingAttributeMode(query.attributeMode)) {
     return queryAllianceCombatAverage(db, query, query.attributeMode)
   }
@@ -699,6 +880,9 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
   if (isScalarRankingAttributeMode(attributeMode)) {
     return queryLeaderScalarAttribute(db, query, attributeMode)
   }
+  if (isExtraRankingAttributeMode(attributeMode)) {
+    return queryLeaderExtraAttribute(db, query, extraRankingAttributeMode(attributeMode)!)
+  }
   const legacyMode = legacyPairedRankingMode(attributeMode)
   const filter = allianceFilter(query)
   const levelFilter = memberLevelFilter(query)
@@ -800,6 +984,276 @@ function queryLeaderScalarAttribute(
   }))
 }
 
+const GROWTH_BASELINE_GRACE_DAYS = 3
+const ZERO_SIGNED_DECIMAL: SignedDecimal = { coefficient: 0n, scale: 0 }
+
+function shiftIsoDay(day: string, deltaDays: number): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
+  if (!match) return null
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays))
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10)
+}
+
+function tableColumnSet(db: DatabaseSync, table: string): Set<string> {
+  try {
+    return new Set((db.prepare(`pragma table_info(${table})`).all() as DatabaseRow[])
+      .map((row) => text(row.name)))
+  } catch {
+    return new Set()
+  }
+}
+
+interface GrowthTrimItem {
+  playerId: string
+  first: SignedDecimal
+  second?: SignedDecimal
+  sum?: SignedDecimal
+  metric: SignedDecimal
+}
+
+interface GrowthGroup {
+  regionId: number
+  unionId: string
+  unionName: string
+  memberCount: number
+  totalFirst: SignedDecimal
+  totalSecond: SignedDecimal
+  totalSum: SignedDecimal
+  latestSeen: string
+  trimItems: GrowthTrimItem[] | null
+}
+
+/**
+ * Alliance average attribute growth: for every current member subtract the
+ * latest persisted attribute value from the snapshot nearest the cutoff day.
+ * Members without a valid baseline are excluded; exact decimal strings keep
+ * big integers and negative deltas intact.
+ */
+function queryAllianceGrowth(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  const mode: RankingAttributeLabels = rankingAttributeLabels(query.attributeMode)
+  const latestColumns = tableColumnSet(db, 'member_latest_attributes')
+  const dailyColumns = tableColumnSet(db, 'member_daily_history')
+  let latestFirst = ''
+  let baseFirst = ''
+  let latestSecond = ''
+  let baseSecond = ''
+  let paired = false
+  if (mode.kind === 'paired') {
+    paired = true
+    const columns = mode.key === 'damage'
+      ? ['damage_buff', 'damage_reduction']
+      : mode.key === 'heal'
+        ? ['strong_heal', 'weak_heal']
+        : mode.key === 'spirit'
+          ? ['strong_spirit', 'weak_spirit']
+          : mode.key === 'parry'
+            ? ['parry', 'reduce_parry']
+            : ['breaking_armor', 'reduce_breaking_armor']
+    if (!columns.every((column) => latestColumns.has(column) && dailyColumns.has(column))) return []
+    latestFirst = `attrs.${columns[0]}`
+    latestSecond = `attrs.${columns[1]}`
+    baseFirst = `base.${columns[0]}`
+    baseSecond = `base.${columns[1]}`
+  } else if (mode.kind === 'scalar') {
+    const column = mode.key === 'universe' ? 'universe_level' : 'divine_spinal_level'
+    if (!latestColumns.has(column) || !dailyColumns.has(column)) return []
+    latestFirst = `attrs.${column}`
+    baseFirst = `base.${column}`
+  } else {
+    if (!latestColumns.has('extra_attributes') || !dailyColumns.has('extra_attributes')) return []
+    latestFirst = extraAttributeValueExpression(mode, 'attrs.extra_attributes')
+    baseFirst = extraAttributeValueExpression(mode, 'base.extra_attributes')
+  }
+
+  const growthDays = parseRankingGrowthDays(query.growthDays)
+  const anchorRow = db.prepare('select max(updated_at) as anchor from member_latest_attributes').get() as DatabaseRow | undefined
+  const anchorMatch = /^(\d{4}-\d{2}-\d{2})/.exec(text(anchorRow?.anchor))
+  if (!anchorMatch) return []
+  const cutoffDay = shiftIsoDay(anchorMatch[1], -growthDays)
+  const earliestDay = cutoffDay ? shiftIsoDay(cutoffDay, -GROWTH_BASELINE_GRACE_DAYS) : null
+  if (!cutoffDay || !earliestDay) return []
+
+  const filter = allianceFilter(query)
+  const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
+  const rows = db.prepare(`
+    with latest_unions as (
+      select region_id, union_id, union_name
+      from (
+        select region_id, union_id, union_name,
+               row_number() over (
+                 partition by region_id, union_id
+                 order by recorded_at desc
+               ) as name_rank
+        from union_power_history
+        where union_name is not null and union_name != ''
+      )
+      where name_rank = 1
+    ),
+    growth_members as (
+      select status.region_id, status.union_id, status.player_id,
+             coalesce(latest_unions.union_name, status.union_name) as union_name,
+             attrs.updated_at as updated_at, status.last_seen_at as last_seen_at,
+             ${latestFirst} as latest_first,
+             ${baseFirst} as base_first,
+             base.recorded_day as baseline_day
+             ${paired ? `, ${latestSecond} as latest_second, ${baseSecond} as base_second` : ''}
+      from member_union_status as status
+      join member_latest_attributes as attrs on attrs.player_id = status.player_id
+      join member_daily_history as base on base.rowid = (
+        select d.rowid from member_daily_history as d
+        where d.player_id = status.player_id
+          and d.recorded_day <= ? and d.recorded_day >= ?
+        order by d.recorded_day desc
+        limit 1
+      )
+      left join latest_unions
+        on latest_unions.region_id = status.region_id
+       and latest_unions.union_id = status.union_id
+      where status.departed_at is null
+    )
+    select region_id, union_id, player_id, union_name, updated_at, last_seen_at,
+           latest_first, base_first
+           ${paired ? ', latest_second, base_second' : ''}
+    from growth_members
+    ${filter.sql}
+  `).all(cutoffDay, earliestDay, ...filter.params) as DatabaseRow[]
+
+  const groups = new Map<string, GrowthGroup>()
+  for (const row of rows) {
+    const first = exactDecimalDifference(text(row.latest_first), text(row.base_first))
+    if (!first) continue
+    let second: SignedDecimal | undefined
+    let sum: SignedDecimal | undefined
+    if (paired) {
+      const secondDelta = exactDecimalDifference(text(row.latest_second), text(row.base_second))
+      if (!secondDelta) continue
+      second = secondDelta
+      sum = addSignedDecimals(first, second)
+    }
+    const groupKey = `${number(row.region_id)}:${text(row.union_id)}`
+    let group = groups.get(groupKey)
+    if (!group) {
+      group = {
+        regionId: number(row.region_id),
+        unionId: text(row.union_id),
+        unionName: text(row.union_name),
+        memberCount: 0,
+        totalFirst: ZERO_SIGNED_DECIMAL,
+        totalSecond: ZERO_SIGNED_DECIMAL,
+        totalSum: ZERO_SIGNED_DECIMAL,
+        latestSeen: '',
+        trimItems: trim > 0 ? [] : null,
+      }
+      groups.set(groupKey, group)
+    }
+    group.memberCount += 1
+    group.totalFirst = addSignedDecimals(group.totalFirst, first)
+    if (paired) {
+      group.totalSecond = addSignedDecimals(group.totalSecond, second!)
+      group.totalSum = addSignedDecimals(group.totalSum, sum!)
+    }
+    const seen = text(row.updated_at) || text(row.last_seen_at)
+    if (seen > group.latestSeen) group.latestSeen = seen
+    if (group.trimItems) {
+      group.trimItems.push({
+        playerId: text(row.player_id),
+        first,
+        ...(paired ? { second, sum } : {}),
+        metric: paired ? sum! : first,
+      })
+    }
+  }
+
+  let activeGroups = [...groups.values()].filter((group) => group.memberCount > 0)
+  if (trim > 0) {
+    const keptGroups: GrowthGroup[] = []
+    for (const group of activeGroups) {
+      const items = [...(group.trimItems || [])].sort((left, right) => {
+        const order = compareSignedDecimalMeans(left.metric, 1, right.metric, 1)
+        if (order) return order
+        if (left.playerId < right.playerId) return -1
+        if (left.playerId > right.playerId) return 1
+        return 0
+      })
+      const selected = items.slice(trim, Math.max(trim, items.length - trim))
+      if (!selected.length) continue
+      let totalFirst = ZERO_SIGNED_DECIMAL
+      let totalSecond = ZERO_SIGNED_DECIMAL
+      let totalSum = ZERO_SIGNED_DECIMAL
+      for (const item of selected) {
+        totalFirst = addSignedDecimals(totalFirst, item.first)
+        if (paired) {
+          totalSecond = addSignedDecimals(totalSecond, item.second!)
+          totalSum = addSignedDecimals(totalSum, item.sum!)
+        }
+      }
+      keptGroups.push({
+        ...group,
+        memberCount: selected.length,
+        totalFirst,
+        totalSecond,
+        totalSum,
+        trimItems: null,
+      })
+    }
+    activeGroups = keptGroups
+  }
+
+  const sort = query.sort || 'sum'
+  const totalForSort = (group: GrowthGroup) => {
+    if (!paired) return group.totalFirst
+    if (sort === 'buff') return group.totalFirst
+    if (sort === 'reduction') return group.totalSecond
+    return group.totalSum
+  }
+  activeGroups.sort((left, right) => {
+    const meanOrder = compareSignedDecimalMeans(
+      totalForSort(left), left.memberCount, totalForSort(right), right.memberCount,
+    )
+    const leftUnionId = left.unionId
+    const rightUnionId = right.unionId
+    let unionIdOrder = 0
+    if (leftUnionId < rightUnionId) unionIdOrder = -1
+    if (leftUnionId > rightUnionId) unionIdOrder = 1
+    return -meanOrder
+      || right.memberCount - left.memberCount
+      || left.regionId - right.regionId
+      || unionIdOrder
+  })
+
+  return activeGroups.slice(0, query.limit).map((group) => {
+    const commonRow = {
+      region_id: group.regionId,
+      union_id: group.unionId,
+      union_name: group.unionName,
+      member_count: group.memberCount,
+      recorded_at: group.latestSeen,
+    }
+    const avgFirst = formatSignedDecimalAverage(group.totalFirst, group.memberCount) ?? '0'
+    if (!paired) {
+      return {
+        board: 'alliance_avg_bonus_growth',
+        ...common(commonRow, query),
+        growthDays,
+        attributeMode: mode.key,
+        attributeValue: avgFirst,
+      }
+    }
+    const avgSecond = formatSignedDecimalAverage(group.totalSecond, group.memberCount) ?? '0'
+    const avgSum = formatSignedDecimalAverage(group.totalSum, group.memberCount) ?? '0'
+    return {
+      board: 'alliance_avg_bonus_growth',
+      ...common(commonRow, query),
+      growthDays,
+      attributeMode: mode.key,
+      attributeFirst: avgFirst,
+      attributeSecond: avgSecond,
+      attributeSum: avgSum,
+      attributeValue: sort === 'buff' ? avgFirst : sort === 'reduction' ? avgSecond : avgSum,
+    }
+  })
+}
+
 export function queryLocalRankings(
   dbPath: string,
   query: LocalRankingQuery,
@@ -807,12 +1261,15 @@ export function queryLocalRankings(
   if (!fs.existsSync(dbPath)) return []
   const normalizedQuery = {
     ...query,
+    growthDays: parseRankingGrowthDays(query.growthDays),
     limit: Math.max(1, Math.min(100, Math.trunc(query.limit || 100))),
   }
   const db = getReadDatabase(dbPath)
   switch (normalizedQuery.board) {
     case 'alliance_avg_bonus':
       return queryAllianceBonus(db, normalizedQuery)
+    case 'alliance_avg_bonus_growth':
+      return queryAllianceGrowth(db, normalizedQuery)
     case 'alliance_avg_level':
       return queryAllianceLevel(db, normalizedQuery)
     case 'leader_power':

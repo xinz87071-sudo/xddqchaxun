@@ -46,6 +46,7 @@ const mountains = (minSid = 1, maxSid = 60) => ({
 function rankingFixture(respond: (url: string) => unknown) {
   const requests: URL[] = []
   const page = miniPage('pages/rankings/rankings.js', {
+    '../../services/extraAttributes': miniService('services/extraAttributes.js'),
     '../../services/api': { get: async (url: string) => { requests.push(new URL(url, 'http://mini')); return respond(url) } },
     '../../services/auth': { ensureLogin: async () => {} },
     '../../services/format': {

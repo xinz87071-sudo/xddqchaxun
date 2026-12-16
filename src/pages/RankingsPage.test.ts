@@ -7,6 +7,7 @@ import { Router } from 'wouter'
 import { rankingRequestKey } from './rankingMountainRange'
 import type {
   LocalAllianceBonusRankingRow,
+  LocalAllianceGrowthRankingRow,
   LocalLeaderBonusRankingRow,
   LocalRankingRow,
   LocalRankingSort,
@@ -49,6 +50,20 @@ function allianceBonusRow(overrides: Partial<LocalAllianceBonusRankingRow> = {})
     avgDamageBuff: 0,
     avgDamageReduction: 0,
     attributeMode: 'damage',
+    ...overrides,
+  }
+}
+
+function allianceGrowthRow(overrides: Partial<LocalAllianceGrowthRankingRow> = {}): LocalAllianceGrowthRankingRow {
+  return {
+    ...rowBase,
+    board: 'alliance_avg_bonus_growth',
+    growthDays: 30,
+    attributeMode: 'damage',
+    attributeFirst: '0',
+    attributeSecond: '0',
+    attributeSum: '0',
+    attributeValue: '0',
     ...overrides,
   }
 }
@@ -165,12 +180,49 @@ describe('RankingsPage', () => {
 
   it('keeps scalar level modes on the member board and renders them as levels', () => {
     expect(source).toContain('PAIRED_RANKING_ATTRIBUTE_MODES')
-    expect(source).toContain("board === 'leader_bonus' ? RANKING_ATTRIBUTE_MODES : PAIRED_RANKING_ATTRIBUTE_MODES")
+    expect(source).toContain('MEMBER_ATTRIBUTE_MODES')
+    expect(source).toContain("mode.kind !== 'extra'")
+    expect(source).toContain('primaryAttributeModes')
     expect(rowSource).toContain("labels.kind === 'scalar'")
     expect(rowSource).toContain('row.attributeValue')
     expect(rowSource).toContain('labels.unit')
-    expect(source).toContain('!scalarAttribute')
+    expect(source).toContain('pairedAttribute')
     expect(source).not.toContain('formatAttrPercent(row.attributeValue)')
+  })
+
+  it('offers grouped extra attributes and formats member values and averages', () => {
+    expect(source).toContain('EXTRA_ATTRIBUTE_GROUPS')
+    expect(source).toContain('EXTRA_RANKING_ATTRIBUTE_MODES')
+    expect(source).toContain('更多属性')
+    expect(source).toContain('selectedExtraGroup')
+
+    const memberDodge = renderRow(memberBonusRow({ attributeMode: 'dodge', attributeValue: '19050' }))
+    expect(memberDodge).toContain('<strong>1,905%</strong>')
+    expect(memberDodge).toContain('<span>闪避</span>')
+    expect(memberDodge).not.toContain('强疗')
+
+    const memberAttack = renderRow(memberBonusRow({
+      attributeMode: 'attack', attributeValue: '900719925474099312345',
+    }))
+    expect(memberAttack).toContain('<strong>900719925474099312345</strong>')
+    expect(memberAttack).toContain('<span>攻击</span>')
+    expect(memberAttack).not.toContain('%')
+
+    const missing = renderRow(memberBonusRow({ attributeMode: 'dodge', attributeValue: '' }))
+    expect(missing).toContain('<strong>—</strong>')
+
+    const allianceAverage = renderRow(allianceBonusRow({
+      attributeMode: 'attack', attributeValue: '58416263291927.5',
+    }))
+    expect(allianceAverage).toContain('<strong>58416263291927.5</strong>')
+    expect(allianceAverage).toContain('平均攻击')
+    expect(allianceAverage).not.toContain('平均增伤')
+
+    const alliancePercent = renderRow(allianceBonusRow({
+      attributeMode: 'shield', attributeValue: '23',
+    }))
+    expect(alliancePercent).toContain('<strong>2.3%</strong>')
+    expect(alliancePercent).toContain('平均护盾')
   })
 
   it('renders member parry as raw strings, preserving explicit zero and large integers', () => {
@@ -258,5 +310,94 @@ describe('RankingsPage', () => {
     expect(html).toContain('弱疗 98.7%')
     expect(html).toContain('<strong>222.1%</strong>')
     expect(html).not.toContain('9999.9%')
+  })
+
+  it('adds the alliance average growth board with selectable day windows', () => {
+    expect(source).toContain("{ key: 'alliance_avg_bonus_growth', label: '妖盟平均属性增幅榜' }")
+    expect(source).toContain('RANKING_GROWTH_DAY_OPTIONS')
+    expect(source).toContain('统计周期')
+    expect(source).toContain("params.set('days', String(next.growthDays))")
+    expect(source).toContain('updateParams({ growthDays: days })')
+    expect(source).toContain("params.delete('days')")
+    expect(source).toContain('growthDays')
+    expect(rankingRequestKey({
+      board: 'alliance_avg_bonus_growth',
+      sort: 'sum',
+      trim: 0,
+      allianceTags: ['all'],
+      realm: 'all',
+      attributeMode: 'damage',
+      direction: 'desc',
+      growthDays: 7,
+      range: null,
+      premiumAllowed: true,
+    })).not.toBe(rankingRequestKey({
+      board: 'alliance_avg_bonus_growth',
+      sort: 'sum',
+      trim: 0,
+      allianceTags: ['all'],
+      realm: 'all',
+      attributeMode: 'damage',
+      direction: 'desc',
+      growthDays: 30,
+      range: null,
+      premiumAllowed: true,
+    }))
+  })
+
+  it('renders growth deltas with explicit signs for paired, extra and scalar attributes', () => {
+    const paired = renderRow(allianceGrowthRow({
+      attributeFirst: '400',
+      attributeSecond: '-40',
+      attributeSum: '360',
+      attributeValue: '360',
+    }))
+    expect(paired).toContain('<strong>+36%</strong>')
+    expect(paired).toContain('近30日 平均增伤增幅 +40%')
+    expect(paired).toContain('平均减伤增幅 -4%')
+    expect(paired).not.toContain('+-')
+
+    const zero = renderRow(allianceGrowthRow({
+      attributeFirst: '0',
+      attributeSecond: '0',
+      attributeSum: '0',
+      attributeValue: '0',
+    }))
+    expect(zero).toContain('<strong>0%</strong>')
+    expect(zero).toContain('近30日 平均增伤增幅 0%')
+    expect(zero).not.toContain('+0%')
+
+    const attack = renderRow(allianceGrowthRow({
+      growthDays: 7,
+      attributeMode: 'attack',
+      attributeValue: '900719925474099312345',
+    }))
+    expect(attack).toContain('<strong>+900719925474099312345</strong>')
+    expect(attack).toContain('近7日 平均攻击增幅')
+    expect(attack).not.toContain('%')
+
+    const dodge = renderRow(allianceGrowthRow({
+      attributeMode: 'dodge',
+      attributeValue: '19050',
+    }))
+    expect(dodge).toContain('<strong>+1,905%</strong>')
+    expect(dodge).toContain('近30日 平均闪避增幅')
+    expect(renderRow(allianceGrowthRow({ attributeMode: 'dodge', attributeValue: '0.01' }))).toContain('<strong>+0.001%</strong>')
+    expect(renderRow(allianceGrowthRow({ attributeMode: 'dodge', attributeValue: '-0.25' }))).toContain('<strong>-0.025%</strong>')
+
+    const universe = renderRow(allianceGrowthRow({
+      growthDays: 60,
+      attributeMode: 'universe',
+      attributeValue: '2',
+    }))
+    expect(universe).toContain('<strong>+2级</strong>')
+    expect(universe).toContain('近60日 平均小世界增幅')
+
+    const negativeSpinal = renderRow(allianceGrowthRow({
+      attributeMode: 'spinal',
+      attributeValue: '-1',
+    }))
+    expect(negativeSpinal).toContain('<strong>-1阶</strong>')
+    expect(negativeSpinal).toContain('近30日 平均神脊增幅')
   })
 })

@@ -19,6 +19,7 @@ export function rankingRequestKey(input: {
   realm: RealmFilterKey
   attributeMode: RankingAttributeMode
   direction: 'desc'
+  growthDays?: number
   range: RankingMountainRangeRequest | null
   premiumAllowed: boolean
 }) {
@@ -30,6 +31,7 @@ export function rankingRequestKey(input: {
     input.realm,
     input.attributeMode,
     input.direction,
+    input.growthDays ?? 30,
     input.premiumAllowed,
     input.range?.minSid ?? null,
     input.range?.maxSid ?? null,

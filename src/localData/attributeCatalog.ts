@@ -1,7 +1,7 @@
 export type ExtraAttributeFormat = 'percent' | 'integer' | 'bigint'
 
-export interface ExtraAttributeDefinition {
-  key: string
+export interface ExtraAttributeDefinition<K extends string = string> {
+  key: K
   label: string
   /** Label used by runtime probe selectedRaw maps. */
   sourceLabel: string
@@ -24,13 +24,13 @@ export const EXTRA_ATTRIBUTE_GROUPS = [
 
 export type ExtraAttributeGroupId = typeof EXTRA_ATTRIBUTE_GROUPS[number]['id']
 
-const percent = (key: string, label: string, group: ExtraAttributeGroupId, description?: string): ExtraAttributeDefinition => ({
+const percent = <K extends string>(key: K, label: string, group: ExtraAttributeGroupId, description?: string): ExtraAttributeDefinition<K> => ({
   key, label, sourceLabel: label, group, format: 'percent', description,
 })
-const integer = (key: string, label: string, group: ExtraAttributeGroupId, description?: string): ExtraAttributeDefinition => ({
+const integer = <K extends string>(key: K, label: string, group: ExtraAttributeGroupId, description?: string): ExtraAttributeDefinition<K> => ({
   key, label, sourceLabel: label, group, format: 'integer', description,
 })
-const bigint = (key: string, label: string, group: ExtraAttributeGroupId, description?: string): ExtraAttributeDefinition => ({
+const bigint = <K extends string>(key: K, label: string, group: ExtraAttributeGroupId, description?: string): ExtraAttributeDefinition<K> => ({
   key, label, sourceLabel: label, group, format: 'bigint', description,
 })
 
@@ -39,7 +39,7 @@ const bigint = (key: string, label: string, group: ExtraAttributeGroupId, descri
  * beyond the 10 long-standing core/combat columns.
  * Raw values stay as text; percent values are ten times the displayed percentage.
  */
-export const EXTRA_ATTRIBUTES: readonly ExtraAttributeDefinition[] = [
+export const EXTRA_ATTRIBUTES = [
   percent('crit_damage_buff', '强化暴伤', 'combat', '提升暴击造成的伤害。'),
   percent('crit_damage_debuff', '弱化暴伤', 'combat', '降低受到暴击时的伤害。'),
 
@@ -97,6 +97,8 @@ export const EXTRA_ATTRIBUTES: readonly ExtraAttributeDefinition[] = [
   integer('spirit_pressure', '灵压', 'gameplay'),
   integer('daoli_resist', '道力抗性', 'gameplay'),
 ] as const
+
+export type ExtraAttributeKey = (typeof EXTRA_ATTRIBUTES)[number]['key']
 
 export function extraAttributesByGroup(group: ExtraAttributeGroupId): ExtraAttributeDefinition[] {
   return EXTRA_ATTRIBUTES.filter((attr) => attr.group === group)

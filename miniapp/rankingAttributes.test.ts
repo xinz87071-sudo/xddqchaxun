@@ -1,8 +1,10 @@
 import fs from 'node:fs'
 import vm from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
-import { RANKING_ATTRIBUTE_MODES } from '../src/localData/rankingAttributes'
+import { EXTRA_RANKING_ATTRIBUTE_MODES, RANKING_ATTRIBUTE_MODES } from '../src/localData/rankingAttributes'
 
+const extraModule = { exports: {} }
+vm.runInNewContext(fs.readFileSync(new URL('./services/extraAttributes.js', import.meta.url), 'utf8'), { module: extraModule })
 const formatModule = { exports: {} as Record<string, (...args: unknown[]) => string> }
 vm.runInNewContext(fs.readFileSync(new URL('./services/format.js', import.meta.url), 'utf8'), { module: formatModule })
 const formatRawAttributeValue = formatModule.exports.formatRawAttributeValue
@@ -12,7 +14,7 @@ function fixture(respond?: (url: URL) => Promise<unknown>) {
   const requests: URL[] = []
   vm.runInNewContext(fs.readFileSync(new URL('./pages/rankings/rankings.js', import.meta.url), 'utf8'), {
     Page: (value: unknown) => { page = value },
-    require: (name: string) => name.endsWith('/api') ? { get: async (url: string) => {
+    require: (name: string) => name.endsWith('/extraAttributes') ? extraModule.exports : name.endsWith('/api') ? { get: async (url: string) => {
       const params = new URL(url, 'http://fixture')
       requests.push(params)
       if (respond) return respond(params)
@@ -217,8 +219,56 @@ describe('miniapp attribute ranking modes', () => {
     page.data.attributeMode = 'universe'
     await page.load()
     expect(page.data.attributeMode).toBe('damage')
-    expect(page.data.visibleAttributeModes.map((mode: { key: string }) => mode.key)).toEqual(['damage', 'heal', 'spirit', 'parry', 'armor'])
+    expect(page.data.visibleAttributeModes.map((mode: { key: string }) => mode.key)).toEqual(
+      RANKING_ATTRIBUTE_MODES.filter(mode => mode.kind !== 'scalar').map(mode => mode.key),
+    )
     expect(page.data.showPairedSort).toBe(true)
+  })
+
+  it('selects and renders extra attributes on member and alliance boards', async () => {
+    const { page, requests } = fixture(url => {
+      const board = url.searchParams.get('board')!
+      const attributeMode = url.searchParams.get('attribute')!
+      return Promise.resolve({
+        limited: false,
+        board,
+        attributeMode,
+        rows: [{
+          board,
+          attributeMode,
+          attributeValue: attributeMode === 'attack' ? '900719925474099312345' : '19050',
+          playerName: '测试成员',
+          allianceName: '测试妖盟',
+        }],
+      })
+    })
+    page.data.memberAccess = true
+    page.data.board = 'leader_bonus'
+    await page.selectExtraGroup({ currentTarget: { dataset: { group: 'battle' } } })
+    expect(requests.at(-1)?.searchParams.get('attribute')).toBe('stun')
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'dodge' } } })
+    expect(page.data.attributeMode).toBe('dodge')
+    expect(page.data.showPairedSort).toBe(false)
+    expect(page.data.rows[0]).toMatchObject({
+      isScalar: true,
+      scalarLabel: '闪避',
+      primaryMetric: '1905%',
+    })
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'attack' } } })
+    expect(page.data.rows[0]).toMatchObject({
+      scalarLabel: '攻击',
+      primaryMetric: '900719925474099312345',
+    })
+
+    page.data.board = 'alliance_avg_bonus'
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'dodge' } } })
+    expect(page.data.rows[0]).toMatchObject({
+      scalarLabel: '闪避',
+      primaryMetric: '1905%',
+      showAvgExtra: true,
+      showAvgBonus: false,
+    })
+    expect(EXTRA_RANKING_ATTRIBUTE_MODES).toHaveLength(48)
   })
   it('ignores older responses after a rapid mode switch', async () => {
     const pending = new Map<string, (value: unknown) => void>()
@@ -250,6 +300,94 @@ describe('miniapp attribute ranking modes', () => {
     await page.selectSort({ currentTarget: { dataset: { sort: 'buff' } } })
     expect(requests.at(-1)?.searchParams.get('sort')).toBe('buff')
     expect(requests.at(-1)?.searchParams.get('direction')).toBe('desc')
+  })
+
+  it('supports the alliance average attribute growth board with selectable days', async () => {
+    const { page, requests } = fixture(url => {
+      const board = url.searchParams.get('board')!
+      const attributeMode = url.searchParams.get('attribute')!
+      return Promise.resolve({
+        limited: false,
+        board,
+        attributeMode,
+        growthDays: Number(url.searchParams.get('days')),
+        rows: [{
+          board,
+          attributeMode,
+          growthDays: Number(url.searchParams.get('days')),
+          attributeFirst: attributeMode === 'damage' ? '400' : null,
+          attributeSecond: attributeMode === 'damage' ? '-40' : null,
+          attributeSum: attributeMode === 'damage' ? '360' : null,
+          attributeValue: attributeMode === 'damage'
+            ? '360'
+            : attributeMode === 'attack'
+              ? '900719925474099312345'
+              : attributeMode === 'universe'
+                ? '2'
+                : '-0.25',
+        }],
+      })
+    })
+    page.data.memberAccess = true
+    page.data.board = 'alliance_avg_bonus_growth'
+    expect(page.data.boards.map((board: { key: string; label: string }) => `${board.key}:${board.label}`)).toContain('alliance_avg_bonus_growth:妖盟平均属性增幅榜')
+
+    await page.load()
+    expect(requests[0].searchParams.get('board')).toBe('alliance_avg_bonus_growth')
+    expect(requests[0].searchParams.get('attribute')).toBe('damage')
+    expect(requests[0].searchParams.get('days')).toBe('30')
+    expect(page.data.showGrowthControls).toBe(true)
+    expect(page.data.showBonusSort).toBe(true)
+    expect(page.data.showPairedSort).toBe(true)
+    expect(page.data.showTrimControls).toBe(true)
+    expect(page.data.growthDayOptions).toHaveLength(5)
+    expect(page.data.growthDayOptions.find((item: { value: number }) => item.value === 30).optionClass).toContain('ranking-option--active')
+    expect(page.data.rows[0]).toMatchObject({
+      showGrowthPaired: true,
+      showGrowthScalar: false,
+      primaryMetric: '+36%',
+      growthFirstLabel: '近30日 平均增伤增幅',
+      growthFirstText: '+40%',
+      growthSecondLabel: '平均减伤增幅',
+      growthSecondText: '-4%',
+    })
+
+    await page.selectGrowthDays({ currentTarget: { dataset: { days: '7' } } })
+    expect(requests.at(-1)?.searchParams.get('days')).toBe('7')
+    expect(page.data.growthDays).toBe(7)
+    expect(page.data.rows[0].growthFirstLabel).toBe('近7日 平均增伤增幅')
+
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'dodge' } } })
+    expect(requests.at(-1)?.searchParams.get('attribute')).toBe('dodge')
+    expect(requests.at(-1)?.searchParams.get('days')).toBe('7')
+    expect(page.data.showPairedSort).toBe(false)
+    expect(page.data.rows[0]).toMatchObject({
+      showGrowthPaired: false,
+      showGrowthScalar: true,
+      primaryMetric: '-0.025%',
+      growthScalarLabel: '近7日 平均闪避增幅',
+    })
+
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'attack' } } })
+    expect(page.data.rows[0]).toMatchObject({
+      showGrowthScalar: true,
+      primaryMetric: '+900719925474099312345',
+      growthScalarLabel: '近7日 平均攻击增幅',
+    })
+
+    await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'universe' } } })
+    expect(requests.at(-1)?.searchParams.get('attribute')).toBe('universe')
+    expect(page.data.rows[0]).toMatchObject({
+      showGrowthScalar: true,
+      primaryMetric: '+2级',
+      growthScalarLabel: '近7日 平均小世界增幅',
+    })
+
+    page.data.attributeMode = 'damage'
+    page.data.board = 'alliance_avg_bonus'
+    await page.load()
+    expect(requests.at(-1)?.searchParams.get('days')).toBeNull()
+    expect(page.data.showGrowthControls).toBe(false)
   })
 
   it('uses the selected attribute as the primary metric for alliance and member boards', async () => {

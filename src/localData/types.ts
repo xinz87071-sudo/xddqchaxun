@@ -8,6 +8,7 @@ import type {
   SupremePrediction,
 } from '../api/types.ts'
 import type { RealmFilterKey } from '../utils/realm.ts'
+import type { ExtraAttributeKey } from './attributeCatalog.ts'
 
 export type ManualGuildRating = 0 | 1 | 2 | 3 | 4
 
@@ -26,6 +27,7 @@ export type GuildTrendAttribute =
   | 'damage_buff' | 'damage_reduction'
   | 'strong_spirit' | 'weak_spirit' | 'strong_heal' | 'weak_heal'
   | 'parry' | 'reduce_parry' | 'breaking_armor' | 'reduce_breaking_armor'
+  | ExtraAttributeKey
 
 export interface OwnGuildTrendBonusRow {
   name: string
@@ -451,6 +453,7 @@ export interface LocalCrossAllianceRankingRow {
 export type LocalRankingBoard =
   | 'alliance_power'
   | 'alliance_avg_bonus'
+  | 'alliance_avg_bonus_growth'
   | 'alliance_avg_level'
   | 'leader_power'
   | 'leader_bonus'
@@ -458,12 +461,12 @@ export type LocalRankingBoard =
 export type LocalRankingSort = 'sum' | 'buff' | 'reduction'
 export type LocalRankingDirection = 'asc' | 'desc'
 
-interface RankingAttributeValues {
+export interface RankingAttributeValues {
   attributeMode?: import('./rankingAttributes.ts').RankingAttributeMode
   attributeFirst?: number | string
   attributeSecond?: number | string
   attributeSum?: number | string
-  attributeValue?: number
+  attributeValue?: number | string
 }
 
 interface LocalRankingBaseRow {
@@ -493,9 +496,15 @@ export interface LocalAlliancePowerRankingRow extends LocalRankingBaseRow {
 
 export interface LocalAllianceBonusRankingRow extends LocalRankingBaseRow, RankingAttributeValues {
   board: 'alliance_avg_bonus'
-  avgBonusSum: number | string
-  avgDamageBuff: number | string
-  avgDamageReduction: number | string
+  avgBonusSum?: number | string
+  avgDamageBuff?: number | string
+  avgDamageReduction?: number | string
+}
+
+export interface LocalAllianceGrowthRankingRow extends LocalRankingBaseRow, RankingAttributeValues {
+  board: 'alliance_avg_bonus_growth'
+  growthDays: number
+  attributeMode?: import('./rankingAttributes.ts').RankingAttributeMode
 }
 
 export interface LocalAllianceLevelRankingRow extends LocalRankingBaseRow {
@@ -526,6 +535,7 @@ export interface LocalLeaderBonusRankingRow extends LocalRankingBaseRow, Ranking
 export type LocalRankingRow =
   | LocalAlliancePowerRankingRow
   | LocalAllianceBonusRankingRow
+  | LocalAllianceGrowthRankingRow
   | LocalAllianceLevelRankingRow
   | LocalLeaderPowerRankingRow
   | LocalLeaderBonusRankingRow
@@ -533,6 +543,7 @@ export type LocalRankingRow =
 export interface LocalRankingsResponse {
   attributeMode?: import('./rankingAttributes.ts').RankingAttributeMode
   direction?: LocalRankingDirection
+  growthDays?: number
   board: LocalRankingBoard
   rows: LocalRankingRow[]
   limited: boolean
