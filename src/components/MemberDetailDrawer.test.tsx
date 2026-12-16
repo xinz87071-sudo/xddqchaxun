@@ -34,6 +34,20 @@ const member: Member = {
 }
 
 describe('MemberDetailDrawer', () => {
+  it('centers the dialog on narrow and wide screens without tinting stat panels', () => {
+    const dialog = memberDetailStyles.match(/\.member-detail-modal\s*\{([^}]*)\}/)?.[1] || ''
+    expect(dialog).toMatch(/inset:\s*0;/)
+    expect(dialog).toMatch(/margin:\s*auto;/)
+    expect(dialog).toContain('100dvh')
+    expect(memberDetailStyles).toMatch(/\.member-detail-modal__scroll\s*\{[^}]*overflow-y:\s*auto/s)
+    for (const name of ['member-detail-power', 'member-attribute-card', 'member-attribute-tabs']) {
+      const rule = memberDetailStyles.match(new RegExp('\\.' + name + '\\s*\\{([^}]*)\\}'))?.[1]
+      expect(rule).toContain('background: transparent')
+    }
+    expect(memberDetailStyles).not.toContain('.guild-member-drawer')
+    expect(memberDetailStyles).not.toContain('.member-attribute-card[data-tone')
+  })
+
   it('only exposes a comparison link when its member-page owner supplies one', () => {
     const drawer = (compareHref?: string) => renderToStaticMarkup(
       <BrowserRouter ssrPath="/guild/cross/19/union-a">
@@ -197,7 +211,7 @@ describe('MemberDetailDrawer', () => {
     expect(html).toContain('暂无历史数据')
   })
 
-  it('renders all ten attributes in one icon-free grid with distinct value formatting', () => {
+  it('renders ten original and two new core attributes in one icon-free grid with distinct value formatting', () => {
     const html = renderToStaticMarkup(
       <MemberDetailDrawer
         member={{
@@ -221,17 +235,17 @@ describe('MemberDetailDrawer', () => {
       .map((match) => match[1])
 
     expect(html.match(/class="member-attribute-grid"/g)).toHaveLength(1)
-    expect(html.match(/class="member-attribute-card"/g)).toHaveLength(10)
+    expect(html.match(/class="member-attribute-card"/g)).toHaveLength(12)
     expect(labels).toEqual([
       '增伤', '减伤', '强灵', '弱灵', '强疗', '弱疗',
-      '格挡', '抗格挡', '破甲', '抗破甲',
+      '格挡', '抗格挡', '破甲', '抗破甲', '强化暴伤', '弱化暴伤',
     ])
     expect(attributeGrid).not.toContain('<svg')
     expect(html.match(/<span>属性<\/span>/g)).toHaveLength(1)
     expect(html).not.toContain('六维属性')
     expect(html).not.toContain('格挡与破甲')
     expect(html).not.toContain('member-combat-attribute-grid')
-    expect(attributeGrid.match(/<span class="sr-only">/g)).toHaveLength(4)
+    expect(attributeGrid.match(/<span class="sr-only">/g)).toHaveLength(6)
     expect(attributeGrid).not.toContain('member-attribute-card__description')
     expect(attributeGrid).toContain('title="高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。"')
     expect(attributeGrid).toContain('title="用于与对方格挡比较，影响对方格挡效果的触发。"')
@@ -262,8 +276,9 @@ describe('MemberDetailDrawer', () => {
       />,
     )
 
-    expect(html).toContain('小世界：0级')
-    expect(html).not.toContain('神脊：')
+    const stats = html.slice(html.indexOf('当前战力'), html.indexOf('角色属性')).replace(/<[^>]+>/g, '')
+    expect(stats).toContain('小世界0级')
+    expect(stats).not.toContain('神脊')
     expect(html).not.toContain('99')
   })
 

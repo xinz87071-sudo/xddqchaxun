@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Info,
   X,
@@ -32,7 +32,6 @@ import {
   rateTone,
 } from '../utils/format'
 import { getRealmForLevel } from '../utils/realm'
-import { BrandLockup } from './Logo'
 import {
   buildMemberBonusChartData,
   buildMemberBonusComparison,
@@ -61,37 +60,33 @@ function extractBonusChartIndex(state: unknown): number | null {
 }
 
 const ATTRIBUTES = [
-  { key: 'damage_buff', label: '增伤', tone: 'gold', format: 'percent' },
-  { key: 'damage_reduction', label: '减伤', tone: 'jade', format: 'percent' },
-  { key: 'strong_spirit', label: '强灵', tone: 'violet', format: 'percent' },
-  { key: 'weak_spirit', label: '弱灵', tone: 'blue', format: 'percent' },
-  { key: 'strong_heal', label: '强疗', tone: 'amber', format: 'percent' },
-  { key: 'weak_heal', label: '弱疗', tone: 'teal', format: 'percent' },
+  { key: 'damage_buff', label: '增伤', format: 'percent' },
+  { key: 'damage_reduction', label: '减伤', format: 'percent' },
+  { key: 'strong_spirit', label: '强灵', format: 'percent' },
+  { key: 'weak_spirit', label: '弱灵', format: 'percent' },
+  { key: 'strong_heal', label: '强疗', format: 'percent' },
+  { key: 'weak_heal', label: '弱疗', format: 'percent' },
   {
     key: 'parry',
     label: '格挡',
-    tone: 'gold',
     format: 'raw',
     description: '高于对方抗格挡时，有概率触发格挡，按比例无视对方最终增伤。',
   },
   {
     key: 'reduce_parry',
     label: '抗格挡',
-    tone: 'jade',
     format: 'raw',
     description: '用于与对方格挡比较，影响对方格挡效果的触发。',
   },
   {
     key: 'breaking_armor',
     label: '破甲',
-    tone: 'violet',
     format: 'raw',
     description: '高于对方抗破甲时，有概率触发破甲，按比例无视对方最终减伤。',
   },
   {
     key: 'reduce_breaking_armor',
     label: '抗破甲',
-    tone: 'blue',
     format: 'raw',
     description: '用于与对方破甲比较，影响对方破甲效果的触发。',
   },
@@ -100,7 +95,6 @@ const ATTRIBUTES = [
 type DisplayAttribute = {
   key: string
   label: string
-  tone: string
   value: string
   description?: string
 }
@@ -114,40 +108,40 @@ function memberAttributeSections(member: Member) {
     const attributes: DisplayAttribute[] = []
     for (const attr of extraAttributesByGroup(id)) {
       const value = formatExtraAttributeValue(member.extra_attributes?.[attr.key], attr.format)
-      if (value === '—') continue
-      attributes.push({ ...attr, value, tone: id === 'battle' ? 'gold' : id === 'resist' ? 'blue' : 'jade' })
+      attributes.push({ ...attr, value })
     }
     if (id === 'combat') attributes.unshift(...core)
     return { id, name, attributes }
   })
   return ATTRIBUTE_SECTIONS.map(({ id, name, groups: ids }) => ({
     id, name,
-    groups: groups.filter(group => group.attributes.length && ids.some(groupId => groupId === group.id)),
-  })).filter(section => section.groups.length)
+    groups: groups.filter(group => ids.some(groupId => groupId === group.id)),
+  }))
 }
 
 function MemberAttributePanel({ member }: { member: Member }) {
   const sections = useMemo(() => memberAttributeSections(member), [member])
   const [selection, setSelection] = useState<string>('core')
   const active = sections.find(section => section.id === selection) ?? sections[0]
-  const count = sections.flatMap(section => section.groups)
-    .reduce((total, group) => total + group.attributes.filter(attr => attr.value !== '—').length, 0)
+  const hasMissing = sections.some(section => section.groups.some(group =>
+    group.attributes.some(attr => attr.value === '—'),
+  ))
 
   return (
     <section className="member-detail-section member-attribute-panel" aria-label="角色属性">
       <div className="member-detail-section__title">
         <span>属性</span>
-        {count > 0 && <small className="member-attribute-count">{count} 项</small>}
       </div>
-      {sections.length > 1 && (
-        <div className="member-attribute-tabs" role="group" aria-label="属性分类">
-          {sections.map(section => (
-            <button key={section.id} type="button" aria-pressed={active.id === section.id}
-              onClick={() => setSelection(section.id)}>
-              {section.name}
-            </button>
-          ))}
-        </div>
+      <div className="member-attribute-tabs" role="group" aria-label="属性分类">
+        {sections.map(section => (
+          <button key={section.id} type="button" aria-pressed={active.id === section.id}
+            onClick={() => setSelection(section.id)}>
+            {section.name}
+          </button>
+        ))}
+      </div>
+      {hasMissing && (
+        <p className="member-attribute-missing">“—” 表示本次快照未采集到该属性。</p>
       )}
       <div data-category={active.id}>
         {active.groups.map(group => (
@@ -156,8 +150,8 @@ function MemberAttributePanel({ member }: { member: Member }) {
               <h3 className="member-attribute-group__title">{group.name}</h3>
             )}
             <div className="member-attribute-grid">
-              {group.attributes.map(({ key, label, tone, value, description }) => (
-                <div className="member-attribute-card" data-tone={tone} key={key} title={description}>
+              {group.attributes.map(({ key, label, value, description }) => (
+                <div className="member-attribute-card" key={key} title={description}>
                   <div className="member-attribute-card__label"><span>{label}</span></div>
                   <strong className="member-attribute-card__value--raw">{value}</strong>
                   {description && <span className="sr-only">{description}</span>}
@@ -190,9 +184,11 @@ export function MemberDetailDrawer({
   onClose: () => void
   compareHref?: string
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const chartData = useMemo(() => buildMemberChartData(history), [history])
   const bonusChartData = useMemo(() => buildMemberBonusChartData(history), [history])
+  const [historyMode, setHistoryMode] = useState<'power' | 'bonus'>('power')
   const [bonusSelection, setBonusSelection] = useState<MemberBonusSelection>(EMPTY_BONUS_SELECTION)
   const powerAxisDomain = useMemo(() => buildPowerAxisDomain(chartData), [chartData])
   const levelAxisDomain = useMemo(
@@ -220,37 +216,46 @@ export function MemberDetailDrawer({
     setBonusSelection((current) => nextMemberBonusSelection(current, index))
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!
     const previousOverflow = document.body.style.overflow
+    if (dialog.showModal) dialog.showModal()
+    else dialog.setAttribute('open', '')
     document.body.style.overflow = 'hidden'
-    closeButtonRef.current?.focus()
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
-    }
-
-    window.addEventListener('keydown', onKeyDown)
+    closeButtonRef.current?.focus({ preventScroll: true })
     return () => {
+      dialog.close?.()
       document.body.style.overflow = previousOverflow
-      window.removeEventListener('keydown', onKeyDown)
     }
-  }, [onClose])
+  }, [])
 
   return (
-    <div className="drawer-backdrop member-detail-backdrop" role="presentation" onMouseDown={onClose}>
-      <aside
-        className="drawer guild-member-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="member-detail-title"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header className="member-detail-drawer__header">
-          <BrandLockup compact />
+    <dialog
+      ref={dialogRef}
+      className="member-detail-modal"
+      aria-modal="true"
+      aria-labelledby="member-detail-title"
+      onCancel={(event) => { event.preventDefault(); onClose() }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
+    >
+      <div className="member-detail-modal__body">
+        <header className="member-detail-modal__header">
+          <div className="member-detail-identity">
+            <div className="member-detail-name">
+              <h2 id="member-detail-title">{member.role_name}</h2>
+              {showRating && member.rate != null && member.rate !== '' && (
+                <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>
+                  {rateLabel(member.rate)}
+                </span>
+              )}
+            </div>
+            {member.server_label && <span className="member-detail-server">{member.server_label}</span>}
+          </div>
+          {compareHref && <Link className="btn btn-ghost btn-sm" to={compareHref}>加入属性对比</Link>}
           <button
             ref={closeButtonRef}
             type="button"
-            className="member-detail-drawer__close"
+            className="member-detail-modal__close"
             aria-label="关闭成员详情"
             title="关闭"
             onClick={onClose}
@@ -259,50 +264,47 @@ export function MemberDetailDrawer({
           </button>
         </header>
 
-        <div className="member-detail-drawer__scroll">
-          <section className="member-detail-identity">
-            <div>
-              <span className="member-detail-eyebrow">成员信息</span>
-              <h2 id="member-detail-title">{member.role_name}</h2>
-              {member.server_label && <div className="member-detail-server">{member.server_label}</div>}
-            </div>
-            <div className="member-detail-actions">
-              {showRating && member.rate != null && member.rate !== '' && (
-                <span className={`badge member-detail-rating badge-${ratingTone || 'd'}`}>
-                  {rateLabel(member.rate)}
-                </span>
-              )}
-              {compareHref && <Link className="btn btn-ghost btn-sm" to={compareHref}>加入属性对比</Link>}
-            </div>
-          </section>
-
-          <section className="member-detail-section member-detail-power">
-            <div className="member-detail-section__title"><span>当前战力</span></div>
+        <div className="member-detail-modal__scroll">
+          <section className="member-detail-section member-detail-power" aria-label="当前战力与等级">
             <div className="member-detail-power__row">
+              <span>当前战力</span>
               <strong title={String(member.latest_power)}>{formatPower(member.latest_power)}</strong>
-              <div className="member-detail-level-stack">
-                <span className="member-detail-level">LV {formatNumber(member.role_level)}</span>
-                <span className="member-detail-realm">
-                  {currentRealm?.displayName || '境界未知'}
-                </span>
-              </div>
             </div>
-            {(member.universe_level != null || member.divine_spinal_level != null) && (
-              <div className="member-detail-world-levels" aria-label="小世界与神脊等级">
-                {member.universe_level != null && (
-                  <span>小世界：{formatNumber(member.universe_level)}级</span>
-                )}
-                {member.divine_spinal_level != null && (
-                  <span>神脊：{formatNumber(member.divine_spinal_level)}阶</span>
-                )}
+            <div className="member-detail-progress">
+              <div className="member-detail-progress__item">
+                <span>等级</span>
+                <div className="member-detail-level">
+                  <span>LV {formatNumber(member.role_level)}</span>
+                  <span className="member-detail-realm">{currentRealm?.displayName || '境界未知'}</span>
+                </div>
               </div>
-            )}
+              {member.universe_level != null && (
+                <div className="member-detail-progress__item">
+                  <span>小世界</span>
+                  <span>{formatNumber(member.universe_level)}级</span>
+                </div>
+              )}
+              {member.divine_spinal_level != null && (
+                <div className="member-detail-progress__item">
+                  <span>神脊</span>
+                  <span>{formatNumber(member.divine_spinal_level)}阶</span>
+                </div>
+              )}
+            </div>
           </section>
 
           <MemberAttributePanel key={member.id} member={member} />
 
           <section className="member-detail-section member-history-section">
-            <div className="member-history-ranges" aria-label="历史数据时间范围">
+            <div className="member-history-modes" role="group" aria-label="切换个人历史图表">
+              <button type="button" aria-pressed={historyMode === 'power'} onClick={() => setHistoryMode('power')}>
+                战力 &amp; 等级变化
+              </button>
+              <button type="button" aria-pressed={historyMode === 'bonus'} onClick={() => setHistoryMode('bonus')}>
+                增伤 &amp; 减伤变化
+              </button>
+            </div>
+            <div className="member-history-ranges" role="group" aria-label="历史数据时间范围">
               {MEMBER_HISTORY_RANGES.map((range) => (
                 <button
                   key={range}
@@ -317,8 +319,7 @@ export function MemberDetailDrawer({
             </div>
 
             <div className="member-history-charts">
-              <div className="member-history-chart-panel">
-                <div className="member-detail-section__title"><span>战力 &amp; 等级变化</span></div>
+              <div className="member-history-chart-panel" hidden={historyMode !== 'power'}>
                 <div className="member-history-legend" aria-hidden="true">
                   <span><i className="member-history-legend__power" />战力（万亿）</span>
                   <span><i className="member-history-legend__level" />等级</span>
@@ -332,7 +333,7 @@ export function MemberDetailDrawer({
                       <strong>{chartData.length === 1 ? '历史样本不足' : '暂无历史数据'}</strong>
                       <span>{chartData.length === 1 ? '至少需要两个不同日期的数据点才能绘制变化趋势。' : '完成每日成员采集后，这里将展示战力与等级变化。'}</span>
                     </div>
-                  ) : (
+                  ) : historyMode === 'power' && (
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart
                         data={chartData}
@@ -415,8 +416,7 @@ export function MemberDetailDrawer({
                 </div>
               </div>
 
-              <div className="member-history-chart-panel member-history-chart-panel--bonus">
-                <div className="member-detail-section__title"><span>增伤 &amp; 减伤变化</span></div>
+              <div className="member-history-chart-panel member-history-chart-panel--bonus" hidden={historyMode !== 'bonus'}>
                 {bonusSelection.startIndex != null && (
                   <div className="member-bonus-comparison" aria-live="polite">
                     <div className="member-bonus-comparison__metrics">
@@ -460,7 +460,7 @@ export function MemberDetailDrawer({
                       <strong>{bonusChartData.length === 1 ? '历史属性样本不足' : '暂无增伤/减伤历史数据'}</strong>
                       <span>{bonusChartData.length === 1 ? '至少需要两个不同日期包含增伤或减伤有效值的数据点才能绘制变化趋势。' : '完成每日成员属性采集后，这里将展示增伤与减伤变化。'}</span>
                     </div>
-                  ) : (
+                  ) : historyMode === 'bonus' && (
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart
                         data={bonusChartData}
@@ -549,11 +549,11 @@ export function MemberDetailDrawer({
           </section>
         </div>
 
-        <footer className="member-detail-drawer__footer">
+        <footer className="member-detail-modal__footer">
           <Info aria-hidden="true" size={16} />
           <span>{lastUpdatedAt ? `数据更新于 ${formatDate(lastUpdatedAt, true)}` : '等待首次历史数据采集'}</span>
         </footer>
-      </aside>
-    </div>
+      </div>
+    </dialog>
   )
 }

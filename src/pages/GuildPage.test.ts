@@ -51,8 +51,7 @@ describe('GuildPage shared guild comparison', () => {
   })
 
   it('uses the same compare and cancel action in power history and member distribution', () => {
-    expect(source.match(/onClick=\{handleComparisonAction\}/g)).toHaveLength(1)
-    expect(source).toContain('onAction={handleComparisonAction}')
+    expect(source).toContain('onAction={isLocalCrossGuild ? handleComparisonAction : undefined}')
     expect(source).toContain('primary={{ name: guild.name, data: chartData }}')
     expect(source).toContain("comparison={comparison ? { name: comparison.guild.name, data: comparisonChartData } : null}")
   })

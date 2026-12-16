@@ -1,5 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GitCompareArrows, LayoutDashboard, TrendingUp } from 'lucide-react'
+import {
+  ArrowLeft, Clock3, LayoutDashboard, MapPin, Settings2,
+  TrendingUp, Waypoints,
+} from 'lucide-react'
 import { Link, useParams } from '../router'
 import {
   downloadExport,
@@ -508,57 +511,51 @@ export function GuildPage() {
 
   return (
     <div className="guild-page">
-      <p className="muted guild-back-link">
-        <Link to="/">← 返回问鼎台</Link>
-      </p>
+      <div className="guild-overview-nav">
+        <Link className="guild-back-link" to="/">
+          <ArrowLeft size={15} aria-hidden="true" />返回问鼎台
+        </Link>
+        <span className="guild-overview__updated">
+          <Clock3 size={14} aria-hidden="true" />
+          更新于 {formatDate(guild.last_update_at, true)}
+        </span>
+      </div>
 
-      <section className="guild-overview">
+      <section className="guild-overview" aria-labelledby="guild-name">
         <div className="guild-overview__head">
           <div className="guild-overview__identity">
-            <h1 className="page-title">
-              {guild.parent_alliance && (
-                <span
-                  className="parent-dot"
-                  style={{ background: guild.parent_color || 'var(--fg-tertiary)' }}
-                />
+            <div className="guild-overview__title">
+              <h1 id="guild-name" className="page-title">{guild.name}</h1>
+              {guild.flagship && <span className="badge badge-flag">旗舰</span>}
+              {(currentIsOwnGuild || isLocalCrossGuild) && (
+                <span className="guild-overview__scope">{currentIsOwnGuild ? '我的妖盟' : '跨区妖盟'}</span>
               )}
-              {guild.name}
-              {guild.flagship && (
-                <span className="badge badge-flag" style={{ marginLeft: 8, verticalAlign: 'middle' }}>
-                  旗舰
+            </div>
+            <div className="guild-overview__meta">
+              {guild.region_name && <span><MapPin size={14} aria-hidden="true" />{guild.region_name}</span>}
+              {guild.parent_alliance && (
+                <span>
+                  <i className="parent-dot" aria-hidden="true" style={{ background: guild.parent_color || 'var(--fg-tertiary)' }} />
+                  {guild.parent_alliance}
                 </span>
               )}
-            </h1>
-            <p className="page-sub">
-              {guild.region_name}
-              {guild.parent_alliance ? ` · ${guild.parent_alliance}` : ''}
-              {guildView.isOwnGuild || guild.is_own_alliance ? ' · 我的妖盟' : ''}
-              {isLocalCrossGuild && !guildView.isOwnGuild ? ' · 跨区妖盟' : ''}
-            </p>
+            </div>
           </div>
           <div className="guild-overview__actions">
-            <div className="guild-overview__updated">
-              <span>数据更新</span>
-              <strong>{formatDate(guild.last_update_at, true)}</strong>
-            </div>
             {guildView.showRatingAccountAction && (
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => setRatingDialogOpen(true)}
               >
+                <Settings2 size={16} aria-hidden="true" />
                 {ratingConfigured ? '更换评级账号' : '配置评级账号'}
               </button>
             )}
             {user?.role === 'admin' && canViewGuildTrend && guild.has_rating === true && (
               <Link to={`/alliance-planner?regionId=${encodeURIComponent(String(overviewRegionId))}&unionId=${encodeURIComponent(unionId || '')}`} className="btn btn-ghost btn-sm">
+                <Waypoints size={16} aria-hidden="true" />
                 合盟规划
-              </Link>
-            )}
-            {canViewGuildTrend && (
-              <Link to={guildTrendPath} className="btn btn-ghost btn-sm guild-trend-action">
-                <TrendingUp size={16} aria-hidden="true" />
-                妖盟趋势
               </Link>
             )}
             {isLocalCrossGuild && canOpenOverview && (
@@ -570,38 +567,62 @@ export function GuildPage() {
                 妖盟概览
               </Link>
             )}
+            {canViewGuildTrend && (
+              <Link to={guildTrendPath} className="btn btn-sm guild-trend-action">
+                <TrendingUp size={16} aria-hidden="true" />
+                妖盟趋势
+              </Link>
+            )}
           </div>
         </div>
 
-        <div className="guild-overview__stats">
+        <dl className="guild-overview__stats">
           <div className="guild-stat">
-            <div className="card-title">总战力</div>
-            <div className="card-value">
-              <PowerText value={guild.total_power} />
-            </div>
+            <dt>总战力</dt>
+            <dd><PowerText value={guild.total_power} /></dd>
           </div>
           <div className="guild-stat">
-            <div className="card-title">在盟人数</div>
-            <div className="card-value">{premiumAccess ? members.length : '会员可见'}</div>
+            <dt>在盟人数</dt>
+            <dd>{premiumAccess ? formatNumber(members.length) : <span className="premium-redacted">会员可见</span>}</dd>
           </div>
           <div className="guild-stat">
-            <div className="card-title">30 日进出</div>
-            <div className="card-value guild-stat__changes">
-              {premiumAccess ? `+${changes?.joined ?? 0} / -${changes?.left ?? 0}` : '会员可见'}
-            </div>
+            <dt>近 30 日加入</dt>
+            <dd>{premiumAccess ? formatNumber(changes?.joined ?? 0) : <span className="premium-redacted">会员可见</span>}</dd>
           </div>
-        </div>
+          <div className="guild-stat">
+            <dt>近 30 日退出</dt>
+            <dd>{premiumAccess ? formatNumber(changes?.left ?? 0) : <span className="premium-redacted">会员可见</span>}</dd>
+          </div>
+        </dl>
         {guild.has_rating && (
           <div className="guild-overview__rating">
-            <div className="card-title">{ratingHasQuota ? '成员评级 · 当前 / 名额' : '成员评级'}</div>
+            <div className="guild-overview__rating-title">
+              成员评级{ratingHasQuota && <small>当前 / 名额</small>}
+            </div>
             <div className={`guild-grade-list ${premiumAccess ? '' : 'premium-redacted'}`}>
               {!premiumAccess ? (
                 <span>会员可见</span>
               ) : <>
-                <span className="guild-grade-list__item"><span className="badge badge-s">至尊</span><b>{grades.S?.current ?? guild.grade_s_num}{ratingHasQuota ? `/${grades.S?.max ?? guild.grade_s_max}` : ''}</b></span>
-                <span className="guild-grade-list__item"><span className="badge badge-a">巅峰</span><b>{grades.A?.current ?? guild.grade_a_num}{ratingHasQuota ? `/${grades.A?.max ?? guild.grade_a_max}` : ''}</b></span>
-                <span className="guild-grade-list__item"><span className="badge badge-b">精锐</span><b>{grades.B?.current ?? guild.grade_b_num}{ratingHasQuota ? `/${grades.B?.max ?? guild.grade_b_max}` : ''}</b></span>
-                <span className="guild-grade-list__item"><span className="badge badge-c">逍遥</span><b>{grades.C?.current ?? guild.grade_c_num}{ratingHasQuota ? `/${grades.C?.max ?? guild.grade_c_max}` : ''}</b></span>
+                <span className="guild-grade-list__item">
+                  <span className="badge badge-s">至尊</span>
+                  <b>{grades.S?.current ?? guild.grade_s_num}</b>
+                  {ratingHasQuota && <span className="guild-grade-list__quota">/ {grades.S?.max ?? guild.grade_s_max}</span>}
+                </span>
+                <span className="guild-grade-list__item">
+                  <span className="badge badge-a">巅峰</span>
+                  <b>{grades.A?.current ?? guild.grade_a_num}</b>
+                  {ratingHasQuota && <span className="guild-grade-list__quota">/ {grades.A?.max ?? guild.grade_a_max}</span>}
+                </span>
+                <span className="guild-grade-list__item">
+                  <span className="badge badge-b">精锐</span>
+                  <b>{grades.B?.current ?? guild.grade_b_num}</b>
+                  {ratingHasQuota && <span className="guild-grade-list__quota">/ {grades.B?.max ?? guild.grade_b_max}</span>}
+                </span>
+                <span className="guild-grade-list__item">
+                  <span className="badge badge-c">逍遥</span>
+                  <b>{grades.C?.current ?? guild.grade_c_num}</b>
+                  {ratingHasQuota && <span className="guild-grade-list__quota">/ {grades.C?.max ?? guild.grade_c_max}</span>}
+                </span>
               </>}
             </div>
           </div>
@@ -625,54 +646,29 @@ export function GuildPage() {
           error={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.error : null}
         />
       )}
-      {guild.leaders?.length > 0 && (
-        <section className="section guild-section">
-          <h2>车头</h2>
-          <div className="grid-stats">
-            {guild.leaders.map((l) => (
-              <div className="card" key={l.player_rank}>
-                <div className="card-body">
-                  <div className="card-title">#{l.player_rank}</div>
-                  <div style={{ fontWeight: 600 }}>{l.player_name}</div>
-                  <div className="muted">
-                    <PowerText value={l.power} />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* MVP2: 历史曲线 */}
-      <section className="section guild-section">
-        <div className="toolbar guild-section__header">
-          <h2 style={{ margin: 0 }}>战力历史</h2>
-          <div className="tabs">
-            {[7, 15, 30, 60, 90].map((d) => (
-              <button
-                key={d}
-                type="button"
-                className={`tab ${days === d ? 'active' : ''}`}
-                onClick={() => setDays(d)}
-              >
-                {d} 天
-              </button>
-            ))}
-          </div>
-          <div className="spacer" />
-          {isLocalCrossGuild && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm guild-compare-action"
-              disabled={comparisonLoading}
-              onClick={handleComparisonAction}
-            >
-              <GitCompareArrows size={16} aria-hidden="true" />
-              {comparisonActionLabel}
-            </button>
+      <Suspense fallback={<section className="section guild-section"><div className="card empty" aria-busy="true">加载图表中…</div></section>}>
+        <GuildComparisonCharts
+          key={guildRouteKey}
+          primary={{ name: guild.name, members }}
+          comparison={comparison ? { name: comparison.guild.name, members: comparison.members } : null}
+          days={days}
+          onDaysChange={setDays}
+          history={(
+            <Suspense fallback={<div className="empty" aria-busy="true">加载历史图表中…</div>}>
+              <GuildPowerHistoryChart
+                primary={{ name: guild.name, data: chartData }}
+                comparison={comparison ? { name: comparison.guild.name, data: comparisonChartData } : null}
+              />
+            </Suspense>
           )}
-          {!isLocalGuild && guildView.showExportTools && (
+          historyLoading={comparisonHistoryLoading}
+          historyError={comparisonHistoryError}
+          actionLabel={comparisonActionLabel}
+          actionDisabled={comparisonLoading}
+          status={comparisonLoading ? '正在读取对比妖盟数据…' : null}
+          error={comparisonError}
+          onAction={isLocalCrossGuild ? handleComparisonAction : undefined}
+          exportTools={!isLocalGuild && guildView.showExportTools && (
             <>
               {(isLocalCrossGuild ? exportOptions : [
                 { scope: 'self', label: '导出本盟', size: null },
@@ -691,48 +687,8 @@ export function GuildPage() {
               ))}
             </>
           )}
-        </div>
-        {isLocalCrossGuild && comparisonLoading ? (
-          <p className="guild-compare-status" aria-live="polite">正在读取对比妖盟数据…</p>
-        ) : null}
-        {isLocalCrossGuild && comparisonHistoryLoading ? (
-          <p className="guild-compare-status" aria-live="polite">正在刷新对比妖盟战力历史…</p>
-        ) : null}
-        {isLocalCrossGuild && comparisonError ? (
-          <p className="guild-compare-status error" role="alert">{comparisonError}</p>
-        ) : null}
-        {isLocalCrossGuild && comparisonHistoryError ? (
-          <p className="guild-compare-status error" role="alert">{comparisonHistoryError}</p>
-        ) : null}
-        <div className="card">
-          <div className="chart-box">
-            {chartData.length || comparisonChartData.length ? (
-              <Suspense fallback={<div className="empty" aria-busy="true">加载历史图表中…</div>}>
-                <GuildPowerHistoryChart
-                  primary={{ name: guild.name, data: chartData }}
-                  comparison={comparison ? { name: comparison.guild.name, data: comparisonChartData } : null}
-                />
-              </Suspense>
-            ) : (
-              <div className="empty">暂无历史</div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {isLocalCrossGuild && (
-        <Suspense fallback={<section className="section guild-section"><div className="card empty" aria-busy="true">加载对比图表中…</div></section>}>
-          <GuildComparisonCharts
-            primary={{ name: guild.name, members }}
-            comparison={comparison ? { name: comparison.guild.name, members: comparison.members } : null}
-            actionLabel={comparisonActionLabel}
-            actionDisabled={comparisonLoading}
-            status={comparisonLoading ? '正在读取对比妖盟数据…' : null}
-            error={comparisonError}
-            onAction={handleComparisonAction}
-          />
-        </Suspense>
-      )}
+        />
+      </Suspense>
 
       {/* MVP1: 成员表 */}
       <section className="section guild-section">
@@ -762,6 +718,9 @@ export function GuildPage() {
             </button>
           </div>
         </div>
+        {tab === 'active' && members.length > 0 && (
+          <p className="guild-member-detail-hint">点击成员查看 58 项角色属性和个人历史</p>
+        )}
         <div className="guild-members-panel">
           {tab === 'active' ? (
           <MemberTable
@@ -804,7 +763,6 @@ export function GuildPage() {
           </div>
           )}
         </div>
-        {tab === 'active' && <p className="hint">点击在盟成员可查看个人属性、战力与等级变化。</p>}
       </section>
 
       {selected && (
