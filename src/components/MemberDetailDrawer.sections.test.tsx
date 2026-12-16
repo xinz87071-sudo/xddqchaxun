@@ -66,7 +66,16 @@ it('shows all 58 attributes in local sections, shows missing values distinctly f
       expect(button.getAttribute('aria-pressed')).toBe('true')
       expect(labels()).toHaveLength([12, 4, 14, 10, 18][index])
       for (const label of labels()) all.add(label!)
-      if (index === 1) expect(container.textContent).toContain(huge)
+      if (index === 1) {
+        const value = container.querySelector<HTMLButtonElement>('.member-attribute-unit')!
+        const compact = value.textContent
+        expect(compact).not.toBe(huge)
+        expect(value.title).toBe(huge)
+        act(() => value.click())
+        expect(value.textContent).toBe(huge)
+        act(() => value.click())
+        expect(value.textContent).toBe(compact)
+      }
       if (index === 2) expect(container.textContent).toContain('0%')
     })
     expect(all.size).toBe(58)

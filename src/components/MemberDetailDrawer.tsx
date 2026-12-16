@@ -119,6 +119,24 @@ function memberAttributeSections(member: Member) {
   }))
 }
 
+function BasicAttributeValue({ label, value }: { label: string; value: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const compact = formatPower(value)
+  if (compact === value) return <>{value}</>
+  return (
+    <button
+      type="button"
+      className="member-attribute-unit"
+      aria-label={label + '：' + (expanded ? value : compact) + (expanded ? '，切换为简写' : '，查看完整数值')}
+      aria-pressed={expanded}
+      title={expanded ? compact : value}
+      onClick={() => setExpanded(current => !current)}
+    >
+      {expanded ? value : compact}
+    </button>
+  )
+}
+
 function MemberAttributePanel({ member }: { member: Member }) {
   const sections = useMemo(() => memberAttributeSections(member), [member])
   const [selection, setSelection] = useState<string>('core')
@@ -153,7 +171,9 @@ function MemberAttributePanel({ member }: { member: Member }) {
               {group.attributes.map(({ key, label, value, description }) => (
                 <div className="member-attribute-card" key={key} title={description}>
                   <div className="member-attribute-card__label"><span>{label}</span></div>
-                  <strong className="member-attribute-card__value--raw">{value}</strong>
+                  <strong className="member-attribute-card__value--raw">
+                    {group.id === 'basic' ? <BasicAttributeValue label={label} value={value} /> : value}
+                  </strong>
                   {description && <span className="sr-only">{description}</span>}
                 </div>
               ))}

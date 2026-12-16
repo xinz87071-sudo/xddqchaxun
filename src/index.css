@@ -5374,6 +5374,27 @@ table.data tr.clickable {
   white-space: normal;
 }
 
+.member-attribute-unit {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.member-attribute-unit:hover,
+.member-attribute-unit:focus-visible {
+  color: var(--primary);
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+
 .member-attribute-card strong.member-attribute-card__value--raw {
   overflow-wrap: anywhere;
 }
