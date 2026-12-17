@@ -1356,8 +1356,12 @@ export function JiuyouPage() {
       : navigation.eventMonth
         ? [{ eventMonth: navigation.eventMonth, weeks: [navigation.weekIndex] }]
         : []
-    return periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
-  }, [navigation.eventMonth, navigation.periods, navigation.weekIndex])
+    const options = periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
+    if (pageView === 'zonePower' && /^\d{4}-(0[1-9]|1[0-2])$/.test(eventMonth) && !options.some(item => item.value === eventMonth)) {
+      options.unshift({ value: eventMonth, label: eventMonth })
+    }
+    return options
+  }, [eventMonth, navigation.eventMonth, navigation.periods, navigation.weekIndex, pageView])
 
   const selectedEventMonth = eventMonth || navigation.eventMonth
   const selectedPeriod = navigation.periods?.find((period) => period.eventMonth === selectedEventMonth)
@@ -1412,11 +1416,20 @@ export function JiuyouPage() {
     }
   }, [pageView, finalPhase, half, weekIndex, selectedPeriod])
 
-  const zoneOptions = useMemo(() => (
-    [...new Set((pageView === 'monthly' ? monthly.rows : navigation.rows).map((row) => row.zone))]
+  const zoneOptions = useMemo(() => {
+    let zones = (pageView === 'monthly' ? monthly.rows : navigation.rows).map(row => row.zone)
+    if (pageView === 'zonePower') {
+      // Weekly navigation can be newer than the latest published week in this zone.
+      if (!zonePower || zonePower.eventMonth !== selectedEventMonth) return []
+      zones = zonePower.availableZones ?? [
+        ...[...monthly.rows, ...navigation.rows].filter(row => row.half !== 'final').map(row => row.zone),
+        ...(zonePower.rows.length ? [zonePower.zone] : []),
+      ]
+    }
+    return [...new Set(zones)]
       .sort((left, right) => left - right)
       .map((value) => ({ value: String(value), label: `第 ${value} 战区` }))
-  ), [monthly.rows, navigation.rows, pageView])
+  }, [monthly.rows, navigation.rows, pageView, selectedEventMonth, zonePower])
 
   const halfOptions = useMemo(() => {
     const values = new Set(

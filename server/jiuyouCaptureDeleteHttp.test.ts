@@ -10,6 +10,7 @@ import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import { saveJiuyouDatabaseStoreAtPath } from './jiuyouDatabase.ts'
 import type { JiuyouCapture } from './jiuyou.ts'
+import type { JiuyouZonePowerBoard } from '../src/localData/types.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -165,6 +166,18 @@ it('deletes exactly one Jiuyou card and leaves published views, legacy data, arc
     const publicBefore = await request('/local-data/jiuyou?eventMonth=2026-10&zone=1&half=upper', { headers: adminHeaders })
       .then((response) => response.json()) as { capture: { groups: Array<{ label?: string }> } | null }
     expect(publicBefore.capture?.groups).toHaveLength(2)
+    const getPower = async () => {
+      const response = await request('/local-data/jiuyou?eventMonth=2026-10&zone=1&view=power', { headers: adminHeaders })
+      expect(response.status).toBe(200)
+      const result = await response.json() as { zonePower: JiuyouZonePowerBoard }
+      return result.zonePower
+    }
+    const powerBefore = await getPower()
+    expect(powerBefore).toMatchObject({ zone: 1, availableZones: [1, 2], weekIndex: 1 })
+    expect(powerBefore.rows).toHaveLength(2)
+    expect(powerBefore.rows[0]).toMatchObject({ rank: 1, power: '12345678901234567890' })
+    expect(powerBefore.rows[0]).not.toHaveProperty('unionId')
+    expect(powerBefore.rows[0]).not.toHaveProperty('leaderName')
 
     const deleted = await request(route, { method: 'DELETE', headers: adminHeaders })
     expect(deleted.status).toBe(200)
@@ -174,6 +187,7 @@ it('deletes exactly one Jiuyou card and leaves published views, legacy data, arc
     const publicDeleted = await request('/local-data/jiuyou?eventMonth=2026-10&zone=1&half=upper', { headers: adminHeaders })
       .then((response) => response.json()) as { capture: unknown }
     expect(publicDeleted.capture).toBeNull()
+    expect(await getPower()).toMatchObject({ zone: 1, availableZones: [2], weekIndex: 0, rows: [] })
     const publicOther = await request('/local-data/jiuyou?eventMonth=2026-10&zone=2&half=lower', { headers: adminHeaders })
       .then((response) => response.json()) as { capture: { groups: unknown[] } | null }
     expect(publicOther.capture?.groups).toHaveLength(2)

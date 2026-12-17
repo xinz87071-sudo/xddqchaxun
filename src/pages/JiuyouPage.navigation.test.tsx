@@ -143,6 +143,41 @@ it('下周预测沿用当前半区，展示预测组并支持跳组，未生成�
   expect(container.textContent).toContain('当前半区暂无下周分组预测')
 })
 
+it('战力榜分享直达较早发布的战区，并可切换到最新周战区', async () => {
+  mocks.params = new URLSearchParams('month=2026-11&zone=8&view=power')
+  const data = roster(['神威A'])
+  mocks.load.mockImplementation(async ({ zone }) => ({
+    ...data, capture: null,
+    zonePower: {
+      zone, availableZones: [7, 8], eventMonth: '2026-11', weekIndex: zone === 8 ? 2 : 3,
+      rows: [{ rank: 1, name: '参赛盟' + zone, power: '999', groupLabel: '精锐A', half: 'lower', tier: 'elite' }],
+    },
+  }))
+  await act(async () => root.render(<JiuyouPage />))
+  expect(container.textContent).toContain('参赛盟8')
+  expect(container.textContent).toContain('第 2 周')
+  expect(mocks.load.mock.calls.every(([options]) => options.zone === 8)).toBe(true)
+  await act(async () => currentGroup().click())
+  const options = [...container.querySelectorAll<HTMLButtonElement>('[role=option]')]
+  expect(options.map(o => o.textContent)).toEqual(['第 7 战区', '第 8 战区'])
+  await act(async () => options[0].click())
+  expect(container.textContent).toContain('参赛盟7')
+  expect(container.textContent).not.toContain('参赛盟8')
+})
+
+it('战力榜缺少所选月份时不跳到其他月份', async () => {
+  mocks.params = new URLSearchParams('month=2026-10&zone=7&view=power')
+  const data = roster(['神威A'])
+  mocks.load.mockResolvedValue({
+    ...data, capture: null, navigation: { ...data.navigation, eventMonth: '2026-10', weekIndex: 0, rows: [] },
+    zonePower: { zone: 7, availableZones: [], eventMonth: '2026-10', weekIndex: 0, rows: [] },
+  })
+  await act(async () => root.render(<JiuyouPage />))
+  expect(container.textContent).toContain('2026-10')
+  expect(container.textContent).toContain('暂无已发布的九幽分组')
+  expect(mocks.load.mock.calls.every(([options]) => options.eventMonth === '2026-10')).toBe(true)
+})
+
 it('战区战力榜与预测独立请求，切回本周时不混入战区表格', async () => {
   const data = roster(['神威A'])
   const board = {

@@ -1258,6 +1258,7 @@ export interface JiuyouZoneMountainRange {
 
 export interface JiuyouZonePowerBoard {
   zone: number
+  availableZones?: number[]
   eventMonth: string
   weekIndex: number
   mountainRange: JiuyouZoneMountainRange | null

@@ -1523,6 +1523,15 @@ function publicAlliance(
   return result
 }
 
+// Call in chronological order within one month, week, zone and half.
+function mergePublishedGroups(groups: Map<string, JiuyouGroupCapture>, capture: JiuyouCapture) {
+  for (const group of capture.groups) {
+    const identity = groupIdentity(group)
+    const previous = groups.get(identity)
+    groups.set(identity, previous ? mergeLatestKnownGroup(previous, group) : group)
+  }
+}
+
 /**
  * Build the member-facing view. Internal protocol identifiers are deliberately
  * copied only while selecting/filtering and never appear in the returned object.
@@ -1569,11 +1578,7 @@ export function buildJiuyouPublicView(
     const key = `${capture.zone}:${capture.half}`
     latestByZoneHalf.set(key, capture)
     const groups = latestGroupsByZoneHalf.get(key) || new Map<string, JiuyouGroupCapture>()
-    for (const group of capture.groups) {
-      const identity = groupIdentity(group)
-      const previous = groups.get(identity)
-      groups.set(identity, previous ? mergeLatestKnownGroup(previous, group) : group)
-    }
+    mergePublishedGroups(groups, capture)
     latestGroupsByZoneHalf.set(key, groups)
   }
 
@@ -1942,6 +1947,7 @@ export interface JiuyouZoneMountainRange {
 
 export interface JiuyouZonePowerBoard {
   zone: number
+  availableZones: number[]
   eventMonth: string
   weekIndex: number
   mountainRange: JiuyouZoneMountainRange | null
@@ -1984,35 +1990,37 @@ export function buildJiuyouZonePowerBoard(
   options: JiuyouZonePowerOptions = {},
 ): JiuyouZonePowerBoard | null {
   const zone = finiteInteger(options.zone)
-  if (zone == null || zone < 1) return null
+  if (zone == null || zone < 1 || zone > JIUYOU_ZONE_COUNT) return null
   const published = captures.filter((capture) => (
     capture.status === 'confirmed'
     && Boolean(textValue(capture.publishedAt))
     && typeof capture.eventMonth === 'string'
     && /^\d{4}-\d{2}$/.test(capture.eventMonth)
+    && Number.isSafeInteger(capture.zone) && capture.zone > 0 && capture.zone <= JIUYOU_ZONE_COUNT
+    && Number.isSafeInteger(capture.weekIndex) && capture.weekIndex > 0 && capture.weekIndex <= 4
+    && isJiuyouSplitHalf(capture.half)
   ))
   const months = [...new Set(published.map((capture) => capture.eventMonth))].sort()
   const requestedMonth = /^\d{4}-\d{2}$/.test(textValue(options.eventMonth)) ? textValue(options.eventMonth) : ''
-  const selectedMonth = months.includes(requestedMonth) ? requestedMonth : months.at(-1) || requestedMonth
-  const zoneCaptures = published.filter((capture) => (
-    capture.eventMonth === selectedMonth
-    && capture.zone === zone
-    && (capture.half === 'upper' || capture.half === 'lower')
-    && capture.weekIndex > 0
-  ))
+  const selectedMonth = requestedMonth || months.at(-1) || ''
+  const monthCaptures = published.filter(capture => capture.eventMonth === selectedMonth)
+  const availableZones = [...new Set(monthCaptures.map(capture => capture.zone))].sort((a, b) => a - b)
+  const zoneCaptures = monthCaptures.filter(capture => capture.zone === zone)
   if (!zoneCaptures.length) {
-    return { zone, eventMonth: selectedMonth, weekIndex: 0, mountainRange: null, rows: [] }
+    return { zone, availableZones, eventMonth: selectedMonth, weekIndex: 0, mountainRange: null, rows: [] }
   }
   const weekIndex = Math.max(...zoneCaptures.map((capture) => capture.weekIndex))
-  const perHalf = new Map<JiuyouHalf, JiuyouCapture>()
+  const perHalf = new Map<JiuyouHalf, Map<string, JiuyouGroupCapture>>()
   const sortedLatest = zoneCaptures
     .filter((capture) => capture.weekIndex === weekIndex)
     .sort((left, right) => (
-      `${right.createdAt}`.localeCompare(`${left.createdAt}`)
-      || right.id.localeCompare(left.id)
+      `${left.createdAt}`.localeCompare(`${right.createdAt}`)
+      || left.id.localeCompare(right.id)
     ))
   for (const capture of sortedLatest) {
-    if (!perHalf.has(capture.half)) perHalf.set(capture.half, capture)
+    const groups = perHalf.get(capture.half) ?? new Map<string, JiuyouGroupCapture>()
+    mergePublishedGroups(groups, capture)
+    perHalf.set(capture.half, groups)
   }
 
   interface Entry {
@@ -2026,8 +2034,8 @@ export function buildJiuyouZonePowerBoard(
     guildPath?: string
   }
   const entries = new Map<string, Entry>()
-  for (const capture of perHalf.values()) {
-    for (const group of capture.groups) {
+  for (const [half, groups] of perHalf) {
+    for (const group of groups.values()) {
       for (const alliance of group.alliances) {
         const unionId = textValue(alliance.unionId)
         if (!unionId) continue
@@ -2041,7 +2049,7 @@ export function buildJiuyouZonePowerBoard(
           power: textValue(alliance.power) || null,
           tier: group.tier,
           groupLabel: group.groupLabel,
-          half: capture.half,
+          half,
           ...(guildPath ? { guildPath } : {}),
         })
       }
@@ -2078,6 +2086,7 @@ export function buildJiuyouZonePowerBoard(
 
   return {
     zone,
+    availableZones,
     eventMonth: selectedMonth,
     weekIndex,
     mountainRange,
