@@ -40,6 +40,7 @@ import type {
   JiuyouPublicGroup,
   JiuyouPublicNavigation,
   JiuyouPredictionPage,
+  JiuyouZonePowerBoard,
 } from '../localData/types'
 import { Link, useSearchParams } from '../router'
 import type { JiuyouPublicForecast, JiuyouPosterGroup } from '../features/jiuyouPrediction/predict'
@@ -52,7 +53,7 @@ const SIDEBAR_STORAGE_KEY = 'wendingtai:jiuyou-sidebar-collapsed-v1'
 // The discussion implementation and its data routes remain available, but the
 // player-facing panel is temporarily hidden until the feature is needed again.
 const JIUYOU_DISCUSSION_ENABLED = false
-type JiuyouPageView = 'weekly' | 'monthly' | 'forecast'
+type JiuyouPageView = 'weekly' | 'monthly' | 'forecast' | 'zonePower'
 type JiuyouResultView = 'seed' | 'settled'
 type JiuyouDiscussionFeedView = 'all' | 'hot' | 'mine'
 
@@ -66,6 +67,7 @@ function readHalf(value: string | null): JiuyouHalf {
 }
 
 function readPageView(value: string | null): JiuyouPageView {
+  if (value === 'power') return 'zonePower'
   return value === 'monthly' || value === 'forecast' ? value : 'weekly'
 }
 
@@ -277,6 +279,16 @@ function PageViewSwitch({ value, onChange }: {
         <Trophy size={15} aria-hidden="true" />
         月度积分榜
       </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={value === 'zonePower'}
+        className={value === 'zonePower' ? 'is-active' : undefined}
+        onClick={() => onChange('zonePower')}
+      >
+        <Swords size={15} aria-hidden="true" />
+        战区战力榜
+      </button>
     </div>
   )
 }
@@ -359,6 +371,62 @@ function MonthlyAllianceTable({
         </tbody>
       </table>
     </div>
+  )
+}
+
+function ZonePowerBoardPanel({ board, zone }: { board: JiuyouZonePowerBoard | null; zone: number }) {
+  if (!board || !board.rows.length) {
+    return (
+      <div className="jiuyou-state">
+        <strong>第 {zone} 战区暂无已发布的九幽分组，无法生成战力榜</strong>
+      </div>
+    )
+  }
+  const range = board.mountainRange
+  const mountain = (name: string, sid: number) => name ? `${name}（#${sid}）` : `#${sid}`
+  const rangeText = range
+    ? `${mountain(range.startName, range.minSid)} ～ ${mountain(range.endName, range.maxSid)}`
+    : '山头范围暂缺'
+  return (
+    <section className="jiuyou-group-panel jiuyou-zone-power-board" aria-labelledby="jiuyou-zone-power-title">
+      <header className="jiuyou-group-heading">
+        <div>
+          <p className="eyebrow">{board.eventMonth} · 第 {board.weekIndex} 周</p>
+          <h2 id="jiuyou-zone-power-title">第 {zone} 战区 · 九幽参与妖盟战力榜</h2>
+          <p className="jiuyou-zone-power-range">
+            <span>山头范围</span>
+            <strong>{rangeText}</strong>
+          </p>
+        </div>
+        <span className="jiuyou-tier-badge">共 {board.rows.length} 盟</span>
+      </header>
+      <div className="table-wrap jiuyou-zone-power-table">
+        <table className="data">
+          <thead>
+            <tr>
+              <th className="num">排名</th>
+              <th>妖盟</th>
+              <th className="num">妖力</th>
+              <th>分组</th>
+              <th>半区</th>
+            </tr>
+          </thead>
+          <tbody>
+            {board.rows.map((row) => (
+              <tr key={row.rank}>
+                <td className="num" data-label="排名">{row.rank}</td>
+                <td data-label="妖盟"><GuildNameLink name={row.name} guildPath={row.guildPath} /></td>
+                <td className="num" data-label="妖力">{row.power ? formatPower(row.power) : '—'}</td>
+                <td data-label="分组">
+                  <span className={`jiuyou-zone-power-group is-${row.tier}`}>{row.groupLabel}</span>
+                </td>
+                <td data-label="半区">{halfLabel(row.half)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 }
 
@@ -1210,6 +1278,7 @@ export function JiuyouPage() {
     () => readMonthlyTier(searchParams.get('tier')),
   )
   const [capture, setCapture] = useState<JiuyouPublicCapture | null>(null)
+  const [zonePower, setZonePower] = useState<JiuyouZonePowerBoard | null>(null)
   const [forecast, setForecast] = useState<JiuyouPublicForecast | null>(null)
   const [navigation, setNavigation] = useState<JiuyouPublicNavigation>({
     eventMonth: '',
@@ -1248,15 +1317,17 @@ export function JiuyouPage() {
     setError(null)
     void fetchLocalJiuyouPage({
       eventMonth: eventMonth || undefined,
-      weekIndex: pageView === 'monthly' ? undefined : weekIndex || undefined,
+      weekIndex: pageView === 'monthly' || pageView === 'zonePower' ? undefined : weekIndex || undefined,
+      ...(pageView === 'zonePower' ? { zonePower: true } : {}),
       forecast: pageView === 'forecast',
       zone,
-      half: finalPhase ? 'final' : half,
+      half: pageView === 'zonePower' ? undefined : finalPhase ? 'final' : half,
     }, { signal: controller.signal, visit: pointsVisit })
       .then((next) => {
         if (!active) return
         setCapture(next.capture)
         setForecast(next.forecast ?? null)
+        setZonePower(next.zonePower ?? null)
         setNavigation(next.navigation)
         setMonthly(next.monthly)
         if (!eventMonth && next.navigation.eventMonth) setEventMonth(next.navigation.eventMonth)
@@ -1266,6 +1337,7 @@ export function JiuyouPage() {
         if (!active || (reason instanceof DOMException && reason.name === 'AbortError')) return
         setCapture(null)
         setForecast(null)
+        setZonePower(null)
         setMonthly({ eventMonth: '', rows: [] })
         setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
       })
@@ -1424,7 +1496,7 @@ export function JiuyouPage() {
   }, [])
 
   useEffect(() => {
-    if (loading || pageView === 'monthly' || !displayGroups.length || readyScope.current === scopeKey) return
+    if (loading || pageView === 'monthly' || pageView === 'zonePower' || !displayGroups.length || readyScope.current === scopeKey) return
     const link = pendingLink.current
     const linkedGroup = displayGroups.find((group) => group.label === link?.label)
     const label = (linkedGroup ?? displayGroups[0]).label
@@ -1440,7 +1512,7 @@ export function JiuyouPage() {
   }, [displayGroups, jumpToGroup, loading, pageView, scopeKey])
 
   useEffect(() => {
-    if (loading || pageView === 'monthly' || !displayGroups.length) return
+    if (loading || pageView === 'monthly' || pageView === 'zonePower' || !displayGroups.length) return
     let frame: number | null = null
     const update = () => {
       frame = null
@@ -1474,7 +1546,7 @@ export function JiuyouPage() {
       if (eventMonth) params.set('month', eventMonth)
       else params.delete('month')
       params.set('zone', String(zone))
-      if (pageView !== 'monthly') {
+      if (pageView !== 'monthly' && pageView !== 'zonePower') {
         if (weekIndex > 0) params.set('week', String(weekIndex))
         else params.delete('week')
         if (finalPhase || half === 'final') params.delete('half')
@@ -1497,7 +1569,7 @@ export function JiuyouPage() {
         params.delete('group')
         params.delete('result')
       }
-      if (pageView !== 'weekly') params.set('view', pageView)
+      if (pageView !== 'weekly') params.set('view', pageView === 'zonePower' ? 'power' : pageView)
       else params.delete('view')
       if (monthlyTier === 'elite') params.set('tier', monthlyTier)
       else params.delete('tier')
@@ -1595,7 +1667,7 @@ export function JiuyouPage() {
               placeholder="暂无战区"
               onChange={(value) => setZone(Number(value))}
             />
-            {pageView !== 'monthly' && !isFinalScope && (
+            {pageView !== 'monthly' && pageView !== 'zonePower' && !isFinalScope && (
               <SidebarSelect
                 label="半区"
                 value={half}
@@ -1604,7 +1676,7 @@ export function JiuyouPage() {
                 onChange={(value) => setHalf(value as JiuyouHalf)}
               />
             )}
-            {pageView !== 'monthly' && (
+            {pageView !== 'monthly' && pageView !== 'zonePower' && (
               <div className="jiuyou-sidebar-group-jump">
                 <SidebarSelect
                   label="分组"
@@ -1694,6 +1766,8 @@ export function JiuyouPage() {
                   </div>
                 </section>
               )
+            ) : pageView === 'zonePower' ? (
+              <ZonePowerBoardPanel board={zonePower?.zone === zone && zonePower.eventMonth === eventMonth ? zonePower : null} zone={zone} />
             ) : pageView === 'forecast' ? (
               visibleForecast ? (
                 <div className="jiuyou-group-list" ref={groupListRef}>

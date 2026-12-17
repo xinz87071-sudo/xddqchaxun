@@ -1161,6 +1161,7 @@ export async function deleteAdminJiuyouDiscussionEntry(
 export async function fetchLocalJiuyouPage(
   options: {
     forecast?: boolean
+    zonePower?: boolean
     eventMonth?: string
     weekIndex?: number
     zone?: number
@@ -1176,6 +1177,7 @@ export async function fetchLocalJiuyouPage(
   if (options.half) params.set('half', options.half)
   if (options.group) params.set('group', options.group)
   if (options.forecast) params.set('view', 'forecast')
+  else if (options.zonePower) params.set('view', 'power')
   const query = params.toString()
   const url = `/local-data/jiuyou${query ? `?${query}` : ''}`
   if (init?.visit) return normalizeJiuyouPublicPage(await fetchJson<JiuyouPublicCapture | Partial<JiuyouPublicPageData> | null>(url, pointsRead(init)))
@@ -1210,6 +1212,7 @@ function normalizeJiuyouPublicPage(data: JiuyouPublicCapture | Partial<JiuyouPub
     return {
       capture: data.capture || null,
       ...(data.forecast ? { forecast: data.forecast } : {}),
+      ...(data.zonePower ? { zonePower: data.zonePower } : {}),
       navigation: data.navigation || emptyNavigation,
       monthly: data.monthly || emptyMonthly,
     }

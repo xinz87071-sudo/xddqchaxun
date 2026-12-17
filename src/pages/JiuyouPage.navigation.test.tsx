@@ -142,3 +142,25 @@ it('下周预测沿用当前半区，展示预测组并支持跳组，未生成�
   expect(groupPanels()).toHaveLength(0)
   expect(container.textContent).toContain('当前半区暂无下周分组预测')
 })
+
+it('战区战力榜与预测独立请求，切回本周时不混入战区表格', async () => {
+  const data = roster(['神威A'])
+  const board = {
+    zone: 7, eventMonth: '2026-11', weekIndex: 3,
+    mountainRange: { minSid: 3, maxSid: 9, startName: '华山', endName: '嵩山' },
+    rows: [{ rank: 1, name: '战区甲盟', power: '999', groupLabel: '精锐A', half: 'lower', tier: 'elite' }],
+  }
+  mocks.load.mockImplementation(async (options) => options.zonePower ? { ...data, zonePower: board } : data)
+  await act(async () => root.render(<JiuyouPage />))
+  const switchTo = async (name: string) => act(async () => {
+    Array.from(container.querySelectorAll<HTMLButtonElement>('[role=radio]')).find(b => b.textContent === name)!.click()
+  })
+  await switchTo('战区战力榜')
+  expect(mocks.load.mock.lastCall?.[0]).toMatchObject({ zonePower: true, forecast: false, zone: 7, weekIndex: undefined, half: undefined })
+  expect(container.textContent).toContain('战区甲盟')
+  expect(container.textContent).toContain('华山（#3）')
+  expect(container.textContent).not.toContain('神威A妖盟')
+  await switchTo('本周分组')
+  expect(container.textContent).not.toContain('战区甲盟')
+  expect(container.textContent).toContain('神威A妖盟')
+})

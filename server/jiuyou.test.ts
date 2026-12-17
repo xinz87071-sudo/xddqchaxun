@@ -10,6 +10,7 @@ import {
   buildJiuyouPublicNavigation,
   buildJiuyouPublicView,
   buildJiuyouMonthlyBoard,
+  buildJiuyouZonePowerBoard,
   classifyJiuyouGameType,
   classifyJiuyouGroupId,
   confirmJiuyouCapture,
@@ -2366,5 +2367,80 @@ describe('jiuyou account credential persistence paths', () => {
   it('keeps the manual Jiuyou credential path backed by the private account store', () => {
     const manualAccountPath = extractApplicationFunctionSource('saveJiuyouCredential')
     expect(manualAccountPath).toContain('return saveCrossRegionCredential({')
+  })
+})
+
+
+describe('jiuyou zone power board and mountain range', () => {
+  const makeGroup = (tier: 'divine' | 'elite', label: string, alliances: Array<{ id: string; name: string; power: string; leader?: string }>) => ({
+    gameType: tier === 'divine' ? 2 : 1,
+    groupId: tier === 'divine' ? 200001 : 200002,
+    groupLabel: label,
+    tier,
+    alliances: alliances.map((item, index) => ({
+      seedRank: index + 1,
+      unionId: item.id,
+      name: item.name,
+      leaderName: item.leader ?? '盟主',
+      power: item.power,
+      score: 1,
+      overallRank: index + 1,
+    })),
+  })
+  const makeCapture = (id: string, weekIndex: number, half: JiuyouCapture['half'], groups: ReturnType<typeof makeGroup>[], extra: Partial<JiuyouCapture> = {}): JiuyouCapture => ({
+    ...captureFixture(),
+    id,
+    eventMonth: '2026-08',
+    weekIndex,
+    half,
+    status: 'confirmed',
+    publishedAt: `2026-08-${String(weekIndex).padStart(2, '0')}T01:00:00Z`,
+    createdAt: `2026-08-${String(weekIndex).padStart(2, '0')}T00:00:00Z`,
+    groups,
+    ...extra,
+  })
+
+  it('lists all participating alliances in a zone by exact power and resolves mountain bounds', () => {
+    const weekOne = makeCapture('w1-upper', 1, 'upper', [makeGroup('divine', '神威A', [{ id: 'old', name: '旧周妖盟', power: '999999999999999999999999' }])])
+    const upper = makeCapture('w2-upper', 2, 'upper', [makeGroup('divine', '神威A', [
+      { id: 'u1', name: '甲', power: '900719925474099300000', leader: '甲主' },
+      { id: 'u2', name: '乙', power: '100' },
+    ])])
+    const lower = makeCapture('w2-lower', 2, 'lower', [makeGroup('elite', '精锐A', [
+      { id: 'u1', name: '甲', power: '1' }, // 同盟跨半区重复时保留战力更高的记录
+      { id: 'v1', name: '丙', power: '900719925474099200000' },
+      { id: 'v2', name: '丁', power: '500' },
+    ])])
+    const unpublished = makeCapture('w3-draft', 3, 'lower', [makeGroup('elite', '精锐A', [{ id: 'draft', name: '草稿', power: '999999' }])], { status: 'pending_review', publishedAt: null })
+    const finalCapture = makeCapture('w4-final', 4, 'final', [makeGroup('divine', '巅峰对决', [{ id: 'final', name: '决赛', power: '99999999' }])])
+    const bounds: Record<string, { minSid: number | null; maxSid: number | null }> = {
+      u1: { minSid: 1, maxSid: 1 },
+      u2: { minSid: 5, maxSid: 6 },
+      v1: { minSid: 3, maxSid: 3 },
+    }
+    const board = buildJiuyouZonePowerBoard([weekOne, upper, lower, unpublished, finalCapture], {
+      zone: 1,
+      eventMonth: '2026-08',
+      resolveUnionRegionBounds: (unionId) => bounds[unionId],
+      mountainNames: ['蓬莱山', '方丈山', '瀛洲山', '泰山', '华山', '嵩山'],
+      guildPathResolver: (unionId) => unionId === 'u1' ? '/guild/cross/7/u1' : null,
+    })
+    expect(board).not.toBeNull()
+    expect(board!.weekIndex).toBe(2)
+    expect(board!.rows.map((row) => [row.rank, row.unionId, row.groupLabel, row.half])).toEqual([
+      [1, 'u1', '神威A', 'upper'],
+      [2, 'v1', '精锐A', 'lower'],
+      [3, 'v2', '精锐A', 'lower'],
+      [4, 'u2', '神威A', 'upper'],
+    ])
+    expect(board!.rows[0]).toMatchObject({ name: '甲', leaderName: '甲主', tier: 'divine', power: '900719925474099300000', guildPath: '/guild/cross/7/u1' })
+    expect(board!.rows.some((row) => row.unionId === 'old' || row.unionId === 'draft' || row.unionId === 'final')).toBe(false)
+    expect(board!.mountainRange).toEqual({ minSid: 1, maxSid: 6, startName: '蓬莱山', endName: '嵩山' })
+  })
+
+  it('returns an empty board for a zone without published captures and null without a zone', () => {
+    const board = buildJiuyouZonePowerBoard([], { zone: 4, eventMonth: '2026-08' })
+    expect(board).toEqual({ zone: 4, eventMonth: '2026-08', weekIndex: 0, mountainRange: null, rows: [] })
+    expect(buildJiuyouZonePowerBoard([], {})).toBeNull()
   })
 })

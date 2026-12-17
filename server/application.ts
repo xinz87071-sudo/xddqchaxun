@@ -147,6 +147,7 @@ import {
   buildJiuyouMonthlyBoard,
   buildJiuyouPublicCapture,
   buildJiuyouPublicNavigation,
+  buildJiuyouZonePowerBoard,
   classifyJiuyouGroupId,
   confirmJiuyouCapture,
   currentJiuyouPeriod,
@@ -4774,6 +4775,40 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               ),
             }
             if ((result.capture || result.navigation.rows.length || result.monthly.rows.length) && !spend('jiuyou')) return
+            if (zone != null && url.searchParams.get('view') === 'power') {
+              const [currentCatalog, mountainCatalog] = await Promise.all([
+                loadCurrentRegionCatalog(),
+                loadMountainCatalog(),
+              ])
+              const regionIdsByUnion = new Map<string, number[]>()
+              for (const identity of queryRankingAllianceIdentities(LOCAL_HISTORY_DB)) {
+                const list = regionIdsByUnion.get(identity.unionId)
+                if (list) list.push(identity.regionId)
+                else regionIdsByUnion.set(identity.unionId, [identity.regionId])
+              }
+              const resolveCurrentGuild = createCurrentRegionGuildResolver(currentCatalog)
+              const zonePower = buildJiuyouZonePowerBoard(store.captures, {
+                zone,
+                eventMonth: navigation.eventMonth || eventMonth || undefined,
+                guildPathResolver: (unionId) => guildPathResolver(unionId),
+                resolveUnionRegionBounds: (unionId) => {
+                  for (const regionId of regionIdsByUnion.get(unionId) || []) {
+                    const resolved = resolveCurrentGuild(regionId, unionId)
+                    if (resolved && (resolved.minSid != null || resolved.maxSid != null)) return resolved
+                  }
+                  const indexed = currentCatalog.currentByUnionId?.get(unionId)
+                  return indexed && (indexed.minSid != null || indexed.maxSid != null) ? indexed : null
+                },
+                mountainNames: mountainCatalog.names,
+              })
+              const publicBoard = zonePower && {
+                ...zonePower,
+                rows: zonePower.rows.map(({ rank, name, power, tier, groupLabel, half, guildPath }) => (
+                  { rank, name, power, tier, groupLabel, half, guildPath }
+                )),
+              }
+              return sendPointData({ ...result, zonePower: publicBoard })
+            }
             if (url.searchParams.get('view') === 'forecast') {
               const forecast = result.capture && (!halfText || halfText === result.capture.half)
                 && (!zone || result.capture.zone === zone)

@@ -1921,6 +1921,170 @@ export function buildJiuyouMonthlyBoard(
   return buildJiuyouMonthlyProjection(captures, eventMonth, options).board
 }
 
+export interface JiuyouZonePowerAlliance {
+  rank: number
+  unionId: string
+  name: string
+  leaderName: string
+  power: string | null
+  tier: JiuyouTier
+  groupLabel: string
+  half: JiuyouHalf
+  guildPath?: string
+}
+
+export interface JiuyouZoneMountainRange {
+  minSid: number
+  maxSid: number
+  startName: string
+  endName: string
+}
+
+export interface JiuyouZonePowerBoard {
+  zone: number
+  eventMonth: string
+  weekIndex: number
+  mountainRange: JiuyouZoneMountainRange | null
+  rows: JiuyouZonePowerAlliance[]
+}
+
+export interface JiuyouUnionRegionBounds {
+  minSid: number | null
+  maxSid: number | null
+}
+
+export interface JiuyouZonePowerOptions extends JiuyouPublicProjectionOptions {
+  zone?: number
+  eventMonth?: string
+  /** 将妖盟映射到当前跨服范围的起止山头（SID）。 */
+  resolveUnionRegionBounds?: (unionId: string) => JiuyouUnionRegionBounds | null | undefined
+  /** 山头目录，index = SID - 1。 */
+  mountainNames?: readonly string[]
+}
+
+function normalizeJiuyouPowerDigits(value: string | null | undefined): string {
+  const digits = textValue(value).replace(/,/g, '').trim()
+  return /^\d+$/.test(digits) ? digits.replace(/^0+(?=\d)/, '') : ''
+}
+
+function compareJiuyouPowerDesc(left: string | null, right: string | null): number {
+  const a = normalizeJiuyouPowerDigits(left)
+  const b = normalizeJiuyouPowerDigits(right)
+  if (a.length !== b.length) return b.length - a.length
+  if (a !== b) return a < b ? 1 : -1
+  return 0
+}
+
+/**
+ * 指定战区的「山头范围 + 整个战区九幽参与妖盟战力榜」。
+ * 取该月该战区最新已发布周次的上下半区全部分组，联盟按战力降序。
+ */
+export function buildJiuyouZonePowerBoard(
+  captures: JiuyouCapture[],
+  options: JiuyouZonePowerOptions = {},
+): JiuyouZonePowerBoard | null {
+  const zone = finiteInteger(options.zone)
+  if (zone == null || zone < 1) return null
+  const published = captures.filter((capture) => (
+    capture.status === 'confirmed'
+    && Boolean(textValue(capture.publishedAt))
+    && typeof capture.eventMonth === 'string'
+    && /^\d{4}-\d{2}$/.test(capture.eventMonth)
+  ))
+  const months = [...new Set(published.map((capture) => capture.eventMonth))].sort()
+  const requestedMonth = /^\d{4}-\d{2}$/.test(textValue(options.eventMonth)) ? textValue(options.eventMonth) : ''
+  const selectedMonth = months.includes(requestedMonth) ? requestedMonth : months.at(-1) || requestedMonth
+  const zoneCaptures = published.filter((capture) => (
+    capture.eventMonth === selectedMonth
+    && capture.zone === zone
+    && (capture.half === 'upper' || capture.half === 'lower')
+    && capture.weekIndex > 0
+  ))
+  if (!zoneCaptures.length) {
+    return { zone, eventMonth: selectedMonth, weekIndex: 0, mountainRange: null, rows: [] }
+  }
+  const weekIndex = Math.max(...zoneCaptures.map((capture) => capture.weekIndex))
+  const perHalf = new Map<JiuyouHalf, JiuyouCapture>()
+  const sortedLatest = zoneCaptures
+    .filter((capture) => capture.weekIndex === weekIndex)
+    .sort((left, right) => (
+      `${right.createdAt}`.localeCompare(`${left.createdAt}`)
+      || right.id.localeCompare(left.id)
+    ))
+  for (const capture of sortedLatest) {
+    if (!perHalf.has(capture.half)) perHalf.set(capture.half, capture)
+  }
+
+  interface Entry {
+    unionId: string
+    name: string
+    leaderName: string
+    power: string | null
+    tier: JiuyouTier
+    groupLabel: string
+    half: JiuyouHalf
+    guildPath?: string
+  }
+  const entries = new Map<string, Entry>()
+  for (const capture of perHalf.values()) {
+    for (const group of capture.groups) {
+      for (const alliance of group.alliances) {
+        const unionId = textValue(alliance.unionId)
+        if (!unionId) continue
+        const existing = entries.get(unionId)
+        if (existing && compareJiuyouPowerDesc(existing.power, alliance.power) <= 0) continue
+        const guildPath = options.guildPathResolver?.(unionId, alliance)
+        entries.set(unionId, {
+          unionId,
+          name: textValue(alliance.name) || '未命名妖盟',
+          leaderName: textValue(alliance.leaderName),
+          power: textValue(alliance.power) || null,
+          tier: group.tier,
+          groupLabel: group.groupLabel,
+          half: capture.half,
+          ...(guildPath ? { guildPath } : {}),
+        })
+      }
+    }
+  }
+  const sorted = [...entries.values()].sort((left, right) => (
+    compareJiuyouPowerDesc(left.power, right.power)
+    || left.name.localeCompare(right.name)
+    || left.unionId.localeCompare(right.unionId)
+  ))
+
+  let minSid: number | null = null
+  let maxSid: number | null = null
+  if (options.resolveUnionRegionBounds) {
+    for (const entry of sorted) {
+      const bounds = options.resolveUnionRegionBounds(entry.unionId)
+      if (!bounds) continue
+      const low = bounds.minSid ?? bounds.maxSid
+      const high = bounds.maxSid ?? bounds.minSid
+      if (low != null) minSid = minSid == null ? low : Math.min(minSid, low)
+      if (high != null) maxSid = maxSid == null ? high : Math.max(maxSid, high)
+    }
+  }
+  const names = options.mountainNames || []
+  const mountainName = (sid: number) => textValue(names[sid - 1])
+  const mountainRange = minSid != null && maxSid != null
+    ? {
+        minSid,
+        maxSid,
+        startName: mountainName(minSid),
+        endName: mountainName(maxSid),
+      }
+    : null
+
+  return {
+    zone,
+    eventMonth: selectedMonth,
+    weekIndex,
+    mountainRange,
+    rows: sorted.map((entry, index) => ({ rank: index + 1, ...entry })),
+  }
+}
+
 export function maskJiuyouAccount(value: unknown): string {
   const account = textValue(value)
   if (!account) return ''

@@ -1239,6 +1239,31 @@ export interface JiuyouMonthlyBoard {
   }>
 }
 
+export interface JiuyouZonePowerAlliance {
+  rank: number
+  name: string
+  power: string | null
+  tier: JiuyouTier
+  groupLabel: string
+  half: JiuyouHalf
+  guildPath?: string
+}
+
+export interface JiuyouZoneMountainRange {
+  minSid: number
+  maxSid: number
+  startName: string
+  endName: string
+}
+
+export interface JiuyouZonePowerBoard {
+  zone: number
+  eventMonth: string
+  weekIndex: number
+  mountainRange: JiuyouZoneMountainRange | null
+  rows: JiuyouZonePowerAlliance[]
+}
+
 export interface JiuyouPublicCapture {
   eventMonth: string
   weekIndex: number
@@ -1264,6 +1289,7 @@ export interface JiuyouPublicNavigation {
 }
 
 export interface JiuyouPublicPageData {
+  zonePower?: JiuyouZonePowerBoard | null
   forecast?: import('../features/jiuyouPrediction/predict.ts').JiuyouPublicForecast | null
   capture: JiuyouPublicCapture | null
   navigation: JiuyouPublicNavigation
