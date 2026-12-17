@@ -50,6 +50,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -83,9 +84,81 @@ it('presents identity, points and guild actions without opening sensitive contro
 it('shares only the public homepage, with no private account link or query', async () => {
   const share = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { share })
+  const previous = location.href
+  try {
+    history.replaceState(null, '', '/me?tab=private#account-info')
+    await mount()
+    await click('分享问鼎台首页')
+    expect(share).toHaveBeenCalledExactlyOnceWith({ title: expect.any(String), url: window.location.origin + '/' })
+  } finally { await act(async () => { history.replaceState(null, '', previous) }) }
+})
+
+it('keeps native cancellations quiet, copies on failure and offers a selectable link if blocked', async () => {
+  const share = vi.fn().mockRejectedValueOnce(new DOMException('cancelled', 'AbortError')).mockRejectedValue(new Error('unsupported'))
+  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error('denied'))
+  vi.stubGlobal('navigator', { share, clipboard: { writeText } })
   await mount()
   await click('分享问鼎台首页')
-  expect(share).toHaveBeenCalledExactlyOnceWith({ title: expect.any(String), url: window.location.origin + '/' })
+  expect(writeText).not.toHaveBeenCalled()
+  await click('分享问鼎台首页')
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(location.origin + '/')
+  expect(host.querySelector('.account-share')?.textContent).toContain('已复制')
+  await click('分享问鼎台首页')
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="问鼎台首页链接"]')!
+  expect(input.value).toBe(location.origin + '/')
+  expect(input.readOnly).toBe(true)
+  expect(input.selectionEnd).toBe(input.value.length)
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(host.contains(input)).toBe(false)
+  expect(document.activeElement).toBe(button('分享问鼎台首页'))
+})
+
+it('opens the community QR only on demand, allows saving it and restores focus on close', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-17T08:00:00+08:00'))
+  await mount({ personalPointsAvailable: false })
+  const trigger = button('微信交流群')
+  expect(host.querySelector('dialog')).toBeNull()
+  trigger.focus()
+  await click('微信交流群')
+  const dialog = host.querySelector('dialog[open]')!
+  expect(dialog.textContent).toContain('战力查询网站（云数推演）')
+  expect(dialog.textContent).toContain('12月24日前有效')
+  const image = dialog.querySelector('img')!
+  expect(image.getAttribute('src')).toContain('community-wechat')
+  expect(dialog.querySelector('a[download]')?.getAttribute('href')).toBe(image.getAttribute('src'))
+  await click('关闭交流群')
+  expect(host.querySelector('dialog')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it('handles a missing group image without a broken download and dismisses from the backdrop', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-17T08:00:00+08:00'))
+  await mount()
+  await click('微信交流群')
+  const dialog = host.querySelector('dialog')!
+  await act(async () => { dialog.querySelector('img')!.dispatchEvent(new Event('error')) })
+  expect(dialog.querySelector('a[download]')).toBeNull()
+  expect(dialog.textContent).toContain('二维码加载失败')
+  await click('重新加载')
+  expect(dialog.querySelector('img')).not.toBeNull()
+  await act(async () => dialog.click())
+  expect(host.querySelector('dialog')).toBeNull()
+})
+
+it('stops displaying or downloading the group code at midnight in China, including an open dialog', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-23T23:59:59+08:00'))
+  await mount()
+  await click('微信交流群')
+  expect(host.querySelector('dialog img')).not.toBeNull()
+  await act(async () => { vi.advanceTimersByTime(1000) })
+  expect(host.querySelector('dialog img,dialog a[download]')).toBeNull()
+  expect(host.querySelector('dialog')?.textContent).toContain('二维码已过期')
+  await click('关闭交流群')
+  await click('微信交流群')
+  expect(host.querySelector('dialog img')).toBeNull()
 })
 
 it('retries only points, and distinguishes zero, unavailable and premium access', async () => {

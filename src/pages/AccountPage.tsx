@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
-  ArrowUpRight, ChartNoAxesCombined, ChevronRight, CircleHelp, Copy, Crown, Link2, LockKeyhole, LogOut,
-  Mountain, RefreshCw, Unlink2, UserRound,
+  ChartNoAxesCombined, Check, ChevronRight, CircleHelp, Copy, Crown, Forward, Link2, LockKeyhole, LogOut,
+  Mountain, RefreshCw, Unlink2, UserRound, X,
 } from 'lucide-react'
 import { Link } from '../router'
 import { SITE_TITLE } from '../brand'
@@ -12,6 +12,7 @@ import { useAuth } from '../auth/AuthContext'
 import { hasPremiumAccess, ownGuildPath } from '../auth/access'
 import type { MeUser, MiniBindingCode, MiniBindingStatus, PersonalPointsStatus } from '../api/types'
 import { AccountAllianceMembershipHistory } from '../components/AccountAllianceMembershipHistory'
+import { AccountCommunity } from '../components/AccountCommunity'
 import { MembershipDialog } from '../components/MembershipDialog'
 import { LogoMark } from '../components/Logo'
 import { formatDate } from '../utils/format'
@@ -22,33 +23,54 @@ function errorText(reason: unknown, fallback: string) {
 }
 
 function ShareHome() {
-  const [notice, setNotice] = useState('')
+  const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle')
+  const trigger = useRef<HTMLButtonElement>(null)
+  const manualLink = useRef<HTMLInputElement>(null)
+  function dismiss() {
+    setStatus('idle')
+    trigger.current?.focus()
+  }
   useEffect(() => {
-    if (!notice) return
-    const id = window.setTimeout(() => setNotice(''), 3500)
+    if (status === 'manual') {
+      manualLink.current?.focus()
+      manualLink.current?.select()
+      return
+    }
+    if (status !== 'copied') return
+    const id = window.setTimeout(() => setStatus('idle'), 2500)
     return () => window.clearTimeout(id)
-  }, [notice])
+  }, [status])
   async function share() {
-    const url = new URL('/', window.location.href).href
+    if (status === 'manual') return dismiss()
+    setStatus('idle')
+    const url = window.location.origin + '/'
     if (navigator.share) {
       try {
         await navigator.share({ title: SITE_TITLE, url })
         return
       } catch (reason) {
-        if (reason instanceof Error && reason.name === 'AbortError') return
+        if (typeof reason === 'object' && reason && 'name' in reason && reason.name === 'AbortError') return
       }
     }
     try {
       await navigator.clipboard.writeText(url)
-      setNotice('首页链接已复制')
-    } catch { setNotice(url) }
+      setStatus('copied')
+    } catch { setStatus('manual') }
   }
   return (
     <div className="account-share">
-      <button type="button" aria-label="分享问鼎台首页" onClick={() => void share()}>
-        <ArrowUpRight size={18} aria-hidden="true" />分享
+      <button ref={trigger} className="account-share-trigger" type="button" aria-label="分享问鼎台首页"
+        title="分享问鼎台首页" onClick={() => void share()}>
+        {status === 'copied' ? <Check size={17} aria-hidden="true" /> : <Forward size={17} aria-hidden="true" />}
+        <span role="status">{status === 'copied' ? '已复制' : '分享'}</span>
       </button>
-      {notice && <span role="status">{notice}</span>}
+      {status === 'manual' && <div className="account-share-manual"
+        onKeyDown={event => { if (event.key === 'Escape') dismiss() }}>
+        <label htmlFor="share-home-link">请手动复制首页链接</label>
+        <button type="button" className="account-close" aria-label="关闭分享链接" onClick={dismiss}><X size={17} /></button>
+        <input ref={manualLink} id="share-home-link" readOnly aria-label="问鼎台首页链接"
+          value={window.location.origin + '/'} onClick={event => event.currentTarget.select()} />
+      </div>}
     </div>
   )
 }
@@ -365,6 +387,7 @@ function AccountProfile({ user, refresh, logout }: {
             {!miniLoading && !miniStatus?.bound && <button className="account-text-action" type="button" disabled={busy}
               onClick={reloadBinding}><RefreshCw size={14} />刷新绑定状态</button>}
           </div>
+          <AccountCommunity />
         </article>
       </div>
       {membershipOpen && <MembershipDialog active={user.flagship_active} onClose={closeMembership} />}

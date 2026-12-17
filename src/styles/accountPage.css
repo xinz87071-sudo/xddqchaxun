@@ -58,34 +58,107 @@ html[data-theme='light'] .account-page {
   font-size: .875rem;
   text-decoration: none;
 }
-.account-share { position: relative; }
-.account-share button {
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  min-width: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--gold);
-  font-size: .75rem;
+.account-share { position: relative; flex: none; }
+.account-share-trigger, .account-community-save {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 15px;
+  border-radius: 999px !important;
+  corner-shape: round;
+  border: 1px solid color-mix(in srgb, var(--profile-teal) 19%, var(--bg-s1));
+  color: var(--profile-teal);
+  background: var(--profile-soft);
+  font-size: .89rem;
+  line-height: 1.3;
+  font-weight: 600;
+  white-space: nowrap;
 }
-.account-share svg { width: 34px; height: 34px; padding: 6px; border-radius: 50%; corner-shape: round; color: #ffdd8e; background: #1d594e; }
-.account-share button:hover svg { background: #267364; }
-.account-share span {
+.account-share-trigger:hover, .account-community-save:hover {
+  background: color-mix(in srgb, var(--profile-teal) 17%, var(--bg-s1));
+  text-decoration: none;
+}
+.account-share-trigger:active, .account-community-save:active { transform: scale(.97); }
+.account-share-manual {
   position: absolute;
   right: 0;
-  top: calc(100% + 4px);
-  z-index: 1;
-  user-select: all;
-  white-space: nowrap;
-  padding: 6px 12px;
-  border-radius: 10px;
+  top: calc(100% + 8px);
+  z-index: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px;
+  align-items: center;
+  width: min(298px, calc(100vw - 48px));
+  padding: 8px 12px 14px;
+  border-radius: 14px;
   color: var(--fg);
   background: var(--bg-s1);
   border: 1px solid var(--profile-line);
-  font-size: .8rem;
+  box-shadow: 0 10px 30px #12342d24;
+  font-size: .86rem;
 }
+.account-share-manual input {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 10px;
+  font-size: 1rem;
+  user-select: all;
+  color: var(--fg);
+  background: var(--profile-soft);
+  border: 1px solid var(--profile-line);
+}
+.account-close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--fg-secondary);
+  border: 0;
+  background: transparent;
+}
+.account-close:hover { background: var(--profile-soft); color: var(--profile-teal); }
+.account-community-hint { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.account-community {
+  width: min(362px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--profile-line);
+  border-radius: var(--profile-radius);
+  background: var(--bg-s1);
+  color: var(--fg);
+  box-shadow: 0 22px 78px #061f1940;
+  overscroll-behavior: contain;
+}
+.account-community::backdrop { background: rgb(10 28 25 / 48%); }
+.account-community-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 20px 24px;
+  gap: 8px;
+  text-align: center;
+  color: var(--fg-secondary);
+  font-size: .88rem;
+  line-height: 1.5;
+}
+.account-community-body header { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 4px; }
+.account-community-body h2 { margin: 0; color: var(--fg); font-size: 1.13rem; }
+.account-community-name { color: var(--profile-teal); font-size: 1rem; font-weight: 600; }
+.account-community-qr {
+  display: block;
+  width: min(254px, 100%);
+  height: auto;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--profile-line);
+  -webkit-touch-callout: default;
+}
+.account-community-expiry { font-size: .8rem; color: var(--fg-secondary); }
+.account-community-save { min-height: 42px; margin-top: 8px; padding-inline: 22px; }
 .account-exit { min-height: 36px; margin-top: 8px; color: var(--fg-secondary); }
 .account-exit:hover { color: var(--danger); }
 .account-points, .account-sheet {
@@ -198,8 +271,7 @@ html[data-theme='light'] .account-page {
   .account-total { font-size: .78rem; gap: 8px; }
   .account-caption { font-size: .78rem; }
   .account-breakdown span + span::before { margin: 0 10px; }
-  .account-share svg { width: 30px; height: 30px; }
-  .account-share button { font-size: .7rem; }
+  .account-share-trigger { gap: 5px; padding: 0 12px; font-size: .84rem; }
   .account-guild { min-height: 74px; gap: 9px; }
   .account-guild h2 { font-size: 1.03rem; }
   .account-trend { font-size: .78rem; gap: 5px; padding: 7px 10px; }
